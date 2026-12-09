@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
@@ -231,23 +232,45 @@ func (t *terminal) execPromptReady() bool {
 	if t.settledClearPrompt() {
 		return true
 	}
+	if t.settledKnownPrompt() {
+		return true
+	}
+	if t.settledNestedPrompt() {
+		return true
+	}
+	return t.cleanNestedPromptNow()
+}
+
+// cleanNestedPromptNow reports whether an unintegrated child shell (or a shell
+// without active prompt markers) is currently sitting quietly at an empty
+// familiar shell prompt with no dirty input debt.
+func (t *terminal) cleanNestedPromptNow() bool {
 	// Lines the user submitted to a child shell (a sudo password, the commands
 	// typed in it) are never reported by the outer one, so while the child runs
 	// the count only grows. A line still queued for the child would be read and
 	// echoed at once, which the quiet window and the empty prompt at the cursor
-	// rule out. At the outer shell's own prompt the count still holds: that
-	// shell settles it with its markers (settledIntegratedPrompt).
-	if t.inputGuard.active || t.promptDirty || (t.submittedLines != 0 && !t.commandActive) ||
+	// rule out. At the outer shell's own prompt the count still holds when the
+	// outer shell reports command starts: that shell settles it with its markers
+	// (settledIntegratedPrompt).
+	if t.inputGuard.active || t.promptDirty || !t.nestedSubmittedOK() ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(false) {
 		return false
 	}
 	before, full, ok := t.screen.LiveCursorRow()
-	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) {
+	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) || cmdhistory.PasswordPrompt(full) {
 		return false
 	}
 	return familiarShellPrompt.MatchString(strings.TrimSpace(before))
+}
+
+func (t *terminal) nestedSubmittedOK() bool {
+	if t.submittedLines == 0 || t.commandActive {
+		return true
+	}
+	curID, curVer := t.screen.LiveCursorStamp()
+	return !t.commandReporting && (curID != t.inputLineID || curVer != t.inputLineVersion)
 }
 
 // execQuiet reports whether the terminal has been silent since its latest
@@ -297,42 +320,434 @@ func (t *terminal) settledIntegratedPrompt() bool {
 	return t.screen.InputEmpty()
 }
 
-// cleanPromptBeforeClear records whether p is a standalone Ctrl-L (0x0c) sent
-// from an already-clean empty prompt, together with the trimmed prompt text up
-// to the cursor when non-empty. Shells whose Ctrl-L redraw does not emit
-// OSC 133 A/B (PowerShell's PSReadLine, Zsh themes that emit 133;B only in
-// zle-line-init, or an unintegrated child shell) can then recover prompt
-// readiness via settledClearPrompt once the redraw settles at the same prompt.
-func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, prevClearOnly bool, prevClearPrompt string) (string, bool) {
-	if len(p) != 1 || p[0] != 12 {
-		return "", false
+// captureKnownPrompt remembers the trimmed prompt text when the owning shell
+// is cleanly idle at its prompt, including Windows ConPTY shells (PowerShell
+// and WSL Bash/Zsh) where OSC 133;A/B arrive at column 0 before the prompt
+// text is rendered.
+func (t *terminal) captureKnownPrompt() {
+	canCapture := (!t.promptDirty && t.promptIdle()) ||
+		(t.knownPrompt == "" && t.folderIntegrationSeen && !t.commandActive && t.inputGuard.active && !t.execPendingText && !t.execInputPending)
+	if !canCapture || t.screen.Modes().AltScreen {
+		return
 	}
-	if prevClearOnly && prevClearPrompt != "" {
-		return prevClearPrompt, true
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return
 	}
+	prompt := strings.TrimSpace(before)
+	if prompt != "" && strings.TrimSpace(full) == prompt && !cmdhistory.PasswordPrompt(full) {
+		t.knownPrompt = prompt
+		t.knownPromptTokenEmpty = t.screen.InputEmpty()
+	}
+}
+
+func (t *terminal) screenAtKnownPrompt() bool {
+	if !t.folderIntegrationSeen || !t.promptReturned || t.commandActive || t.knownPrompt == "" ||
+		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	if t.commandReporting && t.submittedLines != 0 && !(t.promptStarted && t.inputLine) {
+		return false
+	}
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	return prompt == t.knownPrompt && strings.TrimSpace(full) == prompt && !cmdhistory.PasswordPrompt(full)
+}
+
+func (t *terminal) atCleanKnownPrompt() bool {
+	return !t.execPendingText && t.screenAtKnownPrompt()
+}
+
+func (t *terminal) atCleanNestedPrompt() bool {
+	if t.inputGuard.active || !t.nestedSubmittedOK() ||
+		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	return prompt != "" && strings.TrimSpace(full) == prompt &&
+		!cmdhistory.PasswordPrompt(full) && familiarShellPrompt.MatchString(prompt)
+}
+
+func (t *terminal) atCleanKnownOrNestedPrompt() bool {
+	if t.folderIntegrationSeen && t.promptReturned && !t.commandActive {
+		if t.knownPromptTokenEmpty {
+			return false
+		}
+		if t.screenAtKnownPrompt() {
+			return true
+		}
+	}
+	return t.atCleanNestedPrompt()
+}
+
+func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
 	if t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return "", false
 	}
-	tokenEmpty := !t.execInputPending && !t.commandActive && t.screen.InputEmpty() &&
-		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine))
 	before, full, ok := t.screen.LiveCursorRow()
 	if !ok {
-		return "", tokenEmpty
+		return "", false
 	}
-	prompt := strings.TrimSpace(before)
-	if prompt == "" || strings.TrimSpace(full) != prompt || cmdhistory.PasswordPrompt(full) {
-		return "", tokenEmpty
+	trimmed := strings.TrimSpace(before)
+	if trimmed == "" || strings.TrimSpace(full) != trimmed || cmdhistory.PasswordPrompt(full) {
+		return "", false
 	}
-	if tokenEmpty || (!t.promptDirty && t.promptIdle()) || wasSettledClear {
-		return prompt, true
+	if !t.commandActive && t.screen.InputEmpty() &&
+		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine)) {
+		return trimmed, true
 	}
-	if !t.inputGuard.active && !t.promptDirty &&
-		(t.submittedLines == 0 || t.commandActive) &&
-		t.execQuiet(false) && familiarShellPrompt.MatchString(prompt) {
-		return prompt, true
+	if t.screenAtKnownPrompt() {
+		return trimmed, true
+	}
+	if (!t.folderIntegrationSeen || t.commandActive || !t.promptReturned) &&
+		!t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+		return trimmed, true
 	}
 	return "", false
+}
+
+// observePromptOutput updates input-acknowledgement bookkeeping after remote
+// bytes have been written to the screen. Unrelated metadata (such as a window
+// title OSC or BEL) leaves both TakeInputSawText and LiveCursorStamp unchanged,
+// so it never clears execInputPending or execPendingText.
+func (t *terminal) observePromptOutput(rowChanged, sawPromptReady bool) {
+	t.captureKnownPrompt()
+	sawTokenText := t.screen.TakeInputSawText()
+	if rowChanged {
+		t.execRowEchoed = true
+		if t.execInputClearOnly {
+			t.execClearEchoed = true
+		}
+	}
+	if t.execInputPending && t.screen.AtPrompt() {
+		if sawTokenText || !t.screen.InputEmpty() {
+			t.execInputSawText = true
+		}
+		if t.screen.InputEmpty() && (t.execInputSawText || (!t.execPendingText && (rowChanged || sawPromptReady))) {
+			t.execInputPending = false
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			t.execInputSawText = false
+		}
+	}
+	cleanKnownOrNested := t.atCleanKnownOrNestedPrompt()
+	if t.execInputPending && rowChanged && !cleanKnownOrNested {
+		t.execInputSawText = true
+	}
+	if (t.execEditedAtPrompt || !t.execPendingText) && rowChanged && cleanKnownOrNested &&
+		(t.execInputSawText || !t.execPendingLiteral) {
+		t.execPendingText = false
+		t.execPendingLiteral = false
+		t.execPendingCols = 0
+		t.execInputPending = false
+		t.execInputSawText = false
+	}
+	if !t.execPendingLiteral && t.execSentCtrlL && t.screen.Cursor().Y == 0 && (rowChanged || sawPromptReady) {
+		if prompt, ok := t.cleanCtrlLRedrawnPrompt(); ok {
+			t.execPendingText = false
+			t.execPendingCols = 0
+			t.execInputPending = false
+			t.execInputSawText = false
+			t.execInputClearOnly = true
+			t.execClearPrompt = prompt
+			t.execClearNeedEcho = false
+			t.execClearEchoed = true
+		}
+	}
+}
+
+func (t *terminal) cleanEmptyPromptBeforeInput() bool {
+	if !t.promptDirty && t.promptIdle() {
+		return true
+	}
+	if !t.execInputPending && !t.commandActive && t.screen.InputEmpty() &&
+		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine)) {
+		return true
+	}
+	if !t.execPendingText && !t.execInputPending &&
+		(t.atCleanKnownPrompt() || t.atCleanNestedPrompt()) {
+		return true
+	}
+	return t.settledIntegratedPrompt() || t.settledClearPrompt() ||
+		t.settledKnownPrompt() || t.settledNestedPrompt() || t.cleanNestedPromptNow()
+}
+
+// onlyNoInsertPromptKeys reports whether p consists solely of editing or
+// horizontal cursor keys that cannot insert characters onto an empty line.
+// Tab completion and vertical history/page navigation are excluded because
+// both can insert text onto an empty prompt.
+func onlyNoInsertPromptKeys(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	for i := 0; i < len(p); {
+		switch p[i] {
+		case 0x7f, 0x08, 0x15, 0x0b, 0x17, 0x01, 0x05, 0x0c:
+			i++
+		case 0x1b:
+			kind, n := consumePromptEscape(p[i:])
+			if kind != promptEscNoInsert {
+				return false
+			}
+			i += n
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+type promptEscapeKind uint8
+
+const (
+	promptEscOther promptEscapeKind = iota
+	promptEscNoInsert
+	promptEscNavOrTab
+)
+
+func consumePromptEscape(p []byte) (promptEscapeKind, int) {
+	if len(p) == 1 {
+		return promptEscNoInsert, 1
+	}
+	rem := string(p)
+	for _, seq := range []string{
+		"\x1b[D", "\x1bOD", "\x1b[C", "\x1bOC",
+		"\x1b[H", "\x1bOH", "\x1b[F", "\x1bOF",
+		"\x1b[1~", "\x1b[3~", "\x1b[4~", "\x1b[7~", "\x1b[8~",
+	} {
+		if strings.HasPrefix(rem, seq) {
+			return promptEscNoInsert, len(seq)
+		}
+	}
+	for _, seq := range []string{
+		"\x1b[Z",
+		"\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB",
+		"\x1b[5~", "\x1b[6~",
+	} {
+		if strings.HasPrefix(rem, seq) {
+			return promptEscNavOrTab, len(seq)
+		}
+	}
+	if p[1] == '[' {
+		for j := 2; j < len(p); j++ {
+			if p[j] >= 0x40 && p[j] <= 0x7e {
+				return promptEscOther, j + 1
+			}
+			if p[j] < 0x20 || p[j] > 0x3f {
+				break
+			}
+		}
+	} else if p[1] == 'O' && len(p) >= 3 {
+		return promptEscOther, 3
+	}
+	return promptEscOther, 2
+}
+
+// updatePendingTextForInput conservatively tracks whether unacknowledged input
+// could leave text on the prompt line. Tab and vertical history/page navigation
+// always arm execPendingText on input and clear only via observed echo or an
+// echoed clean Ctrl-L redraw.
+func (t *terminal) updatePendingTextForInput(p []byte, cleanStart, wasDirty, prevPendingText, noInsert bool) {
+	if len(p) == 0 {
+		t.execPendingText = true
+		t.execPendingLiteral = true
+		t.execPendingCols = -1
+		return
+	}
+	startedClean := cleanStart || (wasDirty && t.execEditedAtPrompt)
+	if cleanStart && !prevPendingText {
+		t.execPendingCols = 0
+	} else if !wasDirty {
+		t.execPendingCols = -1
+	}
+	if noInsert {
+		for i := 0; i < len(p); {
+			switch p[i] {
+			case 0x15: // Ctrl-U kills back to start of line
+				if startedClean {
+					t.execPendingLiteral = false
+					if t.execPendingCols >= 0 {
+						t.execPendingCols = 0
+						t.execPendingText = false
+					}
+				}
+				i++
+			case 0x7f, 0x08:
+				if startedClean && t.execPendingCols > 0 {
+					t.execPendingCols--
+					if t.execPendingCols == 0 {
+						t.execPendingLiteral = false
+						t.execPendingText = false
+					}
+				}
+				i++
+			case 0x0c:
+				i++
+			default:
+				if t.execPendingLiteral || t.execPendingText {
+					t.execPendingCols = -1
+				}
+				return
+			}
+		}
+		return
+	}
+	const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
+	inPaste := false
+	pendingNav := t.execPendingText && !t.execPendingLiteral
+	for i := 0; i < len(p); {
+		if !inPaste && len(p)-i >= len(pasteStart) && string(p[i:i+len(pasteStart)]) == pasteStart {
+			inPaste = true
+			t.execPendingText = true
+			t.execPendingLiteral = true
+			t.execPendingCols = -1
+			i += len(pasteStart)
+			continue
+		}
+		if inPaste {
+			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
+				inPaste = false
+				i += len(pasteEnd)
+				continue
+			}
+			i++
+			continue
+		}
+		switch p[i] {
+		case '\r', '\n', 3:
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			pendingNav = false
+			startedClean = false
+			i++
+		case 0x15:
+			if startedClean {
+				t.execPendingLiteral = false
+				if t.execPendingCols >= 0 {
+					t.execPendingCols = 0
+					if !pendingNav {
+						t.execPendingText = false
+					}
+				}
+			}
+			i++
+		case 0x7f, 0x08:
+			if startedClean && t.execPendingCols > 0 {
+				t.execPendingCols--
+				if t.execPendingCols == 0 {
+					t.execPendingLiteral = false
+					if !pendingNav {
+						t.execPendingText = false
+					}
+				}
+			}
+			i++
+		case 0x0c:
+			i++
+		case '\t':
+			t.execPendingText = true
+			pendingNav = true
+			if t.execPendingLiteral || t.execPendingCols > 0 {
+				t.execPendingCols = -1
+			}
+			i++
+		case 0x1b:
+			kind, n := consumePromptEscape(p[i:])
+			switch kind {
+			case promptEscNoInsert:
+				if t.execPendingLiteral || t.execPendingCols > 0 {
+					t.execPendingCols = -1
+				}
+			case promptEscNavOrTab:
+				t.execPendingText = true
+				pendingNav = true
+				if t.execPendingLiteral || t.execPendingCols > 0 {
+					t.execPendingCols = -1
+				}
+			default:
+				t.execPendingText = true
+				t.execPendingLiteral = true
+				t.execPendingCols = -1
+			}
+			i += n
+		case 4:
+			t.execPendingText = true
+			t.execPendingLiteral = true
+			t.execPendingCols = -1
+			i++
+		default:
+			if p[i] < 0x20 {
+				if t.execPendingLiteral || t.execPendingText {
+					t.execPendingCols = -1
+				}
+				i++
+				continue
+			}
+			_, size := utf8.DecodeRune(p[i:])
+			if size <= 0 {
+				size = 1
+			}
+			t.execPendingText = true
+			t.execPendingLiteral = true
+			if startedClean && t.execPendingCols >= 0 {
+				t.execPendingCols++
+			} else {
+				t.execPendingCols = -1
+			}
+			i += size
+		}
+	}
+}
+
+// cleanPromptBeforeClear records whether p is a standalone Ctrl-L (0x0c) sent
+// without unacknowledged text-inserting input, together with the trimmed prompt
+// text up to the cursor and whether a subsequent redraw echo is required.
+func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, wasDirty, wasPending, prevClearOnly, prevClearNeedEcho, prevClearEchoed bool, prevClearPrompt string) (prompt string, needEcho, ok bool) {
+	if len(p) != 1 || p[0] != 12 || t.execPendingText {
+		return "", false, false
+	}
+	if prevClearOnly && prevClearPrompt != "" {
+		return prevClearPrompt, prevClearNeedEcho && !prevClearEchoed, true
+	}
+	if t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return "", false, false
+	}
+	tokenEmpty := !t.commandActive && t.screen.InputEmpty() &&
+		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine))
+	before, full, rowOK := t.screen.LiveCursorRow()
+	if !rowOK {
+		return "", wasPending, tokenEmpty
+	}
+	trimmed := strings.TrimSpace(before)
+	if trimmed == "" || strings.TrimSpace(full) != trimmed || cmdhistory.PasswordPrompt(full) {
+		return "", wasPending, tokenEmpty
+	}
+	if tokenEmpty {
+		return trimmed, wasPending, true
+	}
+	if (!wasDirty && t.promptIdle()) || wasSettledClear {
+		return trimmed, false, true
+	}
+	if t.folderIntegrationSeen && t.promptReturned && !t.commandActive && t.knownPrompt != "" && trimmed == t.knownPrompt {
+		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
+	}
+	if !t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
+	}
+	return "", false, false
 }
 
 // settledClearPrompt reports whether the terminal is sitting quietly at the
@@ -340,6 +755,9 @@ func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, prevClearOn
 // editor redrew the prompt without emitting OSC 133 A/B markers.
 func (t *terminal) settledClearPrompt() bool {
 	if !t.execInputClearOnly || t.execClearPrompt == "" {
+		return false
+	}
+	if t.execClearNeedEcho && !t.execClearEchoed {
 		return false
 	}
 	if t.injection.holding() || t.login.running || t.login.line != "" ||
@@ -359,40 +777,79 @@ func (t *terminal) settledClearPrompt() bool {
 	return prompt == t.execClearPrompt && strings.TrimSpace(full) == prompt && !cmdhistory.PasswordPrompt(full)
 }
 
-type settledInputDebt struct {
-	dirty       bool
-	lines       int
-	clearOnly   bool
-	clearPrompt string
+// settledKnownPrompt reports whether a prompt-only integrated shell (such as
+// Windows ConPTY PowerShell, where OSC 133;B arrives at column 0 before the
+// prompt text) has echoed and settled back at its known empty prompt after
+// non-submitting line edits or UI screen clears.
+func (t *terminal) settledKnownPrompt() bool {
+	if !t.promptDirty || !t.execEditedAtPrompt || !t.atCleanKnownPrompt() || !t.execQuiet(false) {
+		return false
+	}
+	return t.execRowEchoed || !t.execInputPending
 }
 
-// releaseSettledInput drops the input debt settledIntegratedPrompt or
-// settledClearPrompt proved stale, so the input about to be sent is counted
-// from a clean prompt and the next prompt end restores promptReady. It returns
-// what it released, so a write the shell refuses can put it back.
+// settledNestedPrompt reports whether an unintegrated child shell has echoed
+// and settled back at an empty familiar shell prompt after non-submitting line
+// edits (such as erasing typed text, history navigation, or empty-line keys),
+// including across a UI ClearScreen.
+func (t *terminal) settledNestedPrompt() bool {
+	if !t.promptDirty || !t.execEditedAtPrompt || t.execPendingText || !t.atCleanNestedPrompt() || !t.execQuiet(false) {
+		return false
+	}
+	return t.execRowEchoed || !t.execInputPending
+}
+
+type settledInputDebt struct {
+	dirty          bool
+	lines          int
+	editedAtPrompt bool
+	rowEchoed      bool
+	clearOnly      bool
+	clearNeedEcho  bool
+	clearEchoed    bool
+	clearPrompt    string
+}
+
+// releaseSettledInput drops the input debt settledIntegratedPrompt,
+// settledClearPrompt, settledKnownPrompt, or settledNestedPrompt proved stale,
+// so the input about to be sent is counted from a clean prompt and the next
+// prompt end restores promptReady. It returns what it released, so a write the
+// shell refuses can put it back.
 func (t *terminal) releaseSettledInput() settledInputDebt {
 	if t.promptIdle() {
 		return settledInputDebt{}
 	}
 	if (t.promptDirty || t.submittedLines != 0) && t.settledIntegratedPrompt() {
 		debt := settledInputDebt{
-			dirty:       t.promptDirty,
-			lines:       t.submittedLines,
-			clearOnly:   t.execInputClearOnly,
-			clearPrompt: t.execClearPrompt,
+			dirty:          t.promptDirty,
+			lines:          t.submittedLines,
+			editedAtPrompt: t.execEditedAtPrompt,
+			rowEchoed:      t.execRowEchoed,
+			clearOnly:      t.execInputClearOnly,
+			clearNeedEcho:  t.execClearNeedEcho,
+			clearEchoed:    t.execClearEchoed,
+			clearPrompt:    t.execClearPrompt,
 		}
 		t.promptDirty, t.submittedLines = false, 0
-		t.execInputClearOnly, t.execClearPrompt = false, ""
+		t.execEditedAtPrompt, t.execRowEchoed = false, false
+		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
+		t.execClearPrompt = ""
 		return debt
 	}
-	if t.settledClearPrompt() {
+	if t.settledClearPrompt() || t.settledKnownPrompt() || t.settledNestedPrompt() {
 		debt := settledInputDebt{
-			dirty:       t.promptDirty,
-			clearOnly:   t.execInputClearOnly,
-			clearPrompt: t.execClearPrompt,
+			dirty:          t.promptDirty,
+			editedAtPrompt: t.execEditedAtPrompt,
+			rowEchoed:      t.execRowEchoed,
+			clearOnly:      t.execInputClearOnly,
+			clearNeedEcho:  t.execClearNeedEcho,
+			clearEchoed:    t.execClearEchoed,
+			clearPrompt:    t.execClearPrompt,
 		}
 		t.promptDirty = false
-		t.execInputClearOnly, t.execClearPrompt = false, ""
+		t.execEditedAtPrompt, t.execRowEchoed = false, false
+		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
+		t.execClearPrompt = ""
 		return debt
 	}
 	return settledInputDebt{}
@@ -401,8 +858,14 @@ func (t *terminal) releaseSettledInput() settledInputDebt {
 func (t *terminal) restoreSettledInput(debt settledInputDebt) {
 	t.promptDirty = t.promptDirty || debt.dirty
 	t.submittedLines += debt.lines
+	if debt.editedAtPrompt {
+		t.execEditedAtPrompt = true
+		t.execRowEchoed = debt.rowEchoed
+	}
 	if debt.clearOnly && !t.execInputClearOnly {
 		t.execInputClearOnly = true
+		t.execClearNeedEcho = debt.clearNeedEcho
+		t.execClearEchoed = debt.clearEchoed
 		t.execClearPrompt = debt.clearPrompt
 	}
 }
@@ -859,8 +1322,11 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		}
 		if t.execInputSeq == exec.inputSeq {
 			t.execInputPending = false
+			t.execPendingText = false
+			t.execPendingLiteral = false
 			t.execInputSawText = false
 			t.execInputClearOnly = false
+			t.execSentCtrlL = false
 		}
 	}
 	if exec.consoleTimer != nil {

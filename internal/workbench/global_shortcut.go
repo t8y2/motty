@@ -118,6 +118,30 @@ func (state *State) restoreGlobalToggleShortcut(saved *savedGlobalShortcut) {
 	state.setGlobalToggleChord(chord)
 }
 
+// applyGlobalToggleShortcut makes the configured system-wide toggle hotkey the
+// one the OS holds, or releases it when the state binds none. The first window
+// of a run applies it as it opens; a window the application lock started applies
+// it again once the profile loads, because the chord the lock hid is the one the
+// OS must hold from then on. A suspended binding belongs to the capture dialog
+// and is left to it.
+func (state *State) applyGlobalToggleShortcut() {
+	if state == nil || state.options.SetGlobalToggleShortcut == nil || state.globalShortcutSuspended {
+		return
+	}
+	global, bound := chordToGlobalShortcut(state.globalToggleShortcut)
+	if !bound {
+		// A profile that binds nothing releases what a start before it assumed,
+		// so the default a locked window registered never outlives it.
+		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+		return
+	}
+	if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
+		state.NoteGlobalShortcutError(err)
+		return
+	}
+	state.clearGlobalShortcutError()
+}
+
 func savedGlobalToggleShortcut(chord keymap.Chord) *savedGlobalShortcut {
 	if _, ok := chordToGlobalShortcut(chord); !ok {
 		// Record an explicit empty key so deleting the global shortcut stays

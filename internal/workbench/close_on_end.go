@@ -54,9 +54,11 @@ func (state *State) settingsCloseOnEndLabel(policy closeOnEndPolicy) string {
 // shouldCloseEndedSession reports whether this tab's session has ended and the
 // choice says the tab goes with it. An ended tab stays for the reasons it always
 // did: a Disconnect keeps the screen on purpose, an automatic retry is about to
-// connect again, a file panel or window still works over the connection, and a
-// locked tab is only closed through its own question. A remote desktop is not a
-// session with an exit status, so this choice leaves its tab alone.
+// connect again, a file window or file tab of its own still works over the
+// connection, and a locked tab is only closed through its own question. A remote
+// desktop is not a session with an exit status, so this choice leaves its tab
+// alone. The docked file panel is not one of those reasons: it is part of the
+// tab, so the tab's own choice takes both.
 func (state *State) shouldCloseEndedSession(session *Session) bool {
 	if state.closeOnEnd == closeOnEndKeep || session == nil || session.desk != nil {
 		return false
@@ -68,7 +70,7 @@ func (state *State) shouldCloseEndedSession(session *Session) bool {
 	if state.closeOnEnd == closeOnEndClean && !t.endedClean {
 		return false
 	}
-	if state.connectionInUse(session) {
+	if state.fileWindowInUse(session) {
 		return false
 	}
 	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok &&

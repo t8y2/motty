@@ -49,6 +49,7 @@ type savedState struct {
 	CustomSchemes              []savedCustomScheme     `json:"custom_schemes,omitempty"`
 	IconColor                  string                  `json:"icon_color,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
+	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
@@ -632,6 +633,7 @@ func (state *State) snapshot() savedState {
 		IconColor:                  state.iconColor.saved(),
 		Corners:                    state.cornerStyle.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
+		TerminalBlur:               int(state.terminalBlur.Value),
 		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
@@ -1282,6 +1284,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.sshBrowser = sshbrowser.ParseFamily(saved.SSHBrowser)
 	state.restoreWindowAppearance(saved)
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
+	state.terminalBlur.Value = float32(min(max(saved.TerminalBlur, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic
 	if family := strings.TrimSpace(saved.TerminalFontFamily); family != "" && gfx.MonoFamily(family) != gfx.MonoSystem {

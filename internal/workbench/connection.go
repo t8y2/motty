@@ -108,33 +108,81 @@ func (conn realConn) Share(notify func()) (Connection, error) {
 	return realConn{child}, nil
 }
 
-// The file backends are sessions of their own, so they wait for the terminal's
-// shell like every other session that is not one (see sshconn.SessionClient).
+// reusablePasswordSubmitter is an optional Connection method for submitting a
+// static password known to be reusable (for example, a saved vault password
+// with no OTP combined).
+type reusablePasswordSubmitter interface {
+	SubmitReusablePassword(password string)
+}
+
+func submitReusablePassword(conn Connection, password string) {
+	if r, ok := conn.(reusablePasswordSubmitter); ok {
+		r.SubmitReusablePassword(password)
+		return
+	}
+	conn.SubmitPassword(password)
+}
+
+// The file backends use FileClient so bulk transfers run on a dedicated
+// auxiliary SSH transport instead of competing with the interactive shell's TCP
+// send buffer, while still waiting for the primary shell's login message first
+// and falling back cleanly to SessionClient when a separate transport is not
+// possible (see sshconn.FileClient).
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.SessionClient(context.Background())
+	client, err := conn.Conn.FileClient(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	return sftpclient.Open(client)
+	remote, err := sftpclient.Open(client)
+	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
+		if fresh, ferr := conn.Conn.FileClient(context.Background()); ferr == nil {
+			client = fresh
+			remote, err = sftpclient.Open(fresh)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
 }
 
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	client, err := conn.Conn.SessionClient(ctx)
+	client, err := conn.Conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return sftpclient.OpenSudo(ctx, client, password)
+	remote, err := sftpclient.OpenSudo(ctx, client, password)
+	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
+		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
+			client = fresh
+			remote, err = sftpclient.OpenSudo(ctx, fresh, password)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
 func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.SessionClient(context.Background())
+	client, err := conn.Conn.FileClient(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	return sftpclient.OpenSCP(client)
+	remote, err := sftpclient.OpenSCP(client)
+	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
+		if fresh, ferr := conn.Conn.FileClient(context.Background()); ferr == nil {
+			client = fresh
+			remote, err = sftpclient.OpenSCP(fresh)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
 }
 
 // Exec runs one bounded, non-PTY SSH command and preserves its exit status.
@@ -182,6 +230,12 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
+	// WindowBlur enables blurring what lies behind the main window, where the
+	// platform offers it.
+	WindowBlur bool
+	// WindowBlurRadius reports that the platform honors a blur radius in points.
+	// Without it blur is a switch at the system's own strength.
+	WindowBlurRadius bool
 	// D3D11Renderer reports whether the host uses Viva's Windows renderer.
 	D3D11Renderer bool
 	// DevelopmentSource offers a one-way import into an unused development

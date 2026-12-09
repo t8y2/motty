@@ -204,7 +204,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.autosaveNotes(canvas)
 	state.syncNoteWindows()
 	state.workspaceCardRegions = state.workspaceCardRegions[:0]
-	state.pixelScale = canvas.PixelScale()
+	state.pixelScale, state.snapScale = canvas.PixelScale(), canvas.SnapScale()
 	state.titlebarLeading, state.titlebarTrailing = canvas.TitlebarInsets()
 	// Motty keeps one central click handler. The event pass of a click names its
 	// target here; the handler runs once this paint has returned, outside it,
@@ -699,6 +699,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 			state.windowComposited.Store(active)
 			if state.options.Invalidate != nil {
 				state.options.Invalidate()
+			}
+		}
+		if state.options.WindowBlur {
+			// Read on the window thread after each paint. The blur exists only
+			// where the desktop is already visible through the window.
+			config.WindowBlur = func() app.BlurStyle {
+				radius := 0
+				if state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
+					radius = int(state.terminalBlur.Value)
+				}
+				return app.BlurStyle{Radius: radius, Dark: state.pal.dark}
 			}
 		}
 	}

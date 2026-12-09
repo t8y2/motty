@@ -578,7 +578,7 @@ func (state *State) declareAIDockedPanel(c ui.C, size gfx.Size) {
 		Background(pal.workspace).Children(func() {
 		state.declareAIPanelBody(c)
 	})
-	state.declareDockDivider(c, sidePanelAssistant, state.messages.AIPanel.ResizePanel, placement.Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelAssistant, state.messages.AIPanel.ResizePanel, placement)
 }
 
 // Use the workspace viewport so the drawer never covers the native title bar.

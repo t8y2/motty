@@ -61,6 +61,47 @@ func TestADisconnectedSessionKeepsItsTab(t *testing.T) {
 	}
 }
 
+// The docked file panel lives inside the tab, so the tab's choice takes both:
+// with the panel open, an ended session still closes its tab.
+func TestAPanelGoesWithTheTabOfAnEndedSession(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.closeOnEnd = closeOnEndAlways
+	id := session.ID
+	fake.shell(t).end(nil)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); ok {
+		t.Fatal("the file panel kept the tab of an ended session open")
+	}
+}
+
+// A file window or file tab of its own is a separate surface: the terminal tab
+// is what keeps its connection alive, so it stays until that surface is gone.
+func TestAFileTabKeepsTheTabOfAnEndedSession(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	// The docked panel is not the subject here; the file tab of its own is.
+	state.closeSFTP(session)
+	id := session.ID
+	state.sftpOpenMode = sftpOpenTab
+	state.openSFTPWindow(session)
+	window := state.sftpWindows[id]
+	if window == nil {
+		t.Fatal("no file tab")
+	}
+	state.closeOnEnd = closeOnEndAlways
+	fake.shell(t).end(nil)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); !ok {
+		t.Fatal("the ended tab went while its file tab still used the connection")
+	}
+	// Closing the file tab releases the kept connection, and the tab that kept it
+	// follows in the same pass.
+	state.removeSFTPTab(window)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); ok {
+		t.Fatal("the ended tab stayed after its file tab closed")
+	}
+}
+
 // A drop that the retry policy is about to reconnect is not an ended session.
 func TestAReconnectingSessionKeepsItsTab(t *testing.T) {
 	state, world, fake, shell := liveSession(t)

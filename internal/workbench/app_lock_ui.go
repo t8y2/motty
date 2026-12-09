@@ -111,7 +111,7 @@ func (state *State) paintAppLockPage(canvas *gfx.Canvas, size gfx.Size) {
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { state.clickAppLock(id) })
 	}
-	state.pixelScale = canvas.PixelScale()
+	state.pixelScale, state.snapScale = canvas.PixelScale(), canvas.SnapScale()
 	state.titlebarLeading, state.titlebarTrailing = canvas.TitlebarInsets()
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, state.pal.workspace)
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: windowBarHeight}, state.pal.shell)

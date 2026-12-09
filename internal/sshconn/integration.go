@@ -54,6 +54,48 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 	return shell, kind
 }
 
+func validUnixUsername(user string) bool {
+	if user == "" || len(user) > 64 || user[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(user); i++ {
+		c := user[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// ProbeUserShell learns the login shell configured for user on a standard POSIX
+// server over a command session. It returns an empty string when the server is
+// not a standard POSIX host, the user name is invalid, or the account database
+// does not name an absolute shell path.
+func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
+	if !validUnixUsername(user) || conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
+		return ""
+	}
+	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
+		`[ -n "$_motty_s" ] || _motty_s=$(awk -F: -v u=` + shellQuote(user) + ` '$1==u {print $7; exit}' /etc/passwd 2>/dev/null); ` +
+		`printf '\036motty-shell:%s\037\n' "$_motty_s"`
+	probes := conn.probeState()
+	probes.begin()
+	data, err := conn.RunCommand(ctx, cmd, 4096)
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
+	if err != nil {
+		return ""
+	}
+	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
+	if !ok {
+		return ""
+	}
+	shell, _, ok := strings.Cut(value, "\x1f")
+	if !ok || !validStartDirectory(shell) {
+		return ""
+	}
+	return shell
+}
+
 // IntegrationArgs is how a shell of this machine starts with directory and
 // prompt reporting: run them with sh. The result is nil for a shell that is not
 // a recognized absolute Bash or Zsh path, which then starts as itself.
@@ -529,16 +571,32 @@ _motty_ps1_flags=${_motty_ps1_flags%% *}
 if [[ $_motty_pc_flags == *r* ]]; then
     if [[ $_motty_ps1_flags != *r* ]]; then
         shopt -s promptvars
-        PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker
+        case $PS1 in
+            *__motty_report*) ;;
+            *) PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker ;;
+        esac
     fi
 else
     case $(declare -p PROMPT_COMMAND 2>/dev/null) in
-        'declare -a '*) PROMPT_COMMAND=('${_motty_active:+__motty_command_finished}' "${PROMPT_COMMAND[@]}" '${_motty_active:+__motty_report}') ;;
-        *) PROMPT_COMMAND='${_motty_active:+__motty_command_finished}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_report}' ;;
+        'declare -a '*)
+            case " ${PROMPT_COMMAND[*]} " in
+                *__motty_report*) ;;
+                *) PROMPT_COMMAND=('${_motty_active:+__motty_command_finished}' "${PROMPT_COMMAND[@]}" '${_motty_active:+__motty_report}') ;;
+            esac
+            ;;
+        *)
+            case ${PROMPT_COMMAND-} in
+                *__motty_report*) ;;
+                *) PROMPT_COMMAND='${_motty_active:+__motty_command_finished}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_report}' ;;
+            esac
+            ;;
     esac
 fi
 if (( __MOTTY_FORCE__ == 0 && (BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)) )); then
-    PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-}
+    case ${PS0-} in
+        *$'\e]133;C__MOTTY_SUFFIX__\a'*) ;;
+        *) PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-} ;;
+    esac
     printf '\033]133;C__MOTTY_SUFFIX__\007'
 elif [[ $_motty_pc_flags != *r* ]]; then
     # No PS0 before Bash 4.4: report the start of a command line from a DEBUG
@@ -558,7 +616,10 @@ elif [[ $_motty_pc_flags != *r* ]]; then
                 printf '\033]133;C__MOTTY_SUFFIX__\007'
             }
             _motty_armed=0
-            PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}'
+            case ${PROMPT_COMMAND-} in
+                *__motty_arm*) ;;
+                *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
+            esac
             # Keep the user's own DEBUG trap and run it first, so that it sees
             # the same $?, $_ and BASH_COMMAND as without us. trap -p is read
             # through a file because a command substitution is a subshell.

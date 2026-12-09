@@ -344,7 +344,22 @@ func TestLocateTerminalPlainPromptRecognition(t *testing.T) {
 		{"venv-bracketed-prompt", "(venv) [user@box ~]$ ", true},
 		{"macos-zsh-prompt", "user@macbook ~ % ", true},
 		{"macos-zsh-root-prompt", "root@macbook /etc # ", true},
+		{"bracketed-prompt-with-space", "[root@XTJQASSOAP01 ~] # ", true},
+		{"suse-root-prompt", "XTJQASSOAP01:~ # ", true},
+		{"suse-home-subpath-prompt", "XTJQASSOAP01:~/logs # ", true},
+		{"suse-path-prompt", "XTJQASSOAP01:/var/log # ", true},
 		{"space-user-host-dollar-rejected", "user@box echo $ ", false},
+		// Output lines and echoed commands resembling `host:path #` or `[..] #` must not match.
+		{"url-output-hash", "https://example.com/path # ", false},
+		{"file-uri-output-hash", "file:///var/log/syslog # ", false},
+		{"grep-output-colon-hash", "grep:/etc/passwd: Permission denied # ", false},
+		{"log-bracket-email-hash", "[error at ops@example.com] # ", false},
+		{"log-multi-bracket-at-hash", "[2026-12-08] [ops@host] failed # ", false},
+		{"echoed-cmd-after-suse-prompt", "XTJQASSOAP01:/var/log # ls -la", false},
+		{"echoed-comment-after-suse-prompt", "XTJQASSOAP01:/var/log # echo # ", false},
+		{"echoed-dollar-after-suse-path", "XTJQASSOAP01:/var/log echo $ ", false},
+		{"echoed-cmd-after-spaced-bracket-prompt", "[root@XTJQASSOAP01 ~] # id", false},
+		{"echoed-comment-after-spaced-bracket-prompt", "[root@XTJQASSOAP01 ~] # echo # ", false},
 		// Text after the terminator is a command line, not a prompt.
 		{"text-after-bash-prompt", "root@box:/etc# ls", false},
 		{"text-after-zsh-prompt", "box% ls", false},
@@ -370,6 +385,63 @@ func TestLocateTerminalPlainPromptRecognition(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := familiarShellPrompt.MatchString(tt.prompt); got != tt.want {
 				t.Fatalf("familiarShellPrompt(%q) = %v, want %v", tt.prompt, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLocateTerminalPlainShellHandlesSpacedPromptsAndRejectsLookalikes(t *testing.T) {
+	accepted := []struct {
+		name   string
+		prompt string
+	}{
+		{"spaced-bracketed-prompt", "[root@XTJQASSOAP01 ~] # "},
+		{"suse-host-path-prompt", "XTJQASSOAP01:/var/log # "},
+	}
+	for _, tc := range accepted {
+		t.Run("accept-"+tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			session.host.InteractiveOnly = true
+			session.term.integrated = false
+			shell.say("\r\n" + tc.prompt)
+			state.Wake()
+			before := folderSyncInput(shell)
+			state.locateSFTPTerminal(session.files)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+			if got := folderSyncInput(shell); got != before+"command cd -- '/home/test'\r" {
+				t.Fatalf("%s: got %q, want cd command", tc.name, got)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		line string
+	}{
+		{"url-output-hash", "https://example.com/path # "},
+		{"grep-output-colon-hash", "grep:/etc/passwd: Permission denied # "},
+		{"log-bracket-email-hash", "[error at ops@example.com] # "},
+		{"log-multi-bracket-at-hash", "[2026-12-08] [ops@host] failed # "},
+		{"echoed-cmd-suse", "XTJQASSOAP01:/var/log # ls -la"},
+		{"echoed-comment-suse", "XTJQASSOAP01:/var/log # echo # "},
+		{"echoed-dollar-suse", "XTJQASSOAP01:/var/log echo $ "},
+		{"echoed-cmd-spaced-bracket", "[root@XTJQASSOAP01 ~] # id"},
+		{"echoed-comment-spaced-bracket", "[root@XTJQASSOAP01 ~] # echo # "},
+	}
+	for _, tc := range rejected {
+		t.Run("reject-"+tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			session.host.InteractiveOnly = true
+			session.term.integrated = false
+			shell.say("\r\n" + tc.line)
+			state.Wake()
+			before := folderSyncInput(shell)
+			state.locateSFTPTerminal(session.files)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+			if got := folderSyncInput(shell); got != before || session.files.terminalPath != "" {
+				t.Fatalf("%s: lookalike line %q sent or queued cd: %q", tc.name, tc.line, got)
 			}
 		})
 	}

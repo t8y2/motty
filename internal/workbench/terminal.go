@@ -145,12 +145,26 @@ type terminal struct {
 	promptDirty           bool
 	promptVersion         uint64        // invalidates a reverse navigation while its directory is being listed
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
+	inputLineID           uint64        // live cursor row ID before the latest input
+	inputLineVersion      uint64        // live cursor row content version before the latest input
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
+	execPendingText       bool          // unacknowledged input (typing, paste, Tab, or history recall) could leave text on the line
+	execPendingLiteral    bool          // unacknowledged printable or pasted input has not been erased or echoed back to empty
+	execPendingCols       int           // net unacknowledged typed rune count on an initially clean prompt; -1 when unknown
 	execInputSawText      bool          // prompt input became non-empty while execInputPending
-	execInputClearOnly    bool          // only Ctrl-L was sent at an already-empty clean prompt
+	execEditedAtPrompt    bool          // current dirty line started from a proven clean empty prompt
+	execRowEchoed         bool          // live prompt row content changed after the latest input
+	execSentCtrlL         bool          // latest input slice was a standalone Ctrl-L (0x0c)
+	execPromptReadyChunk  bool          // token-bound OSC 133;B fired during the current remote output write
+	execInputClearOnly    bool          // Ctrl-L was sent without unacknowledged text-inserting input
+	execClearNeedEcho     bool          // Ctrl-L followed unacknowledged control/nav input and requires a redraw echo
+	execClearEchoed       bool          // live prompt row changed or screen cleared after Ctrl-L was sent
 	execClearPrompt       string        // trimmed prompt before cursor when Ctrl-L was sent
+	knownPrompt           string        // trimmed prompt text observed while the owning shell was cleanly idle
+	knownPromptTokenEmpty bool          // InputEmpty held when knownPrompt was captured (false on ConPTY col-0 133;B)
+	promptReturned        bool          // token-bound OSC 133;B has arrived since the last command start or submit
 	execCommandEnded      bool          // an active command finished via OSC 133;D before the next 133;A
 	execNewPrompt         bool          // OSC 133;A started a fresh prompt after a command ended
 	folderToken           string
@@ -651,6 +665,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptStart(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.injection.subshell = subshellInjection{}
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -660,8 +675,6 @@ func (state *State) configureTerminal(session *Session) {
 			} else {
 				t.execNewPrompt = false
 			}
-			t.execInputClearOnly = false
-			t.execClearPrompt = ""
 			t.execInputSawText = false
 			if t.commandActive || (!t.commandReporting && t.folderIntegrationSeen && t.keyedSincePrompt) {
 				t.commandActive = false
@@ -684,14 +697,30 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptReady(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.execPromptReadyChunk = true
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
 			promptOnlyIdle := !t.promptDirty && t.folderIntegrationSeen && !t.commandReporting && t.promptStarted
-			if t.promptReady || promptOnlyIdle || t.execNewPrompt || (t.execInputClearOnly && t.screen.InputEmpty()) {
+			if t.promptReady || promptOnlyIdle || t.execNewPrompt {
 				t.execInputPending = false
+				t.execPendingText = false
+				t.execPendingLiteral = false
+				t.execPendingCols = 0
 				t.execInputSawText = false
+				t.execEditedAtPrompt = false
+				t.execRowEchoed = false
+				t.execSentCtrlL = false
 				t.execInputClearOnly = false
+				t.execClearNeedEcho = false
+				t.execClearEchoed = false
 				t.execClearPrompt = ""
 				t.execNewPrompt = false
+			} else if t.execInputClearOnly && (t.screen.InputEmpty() || (t.knownPrompt != "" && !t.knownPromptTokenEmpty)) {
+				t.execInputPending = false
+				t.execPendingText = false
+				t.execPendingLiteral = false
+				t.execPendingCols = 0
+				t.execInputSawText = false
+				t.execClearEchoed = true
 			}
 			// Readline redraws PS1 (including B) on resize without starting a
 			// new prompt. A dirty line is not idle for directory sync, but it
@@ -701,7 +730,9 @@ func (state *State) configureTerminal(session *Session) {
 				t.inputGuard.active = true
 				t.releasePromptWait()
 			}
+			t.promptReturned = true
 			t.inputLine = true
+			t.captureKnownPrompt()
 			t.prediction.newPrompt()
 			state.flushPendingExec(t)
 		}
@@ -739,8 +770,17 @@ func (state *State) configureTerminal(session *Session) {
 			}
 			t.execCommandEnded = false
 			t.execNewPrompt = false
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			t.execEditedAtPrompt = false
+			t.execRowEchoed = false
+			t.execSentCtrlL = false
 			t.execInputClearOnly = false
+			t.execClearNeedEcho = false
+			t.execClearEchoed = false
 			t.execClearPrompt = ""
+			t.promptReturned = false
 			t.execInputSawText = false
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
@@ -770,8 +810,12 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
-	t.execInputPending, t.execInputSawText, t.execInputClearOnly = false, false, false
-	t.execClearPrompt = ""
+	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
+	t.execPendingCols = 0
+	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
+	t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
+	t.execClearPrompt, t.knownPrompt = "", ""
+	t.knownPromptTokenEmpty, t.promptReturned = false, false
 	t.execCommandEnded, t.execNewPrompt = false, false
 	t.inputLine = false
 	t.keyedSincePrompt = false
@@ -856,7 +900,7 @@ func (t *terminal) powerShellLineEditorOwnsInput() bool {
 	if t.shellKind() != shellkind.PowerShell {
 		return false
 	}
-	return !t.folderIntegrationSeen || t.inputLine || t.settledClearPrompt()
+	return !t.folderIntegrationSeen || t.inputLine || t.settledClearPrompt() || t.atCleanKnownPrompt()
 }
 
 // setEncoding chooses the charset of the shell's byte stream. It is called when
@@ -1001,6 +1045,14 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
+	if typing && t.injection.subshell.pending {
+		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+		if bytes.ContainsAny(p, "\x03\x04") || bytes.ContainsAny(logical, "\x03\x04") || !cmdhistory.PasswordPrompt(rowText) {
+			t.injection.subshell = subshellInjection{}
+		} else if bytes.ContainsAny(p, "\r\n") || bytes.ContainsAny(logical, "\r\n") {
+			t.injection.subshell.outputSeen = false
+		}
+	}
 	t.pauseInitialization()
 	if drain && t.takeOutput != nil {
 		t.takeOutput()
@@ -1046,6 +1098,12 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 			t.inputLine = false
 			t.inputGuard.known = false
 			t.promptDirty = true
+			t.execPendingText = true
+			t.execPendingLiteral = true
+			t.execPendingCols = -1
+			t.execEditedAtPrompt = false
+			t.execRowEchoed = false
+			t.execSentCtrlL = false
 			t.suggestionPending = nil
 		} else if len(logical) > 0 {
 			t.noteShellInput(logical)
@@ -1095,6 +1153,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	if t.shell == nil || len(p) == 0 || t.transferHoldsInput || t.injection.holding() {
 		return false
 	}
+	t.injection.subshell = subshellInjection{}
 	t.pauseInitialization()
 	t.selection.clear()
 	t.screen.ScrollToBottom()
@@ -1116,6 +1175,9 @@ func (t *terminal) sendSecret(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		if t.injection.subshell.pending {
+			t.injection.subshell.outputSeen = false
+		}
 		t.noteShellInput(p)
 	}
 	return accepted
@@ -1167,14 +1229,36 @@ func (t *terminal) noteShellInput(p []byte) {
 	// proved at: the user's next line would otherwise be counted as typeahead
 	// too, and promptReady would never come back for this shell.
 	wasSettledClear := t.settledClearPrompt()
+	wasCleanEmpty := t.cleanEmptyPromptBeforeInput()
+	wasPending := t.execInputPending
 	prevClearOnly, prevClearPrompt := t.execInputClearOnly, t.execClearPrompt
+	prevClearNeedEcho, prevClearEchoed := t.execClearNeedEcho, t.execClearEchoed
 	t.releaseSettledInput()
-	clearPrompt, clearOnly := t.cleanPromptBeforeClear(p, wasSettledClear, prevClearOnly, prevClearPrompt)
+	wasDirty := t.promptDirty
+	prevPendingText := t.execPendingText
+	cleanStart := wasCleanEmpty || (t.folderIntegrationSeen && !t.commandActive && !t.inputLine && !wasDirty && !prevPendingText)
+	isClear := len(p) == 1 && p[0] == 12
+	noInsert := onlyNoInsertPromptKeys(p)
+	t.execSentCtrlL = isClear
+	t.updatePendingTextForInput(p, cleanStart, wasDirty, prevPendingText, noInsert)
+	clearPrompt, clearNeedEcho, clearOnly := t.cleanPromptBeforeClear(p, wasSettledClear, wasDirty, wasPending, prevClearOnly, prevClearNeedEcho, prevClearEchoed, prevClearPrompt)
+	t.screen.ResetInputSawText()
 	t.inputScreenVersion = t.screen.Version()
+	t.inputLineID, t.inputLineVersion = t.screen.LiveCursorStamp()
 	t.execInputSeq++
 	t.execInputClearOnly = clearOnly
 	t.execClearPrompt = clearPrompt
-	t.execInputPending = true
+	t.execClearNeedEcho = clearNeedEcho
+	if isClear && prevClearOnly && prevClearPrompt != "" && !clearNeedEcho {
+		t.execClearEchoed = prevClearEchoed
+	} else {
+		t.execClearEchoed = false
+	}
+	if !isClear && noInsert && wasCleanEmpty && !wasPending {
+		t.execInputPending = false
+	} else {
+		t.execInputPending = true
+	}
 	t.execInputSawText = t.screen.AtPrompt() && !t.screen.InputEmpty()
 	t.execNewPrompt = false
 	t.execCommandEnded = false
@@ -1190,6 +1274,16 @@ func (t *terminal) noteShellInput(p []byte) {
 	atPrompt := t.promptReady
 	t.promptReady, t.promptStarted = false, false
 	t.promptVersion++
+	if noInsert {
+		if cleanStart {
+			t.execEditedAtPrompt = true
+		} else if !wasDirty {
+			t.execEditedAtPrompt = false
+		}
+		t.execRowEchoed = !isClear && wasCleanEmpty && !wasPending
+		t.promptDirty = true
+		return
+	}
 	// A subsequent prompt must not discard text queued after the last Enter.
 	// Cursor movement/deletion is conservative too: only submit/interrupt clears
 	// the dirty line; a mere PS1 redraw never authorizes an automatic command.
@@ -1200,7 +1294,14 @@ func (t *terminal) noteShellInput(p []byte) {
 	for i := 0; i < len(p); i++ {
 		if !inPaste && len(p)-i >= len(pasteStart) && string(p[i:i+len(pasteStart)]) == pasteStart {
 			inPaste = true
+			if cleanStart {
+				t.execEditedAtPrompt = true
+			} else if !wasDirty {
+				t.execEditedAtPrompt = false
+			}
+			wasDirty, cleanStart = true, false
 			t.promptDirty = true
+			t.execRowEchoed = false
 			i += len(pasteStart) - 1
 			continue
 		}
@@ -1220,10 +1321,26 @@ func (t *terminal) noteShellInput(p []byte) {
 				t.submittedLines++
 			}
 			t.promptDirty, atPrompt = false, false
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, wasCleanEmpty, cleanStart = false, false, false
+			t.promptReturned = false
 		case 3:
 			t.promptDirty, t.submittedLines = false, 0
-		default:
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, wasCleanEmpty, cleanStart = false, false, false
+		case 4:
 			t.promptDirty = true
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, cleanStart = true, false
+		default:
+			if cleanStart {
+				t.execEditedAtPrompt = true
+			} else if !wasDirty {
+				t.execEditedAtPrompt = false
+			}
+			wasDirty, cleanStart = true, false
+			t.promptDirty = true
+			t.execRowEchoed = false
 		}
 	}
 }
@@ -1750,19 +1867,15 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.lastShellOutput = state.now()
 	state.recordShellOutput(session, data)
 	state.appendTerminalOutputLog(t, data)
+	beforeID, beforeVer := t.screen.LiveCursorStamp()
+	t.execPromptReadyChunk = false
 	t.writeRemote(data, state.now())
-	// Unrelated output (such as a window-title OSC) must never clear
-	// execInputPending while user typing may still be unechoed. Only an
-	// observed non-empty -> empty transition on the active prompt line proves
-	// an erase/clear was actually consumed by the line editor.
-	if t.execInputPending && t.screen.AtPrompt() {
-		if !t.screen.InputEmpty() {
-			t.execInputSawText = true
-		} else if t.execInputSawText {
-			t.execInputPending = false
-			t.execInputSawText = false
-		}
-	}
+	// Unrelated output (such as a window-title OSC or BEL) must never clear
+	// execInputPending or execPendingText while user input may still be
+	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
+	// token-bound OSC 133 prompt acknowledgement may settle pending input.
+	afterID, afterVer := t.screen.LiveCursorStamp()
+	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
@@ -1777,6 +1890,9 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.login.output(state.now())
 	if t.injection.phase == injectionWaiting {
 		t.injection.lastOutput, t.injection.outputSeen = state.now(), true
+	}
+	if t.injection.subshell.pending {
+		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
 	}
 	state.goLive(session)
 }
@@ -1868,6 +1984,14 @@ func (state *State) connectionInUse(session *Session) bool {
 	if session.files != nil {
 		return true
 	}
+	return state.fileWindowInUse(session)
+}
+
+// fileWindowInUse reports whether a file window or file tab of its own still
+// works over the session's connection. It is a separate surface, so the terminal
+// tab is what keeps its connection alive. The docked file panel does not count:
+// it lives inside the terminal tab and goes whenever that tab does.
+func (state *State) fileWindowInUse(session *Session) bool {
 	w := state.sftpWindows[session.ID]
 	return w != nil && !w.closed
 }
