@@ -113,12 +113,13 @@ type terminalInjection struct {
 	// lateEcho marks a window reopened by a recognized echo, so its own failure
 	// gives up instead of looking for an echo that will not come again.
 	lateEcho bool
-	// nushellDetected marks a hidden window that saw a Nushell error for the
-	// injected script, so it settles after injectionQuiet instead of waiting out
-	// the full injectionTimeout.
-	nushellDetected bool
-	buf             []byte
-	queued          [][]byte
+	// rejectedShell is the family of a shell that rejected the injected script
+	// in the hidden window (a nushell or fish started from a POSIX login
+	// profile), so the window settles after injectionQuiet instead of waiting out
+	// the full injectionTimeout. It is Unknown when nothing was rejected.
+	rejectedShell shellkind.Kind
+	buf           []byte
+	queued        [][]byte
 
 	since      time.Duration // when the shell opened
 	lastOutput time.Duration // when it last wrote while this was waiting
@@ -312,7 +313,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		}
 		state.beginInjection(session)
 	case injectionSuppressing:
-		if injection.nushellDetected && now-injection.lastOutput >= injectionQuiet {
+		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
 			injection.echoTag = nil
 			injection.lateEcho = false
 			state.failInjection(session)
@@ -381,7 +382,7 @@ func (state *State) beginInjection(session *Session) {
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
 	injection.buf = injection.buf[:0]
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
@@ -398,7 +399,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 	t := session.term
 	injection := &t.injection
 	injection.buf = append(injection.buf, data...)
-	if injection.nushellDetected && len(data) > 0 {
+	if injection.rejectedShell != shellkind.Unknown && len(data) > 0 {
 		injection.lastOutput = state.now()
 	}
 	if index := bytes.Index(injection.buf, injection.marker); index >= 0 {
@@ -422,7 +423,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// The echo arrived, however late: the shell is integrated after all.
 		injection.echoTag = nil
 		injection.lateEcho = false
-		injection.nushellDetected = false
+		injection.rejectedShell = shellkind.Unknown
 		if injection.subshellActive {
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
@@ -443,11 +444,13 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		t.flushInjectionInput()
 		return rest, true
 	}
-	if injection.probe.kind != shellkind.PowerShell && !injection.nushellDetected && outputShowsNushellError(injection.buf) {
-		injection.nushellDetected = true
-		injection.lastOutput = state.now()
-		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
-			setter.SetKind(shellkind.Nushell)
+	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
+		if kind, ok := outputShowsUnsupportedShellError(injection.buf); ok {
+			injection.rejectedShell = kind
+			injection.lastOutput = state.now()
+			if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+				setter.SetKind(kind)
+			}
 		}
 	}
 	if len(injection.buf) > injectionBufferLimit {
@@ -463,8 +466,24 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
-func outputShowsNushellError(data []byte) bool {
-	return bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::"))
+// outputShowsUnsupportedShellError reports the shell family that rejected the
+// injected script in the hidden window, if the output is its parse error. A
+// login profile that starts one of these shells interactively ("exec nu" or
+// "exec fish" in .bashrc) leaves the non-interactive probe seeing POSIX, so the
+// POSIX activation line is typed into it and rejected. Nushell prints stable
+// parser error codes. Fish prefixes every parse error with its program name
+// ("fish:"), which is not translated even though the message after it is;
+// inside the hidden window only the injected line's echo and the shell's own
+// response to it arrive, and the echo cannot contain "fish: ", so fish is found
+// on any locale.
+func outputShowsUnsupportedShellError(data []byte) (shellkind.Kind, bool) {
+	switch {
+	case bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::")):
+		return shellkind.Nushell, true
+	case bytes.Contains(data, []byte("fish: ")):
+		return shellkind.Fish, true
+	}
+	return shellkind.Unknown, false
 }
 
 // catchLateEcho recognizes the activation line's echo in a failed window's
@@ -501,7 +520,7 @@ func (state *State) failInjection(session *Session) {
 	subshell := injection.subshellActive
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
 	injection.subshellActive = false
 	// The first failure keeps looking for the activation line's echo: a link
 	// that stalled past the deadline delivers it later. A window reopened by
@@ -556,7 +575,7 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 			}
 		case injectionSuppressing:
 			deadline := injection.started + injectionTimeout
-			if injection.nushellDetected {
+			if injection.rejectedShell != shellkind.Unknown {
 				deadline = min(deadline, injection.lastOutput+injectionQuiet)
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))
