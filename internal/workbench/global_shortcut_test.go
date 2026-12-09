@@ -370,6 +370,16 @@ func TestGlobalShortcutStartupAndResumeErrorsAreSurfaced(t *testing.T) {
 	state := newTestState(t, opts)
 	showShortcutSettings(state)
 
+	// Startup ErrUnsupported records the Settings explanation without queueing
+	// an intrusive error toast on every launch.
+	state.NoteGlobalShortcutError(app.ErrUnsupported)
+	if state.globalToggleError != state.messages.ShortcutsGlobalUnsupported {
+		t.Fatalf("startup unsupported error = %q, want %q", state.globalToggleError, state.messages.ShortcutsGlobalUnsupported)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("startup ErrUnsupported should not queue an error toast: %+v", state.fileNotices.items)
+	}
+
 	// Startup failure surfaces notice/status and shows the error on the Settings row.
 	state.NoteGlobalShortcutError(errors.New("already in use"))
 	if !strings.Contains(state.status, "already in use") {
