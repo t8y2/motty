@@ -761,7 +761,10 @@ func (w *sftpWindow) click(id gfx.ID) {
 	}
 	if w.externalConflict != 0 {
 		if id == hitSFTPWindowExternalReplace {
-			w.owner.replaceOverConflict(w.externalConflict)
+			if problem := w.owner.replaceOverConflict(w.externalConflict); problem != "" {
+				w.owner.fileOpenNotice(w, w.owner.messages.Tools.ExtEditConflictTitle, problem, components.ToastWarning)
+				return
+			}
 			w.externalConflict = 0
 		}
 		if id == hitSFTPWindowExternalKeep {

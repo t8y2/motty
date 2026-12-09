@@ -1311,6 +1311,7 @@ type ToolsMessages struct {
 	ExtEditConflictTitle              string
 	ExtEditConflictDescriptionFmt     string
 	ExtEditReplace                    string
+	ExtEditReplaceBusy                string
 	HostViewList                      string
 	HostViewGrid                      string
 	HostViewTree                      string

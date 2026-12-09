@@ -421,6 +421,13 @@ func TestSFTPWindowExternalEditorConflictAndCloseStayInOrigin(t *testing.T) {
 	if w.externalConflict == 0 || state.modal != modalNone {
 		t.Fatal("conflict appeared outside its native window")
 	}
+	next := "/home/test/docs/guide.md"
+	state.openNextExternalEdit(&w.session, w.view, []string{next})
+	w.click(hitSFTPWindowExternalReplace)
+	if w.externalConflict != edit.id || len(w.notices.items) == 0 || w.notices.items[len(w.notices.items)-1].detail == "" {
+		t.Fatal("a busy reader dismissed the detached conflict or gave no feedback")
+	}
+	dualWait(t, state, w, view, func() bool { return state.editForRemote(w.session.ID, next) != nil })
 	button := dualHit(t, view, hitSFTPWindowExternalReplace)
 	view.Click(button.X+10, button.Y+10)
 	dualWait(t, state, w, view, func() bool { return remoteText(remote, "/home/test/notes.txt") == "my edited content" && !edit.saving })

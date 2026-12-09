@@ -3379,6 +3379,7 @@ var traditionalTools = ToolsMessages{
 	ExtEditConflictTitle:              "伺服器上的檔案已改變",
 	ExtEditConflictDescriptionFmt:     "%s 在你開啟之後又在伺服器上被改動。要用你的版本取代伺服器上的嗎？",
 	ExtEditReplace:                    "取代",
+	ExtEditReplaceBusy:                "正在開啟其他檔案。請等檔案開啟後再按「取代」。",
 	HostViewList:                      "清單檢視",
 	HostViewGrid:                      "卡片檢視",
 	HostViewTree:                      "群組樹",

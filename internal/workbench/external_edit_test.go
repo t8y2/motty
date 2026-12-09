@@ -191,6 +191,50 @@ func TestAFileThatChangedOnTheServerIsNotReplacedUnasked(t *testing.T) {
 	waitFor(t, state, func() bool { return remoteText(remote, "/home/test/notes.txt") == "mine again\n" })
 }
 
+func TestExternalEditConflictWaitsForTheNextFileInTheBatch(t *testing.T) {
+	state, session, remote, _ := externalEditSetup(t)
+	view := session.files
+	first, next := "/home/test/notes.txt", "/home/test/docs/guide.md"
+	state.openNextExternalEdit(session, view, []string{first, next})
+	// Deliver the first file and leave the second read pending in the UI.
+	timer := time.NewTimer(waitBudget())
+	defer timer.Stop()
+	for state.editForRemote(session.ID, first) == nil {
+		select {
+		case result := <-view.worker.Results():
+			state.externalEditResult(session, view, result)
+		case <-timer.C:
+			t.Fatal("the first file did not open")
+		}
+	}
+	if !state.edits.opening.active || state.edits.opening.remote != next {
+		t.Fatal("the second file should still be opening")
+	}
+
+	edit := state.editForRemote(session.ID, first)
+	if err := os.WriteFile(edit.local, []byte("local changes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	remote.files[first] = []byte("remote changes")
+	remote.mu.Unlock()
+	edit.saving = true
+	state.externalEditResult(session, view, sftpclient.Result{
+		Operation: sftpclient.OperationSaveText, Path: first, Err: sftpclient.ErrRemoteChanged,
+	})
+	state.askExternalConflict()
+	state.Click(hitFormSubmit)
+	if state.modal != modalForm || state.form.dialogError == "" || !edit.conflicted || !edit.asking {
+		t.Fatalf("Replace during the batch should keep the conflict visible with feedback: modal=%v, error=%q", state.modal, state.form.dialogError)
+	}
+	if got := remoteText(remote, first); got != "remote changes" {
+		t.Fatalf("remote file changed while the reader was occupied: %q", got)
+	}
+	waitFor(t, state, func() bool { return state.editForRemote(session.ID, next) != nil })
+	state.Click(hitFormSubmit)
+	waitFor(t, state, func() bool { return remoteText(remote, first) == "local changes" })
+}
+
 func TestAFileTheSystemWouldRunIsNotOpenedAsAnEdit(t *testing.T) {
 	state, session, _, opened := externalEditSetup(t)
 	opened.err = fmt.Errorf("%w: notes.txt", app.ErrExecutablePath)

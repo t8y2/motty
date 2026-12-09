@@ -857,8 +857,7 @@ func (state *State) askExternalConflict() {
 			title: m.ExtEditConflictTitle, description: fmt.Sprintf(m.ExtEditConflictDescriptionFmt, edit.name),
 			submit: m.ExtEditReplace, danger: true,
 			run: func(state *State, _ *formDialog) string {
-				state.replaceOverConflict(id)
-				return ""
+				return state.replaceOverConflict(id)
 			},
 			cancel: func(state *State) { state.keepAfterConflict(id) },
 		})
@@ -886,18 +885,23 @@ func (state *State) openExternalEditRead(worker *sftpclient.Worker, edit *extern
 	return worker.OpenText(edit.remote)
 }
 
-func (state *State) replaceOverConflict(id uint32) {
+func (state *State) replaceOverConflict(id uint32) string {
 	edit := state.editByID(id)
 	if edit == nil {
-		return
+		return ""
 	}
 	session, ok := state.sessionByIDPointer(edit.session)
 	if edit.origin != nil {
 		session, ok = &edit.origin.session, !edit.origin.closed
 	}
-	if !ok || session.files == nil || session.files.worker == nil || !state.externalEditReady() || !state.openExternalEditRead(session.files.worker, edit) {
-		state.keepAfterConflict(id)
-		return
+	if !ok || session.files == nil || session.files.worker == nil {
+		return state.messages.SFTPUnavailable
+	}
+	if !state.externalEditReady() {
+		return state.messages.Tools.ExtEditReplaceBusy
+	}
+	if !state.openExternalEditRead(session.files.worker, edit) {
+		return state.messages.SFTPUnavailable
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, id
 	state.edits.opening.refresh = 0
@@ -908,6 +912,7 @@ func (state *State) replaceOverConflict(id uint32) {
 	if info, err := os.Stat(edit.local); err == nil {
 		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
 	}
+	return ""
 }
 
 // dropExternalEdits ends the edits of a session (all of them for 0) and removes
