@@ -28,6 +28,7 @@ type directTestConn struct {
 	*fakeConn
 	mu               sync.Mutex
 	probeCmd         string
+	probeOut         string
 	probeFails       bool
 	agentUnavailable bool
 	inputCmd         string
@@ -49,7 +50,11 @@ func (conn *directTestConn) ExecAgentForwarded(ctx context.Context, command stri
 	if conn.probeFails {
 		return sshconn.ExecResult{ExitCode: 1}, nil
 	}
-	return sshconn.ExecResult{Stdout: []byte("motty-direct-ok\n")}, nil
+	out := conn.probeOut
+	if out == "" {
+		out = "motty-direct-ssh\nmotty-direct-rsync\nmotty-direct-tar\n"
+	}
+	return sshconn.ExecResult{Stdout: []byte(out)}, nil
 }
 
 func (conn *directTestConn) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
@@ -168,8 +173,11 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	runner.mu.Lock()
 	probe, input, stream, records := runner.probeCmd, runner.inputCmd, runner.streamCmd, runner.records
 	runner.mu.Unlock()
-	if !strings.Contains(probe, "command -v bash") {
+	if !strings.Contains(probe, "command -v ssh") || !strings.Contains(probe, "command -v rsync") || !strings.Contains(probe, "command -v tar") {
 		t.Fatalf("probe = %q", probe)
+	}
+	if strings.Contains(probe, "command -v bash") {
+		t.Fatalf("probe must not require bash: %q", probe)
 	}
 	if !strings.Contains(input, "mktemp") || !strings.Contains(records, "staging.example.com ") {
 		t.Fatalf("host-key install: cmd %q records %q", input, records)
@@ -177,13 +185,22 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	if !strings.Contains(records, revokedLine) {
 		t.Fatalf("the revoked record did not travel to the source: %q", records)
 	}
-	if !strings.Contains(stream, "rsync -a") || !strings.Contains(stream, "deploy@staging.example.com:") ||
+	if !strings.HasPrefix(stream, "sh -c ") {
+		t.Fatalf("direct script must run via POSIX sh -c: %q", stream)
+	}
+	if !strings.Contains(stream, "rsync -s -a") || !strings.Contains(stream, "deploy@staging.example.com:/home/test") ||
 		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
 		t.Fatalf("rsync command = %q", stream)
 	}
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -xf -") {
+		t.Fatalf("script should include tar fallback branch: %q", stream)
+	}
+	if strings.Contains(stream, "PIPESTATUS") {
+		t.Fatalf("script must not rely on bash PIPESTATUS: %q", stream)
+	}
 	// The batch refuses a taken top-level name before rsync runs, the way the
 	// relayed ExistingFail route does. (The script is quoted once more for
-	// bash, so only the unquoted fragments can be matched here.)
+	// sh -c, so only the unquoted fragments can be matched here.)
 	if !strings.Contains(stream, "test ! -e") || !strings.Contains(stream, "motty-direct-exists") {
 		t.Fatalf("the script misses the existence probe: %q", stream)
 	}
@@ -199,6 +216,94 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	}
 	if len(sourceView.outgoingCopies) != 0 || len(state.directCopies) != 0 {
 		t.Fatalf("leases outlived the copy: outgoing %+v fallbacks %d", sourceView.outgoingCopies, len(state.directCopies))
+	}
+}
+
+// A minimal source server without bash or rsync must still copy directly over
+// tar+ssh instead of failing with ErrDirectUnsupported and falling back to the
+// slow client relay.
+func TestSFTPDirectCopyUsesTarWhenBashAndRsyncAreAbsent(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{
+		fakeConn: world.conns[0],
+		probeOut: "motty-direct-ssh\nmotty-direct-tar\n",
+	}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	snapshot := destView.transfers[0]
+	if snapshot.Operation != sftpclient.OperationDirectCopy || snapshot.FilesDone != 1 ||
+		snapshot.FilesTotal != 1 || snapshot.BytesDone != 11 || snapshot.BytesTotal != 11 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	runner.mu.Lock()
+	stream := runner.streamCmd
+	runner.mu.Unlock()
+	if !strings.HasPrefix(stream, "sh -c ") {
+		t.Fatalf("tar direct script must run via POSIX sh -c: %q", stream)
+	}
+	if strings.Contains(stream, "rsync") {
+		t.Fatalf("tar-only source must not emit rsync branch: %q", stream)
+	}
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "./notes.txt") || !strings.Contains(stream, "tar -xf -") {
+		t.Fatalf("tar command missing expected parts: %q", stream)
+	}
+	destRemote.mu.Lock()
+	_, relayed := destRemote.files["/home/test/notes.txt"]
+	destRemote.mu.Unlock()
+	if relayed {
+		t.Fatal("the tar direct copy fell back to the relayed path")
+	}
+}
+
+// When the destination lacks any matching transfer tool, direct copy reports
+// ErrDirectUnsupported and falls back cleanly to the relayed route.
+func TestSFTPDirectCopyFallsBackWhenDestinationLacksTools(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{
+		fakeConn:  world.conns[0],
+		probeOut:  "motty-direct-ssh\nmotty-direct-tar\n",
+		streamOut: []string{"motty-direct-no-tool"},
+		streamErr: errors.New("Process exited with status 1"),
+	}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationDirectCopy && snapshot.State == sftpclient.TransferFailed &&
+				strings.Contains(snapshot.Error, sftpclient.ErrDirectUnsupported.Error()) {
+				return true
+			}
+		}
+		return false
+	})
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationRemoteCopy && snapshot.State == sftpclient.TransferCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	destRemote.mu.Lock()
+	body := string(destRemote.files["/home/test/notes.txt"])
+	destRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("fallback file = %q", body)
 	}
 }
 
@@ -367,6 +472,10 @@ func TestParseRsyncProgress(t *testing.T) {
 	if !ok || progress.BytesDone != 4096 || progress.BytesTotal != 4096 || progress.FilesDone != 8 || progress.FilesTotal != 8 {
 		t.Fatalf("final progress = %+v, %t", progress, ok)
 	}
+	progress, ok = parseRsyncProgress("1,048,576 100% 50.00MB/s 0:00:00 (xfr#1, to-chk=0/1)")
+	if !ok || progress.BytesDone != 1048576 || progress.BytesTotal != 1048576 || progress.FilesDone != 1 || progress.FilesTotal != 1 {
+		t.Fatalf("comma progress = %+v, %t", progress, ok)
+	}
 	if _, ok := parseRsyncProgress("sending incremental file list"); ok {
 		t.Fatal("a banner is not progress")
 	}
@@ -417,5 +526,138 @@ func TestDirectExistChecksRunUnderARealShell(t *testing.T) {
 				t.Errorf("%s: directExistChecks(%q) exited %d, want %d", shell, check.paths, code, check.want)
 			}
 		}
+	}
+}
+
+// TestDirectCopyScriptExecutesUnderRealPOSIXShell runs the generated POSIX sh
+// script end-to-end under /bin/sh using a local ssh shim that executes the
+// destination command locally. It verifies that tar-over-ssh copies files with
+// spaces, leading dashes, and nested directories without bash or rsync, refuses
+// existing targets, cleans up temporary files, and preserves non-zero rsync
+// exit codes without bash's PIPESTATUS.
+func TestDirectCopyScriptExecutesUnderRealPOSIXShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh integration test runs on Unix")
+	}
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar not available")
+	}
+
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "src dir")
+	dstDir := filepath.Join(root, "dst dir")
+	fakeBin := filepath.Join(root, "bin")
+	for _, dir := range []string{srcDir, filepath.Join(srcDir, "sub dir"), dstDir, fakeBin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "my file.txt"), []byte("hello space"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "-dash.txt"), []byte("leading dash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "sub dir", "nested.txt"), []byte("deep content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local ssh shim: skips options until "--", skips target, then runs the
+	// remote command string via /bin/sh -c with stdin attached.
+	sshShim := `#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--" ]; then
+    shift
+    break
+  fi
+  shift
+done
+shift
+exec /bin/sh -c "$1"
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "ssh"), []byte(sshShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. tar-only transfer (no rsync, no bash) succeeds and cleans up temp files.
+	knownHosts := filepath.Join(root, ".motty-known_hosts.tar")
+	if err := os.WriteFile(knownHosts, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := directCopyPlan{
+		sourceDir: srcDir,
+		sources: []string{
+			filepath.Join(srcDir, "my file.txt"),
+			filepath.Join(srcDir, "-dash.txt"),
+			filepath.Join(srcDir, "sub dir"),
+		},
+		target: "deploy@staging.example.com",
+		port:   22,
+	}
+	script := plan.buildScript(dstDir, knownHosts, directSourceCaps{ssh: true, tar: true})
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tar direct copy failed: %v\noutput:\n%s", err, out)
+	}
+	for rel, want := range map[string]string{
+		"my file.txt":        "hello space",
+		"-dash.txt":          "leading dash",
+		"sub dir/nested.txt": "deep content",
+	} {
+		got, err := os.ReadFile(filepath.Join(dstDir, rel))
+		if err != nil {
+			t.Fatalf("read copied %s: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	if _, err := os.Stat(knownHosts); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("known_hosts temp file was not removed: %v", err)
+	}
+	if _, err := os.Stat(knownHosts + ".rc"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("status temp file was not removed: %v", err)
+	}
+
+	// 2. Re-running against the now-populated destination reports motty-direct-exists.
+	knownHosts2 := filepath.Join(root, ".motty-known_hosts.conflict")
+	if err := os.WriteFile(knownHosts2, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script2 := plan.buildScript(dstDir, knownHosts2, directSourceCaps{ssh: true, tar: true})
+	cmd2 := exec.Command("/bin/sh", "-c", script2)
+	cmd2.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	out2, err2 := cmd2.CombinedOutput()
+	if err2 == nil || !strings.Contains(string(out2), "motty-direct-exists") {
+		t.Fatalf("expected conflict marker and non-zero exit, got err=%v out=%q", err2, out2)
+	}
+
+	// 3. Non-zero rsync exit code survives the pipe to tr without bash PIPESTATUS.
+	rsyncShim := `#!/bin/sh
+printf '1024 50%% 0:00:01 1.00kB/s (xfr#1, to-chk=1/2)\r'
+exit 23
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "rsync"), []byte(rsyncShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dstDir3 := filepath.Join(root, "dst3")
+	if err := os.MkdirAll(dstDir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	knownHosts3 := filepath.Join(root, ".motty-known_hosts.rsync")
+	if err := os.WriteFile(knownHosts3, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script3 := plan.buildScript(dstDir3, knownHosts3, directSourceCaps{ssh: true, rsync: true, tar: true})
+	cmd3 := exec.Command("/bin/sh", "-c", script3)
+	cmd3.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	out3, err3 := cmd3.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err3, &exitErr) || exitErr.ExitCode() != 23 {
+		t.Fatalf("rsync exit code = %v (out=%q), want exit 23", err3, out3)
+	}
+	if !strings.Contains(string(out3), "(xfr#1, to-chk=1/2)") {
+		t.Fatalf("rsync progress line was lost through tr: %q", out3)
 	}
 }

@@ -482,10 +482,14 @@ type Conn struct {
 
 	// agentClient is the local ssh-agent, dialed once for authentication;
 	// agentForwardClient is the client whose "auth-agent@openssh.com" channels
-	// are already being served, each over its own link to the agent.
-	agentmu            sync.Mutex
-	agentClient        agent.ExtendedAgent
-	agentForwardClient *ssh.Client
+	// are already being served, each over its own link to the agent;
+	// agentForwardAccepted records a client whose server already accepted
+	// auth-agent-req@openssh.com once (OpenSSH sshd rejects repeat requests on
+	// the same connection while keeping SSH_AUTH_SOCK active for every session).
+	agentmu              sync.Mutex
+	agentClient          agent.ExtendedAgent
+	agentForwardClient   *ssh.Client
+	agentForwardAccepted *ssh.Client
 
 	// A connection can carry several tabs (see Share). The Conn that dialed is
 	// the owner: it holds the client and the goroutine, and lives on, retired,

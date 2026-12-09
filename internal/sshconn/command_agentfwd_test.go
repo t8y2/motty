@@ -90,3 +90,35 @@ func TestExecAgentForwardedFailsWhenServerRefuses(t *testing.T) {
 		t.Fatal("agent-forwarded exec must fail when the server refuses the request")
 	}
 }
+
+// OpenSSH sshd only accepts auth-agent-req@openssh.com once per connection and
+// rejects subsequent requests while keeping SSH_AUTH_SOCK active for every
+// session. A probe followed by a streamed transfer must still succeed.
+func TestExecAgentForwardedToleratesRepeatRefusalAfterAcceptance(t *testing.T) {
+	startTestAgent(t, "once-per-conn@e2e")
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.agentForward = true
+		server.agentForwardOnce = true
+		server.command = func(command string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte(command + " ok\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	if _, err := harness.conn.ExecAgentForwarded(context.Background(), "probe", 4096); err != nil {
+		t.Fatalf("first agent-forwarded exec: %v", err)
+	}
+	var lines []string
+	if err := harness.conn.StreamCommandAgentForwarded(context.Background(), "transfer", 1024, func(line []byte) bool {
+		lines = append(lines, string(line))
+		return true
+	}); err != nil {
+		t.Fatalf("second agent-forwarded command must tolerate OpenSSH repeat refusal: %v", err)
+	}
+	if len(lines) != 1 || lines[0] != "transfer ok\n" {
+		t.Fatalf("streamed lines: %q", lines)
+	}
+}
