@@ -1925,7 +1925,7 @@ var englishAISettings = AISettingsMessages{
 
 	ModelFilterAll:       "All",
 	ModelFilterEnabled:   "Enabled",
-	ModelSortLabel:       "Sort models:",
+	ModelSortLabel:       "Sort models",
 	ModelSortDefault:     "Default",
 	ModelSortLatencyAsc:  "Fastest",
 	ModelSortLatencyDesc: "Slowest",

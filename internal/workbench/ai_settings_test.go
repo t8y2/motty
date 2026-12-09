@@ -1739,10 +1739,10 @@ func TestAIModelInUseFilter(t *testing.T) {
 
 // TestAIModelFilterAndSortLayout verifies that the model filter choice and the
 // sort select never overlap or leave the settings workspace, and that neither is
-// squeezed away, at every window width in both languages. When the card is too
+// squeezed away, at every tested width and language. When the card is too
 // narrow for both on one row the sort select moves to the row below.
 func TestAIModelFilterAndSortLayout(t *testing.T) {
-	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.TraditionalChinese, i18n.English} {
 		world := newSettingsWorld(t, newLister("gpt-4o", "gpt-4o-mini"))
 		state := world.state
 		state.setLanguage(language)
@@ -1750,20 +1750,40 @@ func TestAIModelFilterAndSortLayout(t *testing.T) {
 		state.Click(hitAISetFetchModels)
 		pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
 		m := state.messages.AISettings
+		wantSortLabel := "模型排序"
+		if language == i18n.English {
+			wantSortLabel = "Sort models"
+		}
 
 		for _, winWidth := range []float32{800, 960, 1024, 1200, 1400} {
 			var canvas gfx.Canvas
 			state.Paint(&canvas, gfx.Size{Width: winWidth, Height: 900})
 			workspace := state.settingsWorkspaceBounds(gfx.Rect{Width: winWidth, Height: 900})
+			if !slices.ContainsFunc(canvas.Texts(), func(painted gfx.Text) bool { return painted.Value == wantSortLabel }) {
+				t.Errorf("[%v w=%.0f] sort text %q is missing", language, winWidth, wantSortLabel)
+			}
 
 			var filterRight, filterY, sortLeft, sortRight, sortY float32 = 0, -1, 0, 0, -1
+			var sortLabels, sortControls int
 			for _, hit := range canvas.Hits() {
 				switch {
 				case hit.Role == gfx.RoleRadio && strings.HasPrefix(hit.Label, m.ModelFilterAll):
 					filterY = hit.Bounds.Y
-				case hit.Role == gfx.RoleCombobox && hit.Label == m.ModelSortLabel:
+				case hit.ID == hitAISetModelSort && hit.IsLabel:
+					sortLabels++
+					if hit.Label != wantSortLabel {
+						t.Errorf("[%v w=%.0f] sort label = %q, want %q", language, winWidth, hit.Label, wantSortLabel)
+					}
+				case hit.ID == hitAISetModelSort && hit.Role == gfx.RoleCombobox:
+					sortControls++
+					if hit.Label != wantSortLabel {
+						t.Errorf("[%v w=%.0f] sort combobox name = %q, want %q", language, winWidth, hit.Label, wantSortLabel)
+					}
 					sortLeft, sortRight, sortY = hit.Bounds.X, hit.Bounds.X+hit.Bounds.Width, hit.Bounds.Y
 				}
+			}
+			if sortLabels != 1 || sortControls != 1 {
+				t.Fatalf("[%v w=%.0f] expected one sort control and its associated label, got %d controls and %d labels", language, winWidth, sortControls, sortLabels)
 			}
 			if filterY < 0 || sortY < 0 {
 				t.Fatalf("[%v w=%.0f] filter or sort control not found (filterY=%.1f, sortY=%.1f)", language, winWidth, filterY, sortY)

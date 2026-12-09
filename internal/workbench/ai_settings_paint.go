@@ -27,6 +27,8 @@ const (
 	aiAddRowHeight         = float32(58)
 )
 
+var hitAISetModelSort = tree.ID(aiSettingsHits, "ai-set-model-sort")
+
 // The roots name the controls of the assistant's dialogs in the window's Tree.
 // A dialog's choices are declared in a Page of its own, so a click and the arrow
 // keys reach the choice the way they reach one on the settings page.
@@ -504,8 +506,9 @@ func (state *State) paintAIModels(page *settingsPage) {
 			}
 			declareSort := func() {
 				ui.Row(c).Gap(sortLabelGap).Items(ui.Center).Children(func() {
-					ui.Text(c, m.ModelSortLabel).FontSize(metrics.FontSizeM).Color(pal.muted).Shrink(0)
-					sortSel := ui.Select(page.c, &cfg.modelSort, sortChoices, sortName).
+					ui.Text(c, m.ModelSortLabel).FontSize(metrics.FontSizeM).Color(pal.muted).Shrink(0).
+						LabelFor(hitAISetModelSort)
+					sortSel := ui.Select(page.c, &cfg.modelSort, sortChoices, sortName, ui.WithID(hitAISetModelSort)).
 						Label(m.ModelSortLabel).Width(sortWidth)
 					if sortSel.Changed() {
 						state.aiSettingsChanged()
@@ -627,12 +630,9 @@ func (state *State) paintAIModels(page *settingsPage) {
 						if active {
 							label = m.ModelDefault
 						}
-						ui.Row(c).Size(modelActionWidth, modelActionHeight).Center().
-							Background(pal.accent).Radius(metrics.RadiusControl).
-							HitWith(hitAISetModelUse.At(row), label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: active, Selected: true}).
-							Tooltip(m.ModelDefault).Children(func() {
-							ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(pal.onAccent)
-						})
+						page.button(hitAISetModelUse.At(row), label, aiButtonPrimary, active).
+							HitWith(hitAISetModelUse.At(row), label, gfx.HitOptions{Role: gfx.RoleButton, Selected: true}).
+							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelDefault)
 					} else {
 						page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false).
 							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelUse)

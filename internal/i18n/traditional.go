@@ -1925,7 +1925,7 @@ var traditionalAISettings = AISettingsMessages{
 
 	ModelFilterAll:       "全部",
 	ModelFilterEnabled:   "已啟用",
-	ModelSortLabel:       "模型排序：",
+	ModelSortLabel:       "模型排序",
 	ModelSortDefault:     "預設",
 	ModelSortLatencyAsc:  "最快",
 	ModelSortLatencyDesc: "最慢",
