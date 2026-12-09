@@ -36,9 +36,9 @@ import (
 // reads what the application saved (the hosts, the vault, the trusted host keys,
 // the note library) and works on the hosts the user opened to agents, over
 // connections of its own. It never writes the application's files except the
-// audit log and, under full access, the note records and the Markdown files the
-// user already linked as notes. It never asks a person anything, and ends with
-// its client.
+// audit log and, under full access, the note records, the Markdown files the
+// user already linked as notes, and the saved host and group records. It never
+// asks a person anything, and ends with its client.
 
 const (
 	// agentModeSetting is the stdio access level in ai.db: observe, ask, or
@@ -147,7 +147,7 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	}
 	// Only the separately confirmed full-access mode skips approvals. In other
 	// modes nothing can approve a call, so policy requests remain refusals.
-	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true}
+	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true}
 	server, err := mcp.NewStdio(mcp.Config{
 		Tools:        backend.currentAccess().tools(),
 		Dispatch:     backend.dispatch(agentGate, log),
@@ -256,6 +256,7 @@ type agentBackend struct {
 	transferRootError error
 	auditLog          *store.Store
 	notes             *headlessNotes
+	hosts             *headlessHosts
 
 	// access is the level and transfer directories, read from ai.db before
 	// every call and whenever it changes (agent_access.go). accessMu
@@ -303,6 +304,7 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 		commandRoots:      roots,
 		transferRootError: rootError,
 		notes:             newHeadlessNotes(options.StatePath),
+		hosts:             newHeadlessHosts(options.StatePath),
 	}
 	initial := make(map[string]bool, len(catalog.agentHosts))
 	for _, host := range catalog.hosts {
@@ -570,6 +572,7 @@ func (b *agentBackend) Close() {
 	b.transferCancel()
 	b.transferGroup.Wait()
 	b.notes.Close()
+	b.hosts.Close()
 	for _, job := range jobs {
 		job.cancel()
 	}
@@ -1063,6 +1066,26 @@ func (b *agentBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (stri
 	return b.notes.Edit(a)
 }
 
+// QueryHosts and EditHost serve the saved host catalog without a window. Reading
+// opens the store read-only; an edit is a compare-and-swap against the records
+// another process may have changed, and never writes a secret.
+func (b *agentBackend) QueryHosts(ctx context.Context, a tools.HostQueryArgs) (string, error) {
+	return b.hosts.Query(a)
+}
+
+func (b *agentBackend) EditHost(ctx context.Context, a tools.HostEditArgs) (string, error) {
+	return b.hosts.Edit(a, b.hostConnected)
+}
+
+// hostConnected reports whether this server has an open connection to a catalog
+// host, which makes deleting it unsafe while a call may be using it.
+func (b *agentBackend) hostConnected(catalogID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, connected := b.entries[catalogID]
+	return connected
+}
+
 // dispatch runs each call through agentGate at the access level read just
 // before it, and audits it. A level that cannot be read refuses the call.
 func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(context.Context, string, []byte) gate.Result {
@@ -1095,6 +1118,7 @@ func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(conte
 // and how it ended. Never the output.
 func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
 	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
+	isHost := name == tools.NameHostQuery || name == tools.NameHostEdit
 	var call struct {
 		Session    string   `json:"session"`
 		Sessions   []string `json:"sessions"`
@@ -1137,7 +1161,7 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 			hostIDs, labels = append(hostIDs, id), append(labels, id)
 		}
 	}
-	if len(ids) == 0 && !isNote && name != tools.NameListSessions && name != tools.NameListHosts {
+	if len(ids) == 0 && !isNote && !isHost && name != tools.NameListSessions && name != tools.NameListHosts {
 		if host, err := b.resolve(""); err == nil { // the only host there is
 			hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
 		}
@@ -1168,6 +1192,10 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}
 		summary = noteAuditSummary(name, raw)
+	}
+	if isHost {
+		hostIDs, labels = nil, []string{"catalog"}
+		summary = hostAuditSummary(name, raw)
 	}
 	_ = log.RecordAudit(store.AuditEntry{
 		HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),
@@ -1209,4 +1237,38 @@ func noteAuditSummary(name string, raw []byte) string {
 		return strings.Join(parts, " ")
 	}
 	return ""
+}
+
+// hostAuditSummary names what a host catalog call was about, never an address or
+// a secret.
+func hostAuditSummary(name string, raw []byte) string {
+	if name == tools.NameHostQuery {
+		a, err := tools.DecodeHostQuery(raw)
+		if err != nil {
+			return ""
+		}
+		parts := []string{a.Action}
+		if a.ID != "" {
+			parts = append(parts, a.ID)
+		}
+		if a.Query != "" {
+			parts = append(parts, a.Query)
+		}
+		return strings.Join(parts, " ")
+	}
+	a, err := tools.DecodeHostEdit(raw)
+	if err != nil {
+		return ""
+	}
+	parts := []string{a.Action}
+	if a.HostID != "" {
+		parts = append(parts, a.HostID)
+	}
+	if a.Name != nil {
+		parts = append(parts, *a.Name)
+	}
+	if a.Label != nil {
+		parts = append(parts, *a.Label)
+	}
+	return strings.Join(parts, " ")
 }

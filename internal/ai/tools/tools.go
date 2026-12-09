@@ -25,6 +25,9 @@ const (
 	Write
 	// NoteWrite changes the local note library, not a remote file.
 	NoteWrite
+	// HostWrite changes the saved host catalog (hosts and groups), not a remote
+	// file. Only the window-free server offers it, and only under full access.
+	HostWrite
 	// Input works a remote desktop with the pointer and the keyboard.
 	Input
 )
@@ -39,6 +42,8 @@ func (k Kind) String() string {
 		return "write"
 	case NoteWrite:
 		return "note_write"
+	case HostWrite:
+		return "host_write"
 	case Input:
 		return "input"
 	}
@@ -336,6 +341,8 @@ type HeadlessOptions struct {
 	Notes bool
 	// NoteWrites offers note_edit; it requires Notes and full access.
 	NoteWrites bool
+	// Hosts offers host_query and host_edit. It requires full access.
+	Hosts bool
 }
 
 // Headless returns the catalog of a server that has no terminal windows to act
@@ -394,6 +401,9 @@ func Headless(options HeadlessOptions) []Spec {
 		out = append(out, spec)
 	}
 	out = append(out, hostStatusSpecs...)
+	if options.Hosts {
+		out = append(out, hostSpecs...)
+	}
 	if options.Notes {
 		out = append(out, ExternalNotes(options.NoteWrites)...)
 	}
@@ -435,6 +445,11 @@ func Lookup(name string) (Spec, bool) {
 		}
 	}
 	for _, spec := range hostStatusSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	for _, spec := range hostSpecs {
 		if spec.Name == name {
 			return spec, true
 		}
