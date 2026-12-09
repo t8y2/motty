@@ -585,7 +585,7 @@ func AvailableShells(ctx context.Context, runner Runner, id string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	probe := "docker exec " + id + ` sh -c 'for s in bash sh ash zsh; do command -v "$s" >/dev/null 2>&1 && printf "%s\n" "$s"; done' 2>&1`
+	probe := "docker exec " + id + ` sh -c 'for s in bash sh ash zsh; do if command -v "$s" >/dev/null 2>&1; then printf "%s\n" "$s"; fi; done' 2>&1`
 	output, err := runner.RunCommand(ctx, probe, maxOutput)
 	if err == nil {
 		return parseAvailableShells(string(output)), nil
