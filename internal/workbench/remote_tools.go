@@ -436,9 +436,14 @@ type remoteToolsView struct {
 	rowMenuAt   gfx.Point
 	// shellMenuOpen/shellMenuKey track the open "enter container shell"
 	// dropdown menu (anchored to a row icon, the details header, or footer).
-	shellMenuOpen   bool
-	shellMenuKey    string
-	shellCustomLast string
+	shellMenuOpen      bool
+	shellMenuKey       string
+	shellCustomLast    string
+	shellProbes        map[string][]string
+	shellProbeLoading  bool
+	shellProbeFailed   bool
+	shellProbeTargetID string
+	shellProbeSerial   uint64
 	// The page's declaration functions are made once too: method values and
 	// closures made in each paint allocate.
 	tabLabel           func(remoteTab) string
@@ -1054,6 +1059,9 @@ func (state *State) refreshRemoteTools() {
 		return
 	}
 	view.serial++
+	if !view.auto.enabled {
+		view.shellProbes = nil
+	}
 	if session.interactiveOnlySession() {
 		view.commandRefused = true
 		view.loading, view.failed, view.status = false, true, state.messages.Tools.RemoteErrCommandRefused
@@ -1357,6 +1365,82 @@ func (state *State) toggleContainerShellMenu(anchorKey, rowKey string) {
 	}
 	view.shellMenuKey = anchorKey
 	view.shellMenuOpen = true
+	if container, ok := state.selectedContainer(); ok && container.Running() {
+		state.startContainerShellProbe(container)
+	}
+}
+
+func (state *State) startContainerShellProbe(container remotetools.Container) {
+	view := &state.remote
+	if !container.Running() || !state.remoteShellSupported() {
+		return
+	}
+	if _, cached := view.shellProbes[container.ID]; cached {
+		return
+	}
+	if view.shellProbeLoading && view.shellProbeTargetID == container.ID {
+		return
+	}
+	session, ok := state.remoteSession()
+	if !ok {
+		return
+	}
+	view.shellProbeSerial++
+	serial, sourceID, containerID := view.shellProbeSerial, session.ID, container.ID
+	view.shellProbeLoading = true
+	view.shellProbeFailed = false
+	view.shellProbeTargetID = containerID
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	go func() {
+		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), 5*time.Second)
+		defer cancel()
+		resolvedRunner, _, err := remotetools.ResolveEngine(ctx, runner)
+		var shells []string
+		if err == nil {
+			shells, err = remotetools.AvailableShells(ctx, resolvedRunner, containerID)
+		}
+		state.postRemoteToolsUpdate(func(state *State) {
+			view := &state.remote
+			if !state.remoteToolsVisible() || view.shellProbeSerial != serial || view.session != sourceID {
+				return
+			}
+			view.shellProbeLoading = false
+			if err != nil {
+				view.shellProbeFailed = true
+				return
+			}
+			if view.shellProbes == nil {
+				view.shellProbes = make(map[string][]string)
+			}
+			if shells == nil {
+				shells = []string{}
+			}
+			view.shellProbes[containerID] = shells
+		})
+	}()
+}
+
+func (state *State) containerShellMenuChoices(rowKey string) (shells []string, probing bool) {
+	view := &state.remote
+	prevSelected := view.selected
+	if rowKey != "" {
+		view.selected = rowKey
+	}
+	container, ok := state.selectedContainer()
+	view.selected = prevSelected
+	if !ok {
+		return containerShellPresets[:], false
+	}
+	if detected, cached := view.shellProbes[container.ID]; cached {
+		return detected, false
+	}
+	if view.shellProbeLoading && view.shellProbeTargetID == container.ID {
+		return nil, true
+	}
+	if view.shellProbeFailed && view.shellProbeTargetID == container.ID {
+		return containerShellPresets[:], false
+	}
+	return nil, true
 }
 
 func (state *State) lastCustomContainerShell() string {
@@ -1404,17 +1488,25 @@ func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after fun
 		}
 		return container, true
 	}
-	for _, shell := range containerShellPresets {
-		chosen := shell
-		if menu.Item(chosen).Icon(lucideIcons[iconTerminal]).Clicked() {
-			run(func() {
-				if container, ok := prepare(); ok {
-					state.openContainerShellWith(container, chosen)
-				}
-			})
+	shells, probing := state.containerShellMenuChoices(rowKey)
+	if probing {
+		menu.Item(m.RemoteShellProbing).Disabled(true)
+		menu.Separator()
+	} else {
+		for _, shell := range shells {
+			chosen := shell
+			if menu.Item(chosen).Icon(lucideIcons[iconTerminal]).Clicked() {
+				run(func() {
+					if container, ok := prepare(); ok {
+						state.openContainerShellWith(container, chosen)
+					}
+				})
+			}
+		}
+		if len(shells) > 0 {
+			menu.Separator()
 		}
 	}
-	menu.Separator()
 	if menu.Item(m.RemoteShellCustom).Icon(lucideIcons[iconPencil]).Clicked() {
 		run(func() {
 			if container, ok := prepare(); ok {

@@ -2381,6 +2381,7 @@ var chineseTools = ToolsMessages{
 	PasteConfirmRow:         "粘贴多行前确认",
 	PasteConfirmDescription: "粘贴包含换行的文本时先显示预览，可选择整段或逐行发送。关闭后按原样一次粘贴。",
 
+	RemoteShellProbing:           "正在检测可用 Shell…",
 	RemoteShellCustom:            "自定义命令…",
 	RemoteShellCustomTitle:       "自定义进入容器命令",
 	RemoteShellCustomDescription: "输入要在容器内执行的命令，例如 bash -l、/bin/ash 或 python3。",

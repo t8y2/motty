@@ -2381,6 +2381,7 @@ var traditionalTools = ToolsMessages{
 	PasteConfirmRow:         "貼上多行前確認",
 	PasteConfirmDescription: "貼上包含換行的文字時先顯示預覽，可選擇整段或逐行傳送。關閉後按原樣一次貼上。",
 
+	RemoteShellProbing:           "正在偵測可用 Shell…",
 	RemoteShellCustom:            "自訂指令…",
 	RemoteShellCustomTitle:       "自訂進入容器指令",
 	RemoteShellCustomDescription: "輸入要在容器內執行的指令，例如 bash -l、/bin/ash 或 python3。",

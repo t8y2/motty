@@ -54,6 +54,7 @@ type remoteServer struct {
 	containers           string
 	containerUsage       string
 	containerInspect     string
+	containerShells      string
 	identities           string
 	environment          string
 	containerEnvironment string
@@ -250,6 +251,16 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	// than on the wrapper every container command shares.
 	case command == "motty-container-runtime", strings.HasPrefix(command, "# motty-container-runtime"):
 		return []byte("docker\n"), nil
+	case strings.Contains(command, "for s in bash sh ash zsh;"):
+		for fragment, err := range server.failures {
+			if strings.Contains(command, fragment) {
+				return []byte("denied by the test\nsecond line"), err
+			}
+		}
+		if server.containerShells != "" {
+			return []byte(server.containerShells), nil
+		}
+		return []byte("bash\nsh\n"), nil
 	case strings.HasPrefix(command, "kill -"), strings.HasPrefix(command, "renice "), strings.Contains(command, "docker "):
 		for fragment, err := range server.failures {
 			if strings.Contains(command, fragment) {
@@ -560,6 +571,7 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	if !state.remote.shellMenuOpen {
 		t.Fatal("clicking Enter Shell must open the shell dropdown menu")
 	}
+	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
 	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.conns) != 1 || len(world.shared) != 1 ||
@@ -567,6 +579,33 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 		world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh" ||
 		server.ranPart("docker exec 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh -c :") != 1 {
 		t.Fatalf("dials=%d shares=%d originalShells=%d childConfigs=%+v probes=%q", len(world.conns), len(world.shared), len(original.shells), world.shared[0].configs, server.commands)
+	}
+}
+
+func TestRemoteToolsContainerShellMenuHidesUnavailableShells(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{containerShells: "sh\nash\n"}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
+	canvas := remoteToolsPaint(t, state)
+	for _, present := range []string{"sh", "ash", state.messages.Tools.RemoteShellCustom} {
+		if _, ok := hitByLabelAny(canvas, present); !ok {
+			t.Fatalf("container shell menu missing available item %q", present)
+		}
+	}
+	for _, absent := range []string{"bash", "zsh"} {
+		if _, ok := hitByLabelAny(canvas, absent); ok {
+			t.Fatalf("container shell menu showed unavailable shell %q", absent)
+		}
 	}
 }
 
@@ -641,6 +680,7 @@ func TestRemoteToolsContainerShellFailureDoesNotCreateATab(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
 	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return !state.remote.loading && state.remote.failed })
 	if len(state.sessions) != 1 || len(world.shared) != 0 || state.modal != modalRemoteTools {
@@ -664,7 +704,7 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	server := &remoteServer{failures: map[string]error{}}
 	started, release := make(chan struct{}), make(chan struct{})
 	original.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
-		if strings.Contains(command, "docker exec") {
+		if strings.Contains(command, "docker exec") && strings.Contains(command, "-c :") {
 			close(started)
 			<-release
 		}
@@ -675,6 +715,7 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
 	clickRemoteToolsMenuItem(t, state, "sh")
 	<-started
 	clickRemoteToolsAction(t, state, hitRemoteClose)

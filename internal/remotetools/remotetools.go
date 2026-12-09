@@ -574,6 +574,69 @@ func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id
 	return "", ErrNoShell
 }
 
+var containerShellCandidates = [...]string{"bash", "sh", "ash", "zsh"}
+
+// AvailableShells probes which common interactive shells exist inside the
+// container, returning them in preference order (bash, sh, ash, zsh). It runs a
+// single sh-based probe first and falls back to individual exec probes only if
+// sh itself is absent.
+func AvailableShells(ctx context.Context, runner Runner, id string) ([]string, error) {
+	id, err := resolveContainerID(ctx, runner, id)
+	if err != nil {
+		return nil, err
+	}
+	probe := "docker exec " + id + ` sh -c 'for s in bash sh ash zsh; do command -v "$s" >/dev/null 2>&1 && printf "%s\n" "$s"; done' 2>&1`
+	output, err := runner.RunCommand(ctx, probe, maxOutput)
+	if err == nil {
+		return parseAvailableShells(string(output)), nil
+	}
+	if !missingShellMessage("sh", output) {
+		if line, _, found := strings.Cut(strings.TrimSpace(string(output)), "\n"); found {
+			return nil, &Failure{Message: line, Err: err}
+		} else if line != "" {
+			return nil, &Failure{Message: line, Err: err}
+		}
+		return nil, err
+	}
+	var available []string
+	for _, shell := range containerShellCandidates {
+		if shell == "sh" {
+			continue
+		}
+		out, execErr := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
+		if execErr == nil {
+			available = append(available, shell)
+			continue
+		}
+		if missingShellMessage(shell, out) {
+			continue
+		}
+		if line, _, found := strings.Cut(strings.TrimSpace(string(out)), "\n"); found {
+			return nil, &Failure{Message: line, Err: execErr}
+		} else if line != "" {
+			return nil, &Failure{Message: line, Err: execErr}
+		}
+		return nil, execErr
+	}
+	return available, nil
+}
+
+func parseAvailableShells(output string) []string {
+	found := make(map[string]bool, len(containerShellCandidates))
+	for _, line := range strings.Split(output, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			found[name] = true
+		}
+	}
+	available := make([]string, 0, len(found))
+	for _, shell := range containerShellCandidates {
+		if found[shell] {
+			available = append(available, shell)
+		}
+	}
+	return available
+}
+
 // ShellCommand probes a fixed set of shells before opening a PTY. A shell's
 // later exit status belongs to the user and never triggers another candidate.
 func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {

@@ -2384,6 +2384,7 @@ var englishTools = ToolsMessages{
 	PasteConfirmRow:         "Confirm before multi-line paste",
 	PasteConfirmDescription: "Show a preview before text containing line breaks reaches the shell. Turn off to paste multi-line text at once, as before.",
 
+	RemoteShellProbing:           "Detecting available shells…",
 	RemoteShellCustom:            "Custom command…",
 	RemoteShellCustomTitle:       "Custom container command",
 	RemoteShellCustomDescription: "Enter the command to run inside the container, such as bash -l, /bin/ash, or python3.",

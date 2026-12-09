@@ -520,6 +520,7 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 		if !w.ui.remote.shellMenuOpen {
 			t.Fatal("clicking container shell icon did not open dropdown menu")
 		}
+		host.until(t, func() bool { return !w.ui.remote.shellProbeLoading })
 		canvas = gfx.Canvas{}
 		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
 		bashItem, ok := hitByLabelRoleLast(&canvas, "bash", gfx.RoleMenuItem)

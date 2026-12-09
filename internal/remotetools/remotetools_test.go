@@ -380,6 +380,46 @@ func TestContainerShellWithExplicitChoice(t *testing.T) {
 	}
 }
 
+func TestAvailableShells(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	t.Run("alpine_sh_and_ash_only", func(t *testing.T) {
+		runner := &scriptedRunner{results: []scriptedResult{
+			{output: "sh\nash\n"},
+		}}
+		got, err := AvailableShells(context.Background(), runner, full)
+		if err != nil || len(got) != 2 || got[0] != "sh" || got[1] != "ash" {
+			t.Fatalf("AvailableShells = %v, %v; want [sh ash]", got, err)
+		}
+		if len(runner.commands) != 1 {
+			t.Fatalf("expected single sh probe, ran %d commands: %q", len(runner.commands), runner.commands)
+		}
+	})
+	t.Run("missing_sh_falls_back_to_individual_probes", func(t *testing.T) {
+		runner := &scriptedRunner{results: []scriptedResult{
+			{output: `OCI runtime exec failed: exec failed: exec: "sh": executable file not found in $PATH`, err: errors.New("exit status 126")},
+			{}, // bash present
+			{output: `OCI runtime exec failed: exec failed: exec: "ash": executable file not found in $PATH`, err: errors.New("exit status 126")},
+			{output: `OCI runtime exec failed: exec failed: exec: "zsh": executable file not found in $PATH`, err: errors.New("exit status 126")},
+		}}
+		got, err := AvailableShells(context.Background(), runner, full)
+		if err != nil || len(got) != 1 || got[0] != "bash" {
+			t.Fatalf("AvailableShells fallback = %v, %v; want [bash]", got, err)
+		}
+	})
+	t.Run("distroless_returns_empty_without_error", func(t *testing.T) {
+		runner := &scriptedRunner{results: []scriptedResult{
+			{output: `exec: "sh": executable file not found in $PATH`, err: errors.New("exit status 126")},
+			{output: `exec: "bash": executable file not found in $PATH`, err: errors.New("exit status 126")},
+			{output: `exec: "ash": executable file not found in $PATH`, err: errors.New("exit status 126")},
+			{output: `exec: "zsh": executable file not found in $PATH`, err: errors.New("exit status 126")},
+		}}
+		got, err := AvailableShells(context.Background(), runner, full)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("distroless AvailableShells = %v, %v; want []", got, err)
+		}
+	})
+}
+
 func TestContainerCustomShellCommand(t *testing.T) {
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	for _, tc := range []struct {

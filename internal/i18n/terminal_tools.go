@@ -350,6 +350,7 @@ type ToolsMessages struct {
 	CloseConfirmRow         string
 
 	// Container shell dropdown menu and custom command dialog.
+	RemoteShellProbing           string
 	RemoteShellCustom            string
 	RemoteShellCustomTitle       string
 	RemoteShellCustomDescription string

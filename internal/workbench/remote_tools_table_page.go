@@ -400,6 +400,13 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		view.selected = record.key
 		view.menuRow, view.rowMenuOpen = row.Index, true
 		view.rowMenuAt = gfx.Point{X: event.X, Y: event.Y}
+		if view.paintTab == remoteContainers || view.paintTab == remoteCompose {
+			row.C.After(func() {
+				if ct, ok := state.selectedContainer(); ok && ct.Running() {
+					state.startContainerShellProbe(ct)
+				}
+			})
+		}
 	}
 	if view.rowMenuOpen && view.menuRow == row.Index {
 		ui.ContextMenuAt(row.C, row.Element, &view.rowMenuOpen, view.rowMenuAt, view.rowMenu)
