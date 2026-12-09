@@ -84,6 +84,88 @@ Host home
 			wantWarnings: []WarningCode{WarningIncludeCycle},
 		},
 		{
+			name: "global lines after an include stay global",
+			config: `
+Include extra.conf
+User global-user
+Port 2201
+Host myserver
+    HostName 10.0.0.1
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host orb
+    HostName 127.0.0.1
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "orb", HostName: "127.0.0.1", User: "global-user", Port: 2201},
+				{Alias: "myserver", HostName: "10.0.0.1", User: "global-user", Port: 2201},
+			},
+		},
+		{
+			name: "match at the end of an include ends with it",
+			config: `
+Include extra.conf
+User global-user
+Host myserver
+    HostName 10.0.0.1
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host orb
+    HostName 127.0.0.1
+Match exec "test -f /tmp/flag"
+    User hidden
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "orb", HostName: "127.0.0.1", User: "global-user"},
+				{Alias: "myserver", HostName: "10.0.0.1", User: "global-user"},
+			},
+			wantWarnings: []WarningCode{WarningUnsupportedMatch},
+		},
+		{
+			name: "include inside a host block stays in it",
+			config: `
+Host a
+    HostName a.example
+    Include extra.conf
+    User a-user
+    Port 2202
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host b
+    HostName b.example
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "a", HostName: "a.example", User: "a-user", Port: 2202},
+				{Alias: "b", HostName: "b"},
+			},
+		},
+		{
+			name: "host blocks of an include inside a host block need both to match",
+			config: `
+Host *.corp
+    Include corp.conf
+    User corp-user
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "corp.conf"), `
+Host db.corp
+    HostName 10.1.1.1
+Host other
+    HostName other.example
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "db.corp", HostName: "10.1.1.1", User: "corp-user"},
+				{Alias: "other", HostName: "other"},
+			},
+		},
+		{
 			name: "quoted values path expansion and proxy jumps",
 			config: `
 Host quoted
