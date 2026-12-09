@@ -1083,7 +1083,16 @@ func (t *Terminal) Resize(cols, rows int) {
 
 	cursor := &t.cy
 	if t.onAlt {
-		t.resizeLines(&t.main, rows, nil, true)
+		// While the alternate screen owns the live cursor, the main screen's
+		// saved cursor (from ?1049h / ?1048h) is where leaving the alternate
+		// screen will return. Anchoring the main-screen row resize to it keeps
+		// the lines above it in scrollback instead of discarding the bottom
+		// rows and landing the restored cursor on earlier output (#2693).
+		var mainCursor *int
+		if t.main.saved.valid {
+			mainCursor = &t.main.saved.y
+		}
+		t.resizeLines(&t.main, rows, mainCursor, true)
 		t.resizeLines(&t.alt, rows, cursor, false)
 	} else {
 		t.resizeLines(&t.main, rows, cursor, true)
@@ -1109,6 +1118,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 	case rows < len(s.lines):
 		drop := 0
 		if cursorY != nil {
+			*cursorY = clampInt(*cursorY, 0, len(s.lines)-1)
 			drop = max(0, *cursorY-(rows-1))
 		}
 		if useHistory {
@@ -1131,6 +1141,9 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		if cursorY != nil {
 			*cursorY -= drop
 		}
+		if s.saved.valid && cursorY != &s.saved.y {
+			s.saved.y = clampInt(s.saved.y-drop, 0, rows-1)
+		}
 	case rows > len(s.lines):
 		// New rows go below the screen, which is what a shrink that dropped
 		// blank rows below the cursor left to put back. History comes back only
@@ -1139,8 +1152,11 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		// would move the live content, such as a screen a shell has cleared,
 		// back under the reader while a side panel toggles.
 		pulled := 0
-		if useHistory && cursorY != nil && *cursorY == len(s.lines)-1 {
-			pulled = min(rows-len(s.lines), t.histCount)
+		if cursorY != nil {
+			*cursorY = clampInt(*cursorY, 0, len(s.lines)-1)
+			if useHistory && *cursorY == len(s.lines)-1 {
+				pulled = min(rows-len(s.lines), t.histCount)
+			}
 		}
 		next := make([]*line, 0, rows)
 		for i := 0; i < pulled; i++ {
@@ -1156,6 +1172,9 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		s.lines = next
 		if cursorY != nil {
 			*cursorY += pulled
+		}
+		if s.saved.valid && cursorY != &s.saved.y {
+			s.saved.y = clampInt(s.saved.y+pulled, 0, rows-1)
 		}
 	}
 }

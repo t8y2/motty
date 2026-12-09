@@ -294,6 +294,66 @@ func TestResizeKeepsASavedCursorInsideAShrunkenScreen(t *testing.T) {
 	}
 }
 
+// Shrinking the terminal vertically while a full-screen program (such as vim)
+// owns the alternate screen must push top main-screen rows into scrollback
+// relative to the saved main-screen cursor instead of discarding the bottom
+// rows. Otherwise exiting the alternate screen restores the cursor onto an
+// earlier line and the shell's next prompt overwrites it (#2693).
+func TestResizeShrinkUnderAlternateScreenPreservesSavedCursorRow(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "zero\r\n一二三四五\r\n六七八\r\nvi haha.txt\r\n")
+	// Cursor is now on the blank bottom row (row 4, col 0).
+	expectCursor(t, terminal, 0, 4)
+	feed(terminal, "\x1b[?1049h\x1b[Hvim screen")
+
+	// Shrink height by 2 rows while vim is active.
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+
+	// Exit vim and print the next shell prompt without clearing to EOL.
+	feed(terminal, "\x1b[?1049l$ ")
+	checkInvariants(t, terminal)
+
+	expectText(t, terminal, "六七八\nvi haha.txt\n$")
+	expectCursor(t, terminal, 2, 2)
+	if terminal.Scrollback() != 2 {
+		t.Fatalf("scrollback = %d, want 2", terminal.Scrollback())
+	}
+}
+
+func TestResizeGrowUnderAlternateScreenRestoresHistoryForSavedCursor(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "zero\r\n一二三四五\r\n六七八\r\nvi haha.txt\r\n")
+	feed(terminal, "\x1b[?1049h\x1b[Hvim screen")
+
+	// Shrink then grow back to the original height while still in vim.
+	terminal.Resize(20, 3)
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+
+	feed(terminal, "\x1b[?1049l$ ")
+	checkInvariants(t, terminal)
+
+	expectText(t, terminal, "zero\n一二三四五\n六七八\nvi haha.txt\n$")
+	expectCursor(t, terminal, 2, 4)
+	if terminal.Scrollback() != 0 {
+		t.Fatalf("scrollback = %d, want 0", terminal.Scrollback())
+	}
+}
+
+func TestResizeAdjustsMainSavedCursorWithHistoryShifts(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\r\nrow2\x1b7\r\nrow3\r\nrow4")
+	// Saved cursor is on row 2 ("row2"), live cursor is on row 4 ("row4").
+	terminal.Resize(20, 3)
+	// Rows 0 and 1 scrolled into history, so "row2" is now row 0.
+	feed(terminal, "\x1b8")
+	expectCursor(t, terminal, 4, 0)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row2" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row2")
+	}
+}
+
 // The same clamp for a DECSC saved cursor on the main screen.
 func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 	terminal := New(20, 40, 20)
