@@ -255,11 +255,15 @@ func (state *State) declareTransferRowActions(c ui.C, entry *transferEntry, wide
 		ui.Spacer(c)
 		if transferActive(snapshot) {
 			if entry.owner != nil {
-				glyph, label := uint8(iconPause), state.messages.Tools.TransferPause
-				if snapshot.State == sftpclient.TransferPaused {
-					glyph, label = iconPlay, state.messages.Tools.TransferResume
+				// A server-run copy keeps going without this computer, so it
+				// offers no pause; cancel ends its session on the source.
+				if snapshot.Operation != sftpclient.OperationDirectCopy {
+					glyph, label := uint8(iconPause), state.messages.Tools.TransferPause
+					if snapshot.State == sftpclient.TransferPaused {
+						glyph, label = iconPlay, state.messages.Tools.TransferResume
+					}
+					state.declareIconButton(c, actionID(hitTransfersPause), glyph, label, false, iconButtonQuiet).Size(24, 26)
 				}
-				state.declareIconButton(c, actionID(hitTransfersPause), glyph, label, false, iconButtonQuiet).Size(24, 26)
 				state.declareIconButton(c, actionID(hitTransfersCancel), iconClose, state.messages.SFTPCancelTransfer, false, iconButtonQuiet).Size(24, 26)
 			}
 			return

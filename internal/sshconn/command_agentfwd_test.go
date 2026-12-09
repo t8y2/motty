@@ -1,0 +1,92 @@
+package sshconn
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// connectTestServer dials the harness server and waits for it to connect.
+func connectTestServer(t *testing.T, server *testServer) *harness {
+	t.Helper()
+	harness := dial(t, server, nil)
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("pw")
+	harness.phase(PhaseConnected)
+	return harness
+}
+
+// A server-run copy needs its command session to reach this computer's
+// ssh-agent: the forwarding request rides the exec session, not a shell.
+func TestExecAgentForwardedRunsCommandWithAgent(t *testing.T) {
+	startTestAgent(t, "exec-forward@e2e")
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.agentForward = true
+		server.command = func(command string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte(command + " done\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	result, err := harness.conn.ExecAgentForwarded(context.Background(), "rsync -a src dst", 4096)
+	if err != nil {
+		t.Fatalf("agent-forwarded exec: %v", err)
+	}
+	if result.ExitCode != 0 || !strings.Contains(string(result.Stdout), "done") {
+		t.Fatalf("unexpected exec result: %+v", result)
+	}
+	var lines []string
+	if err := harness.conn.StreamCommandAgentForwarded(context.Background(), "seq 1 3", 1024, func(line []byte) bool {
+		lines = append(lines, string(line))
+		return true
+	}); err != nil {
+		t.Fatalf("agent-forwarded stream: %v", err)
+	}
+	if len(lines) != 1 || lines[0] != "seq 1 3 done\n" {
+		t.Fatalf("streamed lines: %q", lines)
+	}
+}
+
+// A connection without a reachable agent cannot forward one: the command is
+// never started, so the caller can fall back before any work begins.
+func TestExecAgentForwardedFailsWithoutAgent(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.agentForward = true
+		server.command = func(command string, channel ssh.Channel) {
+			t.Errorf("no command may run without an agent to forward")
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	if _, err := harness.conn.ExecAgentForwarded(context.Background(), "rsync -a src dst", 4096); err == nil {
+		t.Fatal("agent-forwarded exec must fail when this computer has no ssh-agent")
+	}
+}
+
+// Without a server that accepts the forwarding request the command never runs
+// either: an unattended copy must not continue with a half-ready session.
+func TestExecAgentForwardedFailsWhenServerRefuses(t *testing.T) {
+	startTestAgent(t, "refused@e2e")
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.command = func(command string, channel ssh.Channel) {
+			t.Errorf("no command may run when the server refuses forwarding")
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	if _, err := harness.conn.ExecAgentForwarded(context.Background(), "rsync -a src dst", 4096); err == nil {
+		t.Fatal("agent-forwarded exec must fail when the server refuses the request")
+	}
+}
