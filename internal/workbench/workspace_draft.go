@@ -17,6 +17,11 @@ import (
 
 type workspaceDraftMode uint8
 
+var (
+	hitWorkspaceDraftDuplicateItem = tree.Sub(workspaceHits, tree.Name("draft-duplicate-item"))
+	hitWorkspaceDraftPaneField     = tree.Sub(workspaceHits, tree.Name("draft-pane-command"))
+)
+
 const (
 	workspaceDraftTemporary workspaceDraftMode = iota
 	workspaceDraftFixed
@@ -31,6 +36,10 @@ type workspaceDraft struct {
 	name, query    text.Editor
 	selected       map[string]bool
 	order          []string
+	// A host's first pane uses its catalog ID. Copies have draft-only keys so
+	// their command editors follow them when the user rearranges the cards.
+	copyHosts      map[string]string
+	nextCopy       int
 	layout         layoutcore.LayoutSpec
 	layoutTouched  bool
 	error          string
@@ -87,16 +96,20 @@ func (state *State) openWorkspaceDraftEdit(templateID string) {
 		mode:          workspaceDraftEdit,
 		editID:        template.ID,
 		selected:      make(map[string]bool, len(template.HostIDs)),
-		order:         slices.Clone(template.HostIDs),
 		layout:        template.Layout,
 		layoutTouched: true,
 	}
 	draft.name.Insert(template.Name)
 	draft.name.SetSelection(text.Range{End: draft.name.RuneCount()})
-	for _, id := range template.HostIDs {
-		draft.selected[id] = true
-		if command := template.Commands[id].Command; command != "" {
-			draft.commandEditor(id).Insert(command)
+	for index, id := range template.HostIDs {
+		key := id
+		if draft.selected[id] {
+			key = draft.newCopy(id)
+		}
+		draft.selected[key] = true
+		draft.order = append(draft.order, key)
+		if command := template.paneCommand(index).Command; command != "" {
+			draft.commandEditor(key).Insert(command)
 		}
 	}
 	state.workspaceDraft = draft
@@ -139,16 +152,11 @@ func (state *State) clickWorkspaceDraft(id gfx.ID) {
 		if !selected && state.workspaceDraftSelectionCount() >= state.workspacePanes() {
 			return
 		}
-		draft.selected[host.CatalogID] = !selected
 		if selected {
-			delete(draft.commandEditors, host.CatalogID)
-		}
-		if draft.mode == workspaceDraftEdit {
-			if selected {
-				draft.order = slices.DeleteFunc(draft.order, func(id string) bool {
-					return id == host.CatalogID
-				})
-			} else {
+			draft.removeHost(host.CatalogID)
+		} else {
+			draft.selected[host.CatalogID] = true
+			if draft.mode == workspaceDraftEdit || len(draft.order) != 0 {
 				draft.order = append(draft.order, host.CatalogID)
 			}
 		}
@@ -166,6 +174,10 @@ func (state *State) clickWorkspaceDraft(id gfx.ID) {
 		index, ok := id.In(hitWorkspaceDraftRemoveItem)
 		if ok {
 			state.workspaceDraftRemoveItem(index)
+		}
+	case id.Scope() == hitWorkspaceDraftDuplicateItem:
+		if index, ok := id.In(hitWorkspaceDraftDuplicateItem); ok {
+			state.duplicateWorkspaceDraftItem(index)
 		}
 	default:
 		return
@@ -204,7 +216,7 @@ func (state *State) submitWorkspaceDraft() {
 		draft.error = state.messages.WorkspaceDraftHostsRequired
 		return
 	}
-	plan.Commands = commands
+	plan.PaneCommands = commands
 	plan = orderedWorkspaceLaunch(plan, hostIDs)
 	if draft.mode == workspaceDraftTemporary {
 		title := state.messages.WorkspaceDraftTemporaryName
@@ -230,7 +242,7 @@ func (state *State) submitWorkspaceDraft() {
 		draft.error = state.messages.WorkspaceDraftNameRequired
 		return
 	}
-	template.Commands = commands
+	template.setPaneCommands(plan.PaneCommands)
 	previousSelected := state.selectedWorkspaceTemplateID
 	previousExpanded := state.workspaceLibraryExpanded
 	state.templates = append(state.templates, template)
@@ -250,7 +262,7 @@ func (state *State) submitWorkspaceDraft() {
 	)
 }
 
-func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, commands map[string]WorkspaceCommand) {
+func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, commands []WorkspaceCommand) {
 	draft := &state.workspaceDraft
 	index := slices.IndexFunc(state.templates, func(template WorkspaceTemplate) bool {
 		return template.ID == draft.editID
@@ -261,8 +273,8 @@ func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, comm
 	}
 	template := WorkspaceTemplate{
 		ID: draft.editID, Name: name, HostIDs: slices.Clone(hostIDs), Layout: draft.layout,
-		Commands: commands,
 	}
+	template.setPaneCommands(commands)
 	if err := template.validate(); err != nil {
 		draft.error = state.workspaceSaveTemplateError(err)
 		return
@@ -290,43 +302,30 @@ func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, comm
 	)
 }
 
-func (state *State) workspaceDraftSelectedCatalogIDs() []string {
+func (state *State) workspaceDraftOrderedKeys() []string {
+	if state.workspaceDraft.mode == workspaceDraftEdit || len(state.workspaceDraft.order) > 0 {
+		return slices.Clone(state.workspaceDraft.order)
+	}
 	ids := make([]string, 0, len(state.workspaceDraft.selected))
 	for _, host := range state.workspaceHosts() {
 		if state.workspaceDraft.selected[host.CatalogID] {
 			ids = append(ids, host.CatalogID)
 		}
 	}
-	if len(state.workspaceDraft.order) > 0 {
-		ordered := make([]string, 0, len(ids))
-		for _, id := range state.workspaceDraft.order {
-			if slices.Contains(ids, id) {
-				ordered = append(ordered, id)
-			}
-		}
-		for _, id := range ids {
-			if !slices.Contains(ordered, id) {
-				ordered = append(ordered, id)
-			}
-		}
-		return ordered
-	}
 	return ids
 }
 
 func (state *State) workspaceDraftOrderedIDs() []string {
-	if state.workspaceDraft.mode == workspaceDraftEdit {
-		return slices.Clone(state.workspaceDraft.order)
+	keys := state.workspaceDraftOrderedKeys()
+	for index, key := range keys {
+		keys[index] = state.workspaceDraft.hostID(key)
 	}
-	return state.workspaceDraftSelectedCatalogIDs()
+	return keys
 }
 
 func (state *State) moveWorkspaceDraftItem(from, to int) bool {
 	draft := &state.workspaceDraft
-	if draft.mode == workspaceDraftEdit {
-		return placeWorkspaceItem(draft.order, from, to, draft.layout)
-	}
-	ids := state.workspaceDraftSelectedCatalogIDs()
+	ids := state.workspaceDraftOrderedKeys()
 	if !placeWorkspaceItem(ids, from, to, draft.layout) {
 		return false
 	}
@@ -337,26 +336,86 @@ func (state *State) moveWorkspaceDraftItem(from, to int) bool {
 // dockWorkspaceDraftCard records a layout drawn on the draft's cards.
 func (state *State) dockWorkspaceDraftCard(spec layoutcore.LayoutSpec, order []int) {
 	draft := &state.workspaceDraft
-	ids := draft.order
-	if draft.mode != workspaceDraftEdit {
-		ids = state.workspaceDraftSelectedCatalogIDs()
-	}
-	draft.order = permuteWorkspaceItems(ids, order)
+	draft.order = permuteWorkspaceItems(state.workspaceDraftOrderedKeys(), order)
 	state.setWorkspaceDraftLayout(spec)
 }
 
 func (state *State) workspaceDraftRemoveItem(index int) {
 	draft := &state.workspaceDraft
-	if index < 0 || index >= len(draft.order) {
+	keys := state.workspaceDraftOrderedKeys()
+	if index < 0 || index >= len(keys) {
 		return
 	}
-	id := draft.order[index]
-	draft.order = slices.Delete(draft.order, index, index+1)
-	delete(draft.selected, id)
-	delete(draft.commandEditors, id)
-	if draft.layout.Kind == layoutcore.LayoutCustom {
-		state.workspaceDraftCountChanged()
+	key := keys[index]
+	draft.order = slices.Delete(keys, index, index+1)
+	draft.forgetPane(key)
+	// Keep the catalog checkbox and its existing command field attached to
+	// the first remaining pane of the host when its original pane goes away.
+	for i, copyKey := range draft.order {
+		if draft.copyHosts[copyKey] == key {
+			draft.order[i] = key
+			draft.selected[key] = true
+			if editor := draft.commandEditors[copyKey]; editor != nil {
+				draft.commandEditors[key] = editor
+			}
+			draft.forgetPane(copyKey)
+			break
+		}
 	}
+	state.workspaceDraftCountChanged()
+	draft.error = ""
+}
+
+func (draft *workspaceDraft) hostID(key string) string {
+	if id, ok := draft.copyHosts[key]; ok {
+		return id
+	}
+	return key
+}
+
+func (draft *workspaceDraft) newCopy(hostID string) string {
+	if draft.copyHosts == nil {
+		draft.copyHosts = make(map[string]string)
+	}
+	draft.nextCopy++
+	// Catalog IDs cannot contain control characters.
+	key := fmt.Sprintf("\x00pane%d", draft.nextCopy)
+	draft.copyHosts[key] = hostID
+	return key
+}
+
+func (draft *workspaceDraft) forgetPane(key string) {
+	delete(draft.selected, key)
+	delete(draft.copyHosts, key)
+	delete(draft.commandEditors, key)
+	delete(draft.commandFields, key)
+}
+
+func (draft *workspaceDraft) removeHost(id string) {
+	draft.order = slices.DeleteFunc(draft.order, func(key string) bool { return draft.hostID(key) == id })
+	draft.forgetPane(id)
+	for key, hostID := range draft.copyHosts {
+		if hostID == id {
+			draft.forgetPane(key)
+		}
+	}
+}
+
+func (state *State) duplicateWorkspaceDraftItem(index int) {
+	draft := &state.workspaceDraft
+	keys := state.workspaceDraftOrderedKeys()
+	if index < 0 || index >= len(keys) || len(keys) >= state.workspacePanes() {
+		return
+	}
+	id := draft.hostID(keys[index])
+	host, ok := state.workspaceHostByID(id)
+	if !ok || !workspaceHostRepeatable(host) {
+		return
+	}
+	key := draft.newCopy(id)
+	draft.order = slices.Insert(keys, index+1, key)
+	draft.selected[key] = true
+	state.workspaceDraftCountChanged()
 	draft.error = ""
 }
 
@@ -376,6 +435,7 @@ func cloneWorkspaceTemplates(templates []WorkspaceTemplate) []WorkspaceTemplate 
 	for index := range cloned {
 		cloned[index].HostIDs = slices.Clone(cloned[index].HostIDs)
 		cloned[index].Commands = maps.Clone(cloned[index].Commands)
+		cloned[index].PaneCommands = slices.Clone(cloned[index].PaneCommands)
 	}
 	return cloned
 }
@@ -631,12 +691,7 @@ func (state *State) toggleWorkspaceDraftGroupMembers(members []workspaceDraftRow
 	if full {
 		for _, row := range members {
 			if draft.selected[row.host.CatalogID] {
-				delete(draft.selected, row.host.CatalogID)
-				if draft.mode == workspaceDraftEdit {
-					draft.order = slices.DeleteFunc(draft.order, func(id string) bool {
-						return id == row.host.CatalogID
-					})
-				}
+				draft.removeHost(row.host.CatalogID)
 			}
 		}
 	} else {
@@ -650,7 +705,7 @@ func (state *State) toggleWorkspaceDraftGroupMembers(members []workspaceDraftRow
 				break
 			}
 			draft.selected[id] = true
-			if draft.mode == workspaceDraftEdit {
+			if draft.mode == workspaceDraftEdit || len(draft.order) != 0 {
 				draft.order = append(draft.order, id)
 			}
 		}
@@ -829,9 +884,7 @@ func (state *State) declareWorkspaceDraftPreview(c ui.C, width float32) {
 			ui.Slot(c).Absolute().Inset(0).Draw(func(d *ui.DrawContext) {
 				state.paintWorkspaceCards(d.Canvas, d.Rect, d.Rect, items, draft.layout, workspaceCardsDraft, "", 0)
 			})
-			if draft.mode == workspaceDraftEdit {
-				state.declareWorkspaceDraftRemoveButtons(c, contentWidth, items, draft.layout)
-			}
+			state.declareWorkspaceDraftCardActions(c, contentWidth, items, draft.layout)
 		})
 	})
 	scroll.DrawOver(func(d *ui.DrawContext) {
@@ -931,7 +984,7 @@ func (state *State) declareWorkspaceDraftRow(row ui.ListRow) {
 	configurable := state.workspaceDraftCommandConfigurable(host)
 	height := workspaceDraftHostRowHeight
 	if configurable {
-		height += 66
+		height += draft.commandFieldsHeight(host.CatalogID)
 	}
 	id := hitWorkspaceDraftHostList.At(r.hostIndex)
 	row.Element.Height(height).MarginSides(0, 0, 0, workspaceDraftHostIndent).
@@ -958,16 +1011,56 @@ func (state *State) declareWorkspaceDraftRow(row ui.ListRow) {
 				if configurable {
 					ui.Text(c, m.WorkspaceCommandOrderHint).FontSize(12).Color(state.pal.text).LineHeight(22).
 						Ellipsis().Height(22).Shrink(0).MarginSides(0, 8, 0, 8)
-					ui.TextField(c, draft.commandField(host.CatalogID),
-						m.WorkspaceCommandField, m.Tools.LoginCommandPlaceholder, ui.WithID(hitWorkspaceCommandField.At(int(host.ID)))).Height(32).MarginSides(8, 8, 0, 8)
+					state.declareWorkspaceDraftCommandFields(c, host)
 				}
 			})
 		})
 }
 
-// declareWorkspaceDraftRemoveButtons declares the close button of every card
-// the draft edits, over the cards in the scroll content.
-func (state *State) declareWorkspaceDraftRemoveButtons(c ui.C, width float32, items []workspaceArrangementItem, spec layoutcore.LayoutSpec) {
+func (draft *workspaceDraft) copyCount(id string) int {
+	var extra int
+	for _, hostID := range draft.copyHosts {
+		if hostID == id {
+			extra++
+		}
+	}
+	return extra
+}
+
+func (draft *workspaceDraft) commandFieldsHeight(id string) float32 {
+	return 66 + float32(draft.copyCount(id))*40
+}
+
+func (state *State) declareWorkspaceDraftCommandFields(c ui.C, host Host) {
+	draft, m := &state.workspaceDraft, state.messages
+	field := func(key, label string, hit gfx.ID) {
+		ui.TextField(c, draft.commandField(key), label, m.Tools.LoginCommandPlaceholder, ui.WithID(hit)).Height(32).Grow(1).MinWidth(0)
+	}
+	if draft.copyCount(host.CatalogID) == 0 {
+		ui.Row(c).Height(32).MarginSides(8, 8, 0, 8).Children(func() {
+			field(host.CatalogID, m.WorkspaceCommandField, hitWorkspaceCommandField.At(int(host.ID)))
+		})
+		return
+	}
+	for index, key := range draft.order {
+		if draft.hostID(key) != host.CatalogID {
+			continue
+		}
+		label := fmt.Sprintf(m.WorkspaceDraftPaneFmt, index+1)
+		hit := hitWorkspaceDraftPaneField.At(index)
+		if key == host.CatalogID {
+			hit = hitWorkspaceCommandField.At(int(host.ID))
+		}
+		ui.Row(c).Height(32).MarginSides(8, 8, 0, 8).Items(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, label).FontSize(12).Color(state.pal.muted).Shrink(0)
+			field(key, label+" · "+m.WorkspaceCommandField, hit)
+		})
+	}
+}
+
+// Keep each pane's actions with its preview card, including when a host
+// appears in more than one cell.
+func (state *State) declareWorkspaceDraftCardActions(c ui.C, width float32, items []workspaceArrangementItem, spec layoutcore.LayoutSpec) {
 	cells := workspaceLayoutCells(len(items), spec)
 	content := gfx.Rect{Width: width, Height: state.workspaceDraft.previewContent}
 	for index, item := range items {
@@ -978,6 +1071,11 @@ func (state *State) declareWorkspaceDraftRemoveButtons(c ui.C, width float32, it
 		name := item.host
 		if host, ok := state.workspaceHostByID(item.host); ok {
 			name = host.Label
+			if workspaceHostRepeatable(host) {
+				hint := fmt.Sprintf(state.messages.WorkspaceDraftDuplicateFmt, name)
+				state.declareIconButton(c, hitWorkspaceDraftDuplicateItem.At(index), iconPlus, hint, len(items) >= state.workspacePanes(), iconButtonQuiet).
+					Size(26, 26).Absolute().Left(cell.X + cell.Width - 64).Top(cell.Y + cell.Height - 34)
+			}
 		}
 		hint := fmt.Sprintf(state.messages.WorkspaceDraftRemoveFmt, name)
 		state.declareIconButton(c, hitWorkspaceDraftRemoveItem.At(index), iconClose, hint, false, iconButtonDanger).
@@ -1004,8 +1102,9 @@ func (state *State) revealWorkspaceCommandField(rows []workspaceDraftRow, viewpo
 		}
 		height := workspaceDraftHostRowHeight
 		if rows[index].host.ID == draft.commandHost {
-			height += 66
-			content := workspaceDraftListHeight(rows) + 66
+			extra := draft.commandFieldsHeight(rows[index].host.CatalogID)
+			height += extra
+			content := workspaceDraftListHeight(rows) + extra
 			draft.scroll = min(max(0, top+height-viewport), max(0, content-viewport))
 			return
 		}

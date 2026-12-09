@@ -220,6 +220,8 @@ type Messages struct {
 	WorkspaceDraftPreviewEmpty            string
 	WorkspaceDraftTemporaryHint           string
 	WorkspaceDraftFixedHint               string
+	WorkspaceDraftDuplicateFmt            string
+	WorkspaceDraftPaneFmt                 string
 	WorkspaceDraftRemoveFmt               string
 	WorkspaceHeaderBack                   string
 	WorkspaceHeaderConnectionFmt          string

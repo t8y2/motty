@@ -63,14 +63,25 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 
 	saved.WorkspaceTemplates = slices.Clone(saved.WorkspaceTemplates)
 	for index, template := range saved.WorkspaceTemplates {
+		commands := template.paneCommands()
 		template.HostIDs = slices.Clone(template.HostIDs)
+		valid := true
 		for position, id := range template.HostIDs {
-			template.HostIDs[position] = state.resolveMerged(id)
+			resolved := state.resolveMerged(id)
+			template.HostIDs[position] = resolved
+			if slices.Contains(template.HostIDs[:position], resolved) {
+				if host, found := state.hostByCatalogID(resolved); found && !workspaceHostRepeatable(host) {
+					valid = false
+					break
+				}
+			}
 		}
-		// A workspace that held both hosts would now hold one twice, which a
-		// workspace refuses; it keeps the ids it had rather than turning invalid.
-		if _, err := normalizeWorkspaceTemplate(template); err == nil {
-			saved.WorkspaceTemplates[index] = template
+		if !valid {
+			continue
+		}
+		template.setPaneCommands(commands)
+		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
+			saved.WorkspaceTemplates[index] = normalized
 		}
 	}
 

@@ -84,7 +84,7 @@ func TestNewWorkspaceTemplateRejectsMalformedInput(t *testing.T) {
 		{"too many hosts", "Name", hostIDs(layoutcore.MaxPanes + 1), 2, ErrWorkspaceTemplateHosts},
 		{"empty host", "Name", []string{""}, 1, ErrWorkspaceTemplateHostID},
 		{"control host", "Name", []string{"host\n_a"}, 1, ErrWorkspaceTemplateHostID},
-		{"duplicate host", "Name", []string{"host_a", "host_a"}, 2, ErrWorkspaceTemplateDupID},
+		{"duplicate local terminal", "Name", []string{workspaceLocalTerminalRef, workspaceLocalTerminalRef}, 2, ErrWorkspaceTemplateDupID},
 		{"zero columns", "Name", []string{"host_a"}, 0, ErrWorkspaceTemplateLayout},
 		{"four columns", "Name", []string{"host_a"}, 4, ErrWorkspaceTemplateLayout},
 	}
@@ -123,7 +123,7 @@ func TestWorkspaceTemplateValidateRejectsMalformedStoredValues(t *testing.T) {
 			}
 		})
 	}
-	if err := (WorkspaceTemplate{ID: valid.ID, Name: "Name", HostIDs: []string{"host_a", "host_a"}, Layout: layoutcore.GridSpec(1)}).Validate(); !errors.Is(err, ErrWorkspaceTemplateDupID) {
+	if err := (WorkspaceTemplate{ID: valid.ID, Name: "Name", HostIDs: []string{"host_a", "host_a"}, Layout: layoutcore.GridSpec(1)}).Validate(); err != nil {
 		t.Fatalf("stored duplicate = %v", err)
 	}
 }
@@ -147,6 +147,24 @@ func TestNormalizeWorkspaceTemplateReturnsTheValidatedValue(t *testing.T) {
 	}
 	if err := template.Validate(); err != nil {
 		t.Fatalf("Validate() = %v, want a normalized copy to remain valid", err)
+	}
+}
+
+func TestWorkspaceHostMergePreservesCommandsForBothPanes(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	kept, dropped := state.hosts[0], state.hosts[1]
+	template := mustWorkspaceTemplate(t, "Logs", []string{kept.CatalogID, dropped.CatalogID}, 2)
+	template.Commands = map[string]WorkspaceCommand{
+		kept.CatalogID:    {Command: "tail -f web.log"},
+		dropped.CatalogID: {Command: "tail -f db.log"},
+	}
+	folded, err := state.foldMergedHosts(savedState{WorkspaceTemplates: []WorkspaceTemplate{template}}, []hostMerge{{kept: kept, dropped: dropped}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := folded.WorkspaceTemplates[0]
+	if !slices.Equal(got.HostIDs, []string{kept.CatalogID, kept.CatalogID}) || !slices.Equal(got.paneCommands(), template.paneCommands()) {
+		t.Fatalf("merged workspace lost a pane or command: %+v", got)
 	}
 }
 

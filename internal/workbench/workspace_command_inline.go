@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
@@ -21,6 +20,7 @@ var (
 
 type workspaceCommandInline struct {
 	template, host string
+	pane           int
 	editor         text.Editor
 	// field is the page's handle on the same editor.
 	field ui.Field
@@ -33,26 +33,26 @@ func workspaceInlineOwns(id gfx.ID) bool {
 
 func workspaceTemplateCardHeight(template WorkspaceTemplate) float32 {
 	height := workspaceCardContentHeight(len(template.HostIDs), template.Layout)
-	for _, id := range template.HostIDs {
-		if template.Commands[id].Command != "" {
+	for pane := range template.HostIDs {
+		if template.paneCommand(pane).Command != "" {
 			return height * (workspaceCardHeight + 48) / workspaceCardHeight
 		}
 	}
 	return height
 }
 
-func (state *State) workspaceCardCommand(templateID, hostID string) WorkspaceCommand {
+func (state *State) workspaceCardCommand(templateID string, pane int) WorkspaceCommand {
 	for _, template := range state.templates {
 		if template.ID == templateID {
-			return template.Commands[hostID]
+			return template.paneCommand(pane)
 		}
 	}
 	return WorkspaceCommand{}
 }
 
-func (state *State) paintWorkspaceInline(canvas *gfx.Canvas, region workspaceCardRegion, hostID string, command WorkspaceCommand, bounds gfx.Rect) {
+func (state *State) paintWorkspaceInline(canvas *gfx.Canvas, region workspaceCardRegion, command WorkspaceCommand, bounds gfx.Rect) {
 	edit := &state.workspaceCommandEdit
-	if edit.template == region.template && edit.host == hostID {
+	if edit.template == region.template && edit.pane == region.index {
 		canvas.HitWithOptions(hitWorkspaceInlineBody, bounds, state.messages.WorkspaceCommandField, gfx.HitOptions{SkipTab: true})
 		// The field and its buttons are page elements, declared by the library
 		// when it lays the card out; only the error stays painted here.
@@ -83,11 +83,11 @@ func (state *State) clickWorkspaceInline(id gfx.ID) bool {
 		}
 		hostID := template.HostIDs[hostIndex]
 		host, found := state.workspaceHostByID(hostID)
-		command := template.Commands[hostID]
+		command := template.paneCommand(hostIndex)
 		if !found || !workspaceCommandHost(host) || command.Command == "" {
 			return true
 		}
-		state.workspaceCommandEdit = workspaceCommandInline{template: template.ID, host: hostID, editor: *text.NewEditor(command.Command)}
+		state.workspaceCommandEdit = workspaceCommandInline{template: template.ID, host: hostID, pane: hostIndex, editor: *text.NewEditor(command.Command)}
 		state.workspaceCommandEdit.field.Bind(&state.workspaceCommandEdit.editor)
 		state.workspaceCommandEdit.editor.SetSelection(text.Range{End: state.workspaceCommandEdit.editor.RuneCount()})
 		state.workspaceTemplateFocusPending = hitWorkspaceInlineField
@@ -111,7 +111,7 @@ func (state *State) saveWorkspaceInline() {
 	}
 	index := slices.IndexFunc(state.templates, func(t WorkspaceTemplate) bool { return t.ID == edit.template })
 	host, ok := state.workspaceHostByID(edit.host)
-	if index < 0 || !ok || !workspaceCommandHost(host) || !slices.Contains(state.templates[index].HostIDs, edit.host) {
+	if index < 0 || !ok || !workspaceCommandHost(host) || edit.pane >= len(state.templates[index].HostIDs) || state.templates[index].HostIDs[edit.pane] != edit.host {
 		state.workspaceCommandEdit = workspaceCommandInline{}
 		state.showActionWarning(state.messages.WorkspaceCommandField, state.messages.WorkspaceTemplateEditMissing)
 		return
@@ -123,20 +123,9 @@ func (state *State) saveWorkspaceInline() {
 	}
 	previous := state.templates
 	updated := slices.Clone(previous)
-	updated[index].Commands = maps.Clone(previous[index].Commands)
-	command := updated[index].Commands[edit.host]
-	command.Command = value
-	if value == "" {
-		delete(updated[index].Commands, edit.host)
-	} else {
-		if updated[index].Commands == nil {
-			updated[index].Commands = make(map[string]WorkspaceCommand)
-		}
-		updated[index].Commands[edit.host] = command
-	}
-	if len(updated[index].Commands) == 0 {
-		updated[index].Commands = nil
-	}
+	commands := updated[index].paneCommands()
+	commands[edit.pane].Command = value
+	updated[index].setPaneCommands(commands)
 	state.templates = updated
 	if !state.saveResult() {
 		state.templates = previous

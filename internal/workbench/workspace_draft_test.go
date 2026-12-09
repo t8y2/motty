@@ -139,7 +139,7 @@ func TestWorkspaceDraftSwitchingModesKeepsTheSharedSelection(t *testing.T) {
 	want := hostCatalogIDs(state.hosts[:2])
 
 	clickSettingsChoice(t, state, state.messages.WorkspaceDraftFixed)
-	if got := state.workspaceDraftSelectedCatalogIDs(); !slices.Equal(got, want) {
+	if got := state.workspaceDraftOrderedIDs(); !slices.Equal(got, want) {
 		t.Fatalf("fixed mode selection = %v, want %v", got, want)
 	}
 	if !isGrid(state.workspaceDraft.layout, 3) {
@@ -147,7 +147,7 @@ func TestWorkspaceDraftSwitchingModesKeepsTheSharedSelection(t *testing.T) {
 	}
 
 	clickSettingsChoice(t, state, state.messages.WorkspaceDraftTemporary)
-	if got := state.workspaceDraftSelectedCatalogIDs(); !slices.Equal(got, want) {
+	if got := state.workspaceDraftOrderedIDs(); !slices.Equal(got, want) {
 		t.Fatalf("temporary mode selection = %v, want %v", got, want)
 	}
 	if !isGrid(state.workspaceDraft.layout, 3) {
@@ -247,8 +247,8 @@ func TestWorkspaceDraftEnforcesTheHostLimitAndCatalogOrder(t *testing.T) {
 		t.Fatal("the first host past the limit is not disabled")
 	}
 	state.Click(workspaceDraftHostID(limit))
-	if !reflect.DeepEqual(state.workspaceDraftSelectedCatalogIDs(), hostCatalogIDs(state.hosts[:limit])) {
-		t.Fatalf("selection = %v", state.workspaceDraftSelectedCatalogIDs())
+	if !reflect.DeepEqual(state.workspaceDraftOrderedIDs(), hostCatalogIDs(state.hosts[:limit])) {
+		t.Fatalf("selection = %v", state.workspaceDraftOrderedIDs())
 	}
 }
 
@@ -311,7 +311,7 @@ func TestWorkspaceDraftEditRejectsInvalidBoundariesWithoutChangingTheTemplate(t 
 		column *uint8
 	}{
 		{name: "empty members", setup: func() { state.workspaceDraftRemoveItem(1); state.workspaceDraftRemoveItem(0) }},
-		{name: "duplicate members", setup: func() { state.workspaceDraft.order = append(state.workspaceDraft.order, state.workspaceDraft.order[0]) }},
+		{name: "duplicate local terminal", setup: func() { state.workspaceDraft.order = []string{workspaceLocalTerminalRef, workspaceLocalTerminalRef} }},
 		{name: "too many members", setup: func() {
 			order := make([]string, 0, maxWorkspaceTemplateHosts+1)
 			for index := 0; index <= maxWorkspaceTemplateHosts; index++ {

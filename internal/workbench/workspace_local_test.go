@@ -121,7 +121,7 @@ func TestWorkspaceLocalTerminalLaunchesWithSSHAndBroadcasts(t *testing.T) {
 	state.openWorkspaceArrangement()
 	moveWorkspaceItem(state.workspaceLayoutDraft.items, 0, 1)
 	state.applyWorkspaceArrangement()
-	if got, err := state.workspaceSaveHostCatalogIDs(workspace); err != nil || !slices.Equal(got, []string{remote.host.CatalogID, localRef}) {
+	if got, _, err := state.workspaceSaveComposition(workspace); err != nil || !slices.Equal(got, []string{remote.host.CatalogID, localRef}) {
 		t.Fatalf("save references after reordering = %v, %v", got, err)
 	}
 	if len(world.conns) != 1 || state.sessions[0].ID != local.ID {
@@ -315,7 +315,7 @@ func TestWorkspaceLaunchesTheChosenShellAndSavesItsReference(t *testing.T) {
 		t.Fatalf("the workspace ran %q, want the chosen /bin/bash", got)
 	}
 	finishWorkspaceConnection(t, state, world.conns[0])
-	got, err := state.workspaceSaveHostCatalogIDs(state.deck.ActiveWorkspace())
+	got, _, err := state.workspaceSaveComposition(state.deck.ActiveWorkspace())
 	if err != nil || !slices.Equal(got, []string{workspaceLocalShellReference("/bin/bash"), remote.host.CatalogID}) {
 		t.Fatalf("save references = %v, %v", got, err)
 	}

@@ -133,3 +133,7 @@ func workspaceHostEligible(host Host) bool {
 	}
 	return host.isSSH() && host.CatalogID != "" && validCatalogID(host.CatalogID)
 }
+
+func workspaceHostRepeatable(host Host) bool {
+	return host.ID != localHostID && host.isSSH()
+}

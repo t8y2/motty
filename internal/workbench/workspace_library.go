@@ -148,9 +148,10 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		return
 	}
 	plan.Commands = template.Commands
+	plan.PaneCommands = template.PaneCommands
 	plan = orderedWorkspaceLaunch(plan, template.HostIDs)
 	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, template.Name, workspaceLaunchIdentity{
-		managedLayout: template.Layout,
+		managedLayout: plan.Layout,
 	})
 	if err != nil {
 		state.showActionWarning(template.Name, state.messages.WorkspaceTemplateApplyFailed)
@@ -332,9 +333,9 @@ func (state *State) declareWorkspaceInlineEditor(c ui.C, contentWidth float32, r
 		return
 	}
 	template := state.templates[templateIndex]
-	hostIndex := slices.Index(template.HostIDs, edit.host)
+	hostIndex := edit.pane
 	cells := workspaceLayoutCells(len(template.HostIDs), template.Layout)
-	if hostIndex < 0 || hostIndex >= len(cells) {
+	if hostIndex >= len(cells) || template.HostIDs[hostIndex] != edit.host {
 		return
 	}
 	row := rows[templateIndex].bounds

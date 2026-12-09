@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,7 +22,7 @@ var (
 	ErrWorkspaceTemplateName       = errors.New("workbench: workspace template needs a name")
 	ErrWorkspaceTemplateHosts      = errors.New("workbench: workspace template needs 1 to 12 hosts")
 	ErrWorkspaceTemplateHostID     = errors.New("workbench: workspace template host id is invalid")
-	ErrWorkspaceTemplateDupID      = errors.New("workbench: workspace template host ids must be unique")
+	ErrWorkspaceTemplateDupID      = errors.New("workbench: only SSH hosts may repeat in a workspace template")
 	ErrWorkspaceTemplateLayout     = errors.New("workbench: workspace template layout is invalid")
 	ErrWorkspaceTemplateID         = errors.New("workbench: workspace template id is invalid")
 	ErrWorkspaceSaveEmptyPane      = errors.New("workbench: workspace has an empty pane")
@@ -47,6 +46,10 @@ func (command WorkspaceCommand) normalized() WorkspaceCommand {
 // named local shell, and never contains credentials, sessions, or terminal
 // state.
 type WorkspaceTemplate struct {
+	// Repeated hosts can have a different command in each pane. Templates
+	// with unique hosts keep the original host-keyed commands format.
+	PaneCommands []WorkspaceCommand `json:"pane_commands,omitempty"`
+
 	Commands map[string]WorkspaceCommand `json:"commands,omitempty"`
 	ID       string                      `json:"id"`
 	Name     string                      `json:"name"`
@@ -59,6 +62,48 @@ type WorkspaceTemplate struct {
 	// Columns is read from files written before layouts existed, which stored
 	// only a grid width. normalizeWorkspaceTemplate folds it into Layout.
 	Columns uint8 `json:"columns,omitempty"`
+}
+
+func (template WorkspaceTemplate) paneCommand(index int) WorkspaceCommand {
+	if index < len(template.PaneCommands) {
+		return template.PaneCommands[index]
+	}
+	return template.Commands[template.HostIDs[index]]
+}
+
+func (template WorkspaceTemplate) paneCommands() []WorkspaceCommand {
+	commands := make([]WorkspaceCommand, len(template.HostIDs))
+	for index := range commands {
+		commands[index] = template.paneCommand(index)
+	}
+	return commands
+}
+
+func (template *WorkspaceTemplate) setPaneCommands(commands []WorkspaceCommand) {
+	template.Commands, template.PaneCommands = nil, nil
+	clean := make([]WorkspaceCommand, len(commands))
+	hasCommand := false
+	for index, command := range commands {
+		if template.HostIDs[index] != workspaceLocalTerminalRef {
+			clean[index] = command.normalized()
+			hasCommand = hasCommand || clean[index].Command != ""
+		}
+	}
+	if !hasCommand {
+		return
+	}
+	for index, id := range template.HostIDs {
+		if slices.Contains(template.HostIDs[:index], id) {
+			template.PaneCommands = clean
+			return
+		}
+	}
+	template.Commands = make(map[string]WorkspaceCommand)
+	for index, command := range clean {
+		if command.Command != "" {
+			template.Commands[template.HostIDs[index]] = command
+		}
+	}
 }
 
 // NewWorkspaceTemplate validates a new template and assigns its stable id.
@@ -89,7 +134,9 @@ func (template *WorkspaceTemplate) validate() error {
 	if template.Layout.Validate(len(template.HostIDs)) != nil {
 		return ErrWorkspaceTemplateLayout
 	}
-	seen := make(map[string]struct{}, len(template.HostIDs))
+	if len(template.PaneCommands) != 0 && len(template.PaneCommands) != len(template.HostIDs) {
+		return errors.New("workbench: workspace pane commands must match the number of panes")
+	}
 	for index, hostID := range template.HostIDs {
 		hostID = strings.TrimSpace(hostID)
 		if hostID != workspaceLocalTerminalRef {
@@ -97,23 +144,16 @@ func (template *WorkspaceTemplate) validate() error {
 				return ErrWorkspaceTemplateHostID
 			}
 		}
-		if _, exists := seen[hostID]; exists {
+		if (hostID == workspaceLocalTerminalRef || strings.HasPrefix(hostID, workspaceLocalShellRefPrefix)) &&
+			slices.Contains(template.HostIDs[:index], hostID) {
 			return ErrWorkspaceTemplateDupID
 		}
-		seen[hostID] = struct{}{}
 		template.HostIDs[index] = hostID
 	}
-	template.Commands = maps.Clone(template.Commands)
-	for id, command := range template.Commands {
-		command = command.normalized()
-		if _, ok := seen[id]; !ok || id == workspaceLocalTerminalRef || command.Command == "" {
-			delete(template.Commands, id)
-		} else {
-			template.Commands[id] = command
-		}
-	}
-	if len(template.Commands) == 0 {
-		template.Commands = nil
+	if len(template.Commands) > 0 || len(template.PaneCommands) > 0 {
+		template.setPaneCommands(template.paneCommands())
+	} else {
+		template.Commands, template.PaneCommands = nil, nil
 	}
 	return nil
 }

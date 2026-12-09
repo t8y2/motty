@@ -88,11 +88,14 @@ func (state *State) moveWorkspaceTemplateCard(id string, from, to int) {
 		if template.ID != id {
 			continue
 		}
-		order := slices.Clone(template.HostIDs)
+		order := make([]int, len(template.HostIDs))
+		for pane := range order {
+			order[pane] = pane + 1
+		}
 		if !placeWorkspaceItem(order, from, to, template.Layout) {
 			return
 		}
-		state.templates[index].HostIDs = order
+		state.reorderWorkspaceTemplatePanes(&state.templates[index], order)
 		state.save()
 		return
 	}
@@ -141,6 +144,9 @@ func orderedWorkspaceLaunch(plan WorkspaceLaunchPlan, ids []string) WorkspaceLau
 		}
 	}
 	plan.Hosts = hosts
+	if len(plan.PaneCommands) == len(ids) {
+		plan.PaneCommands = permuteWorkspaceItems(plan.PaneCommands, kept)
+	}
 	layout, err := plan.Layout.Retain(kept, len(ids))
 	if err != nil {
 		layout = DefaultWorkspaceLayout(len(hosts))
@@ -159,12 +165,24 @@ func permuteWorkspaceItems[T any](items []T, order []int) []T {
 	return result
 }
 
+func (state *State) reorderWorkspaceTemplatePanes(template *WorkspaceTemplate, order []int) {
+	commands := permuteWorkspaceItems(template.paneCommands(), order)
+	template.HostIDs = permuteWorkspaceItems(template.HostIDs, order)
+	template.setPaneCommands(commands)
+	if edit := &state.workspaceCommandEdit; edit.template == template.ID {
+		if pane := slices.Index(order, edit.pane+1); pane >= 0 {
+			edit.pane = pane
+		}
+	}
+}
+
 // dockWorkspaceTemplateCard records a layout drawn on a template's cards.
 func (state *State) dockWorkspaceTemplateCard(id string, spec layoutcore.LayoutSpec, order []int) {
 	for index := range state.templates {
 		if state.templates[index].ID == id {
-			state.templates[index].HostIDs = permuteWorkspaceItems(state.templates[index].HostIDs, order)
-			state.templates[index].Layout = spec
+			template := &state.templates[index]
+			state.reorderWorkspaceTemplatePanes(template, order)
+			template.Layout = spec
 			state.workspaceCardDrag = workspaceCardDrag{}
 			state.save()
 			return
