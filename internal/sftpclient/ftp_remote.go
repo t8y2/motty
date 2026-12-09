@@ -198,9 +198,9 @@ func (remote *ftpRemote) Create(name string) (io.WriteCloser, error) {
 }
 
 // CreateFile makes an empty file, so a new document has a name before it holds
-// anything.
+// anything. It fails if the name already exists.
 func (remote *ftpRemote) CreateFile(name string) error {
-	file, err := remote.openFile(name, os.O_WRONLY|os.O_TRUNC)
+	file, err := remote.openFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
 	}
@@ -294,9 +294,19 @@ func (remote *ftpRemote) openFile(name string, flags int) (*ftpFile, error) {
 		return nil, mapFTPError(err)
 	}
 	writing := flags&(os.O_WRONLY|os.O_RDWR) != 0
-	appendMode := writing && flags&os.O_TRUNC == 0
+	excl := flags&os.O_EXCL != 0
+	appendMode := writing && flags&os.O_TRUNC == 0 && !excl
 	file := &ftpFile{name: name, session: session, writing: writing, remote: remote}
 	if writing {
+		if excl {
+			if _, err := remote.stat(name); err == nil {
+				_ = session.Close()
+				return nil, fmt.Errorf("%s: %w", name, os.ErrExist)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				_ = session.Close()
+				return nil, err
+			}
+		}
 		stream, err := session.OpenWrite(name, appendMode)
 		if err != nil {
 			_ = session.Close()
