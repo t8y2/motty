@@ -389,6 +389,8 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 	y := viewport.Y - state.hostsScroll
 	bottom := viewport.Y + viewport.Height
 	lastHeaderGroup := -1
+	// The header rows a dragged card can be let go on, this frame.
+	state.hostSort.headers = state.hostSort.headers[:0]
 	for index := 0; index < len(rows) && y < bottom; {
 		if rows[index].Kind == hostTreeGroup {
 			// Its text sits on the same line as a group row's in the list view.
@@ -401,6 +403,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				group := state.hostGroups[groupIndex]
 				id := hitHostGroupOpenList.At(groupIndex)
 				cell := gfx.Rect{X: viewport.X, Y: y + 4, Width: viewport.Width, Height: hostGridHeader - 8}
+				state.hostSort.headers = append(state.hostSort.headers, hostSortGroupCell{groupIndex: groupIndex, cell: cell})
 				if canvas.Hovered() == id {
 					canvas.Rounded(cell, radius.control, state.pal.surfaceSoft)
 				}
@@ -417,6 +420,11 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				d.DropTarget(&drag.state, hitHostGroupDropAfterList.At(groupIndex), after, drag.accept, drag.drop)
 				if target, where, ok := state.hostGridDropTarget(drag.state.Target()); ok && target == groupIndex {
 					state.paintHostGridDrop(canvas, cell, where)
+				}
+				// A card dragged out of its own group is marked on the group it
+				// would join, the same wash and edge a dragged group gets.
+				if cross := state.hostSort.cross; cross.kind == hostSortCrossGroup && cross.groupIndex == groupIndex {
+					state.paintHostGridDrop(canvas, cell, ui.TreeDropInside)
 				}
 				state.paintHostGridHeader(canvas, cell, groupIndex, rows[index].Depth)
 			}

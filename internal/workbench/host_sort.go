@@ -36,6 +36,39 @@ type hostSortState struct {
 	// geo is where the visible rows or cards of this frame were painted, for the
 	// drag's ghost and drop line.
 	geo map[uint32]gfx.Rect
+	// headers is where the card grid painted its group headers this frame, so a
+	// card dragged out of its group can be dropped on another group's header.
+	headers []hostSortGroupCell
+	// cross is the target outside the card's own group under the pointer: another
+	// group's header, or a card in another group. The ReorderGrid only reorders
+	// within one group (its lane), so a cross target carries the move that crosses
+	// groups instead of the grid's own move.
+	cross hostSortCross
+}
+
+// hostSortGroupCell is one group header's row in the card grid, as painted.
+type hostSortGroupCell struct {
+	groupIndex int
+	cell       gfx.Rect
+}
+
+// hostSortCrossKind is what a held card drag is over that is not a card of its
+// own group.
+type hostSortCrossKind uint8
+
+const (
+	hostSortCrossNone hostSortCrossKind = iota
+	hostSortCrossGroup
+	hostSortCrossCard
+)
+
+// hostSortCross is a target outside the dragged card's group: the group it would
+// join, or the card in another group it would land beside.
+type hostSortCross struct {
+	kind       hostSortCrossKind
+	groupIndex int
+	hostID     uint32
+	after      bool
 }
 
 // endHostSort leaves the drag and forgets a pending press.
@@ -44,6 +77,7 @@ func (state *State) endHostSort() {
 	state.hostSort.grid.Cancel()
 	state.hostSort.press = hostSortPress{}
 	state.hostSort.pickup = hostSortPickup{}
+	state.hostSort.cross = hostSortCross{}
 }
 
 // hostPressPointer turns a press on a card into a drag when the pointer moves
@@ -212,6 +246,16 @@ func (state *State) hostSortPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
+	// A card dragged out of its group is a target the ReorderGrid never reports,
+	// because it only reorders within one lane. Read that cross target from where
+	// the pointer is, before the grid resets its own on release.
+	var dragSourceID uint32
+	if state.hostView == hostViewGrid && sort.grid.Dragging() {
+		dragSourceID = uint32(item(sort.grid.Active()))
+		if event.Kind == gfx.PointerMove || event.Kind == gfx.PointerUp {
+			sort.cross = state.hostSortCrossAt(event.X, event.Y)
+		}
+	}
 	move, result := sort.grid.Pointer(event)
 	if !result.Handled {
 		return result, false
@@ -221,13 +265,86 @@ func (state *State) hostSortPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 			result.Repaint = true
 		}
 	}
-	if move.Valid() && state.applyHostSortMove(move) {
+	if event.Kind == gfx.PointerUp && sort.cross.kind != hostSortCrossNone {
+		// The card leaves its group: the drop moves it into the target group or
+		// beside the target card, exactly as the list view's Tree drag does.
+		state.applyHostSortCross(dragSourceID, sort.cross)
+	} else if move.Valid() && state.applyHostSortMove(move) {
 		state.save()
 	}
 	if event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit {
 		state.endHostSort()
 	}
 	return result, true
+}
+
+// hostSortCrossAt reads the target outside the dragged card's group under (x, y):
+// another group's header takes the card into that group, and a card in another
+// group takes it beside that card. A card of its own group is left to the
+// ReorderGrid, so the two never claim the same drop.
+func (state *State) hostSortCrossAt(x, y float32) hostSortCross {
+	grid := &state.hostSort.grid
+	if !grid.Dragging() {
+		return hostSortCross{}
+	}
+	sourceID := uint32(item(grid.Active()))
+	source, ok := state.hostByID(sourceID)
+	if !ok {
+		return hostSortCross{}
+	}
+	viewport := state.hostsGridViewport
+	if viewport.Width <= 0 || !hostSortContains(viewport, x, y) {
+		return hostSortCross{}
+	}
+	sourceGroup := normalizeHostGroupPath(source.Group)
+	for _, header := range state.hostSort.headers {
+		if !hostSortContains(header.cell, x, y) {
+			continue
+		}
+		if header.groupIndex < 0 || header.groupIndex >= len(state.hostGroups) {
+			return hostSortCross{}
+		}
+		// Dropping on its own group's header would only ask to stay where it is.
+		if normalizeHostGroupPath(state.hostGroups[header.groupIndex].Name) == sourceGroup {
+			return hostSortCross{}
+		}
+		return hostSortCross{kind: hostSortCrossGroup, groupIndex: header.groupIndex}
+	}
+	for hostID, rect := range state.hostSort.geo {
+		if hostID == sourceID || !hostSortContains(rect, x, y) {
+			continue
+		}
+		target, ok := state.hostByID(hostID)
+		if !ok || normalizeHostGroupPath(target.Group) == sourceGroup {
+			continue
+		}
+		return hostSortCross{kind: hostSortCrossCard, hostID: hostID, after: x > rect.X+rect.Width/2}
+	}
+	return hostSortCross{}
+}
+
+// applyHostSortCross moves the dragged card where it was let go outside its
+// group: into the target group, or beside a card in another group (which also
+// moves it into that group). Both paths are the list view's, so a card and a row
+// move the same way.
+func (state *State) applyHostSortCross(sourceID uint32, cross hostSortCross) bool {
+	if sourceID == 0 {
+		return false
+	}
+	switch cross.kind {
+	case hostSortCrossGroup:
+		if cross.groupIndex < 0 || cross.groupIndex >= len(state.hostGroups) {
+			return false
+		}
+		return state.moveHostToGroup(sourceID, state.hostGroups[cross.groupIndex].Name)
+	case hostSortCrossCard:
+		return state.reorderHostBeside(sourceID, cross.hostID, cross.after)
+	}
+	return false
+}
+
+func hostSortContains(r gfx.Rect, x, y float32) bool {
+	return x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+r.Height
 }
 
 func (state *State) autoScrollHostSortIn(viewport gfx.Rect, content, y float32) bool {
@@ -306,29 +423,52 @@ func (state *State) paintHostSortDrag(canvas *gfx.Canvas, viewport gfx.Rect) {
 	canvas.Elevate(ghost, radius.control, gfx.ShadowMD)
 	canvas.RoundedBorder(ghost, radius.control, 1, pal.accent, withAlpha(pal.surfaceSoft, 0.97))
 	line := gfx.Rect{X: ghost.X + 12, Y: ghost.Y, Width: max(ghost.Width-24, 0), Height: ghost.Height}
+	// Center the text as the card does: the title alone, or the title and the
+	// connection line as one 42-pixel column, so the ghost's lines sit in its
+	// middle instead of hanging below a lone centered title.
+	subtitle := state.hostSubtitle(host)
+	showSubtitle := subtitle != "" && line.Height > 36 && !state.hostPrivacy.enabled
+	content := float32(22)
+	if showSubtitle {
+		content = 42
+	}
+	top := line.Y + (line.Height-content)/2
 	label := canvas.FitLine(state.hostPrivacySemanticLabel(host), metrics.FontSizeM, gfx.WeightSemibold, line.Width)
-	canvas.Label(label, gfx.Rect{X: line.X, Y: line.Y + (line.Height-22)/2, Width: line.Width, Height: 22},
+	canvas.Label(label, gfx.Rect{X: line.X, Y: top, Width: line.Width, Height: 22},
 		gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text})
-	if subtitle := state.hostSubtitle(host); subtitle != "" && line.Height > 36 && !state.hostPrivacy.enabled {
+	if showSubtitle {
 		subtitle = canvas.FitLine(subtitle, metrics.FontSizeS, gfx.WeightRegular, line.Width)
-		canvas.Label(subtitle, gfx.Rect{X: line.X, Y: line.Y + (line.Height-22)/2 + 22, Width: line.Width, Height: 19},
+		canvas.Label(subtitle, gfx.Rect{X: line.X, Y: top + 23, Width: line.Width, Height: 19},
 			gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
 	}
 	// Where it will land. After the ghost, so the ghost cannot hide the place.
-	if target, ok := sort.geo[targetID]; ok && targetID != sourceID && targetID != 0 {
-		if state.hostView == hostViewGrid {
+	if state.hostView == hostViewGrid {
+		// A card in another group takes the line at the edge it would land on; the
+		// grid's own target is only ever a card of this card's group. A group
+		// header is marked by its own row (paintHostGridDrop).
+		dropID, after, explicit := targetID, false, false
+		switch sort.cross.kind {
+		case hostSortCrossCard:
+			dropID, after, explicit = sort.cross.hostID, sort.cross.after, true
+		case hostSortCrossGroup:
+			dropID = 0
+		}
+		if target, ok := sort.geo[dropID]; ok && dropID != sourceID && dropID != 0 {
+			if !explicit {
+				after = point.X > target.X+target.Width/2
+			}
 			x := target.X
-			if point.X > target.X+target.Width/2 {
+			if after {
 				x = target.X + target.Width - 2
 			}
 			canvas.Rounded(gfx.Rect{X: x, Y: target.Y, Width: 2, Height: target.Height}, 1, pal.accent)
-		} else {
-			y := target.Y
-			if point.Y > target.Y+target.Height/2 {
-				y = target.Y + target.Height - 2
-			}
-			canvas.Rounded(gfx.Rect{X: target.X, Y: y, Width: target.Width, Height: 2}, 1, pal.accent)
 		}
+	} else if target, ok := sort.geo[targetID]; ok && targetID != sourceID && targetID != 0 {
+		y := target.Y
+		if point.Y > target.Y+target.Height/2 {
+			y = target.Y + target.Height - 2
+		}
+		canvas.Rounded(gfx.Rect{X: target.X, Y: y, Width: target.Width, Height: 2}, 1, pal.accent)
 	}
 }
 
