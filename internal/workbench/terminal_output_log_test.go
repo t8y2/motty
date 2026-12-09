@@ -181,6 +181,7 @@ func TestTerminalOutputLogStopsWhenTheShellEnds(t *testing.T) {
 	now := time.Second
 	state, _, shell := liveRecordingSession(t, &now)
 	session := &state.sessions[0]
+	state.closeOnEnd = closeOnEndKeep // the log stopping, not the close, is what is tested
 	path := filepath.Join(t.TempDir(), "session.log")
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
 	state.toggleTerminalOutputLog(session)

@@ -177,6 +177,7 @@ func TestAPromptWithTypedInputStillAsks(t *testing.T) {
 
 func TestAnEndedSessionClosesWithoutAsking(t *testing.T) {
 	state, _, _, shell := liveSession(t)
+	state.closeOnEnd = closeOnEndKeep // keep the ended tab so the close itself is what is tested
 	id := state.sessions[0].ID
 	shell.end(nil)
 	state.Wake()

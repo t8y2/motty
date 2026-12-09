@@ -158,6 +158,7 @@ func TestAIReferencedApprovalCannotFollowAReconnectedOrClosedSession(t *testing.
 				return textTurn("done")
 			}}
 			state := targetTestWorld(t, model)
+			state.closeOnEnd = closeOnEndKeep // approval bounds, not the close, are what is tested
 			first, second := &state.sessions[0], &state.sessions[1]
 			idA, idB := first.ID, second.ID
 			shellA, shellB := first.term.shell.(*fakeShell), second.term.shell.(*fakeShell)
