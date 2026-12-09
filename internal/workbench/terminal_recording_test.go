@@ -19,6 +19,7 @@ func liveRecordingSession(t testing.TB, now *time.Duration) (*State, *fakeConn, 
 	options.Invalidate = func() {}
 	options.Now = func() time.Duration { return *now }
 	state := newTestState(t, options)
+	state.closeOnEnd = closeOnEndKeep // recording is the subject; keep the ended tab
 	// These tests check what recording captures; the multi-line paste review is
 	// tested separately in paste_review_test.go, so pastes go straight through.
 	state.pasteConfirmOff = true
@@ -185,6 +186,7 @@ func liveAutoRecordSession(t testing.TB, now *time.Duration) (*State, *world, *f
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
+	state.closeOnEnd = closeOnEndKeep // auto-record tests keep the ended tab too
 	state.pasteConfirmOff = true
 	state.connectionReconnect = reconnectThree
 	fake := connect(t, state, w)
@@ -200,6 +202,7 @@ func liveAutoRecordSession(t testing.TB, now *time.Duration) (*State, *world, *f
 // reconnect policy will retry, and advances the clock past the retry's delay.
 func disconnectWithReconnect(t testing.TB, state *State, w *world, now *time.Duration, fake *fakeConn, shell *fakeShell) *fakeConn {
 	t.Helper()
+	state.closeOnEnd = closeOnEndKeep // the reconnect, not the close, is what is tested
 	shell.end(nil)
 	fake.set(func(status *sshconn.Status) {
 		status.Phase = sshconn.PhaseClosed

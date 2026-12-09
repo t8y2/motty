@@ -10,6 +10,7 @@ import (
 // of having to be remembered.
 func TestAnEndedSessionNamesTheCloseKey(t *testing.T) {
 	state, _, _, shell := liveSession(t)
+	state.closeOnEnd = closeOnEndKeep // the hint is shown where the ended tab is kept
 	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
 	if label == "" {
 		t.Fatal("the close-tab shortcut is unbound, so the hint cannot name it")
