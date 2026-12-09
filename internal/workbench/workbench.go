@@ -4027,7 +4027,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal == modalProxyProfile && event.Key == gfx.KeyEnter && !event.Repeat &&
 		(event.Target == hitProxyProfileName || event.Target == hitProxyProfileAddress || event.Target == hitProxyProfileUser ||
 			event.Target == hitProxyProfilePassword || event.Target == hitProxyProfileTarget) {
-		state.submitProxyProfile()
+		state.submitProxyProfile(false)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && (event.Target == hitHighlightPattern || event.Target == hitHighlightName) && !event.Repeat {

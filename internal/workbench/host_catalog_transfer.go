@@ -18,6 +18,8 @@ import (
 const (
 	hostCatalogEncryptedFormat  = "motty-host-catalog-encrypted"
 	hostCatalogEncryptedVersion = 1
+	// Older readers discard command profiles and look up proxy passwords by ID alone.
+	hostCatalogProxyProfileVersion = 5
 	// The two exports are saved under different names, so the files are told
 	// apart on disk: only the encrypted one holds saved passwords.
 	plainHostCatalogName     = "motty-hosts.json"
@@ -163,6 +165,12 @@ func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) 
 	if err != nil {
 		return hostCatalogDocument{}, err
 	}
+	for _, profile := range document.ProxyProfiles {
+		if profile.Kind == proxyKindString(sshconn.ProxyCommand) || profile.User != "" {
+			document.Version = hostCatalogProxyProfileVersion
+			break
+		}
+	}
 	return document, nil
 }
 
@@ -213,8 +221,9 @@ func (state *State) collectExportedHostSecrets(hosts []Host) ([]savedCredential,
 					ID: profile.ID, Name: profile.Name, Kind: proxyKindString(profile.Kind),
 					Address: profile.Address, User: profile.User,
 				})
-				if value, has := byName[proxyProfileSecretName(profile.ID)]; has {
-					secrets[proxyProfileSecretName(profile.ID)] = value
+				key := profile.passwordSecretName()
+				if value, has := byName[key]; key != "" && has {
+					secrets[key] = value
 				}
 			}
 		}
@@ -418,7 +427,7 @@ func parseHostCatalogDocument(data []byte) (hostCatalogDocument, error) {
 	if document.Format != hostCatalogFormat {
 		return hostCatalogDocument{}, fmt.Errorf("unsupported format %q", document.Format)
 	}
-	if document.Version > hostCatalogSchemaVersion {
+	if document.Version > hostCatalogProxyProfileVersion {
 		return hostCatalogDocument{}, fmt.Errorf("%w %d", errHostCatalogTooNew, document.Version)
 	}
 	if document.Version < 1 {
@@ -541,15 +550,28 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 			if !containsString(addedProfiles, entry.ID) {
 				continue
 			}
-			_, exists := state.proxyProfileByID(entry.ID)
-			if !exists && len(state.proxyProfiles) < maxProxyProfiles {
+			current, exists := state.proxyProfileByID(entry.ID)
+			if !exists {
+				if len(state.proxyProfiles) >= maxProxyProfiles {
+					continue
+				}
 				state.proxyProfiles = append(state.proxyProfiles, entry)
 				extraMetadata = true
-				exists = true
+				current = entry
 			}
-			if exists {
-				if value, ok := sharedSecrets[proxyProfileSecretName(entry.ID)]; ok {
-					vaultChanges = append(vaultChanges, vault.Change{Name: proxyProfileSecretName(entry.ID), Value: value})
+			key := entry.passwordSecretName()
+			if key == "" || current.passwordSecretName() != key {
+				continue
+			}
+			if value, ok := sharedSecrets[key]; ok {
+				vaultChanges = append(vaultChanges, vault.Change{Name: key, Value: value})
+			}
+			if document.Version < hostCatalogProxyProfileVersion {
+				// A legacy catalog has no proof of the password's route. Keep
+				// it under the old key for explicit confirmation on this device.
+				old := legacyProxyProfileSecretName(entry.ID)
+				if value, ok := sharedSecrets[old]; ok {
+					vaultChanges = append(vaultChanges, vault.Change{Name: old, Value: value})
 				}
 			}
 		}
