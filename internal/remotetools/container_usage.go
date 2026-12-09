@@ -98,3 +98,64 @@ func parseContainerPercent(value string) (float64, bool) {
 	number, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(value, "%")), 64)
 	return number, err == nil
 }
+
+// ContainerNetIOBytes sums the receive and send halves of docker stats' NET I/O
+// figure ("1.2kB / 648B") into one total, so two samples of the same container
+// can be differenced into a throughput rate. It reports false when either half
+// is not a figure the CLI prints.
+func ContainerNetIOBytes(value string) (uint64, bool) {
+	received, sent, found := strings.Cut(value, " / ")
+	if !found {
+		return 0, false
+	}
+	first, ok := parseDockerByteCount(received)
+	if !ok {
+		return 0, false
+	}
+	second, ok := parseDockerByteCount(sent)
+	if !ok {
+		return 0, false
+	}
+	return first + second, true
+}
+
+// parseDockerByteCount reads one side of docker stats' NET I/O or BLOCK I/O
+// figure ("648B", "1.2kB", "4.21 GB"), tolerating the SI and IEC spellings the
+// CLI has used. A negative or malformed figure is rejected rather than clamped.
+func parseDockerByteCount(value string) (uint64, bool) {
+	value = strings.TrimSpace(value)
+	end := 0
+	for end < len(value) {
+		c := value[end]
+		if (c >= '0' && c <= '9') || c == '.' {
+			end++
+			continue
+		}
+		break
+	}
+	if end == 0 {
+		return 0, false
+	}
+	number, err := strconv.ParseFloat(value[:end], 64)
+	if err != nil || number < 0 {
+		return 0, false
+	}
+	var multiplier float64
+	switch strings.ToLower(strings.TrimSpace(value[end:])) {
+	case "", "b":
+		multiplier = 1
+	case "kb", "kib":
+		multiplier = 1 << 10
+	case "mb", "mib":
+		multiplier = 1 << 20
+	case "gb", "gib":
+		multiplier = 1 << 30
+	case "tb", "tib":
+		multiplier = 1 << 40
+	case "pb", "pib":
+		multiplier = 1 << 50
+	default:
+		return 0, false
+	}
+	return uint64(number*multiplier + 0.5), true
+}
