@@ -299,7 +299,7 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	for _, id := range []gfx.ID{
 		hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
 		hitSettingsConfigureColumns, hitSettingsDownloadDirectory, hitSettingsDownloadAsk,
-		hitSettingsReceiveQuiet,
+		hitSettingsReceiveQuiet, hitSettingsSZOverwrite,
 	} {
 		if _, ok := hitByID(&canvas, id); !ok {
 			t.Errorf("settings control %d is not painted", id)
@@ -338,6 +338,10 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	}
 	state.Click(hitSettingsDownloadDirectory)
 	state.Click(hitSettingsReceiveQuiet)
+	if state.szOverwrite {
+		t.Fatal("sz overwrite enabled by default")
+	}
+	state.Click(hitSettingsSZOverwrite)
 	saved, _, err := loadState(state.options.StatePath)
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +352,9 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 		t.Fatalf("saved = %d %q %q %q %q %v", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow, saved.SFTPColumns, saved.SFTPDownloadDirectory, saved.TerminalReceiveQuiet)
 	}
 	restarted := newTestState(t, state.options)
+	if !restarted.szOverwrite {
+		t.Fatal("sz overwrite setting did not survive restart")
+	}
 	if restarted.sftpParallel != 4 || !restarted.sftpKeepTimesOff || restarted.sftpFollowOff ||
 		restarted.sftpColumns.enabled(sftpColumnSize) || !restarted.sftpColumns.enabled(sftpColumnModified) ||
 		restarted.sftpDownloadDirectory != downloadDirectory || !restarted.terminalReceiveQuiet {

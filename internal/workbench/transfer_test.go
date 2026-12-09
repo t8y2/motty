@@ -217,6 +217,126 @@ func TestAReceivedFileNeverReplacesAnExistingOne(t *testing.T) {
 	clickReceivedLocation(t, state, filepath.Join(dir, "a (1).txt"), false)
 }
 
+func TestTerminalSZOverwriteReplacesTheNamedFile(t *testing.T) {
+	state, session, shell := transferState(t)
+	state.szOverwrite = true
+	dir := t.TempDir()
+	name := filepath.Join(dir, "app.bin")
+	if err := os.WriteFile(name, []byte("old build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	sender := zmodem.NewSender([]zmodem.SendFile{{Name: "app.bin", Size: 3, Source: strings.NewReader("new")}}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) { sender.Feed(p); shell.say(string(sender.TakeOutput(nil))) }
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	if got, err := os.ReadFile(name); err != nil || string(got) != "new" {
+		t.Fatalf("received file = %q, %v", got, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("download folder contains %v: %v", entries, err)
+	}
+	clickReceivedLocation(t, state, name, false)
+}
+
+func TestTerminalSZOverwriteWaitsForACompleteFile(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		size    int64
+		data    string
+		end     bool
+		wantErr bool
+		want    string
+	}{
+		{"known size interrupted", 3, "new", false, false, "old"},
+		{"empty interrupted", 0, "", false, false, "old"},
+		{"unknown size interrupted", -1, "part", false, false, "old"},
+		{"short at EOF", 5, "part", true, true, "old"},
+		{"excess at EOF", 2, "part", true, true, "old"},
+		{"empty at EOF", 0, "", true, false, ""},
+		{"unknown size at EOF", -1, "new", true, false, "new"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := &State{szOverwrite: true}
+			session := &Session{}
+			dir := t.TempDir()
+			name := filepath.Join(dir, "image.bin")
+			if err := os.WriteFile(name, []byte("old"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			state.receiveEngine(session, dir)
+			file, err := session.transfer.target.Open(zmodem.FileInfo{Name: "image.bin", Size: test.size})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(file, test.data); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(name); err != nil || string(got) != "old" {
+				t.Fatalf("destination during receive = %q, %v", got, err)
+			}
+			if test.end {
+				staged, ok := file.(interface{ Commit() error })
+				if !ok {
+					t.Fatal("receive file has no EOF commit")
+				}
+				err = staged.Commit()
+			} else {
+				err = file.Close()
+			}
+			if (err != nil) != test.wantErr {
+				t.Fatalf("file completion: %v", err)
+			}
+			if got, err := os.ReadFile(name); err != nil || string(got) != test.want {
+				t.Fatalf("destination at end = %q, %v; want %q", got, err, test.want)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("download folder contains %v: %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestTerminalSZOverwriteDisconnectDuringTheNextFile(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.szOverwrite = true
+	session := &Session{transfer: fileTransfer{phase: transferRunning}}
+	dir := t.TempDir()
+	for _, name := range []string{"first", "second"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receiver := state.receiveEngine(session, dir)
+	session.transfer.engine = receiver
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "first", Size: 3, Source: strings.NewReader("new")},
+		{Name: "second", Size: 32768, Source: bytes.NewReader(make([]byte, 32768))},
+	}, zmodem.SendOptions{BlockSize: 1024, Window: 2048})
+	receiver.Feed([]byte(zrqinitHeader))
+	for range 100 {
+		sender.Feed(receiver.TakeOutput(nil))
+		receiver.Feed(sender.TakeOutput(nil))
+		if p := receiver.Progress(); p.Name == "second" && p.Done > 0 && p.Done < p.Size {
+			break
+		}
+	}
+	if p := receiver.Progress(); p.Files != 1 || p.Name != "second" || p.Done == 0 {
+		t.Fatalf("expected an interrupted second file, got %+v", p)
+	}
+	state.abandonTransfer(session)
+	for name, want := range map[string]string{"first": "new", "second": "old"} {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+			t.Fatalf("%s after disconnect = %q, %v", name, got, err)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("download folder after disconnect contains %v: %v", entries, err)
+	}
+}
+
 func clickReceivedLocation(t *testing.T, state *State, want string, folder bool) {
 	t.Helper()
 	locations := make(chan string, 1)

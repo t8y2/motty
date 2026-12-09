@@ -75,6 +75,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// choice about this machine's download folder; another device must
 		// make its own.
 		"terminal_receive_quiet": true,
+		"sz_overwrite":           true,
 		"default_editor":         true, "custom_editor_path": true,
 		"sftp_transfer_filter":   true,
 		"forward_bind_addresses": true,
@@ -414,7 +415,8 @@ func TestChangingOneSettingMovesOnlyItsRecord(t *testing.T) {
 	}
 	before := read()
 	state.TerminalScrollback = 10000
-	state.Language = "en" // this device's own: not a record
+	state.Language = "en"    // this device's own: not a record
+	state.SZOverwrite = true // replacing files in this download folder stays local
 	if err := saveState(path, state); err != nil {
 		t.Fatal(err)
 	}
