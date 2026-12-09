@@ -2773,6 +2773,8 @@ var chineseTools = ToolsMessages{
 	CompressConfirm:                 "压缩",
 	CompressErrorName:               "请输入以 .tar.gz、.tgz 或 .zip 结尾且不含斜杠的文件名。",
 	CompressRunningFmt:              "正在压缩 %s…",
+	CompressProcessedFmt:            "已处理 %s",
+	CompressReserved:                "请等待压缩完成后再修改此路径。",
 	CompressDoneFmt:                 "已把 %s 压缩为 %s。",
 	CompressFailedTitle:             "压缩失败",
 	CompressFailedFmt:               "无法压缩 %s：%s",

@@ -2773,6 +2773,8 @@ var englishTools = ToolsMessages{
 	CompressConfirm:                 "Compress",
 	CompressErrorName:               "Enter a filename ending in .tar.gz, .tgz or .zip, without slashes.",
 	CompressRunningFmt:              "Compressing %s…",
+	CompressProcessedFmt:            "%s processed",
+	CompressReserved:                "Wait for compression to finish before changing this path.",
 	CompressDoneFmt:                 "Compressed %s to %s.",
 	CompressFailedTitle:             "Compression failed",
 	CompressFailedFmt:               "Could not compress %s: %s",

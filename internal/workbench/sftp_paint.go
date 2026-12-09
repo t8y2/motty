@@ -387,12 +387,13 @@ func (state *State) declareSFTPPanel(c ui.C) {
 				ui.Divider(c).Background(pal.line)
 				ui.Row(c).Gap(2).Height(sftpButton).Shrink(0).MarginSides(5, 0, 0, 0).Children(func() {
 					opBusy := view.busy && !local || local && view.localBusy
+					protected := view.compressionProtectsSelection(local)
 					addIcon := func(id gfx.ID, glyph uint8, label string, disabled, danger bool) {
 						style := iconButtonQuiet
 						if danger {
 							style = iconButtonDanger
 						}
-						icon(sftpButton, id, glyph, label, disabled, style)
+						icon(sftpButton, id, glyph, label, disabled || view.archiveBlocksAction(id, protected), style)
 					}
 					add := func(id gfx.ID, glyph uint8, label string, danger bool) {
 						addIcon(id, glyph, label, opBusy, danger)
@@ -457,6 +458,11 @@ func (state *State) declareSFTPPanel(c ui.C) {
 
 		if local {
 			state.declareLocalCoverage(c, folder, hitSFTPCoverage)
+		}
+		if view.compression != nil {
+			ui.Row(c).Height(28).Shrink(0).Gap(6).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
+				state.declareSFTPCompression(c, view)
+			})
 		}
 		// What is happening.
 		statusRow := ui.Row(c).Shrink(0).Gap(8).Items(ui.Center).MarginSides(6, 0, 0, 0)

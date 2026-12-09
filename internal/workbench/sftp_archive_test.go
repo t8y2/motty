@@ -13,7 +13,78 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/i18n"
+	"motty/internal/sftpclient"
 )
+
+func TestCompressionKeepsPendingDirectoryNavigation(t *testing.T) {
+	state, session, connection, remote := openTestSFTP(t)
+	view := session.files
+	view.worker.Close()
+	<-view.worker.Done()
+	gate := &historyGateRemote{workbenchSFTPRemote: remote, started: make(chan int, 1), gates: []chan struct{}{make(chan struct{})}}
+	view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return gate, nil }, nil)
+	archiveDone := make(chan struct{})
+	defer close(gate.gates[0])
+	connection.mu.Lock()
+	connection.runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		select {
+		case <-archiveDone:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	connection.mu.Unlock()
+	state.startSFTPArchive(session, view, view.path, []string{"notes.txt"}, "notes.zip", "pack", true)
+	state.pumpSFTP(session)
+	if !state.sftpNavigationReady(view, false) {
+		t.Fatal("the file panel cannot navigate while compression runs")
+	}
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitSFTPCompressionCancel); !ok {
+		t.Fatal("compression has no separate cancel button in the files panel")
+	}
+	state.navigateSFTPDirectory(view, "/home/test/docs")
+	select {
+	case <-gate.started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("navigation did not start while compression was running")
+	}
+	nav, status := view.navigation, view.status
+	close(archiveDone)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.extracting })
+	if !view.busy || view.navigation != nav || view.status != status {
+		t.Fatalf("compression completion interrupted navigation: busy=%v path=%q status=%q", view.busy, view.navigation.path, view.status)
+	}
+}
+
+func TestSFTPWindowCancelsCompressionAfterBrowsing(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	preview := host.windows[0].view
+	connection := w.session.conn.(*fakeConn)
+	connection.mu.Lock()
+	connection.runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	connection.mu.Unlock()
+	state.startSFTPArchive(&w.session, w.view, w.view.path, []string{"docs"}, "docs.zip", "zip", true)
+	defer func() {
+		if w.view.cancelExtract != nil {
+			w.view.cancelExtract()
+		}
+	}()
+	w.navigate(false, "/home/test/docs")
+	dualWait(t, state, w, preview, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })
+	button := dualHit(t, preview, hitSFTPCompressionCancel)
+	if err := preview.Click(button.X+button.Width/2, button.Y+button.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, preview, func() bool { return !w.view.extracting })
+	if w.view.busy || w.view.path != "/home/test/docs" || len(w.notices.items) != 1 || w.notices.items[0].kind != components.ToastInfo {
+		t.Fatalf("canceling compression disturbed the folder or lost its notice: path=%q notices=%+v", w.view.path, w.notices.items)
+	}
+}
 
 func TestRemoteFolderContextMenuCompressesOnTheServerAndRefreshes(t *testing.T) {
 	state, session, fake, remote := openTestSFTP(t)
@@ -59,7 +130,7 @@ func TestRemoteFolderContextMenuCompressesOnTheServerAndRefreshes(t *testing.T) 
 	if !strings.Contains(command, "zip -qr") || !strings.Contains(command, "'/home/test/docs.zip'") || !strings.Contains(command, "-- 'docs'") {
 		t.Fatalf("remote command = %s", command)
 	}
-	if len(view.transfers) != 0 || view.errorText != "" || !strings.Contains(view.status, "docs.zip") {
+	if len(view.transfers) != 0 || view.errorText != "" || len(state.fileNotices.items) != 1 || !strings.Contains(state.fileNotices.items[0].detail, "docs.zip") {
 		t.Fatalf("compression unexpectedly transferred a file or failed: %q", view.status)
 	}
 }
@@ -102,8 +173,8 @@ func TestRemoteSelectionCompressesTogetherOnTheServer(t *testing.T) {
 	if !strings.Contains(command, "cd -- '/home/test'") {
 		t.Fatalf("remote command does not pack from the folder: %s", command)
 	}
-	if !strings.Contains(view.status, "2 items") || !strings.Contains(view.status, "test.tar.gz") {
-		t.Fatalf("compression status = %q", view.status)
+	if len(state.fileNotices.items) != 1 || !strings.Contains(state.fileNotices.items[0].detail, "2 items") || !strings.Contains(state.fileNotices.items[0].detail, "test.tar.gz") {
+		t.Fatalf("compression completion notice = %+v", state.fileNotices.items)
 	}
 }
 
@@ -213,7 +284,7 @@ func TestArchiveFailuresUseGlobalLocalizedNotices(t *testing.T) {
 				state, session, _, _ := openTestSFTP(t)
 				state.setLanguage(i18n.Chinese)
 				view := session.files
-				view.busy, view.extracting, view.archiveSequence = true, true, 1
+				view.busy, view.extracting, view.archiveSequence = !compress, true, 1
 				state.finishSFTPArchive(session.ID, view, 1, view.path, []string{"中文.zip"}, "destination", compress, []byte(test.output), test.err, false)
 				if view.errorText != "" || view.busy || view.extracting || len(state.fileNotices.items) != 1 {
 					t.Fatalf("archive error remained inline or did not settle: %q", view.errorText)
