@@ -55,6 +55,9 @@ var (
 	ErrAuthFailed       = errors.New("sshconn: authentication failed")
 	ErrDisconnected     = errors.New("sshconn: disconnected")
 	ErrKeepAliveTimeout = errors.New("sshconn: keepalive timed out")
+	// ErrHandshakeTimeout is a server that accepted the TCP connection but did
+	// not finish its version and key exchange within the dial timeout.
+	ErrHandshakeTimeout = errors.New("sshconn: handshake timed out")
 	// ErrTooManyAuthAttempts is the authentication failure of a server that
 	// ended the connection because the client offered too many keys. It is also
 	// ErrAuthFailed, so callers that only distinguish refused credentials keep
@@ -1081,11 +1084,19 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		capture = &fileAuthCapture{}
 	}
 	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
+	// The dial timeout bounds the TCP connect only. A path that accepted the
+	// connect and then went dark (a VPN still coming back after the machine
+	// woke) would leave the version exchange and key exchange waiting forever,
+	// and the tab stuck connecting with nothing to reconnect. The same bound
+	// covers them, up to the host key: from there a prompt may wait for the
+	// user, who must not be timed out.
+	handshakeTimer := armHandshakeDeadline(socket, conn.config.DialTimeout)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			handshakeTimer.disarm()
 			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
 				return err
 			}
@@ -1120,8 +1131,12 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
+	timedOut := handshakeTimer.disarm()
 	if err != nil {
 		socket.Close()
+		if timedOut {
+			return nil, "", fmt.Errorf("%w: no SSH answer from %s within %s", ErrHandshakeTimeout, address, conn.config.DialTimeout)
+		}
 		return nil, "", conn.explain(err)
 	}
 	if capture != nil {
