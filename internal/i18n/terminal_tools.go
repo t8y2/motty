@@ -345,11 +345,18 @@ type ToolsMessages struct {
 	PasteImageTooLarge      string
 	PasteConfirmRow         string
 	PasteConfirmDescription string
-	ContainerPreferBash     string
-	ContainerPreferBashHint string
 	PasswordHintRow         string
 	PasswordHintDescription string
 	CloseConfirmRow         string
+
+	// Container shell dropdown menu and custom command dialog.
+	RemoteShellCustom            string
+	RemoteShellCustomTitle       string
+	RemoteShellCustomDescription string
+	RemoteShellCustomField       string
+	RemoteShellCustomPlaceholder string
+	RemoteShellCustomSubmit      string
+	RemoteShellCustomInvalid     string
 
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string

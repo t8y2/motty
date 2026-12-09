@@ -557,12 +557,42 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 		t.Fatalf("container Shell action missing or disabled: %+v, painted=%v", button, painted)
 	}
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	if !state.remote.shellMenuOpen {
+		t.Fatal("clicking Enter Shell must open the shell dropdown menu")
+	}
+	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.conns) != 1 || len(world.shared) != 1 ||
 		len(original.shells) != 1 || len(world.shared[0].configs) != 1 ||
 		world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh" ||
 		server.ranPart("docker exec 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh -c :") != 1 {
 		t.Fatalf("dials=%d shares=%d originalShells=%d childConfigs=%+v probes=%q", len(world.conns), len(world.shared), len(original.shells), world.shared[0].configs, server.commands)
+	}
+}
+
+func TestRemoteToolsContainerShellCustomCommandMenu(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteShellCustom)
+	if state.modal != modalForm {
+		t.Fatalf("choosing custom command did not open form modal: modal=%d", state.modal)
+	}
+	state.form.set(0, `sh -c "cd /app && exec sh"`)
+	state.submitForm()
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("custom container command = %+v, want %q", world.shared, want)
 	}
 }
 
@@ -611,6 +641,7 @@ func TestRemoteToolsContainerShellFailureDoesNotCreateATab(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return !state.remote.loading && state.remote.failed })
 	if len(state.sessions) != 1 || len(world.shared) != 0 || state.modal != modalRemoteTools {
 		t.Fatalf("failed probe opened tab: sessions=%d shares=%d modal=%d", len(state.sessions), len(world.shared), state.modal)
@@ -644,6 +675,7 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	clickRemoteToolsMenuItem(t, state, "sh")
 	<-started
 	clickRemoteToolsAction(t, state, hitRemoteClose)
 	for len(notified) > 0 {

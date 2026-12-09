@@ -563,6 +563,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 	state.clickRemoteTools(hitRemoteRowExpand.At(0))
 	selectRemoteToolsRow(state, 1)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
+	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 ||
 		world.shared[0].configs[0].Command != "docker exec -it "+containerID+" sh" {
@@ -711,6 +712,7 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 		t.Fatal("container details missing Enter Shell button")
 	}
 	clickRemoteToolsPageHit(t, state, shellHit)
+	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.shared) != 1 || world.shared[0].configs[0].Command != "docker exec -it "+apiID+" sh" {
 		t.Fatalf("details Enter Shell failed from Compose tab: shared=%+v", world.shared)

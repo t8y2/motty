@@ -57,6 +57,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 					window.ui.remote.tab = tab
 				}
 				window.ui.remote.selected = ""
+				window.ui.remote.shellMenuOpen = false
 				clear(window.ui.remote.checkedKeys)
 				window.ui.remote.rows = nil
 				window.ui.remote.resetScroll = true
@@ -81,7 +82,8 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, session.ID, w
 	w.ui.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: mode, tab: tab, sort: state.remote.sort, serial: 1,
-		columnWidths: &w.owner.remoteColumnWidths,
+		columnWidths:    &w.owner.remoteColumnWidths,
+		shellCustomLast: state.remote.shellCustomLast,
 	}
 	window, err := state.options.OpenContentWindow(w.config(), nil)
 	if err != nil {

@@ -2384,8 +2384,14 @@ var englishTools = ToolsMessages{
 	PasteConfirmRow:         "Confirm before multi-line paste",
 	PasteConfirmDescription: "Show a preview before text containing line breaks reaches the shell. Turn off to paste multi-line text at once, as before.",
 
-	ContainerPreferBash:     "Prefer Bash in container terminals",
-	ContainerPreferBashHint: "Try Bash first when opening a container shell. If it is missing, use sh.",
+	RemoteShellCustom:            "Custom command…",
+	RemoteShellCustomTitle:       "Custom container command",
+	RemoteShellCustomDescription: "Enter the command to run inside the container, such as bash -l, /bin/ash, or python3.",
+	RemoteShellCustomField:       "Command",
+	RemoteShellCustomPlaceholder: "/bin/sh or bash -l",
+	RemoteShellCustomSubmit:      "Open",
+	RemoteShellCustomInvalid:     "Enter a valid single-line command with balanced quotes.",
+
 	PasswordHintRow:         "Password prompt assist",
 	PasswordHintDescription: "Lists saved passwords at sudo, su and SSH/SCP password prompts. Nothing is sent until you choose one. Save identities in Settings > Security > Identities.",
 	CloseConfirmRow:         "Confirm before closing running sessions",

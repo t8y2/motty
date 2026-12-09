@@ -1279,6 +1279,26 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 	iconAct := func(label string, glyph gfx.Icon, tint gfx.Color, id gfx.ID, dis bool) {
 		iconCustomAct(label, glyph, tint, dis, func() { runOnRow(id) })
 	}
+	shellDisabled := disabled || !state.remoteShellSupported()
+	iconShellMenu := func(dis bool) {
+		key := record.key
+		btn := ui.ButtonBase(c, m.RemoteEnterShell).Size(24, 24).Radius(5).Ghost().Shrink(0).Disabled(dis).Tooltip(m.RemoteEnterShell)
+		btn.Children(func() {
+			col := rp.blue
+			if dis {
+				col.Alpha *= 0.4
+			}
+			ui.Icon(c, lucideIcons[iconTerminal]).Size(13, 13).Color(col).Shrink(0)
+		})
+		if btn.Clicked() {
+			c.After(func() { state.toggleContainerShellMenu(key, key) })
+		}
+		if !dis && view.shellMenuOpen && view.shellMenuKey == key {
+			ui.Menu(c, btn, &view.shellMenuOpen, func(menu *ui.MenuItems) {
+				state.declareContainerShellMenuItems(menu, c.After, key, false)
+			})
+		}
+	}
 
 	ui.Row(c).Width(width).Height(height).Shrink(0).PadSides(0, 10, 0, 4).
 		Justify(ui.End).Items(ui.Center).Gap(3).Children(func() {
@@ -1298,7 +1318,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
 				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, disabled)
-				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+				iconShellMenu(shellDisabled)
 			case "paused":
 				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, disabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
@@ -1335,7 +1355,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 				if record.state == "running" {
 					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
 					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+					iconShellMenu(shellDisabled)
 				} else {
 					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
 				}

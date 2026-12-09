@@ -127,6 +127,7 @@ func (state *State) closeRemoteContainerDetails() {
 	state.cancelRemoteContainerEnvironment()
 	state.cancelRemoteContainerInspect()
 	state.cancelRemoteContainerProcesses()
+	state.remote.shellMenuOpen = false
 	state.remote.containerDetails = remoteContainerDetails{}
 }
 
@@ -188,6 +189,16 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		if action.Variant == components.ButtonDestructive && emitted > 0 {
 			// The removal is the one action that destroys what the row names.
 			menu.Separator()
+		}
+		if action.ID == hitRemoteShell && !action.Disabled {
+			sub := menu.Sub(action.Label, func(items *ui.MenuItems) {
+				state.declareContainerShellMenuItems(items, after, "", false)
+			})
+			if glyph, ok := remoteContainerActionIcon(action.ID); ok {
+				sub = sub.Icon(glyph)
+			}
+			emitted++
+			continue
 		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
 		if glyph, ok := remoteContainerActionIcon(action.ID); ok {
@@ -715,11 +726,15 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 							state.clickRemoteRowAction(hitRemoteStop)
 						})
 					}
-					if ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Clicked() {
-						c.After(func() {
-							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
-							state.closeRemoteContainerDetails()
-							state.clickRemoteRowAction(hitRemoteShell)
+					rowKey := remoteContainerRowKey(state.remote.tab, ct.ID)
+					shellDis := !state.remoteShellSupported()
+					shellBtn := ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Disabled(shellDis)
+					if shellBtn.Clicked() {
+						c.After(func() { state.toggleContainerShellMenu(shellMenuDetailsKey, rowKey) })
+					}
+					if !shellDis && state.remote.shellMenuOpen && state.remote.shellMenuKey == shellMenuDetailsKey {
+						ui.Menu(c, shellBtn, &state.remote.shellMenuOpen, func(menu *ui.MenuItems) {
+							state.declareContainerShellMenuItems(menu, c.After, rowKey, true)
 						})
 					}
 				} else {
