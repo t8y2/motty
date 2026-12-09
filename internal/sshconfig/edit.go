@@ -490,26 +490,40 @@ func replaceValue(line, value string) string {
 	for end > start && (line[end-1] == ' ' || line[end-1] == '\t') {
 		end--
 	}
-	return line[:start] + quoteArg(value) + line[end:]
+	value = quoteArg(value)
+	if end == start && end < len(line) {
+		// A comment stands where the value goes: keep a space before it, or
+		// its # would join the value.
+		value += " "
+	}
+	return line[:start] + value + line[end:]
 }
 
 // commentStart is where a comment begins in line at or after from, or the end.
+// As in OpenSSH, only a # that starts a word starts a comment.
 func commentStart(line string, from int) int {
 	var quote byte
+	word := false
 	for i := from; i < len(line); i++ {
 		switch character := line[i]; {
 		case character == '\\' && quote != '\'':
 			if i+1 < len(line) && escapes(line[i+1], quote) {
 				i++
 			}
+			word = true
 		case quote != 0:
 			if character == quote {
 				quote = 0
 			}
 		case character == '\'' || character == '"':
 			quote = character
-		case character == '#':
+			word = true
+		case character == ' ' || character == '\t' || character == '\r' || character == '\n':
+			word = false
+		case character == '#' && !word:
 			return i
+		default:
+			word = true
 		}
 	}
 	return len(line)
