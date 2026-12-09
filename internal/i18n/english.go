@@ -1604,6 +1604,7 @@ var englishAIPanel = AIPanelMessages{
 	UsageTotalFmt:           " · total %s in, %s out",
 	RunWaiting:              "Waiting for AI…",
 	RunWaitingLong:          "Taking longer; still waiting for AI…",
+	RunAwaitingPassword:     "Waiting for you to type the password in the terminal",
 	RunAnswering:            "Generating answer…",
 	RunToolFmt:              "Running: %s…",
 	RunApproval:             "Waiting for your approval",
