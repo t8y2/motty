@@ -414,9 +414,10 @@ var (
 )
 
 var (
-	hitPaneDividerList  = tree.Sub(shellHits, tree.Name("pane-divider"))
-	hitPaneActivateList = tree.Sub(shellHits, tree.Name("pane-activate"))
-	hitPaneBarCloseList = tree.Sub(shellHits, tree.Name("pane-bar-close"))
+	hitPaneDividerList       = tree.Sub(shellHits, tree.Name("pane-divider"))
+	hitPaneActivateList      = tree.Sub(shellHits, tree.Name("pane-activate"))
+	hitPaneBarCloseList      = tree.Sub(shellHits, tree.Name("pane-bar-close"))
+	hitEmptyPaneBarCloseList = tree.Sub(shellHits, tree.Name("empty-pane-bar-close"))
 )
 
 const ()
@@ -2645,6 +2646,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// it first, so closing the pane the user is not in leaves the keyboard
 		// where it was.
 		state.requestCloseSession(uint32(item(id)))
+	case id.Scope() == hitEmptyPaneBarCloseList:
+		state.closeEmptyPane(layoutcore.PaneID(item(id)))
 	case id.Scope() == hitPaneActivateList:
 		index := item(id)
 		state.refreshWorkspaceViews()
@@ -2848,11 +2851,39 @@ func (state *State) closeActivePane() {
 		state.requestCloseSession(uint32(pane.SessionID))
 		return
 	}
-	_, _ = state.deck.ClosePane(workspaceID, paneID)
+	state.closeEmptyPane(paneID)
+}
+
+// closeEmptyPane closes an empty split pane directly without moving focus away
+// when another pane holds the keyboard.
+func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
+	if !state.terminalPage() {
+		return
+	}
+	workspaceID := state.deck.ActiveWorkspace()
+	pane, ok := state.deck.Pane(workspaceID, paneID)
+	if !ok || pane.SessionID != 0 {
+		return
+	}
+	activeBefore := state.deck.ActivePane(workspaceID)
+	if _, err := state.deck.ClosePane(workspaceID, paneID); err != nil {
+		return
+	}
+	remaining := len(state.deck.Panes(workspaceID, nil))
+	if remaining < 2 {
+		state.setTabBroadcast(workspaceID, false)
+	}
+	if activeBefore != 0 && activeBefore != paneID {
+		_ = state.deck.ActivatePane(workspaceID, activeBefore)
+	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)
 	state.fitSFTP(state.viewport)
+	state.rebuildTabOptions()
+	if activeBefore == paneID && remaining > 0 {
+		state.workspaceHeaderFocusPending = state.activePaneContentFocus()
+	}
 	state.save()
 }
 
