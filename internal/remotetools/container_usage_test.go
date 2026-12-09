@@ -44,6 +44,28 @@ func TestParseContainerUsagesRejectsMalformedLines(t *testing.T) {
 	}
 }
 
+func TestContainerNetIOBytesSumsBothDirections(t *testing.T) {
+	cases := []struct {
+		in   string
+		want uint64
+		ok   bool
+	}{
+		{"1kB / 648B", 1024 + 648, true},
+		{"0B / 0B", 0, true},
+		{"2GB / 1GB", 3 << 30, true},
+		{"512MiB / 256MiB", (512 + 256) << 20, true},
+		{"648B", 0, false},
+		{"1.2kB / nope", 0, false},
+		{"-1B / 0B", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := ContainerNetIOBytes(c.in)
+		if ok != c.ok || got != c.want {
+			t.Errorf("ContainerNetIOBytes(%q) = %d, %t; want %d, %t", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
 func TestContainerUsagesReportsAMissingDockerCLI(t *testing.T) {
 	runner := &fixedRunner{output: "sh: 1: docker: not found", err: errors.New("exit status 127")}
 	if _, err := ContainerUsages(context.Background(), runner); !errors.Is(err, ErrNoContainerRuntime) {

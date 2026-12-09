@@ -219,6 +219,27 @@ func paintRemoteStatusPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualCol
 	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
 }
 
+// paintRemoteHealthPill draws the container's Docker health check as a badge:
+// green healthy, red unhealthy, amber starting, and a muted grey for a container
+// that defines no health check.
+func paintRemoteHealthPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, health, label string) {
+	var fill, fg, dot gfx.Color
+	switch health {
+	case "healthy":
+		fill, fg, dot = rp.greenSoft, rp.green, rp.green
+	case "unhealthy":
+		fill, fg, dot = rp.redSoft, rp.red, rp.red
+	case "starting":
+		fill, fg, dot = rp.amberSoft, rp.amber, rp.amber
+	default:
+		fill, fg, dot = rp.card, rp.muted, rp.muted
+	}
+	pillH := float32(20)
+	y := cell.Y + (cell.Height-pillH)/2
+	style := gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg}
+	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
+}
+
 // paintRemoteTreeBranch draws crisp hairline tree connectors matching the
 // prototype's .tree-branch vertical & horizontal lines.
 func paintRemoteTreeBranch(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, isLast bool) {
@@ -502,7 +523,17 @@ func (state *State) paintRemoteSingleCell(
 		case 5: // Ports pills (or short ID fallback)
 			paintRemotePortPills(canvas, cell, rp, record.ports, record.shortID)
 			return
-		case 6: // Human Status (muted)
+		case 6: // Network throughput (mono, right)
+			fg := rp.text
+			if textVal == "—" {
+				fg = rp.faint
+			}
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: fg, Mono: true}, align, pad)
+			return
+		case 7: // Health pill
+			paintRemoteHealthPill(canvas, cell, rp, record.health, textVal)
+			return
+		case 8: // Human Status (muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
 			return
 		}
