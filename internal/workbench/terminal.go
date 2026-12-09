@@ -684,6 +684,7 @@ func (state *State) configureTerminal(session *Session) {
 					t.sftpRefreshPending = true
 				}
 			}
+			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptVersion++
 			t.folderIntegrationSeen = true
@@ -740,6 +741,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetCommandFinished(func(code int) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
+				current.term.recorder.Reset()
 				current.term.execCommandEnded = true
 				if current.term.commandActive {
 					current.term.commandActive = false
@@ -782,6 +784,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.execClearPrompt = ""
 			t.promptReturned = false
 			t.execInputSawText = false
+			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
@@ -804,6 +807,7 @@ func (t *terminal) resetFolderSync() {
 	t.adbPromptID = ""
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
+	t.recorder.Reset()
 	t.inputGuard = terminalInputGuard{}
 	t.suggestionPending = nil
 	t.pasteQueue = terminalPasteQueue{}
@@ -1077,7 +1081,8 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 		feed = t.completionFeed()
 	}
 	if feed {
-		t.recorder.SetPromptOwned(t.inputGuard.active)
+		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
+		t.recorder.SetPromptOwned(promptOwned)
 	}
 	if feed && unknown {
 		t.recorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
@@ -1867,9 +1872,13 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.lastShellOutput = state.now()
 	state.recordShellOutput(session, data)
 	state.appendTerminalOutputLog(t, data)
+	wasAlt := t.screen.Modes().AltScreen
 	beforeID, beforeVer := t.screen.LiveCursorStamp()
 	t.execPromptReadyChunk = false
 	t.writeRemote(data, state.now())
+	if t.screen.Modes().AltScreen != wasAlt {
+		t.recorder.Reset()
+	}
 	// Unrelated output (such as a window-title OSC or BEL) must never clear
 	// execInputPending or execPendingText while user input may still be
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
