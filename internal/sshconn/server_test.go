@@ -85,8 +85,12 @@ type testServer struct {
 	x11, refuseX11 bool
 	// agentForward accepts "auth-agent-req@openssh.com" on sessions and
 	// queries the forwarded agent through an "auth-agent@openssh.com"
-	// channel, the way a remote ssh-add would.
-	agentForward bool
+	// channel, the way a remote ssh-add would. When agentForwardOnce is also
+	// set, only the first request is accepted, matching OpenSSH sshd's
+	// once-per-connection guard.
+	agentForward             bool
+	agentForwardOnce         bool
+	agentForwardAcceptedOnce bool
 	lastConn     *ssh.ServerConn // the most recent connection, guarded by mu
 
 	mu        sync.Mutex
@@ -675,7 +679,13 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			shell.resizes = append(shell.resizes, [4]int{int(payload.Columns), int(payload.Rows), int(payload.Width), int(payload.Height)})
 			shell.mu.Unlock()
 		case "auth-agent-req@openssh.com":
-			if !server.agentForward {
+			server.mu.Lock()
+			allowed := server.agentForward && (!server.agentForwardOnce || !server.agentForwardAcceptedOnce)
+			if allowed && server.agentForwardOnce {
+				server.agentForwardAcceptedOnce = true
+			}
+			server.mu.Unlock()
+			if !allowed {
 				request.Reply(false, nil)
 				continue
 			}

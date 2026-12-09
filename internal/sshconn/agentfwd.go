@@ -144,12 +144,30 @@ func (shell *Shell) AgentForwardNote() string {
 	return shell.agentForwardErr.Error()
 }
 
-// requestAgentForward makes the local ssh-agent reachable from one command
-// session. The channel handler is registered once per client; the request
-// names this session only.
+// requestAgentForward makes the local ssh-agent reachable from one session.
+// The channel handler is registered once per client. OpenSSH sshd only accepts
+// auth-agent-req@openssh.com once per connection and keeps SSH_AUTH_SOCK active
+// for every subsequent session, rejecting repeat requests; once the server has
+// accepted forwarding on this client, a repeat refusal is treated as already
+// active.
 func (conn *Conn) requestAgentForward(session *ssh.Session) error {
 	if err := conn.forwardAgent(); err != nil {
 		return err
 	}
-	return agent.RequestAgentForwarding(session)
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
+	}
+	client := conn.Client()
+	err := agent.RequestAgentForwarding(session)
+	owner.agentmu.Lock()
+	defer owner.agentmu.Unlock()
+	if err == nil {
+		owner.agentForwardAccepted = client
+		return nil
+	}
+	if client != nil && owner.agentForwardAccepted == client {
+		return nil
+	}
+	return err
 }

@@ -120,18 +120,32 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 	}
 	sources := make([]string, 0, len(entries))
 	recursive := false
+	var knownBytes int64
 	for _, entry := range entries {
 		if entry.LinkBroken || !safeSFTPName(entry.Name) {
 			return false // let the streamed path report the broken item itself
 		}
 		sources = append(sources, path.Join(sourceDir, entry.Name))
-		recursive = recursive || entry.IsDir()
+		if entry.IsDir() {
+			recursive = true
+		} else if entry.Size > 0 {
+			knownBytes += entry.Size
+		}
 	}
 	sourceRoot := sources[0]
 	if len(sources) != 1 {
 		sourceRoot = sourceDir
 	}
-	plan := directCopyPlan{runner: runner, sources: sources, target: target, port: port, records: records}
+	plan := directCopyPlan{
+		runner:     runner,
+		sourceDir:  sourceDir,
+		sources:    sources,
+		recursive:  recursive,
+		knownBytes: knownBytes,
+		target:     target,
+		port:       port,
+		records:    records,
+	}
 	id, ok := dest.worker.QueueDirectCopy(sftpclient.DirectCopyRequest{
 		SourceRoot: sourceRoot, Sources: sources, Destination: targetDir, Recursive: recursive,
 		Job: sftpclient.DirectJob{Run: func(ctx context.Context, report func(sftpclient.DirectProgress)) error {
@@ -182,33 +196,54 @@ func (state *State) settleDirectCopy(view *sftpView, snapshot sftpclient.Transfe
 
 // directCopyPlan is everything one queued server-run copy needs.
 type directCopyPlan struct {
-	runner  directCopyRunner
-	sources []string
-	target  string
-	port    int
-	records string
+	runner     directCopyRunner
+	sourceDir  string
+	sources    []string
+	recursive  bool
+	knownBytes int64
+	target     string
+	port       int
+	records    string
 }
 
-// run performs the copy on the source server and reports progress as rsync
-// delivers it.
+// directSourceCaps records which direct-copy tools are available on the source
+// server. ssh is always required; rsync (with tr) is preferred when both
+// servers have it, and tar over ssh is used whenever either server lacks rsync.
+type directSourceCaps struct {
+	ssh   bool
+	rsync bool
+	tar   bool
+}
+
+const directSourceProbeCommand = `sh -c 'command -v ssh >/dev/null 2>&1 || exit 1; echo motty-direct-ssh; if command -v rsync >/dev/null 2>&1 && command -v tr >/dev/null 2>&1; then echo motty-direct-rsync; fi; if command -v tar >/dev/null 2>&1; then echo motty-direct-tar; fi'`
+
+func parseDirectSourceCaps(stdout string) directSourceCaps {
+	return directSourceCaps{
+		ssh:   strings.Contains(stdout, "motty-direct-ssh"),
+		rsync: strings.Contains(stdout, "motty-direct-rsync"),
+		tar:   strings.Contains(stdout, "motty-direct-tar"),
+	}
+}
+
+// run performs the copy on the source server using POSIX sh: rsync when both
+// servers provide it (delivering live progress), or tar over ssh when rsync
+// or bash is absent.
 func (plan directCopyPlan) run(ctx context.Context, targetDir string, report func(sftpclient.DirectProgress)) error {
 	if !path.IsAbs(targetDir) {
 		// The existence checks below rely on every destination path starting
 		// with '/' so no quoted operand can read as an option.
 		return fmt.Errorf("%w: the destination path is not absolute", sftpclient.ErrDirectUnsupported)
 	}
-	// The servers run the copy with bash: rsync's status has to survive the
-	// pipe that turns its carriage-return progress into whole lines.
-	probe, err := plan.runner.ExecAgentForwarded(ctx,
-		`command -v bash >/dev/null && command -v rsync >/dev/null && command -v tr >/dev/null && echo motty-direct-ok`, 64)
+	probe, err := plan.runner.ExecAgentForwarded(ctx, directSourceProbeCommand, 4096)
 	if err != nil {
 		return err
 	}
-	if probe.ExitCode != 0 || !strings.Contains(string(probe.Stdout), "motty-direct-ok") {
-		return fmt.Errorf("%w: bash and rsync are needed on the source server", sftpclient.ErrDirectUnsupported)
+	caps := parseDirectSourceCaps(string(probe.Stdout))
+	if probe.ExitCode != 0 || !caps.ssh || (!caps.rsync && !caps.tar) {
+		return fmt.Errorf("%w: ssh and either rsync or tar are needed on the source server", sftpclient.ErrDirectUnsupported)
 	}
 	written, err := plan.runner.RunCommandInput(ctx,
-		`umask 077; file=$(mktemp "${TMPDIR:-/tmp}/.motty-known_hosts.XXXXXX") && cat >"$file" && printf '%s\n' "$file"`,
+		`sh -c 'umask 077; file=$(mktemp "${TMPDIR:-/tmp}/.motty-known_hosts.XXXXXX") && cat >"$file" && printf "%s\n" "$file"'`,
 		[]byte(plan.records), 512)
 	if err != nil {
 		return err
@@ -217,44 +252,20 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 	if knownHosts == "" || strings.ContainsRune(knownHosts, '\n') {
 		return errors.New("ssh: the source server could not store the destination host keys")
 	}
-	// The relayed copy refuses an existing destination (ExistingFail); a
-	// server-run copy must say the same thing rather than skip it quietly. One
-	// ssh round checks every top-level name first, so a clash ends the attempt
-	// before a byte moves and the automatic fallback reports it per file; a
-	// folder that exists on the target merges under the relayed route, so the
-	// direct route simply declines the batch when any top-level name is taken.
-	// rsync still runs with --ignore-existing: a file created on the
-	// destination between the check and the transfer is left alone instead of
-	// silently overwritten.
-	targets := make([]string, 0, len(plan.sources))
-	for _, source := range plan.sources {
-		targets = append(targets, path.Join(targetDir, path.Base(source)))
-	}
-	conflictProbe := "ssh -p " + strconv.Itoa(plan.port) +
-		` -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$motty_known_hosts"` +
-		" -- " + shellQuote(plan.target) + " " + shellQuote(directExistChecks(targets))
-	var command strings.Builder
-	command.WriteString(`rsync -a --ignore-existing --info=progress2 --timeout=300`)
-	fmt.Fprintf(&command, ` -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" --`, plan.port)
-	for _, source := range plan.sources {
-		command.WriteString(" ")
-		command.WriteString(shellQuote(source))
-	}
-	command.WriteString(" ")
-	command.WriteString(shellQuote(plan.target + ":" + shellQuote(targetDir)))
-	script := `set -u
-motty_known_hosts=` + shellQuote(knownHosts) + `
-trap 'rm -f "$motty_known_hosts"' EXIT
-export LC_ALL=C
-` + conflictProbe + ` || { rc=$?; if [ "$rc" -eq 1 ]; then echo motty-direct-exists; fi; exit "$rc"; }
-` + command.String() + ` 2>&1 | tr '\r' '\n'
-exit ${PIPESTATUS[0]}`
+	script := plan.buildScript(targetDir, knownHosts, caps)
 	conflict := false
-	if err := plan.runner.StreamCommandAgentForwarded(ctx, "bash "+shellQuote(script), 4096, func(line []byte) bool {
-		if strings.Contains(string(line), "motty-direct-exists") {
+	noTool := false
+	sawProgress := false
+	if err := plan.runner.StreamCommandAgentForwarded(ctx, "sh -c "+shellQuote(script), 4096, func(line []byte) bool {
+		text := string(line)
+		if strings.Contains(text, "motty-direct-exists") {
 			conflict = true
 		}
-		if progress, ok := parseRsyncProgress(string(line)); ok {
+		if strings.Contains(text, "motty-direct-no-tool") {
+			noTool = true
+		}
+		if progress, ok := parseRsyncProgress(text); ok {
+			sawProgress = true
 			report(progress)
 		}
 		return ctx.Err() == nil
@@ -265,9 +276,122 @@ exit ${PIPESTATUS[0]}`
 		if conflict {
 			return fmt.Errorf("direct copy: %w: the destination already holds one of these names", sftpclient.ErrDestinationExists)
 		}
+		if noTool {
+			return fmt.Errorf("%w: rsync or tar is needed on both servers", sftpclient.ErrDirectUnsupported)
+		}
 		return err
 	}
+	if !sawProgress {
+		progress := sftpclient.DirectProgress{
+			FilesDone:  len(plan.sources),
+			FilesTotal: len(plan.sources),
+		}
+		if !plan.recursive && plan.knownBytes > 0 {
+			progress.BytesDone = plan.knownBytes
+			progress.BytesTotal = plan.knownBytes
+		}
+		report(progress)
+	}
 	return nil
+}
+
+// buildScript constructs the POSIX sh script executed on the source server.
+// One ssh round-trip verifies that no top-level target already exists and
+// checks whether the destination has rsync and/or tar. When both sides have
+// rsync it streams progress through tr without requiring bash's PIPESTATUS;
+// otherwise it streams tar over ssh so minimal servers without bash or rsync
+// still copy directly at wire speed.
+func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps directSourceCaps) string {
+	targets := make([]string, 0, len(plan.sources))
+	for _, source := range plan.sources {
+		targets = append(targets, path.Join(targetDir, path.Base(source)))
+	}
+	sshBase := "ssh -p " + strconv.Itoa(plan.port) +
+		` -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$motty_known_hosts" -- ` +
+		shellQuote(plan.target)
+	precheckRemote := "sh -c " + shellQuote(directDestPrecheck(targets, caps.rsync, caps.tar))
+	conflictProbe := sshBase + " " + shellQuote(precheckRemote)
+
+	var script strings.Builder
+	script.WriteString("set -u\n")
+	script.WriteString("motty_known_hosts=" + shellQuote(knownHosts) + "\n")
+	script.WriteString("motty_status=\"${motty_known_hosts}.rc\"\n")
+	script.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_status\"' EXIT\n")
+	script.WriteString("export LC_ALL=C\n")
+	script.WriteString("motty_dest_caps=$(" + conflictProbe + `) || { rc=$?; if [ "$rc" -eq 1 ]; then echo motty-direct-exists; fi; exit "$rc"; }` + "\n")
+
+	if caps.rsync {
+		var rsyncCmd strings.Builder
+		// -s (--protect-args) keeps remote paths verbatim on both rsync 3.1.x
+		// and rsync 3.2.4+ without double-quoting the destination path.
+		rsyncCmd.WriteString(`rsync -s -a --ignore-existing --info=progress2 --timeout=300`)
+		fmt.Fprintf(&rsyncCmd, ` -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" --`, plan.port)
+		for _, source := range plan.sources {
+			rsyncCmd.WriteString(" ")
+			rsyncCmd.WriteString(shellQuote(source))
+		}
+		rsyncCmd.WriteString(" ")
+		rsyncCmd.WriteString(shellQuote(plan.target + ":" + targetDir))
+
+		script.WriteString("case \"$motty_dest_caps\" in\n")
+		script.WriteString("  *motty-dest-rsync*)\n")
+		script.WriteString("    { " + rsyncCmd.String() + ` 2>&1; printf '%s\n' "$?" >"$motty_status"; } | tr '\r' '\n'` + "\n")
+		script.WriteString("    rc=$(cat \"$motty_status\" 2>/dev/null)\n")
+		script.WriteString("    exit \"${rc:-1}\"\n")
+		script.WriteString("    ;;\n")
+		script.WriteString("esac\n")
+	}
+
+	if caps.tar {
+		sourceDir := plan.sourceDir
+		if sourceDir == "" && len(plan.sources) > 0 {
+			sourceDir = path.Dir(plan.sources[0])
+		}
+		var tarCmd strings.Builder
+		tarCmd.WriteString("(cd ")
+		tarCmd.WriteString(shellQuote(sourceDir))
+		tarCmd.WriteString(" && tar -cf -")
+		for _, source := range plan.sources {
+			tarCmd.WriteString(" ")
+			// Prefixing ./ prevents names starting with '-' from being parsed
+			// as options on GNU, BSD, and BusyBox tar alike.
+			tarCmd.WriteString(shellQuote("./" + path.Base(source)))
+		}
+		tarCmd.WriteString(")")
+		extractRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+" && tar -xf -")
+
+		script.WriteString("case \"$motty_dest_caps\" in\n")
+		script.WriteString("  *motty-dest-tar*)\n")
+		script.WriteString("    { " + tarCmd.String() + `; printf '%s\n' "$?" >"$motty_status"; } | ` + sshBase + " " + shellQuote(extractRemote) + "\n")
+		script.WriteString("    motty_ssh_rc=$?\n")
+		script.WriteString("    motty_src_rc=$(cat \"$motty_status\" 2>/dev/null)\n")
+		script.WriteString("    if [ \"${motty_src_rc:-1}\" -ne 0 ]; then exit \"${motty_src_rc:-1}\"; fi\n")
+		script.WriteString("    exit \"$motty_ssh_rc\"\n")
+		script.WriteString("    ;;\n")
+		script.WriteString("esac\n")
+	}
+
+	script.WriteString("echo motty-direct-no-tool\n")
+	script.WriteString("exit 1\n")
+	return script.String()
+}
+
+// directDestPrecheck builds the destination command that refuses any existing
+// top-level target (exiting 1) and otherwise prints the transfer tools
+// available on the destination server.
+func directDestPrecheck(paths []string, checkRsync, checkTar bool) string {
+	checks := directExistChecks(paths)
+	var probes []string
+	if checkRsync {
+		probes = append(probes, "command -v rsync >/dev/null 2>&1 && echo motty-dest-rsync")
+	}
+	if checkTar {
+		probes = append(probes, "command -v tar >/dev/null 2>&1 && echo motty-dest-tar")
+	}
+	if len(probes) == 0 {
+		return checks
+	}
+	return checks + " && { " + strings.Join(probes, "; ") + "; :; }"
 }
 
 // directExistChecks is the command a destination shell runs to refuse taken
@@ -296,7 +420,7 @@ func parseRsyncProgress(line string) (sftpclient.DirectProgress, bool) {
 		return sftpclient.DirectProgress{}, false
 	}
 	progress := sftpclient.DirectProgress{}
-	bytes, err := strconv.ParseInt(fields[0], 10, 64)
+	bytes, err := strconv.ParseInt(strings.ReplaceAll(fields[0], ",", ""), 10, 64)
 	if err != nil {
 		return progress, false
 	}
