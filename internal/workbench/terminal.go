@@ -1918,6 +1918,21 @@ func (state *State) reconnectHint() string {
 	return fmt.Sprintf(state.messages.SessionReconnectHintFmt, label)
 }
 
+// endedHint is the line under a session that has ended. A command tab runs one
+// command on a borrowed connection and never dials again (canReconnect), so
+// offering Enter there would leave the key doing nothing: it says what the tab
+// can still be used for instead.
+func (state *State) endedHint(session *Session) string {
+	if session.containerCommand == "" {
+		return state.reconnectHint()
+	}
+	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
+	if label == "" {
+		return state.messages.SessionCommandEndedHint
+	}
+	return fmt.Sprintf(state.messages.SessionCommandEndedHintFmt, label)
+}
+
 // shellEnded tells the screen the session is over and lets the connection go.
 func (state *State) shellEnded(session *Session) {
 	session.outputAlert.commandRunning = false
@@ -1979,7 +1994,7 @@ func (state *State) shellEnded(session *Session) {
 			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
 		t.say(sgrMuted, line)
-		t.say(sgrMuted, state.reconnectHint())
+		t.say(sgrMuted, state.endedHint(session))
 	}
 	session.tone = toneBusy
 	session.busy = false

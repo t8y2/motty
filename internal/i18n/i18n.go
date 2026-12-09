@@ -903,6 +903,12 @@ type Messages struct {
 	// screen names the platform's own shortcut instead of asking the reader to
 	// remember it.
 	SessionReconnectHintFmt string
+	// SessionCommandEndedHint and SessionCommandEndedHintFmt replace the
+	// reconnect hint in a tab that ran one command on a borrowed connection:
+	// such a tab never dials again, so offering Enter would leave the key
+	// doing nothing. The Fmt form takes the key that closes the tab.
+	SessionCommandEndedHint    string
+	SessionCommandEndedHintFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.

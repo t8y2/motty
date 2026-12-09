@@ -159,3 +159,65 @@ func TestSessionCapabilities(t *testing.T) {
 		t.Fatal("ending a session does not distinguish a running one from an ended one")
 	}
 }
+
+// The listing tells a program that has no sessions from one that failed or was
+// cut short, for each program's own way of saying it has none.
+func TestListCommandTellsAnEmptyListFromAFailedOne(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands run on a POSIX remote shell")
+	}
+	tmuxLine := "work\t1\t0\t1796026816\tzsh"
+	for _, test := range []struct {
+		name     string
+		kind     Kind
+		script   string
+		sessions int
+		complete bool
+		problem  string
+	}{
+		{"tmux sessions", Tmux, "printf '" + tmuxLine + "\\n'", 1, true, ""},
+		{"tmux without a server", Tmux, "echo 'no server running on /tmp/tmux-1000/default' >&2; exit 1", 0, true, ""},
+		{"tmux without a socket", Tmux, "echo 'error connecting to /tmp/tmux-1000/default (No such file or directory)' >&2; exit 1", 0, true, ""},
+		{"tmux socket it may not open", Tmux, "echo 'error connecting to /tmp/tmux-1000/default (Permission denied)' >&2; exit 1", 0, false, "error connecting to /tmp/tmux-1000/default (Permission denied)"},
+		{"tmux killed while listing", Tmux, "printf '" + tmuxLine + "\\n'; kill -9 $$", 1, false, "exit status 137"},
+		{"zellij sessions", Zellij, "echo dev", 1, true, ""},
+		{"zellij with no sessions", Zellij, "echo 'No active zellij sessions found.' >&2; exit 1", 0, true, ""},
+		{"zellij that prints no sessions on its output", Zellij, "echo 'No active zellij sessions found.'; exit 1", 0, true, ""},
+		{"zellij without --no-formatting", Zellij, "case \"$*\" in *--no-formatting*) echo \"error: unexpected argument '--no-formatting' found\" >&2; exit 2;; esac; echo dev", 1, true, ""},
+		{"zellij failing", Zellij, "echo 'Error occurred: Permission denied' >&2; exit 1", 0, false, "Error occurred: Permission denied"},
+		{"herdr with no sessions", Herdr, "echo '[]'", 0, true, ""},
+		{"herdr failing", Herdr, "echo 'herdr: server not reachable' >&2; exit 1", 0, false, "herdr: server not reachable"},
+	} {
+		bin := t.TempDir()
+		body := "#!/bin/sh\n" + test.script + "\n"
+		if err := os.WriteFile(filepath.Join(bin, test.kind.Program()), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", test.kind.ListCommand())
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: the listing failed itself: %v", test.name, err)
+		}
+		listing, err := ReadList(test.kind, out)
+		if err != nil {
+			t.Fatalf("%s: %v (output %q)", test.name, err, out)
+		}
+		if len(listing.Sessions) != test.sessions || listing.Complete != test.complete || listing.Problem != test.problem {
+			t.Fatalf("%s: listing = %+v, want %d sessions complete=%v problem=%q (output %q)",
+				test.name, listing, test.sessions, test.complete, test.problem, out)
+		}
+	}
+}
+
+// A listing whose status line never came was cut short: it is not complete,
+// whatever it holds.
+func TestReadListWithoutItsStatusIsIncomplete(t *testing.T) {
+	listing, err := ReadList(Tmux, []byte("work\t1\t0\t1796026816\tzsh\n"))
+	if err != nil || listing.Complete || len(listing.Sessions) != 1 {
+		t.Fatalf("listing = %+v, %v", listing, err)
+	}
+	if _, err := ReadList(Tmux, []byte("motty:missing\n")); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing program = %v", err)
+	}
+}
