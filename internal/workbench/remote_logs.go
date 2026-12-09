@@ -50,20 +50,43 @@ func restoreRemoteLogPaths(paths []remoteLogPath) []remoteLogPath {
 	return restored
 }
 
-func remoteLogCommand(path string) string {
-	// A leading empty line acknowledges that the initial file is readable.
-	// Keep tail as the session process so canceling can signal it directly.
-	file := shellQuote(path)
-	return "{ if [ ! -f " + file + " ]; then " +
-		// `test -f` is also false when a directory above the file cannot be
+// remoteLogGlob reports whether value contains a shell pathname-expansion
+// metacharacter, i.e. the user pointed at a pattern whose newest matching file
+// should be followed rather than one exact file.
+func remoteLogGlob(value string) bool {
+	return strings.ContainsAny(value, `*?[`)
+}
+
+func remoteLogCommand(pattern string) string {
+	// The path may be a shell glob such as /var/log/app-*.log, so a log the
+	// server rotates daily needs no edit: the newest regular file the pattern
+	// matches is followed. An exact path that exists wins first, so a literal
+	// name with glob characters is still read as itself and an ordinary path
+	// keeps its old meaning. The pattern is expanded from a variable with an
+	// empty IFS, so the shell performs pathname expansion without re-reading
+	// the value as code, and a name with spaces stays one literal word. A
+	// leading empty line acknowledges that a file was found; the errors below
+	// stay on stdout (2>&1) so the panel reports them as its status. Keep tail
+	// as the session process so canceling can signal it directly.
+	missing := "Log path is missing or is not a regular file."
+	if remoteLogGlob(pattern) {
+		missing = "No log file matches the pattern."
+	}
+	return "{ pattern=" + shellQuote(pattern) + "; export IFS=; found=; newest=; " +
+		"if [ -f \"$pattern\" ]; then newest=$pattern; found=1; else " +
+		"for f in $pattern; do [ -f \"$f\" ] || continue; found=1; " +
+		"if [ -z \"$newest\" ] || [ \"$f\" -nt \"$newest\" ]; then newest=$f; fi; done; fi; " +
+		"if [ -z \"$found\" ]; then " +
+		// `test -d` is also false when a directory above the pattern cannot be
 		// searched, which a log the account may not read looks like. Walking up
 		// to the first directory that exists separates that from a missing
-		// path, so the two are not reported as the same failure.
-		"dir=" + file + "; while [ ! -d \"$dir\" ] && [ \"$dir\" != / ]; do dir=${dir%/*}; [ -z \"$dir\" ] && dir=/; done; " +
+		// path or a pattern that matches nothing, so the two are not reported
+		// as the same failure.
+		"dir=$pattern; while [ ! -d \"$dir\" ] && [ \"$dir\" != / ]; do dir=${dir%/*}; [ -z \"$dir\" ] && dir=/; done; " +
 		"if [ ! -x \"$dir\" ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
-		"printf '%s\\n' 'Log path is missing or is not a regular file.'; exit 1; fi; " +
-		"if [ ! -r " + file + " ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
-		"printf '\\n'; exec tail -n 200 -F -- " + file + "; } 2>&1"
+		"printf '%s\\n' " + shellQuote(missing) + "; exit 1; fi; " +
+		"if [ ! -r \"$newest\" ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
+		"printf '\\n'; exec tail -n 200 -F -- \"$newest\"; } 2>&1"
 }
 
 // remoteLogBuffer is owned by one stream. The window sees immutable snapshots

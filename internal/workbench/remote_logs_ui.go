@@ -525,7 +525,7 @@ func (state *State) declareRemoteLogForm(c ui.C, session *Session, view *remoteL
 					focused := d.Canvas.Focused() == hitRemoteLogPath
 					// Let the native editor scroll with the caret instead of clipping a long path at its start.
 					components.PaintInput(d.Canvas, *d.Theme, d.Rect, components.InputSnapshot{
-						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app.log",
+						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app*.log",
 						Focused: focused, PlatformEditing: focused && value != "",
 					})
 				})
