@@ -501,38 +501,11 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabContainers)
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		state.activeSessionID = 0
+		state.containerShellMode = containerShellBash
 		selectRemoteToolsWindowRow(w, 0)
 		w.ui.remote.auto.enabled = true
 		w.ui.remote.auto.restart()
-		// Click the inline row "Enter Shell" icon button to open the dropdown menu, then choose bash.
-		var canvas gfx.Canvas
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		shellBtn, ok := hitByLabelRoleLast(&canvas, w.ui.messages.Tools.RemoteEnterShell, gfx.RoleButton)
-		if !ok {
-			t.Fatal("container row missing Enter Shell icon button")
-		}
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.BeginEventPass(shellBtn.ID, gfx.ClickInfo{})
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.EndEventPass()
-		canvas.RunAfterPaint()
-		if !w.ui.remote.shellMenuOpen {
-			t.Fatal("clicking container shell icon did not open dropdown menu")
-		}
-		host.until(t, func() bool { return !w.ui.remote.shellProbeLoading })
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		bashItem, ok := hitByLabelRoleLast(&canvas, "bash", gfx.RoleMenuItem)
-		if !ok {
-			t.Fatal("container shell dropdown menu missing bash item")
-		}
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.BeginEventPass(bashItem.ID, gfx.ClickInfo{})
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.EndEventPass()
-		canvas.RunAfterPaint()
+		w.act(hitRemoteShell)
 		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 2 })
 		if w.ui.remote.failed || len(world.conns) != 1 || len(world.shared) != 1 || len(state.sessions) != 2 ||
 			state.modal != modalNone || w.closed || !w.ui.remote.auto.enabled || w.ui.modal != modalRemoteTools {
@@ -541,48 +514,14 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 		if len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash" {
 			t.Fatal("container shell was not started in the new tab")
 		}
-		// Click the inline icon again and launch a custom command via the dialog.
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		shellBtn, ok = hitByLabelRoleLast(&canvas, w.ui.messages.Tools.RemoteEnterShell, gfx.RoleButton)
-		if !ok {
-			t.Fatal("container row missing Enter Shell icon button on second open")
-		}
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.BeginEventPass(shellBtn.ID, gfx.ClickInfo{})
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.EndEventPass()
-		canvas.RunAfterPaint()
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		customItem, ok := hitByLabelRoleLast(&canvas, w.ui.messages.Tools.RemoteShellCustom, gfx.RoleMenuItem)
-		if !ok {
-			t.Fatal("container shell dropdown menu missing custom command item")
-		}
-		canvas = gfx.Canvas{}
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.BeginEventPass(customItem.ID, gfx.ClickInfo{})
-		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
-		canvas.EndEventPass()
-		canvas.RunAfterPaint()
-		if w.ui.modal != modalForm {
-			t.Fatalf("custom command item did not open form modal: modal=%d", w.ui.modal)
-		}
-		w.ui.form.set(0, "bash 'unclosed")
-		w.ui.submitForm()
-		if w.ui.modal != modalForm || w.ui.form.dialogError == "" {
-			t.Fatalf("invalid custom command was not rejected: modal=%d err=%q", w.ui.modal, w.ui.form.dialogError)
-		}
-		w.ui.form.set(0, "bash -l")
-		w.ui.submitForm()
+		// Custom default command runs directly on 1-click Enter Shell.
+		state.containerShellMode = containerShellCustom
+		state.containerShellCommand = "bash -l"
+		w.act(hitRemoteShell)
 		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 3 })
 		wantCustom := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " bash -l"
 		if len(world.shared) != 2 || len(world.shared[1].configs) != 1 || world.shared[1].configs[0].Command != wantCustom {
 			t.Fatalf("custom container command = %+v, want %q", world.shared, wantCustom)
-		}
-		if state.remote.shellCustomLast != "bash -l" {
-			t.Fatalf("owner did not remember last custom container command: %q", state.remote.shellCustomLast)
 		}
 		state.Close()
 		if !w.closed || !host.windows[0].done {

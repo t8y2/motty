@@ -333,17 +333,6 @@ func (state *State) declareRemoteToolActions(c ui.C) {
 		if action.Disabled {
 			button = button.Disabled(true)
 		}
-		if action.ID == hitRemoteShell {
-			if button.Clicked() {
-				c.After(func() { state.toggleContainerShellMenu(shellMenuFooterKey, "") })
-			}
-			if !action.Disabled && state.remote.shellMenuOpen && state.remote.shellMenuKey == shellMenuFooterKey {
-				ui.Menu(c, button, &state.remote.shellMenuOpen, func(menu *ui.MenuItems) {
-					state.declareContainerShellMenuItems(menu, c.After, "", false)
-				})
-			}
-			continue
-		}
 		if button.Clicked() {
 			id := action.ID
 			c.After(func() { state.clickRemoteTools(id) })

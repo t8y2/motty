@@ -57,7 +57,6 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 					window.ui.remote.tab = tab
 				}
 				window.ui.remote.selected = ""
-				window.ui.remote.shellMenuOpen = false
 				clear(window.ui.remote.checkedKeys)
 				window.ui.remote.rows = nil
 				window.ui.remote.resetScroll = true

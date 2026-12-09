@@ -801,6 +801,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if context.ID == hitSettingsSSHDefaultUsername && resolved != nil && resolved.Editor != nil {
 			return state.sshDefaultUsernameInput(resolved)
 		}
+		if context.ID == hitSettingsContainerShellCommand && resolved != nil && resolved.Editor != nil {
+			return state.containerShellCommandInput(resolved)
+		}
 		return resolved
 	}
 	return config

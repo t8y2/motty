@@ -349,15 +349,20 @@ type ToolsMessages struct {
 	PasswordHintDescription string
 	CloseConfirmRow         string
 
-	// Container shell dropdown menu and custom command dialog.
-	RemoteShellProbing           string
-	RemoteShellCustom            string
-	RemoteShellCustomTitle       string
-	RemoteShellCustomDescription string
-	RemoteShellCustomField       string
-	RemoteShellCustomPlaceholder string
-	RemoteShellCustomSubmit      string
-	RemoteShellCustomInvalid     string
+	// Container default shell setting and context menu custom command dialog.
+	ContainerShellRow               string
+	ContainerShellDescription       string
+	ContainerShellAuto              string
+	ContainerShellCustom            string
+	ContainerShellCustomRow         string
+	ContainerShellCustomDescription string
+	RemoteShellCustom               string
+	RemoteShellCustomTitle          string
+	RemoteShellCustomDescription    string
+	RemoteShellCustomField          string
+	RemoteShellCustomPlaceholder    string
+	RemoteShellCustomSubmit         string
+	RemoteShellCustomInvalid        string
 
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string

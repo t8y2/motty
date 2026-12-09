@@ -1185,6 +1185,104 @@ func (state *State) saveDefaultSSHUsername(value string) {
 	}
 }
 
+type containerShellMode uint8
+
+const (
+	containerShellAuto containerShellMode = iota
+	containerShellSh
+	containerShellBash
+	containerShellAsh
+	containerShellZsh
+	containerShellCustom
+)
+
+var settingsContainerShellChoices = [...]containerShellMode{
+	containerShellAuto,
+	containerShellSh,
+	containerShellBash,
+	containerShellAsh,
+	containerShellZsh,
+	containerShellCustom,
+}
+
+func (mode containerShellMode) String() string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return "custom"
+	default:
+		return ""
+	}
+}
+
+func parseContainerShellMode(value string, legacyPreferBash bool) containerShellMode {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "sh":
+		return containerShellSh
+	case "bash":
+		return containerShellBash
+	case "ash":
+		return containerShellAsh
+	case "zsh":
+		return containerShellZsh
+	case "custom":
+		return containerShellCustom
+	case "", "auto":
+		if legacyPreferBash {
+			return containerShellBash
+		}
+		return containerShellAuto
+	default:
+		return containerShellAuto
+	}
+}
+
+func (state *State) settingsContainerShellLabel(mode containerShellMode) string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return state.messages.Tools.ContainerShellCustom
+	default:
+		return state.messages.Tools.ContainerShellAuto
+	}
+}
+
+func (state *State) containerShellCommandInput(input *app.TextInput) *app.TextInput {
+	editor := input.Editor
+	tracked := *input
+	tracked.Editor = nil
+	tracked.State = app.TextStateOf(editor)
+	tracked.OnEvent = func(event app.TextEvent) (app.TextState, error) {
+		event.Apply(editor)
+		if !editor.CompositionActive() {
+			state.saveContainerShellCommand(editor.String())
+		}
+		return app.TextStateOf(editor), nil
+	}
+	return &tracked
+}
+
+func (state *State) saveContainerShellCommand(value string) {
+	if cmd := strings.TrimSpace(value); cmd != state.containerShellCommand {
+		state.containerShellCommand = cmd
+		state.save()
+	}
+}
+
 func (state *State) setAnimationsOff(off bool) {
 	if state.animationsOff == off {
 		return

@@ -54,7 +54,6 @@ type remoteServer struct {
 	containers           string
 	containerUsage       string
 	containerInspect     string
-	containerShells      string
 	identities           string
 	environment          string
 	containerEnvironment string
@@ -251,16 +250,6 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	// than on the wrapper every container command shares.
 	case command == "motty-container-runtime", strings.HasPrefix(command, "# motty-container-runtime"):
 		return []byte("docker\n"), nil
-	case strings.Contains(command, "for s in bash sh ash zsh;"):
-		for fragment, err := range server.failures {
-			if strings.Contains(command, fragment) {
-				return []byte("denied by the test\nsecond line"), err
-			}
-		}
-		if server.containerShells != "" {
-			return []byte(server.containerShells), nil
-		}
-		return []byte("bash\nsh\n"), nil
 	case strings.HasPrefix(command, "kill -"), strings.HasPrefix(command, "renice "), strings.Contains(command, "docker "):
 		for fragment, err := range server.failures {
 			if strings.Contains(command, fragment) {
@@ -568,11 +557,6 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 		t.Fatalf("container Shell action missing or disabled: %+v, painted=%v", button, painted)
 	}
 	clickRemoteToolsAction(t, state, hitRemoteShell)
-	if !state.remote.shellMenuOpen {
-		t.Fatal("clicking Enter Shell must open the shell dropdown menu")
-	}
-	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
-	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.conns) != 1 || len(world.shared) != 1 ||
 		len(original.shells) != 1 || len(world.shared[0].configs) != 1 ||
@@ -582,34 +566,29 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	}
 }
 
-func TestRemoteToolsContainerShellMenuHidesUnavailableShells(t *testing.T) {
+func TestRemoteToolsContainerShellUsesConfiguredCustomCommand(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
+	state.containerShellMode = containerShellCustom
+	state.containerShellCommand = `sh -c "cd /app && exec sh"`
 	original := world.connectFirst(t, state)
 	source, _ := state.sessionByIDPointer(state.activeSessionID)
 	source.term.live = true
-	server := &remoteServer{containerShells: "sh\nash\n"}
+	server := &remoteServer{}
 	original.runCommand = server.run
 	state.openRemoteTools(source)
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
-	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
-	canvas := remoteToolsPaint(t, state)
-	for _, present := range []string{"sh", "ash", state.messages.Tools.RemoteShellCustom} {
-		if _, ok := hitByLabelAny(canvas, present); !ok {
-			t.Fatalf("container shell menu missing available item %q", present)
-		}
-	}
-	for _, absent := range []string{"bash", "zsh"} {
-		if _, ok := hitByLabelAny(canvas, absent); ok {
-			t.Fatalf("container shell menu showed unavailable shell %q", absent)
-		}
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("configured custom container command = %+v, want %q", world.shared, want)
 	}
 }
 
-func TestRemoteToolsContainerShellCustomCommandMenu(t *testing.T) {
+func TestRemoteToolsContainerShellCustomDialog(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
 	original := world.connectFirst(t, state)
@@ -621,10 +600,18 @@ func TestRemoteToolsContainerShellCustomCommandMenu(t *testing.T) {
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
-	clickRemoteToolsAction(t, state, hitRemoteShell)
-	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteShellCustom)
+	ct, ok := state.selectedContainer()
+	if !ok {
+		t.Fatal("missing selected container")
+	}
+	state.askCustomContainerShell(ct)
 	if state.modal != modalForm {
-		t.Fatalf("choosing custom command did not open form modal: modal=%d", state.modal)
+		t.Fatalf("askCustomContainerShell did not open form modal: modal=%d", state.modal)
+	}
+	state.form.set(0, "bash 'unclosed")
+	state.submitForm()
+	if state.modal != modalForm || state.form.dialogError == "" {
+		t.Fatalf("invalid custom command was not rejected: modal=%d err=%q", state.modal, state.form.dialogError)
 	}
 	state.form.set(0, `sh -c "cd /app && exec sh"`)
 	state.submitForm()
@@ -680,8 +667,6 @@ func TestRemoteToolsContainerShellFailureDoesNotCreateATab(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
-	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
-	clickRemoteToolsMenuItem(t, state, "sh")
 	waitFor(t, state, func() bool { return !state.remote.loading && state.remote.failed })
 	if len(state.sessions) != 1 || len(world.shared) != 0 || state.modal != modalRemoteTools {
 		t.Fatalf("failed probe opened tab: sessions=%d shares=%d modal=%d", len(state.sessions), len(world.shared), state.modal)
@@ -715,8 +700,6 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
-	waitFor(t, state, func() bool { return !state.remote.shellProbeLoading })
-	clickRemoteToolsMenuItem(t, state, "sh")
 	<-started
 	clickRemoteToolsAction(t, state, hitRemoteClose)
 	for len(notified) > 0 {

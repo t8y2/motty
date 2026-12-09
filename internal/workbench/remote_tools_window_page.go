@@ -185,17 +185,6 @@ func (w *remoteToolsWindow) declareActions(c ui.C) {
 			if action.Disabled {
 				button = button.Disabled(true)
 			}
-			if action.ID == hitRemoteShell {
-				if button.Clicked() {
-					c.After(func() { w.ui.toggleContainerShellMenu(shellMenuFooterKey, "") })
-				}
-				if !action.Disabled && w.ui.remote.shellMenuOpen && w.ui.remote.shellMenuKey == shellMenuFooterKey {
-					ui.Menu(c, button, &w.ui.remote.shellMenuOpen, func(menu *ui.MenuItems) {
-						w.ui.declareContainerShellMenuItems(menu, c.After, "", false)
-					})
-				}
-				continue
-			}
 			if button.Clicked() {
 				c.After(func() { w.act(action.ID) })
 			}

@@ -431,19 +431,10 @@ type remoteToolsView struct {
 	columnResize remoteTableColumnResize
 	// menuRow and rowMenuAt are the row a secondary press opened the context
 	// menu for; rowMenuOpen is the menu's own dismissal state.
-	menuRow     int
-	rowMenuOpen bool
-	rowMenuAt   gfx.Point
-	// shellMenuOpen/shellMenuKey track the open "enter container shell"
-	// dropdown menu (anchored to a row icon, the details header, or footer).
-	shellMenuOpen      bool
-	shellMenuKey       string
-	shellCustomLast    string
-	shellProbes        map[string][]string
-	shellProbeLoading  bool
-	shellProbeFailed   bool
-	shellProbeTargetID string
-	shellProbeSerial   uint64
+	menuRow         int
+	rowMenuOpen     bool
+	rowMenuAt       gfx.Point
+	shellCustomLast string
 	// The page's declaration functions are made once too: method values and
 	// closures made in each paint allocate.
 	tabLabel           func(remoteTab) string
@@ -1059,9 +1050,6 @@ func (state *State) refreshRemoteTools() {
 		return
 	}
 	view.serial++
-	if !view.auto.enabled {
-		view.shellProbes = nil
-	}
 	if session.interactiveOnlySession() {
 		view.commandRefused = true
 		view.loading, view.failed, view.status = false, true, state.messages.Tools.RemoteErrCommandRefused
@@ -1342,11 +1330,6 @@ func remoteContainerRowKey(tab remoteTab, containerID string) string {
 	return containerID
 }
 
-const (
-	shellMenuDetailsKey = "__details__"
-	shellMenuFooterKey  = "__footer__"
-)
-
 var containerShellPresets = [...]string{"bash", "sh", "ash", "zsh"}
 
 func (state *State) remoteShellSupported() bool {
@@ -1354,93 +1337,11 @@ func (state *State) remoteShellSupported() bool {
 	return ok && commandSystem(source) != sshconn.SystemWindows
 }
 
-func (state *State) toggleContainerShellMenu(anchorKey, rowKey string) {
-	view := &state.remote
-	if rowKey != "" {
-		view.selected = rowKey
+func (state *State) effectiveContainerShellConfig() (containerShellMode, string) {
+	if w := state.remoteWindow; w != nil {
+		return w.owner.containerShellMode, strings.TrimSpace(w.owner.containerShellCommand)
 	}
-	if view.shellMenuOpen && view.shellMenuKey == anchorKey {
-		view.shellMenuOpen = false
-		return
-	}
-	view.shellMenuKey = anchorKey
-	view.shellMenuOpen = true
-	if container, ok := state.selectedContainer(); ok && container.Running() {
-		state.startContainerShellProbe(container)
-	}
-}
-
-func (state *State) startContainerShellProbe(container remotetools.Container) {
-	view := &state.remote
-	if !container.Running() || !state.remoteShellSupported() {
-		return
-	}
-	if _, cached := view.shellProbes[container.ID]; cached {
-		return
-	}
-	if view.shellProbeLoading && view.shellProbeTargetID == container.ID {
-		return
-	}
-	session, ok := state.remoteSession()
-	if !ok {
-		return
-	}
-	view.shellProbeSerial++
-	serial, sourceID, containerID := view.shellProbeSerial, session.ID, container.ID
-	view.shellProbeLoading = true
-	view.shellProbeFailed = false
-	view.shellProbeTargetID = containerID
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
-	go func() {
-		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), 5*time.Second)
-		defer cancel()
-		resolvedRunner, _, err := remotetools.ResolveEngine(ctx, runner)
-		var shells []string
-		if err == nil {
-			shells, err = remotetools.AvailableShells(ctx, resolvedRunner, containerID)
-		}
-		state.postRemoteToolsUpdate(func(state *State) {
-			view := &state.remote
-			if !state.remoteToolsVisible() || view.shellProbeSerial != serial || view.session != sourceID {
-				return
-			}
-			view.shellProbeLoading = false
-			if err != nil {
-				view.shellProbeFailed = true
-				return
-			}
-			if view.shellProbes == nil {
-				view.shellProbes = make(map[string][]string)
-			}
-			if shells == nil {
-				shells = []string{}
-			}
-			view.shellProbes[containerID] = shells
-		})
-	}()
-}
-
-func (state *State) containerShellMenuChoices(rowKey string) (shells []string, probing bool) {
-	view := &state.remote
-	prevSelected := view.selected
-	if rowKey != "" {
-		view.selected = rowKey
-	}
-	container, ok := state.selectedContainer()
-	view.selected = prevSelected
-	if !ok {
-		return containerShellPresets[:], false
-	}
-	if detected, cached := view.shellProbes[container.ID]; cached {
-		return detected, false
-	}
-	if view.shellProbeLoading && view.shellProbeTargetID == container.ID {
-		return nil, true
-	}
-	if view.shellProbeFailed && view.shellProbeTargetID == container.ID {
-		return containerShellPresets[:], false
-	}
-	return nil, true
+	return state.containerShellMode, strings.TrimSpace(state.containerShellCommand)
 }
 
 func (state *State) lastCustomContainerShell() string {
@@ -1448,9 +1349,12 @@ func (state *State) lastCustomContainerShell() string {
 		return cmd
 	}
 	if w := state.remoteWindow; w != nil {
-		return strings.TrimSpace(w.owner.remote.shellCustomLast)
+		if cmd := strings.TrimSpace(w.owner.remote.shellCustomLast); cmd != "" {
+			return cmd
+		}
 	}
-	return ""
+	_, configured := state.effectiveContainerShellConfig()
+	return configured
 }
 
 func (state *State) rememberCustomContainerShell(command string) {
@@ -1460,7 +1364,7 @@ func (state *State) rememberCustomContainerShell(command string) {
 	}
 }
 
-func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after func(func()), rowKey string, closeDetails bool) {
+func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after func(func())) {
 	m := state.messages.Tools
 	run := func(fn func()) {
 		if after != nil {
@@ -1470,13 +1374,6 @@ func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after fun
 		fn()
 	}
 	prepare := func() (remotetools.Container, bool) {
-		state.remote.shellMenuOpen = false
-		if rowKey != "" {
-			state.remote.selected = rowKey
-		}
-		if closeDetails {
-			state.closeRemoteContainerDetails()
-		}
 		if !state.remoteShellSupported() {
 			state.remote.status, state.remote.failed = m.RemoteShellUnsupportedHost, true
 			return remotetools.Container{}, false
@@ -1488,25 +1385,17 @@ func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after fun
 		}
 		return container, true
 	}
-	shells, probing := state.containerShellMenuChoices(rowKey)
-	if probing {
-		menu.Item(m.RemoteShellProbing).Disabled(true)
-		menu.Separator()
-	} else {
-		for _, shell := range shells {
-			chosen := shell
-			if menu.Item(chosen).Icon(lucideIcons[iconTerminal]).Clicked() {
-				run(func() {
-					if container, ok := prepare(); ok {
-						state.openContainerShellWith(container, chosen)
-					}
-				})
-			}
-		}
-		if len(shells) > 0 {
-			menu.Separator()
+	for _, shell := range containerShellPresets {
+		chosen := shell
+		if menu.Item(chosen).Icon(lucideIcons[iconTerminal]).Clicked() {
+			run(func() {
+				if container, ok := prepare(); ok {
+					state.openContainerShellWith(container, chosen)
+				}
+			})
 		}
 	}
+	menu.Separator()
 	if menu.Item(m.RemoteShellCustom).Icon(lucideIcons[iconPencil]).Clicked() {
 		run(func() {
 			if container, ok := prepare(); ok {
@@ -1517,10 +1406,27 @@ func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after fun
 }
 
 func (state *State) openContainerShell(container remotetools.Container) {
+	mode, customCmd := state.effectiveContainerShellConfig()
+	if mode == containerShellCustom {
+		if customCmd == "" {
+			state.askCustomContainerShell(container)
+			return
+		}
+		if _, ok := remotetools.ParseCustomShellCommand(customCmd); !ok {
+			state.remote.status, state.remote.failed = state.messages.Tools.RemoteShellCustomInvalid, true
+			return
+		}
+		state.openContainerShellCustom(container, customCmd)
+		return
+	}
 	tab := state.remote.tab
+	preferred := mode.String()
 	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			if preferred == "" {
+				return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			}
+			return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
 		},
 		func(state *State, session *Session, command string) error {
 			return state.openRemoteContainerTab(session.ID, container.Name, command)

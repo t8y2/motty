@@ -271,6 +271,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
+	if state.containerShellMode == containerShellCustom {
+		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
+	}
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
