@@ -2674,6 +2674,8 @@ var chineseTools = ToolsMessages{
 	FilesDownloadCurrentFmt:              "下载文件将直接保存到 %s。",
 	FilesDownloadChoose:                  "选择文件夹",
 	FilesDownloadAsk:                     "每次询问",
+	FilesSZOverwrite:                     "用 sz 下载时覆盖同名文件",
+	FilesSZOverwriteDescription:          "新文件下载成功后才替换旧文件。关闭时保留两份。",
 	FilesReceiveQuiet:                    "接收文件时不再询问",
 	FilesReceiveQuietDescription:         "终端里用 sz、tsz 传输的文件直接保存到默认下载文件夹，不再弹出接收窗口；终端里运行的程序都可以向该文件夹写入文件。",
 	FilesDownloadChooseFailed:            "无法打开文件夹选择器，请稍后重试。",
