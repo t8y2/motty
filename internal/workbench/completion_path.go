@@ -158,8 +158,15 @@ func (state *State) completionPathDirectory(session *Session) (cwd, home string,
 	}
 	// A nested shell does not report its directory, so the last report belongs
 	// to the parent shell: a relative path read from it could name a file that
-	// is not there. Command completion still works there (#783).
-	if state.completionScreenPrompt(session) {
+	// is not there. Command completion still works there (#783). The one
+	// screen-read prompt whose directory is still this shell's own is the
+	// integrated shell's first prompt: it announced its prompt (OSC 133;B
+	// since the last command or submit) but has not run a command yet, so it
+	// has reported no command start and the input guard cannot vouch for it.
+	// A nested child is entered by running a command, which ends that prompt,
+	// so promptReturned stays false there and the parent's directory is not
+	// used (#2722).
+	if state.completionScreenPrompt(session) && !t.promptReturned {
 		return "", "", false
 	}
 	distro := ""
