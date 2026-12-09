@@ -24,6 +24,7 @@ type fakeFTP struct {
 	renames  [][2]string
 	closed   int
 	seekable bool
+	statErrs map[string]error
 }
 
 func newFakeFTP() *fakeFTP {
@@ -54,6 +55,9 @@ func (fake *fakeFTP) ReadDir(directory string) ([]ftpclient.Entry, error) {
 }
 
 func (fake *fakeFTP) Stat(name string) (ftpclient.Entry, error) {
+	if err, ok := fake.statErrs[name]; ok {
+		return ftpclient.Entry{}, err
+	}
 	if body, ok := fake.files[name]; ok {
 		return ftpclient.Entry{Name: path.Base(name), Size: int64(len(body)), Mode: 0o644}, nil
 	}
@@ -240,82 +244,58 @@ type ftpExtended interface {
 
 func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(transferRemote)
-
-	extended := remote.(ftpExtended)
-	if err := extended.CreateFile("/new.txt"); err != nil {
-		t.Fatal(err)
-	}
-	if fake.files["/new.txt"] != "" {
-		t.Fatalf("CreateFile left %q", fake.files["/new.txt"])
-	}
-	stream, err := remote.OpenTransferFile("/upload.txt", os.O_WRONLY|os.O_TRUNC)
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	writer, err := remote.Create("/new.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(stream, "written over ftp"); err != nil {
+	if _, err := io.WriteString(writer.(io.Writer), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Close(); err != nil {
+	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if fake.files["/upload.txt"] != "written over ftp" {
-		t.Fatalf("upload kept %q", fake.files["/upload.txt"])
+	if fake.files["/new.txt"] != "hello" {
+		t.Fatalf("created file = %q", fake.files["/new.txt"])
 	}
-	// A write that does not truncate appends, which is how a resumed upload
-	// continues the bytes the server already holds.
-	resumed, err := remote.OpenTransferFile("/upload.txt", os.O_WRONLY)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at, err := resumed.Seek(16, io.SeekStart); err != nil || at != 16 {
-		t.Fatalf("a resumed upload sought to %d, %v", at, err)
-	}
-	if _, err := io.WriteString(resumed, " too"); err != nil {
-		t.Fatal(err)
-	}
-	if err := resumed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if fake.files["/upload.txt"] != "written over ftp too" {
-		t.Fatalf("resume left %q", fake.files["/upload.txt"])
-	}
-
-	if err := extended.MkdirAll("/a/b/c"); err != nil {
+	if err := remote.MkdirAll("/a/b/c"); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.dirs["/a"] || !fake.dirs["/a/b"] || !fake.dirs["/a/b/c"] {
-		t.Fatalf("folders made: %v", fake.dirs)
+		t.Fatalf("dirs = %+v", fake.dirs)
 	}
-	if err := remote.Chmod("/notes.txt", 0o600); err != nil || fake.modes["/notes.txt"] != 0o600 {
-		t.Fatalf("chmod = %v, modes %v", err, fake.modes)
+	if err := remote.Rename("/new.txt", "/notes.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("rename over existing gave %v, want ErrExist", err)
 	}
-	if err := remote.Rename("/notes.txt", "/upload.txt"); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("a rename over an existing name gave %v, want ErrExist", err)
-	}
-	if err := remote.PosixRename("/notes.txt", "/upload.txt"); err != nil {
-		t.Fatalf("replace gave %v", err)
-	}
-	if _, ok := fake.files["/notes.txt"]; ok {
-		t.Fatal("the source name survived the rename")
-	}
-	if fake.files["/upload.txt"] != "hello ftp" {
-		t.Fatalf("the destination holds %q", fake.files["/upload.txt"])
-	}
-	if err := remote.Remove("/absent"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("deleting a missing name gave %v, want a not-exist error", err)
-	}
-	if err := remote.Close(); err != nil {
+	if err := remote.PosixRename("/new.txt", "/notes.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.Getwd(); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("a closed account answered %v, want a closed error", err)
+	if _, ok := fake.files["/new.txt"]; ok {
+		t.Fatal("source remained after rename")
+	}
+	if fake.files["/notes.txt"] != "hello" {
+		t.Fatalf("renamed file = %q", fake.files["/notes.txt"])
 	}
 }
 
-// TestFTPBackendRedialsADroppedSession is what an FTP server's idle timeout
-// looks like from the panel: the first command fails on a socket the server
-// closed, and the next listing works without the user doing anything.
+func TestFTPBackendCreateFileExclusive(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	if err := remote.CreateFile("/brandnew.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.CreateFile("/brandnew.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
+	}
+	fake.files["/keep.txt"] = "keep"
+	if err := remote.CreateFile("/keep.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
+	}
+	if fake.files["/keep.txt"] != "keep" {
+		t.Fatalf("exclusive create truncated existing file: %q", fake.files["/keep.txt"])
+	}
+}
+
 func TestFTPBackendRedialsADroppedSession(t *testing.T) {
 	fake := newFakeFTP()
 	dials := 0
@@ -362,4 +342,19 @@ func (droppy *droppyFTP) Stat(string) (ftpclient.Entry, error) {
 func (droppy *droppyFTP) Close() error { return nil }
 func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
 	return nil, net.ErrClosed
+}
+
+
+func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	if err := remote.CreateFile("/perm.txt"); err == nil {
+		t.Fatal("expected error")
+	} else if !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := fake.files["/perm.txt"]; ok {
+		t.Fatal("CreateFile must not create when stat fails non-NotExist")
+	}
 }

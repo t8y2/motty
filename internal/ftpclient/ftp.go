@@ -10,6 +10,7 @@
 package ftpclient
 
 import (
+	"path"
 	"bufio"
 	"context"
 	"crypto/tls"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -91,7 +93,12 @@ type Client struct {
 	mu     sync.Mutex // one command, and one transfer, at a time
 	conn   net.Conn
 	br     *bufio.Reader
-	closed bool
+	closed atomic.Bool
+
+	// data is the active transfer data connection, if any. Close() closes it so a
+	// blocked transfer unblocks without waiting for the session lock.
+	dataMu sync.Mutex
+	data   net.Conn
 
 	secure bool // the control connection is inside TLS
 	feat   map[string]bool
@@ -219,7 +226,7 @@ func (client *Client) startTLS(ctx context.Context) error {
 		return fmt.Errorf("%w: %s", ErrNoTLS, text)
 	}
 	// The 234 goes out in the clear; the conversation is TLS from here on.
-	name := client.host()
+	name := client.serverName()
 	secure := tls.Client(client.conn, &tls.Config{ServerName: name, MinVersion: tls.VersionTLS12})
 	if err := secure.HandshakeContext(ctx); err != nil {
 		return fmt.Errorf("ftp: %w", err)
@@ -265,27 +272,28 @@ func (client *Client) TLS() bool { return client.secure }
 
 // Done reports whether the session has been closed. A holder that keeps several
 // sessions for its own transfers uses it to forget the ones that are gone.
-func (client *Client) Done() bool {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	return client.closed
-}
+func (client *Client) Done() bool { return client.closed.Load() }
 
-// Close ends the session.
+// Close ends the session. It does not wait for an in-flight transfer; closing
+// the connections unblocks it so shutdown cannot hang.
 func (client *Client) Close() error {
-	client.mu.Lock()
-	defer client.mu.Unlock()
 	return client.closeLocked()
 }
 
 func (client *Client) closeLocked() error {
-	if client.closed {
+	if client.closed.Swap(true) {
 		return nil
 	}
-	// The goodbye goes out before the session is marked closed, since a command
-	// on a closed session is the very thing that must not happen.
-	_, _, _ = client.commandLocked("QUIT")
-	client.closed = true
+	// Closing the data connection unblocks a transfer that is stuck reading; the
+	// session lock may be held by that transfer, so we must not wait for it.
+	client.dataMu.Lock()
+	data := client.data
+	client.dataMu.Unlock()
+	if data != nil {
+		_ = data.Close()
+	}
+	// Close the control connection too; this also unblocks any command/response
+	// wait. We skip QUIT because the session lock may be held.
 	return client.conn.Close()
 }
 
@@ -297,7 +305,7 @@ func (client *Client) command(line string) (int, string, error) {
 }
 
 func (client *Client) commandLocked(line string) (int, string, error) {
-	if client.closed {
+	if client.closed.Load() {
 		return 0, "", net.ErrClosed
 	}
 	if err := client.conn.SetDeadline(time.Now().Add(client.timeout)); err != nil {
@@ -307,7 +315,7 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 		return 0, "", err
 	}
 	code, text, err := client.replyLocked()
-	if client.closed {
+	if client.closed.Load() {
 		return code, text, err
 	}
 	if deadlineErr := client.conn.SetDeadline(time.Now().Add(client.timeout)); deadlineErr != nil && err == nil {
@@ -414,17 +422,27 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 func (client *Client) Stat(name string) (Entry, error) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
+	base := baseName(name)
 	if client.feat["mlsd"] {
 		if entries, err := client.listFactsLocked("MLSD " + name); err == nil {
-			base := baseName(name)
+			// MLSD on a file returns that file's facts; MLSD on a directory returns
+			// its children. Only a self-matching entry identifies the target.
 			for _, entry := range entries {
-				if entry.Name == base || len(entries) == 1 {
+				if entry.Name == base || entry.Name == name || entry.Name == path.Clean(name) {
+					entry.Name = base
 					return entry, nil
 				}
 			}
+			if len(entries) == 1 && base == "" {
+				return entries[0], nil
+			}
+			if len(entries) > 0 {
+				// Children were listed, so the target is a directory.
+				return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
+			}
 		}
 	}
-	entry := Entry{Name: baseName(name)}
+	entry := Entry{Name: base}
 	if size, err := client.sizeLocked(name); err == nil {
 		entry.Size = size
 		entry.ModTime, _ = client.modTimeLocked(name)
@@ -434,12 +452,17 @@ func (client *Client) Stat(name string) (Entry, error) {
 	// reading of the name is a listing of it: a file lists itself, a directory
 	// lists what it holds.
 	if lines, err := client.listTextLocked("LIST " + name); err == nil && len(lines) > 0 {
+		if len(lines) > 1 {
+			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
+		}
 		if listed, ok := parseListLine(lines[0]); ok {
-			listed.Name = entry.Name
-			if len(lines) > 1 {
-				listed.IsDir = true
+			if listed.Name == base {
+				listed.Name = base
+				return listed, nil
 			}
-			return listed, nil
+			// A single entry whose name is not the queried name means we listed the
+			// directory's contents (the entry is a child), so the target is a dir.
+			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
 	}
 	return Entry{}, os.ErrNotExist
@@ -586,21 +609,56 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 	code, text, err := client.commandLocked(line)
 	if err != nil {
 		_ = data.Close()
+		client.clearData(data)
 		return nil, err
 	}
 	// A transfer answers 1xx as it starts. A 2xx straight away is a server with
 	// nothing to send, which an empty data connection then reads as done.
 	if code/100 != 1 && code != 226 && code != 250 {
 		_ = data.Close()
+		client.clearData(data)
 		return nil, fmt.Errorf("ftp: %s: %s", line, text)
 	}
+	// RFC 4217 12.7: for passive transfers the TLS handshake on the data
+	// connection happens after the command/reply, not before sending the command,
+	// otherwise servers that expect the command first deadlock.
+	if client.secure && code/100 == 1 {
+		secure := tls.Client(data, &tls.Config{ServerName: client.serverName(), MinVersion: tls.VersionTLS12})
+		if err := secure.Handshake(); err != nil {
+			_ = data.Close()
+			client.clearData(data)
+			return nil, fmt.Errorf("ftp: data connection: %w", err)
+		}
+		client.dataMu.Lock()
+		client.data = secure
+		closed := client.closed.Load()
+		client.dataMu.Unlock()
+		if closed {
+			_ = secure.Close()
+			return nil, net.ErrClosed
+		}
+		data = secure
+	}
 	return data, nil
+}
+
+func (client *Client) clearData(data net.Conn) {
+	client.dataMu.Lock()
+	if client.data == data {
+		client.data = nil
+	}
+	client.dataMu.Unlock()
 }
 
 // finishLocked ends a transfer: the data connection goes, and the server's
 // completion reply is read before the caller lets go of the session.
 func (client *Client) finishLocked(data net.Conn) (int, string, error) {
 	err := data.Close()
+	client.dataMu.Lock()
+	if client.data == data {
+		client.data = nil
+	}
+	client.dataMu.Unlock()
 	code, text, replyErr := client.replyLockedAfterTransfer()
 	if err == nil {
 		err = replyErr
@@ -614,8 +672,7 @@ func (client *Client) finishLocked(data net.Conn) (int, string, error) {
 // openDataLocked asks for a passive port and dials it, through the same route
 // the control connection took.
 func (client *Client) openDataLocked() (net.Conn, error) {
-	host := client.host()
-	port := 0
+	host := client.serverName()
 	address := ""
 	if client.feat["epsv"] {
 		if code, text, err := client.commandLocked("EPSV"); err == nil && code == 229 {
@@ -632,7 +689,7 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		if code != 227 {
 			return nil, fmt.Errorf("ftp: PASV: %s", text)
 		}
-		parsed, value, ok := passiveAddress(text)
+		parsed, port, ok := passiveAddress(text)
 		if !ok {
 			return nil, fmt.Errorf("ftp: damaged PASV reply %q", text)
 		}
@@ -642,30 +699,27 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		if parsed == "" || strings.HasPrefix(parsed, "0.") {
 			parsed = host
 		}
-		port = value
 		address = net.JoinHostPort(parsed, strconv.Itoa(port))
 	}
 	conn, err := client.dialLocked(address)
 	if err != nil {
 		return nil, err
 	}
-	if client.secure {
-		secure := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-		if err := secure.Handshake(); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("ftp: data connection: %w", err)
-		}
-		conn = secure
+	client.dataMu.Lock()
+	client.data = conn
+	closed := client.closed.Load()
+	client.dataMu.Unlock()
+	if closed {
+		_ = conn.Close()
+		client.clearData(conn)
+		return nil, net.ErrClosed
 	}
 	return conn, nil
 }
 
-// host is the address the control connection is dialled at, which is where a
-// passive port is opened.
-func (client *Client) host() string {
-	if addr, ok := client.conn.RemoteAddr().(*net.TCPAddr); ok {
-		return addr.IP.String()
-	}
+// serverName is the configured host name, used for TLS certificate validation
+// and as the fallback host for passive data connections.
+func (client *Client) serverName() string {
 	host, _, err := net.SplitHostPort(client.config.Address)
 	if err != nil {
 		return client.config.Address
@@ -748,25 +802,22 @@ func (stream *Stream) Close() error {
 	stream.mu.Unlock()
 
 	// The completion reply belongs to the transfer, so it is read before the
-	// session is handed back. A server that dropped the control connection while
-	// the bytes moved is not the transfer's fault.
+	// session is handed back. A missing/failed completion reply means the server
+	// did not confirm the transfer.
 	_, _, err := stream.client.finishLocked(stream.conn)
 	stream.client.mu.Unlock()
 	return err
 }
 
-// replyLockedAfterTransfer reads the reply that ended a transfer, without
-// touching a control connection that is already gone.
+// replyLockedAfterTransfer reads the reply that ended a transfer. A missing or
+// broken completion reply means the server did not confirm the transfer, so the
+// caller must not treat it as success.
 func (client *Client) replyLockedAfterTransfer() (int, string, error) {
-	if client.closed {
-		return 0, "", nil
+	if client.closed.Load() {
+		return 0, "", net.ErrClosed
 	}
 	_ = client.conn.SetDeadline(time.Now().Add(client.timeout))
-	code, text, err := client.replyLocked()
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-		return code, text, nil
-	}
-	return code, text, err
+	return client.replyLocked()
 }
 
 // passiveAddress reads the address and port out of a PASV reply. An empty

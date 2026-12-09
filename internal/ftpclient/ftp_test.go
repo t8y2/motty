@@ -3,9 +3,16 @@ package ftpclient
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"path"
 	"sort"
@@ -39,6 +46,13 @@ type fakeServer struct {
 	// greeting is the server's first reply; a test can make it the multiline
 	// banner Pure-FTPd sends, whose continuation lines carry "220-".
 	greeting string
+	// dropFinalReply makes transfer commands close the control connection instead
+	// of sending the final 226 reply, simulating a broken transfer confirmation.
+	dropFinalReply bool
+	// hangTransfer makes transfer data stall until the connection is closed.
+	hangTransfer bool
+	// dropDataAfterBytes writes this many bytes then closes data (RETR) without 226, to simulate interrupt.
+	dropDataAfterBytes int
 
 	data chan net.Conn
 }
@@ -229,11 +243,9 @@ func (server *fakeServer) handle(conn net.Conn) {
 				server.drainData()
 				continue
 			}
-			if command == "LIST" && !server.isDir(name) {
-				say("550 nothing to list")
-				server.drainData()
-				continue
-			}
+			server.mu.Lock()
+			hang := server.hangTransfer
+			server.mu.Unlock()
 			data, err := server.acceptData()
 			if err != nil {
 				say("425 " + err.Error())
@@ -241,6 +253,18 @@ func (server *fakeServer) handle(conn net.Conn) {
 				continue
 			}
 			say("150 moving the bytes")
+			server.mu.Lock()
+			drop := server.dropFinalReply
+			server.mu.Unlock()
+			if hang {
+				// Keep data open until client closes; never send final reply.
+				go func(c net.Conn){ defer c.Close(); buf := make([]byte, 1); for { if _, err := c.Read(buf); err != nil { return } } }(data)
+				continue
+			}
+			if drop {
+				_ = data.Close()
+				return
+			}
 			switch command {
 			case "LIST":
 				_, _ = io.WriteString(data, server.listing(name, false))
@@ -250,12 +274,21 @@ func (server *fakeServer) handle(conn net.Conn) {
 				server.mu.Lock()
 				body, offset := server.files[name], server.rest
 				server.rest = 0
+				dropN := server.dropDataAfterBytes
 				server.mu.Unlock()
 				if offset > 0 {
 					if offset > int64(len(body)) {
 						offset = int64(len(body))
 					}
 					body = body[offset:]
+				}
+				if dropN > 0 {
+					if dropN > len(body) {
+						dropN = len(body)
+					}
+					_, _ = data.Write([]byte(body[:dropN]))
+					_ = data.Close()
+					return
 				}
 				_, _ = io.WriteString(data, body)
 			case "STOR", "APPE":
@@ -597,6 +630,90 @@ func TestClientRequiredRefusesAdvertisedTLSThatIsRefused(t *testing.T) {
 	}
 }
 
+func TestStatDirectoryDoesNotReturnChild(t *testing.T) {
+	server := newFakeServer(t)
+	// MLSD on a directory returns its children; Stat must report the directory,
+	// not one of the children.
+	server.files["/adir/file.txt"] = "x"
+	server.dirs["/adir"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/adir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir {
+		t.Fatalf("Stat(/adir) returned non-dir: %+v", entry)
+	}
+	if entry.Name != "adir" {
+		t.Fatalf("Stat(/adir) name = %q", entry.Name)
+	}
+}
+
+func TestStatDirectorySingleChildLIST(t *testing.T) {
+	server := newFakeServer(t)
+	server.noMLSD = true
+	server.files["/one/only.txt"] = "x"
+	server.dirs["/one"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir {
+		t.Fatalf("Stat(/one) returned non-dir (child leaked): %+v", entry)
+	}
+}
+
+func TestMissingFinalReplyIsError(t *testing.T) {
+	server := newFakeServer(t)
+	server.dropFinalReply = true
+	client := server.dial(t, Config{})
+	w, err := client.OpenWrite("/upload.txt", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(w, "data")
+	if err := w.Close(); err == nil {
+		t.Fatal("missing final transfer reply was treated as success")
+	}
+}
+
+func TestCloseUnblocksHangingTransfer(t *testing.T) {
+	server := newFakeServer(t)
+	server.hangTransfer = true
+	client := server.dial(t, Config{})
+	r, err := client.OpenRead("/notes.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		_, err := r.Read(buf)
+		done <- err
+	}()
+	// Give the read time to block.
+	time.Sleep(100 * time.Millisecond)
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("blocked read returned nil after close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not unblock hanging transfer")
+	}
+}
+
+func TestServerNameUsesConfiguredHost(t *testing.T) {
+	c := &Client{config: Config{Address: "ftp.example.com:21"}}
+	if got := c.serverName(); got != "ftp.example.com" {
+		t.Fatalf("serverName = %q", got)
+	}
+}
+
 func TestListingParsers(t *testing.T) {
 	host, port, ok := passiveAddress("227 Entering Passive Mode (127,0,0,1,195,233).")
 	if !ok || host != "127.0.0.1" || port != 50153 {
@@ -631,5 +748,25 @@ func TestListingParsers(t *testing.T) {
 	}
 	if _, ok := parseListLine("total 8"); ok {
 		t.Fatal("a ls total line was read as a file")
+	}
+}
+
+
+func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
+	server := newFakeServer(t)
+	server.dropDataAfterBytes = 2
+	client := server.dial(t, Config{})
+	r, err := client.OpenRead("/notes.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	n, readErr := io.ReadFull(r, buf)
+	_ = n
+	if readErr == nil || (readErr == io.EOF && n == len("hello ftp")) {
+		t.Fatalf("expected error from interrupted transfer, got n=%d err=%v", n, readErr)
+	}
+	if err := r.Close(); err == nil {
+		t.Fatalf("expected Close to report error on interrupted transfer")
 	}
 }
