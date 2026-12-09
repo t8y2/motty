@@ -17,27 +17,17 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-// sftpPaneTabs is one pane's tab state. While it holds view the pane shows that
-// borrowed workspace server; otherwise it shows this computer, or for the right
-// pane the window's own server (own).
 type sftpPaneTabs struct {
-	view       *sftpView
-	session    Session
-	sourceConn Connection
-	remoteTab  layoutcore.WorkspaceID
-	// own marks the right pane showing the window's own connection. The left
-	// pane never owns it.
+	view           *sftpView
+	session        Session
+	sourceConn     Connection
+	remoteTab      layoutcore.WorkspaceID
 	own            bool
 	localWorkspace layoutcore.WorkspaceID
 	localTabs      map[layoutcore.WorkspaceID]*sftpLocalTabState
-	// remoteTabs keeps each workspace's server folder, selection and scroll, so
-	// returning to that tab restores them without a round trip.
-	remoteTabs map[layoutcore.WorkspaceID]*sftpRemoteTabState
+	remoteTabs     map[layoutcore.WorkspaceID]*sftpRemoteTabState
 }
 
-// A transfer window borrows a terminal's connection or owns one from the host
-// menu. Each pane has its own tab strip: it can show this computer, the
-// window's own server (right only) or borrow a workspace terminal's server.
 type sftpWindow struct {
 	owner                   *State
 	session                 Session
@@ -70,15 +60,14 @@ type sftpWindow struct {
 	sourceConn, boundConn       Connection
 	initialLocal, initialRemote string
 	left, right                 sftpPaneTabs
-	// ownWorkspace is the workspace whose terminal opened the window; the right
-	// pane's own server belongs to it.
-	ownWorkspace   layoutcore.WorkspaceID
-	browse         sftpBrowseSync
-	bookmark       sftpBookmarkEditor
-	fileProperties sftpFileProperties
-	sudoSFTP       sudoSFTPDialog
-	sudoSFTPOpen   bool
-	directoryTree  [2]sftpDirectoryTree
+	retiring                    []*sftpView
+	ownWorkspace                layoutcore.WorkspaceID
+	browse                      sftpBrowseSync
+	bookmark                    sftpBookmarkEditor
+	fileProperties              sftpFileProperties
+	sudoSFTP                    sudoSFTPDialog
+	sudoSFTPOpen                bool
+	directoryTree               [2]sftpDirectoryTree
 	// frame and visible let another window find this one while a file drag is
 	// outside its own content area. They are nil for a tab hosted by the main
 	// window, which the drag finds through the tab strip instead.
@@ -278,6 +267,7 @@ func (w *sftpWindow) wakeEmbedded() {
 }
 
 func (w *sftpWindow) pump() {
+	w.pumpRetiredViews()
 	if w.view.worker == nil && w.left.view == nil && w.right.view == nil {
 		return
 	}
@@ -366,6 +356,12 @@ func (w *sftpWindow) syncPaneConnection(local bool) bool {
 		return false
 	}
 	if source.conn != pane.sourceConn || pane.view.worker == nil {
+		// A copy still reads from or writes into this view. Reconnecting now
+		// would end the connection it holds; the pane follows the new connection
+		// once the last copy settles.
+		if pane.view.copiesInFlight() {
+			return false
+		}
 		pane.session.conn = source.conn
 		pane.session.phase = source.phase
 		pane.session.endpoint = source.endpoint
@@ -380,7 +376,7 @@ func (w *sftpWindow) syncPaneConnection(local bool) bool {
 func (w *sftpWindow) reconnectPaneView(local bool, source *Session) {
 	pane := w.paneState(local)
 	view := pane.view
-	if view == nil || source == nil || source.conn == nil {
+	if view == nil || source == nil || source.conn == nil || view.copiesInFlight() {
 		return
 	}
 	side := sideIndex(local)
@@ -650,6 +646,10 @@ func (w *sftpWindow) onClosed() {
 	w.closed = true
 	w.releasePaneView(true)
 	w.releasePaneView(false)
+	for _, view := range w.retiring {
+		w.finishPaneViewRelease(view)
+	}
+	w.retiring = nil
 	w.owner.cancelReconnect(&w.session)
 	w.fileProperties.close()
 	w.view.sftpFolder.stopSizeCalculation()
@@ -787,7 +787,9 @@ func (w *sftpWindow) hasWork() bool {
 	}
 	// A copy this window is the source of still reads through its connection:
 	// closing the window must ask first, and cancel it if the user agrees.
-	for _, view := range []*sftpView{w.view, w.left.view, w.right.view} {
+	views := []*sftpView{w.view, w.left.view, w.right.view}
+	views = append(views, w.retiring...)
+	for _, view := range views {
 		if view == nil {
 			continue
 		}

@@ -3,13 +3,14 @@ package workbench
 import (
 	"slices"
 
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/sftpclient"
-	"motty/internal/sshconn"
-	layoutcore "motty/internal/workspace"
 )
 
 // sftpManagersAvailable reports whether the chosen host can accept a manager.
@@ -434,8 +435,13 @@ func (w *sftpWindow) paneViewIdle(local bool) bool {
 	if view == nil || view.dialog != sftpDialogNone || view.rename != nil || view.busy || view.localBusy || view.editPath != "" || view.pathEditing {
 		return false
 	}
-	if len(view.outgoingCopies) > 0 || view.worker != nil && sftpTransfersActive(view.worker.Transfers(nil)) {
-		return false
+	if view.worker == nil {
+		return true
+	}
+	for _, transfer := range view.worker.Transfers(nil) {
+		if transfer.Operation != sftpclient.OperationRemoteCopy && transferActive(transfer) {
+			return false
+		}
 	}
 	return true
 }
@@ -482,7 +488,8 @@ func (w *sftpWindow) restorePaneFolder(local bool, saved *sftpRemoteTabState) {
 }
 
 // releasePaneView returns a pane to its own side and ends the view's worker. The
-// other pane and the window's own connection stay.
+// other pane and the window's own connection stay. A view a server-to-server
+// copy still uses keeps its worker until the last copy settles.
 func (w *sftpWindow) releasePaneView(local bool) {
 	pane := w.paneState(local)
 	view := pane.view
@@ -491,8 +498,25 @@ func (w *sftpWindow) releasePaneView(local bool) {
 	}
 	pane.view, pane.sourceConn, pane.remoteTab = nil, nil, 0
 	pane.session = Session{}
+	side := sideIndex(local)
+	w.ui.offset[side], w.ui.offsetSynced[side] = 0, -1
+	w.selectionChanged(local)
+	w.shownPaths[side] = ""
 	view.sftpFolder.stopSizeCalculation()
 	view.lfolder.stopSizeCalculation()
+	// Ending this view now would cancel a copy still reading from the connection
+	// or writing into the folder. The pane can leave; the release waits for the
+	// copies to settle.
+	if !w.closed && view.copiesInFlight() {
+		w.retiring = append(w.retiring, view)
+		return
+	}
+	w.finishPaneViewRelease(view)
+}
+
+// finishPaneViewRelease ends a pane view: its worker, its transfers, and the
+// source leases of the copies it wrote.
+func (w *sftpWindow) finishPaneViewRelease(view *sftpView) {
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()
@@ -507,10 +531,27 @@ func (w *sftpWindow) releasePaneView(local bool) {
 	w.owner.cancelRemoteCopiesFrom(view)
 	view.resetSharedFiles()
 	view.detached = nil
-	side := sideIndex(local)
-	w.ui.offset[side], w.ui.offsetSynced[side] = 0, -1
-	w.selectionChanged(local)
-	w.shownPaths[side] = ""
+}
+
+// pumpRetiredViews finishes the release of pane views a switch left behind while
+// a server-to-server copy still used them, once the last copy settles.
+func (w *sftpWindow) pumpRetiredViews() {
+	if len(w.retiring) == 0 {
+		return
+	}
+	kept := w.retiring[:0]
+	for _, view := range w.retiring {
+		if view.worker != nil {
+			w.owner.refreshSFTPTransfers(view)
+		}
+		if view.copiesInFlight() {
+			kept = append(kept, view)
+			continue
+		}
+		w.finishPaneViewRelease(view)
+	}
+	clear(w.retiring[len(kept):])
+	w.retiring = kept
 }
 
 func (w *sftpWindow) localWorkspaceStart(workspace layoutcore.WorkspaceInfo) string {

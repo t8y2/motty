@@ -1,4 +1,4 @@
-.PHONY: dev run head gtk check test-dev race race-workbench race-heavy race-rest audit
+.PHONY: dev run head gtk check test-dev race race-workbench race-heavy race-rest e2e-pane audit
 
 RACE_PACKAGES = \
 	./cmd/motty \
@@ -129,6 +129,22 @@ race-heavy:
 
 race-rest:
 	go test -race -p 1 -count=1 -timeout 20m $(RACE_REST)
+
+# The pane tests that need real SSH: two loopback e2esshd servers, then the
+# server-to-server transfer and link-drop cases.
+e2e-pane:
+	go -C tools/e2esshd build -o /tmp/motty-e2esshd .
+	@/tmp/motty-e2esshd 2232 > /tmp/motty-e2esshd-2232.log 2>&1 & first=$$!; \
+	/tmp/motty-e2esshd 2233 > /tmp/motty-e2esshd-2233.log 2>&1 & second=$$!; \
+	trap 'kill $$first $$second 2>/dev/null || true' EXIT; \
+	for port in 2232 2233; do \
+		for attempt in $$(seq 1 100); do \
+			grep -q "^listening on 127.0.0.1:$$port$$" /tmp/motty-e2esshd-$$port.log && break; \
+			sleep 0.1; \
+		done; \
+	done; \
+	MOTTY_TEST_SFTP_PANE_SSH_PORTS=2232,2233 go test ./internal/workbench -count=1 -timeout 10m -v \
+		-run '^TestSFTPRemotePane(DragOver|LinkDropKeepsFolderOver)LoopbackSSH$$'
 
 # Points at what keeps the app busy when idle or stalls its window thread (see
 # ../viva/tools/appaudit); a line that needs one says why with //appaudit:allow.
