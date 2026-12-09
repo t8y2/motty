@@ -151,7 +151,7 @@ func TestMCPHTTPExecReportsTheShellExitingUnderTheCommand(t *testing.T) {
 		strings.Contains(text, "returned to the prompt") {
 		t.Fatalf("error=%t, text=%s", result.IsError, text)
 	}
-	if screen := screenText(state, 0); !strings.Contains(screen, state.messages.SessionReconnectHint) {
+	if screen := screenText(state, 0); !strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("the terminal does not say the session ended:\n%s", screen)
 	}
 }

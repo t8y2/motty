@@ -954,6 +954,7 @@ var EnglishMessages = Messages{
 	SessionRestoredBody:            "This tab was restored locally. No connection was opened.",
 	SessionReconnect:               "Connect",
 	SessionReconnectHint:           "Press Enter to connect again.",
+	SessionReconnectHintFmt:        "Press Enter to connect again, or press %s to close the tab.",
 	SessionNoShellInput:            "No shell in this tab: keys are not being sent. Press Enter to connect again.",
 	ConnClosed:                     "Connection closed.",
 	ConnCanceled:                   "Connection canceled.",
