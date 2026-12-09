@@ -112,7 +112,7 @@ func (w *remoteToolsWindow) windowTitle() string {
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
+		Icon:  AppIcon(), Width: 1240, Height: 800, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
