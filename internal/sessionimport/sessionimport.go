@@ -489,7 +489,9 @@ func ParsePuTTY(path string) (Result, error) {
 		return parsePuTTYRegistry(text, filepath.Base(path)), nil
 	}
 	var result Result
-	name, err := url.PathUnescape(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	// The file is named after the session with no extension, and PuTTY keeps a
+	// '.' as it is: web.example.com is the whole name.
+	name, err := url.PathUnescape(filepath.Base(path))
 	if err != nil {
 		name = filepath.Base(path)
 	}
