@@ -287,6 +287,7 @@ var syncedSettings = map[string]bool{
 	"custom_schemes":               true,
 	"terminal_padding":             true,
 	"terminal_gutter":              true,
+	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
 	"terminal_line_height_percent": true,

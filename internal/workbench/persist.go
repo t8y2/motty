@@ -155,6 +155,7 @@ type savedState struct {
 	AnimationsOff             bool         `json:"animations_off,omitempty"`
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
 	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
 	TerminalLineHeightPercent int          `json:"terminal_line_height_percent,omitempty"`
@@ -722,6 +723,7 @@ func (state *State) snapshot() savedState {
 		AnimationsOff:              state.animationsOff,
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalGutter:             state.terminalGutter.String(),
+		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
 		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:      state.terminalScrollbarSize.String(),
@@ -1475,6 +1477,10 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalPad = terminalPadFromString(saved.TerminalPadding)
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
+	if state.outputLogTimestamp.layout() == "" {
+		state.outputLogTimestamp = outputLogTimeOff
+	}
 	state.restoreTerminalLineHeight(saved)
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
