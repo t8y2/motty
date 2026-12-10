@@ -979,7 +979,8 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 	}
 }
 
-// remoteControlChord presses Ctrl+<r> on the remote side and lets go of it.
+// remoteControlChord presses Ctrl+<r>, with Shift when shift is set, on the
+// remote side and lets go of it.
 //
 // When the local Command/Meta key is held down on the remote (from macOS
 // Command+A/C/F/X/Z, and the paste of Command+V), it has to go first: a bare
@@ -988,29 +989,34 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 // server (the letter arrives alone), so the mask is a whole press and release
 // of its own, and the chord is sent once Meta is gone. Meta is dropped from
 // view.held, so the later physical release is ignored.
-func (view *desktopView) remoteControlChord(r rune) {
+func (view *desktopView) remoteControlChord(r rune, shift bool) {
 	letter := desktop.KeyEvent{Rune: r}
+	mods := []desktop.Key{desktop.KeyControl}
+	if shift {
+		mods = append(mods, desktop.KeyShift)
+	}
 	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
-		view.tap([]desktop.Key{desktop.KeyControl}, letter)
+		view.tap(mods, letter)
 		return
 	}
 	// The mask, then the chord, as two whole presses of Control.
 	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
 	view.releaseRemoteModifier(desktop.KeyMeta)
 	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl})
-	view.tap([]desktop.Key{desktop.KeyControl}, letter)
+	view.tap(mods, letter)
 }
 
 // copyChord presses Ctrl+C on the remote side and lets go of it.
 func (view *desktopView) copyChord() {
-	view.remoteControlChord('c')
+	view.remoteControlChord('c', false)
 }
 
 // desktopControlRune maps a single-letter Command chord that macOS users expect
 // to behave as Ctrl+<letter> inside a Windows desktop (Select All, Copy, Cut,
-// Find, Undo) instead of firing as Win+<letter> or triggering a local menu
-// action. Paste is not among them: it is the remote's paste of this computer's
-// clipboard, which the chord alone would not carry, so it has a path of its own.
+// Find, Undo, Redo, Save, Open, New) instead of firing as Win+<letter> or
+// triggering a local menu action. Paste is not among them: it is the remote's
+// paste of this computer's clipboard, which the chord alone would not carry, so
+// it has a path of its own.
 func desktopControlRune(text string) (rune, bool) {
 	if len(text) != 1 {
 		return 0, false
@@ -1020,7 +1026,7 @@ func desktopControlRune(text string) (rune, bool) {
 		r += 'a' - 'A'
 	}
 	switch r {
-	case 'a', 'c', 'f', 'x', 'z':
+	case 'a', 'c', 'f', 'n', 'o', 's', 'x', 'y', 'z':
 		return r, true
 	}
 	return 0, false
@@ -1192,16 +1198,25 @@ func (state *State) desktopCommandAsCtrl(view *desktopView) bool {
 
 // desktopControlChord sends Command+<letter> as the remote's Ctrl+<letter> when
 // the user had it so. It reports whether the chord was taken.
+//
+// Shift is kept for Z alone: Command+Shift+Z, the Mac's redo, is the remote's
+// Ctrl+Shift+Z. Any other Shift chord stands for something else on Windows,
+// Ctrl+Shift+N being a new folder, so it is left alone. Ctrl or Alt with
+// Command is not a Mac editing chord and is left alone as well.
 func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) bool {
-	if !state.desktopCommandAsCtrl(view) || event.Modifiers != gfx.ModifierMeta {
+	if !state.desktopCommandAsCtrl(view) {
+		return false
+	}
+	shift := event.Modifiers&gfx.ModifierShift != 0
+	if event.Modifiers != gfx.ModifierMeta && event.Modifiers != gfx.ModifierMeta|gfx.ModifierShift {
 		return false
 	}
 	r, ok := desktopControlRune(event.Text)
-	if !ok {
+	if !ok || (shift && r != 'z') {
 		return false
 	}
 	if !event.Repeat {
-		view.remoteControlChord(r)
+		view.remoteControlChord(r, shift)
 	}
 	return true
 }

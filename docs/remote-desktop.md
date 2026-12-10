@@ -444,8 +444,9 @@ follow the pane) at the scale it is scaled by.
 ### The keyboard
 
 On macOS, Command is sent as the Windows key, except for the chords below, which
-reach the remote as the Ctrl chord of the same letter, as they do in Microsoft's
-own clients:
+reach the remote as the Ctrl chord of the same letter, Shift kept. The editing,
+find and undo chords are the ones Microsoft's own clients translate. Save, open,
+new and redo mean the same on Windows and are translated the same way.
 
 | Mac chord | Reaches the remote as | Function |
 | --- | --- | --- |
@@ -454,7 +455,12 @@ own clients:
 | Command+V | Ctrl+V | Paste |
 | Command+A | Ctrl+A | Select all |
 | Command+Z | Ctrl+Z | Undo |
+| Command+Shift+Z | Ctrl+Shift+Z | Redo |
+| Command+Y | Ctrl+Y | Redo |
 | Command+F | Ctrl+F | Find |
+| Command+S | Ctrl+S | Save |
+| Command+O | Ctrl+O | Open |
+| Command+N | Ctrl+N | New |
 
 Every other chord keeps Command as the Windows key, so Command+R and Command+E
 still open Run and Explorer, and Command+W closes the Motty tab as in the rest

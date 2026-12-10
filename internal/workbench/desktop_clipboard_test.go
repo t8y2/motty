@@ -572,6 +572,10 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 		{"f", 'f', true},
 		{"x", 'x', false},
 		{"z", 'z', false},
+		{"n", 'n', false},
+		{"o", 'o', false},
+		{"s", 's', false},
+		{"y", 'y', false},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			remote := newFileDesktop()
@@ -691,23 +695,151 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 		}
 	}
 
-	// On Windows/Linux (Control primary), Win+A/F/X/Z pass through to the remote.
+	// On Windows/Linux (Control primary), Win+A/C/F/N/O/S/X/Y/Z pass through to
+	// the remote.
 	primaryModifier = gfx.ModifierControl
-	for _, letter := range []string{"a", "f", "x", "z"} {
+	for _, letter := range []string{"a", "c", "f", "n", "o", "s", "x", "y", "z"} {
 		if res := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: letter, Target: hit}); res.Handled || len(remote.keys) != 0 {
 			t.Fatalf("Win+%s on non-macOS was intercepted: %+v, keys=%+v", letter, res, remote.keys)
 		}
 	}
 
-	// On VNC, Cmd+A/F/X/Z stay Meta chords: the remote may be a Mac or Linux
-	// desktop, where Ctrl+C is not what Command+C means.
+	// On VNC, Cmd+A/C/F/N/O/S/X/Y/Z stay Meta chords: the remote may be a Mac
+	// or Linux desktop, where Ctrl+C is not what Command+C means.
 	primaryModifier = gfx.ModifierMeta
 	vncRemote := &vncProtocolDesktop{fileDesktop: newFileDesktop()}
 	vncState, _ := fileDesktopState(t, vncRemote, true, Options{})
 	vncHit := vncState.activeTerminalFocusHit()
-	for _, letter := range []string{"a", "f", "x", "z"} {
+	for _, letter := range []string{"a", "c", "f", "n", "o", "s", "x", "y", "z"} {
 		if res := vncState.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: letter, Target: vncHit}); res.Handled || len(vncRemote.keys) != 0 {
 			t.Fatalf("Cmd+%s on VNC was intercepted: %+v, keys=%+v", letter, res, vncRemote.keys)
+		}
+	}
+}
+
+// Command+Shift+Z is the Mac's redo, and reaches an RDP desktop as its
+// Ctrl+Shift+Z. Whichever of Command and Shift went down first, what arrives is
+// the same: the mask of the Meta release, then the chord with Shift held.
+func TestMacOSCommandShiftZInRDPTranslateToControlShiftZ(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
+	chord := []desktop.KeyEvent{
+		{Key: desktop.KeyControl, Down: true},
+		{Key: desktop.KeyMeta, Down: false},
+		{Key: desktop.KeyControl, Down: false},
+		{Key: desktop.KeyControl, Down: true},
+		{Key: desktop.KeyShift, Down: true},
+		{Rune: 'z', Down: true},
+		{Rune: 'z', Down: false},
+		{Key: desktop.KeyShift, Down: false},
+		{Key: desktop.KeyControl, Down: false},
+	}
+	for _, tc := range []struct {
+		name string
+		down []gfx.KeyEvent
+		held []desktop.KeyEvent
+	}{
+		{"command then shift", []gfx.KeyEvent{
+			{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta},
+			{Key: gfx.KeyShiftLeft, Modifiers: gfx.ModifierMeta | gfx.ModifierShift},
+		}, []desktop.KeyEvent{
+			{Key: desktop.KeyMeta, Down: true},
+			{Key: desktop.KeyShift, Down: true},
+		}},
+		{"shift then command", []gfx.KeyEvent{
+			{Key: gfx.KeyShiftLeft, Modifiers: gfx.ModifierShift},
+			{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierShift | gfx.ModifierMeta},
+		}, []desktop.KeyEvent{
+			{Key: desktop.KeyShift, Down: true},
+			{Key: desktop.KeyMeta, Down: true},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newFileDesktop()
+			state, _ := fileDesktopState(t, remote, true, Options{})
+			hit := state.activeTerminalFocusHit()
+			for _, down := range tc.down {
+				down.Target = hit
+				state.Key(down)
+			}
+			press := gfx.KeyEvent{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Text: "z", Target: hit}
+			if res := state.Shortcut(press); !res.Handled {
+				t.Fatalf("Command+Shift+Z not handled: %+v", res)
+			}
+			// A repeat of the letter, and the letter going up, send nothing more.
+			repeat := press
+			repeat.Repeat = true
+			if res := state.Shortcut(repeat); !res.Handled {
+				t.Fatalf("repeat of Command+Shift+Z not handled: %+v", res)
+			}
+			state.Key(gfx.KeyEvent{Release: true, Modifiers: press.Modifiers, Text: "z", Target: hit})
+			want := append(slices.Clone(tc.held), chord...)
+			if !slices.Equal(remote.keys, want) {
+				t.Fatalf("Command+Shift+Z keys = %+v, want %+v", remote.keys, want)
+			}
+			// The physical releases add Shift's own: the mask let go of Meta.
+			state.Key(gfx.KeyEvent{Key: gfx.KeyShiftLeft, Release: true, Modifiers: gfx.ModifierMeta, Target: hit})
+			state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Release: true, Target: hit})
+			want = append(want, desktop.KeyEvent{Key: desktop.KeyShift})
+			if !slices.Equal(remote.keys, want) {
+				t.Fatalf("after Shift and Command go up keys = %+v, want %+v", remote.keys, want)
+			}
+		})
+	}
+
+	// Shift is kept for Z alone. Command+Shift+N, a new folder on Windows, is
+	// left to the remote, as is a chord with Ctrl or Option held.
+	remote := newFileDesktop()
+	state, _ := fileDesktopState(t, remote, true, Options{})
+	hit := state.activeTerminalFocusHit()
+	for _, pass := range []gfx.KeyEvent{
+		{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Text: "n"},
+		{Modifiers: gfx.ModifierMeta | gfx.ModifierShift | gfx.ModifierControl, Text: "z"},
+		{Modifiers: gfx.ModifierMeta | gfx.ModifierShift | gfx.ModifierAlt, Text: "z"},
+		{Modifiers: gfx.ModifierMeta | gfx.ModifierAlt, Text: "c"},
+	} {
+		pass.Target = hit
+		if res := state.Shortcut(pass); res.Handled || len(remote.keys) != 0 {
+			t.Fatalf("Command chord %+v was translated, want it left to the remote: %+v, keys=%+v", pass, res, remote.keys)
+		}
+	}
+
+	// With the setting off Command+Shift+Z is left alone as well.
+	state.desktopCommandCtrlOff = true
+	press := gfx.KeyEvent{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Text: "z", Target: hit}
+	if res := state.Shortcut(press); res.Handled || len(remote.keys) != 0 {
+		t.Fatalf("Command+Shift+Z was translated with the setting off: %+v, keys=%+v", res, remote.keys)
+	}
+}
+
+// The rows under the switch name exactly the Command chords the desktop takes,
+// and only those: a chord taken without a row, or a row for a chord the desktop
+// leaves to the remote, would have the settings page say one thing and the
+// keyboard do another.
+func TestDesktopCommandCtrlRowsNameTheTakenChords(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
+	state, _ := fileDesktopState(t, newFileDesktop(), true, Options{ClipboardText: func() (string, error) { return "", nil }})
+	hit := state.activeTerminalFocusHit()
+	rows := map[string]bool{}
+	for _, pair := range state.desktopCommandCtrlKeys() {
+		rows[pair.mac] = true
+	}
+	for _, shift := range []bool{false, true} {
+		for r := 'a'; r <= 'z'; r++ {
+			event := gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: string(r), Target: hit}
+			mac := "Command+" + string(r-'a'+'A')
+			if shift {
+				event.Modifiers |= gfx.ModifierShift
+				mac = "Command+Shift+" + string(r-'a'+'A')
+			}
+			if taken := state.Shortcut(event).Handled; taken != rows[mac] {
+				t.Fatalf("%s taken by the desktop=%v, listed in the settings rows=%v", mac, taken, rows[mac])
+			}
 		}
 	}
 }
