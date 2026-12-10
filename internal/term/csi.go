@@ -88,6 +88,8 @@ func (t *Terminal) csiDispatch(final byte) {
 		switch final {
 		case 'c':
 			t.send(append(t.scratch[:0], "\x1b[>1;10;0c"...))
+		case 'm':
+			t.setModifyOtherKeys()
 		case 'q':
 			t.send(append(t.scratch[:0], "\x1bP>|motty\x1b\\"...))
 		case 'u':
@@ -286,6 +288,10 @@ func (t *Terminal) csiPrivate(final byte) {
 		t.eraseDisplay(t.arg(0, 0)) // DECSED: no protected cells here
 	case 'K':
 		t.eraseLine(t.arg(0, 0))
+	case 'm':
+		if t.np > 0 && t.arg(0, -1) == 4 {
+			t.answerModifyOtherKeys()
+		}
 	case 'n':
 		t.deviceStatus(true)
 	case 'u':
@@ -526,6 +532,7 @@ func (t *Terminal) softReset() {
 	t.cursor, t.cursorSteady = t.defaultCursor, false
 	t.cursorStyled = false
 	t.scr.saved = savedCursor{}
+	t.scr.modifyOtherKeys = 0
 }
 
 func (t *Terminal) setCursorStyle(n int) {

@@ -2837,7 +2837,7 @@ func (t *terminal) encodeTerminalKey(event gfx.KeyEvent) ([]byte, bool) {
 			return packet, true
 		}
 	}
-	return term.EncodeKeyEvent(event, t.screen.KeyboardFlags(), modes.AppCursorKeys, t.backspace.byte()), false
+	return term.EncodeKeyEventWithModifyOtherKeys(event, t.screen.KeyboardFlags(), t.screen.ModifyOtherKeys(), modes.AppCursorKeys, t.backspace.byte()), false
 }
 
 // Each pane encodes a physical Enter for its own host and keyboard protocol.

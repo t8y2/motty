@@ -150,6 +150,11 @@ type screen struct {
 	// requires.
 	kittyFlags uint32
 	kittyStack []uint32
+	// modifyOtherKeys is xterm's XTMODKEYS level (0, 1 or 2) for this screen,
+	// set by CSI > 4 ; N m and queried by CSI ? 4 m. Keeping it per-screen
+	// prevents a full-screen program that exits abnormally on the alternate
+	// screen from leaking modified-key escapes into the main shell.
+	modifyOtherKeys uint8
 }
 
 // Terminal is the emulator. Create it with New.
