@@ -217,11 +217,19 @@ func decodeRSAPublicKeyBlob(data []byte) (*RSAPublicKey, error) {
 	// datalen at data[12:16] — not needed
 	pubExp := binary.LittleEndian.Uint32(data[16:20])
 
-	if uint32(len(data)) < 20+keyLen {
+	// Compare in 64 bits: 20+keyLen wraps in uint32 for keyLen >= 0xFFFFFFEC.
+	if uint64(len(data)) < 20+uint64(keyLen) {
 		return nil, fmt.Errorf("RSA public key blob truncated: need %d modulus bytes, have %d",
 			keyLen, len(data)-20)
 	}
 
+	// MS-RDPBCGR keys are 512..4096 bits; keyLen carries 8 bytes of padding.
+	if bitLen < 512 || bitLen > 16384 || bitLen%8 != 0 || keyLen < bitLen/8 || keyLen > bitLen/8+8 {
+		return nil, fmt.Errorf("RSA public key has invalid size: keyLen %d, bitLen %d", keyLen, bitLen)
+	}
+	if pubExp < 3 || pubExp%2 == 0 {
+		return nil, fmt.Errorf("RSA public key has invalid exponent %d", pubExp)
+	}
 	modulus := make([]byte, keyLen)
 	copy(modulus, data[20:20+keyLen])
 
