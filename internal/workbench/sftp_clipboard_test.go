@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -190,5 +191,122 @@ func TestSFTPPanelPasteShortcutUploadsAfterBackgroundClick(t *testing.T) {
 	remote.mu.Unlock()
 	if body != "pasted" {
 		t.Fatalf("uploaded file = %q", body)
+	}
+}
+
+// The issue this covers (#2755): copy a file from one server to another, then
+// copy a local file in another application and paste it on the second server.
+// The paste still copied the first server's file, because the workbench kept
+// the server rows it copied before and preferred them over the newer files on
+// the system clipboard.
+func TestSFTPPasteUploadsLocalFilesCopiedAfterAServerCopy(t *testing.T) {
+	state, world, _, _ := liveSession(t)
+	firstID := state.sessions[0].ID
+	firstRemote := &workbenchSFTPRemote{
+		cwd: "/home/test",
+		entries: map[string][]os.FileInfo{
+			"/home/test": {workbenchFileInfo{name: "one.txt", size: 3, mode: 0o644, when: time.Unix(1_700_000_000, 0)}},
+		},
+		files: map[string][]byte{"/home/test/one.txt": []byte("one")},
+	}
+	world.conns[0].mu.Lock()
+	world.conns[0].sftp = firstRemote
+	world.conns[0].mu.Unlock()
+	first := mustSession(t, state, firstID)
+	state.openSFTP(first)
+	waitSFTP(t, state, first, func(view *sftpView) bool { return !view.busy && len(view.rows) == 1 })
+
+	second, secondRemote := secondServer(t, state, world)
+	sourceView, destView := first.files, second.files
+
+	// Copy one.txt from the first server: the workbench holds it for a paste.
+	sourceView.selectRow(sftpRowIndex(t, sourceView, "one.txt"), 0)
+	sourceView.local = false
+	if copied, err := state.copySFTPSelection(sourceView); !copied || err != nil {
+		t.Fatalf("copy = %t, %v", copied, err)
+	}
+
+	// Then copy a local file in another application: the system clipboard now
+	// holds two.txt, after the server copy.
+	dir := t.TempDir()
+	local := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(local, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state.options.ClipboardFiles = func() ([]string, error) { return []string{local}, nil }
+
+	// Paste on the second server: it must upload two.txt, not copy one.txt.
+	destView.local = false
+	if !state.pasteSFTPClipboard(destView) {
+		t.Fatal("paste queued nothing")
+	}
+	waitSFTP(t, state, second, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	secondRemote.mu.Lock()
+	body, copiedOne := string(secondRemote.files["/home/test/two.txt"]), secondRemote.files["/home/test/one.txt"]
+	secondRemote.mu.Unlock()
+	if body != "two" {
+		t.Fatalf("pasted two.txt = %q, want the locally copied file", body)
+	}
+	if copiedOne != nil {
+		t.Fatalf("the earlier server copy reached the target instead: one.txt = %q", copiedOne)
+	}
+}
+
+// The counter-case to the issue above: after copying local files elsewhere, a
+// newer copy of server rows must win again, so the server-to-server paste still
+// works instead of uploading the older system-clipboard files.
+func TestSFTPPasteCopiesServerFilesAgainAfterANewerServerCopy(t *testing.T) {
+	state, world, _, _ := liveSession(t)
+	firstID := state.sessions[0].ID
+	firstRemote := &workbenchSFTPRemote{
+		cwd: "/home/test",
+		entries: map[string][]os.FileInfo{
+			"/home/test": {workbenchFileInfo{name: "one.txt", size: 3, mode: 0o644, when: time.Unix(1_700_000_000, 0)}},
+		},
+		files: map[string][]byte{"/home/test/one.txt": []byte("one")},
+	}
+	world.conns[0].mu.Lock()
+	world.conns[0].sftp = firstRemote
+	world.conns[0].mu.Unlock()
+	first := mustSession(t, state, firstID)
+	state.openSFTP(first)
+	waitSFTP(t, state, first, func(view *sftpView) bool { return !view.busy && len(view.rows) == 1 })
+
+	second, secondRemote := secondServer(t, state, world)
+	sourceView, destView := first.files, second.files
+	sourceView.local, destView.local = false, false
+
+	// Copy one.txt, then copy a local file in another application.
+	sourceView.selectRow(sftpRowIndex(t, sourceView, "one.txt"), 0)
+	if copied, err := state.copySFTPSelection(sourceView); !copied || err != nil {
+		t.Fatalf("copy = %t, %v", copied, err)
+	}
+	dir := t.TempDir()
+	local := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(local, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state.options.ClipboardFiles = func() ([]string, error) { return []string{local}, nil }
+
+	// Copy the server file again: this newer copy must supersede the local one.
+	if copied, err := state.copySFTPSelection(sourceView); !copied || err != nil {
+		t.Fatalf("second copy = %t, %v", copied, err)
+	}
+	if !state.pasteSFTPClipboard(destView) {
+		t.Fatal("paste queued nothing")
+	}
+	waitSFTP(t, state, second, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	secondRemote.mu.Lock()
+	body, uploadedTwo := string(secondRemote.files["/home/test/one.txt"]), secondRemote.files["/home/test/two.txt"]
+	secondRemote.mu.Unlock()
+	if body != "one" {
+		t.Fatalf("server copy after a newer server copy = %q, want one.txt", body)
+	}
+	if uploadedTwo != nil {
+		t.Fatalf("the earlier local copy was uploaded instead: two.txt = %q", uploadedTwo)
 	}
 }
