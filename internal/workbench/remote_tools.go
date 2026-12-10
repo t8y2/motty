@@ -410,14 +410,11 @@ type remoteToolsView struct {
 	autoHandlers    ui.Handlers
 	// The table is a page List: one ListState per tab keeps each tab's choice
 	// and scroll, and rowDecl declares a visible row. They are made once.
-	lists        [6]ui.ListState
-	rowDecl      func(ui.ListRow)
-	rowMenu      func(*ui.MenuItems)
-	headerDraw   func(*ui.DrawContext)
-	borderDraw   func(*ui.DrawContext)
-	rowCellsDraw func(*ui.DrawContext)
-	rowDrawRows  []int
-	rowDrawCur   int
+	lists      [6]ui.ListState
+	rowDecl    func(ui.ListRow)
+	rowMenu    func(*ui.MenuItems)
+	headerDraw func(*ui.DrawContext)
+	borderDraw func(*ui.DrawContext)
 	// emptyDraw and loadingDraw paint the placeholders the old table control
 	// painted: components.Empty and the centered spinner over its label.
 	emptyDraw   func(*ui.DrawContext)

@@ -47,7 +47,6 @@ func (state *State) ensureRemoteTableHooks() {
 	view.columnResize.draw = state.paintRemoteTableColumnResize
 	view.columnResize.handlers.Pointer = state.remoteTableColumnPointer
 	view.borderDraw = state.paintRemoteTableBorder
-	view.rowCellsDraw = state.paintRemoteRowCells
 	view.menuRow = -1
 }
 
@@ -112,8 +111,6 @@ func (state *State) prepareRemoteTable(c ui.C, tab remoteTab, width float32) {
 func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth float32) {
 	state.ensureRemoteTableHooks()
 	view, theme := &state.remote, state.Theme()
-	view.rowDrawRows = view.rowDrawRows[:0]
-	view.rowDrawCur = 0
 	state.prepareRemoteTable(c, tab, fallbackWidth)
 	headerHeight := components.TableHeaderHeight(theme)
 	if state.remoteWindow != nil {
@@ -377,8 +374,11 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 				row.C.After(func() { state.toggleRemoteRowExpand(k, rk) })
 			}
 		}
-		view.rowDrawRows = append(view.rowDrawRows, row.Index)
-		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(view.rowCellsDraw)
+		// The row is bound to its own cells: the list does not paint a row that
+		// cannot show (an overscan row above the view), so a draw cannot tell
+		// which row it is by the order the draws come in.
+		index := row.Index
+		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(func(d *ui.DrawContext) { state.paintRemoteRowCells(d, index) })
 		if state.remoteWindow != nil {
 			state.declareRemoteRowQuickActions(row.C, record, height, view.paintTab, state.remoteWindow.actRow)
 		}
