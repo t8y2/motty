@@ -187,12 +187,14 @@ type desktopSource interface {
 // through SSH, lets the SSH connection's questions (host key, password) through
 // first. Once up it holds the desktop session for the tab to show.
 type desktopConn struct {
-	notify  func()
-	ctx     context.Context
-	cancel  context.CancelFunc
-	request desktopRequest
-	open    func(context.Context, desktopRequest) (desktop.Session, error)
-	inner   Connection // the SSH tunnel, nil for a direct connection
+	resizeRedial     bool
+	keyboardReleased bool
+	notify           func()
+	ctx              context.Context
+	cancel           context.CancelFunc
+	request          desktopRequest
+	open             func(context.Context, desktopRequest) (desktop.Session, error)
+	inner            Connection // the SSH tunnel, nil for a direct connection
 
 	mu               sync.Mutex
 	status           sshconn.Status
@@ -212,6 +214,7 @@ type desktopConn struct {
 	certAsking   bool
 	certAsked    int
 	attempt      int
+	prompt       uint64
 	innerVersion uint64
 	dialing      bool
 	closed       bool
@@ -301,9 +304,10 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 	}
 	conn.mu.Lock()
 	conn.certAsked++
+	conn.prompt++
 	conn.certAsking = true
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Endpoint: conn.endpoint(),
+		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(),
 		Attempt: conn.certAsked, HostKey: info,
 	}
 	conn.publish()
@@ -361,10 +365,11 @@ func (conn *desktopConn) publish() {
 func (conn *desktopConn) ask() (string, error) {
 	conn.mu.Lock()
 	conn.attempt++
+	conn.prompt++
 	conn.asking = true
 	conn.credentialMode, conn.credentialFields = false, 1
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
 		// A remote desktop asks one plain secret question. Autofill and the
 		// save box both decide by the question list; without it a saved VNC or
 		// RDP password can be written but never used again.
@@ -392,10 +397,11 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 		questions = []sshconn.Question{{}, {Secret: true}}
 	}
 	conn.attempt++
+	conn.prompt++
 	conn.asking, conn.credentialMode = true, true
 	conn.credentialFields = len(questions)
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt,
 		Endpoint: conn.endpoint(), Attempt: conn.attempt, Questions: questions,
 	}
 	conn.publish()
@@ -490,6 +496,10 @@ func (conn *desktopConn) innerChanged() {
 		return
 	}
 	conn.innerVersion = status.Version
+	// The desktop's own questions share one numbering with the tunnel's: the
+	// VNC password is asked after the gateway's prompt was answered, and a
+	// number that started again at 1 would look like that answered question.
+	conn.prompt = max(conn.prompt, status.Prompt)
 	switch status.Phase {
 	case sshconn.PhaseConnected:
 		if conn.dialing {
@@ -678,26 +688,23 @@ func (conn *desktopConn) StreamCommand(context.Context, string, int, func([]byte
 const rdpCertificatesFile = "rdp_certificates"
 
 // gatewayFor is the SSH host a tunneled desktop goes through: the saved SSH host
-// with the same address and account, so its port, algorithms and jump route
-// apply, or else plain SSH on the default port. An RDP host has no SSH account of
-// its own, so the first saved SSH host with its address stands for it.
+// at its address, with the same account for VNC, so its port, algorithms and
+// jump route apply, or else plain SSH on the default port signing in as the
+// account the form names. An RDP record names the Windows account, which is the
+// SSH login of the same machine; this computer's account is never assumed.
 func (state *State) gatewayFor(host Host) Host {
 	if host.Protocol == protocolRDP {
-		// The account of an RDP host is the Windows one: the SSH account is the
-		// one saved for the same address, or the local account.
 		for _, saved := range state.hosts {
 			if saved.isSSH() && saved.Address == host.Address {
 				return saved
 			}
 		}
-		gateway := Host{Address: host.Address, Port: defaultPort}
-		gateway.finish()
-		return gateway
-	}
-	login := state.login(host)
-	for _, saved := range state.hosts {
-		if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
-			return saved
+	} else {
+		login := state.login(host)
+		for _, saved := range state.hosts {
+			if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
+				return saved
+			}
 		}
 	}
 	gateway := Host{Address: host.Address, User: host.User, Port: defaultPort}
@@ -706,7 +713,7 @@ func (state *State) gatewayFor(host Host) Host {
 }
 
 // newDesktopConn creates the connection of a VNC host.
-func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
+func (state *State) newDesktopConn(session *Session, host Host, target desktopTarget, previous *desktopConn) *desktopConn {
 	notify := state.notifyFor(session)
 	open := state.dialDesktop
 	if open == nil {
@@ -717,6 +724,13 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
+	if previous != nil {
+		previous.mu.Lock()
+		for identity, trusted := range previous.trusted {
+			conn.trusted[identity] = trusted
+		}
+		previous.mu.Unlock()
+	}
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	}
@@ -748,7 +762,6 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 			}
 		}
 	}
-	target := state.desktopTargetFor(session)
 	if size, fixed := host.fixedDesktopSize(); fixed {
 		// The server's own interface scale stays 100%: the fixed size is a
 		// resolution, and the picture is scaled to the pane on this side.

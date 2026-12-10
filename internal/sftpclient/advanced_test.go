@@ -379,7 +379,7 @@ func (remote *traversalRemote) Chmod(string, os.FileMode) error  { return nil }
 
 func TestRemoteDirectoryRejectsTraversalNames(t *testing.T) {
 	remote := &traversalRemote{infos: []os.FileInfo{fakeInfo{name: "../escape", size: 5, mode: 0o600}}}
-	if _, _, err := scanRemote(remote, "/root", true); !errors.Is(err, ErrPathTraversal) {
+	if _, _, err := scanRemoteTree(remote, "/root", true, 1, nil); !errors.Is(err, ErrPathTraversal) {
 		t.Fatalf("scan error = %v", err)
 	}
 }
@@ -748,6 +748,7 @@ func TestStalledUploadRenameTimesOutAndKeepsPartial(t *testing.T) {
 		return stalled
 	})
 	worker.finalizeTimeout = 50 * time.Millisecond
+	worker.commitGrace = 100 * time.Millisecond
 	content := []byte("payload that must survive a stalled rename\n")
 	source := filepath.Join(t.TempDir(), "payload.txt")
 	if err := os.WriteFile(source, content, 0o600); err != nil {

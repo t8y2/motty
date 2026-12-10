@@ -84,6 +84,88 @@ Host home
 			wantWarnings: []WarningCode{WarningIncludeCycle},
 		},
 		{
+			name: "global lines after an include stay global",
+			config: `
+Include extra.conf
+User global-user
+Port 2201
+Host myserver
+    HostName 10.0.0.1
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host orb
+    HostName 127.0.0.1
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "orb", HostName: "127.0.0.1", User: "global-user", Port: 2201},
+				{Alias: "myserver", HostName: "10.0.0.1", User: "global-user", Port: 2201},
+			},
+		},
+		{
+			name: "match at the end of an include ends with it",
+			config: `
+Include extra.conf
+User global-user
+Host myserver
+    HostName 10.0.0.1
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host orb
+    HostName 127.0.0.1
+Match exec "test -f /tmp/flag"
+    User hidden
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "orb", HostName: "127.0.0.1", User: "global-user"},
+				{Alias: "myserver", HostName: "10.0.0.1", User: "global-user"},
+			},
+			wantWarnings: []WarningCode{WarningUnsupportedMatch},
+		},
+		{
+			name: "include inside a host block stays in it",
+			config: `
+Host a
+    HostName a.example
+    Include extra.conf
+    User a-user
+    Port 2202
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "extra.conf"), `
+Host b
+    HostName b.example
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "a", HostName: "a.example", User: "a-user", Port: 2202},
+				{Alias: "b", HostName: "b"},
+			},
+		},
+		{
+			name: "host blocks of an include inside a host block need both to match",
+			config: `
+Host *.corp
+    Include corp.conf
+    User corp-user
+`,
+			setup: func(t *testing.T, directory string) {
+				writeTestConfig(t, filepath.Join(directory, "corp.conf"), `
+Host db.corp
+    HostName 10.1.1.1
+Host other
+    HostName other.example
+`)
+			},
+			wantHosts: []Host{
+				{Alias: "db.corp", HostName: "10.1.1.1", User: "corp-user"},
+				{Alias: "other", HostName: "other"},
+			},
+		},
+		{
 			name: "quoted values path expansion and proxy jumps",
 			config: `
 Host quoted
@@ -328,6 +410,31 @@ func TestBackslashesKeepWindowsPaths(t *testing.T) {
 		}
 		if len(result.Hosts) != 1 || result.Hosts[0].IdentityFile != test.want {
 			t.Errorf("%s read as %+v, want %q", test.line, result.Hosts, test.want)
+		}
+	}
+}
+
+// OpenSSH starts a comment only where a word would start (argv_split), so a #
+// inside a value, such as a user or a Windows path, is part of the value.
+func TestHashInsideAValueIsNotAComment(t *testing.T) {
+	for _, test := range []struct{ line, user, identityFile string }{
+		{line: `User ops#2`, user: "ops#2"},
+		{line: `User "ops"#2`, user: "ops#2"},
+		{line: `User ops\ #2`, user: "ops #2"},
+		{line: `User ops # note`, user: "ops"},
+		{line: "User ops\t#note", user: "ops"},
+		{line: `IdentityFile C:\Users\dev#1\.ssh\id_ed25519`, identityFile: `C:\Users\dev#1\.ssh\id_ed25519`},
+	} {
+		path := filepath.Join(t.TempDir(), "config")
+		if err := os.WriteFile(path, []byte("Host box\n    "+test.line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := ParseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Hosts) != 1 || result.Hosts[0].User != test.user || result.Hosts[0].IdentityFile != test.identityFile {
+			t.Errorf("%s read as %+v, want user %q identity file %q", test.line, result.Hosts, test.user, test.identityFile)
 		}
 	}
 }

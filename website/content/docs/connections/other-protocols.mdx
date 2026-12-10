@@ -37,6 +37,14 @@ The file panel lists folders with `ls`, so the listing is approximate: names,
 sizes and times are what `ls` prints. Transfers stream through adb in both
 directions.
 
+If the device prompt is not recognized, or integration starts but does not
+finish, Motty falls back to a plain shell after a few seconds without output,
+releases input queued during startup to it, and the file panel stops following
+the terminal directory. Motty writes a per-session
+reporter under `/data/local/tmp/.motty-adb-shell-env.*` and removes it after
+loading or when the session ends. An interrupted device connection may leave
+the temporary file behind.
+
 ## Local shell
 
 Runs your login shell on a pseudo-terminal of this machine: a pty on macOS and

@@ -27,6 +27,8 @@ func TestHostEnterKeyChangesOnlyPlainEnter(t *testing.T) {
 		{"plain", "", gfx.KeyEvent{Key: gfx.KeyEnter}, "\r\n", "\r"},
 		{"release", "", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true}, "", ""},
 		{"Shift+Enter", "", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, "\x1b[13;2u", "\x1b[13;2u"},
+		{"Ctrl+Enter", "", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, "\r", "\r"},
+		{"kitty Ctrl+Enter", "\x1b[>1u", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, "\x1b[13;5u", "\x1b[13;5u"},
 		{"Ctrl+M", "", gfx.KeyEvent{Text: "m", Modifiers: gfx.ModifierControl}, "\r", "\r"},
 		{"kitty legacy Enter", "\x1b[>1u", gfx.KeyEvent{Key: gfx.KeyEnter}, "\r\n", "\r"},
 		{"kitty encoded Enter", "\x1b[>8u", gfx.KeyEvent{Key: gfx.KeyEnter}, "\x1b[13u", "\x1b[13u"},

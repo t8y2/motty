@@ -162,6 +162,7 @@ func TestAITargetApprovalUsesOriginalConnection(t *testing.T) {
 				return textTurn("done")
 			}}
 			state := targetTestWorld(t, model)
+			state.closeOnEnd = closeOnEndKeep // approval target, not the close, is what is tested
 			first, second := &state.sessions[0], &state.sessions[1]
 			shellA, shellB := first.term.shell.(*fakeShell), second.term.shell.(*fakeShell)
 			state.aiChooseOnlyTarget(hitAITargets.At(int(first.ID)))

@@ -7,10 +7,45 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
+
+// TransportLiveness is optionally implemented by a Remote whose underlying
+// transport can end independently of the caller's session (for example, an
+// auxiliary SSH connection). Once Alive reports false, Worker and Shared
+// discard the stale subsystem and open a fresh one on the next request.
+type TransportLiveness interface {
+	Alive() bool
+}
+
+// IsAlive reports whether r's underlying transport is still usable. Remotes
+// that do not implement TransportLiveness are treated as alive.
+func IsAlive(r Remote) bool {
+	if r == nil {
+		return false
+	}
+	if live, ok := r.(TransportLiveness); ok {
+		return live.Alive()
+	}
+	return true
+}
+
+// WithLiveness attaches an external transport liveness check (such as
+// (*sshconn.Conn).FileClientAlive) to r when supported, preserving all
+// optional backend interfaces implemented by r.
+func WithLiveness(r Remote, alive func() bool) Remote {
+	if r == nil || alive == nil {
+		return r
+	}
+	if rem, ok := r.(remote); ok && rem.liveness != nil {
+		rem.liveness.alive.Store(&alive)
+		return rem
+	}
+	return r
+}
 
 // Remote is the SFTP operations the transfer worker uses. It is intentionally
 // defined at the point of use so tests can provide a deterministic server.
@@ -44,17 +79,42 @@ type transferRemote interface {
 	Chmod(path string, mode os.FileMode) error
 }
 
+type remoteLiveness struct {
+	dead  atomic.Bool
+	alive atomic.Pointer[func() bool]
+}
+
 type remote struct {
 	*sftp.Client
+	// liveness tracks whether this SFTP subsystem and its underlying transport
+	// are still open. Kept as a pointer so remote remains comparable.
+	liveness *remoteLiveness
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
-	shared *Shared
+	shared     *Shared
+	generation uint64
+}
+
+// Alive reports whether this SFTP subsystem and its underlying transport are
+// still open.
+func (client remote) Alive() bool {
+	if client.liveness == nil {
+		return true
+	}
+	if client.liveness.dead.Load() {
+		return false
+	}
+	if fn := client.liveness.alive.Load(); fn != nil && *fn != nil && !(*fn)() {
+		return false
+	}
+	return true
 }
 
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
 	client.shared = pool
+	client.generation = pool.generation
 	return client
 }
 
@@ -62,7 +122,7 @@ func (client remote) Share(pool *Shared) Remote {
 // it opened for itself.
 func (client remote) Close() error {
 	if client.shared != nil {
-		return client.shared.Release()
+		return client.shared.releaseGeneration(client.generation)
 	}
 	return client.Client.Close()
 }
@@ -95,7 +155,12 @@ func Open(client *ssh.Client) (Remote, error) {
 		}
 		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
 	}
-	return remote{Client: opened}, nil
+	liveness := &remoteLiveness{}
+	go func() {
+		_ = opened.Wait()
+		liveness.dead.Store(true)
+	}()
+	return remote{Client: opened, liveness: liveness}, nil
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {

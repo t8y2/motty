@@ -219,6 +219,27 @@ func paintRemoteStatusPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualCol
 	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
 }
 
+// paintRemoteHealthPill draws the container's Docker health check as a badge:
+// green healthy, red unhealthy, amber starting, and a muted grey for a container
+// that defines no health check.
+func paintRemoteHealthPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, health, label string) {
+	var fill, fg, dot gfx.Color
+	switch health {
+	case "healthy":
+		fill, fg, dot = rp.greenSoft, rp.green, rp.green
+	case "unhealthy":
+		fill, fg, dot = rp.redSoft, rp.red, rp.red
+	case "starting":
+		fill, fg, dot = rp.amberSoft, rp.amber, rp.amber
+	default:
+		fill, fg, dot = rp.card, rp.muted, rp.muted
+	}
+	pillH := float32(20)
+	y := cell.Y + (cell.Height-pillH)/2
+	style := gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg}
+	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
+}
+
 // paintRemoteTreeBranch draws crisp hairline tree connectors matching the
 // prototype's .tree-branch vertical & horizontal lines.
 func paintRemoteTreeBranch(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, isLast bool) {
@@ -258,8 +279,9 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 	x := cell.X + pad
 	right := cell.X + cell.Width - pad
 	style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
-	drawn := 0
-	extra := 0
+
+	// Pre-parse all parts so we know the total count before painting anything.
+	var parts []string
 	rest := ports
 	for rest != "" {
 		var part string
@@ -275,26 +297,72 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 		part = strings.TrimPrefix(part, "[::]:")
 		part = strings.TrimPrefix(part, ":::")
 		part = strings.TrimPrefix(part, "127.0.0.1:")
-		if drawn >= 2 {
-			extra++
-			continue
+		parts = append(parts, part)
+	}
+
+	// First pass: try to fit badges without reserving space for "+N".
+	// This lets rows where all ports fit display them all without truncation.
+	const overflowBadgeWidth = float32(30) // enough for "+99"
+	const gap = float32(4)
+	const pillPadX = float32(7)
+	const minRem = float32(44)
+
+	// measurePill estimates the pill width for a given label (mirrors paintRemotePill logic).
+	measurePill := func(label string, s gfx.TextStyle) float32 {
+		tw := canvas.TextWidthStyle(label, s)
+		return pillPadX*2 + tw
+	}
+
+	// Count how many parts fit into effectiveRight starting at x.
+	countFit := func(effectiveRight float32) int {
+		cx := x
+		count := 0
+		for _, part := range parts {
+			rem := effectiveRight - cx
+			if rem < minRem {
+				break
+			}
+			w := measurePill(part, style)
+			if w > rem {
+				w = rem
+			}
+			cx += w + gap
+			count++
 		}
-		rem := right - x
-		if rem < 44 {
-			extra++
-			continue
+		return count
+	}
+
+	// Try without reserving overflow badge space.
+	drawn := countFit(right)
+	extra := len(parts) - drawn
+
+	// If not all fit, reserve space for "+N" and recount.
+	if extra > 0 {
+		drawn = countFit(right - overflowBadgeWidth - gap)
+		extra = len(parts) - drawn
+	}
+
+	// Single actual paint pass.
+	effectiveRight := right
+	if extra > 0 {
+		effectiveRight = right - overflowBadgeWidth - gap
+	}
+	cx := x
+	for i, part := range parts {
+		if i >= drawn {
+			break
 		}
-		w := paintRemotePill(canvas, x, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
+		rem := effectiveRight - cx
+		w := paintRemotePill(canvas, cx, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
 		if w <= 0 {
 			break
 		}
-		x += w + 4
-		drawn++
+		cx += w + gap
 	}
-	if extra > 0 && right-x >= 26 {
+	if extra > 0 {
 		tag := "+" + strconv.Itoa(extra)
-		paintRemotePill(canvas, x, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
-			rp.card, rp.border, gfx.Color{}, false, right-x)
+		paintRemotePill(canvas, cx, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
+			rp.card, rp.border, gfx.Color{}, false, right-cx)
 	}
 }
 
@@ -455,7 +523,17 @@ func (state *State) paintRemoteSingleCell(
 		case 5: // Ports pills (or short ID fallback)
 			paintRemotePortPills(canvas, cell, rp, record.ports, record.shortID)
 			return
-		case 6: // Human Status (muted)
+		case 6: // Network throughput (mono, right)
+			fg := rp.text
+			if textVal == "—" {
+				fg = rp.faint
+			}
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: fg, Mono: true}, align, pad)
+			return
+		case 7: // Health pill
+			paintRemoteHealthPill(canvas, cell, rp, record.health, textVal)
+			return
+		case 8: // Human Status (muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
 			return
 		}
@@ -1232,6 +1310,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 	iconAct := func(label string, glyph gfx.Icon, tint gfx.Color, id gfx.ID, dis bool) {
 		iconCustomAct(label, glyph, tint, dis, func() { runOnRow(id) })
 	}
+	shellDisabled := disabled || !state.remoteShellSupported()
 
 	ui.Row(c).Width(width).Height(height).Shrink(0).PadSides(0, 10, 0, 4).
 		Justify(ui.End).Items(ui.Center).Gap(3).Children(func() {
@@ -1251,7 +1330,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
 				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, disabled)
-				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			case "paused":
 				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, disabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
@@ -1288,7 +1367,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 				if record.state == "running" {
 					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
 					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 				} else {
 					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
 				}

@@ -93,6 +93,7 @@ type fileDocumentUI struct {
 }
 
 func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	if d.note != nil {
 		d.paintNoteWindow(canvas, size)
 		return
@@ -345,6 +346,7 @@ func (d *fileDocument) pageButton(c ui.C, key string, id gfx.ID, label string) u
 }
 
 func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { d.clickComparison(id) })
@@ -925,11 +927,14 @@ func (d *fileDocument) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	if result, ok := d.clipboardShortcut(event, false); ok {
 		return result
 	}
-	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 || event.Release {
+	if event.Release {
 		return gfx.EventResult{}
 	}
 	if result, ok := d.codeShortcut(event); ok {
 		return result
+	}
+	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
+		return gfx.EventResult{}
 	}
 	switch strings.ToLower(event.Text) {
 	case "s":

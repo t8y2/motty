@@ -334,3 +334,43 @@ func TestACommandSessionWaitsForTheTerminalsShell(t *testing.T) {
 		t.Fatalf("commands = %q, want only the one asked for after the shell", commands)
 	}
 }
+
+func TestProbeUserShellQueriesAccountDatabaseAndValidatesInput(t *testing.T) {
+	var seen []string
+	server := startServer(t, func(server *testServer) {
+		server.password, server.shell = "secret", echoShell
+		server.version = "SSH-2.0-OpenSSH_9.6"
+		server.command = func(command string, channel ssh.Channel) {
+			defer channel.Close()
+			seen = append(seen, command)
+			_, _ = channel.Write([]byte("\x1emotty-shell:/bin/bash\x1f\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		}
+	})
+	h := connect(t, server)
+
+	if got := h.conn.ProbeUserShell(context.Background(), "root"); got != "/bin/bash" {
+		t.Fatalf("ProbeUserShell(root) = %q, want /bin/bash", got)
+	}
+	if len(seen) != 1 || !strings.Contains(seen[0], "getent passwd 'root'") {
+		t.Fatalf("unexpected probe commands: %q", seen)
+	}
+	for _, bad := range []string{"", "-root", "root;id", "root name", "root\n"} {
+		if got := h.conn.ProbeUserShell(context.Background(), bad); got != "" {
+			t.Fatalf("ProbeUserShell(%q) = %q, want empty", bad, got)
+		}
+	}
+	if len(seen) != 1 {
+		t.Fatalf("invalid usernames should not issue exec probes, got %d", len(seen))
+	}
+}
+
+func TestBashIntegrationGuardsDuplicatePromptCommandAndPS0(t *testing.T) {
+	script := bashHooks(directoryReportFunction, false)
+	if !strings.Contains(script, "*__motty_report*) ;;") {
+		t.Fatalf("bashHooks must guard against duplicate PROMPT_COMMAND wrapping")
+	}
+	if !strings.Contains(script, "*$'\\e]133;C__MOTTY_SUFFIX__\\a'*) ;;") {
+		t.Fatalf("bashHooks must guard against duplicate PS0 prefixing")
+	}
+}

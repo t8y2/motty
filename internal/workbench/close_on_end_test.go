@@ -9,15 +9,40 @@ import (
 	"motty/internal/sshconn"
 )
 
-// The default keeps an ended tab: its screen is what the next Enter connects
-// from, so nothing has changed for a state that never chose.
-func TestAnEndedSessionKeepsItsTabByDefault(t *testing.T) {
+// A saved choice reads back as itself; a state that saved nothing gets the
+// clean-exit default.
+func TestCloseOnEndPolicyReadsItsSavedChoices(t *testing.T) {
+	for _, policy := range settingsCloseOnEndChoices {
+		if got := closeOnEndPolicyFromString(policy.String()); got != policy {
+			t.Fatalf("%v saved as %q read back as %v", policy, policy.String(), got)
+		}
+	}
+	if got := closeOnEndPolicyFromString(""); got != closeOnEndClean {
+		t.Fatalf("an unset choice read as %v, want the clean-exit default", got)
+	}
+}
+
+// The default closes a session that exits on its own: a clean "exit" takes its
+// pane with it, so the tab goes when it is the last pane.
+func TestAnEndedSessionClosesItsTabByDefault(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	id := state.sessions[0].ID
 	shell.end(nil)
 	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); ok {
+		t.Fatal("the default left the tab of a clean exit open")
+	}
+}
+
+// A clean-looking end is not enough when the shell reports a failure: the
+// default keeps an unclean exit's screen to be read and reconnected from.
+func TestAnUncleanExitKeepsItsTabByDefault(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	id := state.sessions[0].ID
+	shell.end(errors.New("connection lost"))
+	state.Wake()
 	if _, ok := state.sessionByIDPointer(id); !ok {
-		t.Fatal("the default choice closed the tab of an ended session")
+		t.Fatal("the default closed the tab of an unclean exit")
 	}
 }
 
@@ -58,6 +83,47 @@ func TestADisconnectedSessionKeepsItsTab(t *testing.T) {
 	state.Wake()
 	if _, ok := state.sessionByIDPointer(id); !ok {
 		t.Fatal("a disconnect closed the tab")
+	}
+}
+
+// The docked file panel lives inside the tab, so the tab's choice takes both:
+// with the panel open, an ended session still closes its tab.
+func TestAPanelGoesWithTheTabOfAnEndedSession(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.closeOnEnd = closeOnEndAlways
+	id := session.ID
+	fake.shell(t).end(nil)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); ok {
+		t.Fatal("the file panel kept the tab of an ended session open")
+	}
+}
+
+// A file window or file tab of its own is a separate surface: the terminal tab
+// is what keeps its connection alive, so it stays until that surface is gone.
+func TestAFileTabKeepsTheTabOfAnEndedSession(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	// The docked panel is not the subject here; the file tab of its own is.
+	state.closeSFTP(session)
+	id := session.ID
+	state.sftpOpenMode = sftpOpenTab
+	state.openSFTPWindow(session)
+	window := state.sftpWindows[id]
+	if window == nil {
+		t.Fatal("no file tab")
+	}
+	state.closeOnEnd = closeOnEndAlways
+	fake.shell(t).end(nil)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); !ok {
+		t.Fatal("the ended tab went while its file tab still used the connection")
+	}
+	// Closing the file tab releases the kept connection, and the tab that kept it
+	// follows in the same pass.
+	state.removeSFTPTab(window)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(id); ok {
+		t.Fatal("the ended tab stayed after its file tab closed")
 	}
 }
 

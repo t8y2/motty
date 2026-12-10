@@ -22,6 +22,9 @@ func isNoteExitHit(id gfx.ID) bool {
 type noteExitRequest struct{ allow func() }
 
 func (s *State) confirmNoteClose(allow func()) bool {
+	if s.elevated {
+		return false
+	}
 	if s.noteExit != nil {
 		return true
 	}

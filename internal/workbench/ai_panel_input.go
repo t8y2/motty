@@ -517,8 +517,8 @@ func (state *State) declareAIApproval(c ui.C, body *aiBody) {
 				approveLabel, declineLabel = m.EscalationApprove, m.EscalationDecline
 			}
 			allowed := !request.NeedsText || strings.TrimSpace(ai.confirm.String()) == request.Confirm
-			ui.Button(c, declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).Size(92, aiButtonHeight)
-			approve := ui.Button(c, approveLabel).Small().Hit(hitAIApprove, approveLabel).Size(92, aiButtonHeight).Disabled(!allowed)
+			ui.Button(c, declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0)
+			approve := ui.Button(c, approveLabel).Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
 			if !approval.escalation && request.Assessment.Level >= risk.High {
 				approve.Destructive()
 			}

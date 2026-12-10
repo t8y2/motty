@@ -3,10 +3,12 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
 
+	"motty/internal/cmdhistory"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -39,7 +41,32 @@ const (
 	// echo is a few kilobytes; a host that floods the terminal while the marker
 	// is outstanding is not allowed to grow this.
 	injectionBufferLimit = 64 << 10
+	// subshellInjectionTimeout bounds how long a post-login shell switch
+	// (such as sudo su, sudo -i, sudo -s, or su) waits for the new shell's
+	// prompt to appear before giving up on re-injecting integration.
+	subshellInjectionTimeout = 60 * time.Second
 )
+
+type subshellIntegrationProber interface {
+	ProbeUserShell(context.Context, string) string
+	UploadIntegration(context.Context, string, string, string) (string, error)
+}
+
+// subshellInjection tracks a post-login command that switches to a new
+// interactive shell (such as sudo su, sudo -i, sudo -s, or su) so Motty can
+// re-inject shell integration once the new shell settles at its prompt.
+type subshellInjection struct {
+	pending          bool
+	targetUser       string
+	explicitShell    string
+	preserveEnvShell bool
+	parentShellPath  string
+	activeLine       string
+	beforePrompt     string
+	armedAt          time.Duration
+	lastOutput       time.Duration
+	outputSeen       bool
+}
 
 type injectionPhase uint8
 
@@ -86,17 +113,109 @@ type terminalInjection struct {
 	// lateEcho marks a window reopened by a recognized echo, so its own failure
 	// gives up instead of looking for an echo that will not come again.
 	lateEcho bool
-	// nushellDetected marks a hidden window that saw a Nushell error for the
-	// injected script, so it settles after injectionQuiet instead of waiting out
-	// the full injectionTimeout.
-	nushellDetected bool
-	buf             []byte
-	queued          [][]byte
+	// rejectedShell is the family of a shell that rejected the injected script
+	// in the hidden window (a nushell or fish started from a POSIX login
+	// profile), so the window settles after injectionQuiet instead of waiting out
+	// the full injectionTimeout. It is Unknown when nothing was rejected.
+	rejectedShell shellkind.Kind
+	buf           []byte
+	queued        [][]byte
 
 	since      time.Duration // when the shell opened
 	lastOutput time.Duration // when it last wrote while this was waiting
 	outputSeen bool
 	started    time.Duration // when the script was typed
+
+	// subshell tracks a pending re-injection after a login command switches
+	// to an interactive subshell; subshellActive marks an in-flight re-injection
+	// and parentProbe preserves the parent shell's probe in case re-injection fails.
+	subshell       subshellInjection
+	subshellActive bool
+	parentProbe    shellProbe
+}
+
+func canSubshellReinject(targetUser, hostUser string) bool {
+	if targetUser == "" || targetUser == "root" {
+		return true
+	}
+	return hostUser != "" && targetUser == hostUser
+}
+
+// armSubshellInjection schedules a follow-up shell integration injection once
+// an interactive subshell launched by a host login command settles at its
+// prompt. Window thread.
+func (state *State) armSubshellInjection(session *Session, sw interactiveShellSwitch, line, beforePrompt string) {
+	if session == nil || session.term == nil || session.isLocal() || session.host.bootTerminal() {
+		return
+	}
+	t := session.term
+	if t.folderToken == "" || (!t.integrated && !t.folderIntegrationSeen) {
+		return
+	}
+	if !canSubshellReinject(sw.targetUser, session.host.User) {
+		return
+	}
+	if _, ok := session.conn.(subshellIntegrationProber); !ok {
+		return
+	}
+	if t.injection.probe.kind != shellkind.POSIX && t.injection.probe.kind != shellkind.Unknown {
+		return
+	}
+	t.injection.subshell = subshellInjection{
+		pending:          true,
+		targetUser:       sw.targetUser,
+		explicitShell:    sw.explicitShell,
+		preserveEnvShell: sw.preserveEnvShell,
+		parentShellPath:  t.injection.probe.path,
+		activeLine:       line,
+		beforePrompt:     beforePrompt,
+		armedAt:          state.now(),
+	}
+}
+
+func (state *State) startSubshellInjection(session *Session, sub subshellInjection) {
+	t := session.term
+	if t == nil || t.shell == nil || t.ended || t.folderToken == "" {
+		return
+	}
+	prober, ok := session.conn.(subshellIntegrationProber)
+	if !ok {
+		return
+	}
+	token := t.folderToken
+	parentProbe := t.injection.probe
+	result := make(chan shellProbe, 1)
+	// Preserve lastOutput/outputSeen so once probe + upload finish,
+	// beginInjection runs immediately without an extra injectionQuiet wait.
+	t.injection = terminalInjection{
+		phase:          injectionWaiting,
+		result:         result,
+		token:          token,
+		since:          state.now(),
+		lastOutput:     sub.lastOutput,
+		outputSeen:     true,
+		subshellActive: true,
+		parentProbe:    parentProbe,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		shellPath := sub.explicitShell
+		if shellPath == "" && sub.preserveEnvShell && sub.parentShellPath != "" {
+			shellPath = sub.parentShellPath
+		}
+		if shellPath == "" {
+			shellPath = prober.ProbeUserShell(ctx, sub.targetUser)
+		}
+		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
+		if shellPath != "" {
+			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+		}
+		result <- probe
+		if state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
+	}()
 }
 
 // holding reports whether input must wait for the injection to settle.
@@ -194,7 +313,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		}
 		state.beginInjection(session)
 	case injectionSuppressing:
-		if injection.nushellDetected && now-injection.lastOutput >= injectionQuiet {
+		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
 			injection.echoTag = nil
 			injection.lateEcho = false
 			state.failInjection(session)
@@ -203,6 +322,21 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		if now-injection.started >= injectionTimeout {
 			state.failInjection(session)
 		}
+	default:
+		if injection.subshell.pending {
+			sub := injection.subshell
+			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
+				injection.subshell = subshellInjection{}
+				return
+			}
+			if sub.outputSeen && now-sub.lastOutput >= injectionQuiet {
+				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+				if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !isEchoOfLoginLine(rowText, sub.activeLine, sub.beforePrompt) {
+					injection.subshell = subshellInjection{}
+					state.startSubshellInjection(session, sub)
+				}
+			}
+		}
 	}
 }
 
@@ -210,8 +344,10 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 func (state *State) beginInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
-	if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
-		setter.SetKind(injection.probe.kind)
+	if !injection.subshellActive {
+		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
+			setter.SetKind(injection.probe.kind)
+		}
 	}
 	if injection.probe.line == "" || injection.probe.err != nil || t.shell == nil {
 		state.failInjection(session)
@@ -229,8 +365,10 @@ func (state *State) beginInjection(session *Session) {
 	// Login profiles that start Nushell interactively (such as "exec nu" in
 	// .bashrc or .zshrc) leave the non-interactive SSH probe seeing POSIX.
 	if (injection.probe.kind == shellkind.POSIX || injection.probe.kind == shellkind.Unknown) && screenShowsNushell(t.screen) {
-		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
-			setter.SetKind(shellkind.Nushell)
+		if !injection.subshellActive {
+			if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+				setter.SetKind(shellkind.Nushell)
+			}
 		}
 		state.failInjection(session)
 		return
@@ -244,7 +382,7 @@ func (state *State) beginInjection(session *Session) {
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
 	injection.buf = injection.buf[:0]
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
@@ -261,7 +399,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 	t := session.term
 	injection := &t.injection
 	injection.buf = append(injection.buf, data...)
-	if injection.nushellDetected && len(data) > 0 {
+	if injection.rejectedShell != shellkind.Unknown && len(data) > 0 {
 		injection.lastOutput = state.now()
 	}
 	if index := bytes.Index(injection.buf, injection.marker); index >= 0 {
@@ -285,7 +423,17 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// The echo arrived, however late: the shell is integrated after all.
 		injection.echoTag = nil
 		injection.lateEcho = false
-		injection.nushellDetected = false
+		injection.rejectedShell = shellkind.Unknown
+		if injection.subshellActive {
+			// A password line entered for sudo/su increments submittedLines
+			// without producing a parent OSC 133;C. The newly integrated shell
+			// is about to draw a fresh prompt, so clear stale submission debt
+			// before releasing any queued user input.
+			t.submittedLines = 0
+			t.promptDirty = false
+			injection.subshellActive = false
+			injection.parentProbe = shellProbe{}
+		}
 		if !t.integrated {
 			t.integrated = true
 		}
@@ -296,11 +444,13 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		t.flushInjectionInput()
 		return rest, true
 	}
-	if injection.probe.kind != shellkind.PowerShell && !injection.nushellDetected && outputShowsNushellError(injection.buf) {
-		injection.nushellDetected = true
-		injection.lastOutput = state.now()
-		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
-			setter.SetKind(shellkind.Nushell)
+	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
+		if kind, ok := outputShowsUnsupportedShellError(injection.buf); ok {
+			injection.rejectedShell = kind
+			injection.lastOutput = state.now()
+			if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+				setter.SetKind(kind)
+			}
 		}
 	}
 	if len(injection.buf) > injectionBufferLimit {
@@ -316,8 +466,24 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
-func outputShowsNushellError(data []byte) bool {
-	return bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::"))
+// outputShowsUnsupportedShellError reports the shell family that rejected the
+// injected script in the hidden window, if the output is its parse error. A
+// login profile that starts one of these shells interactively ("exec nu" or
+// "exec fish" in .bashrc) leaves the non-interactive probe seeing POSIX, so the
+// POSIX activation line is typed into it and rejected. Nushell prints stable
+// parser error codes. Fish prefixes every parse error with its program name
+// ("fish:"), which is not translated even though the message after it is;
+// inside the hidden window only the injected line's echo and the shell's own
+// response to it arrive, and the echo cannot contain "fish: ", so fish is found
+// on any locale.
+func outputShowsUnsupportedShellError(data []byte) (shellkind.Kind, bool) {
+	switch {
+	case bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::")):
+		return shellkind.Nushell, true
+	case bytes.Contains(data, []byte("fish: ")):
+		return shellkind.Fish, true
+	}
+	return shellkind.Unknown, false
 }
 
 // catchLateEcho recognizes the activation line's echo in a failed window's
@@ -341,17 +507,21 @@ func (state *State) catchLateEcho(session *Session, data []byte) (emit []byte, c
 	return append([]byte(nil), data[:index]...), true
 }
 
-// failInjection releases a hidden window that will not finish. The shell keeps
-// running without integration, as an unsupported shell does.
+// failInjection releases a hidden window that will not finish. For an initial
+// shell, the shell keeps running without integration. For a subshell
+// re-injection, only this re-injection attempt is abandoned so the parent
+// shell's existing integration state remains intact when exiting the subshell.
 func (state *State) failInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
 	if !injection.holding() && injection.phase != injectionSuppressing {
 		return
 	}
+	subshell := injection.subshellActive
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
+	injection.subshellActive = false
 	// The first failure keeps looking for the activation line's echo: a link
 	// that stalled past the deadline delivers it later. A window reopened by
 	// that echo has seen it already, so its failure stops the search.
@@ -359,7 +529,12 @@ func (state *State) failInjection(session *Session) {
 		injection.echoTag = nil
 		injection.lateEcho = false
 	}
-	t.integrated = false
+	if subshell {
+		injection.probe = injection.parentProbe
+		injection.parentProbe = shellProbe{}
+	} else {
+		t.integrated = false
+	}
 	t.flushInjectionInput()
 }
 
@@ -400,10 +575,20 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 			}
 		case injectionSuppressing:
 			deadline := injection.started + injectionTimeout
-			if injection.nushellDetected {
+			if injection.rejectedShell != shellkind.Unknown {
 				deadline = min(deadline, injection.lastOutput+injectionQuiet)
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))
+		default:
+			if injection.subshell.pending && t.shell != nil && !t.ended {
+				if injection.subshell.outputSeen {
+					if wait := injection.subshell.lastOutput + injectionQuiet - now; wait > 0 {
+						canvas.RequestFrameIn(wait)
+					}
+				} else if remaining := injection.subshell.armedAt + subshellInjectionTimeout - now; remaining > 0 {
+					canvas.RequestFrameIn(remaining)
+				}
+			}
 		}
 	}
 }

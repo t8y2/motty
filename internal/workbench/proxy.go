@@ -707,6 +707,41 @@ func (state *State) removeProxyByID(routeID uint32) {
 	}
 }
 
+// removeProxyRoutesUsingHosts deletes every jump route with one of the hosts at
+// either end and reports how many went. Deleting a host removes the routes that
+// join it to another host; the caller saves the result with the deletion.
+func (state *State) removeProxyRoutesUsingHosts(ids []uint32) int {
+	if len(ids) == 0 || len(state.proxies) == 0 {
+		return 0
+	}
+	kept := state.proxies[:0]
+	removed := 0
+	for _, route := range state.proxies {
+		if !containsHostID(ids, route.TargetID) && !containsHostID(ids, route.JumpID) {
+			kept = append(kept, route)
+			continue
+		}
+		removed++
+		if state.selectedProxyID == route.ID {
+			state.selectedProxyID = 0
+		}
+		if state.proxyChecked != nil {
+			delete(state.proxyChecked, route.ID)
+		}
+	}
+	if removed == 0 {
+		return 0
+	}
+	clear(state.proxies[len(kept):])
+	state.proxies = kept
+	if state.selectedProxyID == 0 && len(state.proxies) > 0 {
+		state.selectedProxyID = state.proxies[0].ID
+	}
+	state.sshSyncMark()
+	state.refreshProxies()
+	return removed
+}
+
 // toggleProxyByID 就地启停指定跳板路由
 func (state *State) toggleProxyByID(routeID uint32) {
 	for index := range state.proxies {

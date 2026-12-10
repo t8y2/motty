@@ -207,7 +207,11 @@ func ReadComposeFile(ctx context.Context, runner Runner, filePath string) (strin
 		escaped := strings.ReplaceAll(filePath, "'", "''")
 		command = encodePowerShell(`$p='` + escaped + `'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) { [Console]::Error.WriteLine('file not found'); exit 1 }; $raw=[System.IO.File]::ReadAllText($p); if ($raw.Length -gt 262145) { $raw=$raw.Substring(0,262145) }; [Console]::Write($raw)`)
 	} else {
-		command = "LC_ALL=C head -c " + strconv.Itoa(maxComposeFileBytes+1) + " -- " + quoteContainerArgument(filePath) + " 2>&1"
+		// Use '"'"' rather than '\'' so wrapping the whole command in
+		// exec /bin/sh -c '...' never creates a '\'' sequence inside single
+		// quotes, which fish treats as an escaped closing quote.
+		quotedPath := "'" + strings.ReplaceAll(filePath, "'", `'"'"'`) + "'"
+		command = "LC_ALL=C head -c " + strconv.Itoa(maxComposeFileBytes+1) + " -- " + quotedPath + " 2>&1"
 	}
 	output, err := runner.RunCommand(ctx, command, maxComposeFileBytes+2048)
 	if err != nil {

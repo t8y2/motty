@@ -368,6 +368,8 @@ func (state *State) reportTransfer(session *Session) {
 				switch {
 				case session.rzsz != nil:
 					location, open = session.rzsz.localPath, state.revealTransferPath
+				case target.committed != "":
+					location, open = target.committed, state.revealTransferPath
 				case target.current != nil:
 					location, open = target.current.Name(), state.revealTransferPath
 				}
@@ -432,8 +434,10 @@ func (state *State) endTransfer(session *Session) {
 		session.lastTransferTrace = tracer.Trace()
 	}
 	session.transfer = fileTransfer{}
-	if transfer.engine != nil && session.term != nil {
-		session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
+	if transfer.engine != nil {
+		if session.term != nil {
+			session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
+		}
 		transfer.engine.Close()
 	}
 	if transfer.target != nil {
@@ -802,7 +806,7 @@ func (state *State) receiveEngine(session *Session, dir string) zmodem.Engine {
 		transfer.saveDir = dir
 		return trzszEngine{engine}
 	}
-	transfer.target = &folderTarget{dir: dir}
+	transfer.target = &folderTarget{dir: dir, overwrite: state.szOverwrite}
 	return zmodem.NewReceiver(transfer.target)
 }
 
@@ -945,10 +949,12 @@ func prepareDownloadDirectory(directory string) error {
 	return nil
 }
 
-// folderTarget writes received files into one folder, never over a file that is
-// already there.
+// folderTarget writes received files into one folder. By default, a name
+// collision creates a numbered copy.
 type folderTarget struct {
-	dir string
+	dir       string
+	overwrite bool
+	committed string // last file published by an overwrite-mode receive
 	// exact, when set, is the one name the file is written under, replacing a
 	// file of that name: the user chose it in a save dialog.
 	exact   string
@@ -958,6 +964,9 @@ type folderTarget struct {
 }
 
 func (target *folderTarget) Open(info zmodem.FileInfo) (io.WriteCloser, error) {
+	if target.overwrite {
+		return target.stageSZFile(info)
+	}
 	target.finish()
 	if target.exact != "" {
 		path := filepath.Join(target.dir, target.exact)

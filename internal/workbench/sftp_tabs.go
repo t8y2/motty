@@ -65,6 +65,16 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 	return nil
 }
 
+// sftpFileDialogOpen reports whether the file view on show has a dialog open,
+// so the wheel belongs to that dialog and the page behind it must not move.
+func (state *State) sftpFileDialogOpen() bool {
+	if w := state.activeSFTPWindow(); w != nil && !w.closed {
+		return w.view != nil && w.view.dialog != sftpDialogNone
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	return ok && session.files != nil && session.files.dialog != sftpDialogNone
+}
+
 func (state *State) activateSFTPTab(id uint32) bool {
 	return state.selectSFTPTab(id, true)
 }

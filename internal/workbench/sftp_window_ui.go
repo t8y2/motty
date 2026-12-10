@@ -171,6 +171,7 @@ func sideIndex(local bool) int {
 }
 
 func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(w.owner.beginInterfacePaint(canvas))
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { w.click(id) })
@@ -453,6 +454,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
 			cancelDelete()
+			w.owner.declareSFTPCompression(c, w.view)
 		})
 		return
 	}
@@ -462,6 +464,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 		}
 		ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
 		cancelDelete()
+		w.owner.declareSFTPCompression(c, w.view)
 	})
 }
 
@@ -809,6 +812,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				if count == 0 {
 					return
 				}
+				protected := w.view.compressionProtectsSelection(local)
 				for _, action := range w.selectionActions(local) {
 					style := iconButtonQuiet
 					// One remote deletion at a time: the next waits for it.
@@ -817,7 +821,11 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 						style = iconButtonDanger
 						deleteWaits = !local && w.view.deletingRemote()
 					}
-					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || w.view.busy && !local || local && w.view.localBusy || !local && !w.connected() || deleteWaits, style)
+					blocked := w.view.archiveBlocksAction(sftpWindowActionIDs[action.index], protected)
+					if !local && sftpWindowActionIDs[action.index] == hitSFTPEditExternal {
+						blocked = blocked || !w.owner.externalEditReady()
+					}
+					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || w.view.busy && !local || local && w.view.localBusy || !local && !w.connected() || deleteWaits || blocked, style)
 				}
 			})
 			if bounds.Height >= 320 {
@@ -931,6 +939,7 @@ func (w *sftpWindow) dateWidth(width float32) float32 {
 // actions keep the identities the window's click handler dispatches.
 func (w *sftpWindow) windowMenuRows() menuRows {
 	rows := w.owner.sftpMenuRows(&w.session, w.view)
+	protected := w.view.compressionProtectsSelection(w.activeLocal)
 	for i := range rows.entries[:rows.count] {
 		entry := &rows.entries[i]
 		if entry.separator {
@@ -954,7 +963,10 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 			if action == hitSFTPReveal || action == hitSFTPOpenFolder {
 				item.Disabled = item.Disabled || w.browse.pending != nil || w.pendingLocal != "" || w.activeLocal && w.view.localBusy || w.owner.revealBusy
 			} else if action != hitSFTPProperties {
-				item.Disabled = w.browse.pending != nil || w.pendingLocal != "" || w.activeLocal && w.view.localBusy || !w.activeLocal && (!w.connected() || w.view.busy)
+				item.Disabled = w.view.archiveBlocksAction(action, protected) || w.browse.pending != nil || w.pendingLocal != "" || w.activeLocal && w.view.localBusy || !w.activeLocal && (!w.connected() || w.view.busy)
+				if action == hitSFTPEditExternal && !w.activeLocal {
+					item.Disabled = item.Disabled || !w.owner.externalEditReady()
+				}
 			}
 		}
 	}

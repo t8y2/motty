@@ -152,9 +152,11 @@ type desktopView struct {
 	// asked is the size and scale the server was last given, or had when the
 	// picture first came; pending is a different one the pane has taken, waiting
 	// since pendingSince to be sure it stays (see desktopResizeDelay).
-	asked, pending desktopTarget
-	pendingSince   time.Duration
-	settling       bool
+	asked, pending    desktopTarget
+	reconnectOnResize bool
+	resizeReady       bool
+	pendingSince      time.Duration
+	settling          bool
 	// qualityMenu is whether the quality menu of the bar is open.
 	qualityMenu bool
 	// resolutionMenu is whether the resolution menu of an RDP bar is open.
@@ -616,6 +618,17 @@ func (state *State) openDesktop(session *Session) {
 		// A host with a chosen resolution keeps it: the server is never asked
 		// to follow the pane, so the picture is scaled to the pane instead.
 		session.desk.resizer = nil
+	} else if conn, ok := session.conn.(*desktopConn); ok && session.host.Protocol == protocolRDP && session.host.ReconnectOnResize {
+		session.desk.reconnectOnResize = true
+		// Compare against the handshake, even if the server supplied a different size.
+		session.desk.asked = desktopTarget{conn.request.Width, conn.request.Height, conn.request.Scale}
+		if conn.resizeRedial {
+			session.desk.released = conn.keyboardReleased
+			session.desk.fullscreen = state.winChrome.fullscreen && state.winChrome.fullscreenSession == session.ID
+			if session.desk.fullscreen {
+				session.desk.span = state.winChrome.spanMonitors
+			}
+		}
 	}
 	session.desk.followScale = session.host.followsDisplayScale()
 	session.desk.chromeless = session.host.Chromeless
@@ -663,6 +676,16 @@ func (state *State) pumpDesktop(session *Session) {
 	view := session.desk
 	if view == nil {
 		return
+	}
+	if view.resizeReady {
+		conn, desktopConnLive := session.conn.(*desktopConn)
+		if desktopConnLive && view.fit && !view.ended && state.modal == modalNone && state.desktopVisible(session) && state.canReconnectLive(session) &&
+			state.desktopTargetFor(session) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
+			state.startConnectionWithSize(session, session.host, true, &view.pending)
+			return
+		}
+		view.resizeReady = false
+		view.settling = false
 	}
 	view.present()
 	if visible := state.desktopVisible(session); visible != view.active {
@@ -1078,6 +1101,7 @@ func (state *State) toggleCapture(view *desktopView) {
 		// key this side alone.
 		view.syncLockKeys(state.lockKeys())
 	}
+	state.syncShortcutCapture()
 }
 
 // syncDesktopLockKeys tells the remote desktop that holds the keyboard which of
@@ -1863,7 +1887,7 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	area := view.area
 	view.pixelScale = canvas.PixelScale()
 	view.area = area
-	state.followDesktop(canvas, view)
+	state.followDesktop(canvas, session)
 	// The area behind the picture is the terminal's ground, so a picture that
 	// does not fill the pane sits on a quiet surface. The bars lay that ground
 	// in their flex stack; a chromeless or fullscreen session drops the stack,
@@ -1974,12 +1998,32 @@ func (state *State) setDesktopChromeless(session *Session, chromeless bool) {
 	state.save()
 }
 
+// canRedialDesktopAtSize keeps an automatic resize from applying host edits
+// that would otherwise take effect the next time the user connects.
+func (state *State) canRedialDesktopAtSize(session *Session, dialed Host) bool {
+	host := session.host
+	algoMode, algoList := host.savedAlgo()
+	if !sameEndpoint(host, dialed) || reusePolicyFor(host) != session.reusePolicy ||
+		!session.reuseOptions.Equal(host.SSHOptions) ||
+		algoMode != session.dialedAlgoMode || algoList != session.dialedAlgoList ||
+		host.Auth != dialed.Auth || host.Identity != dialed.Identity ||
+		host.Credential != dialed.Credential || host.IdentitiesOnly != dialed.IdentitiesOnly {
+		return false
+	}
+	route, valid := state.reuseRouteFor(host)
+	return valid == session.reuseRouteValid && route.proxyKey == session.reuseRoute.proxyKey &&
+		route.jumpPath == session.reuseRoute.jumpPath && slices.EqualFunc(route.jumpPolicies, session.reuseRoute.jumpPolicies, jumpPolicy.equal)
+}
+
 // followDesktop keeps a server that can change its desktop's size the size of
 // the pane. The pane has to hold a size for desktopResizeDelay before the server
 // is asked, and a frame is requested for the end of the wait, so a settled pane
 // costs nothing and a dragged window asks once.
-func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
-	if view.ended || !view.active || !view.following() || view.width <= 0 {
+func (state *State) followDesktop(canvas *gfx.Canvas, session *Session) {
+	view := session.desk
+	if view.ended || !view.active || !view.fit || !(view.reconnectOnResize || view.follows()) || view.width <= 0 {
+		view.settling = false
+		view.resizeReady = false
 		return
 	}
 	scale := view.remoteScale()
@@ -1990,9 +2034,20 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	// it; at 100% the pane's logical size is what the server is given.
 	target := desktopTargetFor(view.area, scale)
 	leavingSpan := view.spanSent && view.span == nil
+	if target != view.pending {
+		view.resizeReady = false
+	}
 	if target.width <= 0 || target.height <= 0 || target == view.asked && !leavingSpan {
 		view.settling = false
 		return
+	}
+	if view.reconnectOnResize && view.span == nil {
+		conn, ok := session.conn.(*desktopConn)
+		if !ok || state.modal != modalNone || !state.canReconnectLive(session) || !state.canRedialDesktopAtSize(session, conn.request.Host) {
+			view.settling = false
+			view.resizeReady = false
+			return
+		}
 	}
 	now := canvas.Now()
 	if !view.settling || target != view.pending {
@@ -2000,6 +2055,14 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	}
 	if wait := view.pendingSince + desktopResizeDelay - now; wait > 0 {
 		canvas.RequestFrameIn(wait)
+		return
+	}
+	// A spanned desktop needs its monitor layout sent over Display Control.
+	if view.reconnectOnResize && view.span == nil {
+		if !view.resizeReady {
+			view.resizeReady = true
+			state.postWake()
+		}
 		return
 	}
 	view.settling = false

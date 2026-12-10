@@ -19,6 +19,21 @@ type toolbarDockSlot struct {
 	tool barTool
 	box  ui.Box
 }
+
+func (tool barTool) dockHitOptions() gfx.HitOptions {
+	if tool.id == hitAppNavigation {
+		return gfx.HitOptions{Expandable: true, Expanded: tool.style == iconButtonActive}
+	}
+	return gfx.HitOptions{}
+}
+
+type toolbarDockTopGroup struct {
+	tools   []barTool
+	visible int
+	buffer  [maxBarTools]barTool
+	area    ui.Box
+	slots   []toolbarDockSlot
+}
 type toolbarDockDrop struct {
 	valid  bool
 	zone   toolbarDockZone
@@ -34,9 +49,8 @@ type toolbarDockDrag struct {
 type toolbarDockUI struct {
 	hits                    [maxBarTools]toolbarDockHit
 	count                   int
-	topSlots                []toolbarDockSlot
-	topArea                 ui.Box
-	zones                   [7]gfx.Rect
+	topLeft, topRight       toolbarDockTopGroup
+	zones                   [len(toolbarDockZones)]gfx.Rect
 	drag                    toolbarDockDrag
 	menu                    bool
 	menuTool                gfx.ID
@@ -51,9 +65,7 @@ type toolbarDockUI struct {
 	// the bottom and each side as Part-named absolute containers. The tools
 	// themselves keep the identities the window names by hand. The scratch
 	// values below are this paint's declaration.
-	topTools          []barTool
 	topOverflow       bool
-	topBuffer         [maxBarTools]barTool
 	bottomLeftWidth   float32
 	bottomRightWidth  float32
 	bottomLeft        ui.Box
@@ -98,6 +110,8 @@ func toolbarDockZoneIndex(zone toolbarDockZone) int {
 		return 4
 	case toolbarDockLeftBottom:
 		return 5
+	case toolbarDockTopLeft:
+		return 7
 	default:
 		return 6
 	}
@@ -132,16 +146,20 @@ func (state *State) registerToolbarDockTool(canvas *gfx.Canvas, tool barTool, zo
 	}
 }
 
-// toolbarDockTopTools is the top strip's tools and whether the last is the
-// overflow button. buffer holds the tools this paint.
-func (state *State) toolbarDockTopTools(buffer *[maxBarTools]barTool) ([]barTool, bool) {
-	tools := state.toolbarDockTools(toolbarDockTop, buffer)
+// Both ends share the titlebar budget and one overflow menu. Give any slots
+// unused by the shorter group to the longer one.
+func (state *State) prepareToolbarDockTop() {
+	dock := &state.toolbarDock
+	left, right := &dock.topLeft, &dock.topRight
+	left.tools = state.toolbarDockTools(toolbarDockTopLeft, &left.buffer)
+	right.tools = state.toolbarDockTools(toolbarDockTop, &right.buffer)
 	limit := state.toolbarTopLimit()
-	overflow := len(tools) > limit
-	if overflow {
-		tools = tools[:limit-1]
+	dock.topOverflow = len(left.tools)+len(right.tools) > limit
+	if dock.topOverflow {
+		limit--
 	}
-	return tools, overflow
+	left.visible = min(len(left.tools), max((limit+1)/2, limit-len(right.tools)))
+	right.visible = min(len(right.tools), limit-left.visible)
 }
 
 // declareToolbarDockTop declares the top strip in the window bar's page: one
@@ -149,12 +167,25 @@ func (state *State) toolbarDockTopTools(buffer *[maxBarTools]barTool) ([]barTool
 // bar lays the strip out with its own row, so no Frame of its own is needed;
 // paintToolbarDockTop paints the buttons into their cells once the page is laid
 // out.
-func (state *State) declareToolbarDockTop(c ui.C, probe bool) {
+func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
-	tools, overflow := state.toolbarDockTopTools(&dock.topBuffer)
+	group := &dock.topRight
+	marginLeft, marginRight := float32(10), float32(0)
+	if zone == toolbarDockTopLeft {
+		group = &dock.topLeft
+		marginLeft, marginRight = 0, 10
+	}
+	tools := group.tools[:group.visible]
+	overflow := zone == toolbarDockTop && dock.topOverflow
+	group.slots = group.slots[:0]
+	if zone == toolbarDockTopLeft && len(tools) == 0 {
+		// Anchor an empty drop target before the tabs without taking their room.
+		group.area = ui.Slot(c).Size(0, barButtonSize).Shrink(0)
+		return
+	}
 	if probe {
 		// The measuring pass only needs the same room; it paints nothing.
-		area := ui.Row(c).Shrink(0).MinWidth(barButtonSize).Height(barButtonSize).MarginSides(0, 0, 0, 10).Gap(2)
+		area := ui.Row(c).Shrink(0).MinWidth(barButtonSize).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
 		area.Children(func() {
 			for _, tool := range tools {
 				slotWidth := barButtonSize
@@ -169,8 +200,6 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool) {
 		})
 		return
 	}
-	dock.topTools, dock.topOverflow = tools, overflow
-	dock.topSlots = dock.topSlots[:0]
 	width := float32(0)
 	for i, tool := range tools {
 		if i > 0 {
@@ -191,8 +220,8 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool) {
 	if width <= 0 {
 		width = barButtonSize
 	}
-	area := ui.Row(c).Shrink(0).Width(width).Height(barButtonSize).MarginSides(0, 0, 0, 10).Gap(2)
-	dock.topArea = area
+	area := ui.Row(c).Shrink(0).Width(width).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
+	group.area = area
 	area.Children(func() {
 		for _, tool := range tools {
 			var box ui.Box
@@ -202,10 +231,12 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool) {
 			} else {
 				// Titlebar window actions must leave typing focused on the terminal.
 				entry, _ := toolbarDockIdentity(tool.id)
+				options := tool.dockHitOptions()
+				options.SkipFocus = entry.Group == toolbarWindow
 				box = state.declareIconButtonWithOptions(c, tool.id, tool.icon, tool.hint, tool.disabled, tool.style, 16,
-					gfx.HitOptions{SkipFocus: entry.Group == toolbarWindow}).Size(barButtonSize, barButtonSize).Shrink(0)
+					options).Size(barButtonSize, barButtonSize).Shrink(0)
 			}
-			dock.topSlots = append(dock.topSlots, toolbarDockSlot{tool, box})
+			group.slots = append(group.slots, toolbarDockSlot{tool, box})
 			if tool.id == hitAIToggle {
 				state.chrome.bar.assistant = box
 			}
@@ -213,9 +244,9 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool) {
 				state.chrome.bar.transfers = box
 			}
 		}
-		if dock.topOverflow {
+		if overflow {
 			box := state.barButton(c, false, hitToolbarDockMore, iconEllipsis, state.messages.Toolbars.More)
-			dock.topSlots = append(dock.topSlots, toolbarDockSlot{barTool{id: hitToolbarDockMore}, box})
+			group.slots = append(group.slots, toolbarDockSlot{barTool{id: hitToolbarDockMore}, box})
 		}
 	})
 }
@@ -237,11 +268,13 @@ func (state *State) toolbarTopLatencyWidth(canvas *gfx.Canvas, defaultWidth floa
 	return max(defaultWidth, textWidth+14)
 }
 
-func (state *State) paintToolbarDockTop(canvas *gfx.Canvas) {
+func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTopGroup, zone toolbarDockZone) {
 	dock := &state.toolbarDock
-	dock.zones[0] = dock.topArea.Rect()
-	dock.zones[0].Y, dock.zones[0].Height = 0, windowBarHeight
-	for _, slot := range dock.topSlots {
+	bounds := group.area.Rect()
+	bounds.Y, bounds.Height = 0, windowBarHeight
+	bounds.Width = max(bounds.Width, barButtonSize)
+	dock.zones[toolbarDockZoneIndex(zone)] = bounds
+	for _, slot := range group.slots {
 		if slot.tool.id == hitToolbarDockMore {
 			if event, ok := canvas.PointerOn(hitToolbarDockMore); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
 				dock.menu, dock.overflow, dock.menuAt = true, true, gfx.Point{X: event.X, Y: windowBarHeight}
@@ -259,7 +292,7 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas) {
 		if tool.disabled {
 			canvas.Block(bounds)
 		}
-		state.registerToolbarDockTool(canvas, tool, toolbarDockTop, bounds)
+		state.registerToolbarDockTool(canvas, tool, zone, bounds)
 	}
 }
 
@@ -611,7 +644,7 @@ func (state *State) paintToolbarDockBottomGroup(canvas *gfx.Canvas, tools []barT
 				continue
 			}
 		} else {
-			state.paintIconButtonSized(canvas, tool.id, tool.icon, rect, tool.hint, tool.disabled, tool.style, state.windowFrameColor(), metrics.iconSize)
+			state.paintIconButtonWithOptions(canvas, tool.id, tool.icon, rect, tool.hint, tool.disabled, tool.style, state.windowFrameColor(), metrics.iconSize, tool.dockHitOptions())
 		}
 		state.registerToolbarDockTool(canvas, tool, zone, clipped)
 	}
@@ -770,7 +803,7 @@ func (state *State) paintToolbarDockSideGroup(canvas *gfx.Canvas, tools []barToo
 				continue
 			}
 		} else {
-			state.paintIconButtonSized(canvas, tool.id, tool.icon, tool.rect, tool.hint, tool.disabled, tool.style, background, metrics.iconSize)
+			state.paintIconButtonWithOptions(canvas, tool.id, tool.icon, tool.rect, tool.hint, tool.disabled, tool.style, background, metrics.iconSize, tool.dockHitOptions())
 		}
 		state.registerToolbarDockTool(canvas, tool, zone, clipped)
 		if tool.id == hitWorkspacePaneTools {
@@ -780,7 +813,7 @@ func (state *State) paintToolbarDockSideGroup(canvas *gfx.Canvas, tools []barToo
 	canvas.Unclip()
 }
 
-func (state *State) toolbarDockDropZones() [7]gfx.Rect {
+func (state *State) toolbarDockDropZones() [len(toolbarDockZones)]gfx.Rect {
 	zones := state.toolbarDock.zones
 	if zones[3].Height == 0 {
 		zones[3], zones[6] = toolbarDockBottomZones(state.toolbarDockBottomBounds(state.viewport, true))
@@ -888,7 +921,8 @@ func (state *State) toolbarDockPointer(event gfx.PointerEvent) gfx.EventResult {
 				continue
 			}
 			if event.Button == gfx.PointerButtonSecondary {
-				dock.menu, dock.overflow, dock.menuTool, dock.menuAt = true, false, hit.tool.id, gfx.Point{X: event.X, Y: event.Y}
+				// The native caption buttons take presses even through a painted menu.
+				dock.menu, dock.overflow, dock.menuTool, dock.menuAt = true, false, hit.tool.id, gfx.Point{X: event.X, Y: max(event.Y, windowBarHeight)}
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
 			if event.Button == gfx.PointerButtonPrimary {
@@ -959,8 +993,9 @@ func (state *State) toolbarDockKey(event gfx.KeyEvent) gfx.EventResult {
 			}
 			var buffer [maxBarTools]barTool
 			tools := state.toolbarDockTools(hit.zone, &buffer)
-			if hit.zone == toolbarDockTop && len(tools) > state.toolbarTopLimit() {
-				tools = tools[:state.toolbarTopLimit()-1]
+			if hit.zone == toolbarDockTop || hit.zone == toolbarDockTopLeft {
+				tools = append(buffer[:0], dock.topLeft.tools[:dock.topLeft.visible]...)
+				tools = append(tools, dock.topRight.tools[:dock.topRight.visible]...)
 			}
 			vertical := toolbarDockVertical(hit.zone)
 			if vertical {

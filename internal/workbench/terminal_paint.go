@@ -17,6 +17,15 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
+	var phase components.SpinnerPhase
+	if !canvas.ReduceMotion() {
+		phase = components.SpinnerPhase(canvas.Now() / spinnerStep)
+		canvas.RequestFrameIn(spinnerStep)
+	}
+	components.PaintSpinner(canvas, theme, bounds, phase)
+}
+
 // barTool is one icon button on the right of an active pane's bar.
 type barTool struct {
 	id       gfx.ID
@@ -60,15 +69,14 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	t := session.term
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
+	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
 		state.paintFindBarSlots(canvas, session, t.paintFind)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
-			phase := components.SpinnerPhase(canvas.Now() / spinnerStep)
-			components.PaintSpinner(canvas, state.Theme(), t.paintSpinner.Rect(), phase)
-			canvas.RequestFrameIn(spinnerStep)
+			paintBusySpinner(canvas, state.Theme(), t.paintSpinner.Rect())
 		case !t.paintInactive:
 			// Only the active pane declares the status-light slot. Calling Rect on
 			// the empty box used by an inactive pane would dereference nil.
@@ -446,8 +454,16 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 // belongs to, not whichever pane has the keyboard; a press on it is a hit of its
 // own, so it neither switches panes nor starts a pane drag.
 func (state *State) declarePaneBarClose(c ui.C, session *Session) {
-	state.declareIconButtonWithOptions(c, hitPaneBarCloseList.At(int(session.ID)), iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
-		Size(barToolSize, barToolSize).MarginSides(0, 0, 0, 6)
+	state.declarePaneBarCloseButton(c, hitPaneBarCloseList.At(int(session.ID)))
+}
+
+func (state *State) declareEmptyPaneBarClose(c ui.C, id layoutcore.PaneID) {
+	state.declarePaneBarCloseButton(c, hitEmptyPaneBarCloseList.At(int(id)))
+}
+
+func (state *State) declarePaneBarCloseButton(c ui.C, id gfx.ID) {
+	state.declareIconButtonWithOptions(c, id, iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
+		Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 }
 
 // paintGrid draws a session's character grid: for each row its background

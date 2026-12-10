@@ -247,3 +247,38 @@ func TestPasswordDialogEnterSubmitsTheChosenCredential(t *testing.T) {
 		t.Fatalf("submitted answers = %v, want [[pw-deploy]]", fake.answers)
 	}
 }
+
+// A server may accept one factor and ask the next through a method whose
+// attempt and round both start again at 1. The question that follows must be
+// asked, even though it looks like the one just answered.
+func TestAPromptAfterAPartialSuccessIsAskedAgain(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	first := func(status *sshconn.Status) {
+		status.Phase, status.Attempt, status.Round = sshconn.PhasePasswordPrompt, 1, 1
+		status.Questions = []sshconn.Question{{Secret: true}}
+		status.Endpoint = sshconn.Endpoint{Host: "prod.example.com", Port: 22, User: "deploy"}
+	}
+	fake.set(first)
+	state.Wake()
+	if state.modal != modalPassword {
+		t.Fatalf("the password question was not asked: modal %d", state.modal)
+	}
+	typeInto(state, hitPasswordField, "first-factor")
+	state.Click(hitPasswordSubmit)
+
+	// The accepted factor advances the server, and the next one is asked in a
+	// new exchange: same endpoint, same attempt, same first round.
+	fake.set(func(status *sshconn.Status) {
+		first(status)
+		status.Questions = []sshconn.Question{{Text: "Option> ", Secret: false}}
+	})
+	state.Wake()
+	if state.modal != modalPassword {
+		t.Fatalf("the second factor was skipped: modal %d", state.modal)
+	}
+	if _, texts := paintedTexts(state); !contains(texts, "Option>") {
+		t.Fatalf("the second factor's question was not painted: %q", texts)
+	}
+}
