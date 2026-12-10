@@ -2322,6 +2322,7 @@ var englishTools = ToolsMessages{
 	ZoomReset:                  "Reset terminal text size",
 	StatusFontSizeFmt:          "Terminal font size %d.",
 	PaddingRow:                 "Terminal padding",
+	TerminalBottomRows:         "Rows to leave below local and Linux SSH terminals",
 	PaddingCompact:             "Compact",
 	PaddingNormal:              "Normal",
 	PaddingRoomy:               "Roomy",

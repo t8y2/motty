@@ -1575,6 +1575,11 @@ func (state *State) setSessionSystem(session *Session, system sshconn.RemoteSyst
 			}
 		}
 	}
+	// Identification may arrive after the shell opens, including for other
+	// tabs already connected to the same saved host.
+	if state.terminalBottomRows > 0 {
+		state.fitTerminals()
+	}
 	state.save()
 }
 
