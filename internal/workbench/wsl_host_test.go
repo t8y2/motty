@@ -128,7 +128,7 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 		return localshell.WSLChoices([]string{"Ubuntu", "Debian"})
 	}
 	state.openHostDialog()
-	base := app.Config{Width: 960, Height: 720, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer, OnKey: state.Key}
+	base := app.Config{Width: 960, Height: 1000, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer, OnKey: state.Key}
 	view, err := headless.Open(state.WindowConfig(base), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)

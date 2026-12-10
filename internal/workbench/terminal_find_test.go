@@ -434,7 +434,7 @@ func TestPaintingAnUnchangedTerminalFindAllocatesNothing(t *testing.T) {
 	}
 	paint()
 	paint()
-	if allocations := testing.AllocsPerRun(50, paint); allocations != 0 {
+	if allocations := steadyAllocs(paint); allocations != 0 {
 		t.Fatalf("painting unchanged find allocates %v times", allocations)
 	}
 	if _, scheduled := canvas.NextFrame(); scheduled {
