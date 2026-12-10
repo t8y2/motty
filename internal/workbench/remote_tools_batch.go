@@ -512,6 +512,14 @@ func (state *State) confirmBatchRemoveResources() {
 		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
 		return
 	}
+	if state.remote.tab == remoteImages {
+		for _, resource := range targets {
+			if resource.InUse {
+				state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				return
+			}
+		}
+	}
 	names := make([]string, 0, len(targets))
 	for _, r := range targets {
 		label := r.Key

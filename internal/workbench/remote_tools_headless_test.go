@@ -61,8 +61,8 @@ func TestRemoteToolsPrototypeHeadlessScreenshots(t *testing.T) {
 	}
 	composeGroups := remotetools.BuildComposeGroups(composeProjects, containers)
 	images := []remotetools.Resource{
-		{Key: "registry.internal/shop/api:v2.14.3", Cells: []string{"registry.internal/shop/api:v2.14.3", "4d1f9b3a2e11", "186 MB", "2 weeks ago"}},
-		{Key: "postgres:16-alpine", Cells: []string{"postgres:16-alpine", "88a1c3f90b22", "244 MB", "3 weeks ago"}},
+		{Key: "registry.internal/shop/api:v2.14.3", Cells: []string{"registry.internal/shop/api:v2.14.3", "4d1f9b3a2e11", "186 MB", "2 weeks ago"}, InUse: true},
+		{Key: "postgres:16-alpine", Cells: []string{"postgres:16-alpine", "88a1c3f90b22", "244 MB", "3 weeks ago"}, InUse: true},
 		{Key: "a7c9e1d20011", Cells: []string{"<none>:<none>", "a7c9e1d20011", "412 MB", "9 days ago"}, Dangling: true},
 		{Key: "f4b8c2a10022", Cells: []string{"<none>:<none>", "f4b8c2a10022", "230 MB", "18 days ago"}, Dangling: true},
 		{Key: "nginx:1.27-alpine", Cells: []string{"nginx:1.27-alpine", "7766554433bb", "47.2 MB", "1 week ago"}},
