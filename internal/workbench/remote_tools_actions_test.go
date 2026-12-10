@@ -83,9 +83,9 @@ func TestRemoteDanglingImageFilterAndPrune(t *testing.T) {
 		switch {
 		case strings.Contains(command, "docker images"):
 			if pruned {
-				return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago\n"), nil
+				return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago|1\n"), nil
 			}
-			return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago\na7c9e1d20011|<none>:<none>|412MB|9 days ago\nf4b8c2a10022|<none>:<none>|230MB|18 days ago\n"), nil
+			return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago|1\na7c9e1d20011|<none>:<none>|412MB|9 days ago|0\nf4b8c2a10022|<none>:<none>|230MB|18 days ago|0\n"), nil
 		case strings.Contains(command, "docker image prune -f"):
 			pruned = true
 			return []byte("Total reclaimed space: 642MB\n"), nil

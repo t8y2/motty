@@ -9,11 +9,12 @@ import (
 	"sync"
 	"time"
 
+	"motty/internal/remotetools"
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/remotetools"
-	"motty/internal/sshconn"
 )
 
 // Remote tools: the server's processes and Docker containers in one dialog.
@@ -354,6 +355,7 @@ type remoteRow struct {
 	service       string  // compose service name for child badge
 	shortID       string  // short 8-char container ID for inline display
 	dangling      bool    // untagged <none>:<none> image
+	inUse         bool    // a container uses this image
 	containerName string  // owning container name for process scope badge
 	cpuPercent    float64 // numeric CPU% for warning highlight
 	memberCount   int     // compose group total member count
@@ -995,6 +997,10 @@ func (state *State) removeSelectedResource() {
 	resource, found := state.selectedResource()
 	if !found {
 		view.status, view.failed = m.RemoteNeedSelection, true
+		return
+	}
+	if resource.InUse {
+		view.status, view.failed = m.RemoteImageInUseRemove, true
 		return
 	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
@@ -1696,8 +1702,20 @@ func (state *State) rebuildRemoteRows() {
 			if view.tab == remoteImages && view.imageFilter == imageFilterDangling && !resource.Dangling {
 				continue
 			}
-			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling}
-			copy(row.cells[:], resource.Cells)
+			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling, inUse: resource.InUse}
+			if view.tab == remoteImages {
+				// The usage cell the listing does not carry comes after the
+				// age. Its text is the badge's label, so search and assistive
+				// reading see the state.
+				copy(row.cells[:], resource.Cells)
+				if resource.InUse {
+					row.cells[4] = state.messages.Tools.RemoteColInUse
+				} else {
+					row.cells[4] = state.messages.Tools.RemoteUnused
+				}
+			} else {
+				copy(row.cells[:], resource.Cells)
+			}
 			view.rows = append(view.rows, row)
 		}
 		state.filterRemoteRows()
@@ -1876,7 +1894,13 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 				add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
 				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 			default:
-				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+				removeDisabled := false
+				if view.tab == remoteImages {
+					for _, resource := range state.checkedResources() {
+						removeDisabled = removeDisabled || resource.InUse
+					}
+				}
+				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive, Disabled: removeDisabled})
 			}
 			for i := 1; i < count; i++ {
 				actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
@@ -1922,7 +1946,13 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		} else {
 			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonOutline})
 		}
-		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+		removeDisabled := false
+		if view.tab == remoteImages {
+			if resource, ok := state.selectedResource(); ok {
+				removeDisabled = resource.InUse
+			}
+		}
+		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive, Disabled: removeDisabled})
 	} else if view.tab == remoteContainers {
 		container, selected := state.selectedContainer()
 		add(components.ButtonAction{ID: hitRemoteContainerDetails, Label: m.RemoteContainerDetails, Variant: components.ButtonOutline, Disabled: !selected})
