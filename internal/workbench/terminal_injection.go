@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -236,8 +237,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	prober, ok := session.conn.(interface {
-		ProbeShell(context.Context) (string, shellkind.Kind)
+		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
 		UploadIntegration(context.Context, string, string, string) (string, error)
+		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
 		return
@@ -257,11 +259,26 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		path, kind := prober.ProbeShell(ctx)
+		path, kind, probeErr := prober.ProbeShellResult(ctx)
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
 			return prober.UploadIntegration(ctx, path, token, directory)
 		})
+		// The uploaded integration needs a command session. A bastion that permits
+		// only the interactive shell refuses it (or the host is kept to that
+		// session), so the folder hook is typed into the pty instead, which needs
+		// no second channel. A shell the probe reached but the upload does not
+		// cover (anything but Bash/Zsh) is left unintegrated: its own syntax is
+		// not what the pty line installs.
+		if probe.line == "" {
+			fallback := probeErr != nil ||
+				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
+			if fallback {
+				if line, ok := prober.PtyShellIntegration(token, directory); ok {
+					probe = shellProbe{kind: shellkind.POSIX, line: line}
+				}
+			}
+		}
 		result <- probe
 		if state.options.Invalidate != nil {
 			state.options.Invalidate()
