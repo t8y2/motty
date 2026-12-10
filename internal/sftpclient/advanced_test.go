@@ -393,6 +393,8 @@ type asideRemote struct {
 	failInto string
 	// failRestore makes moving the old file back fail too.
 	failRestore bool
+	// refusal, when set, is the error those failing renames answer with.
+	refusal error
 }
 
 func (remote *asideRemote) PosixRename(string, string) error {
@@ -408,6 +410,9 @@ func (remote *asideRemote) Rename(oldPath, newPath string) error {
 		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
 	}
 	if newPath == remote.failInto && (oldPath == ".part" || remote.failRestore) {
+		if remote.refusal != nil {
+			return remote.refusal
+		}
 		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
 	}
 	delete(remote.files, oldPath)
@@ -449,6 +454,90 @@ func TestRemoteReplacementWithoutAtomicRenameKeepsOldFileUntilReplaced(t *testin
 	}
 	if err == nil || kept == "" || !strings.Contains(err.Error(), kept) || stuck.files[".part"] != "new" {
 		t.Fatalf("unrestorable replacement: err = %v, files = %v", err, stuck.files)
+	}
+}
+
+// advertisedAsideRemote advertises posix-rename and answers it with code.
+type advertisedAsideRemote struct {
+	*asideRemote
+	code uint32
+}
+
+func (remote *advertisedAsideRemote) HasExtension(name string) (string, bool) {
+	return "1", name == posixRenameExtension
+}
+
+func (remote *advertisedAsideRemote) PosixRename(string, string) error {
+	return &sftp.StatusError{Code: remote.code}
+}
+
+// A document save on a server that advertises posix-rename but answers that it
+// does not support it still saves, by the aside renames: that answer means the
+// server touched neither file. Any other refusal is reported and leaves both
+// files as they were.
+func TestDocumentCommitFallsBackOnlyWhenPosixRenameIsUnsupported(t *testing.T) {
+	unsupported := &advertisedAsideRemote{
+		asideRemote: &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}},
+		code:        uint32(sftp.ErrSSHFxOpUnsupported),
+	}
+	if err := commitDocument(unsupported, ".part", "final"); err != nil {
+		t.Fatalf("save on a server without posix-rename support = %v", err)
+	}
+	if len(unsupported.files) != 1 || unsupported.files["final"] != "new" {
+		t.Fatalf("after the fallback files = %v", unsupported.files)
+	}
+
+	refused := &advertisedAsideRemote{
+		asideRemote: &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}},
+		code:        uint32(sftp.ErrSSHFxFailure),
+	}
+	if err := commitDocument(refused, ".part", "final"); err == nil {
+		t.Fatal("a refused posix-rename reported success")
+	}
+	if len(refused.files) != 2 || refused.files["final"] != "old" || refused.files[".part"] != "new" {
+		t.Fatalf("a refused posix-rename moved files: %v", refused.files)
+	}
+}
+
+// A document save that moves the original aside only ever answers with a
+// permission error, which lets the caller write the file in place, while the
+// original is still at its own name. Once the original is only under its aside
+// name, the answer names that file and is no permission error, so nothing
+// writes in place over a name that has no file. An original deleted since the
+// revision check is a change, and the save does not bring the file back.
+func TestDocumentAsideReplacementNeverHidesTheOriginal(t *testing.T) {
+	files := func() map[string]string { return map[string]string{".part": "new", "final": "old"} }
+
+	restored := &asideRemote{traversalRemote: &traversalRemote{}, files: files(), failInto: "final", refusal: os.ErrPermission}
+	err := replaceDocumentAside(restored, ".part", "final", nil)
+	if !errors.Is(err, os.ErrPermission) || restored.files["final"] != "old" || restored.files[".part"] != "new" || len(restored.files) != 2 {
+		t.Fatalf("restored replacement: err = %v, files = %v", err, restored.files)
+	}
+
+	stuck := &asideRemote{traversalRemote: &traversalRemote{}, files: files(), failInto: "final", failRestore: true, refusal: os.ErrPermission}
+	err = replaceDocumentAside(stuck, ".part", "final", nil)
+	var kept string
+	for name, content := range stuck.files {
+		if content == "old" {
+			kept = name
+		}
+	}
+	if err == nil || errors.Is(err, os.ErrPermission) || kept == "" || !strings.Contains(err.Error(), kept) {
+		t.Fatalf("unrestorable replacement: err = %v, files = %v", err, stuck.files)
+	}
+	// The new content stays too, and the error says where, so the save that
+	// staged it does not remove it.
+	if !errors.Is(err, errDocumentStagedKept) || !strings.Contains(err.Error(), ".part") || stuck.files[".part"] != "new" {
+		t.Fatalf("unrestorable replacement must keep the new content: err = %v, files = %v", err, stuck.files)
+	}
+
+	deleted := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new"}}
+	err = replaceDocumentAside(deleted, ".part", "final", nil)
+	if !errors.Is(err, ErrRemoteChanged) {
+		t.Fatalf("a deleted original = %v, want ErrRemoteChanged", err)
+	}
+	if _, recreated := deleted.files["final"]; recreated {
+		t.Fatalf("the save brought a deleted file back: %v", deleted.files)
 	}
 }
 

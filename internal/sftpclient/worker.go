@@ -5371,9 +5371,7 @@ func commitRemote(client transferRemote, partial, final string, finalExists bool
 // is the cost of a server that cannot replace atomically. atomicErr is the
 // posix-rename refusal that led here, if any, kept for the error report.
 func replaceRemoteAside(client transferRemote, partial, final string, atomicErr error) error {
-	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
-	aside := path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
+	aside := remoteAsideName(final)
 	if err := client.Rename(final, aside); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// The destination went away since it was checked: nothing to keep.
@@ -5391,6 +5389,13 @@ func replaceRemoteAside(client transferRemote, partial, final string, atomicErr 
 	// clutter; the replacement itself succeeded.
 	_ = client.Remove(aside)
 	return nil
+}
+
+// remoteAsideName is a fresh hidden sibling name to move final aside to.
+func remoteAsideName(final string) string {
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	return path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
 }
 
 // supportsPosixRename reports whether the server announced the OpenSSH

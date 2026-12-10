@@ -437,6 +437,14 @@ func (remote *workbenchSFTPRemote) Close() error {
 	return nil
 }
 
+// isClosed reports whether Close has run. Close may run on another goroutine,
+// such as a worker's detached close, so the flag is read under the lock.
+func (remote *workbenchSFTPRemote) isClosed() bool {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	return remote.closed
+}
+
 // Share lets a document pool serve this backend to many documents at once, as
 // the real SFTP backend does: a lease closes without closing the fixture, and
 // the fixture closes with the last one.

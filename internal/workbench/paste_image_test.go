@@ -78,7 +78,7 @@ func TestPastingAnImageUploadsItAndTypesItsPath(t *testing.T) {
 	if string(content) != string(pastedPNG) {
 		t.Fatalf("uploaded %q to %s", content, name)
 	}
-	if !remote.closed {
+	if !remote.isClosed() {
 		t.Fatal("the file client of the upload was left open")
 	}
 	session, _ := state.sessionByIDPointer(state.activeSessionID)

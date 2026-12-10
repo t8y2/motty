@@ -966,6 +966,19 @@ func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
 	// The first pane's shell, which the split's own output must not disturb.
 	first := state.sessions[0].term.shell.(*fakeShell)
 	secondShell := second.shell(t)
+	// The detector slows parsing by about an order of magnitude, so one slice
+	// alone can outlast the budget. A budget grown by the same factor lets the
+	// first pane parse several slices again; the flood needs no growing, as
+	// the slower parse gets through no more of it in the longer window.
+	budget := pumpBudget
+	if raceDetector {
+		budget *= 10
+	}
+	for i := range state.sessions {
+		if term := state.sessions[i].term; term != nil {
+			term.pumpBudget = budget
+		}
+	}
 	// More than the first pane can parse in its whole budget, so the window it
 	// opens is spent by the time the second pane is pumped.
 	flood := floodOutput(4 << 20)

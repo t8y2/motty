@@ -317,10 +317,8 @@ type remoteCellStyle struct {
 	mono  bool
 }
 
-// declareRemoteTableRow declares one visible row: its checkbox, optional tree
-// toggle, custom-drawn canvas cells at the fitted column widths, inline quick
-// actions (in standalone window), selection/hover surface, and context menu.
 // remoteRowCellsDraw returns the painter bound to table row index, made once.
+// rebuildRemoteRows lets go of the painters past the rows it keeps.
 func (state *State) remoteRowCellsDraw(index int) func(*ui.DrawContext) {
 	view := &state.remote
 	for len(view.rowDraws) <= index {
@@ -330,6 +328,9 @@ func (state *State) remoteRowCellsDraw(index int) func(*ui.DrawContext) {
 	return view.rowDraws[index]
 }
 
+// declareRemoteTableRow declares one visible row: its checkbox, optional tree
+// toggle, custom-drawn canvas cells at the fitted column widths, inline quick
+// actions (in standalone window), selection/hover surface, and context menu.
 func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	view, theme := &state.remote, state.Theme()
 	if row.Index < 0 || row.Index >= len(view.rows) {
