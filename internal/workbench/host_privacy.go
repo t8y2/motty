@@ -249,9 +249,9 @@ func (state *State) hostPrivacyTargetWidth(canvas *gfx.Canvas, host Host, style 
 	case state.hostPrivacy.userHidden() && state.hostPrivacy.addressHidden():
 		return min(prefixWidth+hostPrivacyMaskedWidth(canvas, account+endpoint, style, remaining), available)
 	case state.hostPrivacy.userHidden():
-		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining)
-		endpointWidth := hostPrivacyVisibleWidth(canvas, endpoint, style, max(remaining-accountWidth, 0))
-		return min(prefixWidth+accountWidth+endpointWidth, available)
+		endpointWidth := hostPrivacyVisibleWidth(canvas, endpoint, style, remaining)
+		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining-endpointWidth)
+		return prefixWidth + accountWidth + endpointWidth
 	case state.hostPrivacy.addressHidden():
 		accountWidth := hostPrivacyVisibleWidth(canvas, account, style, remaining)
 		endpointWidth := hostPrivacyMaskedWidth(canvas, endpoint, style, max(remaining-accountWidth, 0))
@@ -287,7 +287,9 @@ func (state *State) paintHostPrivacyTarget(canvas *gfx.Canvas, bounds gfx.Rect, 
 	case state.hostPrivacy.userHidden() && state.hostPrivacy.addressHidden():
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: remaining, Height: bounds.Height}, account+endpoint, style)
 	case state.hostPrivacy.userHidden():
-		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining)
+		// Leave room for the visible address before sizing the blurred account.
+		endpointWidth := hostPrivacyVisibleWidth(canvas, endpoint, style, remaining)
+		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining-endpointWidth)
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: accountWidth, Height: bounds.Height}, account, style)
 		x += accountWidth
 		if x < bounds.X+bounds.Width {
