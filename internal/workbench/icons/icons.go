@@ -95,6 +95,44 @@ var AiAntigravity = gfx.Icon{
 	},
 }
 
+// ai-cursor is Cursor's mark, filled with the draw tint (Stroke zero) like the
+// other monochrome brand glyphs; it is taller than it is wide.
+var AiCursor = gfx.Icon{
+	ViewBox:    466.73,
+	ViewHeight: 532.09,
+	Stroke:     0.0,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(457.43, 125.94),
+		gfx.LineTo(244.42, 2.96),
+		gfx.CubicTo(237.58, -0.99, 229.14, -0.99, 222.30, 2.96),
+		gfx.LineTo(9.3, 125.94),
+		gfx.CubicTo(3.55, 129.26, 0, 135.40, 0, 142.05),
+		gfx.LineTo(0, 390.04),
+		gfx.CubicTo(0, 396.69, 3.55, 402.83, 9.3, 406.15),
+		gfx.LineTo(222.31, 529.13),
+		gfx.CubicTo(229.15, 533.08, 237.59, 533.08, 244.43, 529.13),
+		gfx.LineTo(457.44, 406.15),
+		gfx.CubicTo(463.19, 402.83, 466.74, 396.69, 466.74, 390.04),
+		gfx.LineTo(466.74, 142.05),
+		gfx.CubicTo(466.74, 135.40, 463.19, 129.26, 457.44, 125.94),
+		gfx.LineTo(457.43, 125.94),
+		gfx.ClosePath(),
+		gfx.MoveTo(444.05, 151.99),
+		gfx.LineTo(238.42, 508.15),
+		gfx.CubicTo(237.03, 510.55, 233.36, 509.57, 233.36, 506.79),
+		gfx.LineTo(233.36, 273.58),
+		gfx.CubicTo(233.36, 268.92, 230.87, 264.61, 226.83, 262.27),
+		gfx.LineTo(24.87, 145.67),
+		gfx.CubicTo(22.47, 144.28, 23.45, 140.61, 26.23, 140.61),
+		gfx.LineTo(437.49, 140.61),
+		gfx.CubicTo(443.33, 140.61, 446.98, 146.94, 444.06, 152.00),
+		gfx.LineTo(444.05, 152.00),
+		gfx.ClosePath(),
+	},
+}
+
 // ai-claude is a compiled vector icon.
 var AiClaude = gfx.Icon{
 	ViewBox: 24.0,
