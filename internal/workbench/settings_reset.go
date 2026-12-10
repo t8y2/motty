@@ -59,7 +59,7 @@ var (
 		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
-		"output_log_timestamp",
+		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",

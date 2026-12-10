@@ -2322,6 +2322,7 @@ var chineseTools = ToolsMessages{
 	ZoomReset:                  "恢复终端文字大小",
 	StatusFontSizeFmt:          "终端字号 %d。",
 	PaddingRow:                 "终端边距",
+	TerminalBottomRows:         "本机与 Linux SSH 底部保留行数",
 	PaddingCompact:             "紧凑",
 	PaddingNormal:              "标准",
 	PaddingRoomy:               "宽松",

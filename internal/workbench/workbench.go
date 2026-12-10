@@ -1180,8 +1180,9 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies sectionBodies
-	terminalPad   terminalPad
+	sectionBodies      sectionBodies
+	terminalPad        terminalPad
+	terminalBottomRows int
 	// terminalGutter is the per-line number/time strip; wallClock overrides the
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
