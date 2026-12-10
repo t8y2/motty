@@ -452,6 +452,7 @@ type ToolsMessages struct {
 	ImportPickerFmt              string // the client's name
 	ImportFolderPickerFmt        string // the client's name; it keeps sessions in a folder
 	ImportConfigFolderPickerFmt  string // the client's name; it keeps its data in a folder
+	ImportFolderEntryFmt         string // a client's sessions folder, as the chooser's second entry for it
 	ImportCanceled               string
 	ImportFailedFmt              string
 	ImportSummaryFmt             string // hosts, client, duplicates
