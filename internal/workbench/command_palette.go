@@ -211,6 +211,7 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}
 	if full {
+		palette.add(messages.QuickConnect, hitQuickConnect)
 		palette.add(messages.NewHost, hitAddHost)
 		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)

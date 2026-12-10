@@ -34,3 +34,10 @@ func defaultSelectAllChord() keymap.Chord {
 func defaultAssistantChord() keymap.Chord {
 	return keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'a'}
 }
+
+// defaultQuickConnectChord is Command+Shift+O. Command+Shift+Q is the system's
+// Log Out and never reaches an application, so the default takes O for open
+// instead, which is clear of Motty's defaults and the menu bar.
+func defaultQuickConnectChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'o'}
+}

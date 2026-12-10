@@ -46,6 +46,7 @@ var (
 	hitWindowLocalTerminal     = tree.ID(shellHits, "window-local-terminal")
 	hitSearch                  = tree.ID(shellHits, "search")
 	hitConnect                 = tree.ID(shellHits, "connect")
+	hitQuickConnect            = tree.ID(shellHits, "quick-connect")
 	hitAddHost                 = tree.ID(shellHits, "add-host")
 	hitNewHostGroup            = tree.ID(shellHits, "new-host-group")
 	hitHostsLocalTerminal      = tree.ID(shellHits, "hosts-local-terminal")
@@ -763,6 +764,7 @@ type State struct {
 	hostGroupEditor       text.Editor
 	groupActions          hostGroupActions
 	tabRename             tabRename
+	quickConnect          quickConnectDialog
 	tabInline             tabInline
 	// hostsSearchFocusDone records that the first paint of this window has
 	// decided where the keyboard goes; an empty window hands it to the hosts
@@ -1966,6 +1968,15 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitTabRenameField {
 			return &state.tabRename.editor
 		}
+	case modalQuickConnect:
+		switch hit {
+		case hitQuickConnectAddress:
+			return &state.quickConnect.address
+		case hitQuickConnectUser:
+			return &state.quickConnect.user
+		case hitQuickConnectPort:
+			return &state.quickConnect.port
+		}
 	case modalDesktopResolution:
 		if hit == hitDesktopResolutionField {
 			return &state.desktopResolution.editor
@@ -2273,6 +2284,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalRenameTab:
 		state.clickTabRenameDialog(id)
+		return
+	case modalQuickConnect:
+		state.clickQuickConnect(id)
 		return
 	case modalLocalStartupCommand:
 		state.clickLocalStartupCommandDialog(id)
@@ -2611,6 +2625,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.save()
 	case id == hitConnect:
 		state.connectTyped()
+	case id == hitQuickConnect:
+		state.openQuickConnect()
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openHostDialog()
 	case id == hitNewHostGroup || id == hitHostsPanelNewGroup:
@@ -3973,6 +3989,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.tabRenameKey(event); handled {
+		return result
+	}
+	if result, handled := state.quickConnectKey(event); handled {
 		return result
 	}
 	if result, handled := state.closeTabsKey(event); handled {

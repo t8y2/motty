@@ -31,6 +31,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.ShortcutTerminalFolder
 	case shortcutLocalTerminal:
 		return messages.ShortcutLocalTerminal
+	case shortcutQuickConnect:
+		return messages.ShortcutQuickConnect
 	case shortcutCloseTab:
 		return messages.ShortcutCloseTab
 	case shortcutNextTab:

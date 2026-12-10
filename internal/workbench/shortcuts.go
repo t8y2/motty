@@ -26,6 +26,7 @@ const (
 	shortcutDuplicateTab
 	shortcutTerminalFolder
 	shortcutLocalTerminal
+	shortcutQuickConnect
 	shortcutDuplicateTerminal
 	shortcutCloseTab
 	shortcutNextTab
@@ -95,6 +96,7 @@ var (
 	// Control+Shift+V (or Shift+Insert). A seam so tests pin both behaviours on one
 	// machine.
 	terminalPastesOnCtrlV = defaultTerminalPastesOnCtrlV
+	quickConnectChord     = defaultQuickConnectChord
 )
 
 func defaultShortcuts() shortcutMap {
@@ -113,6 +115,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutDuplicateTab, keymap.Chord{Modifiers: primary | gfx.ModifierAlt | gfx.ModifierShift, Char: 'd'})
 	shortcuts.chords.Set(shortcutTerminalFolder, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'r'})
 	shortcuts.chords.Set(shortcutLocalTerminal, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 't'})
+	shortcuts.chords.Set(shortcutQuickConnect, quickConnectChord())
 	shortcuts.chords.Set(shortcutDuplicateTerminal, keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Char: 't'})
 	shortcuts.chords.Set(shortcutCloseTab, keymap.Chord{Modifiers: primary, Char: 'w'})
 	// Control+Tab is how browsers, VS Code and Windows Terminal switch tabs on
@@ -420,6 +423,8 @@ func (action shortcutAction) String() string {
 		return "terminal_folder"
 	case shortcutLocalTerminal:
 		return "local_terminal"
+	case shortcutQuickConnect:
+		return "quick_connect"
 	case shortcutCloseTab:
 		return "close_tab"
 	case shortcutNextTab:
@@ -1053,6 +1058,9 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutLocalTerminal:
 		state.openLocalTerminal()
 		result.Focus = state.activeTerminalFocusHit()
+	case shortcutQuickConnect:
+		state.openQuickConnect()
+		result.Focus = hitQuickConnectAddress
 	case shortcutCloseTab:
 		state.closeActivePaneOrTab()
 	case shortcutNextTab:

@@ -184,7 +184,7 @@ func (state *State) leaveClosedTerminalOnly() {
 // their keys reach the terminal.
 func shortcutInTerminalOnly(action shortcutAction) bool {
 	switch action {
-	case shortcutSFTP, shortcutHostsPanel, shortcutSnippetPicker:
+	case shortcutSFTP, shortcutHostsPanel, shortcutSnippetPicker, shortcutQuickConnect:
 		return false
 	}
 	return true
