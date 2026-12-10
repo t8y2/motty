@@ -513,3 +513,63 @@ func TestADeferredFindAsksForTheFrameThatCatchesUp(t *testing.T) {
 		t.Fatalf("deferred find scheduled frame delay=%v ok=%t, want within %v", delay, ok, terminalFindRefreshInterval)
 	}
 }
+
+// The find bar's Escape stays out of a program that asked for key releases:
+// its repeat and release arrive after the bar has closed, and must not reach
+// the shell as an orphaned key (#2748).
+func TestFindEscapeIsNotLeakedToAReleaseAwareProgram(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[=3u")
+	state.Wake()
+	if state.sessions[0].term.screen.KeyboardFlags() == 0 {
+		t.Fatal("setup: kitty keyboard flags were not enabled")
+	}
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+	target := terminalTestHit(state, session)
+
+	if result := state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape}); !result.Handled || !result.Repaint || find.open {
+		t.Fatalf("press result = %+v open=%t", result, find.open)
+	}
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Repeat: true})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if got := shell.typed(); got != "" {
+		t.Fatalf("find Escape leaked to the shell across press/repeat/release: %q", got)
+	}
+
+	// A fresh press with the bar closed reaches the program, and its release
+	// follows it rather than being dropped as the bar's.
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if got := shell.typed(); got != "\x1b[27;1:1u\x1b[27;1:3u" {
+		t.Fatalf("a fresh Escape did not reach the shell in full: %q", got)
+	}
+}
+
+// Escape closes the find bar from the terminal grid too, not only from the
+// field: a user who clicks back into the terminal still leaves the search with
+// one key, and the shell never receives the Escape that closed it (#2748).
+func TestEscapeFromTheTerminalGridClosesTheFindBar(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+
+	result := state.Key(gfx.KeyEvent{Target: terminalTestHit(state, session), Key: gfx.KeyEscape})
+	if !result.Handled || result.Focus != terminalTestHit(state, session) {
+		t.Fatalf("grid Escape result = %+v", result)
+	}
+	if find.open {
+		t.Fatal("Escape on the terminal grid left the find bar open")
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("Escape closed the find bar but also reached the shell: %q", got)
+	}
+
+	// With the bar closed, Escape is the shell's again.
+	state.Key(gfx.KeyEvent{Target: terminalTestHit(state, session), Key: gfx.KeyEscape})
+	if got := shell.typed(); got != "\x1b" {
+		t.Fatalf("Escape after closing find reached the shell as %q, want the raw ESC", got)
+	}
+}
