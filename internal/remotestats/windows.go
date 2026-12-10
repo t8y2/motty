@@ -118,9 +118,21 @@ while ($true) {
     if ($net.Count -eq 0) { $netOK=$false }
     if (!$meta -or (([DateTime]::UtcNow-$lastMeta).TotalSeconds -ge 5)) {
         $disks=@()
+        # Read/write throughput per logical disk, keyed by its drive name ("C:"),
+        # so each capacity row carries the I/O of the volume it shows.
+        $diskIO=@{}
+        try {
+            foreach ($p in (Query 'Win32_PerfFormattedData_PerfDisk_LogicalDisk' | Select-Object -First 64)) {
+                if ($p.Name -eq '_Total' -or $null -eq $p.DiskReadBytesPersec -or $null -eq $p.DiskWriteBytesPersec) { continue }
+                $diskIO[[string]$p.Name]=@{r=[uint64]$p.DiskReadBytesPersec;w=[uint64]$p.DiskWriteBytesPersec}
+            }
+        } catch { }
         try {
             foreach ($d in (Query 'Win32_LogicalDisk' | Where-Object { $_.DriveType -eq 3 -and $_.Size -gt 0 -and $null -ne $_.FreeSpace } | Select-Object -First 32)) {
-                $disks+=@{path=([string]$d.DeviceID+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                $id=[string]$d.DeviceID
+                $entry=@{path=($id+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                if ($diskIO.ContainsKey($id)) { $entry['read']=[uint64]$diskIO[$id].r; $entry['write']=[uint64]$diskIO[$id].w; $entry['io']=$true }
+                $disks+=$entry
             }
         } catch { }
         if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }
@@ -171,6 +183,8 @@ func parseWindows(line []byte) (Result, error) {
 			Disks       []struct {
 				Path        string
 				Total, Free uint64
+				Read, Write uint64
+				IO          bool
 			}
 		}
 	}
@@ -206,7 +220,7 @@ func parseWindows(line []byte) (Result, error) {
 		if disk.Total == 0 || disk.Free > disk.Total {
 			continue
 		}
-		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total)})
+		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total), ReadBytesPerSecond: disk.Read, WriteBytesPerSecond: disk.Write, HasIO: disk.IO})
 	}
 	sort.Slice(s.Cores, func(i, j int) bool {
 		a, b := coreOrder(s.Cores[i].ID)
