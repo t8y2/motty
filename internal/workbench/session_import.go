@@ -833,6 +833,7 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 	default:
 		host.Protocol = protocolTelnet
 	}
+	host.applyNewHostDefaults()
 	host.normalizeEndpoint()
 	host.finish()
 	if state.hostIndexSameName(host) >= 0 || planHasSameHost(*plan, host) {
