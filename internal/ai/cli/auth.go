@@ -66,7 +66,7 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 		return AuthCommand{}, err
 	}
 	args := []string{"auth", "login"}
-	if kind == store.KindCodexCLI || kind == store.KindQoderCLI {
+	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI {
 		args = []string{"login"}
 	}
 	if device {
@@ -98,6 +98,10 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		c.args = append(c.args, "login", "status")
 	case store.KindQoderCLI:
 		c.args = append(c.args, "status", "-o", "json")
+	case store.KindCursorCLI:
+		// Read the user's real login: status only inspects credentials and runs
+		// no tools, so it needs no private runtime.
+		c.args = append(c.args, "status", "--format", "json")
 	case store.KindOpenCodeCLI:
 		if err := probe(ctx, kind, &c); err != nil {
 			return AuthUnknown, err
@@ -166,6 +170,25 @@ func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
 			}
 			if !*status.LoggedIn {
 				return AuthSignedOut
+			}
+		}
+	}
+	if kind == store.KindCursorCLI {
+		var status struct {
+			Authenticated *bool  `json:"isAuthenticated"`
+			Status        string `json:"status"`
+		}
+		if json.Unmarshal(stdout, &status) == nil {
+			if status.Authenticated != nil {
+				if *status.Authenticated && !failed {
+					return AuthConfigured
+				}
+				if !*status.Authenticated {
+					return AuthSignedOut
+				}
+			}
+			if strings.EqualFold(status.Status, "authenticated") && !failed {
+				return AuthConfigured
 			}
 		}
 	}
