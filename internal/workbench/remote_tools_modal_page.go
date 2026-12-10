@@ -1,10 +1,11 @@
 package workbench
 
 import (
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/sshconn"
 )
 
 const (
@@ -352,10 +353,13 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 270}, {Width: 230}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteImages:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
-		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
-		return view.processColumns[:4], view.columns[:4]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated, m.RemoteColUsage}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}, {}}
+		// The age takes the room a wide table leaves; the usage badge fills the
+		// remaining flexible column at the end.
+		created := max(width-360-145-100-84, 120)
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 360}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: created}, {Width: 0}}
+		return view.processColumns[:5], view.columns[:5]
 	case remoteVolumes:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
 		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
