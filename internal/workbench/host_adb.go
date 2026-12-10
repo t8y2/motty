@@ -26,7 +26,9 @@ func (state *State) clickADBMirror() {
 }
 
 // scanADBDevices refreshes the host form's device list off the window thread.
-// A result for a dialog that has since closed or loaded another host is ignored.
+// A wireless selector typed in the device field is connected first, since adb
+// lists a wireless device only once it is connected. A result for a dialog
+// that has since closed or loaded another host is ignored.
 func (state *State) scanADBDevices() {
 	editor := &state.editor
 	if editor.adbScanning {
@@ -38,9 +40,9 @@ func (state *State) scanADBDevices() {
 	editor.adbScanGeneration++
 	generation := editor.adbScanGeneration
 	state.dialogError = ""
-	scan := state.options.ADBDevices
+	scan, selector := state.options.ADBDevices, editor.value(fieldAddress)
 	go func() {
-		devices, err := scan(ctx)
+		devices, err := scan(ctx, selector)
 		state.aiPost(func(state *State) {
 			editor := &state.editor
 			if generation != editor.adbScanGeneration || state.modal != modalNewHost {
@@ -50,8 +52,10 @@ func (state *State) scanADBDevices() {
 			editor.adbScanCancel = nil
 			switch {
 			case err != nil:
-				state.dialogError = state.adbError(err)
+				editor.adbDevices = devices
+				state.dialogError = state.adbError(err, selector)
 			case len(devices) == 0:
+				editor.adbDevices = devices
 				state.dialogError = state.messages.Tools.ADBNoDevices
 			default:
 				editor.adbDevices = devices
@@ -67,10 +71,13 @@ func (state *State) scanADBDevices() {
 	}()
 }
 
-// adbError explains a failed device list in the dialog.
-func (state *State) adbError(err error) string {
-	if errors.Is(err, adb.ErrADBNotFound) {
+// adbError explains a failed detection in the dialog.
+func (state *State) adbError(err error, selector string) string {
+	switch {
+	case errors.Is(err, adb.ErrADBNotFound):
 		return state.messages.Tools.ADBNotFound
+	case errors.Is(err, adb.ErrConnectFailed):
+		return fmt.Sprintf(state.messages.Tools.ADBConnectFailedFmt, selector)
 	}
 	return state.messages.Tools.ADBDiscoveryFailed
 }

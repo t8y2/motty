@@ -232,11 +232,13 @@ type Terminal struct {
 	bellFn                   func()
 	cwdFn                    func(Cwd)
 	cwdReportFn              func(Cwd)
+	shellDirectoryFn         func(Cwd, string)
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
+	inputSawText             bool // printable non-space text was written at/after inputStart
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see

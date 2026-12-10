@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 )
 
 func TestWorkspaceLibraryEmptyStateOffersCreation(t *testing.T) {
@@ -358,5 +359,69 @@ func TestWorkspaceLibraryKeepsTheScrollbarGutterAndSmallOpenButton(t *testing.T)
 	open := panelHit(t, canvas, hitWorkspaceTemplateOpen.At(0))
 	if open.Bounds.Height != 28 {
 		t.Fatalf("open button height %v, want the 28px small button", open.Bounds.Height)
+	}
+}
+
+func TestWorkspaceEnterButtonUsesOutlineStyleCentersAndFitsAllLanguages(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		t.Run(language.String(), func(t *testing.T) {
+			state := templateManagementState(t, 1)
+			state.language = language
+			state.applyLanguage()
+			state.chooseAppearanceMode(appearancePinnedDark)
+
+			size := gfx.Size{Width: 1400, Height: 900}
+			canvas, _ := paintAt(state, size)
+
+			header := panelHit(t, canvas, hitWorkspaceTemplateRowList.At(0)).Bounds
+			open := panelHit(t, canvas, hitWorkspaceTemplateOpen.At(0)).Bounds
+			more := panelHit(t, canvas, hitWorkspaceTemplateMore.At(0)).Bounds
+
+			headerCenter := header.Y + header.Height/2
+			openCenter := open.Y + open.Height/2
+			moreCenter := more.Y + more.Height/2
+			if openCenter != moreCenter || openCenter != headerCenter {
+				t.Fatalf("vertical centers mismatch: open=%v more=%v header=%v (open=%+v more=%+v header=%+v)",
+					openCenter, moreCenter, headerCenter, open, more, header)
+			}
+
+			// Width must accommodate small outline button padding (28), border (2),
+			// play icon (16), icon gap (8), and full text without clipping.
+			label := state.messages.WorkspaceEnter
+			minWidth := canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium) + 54
+			if open.Width < minWidth {
+				t.Fatalf("open button width %v < minimum %v for %q", open.Width, minWidth, label)
+			}
+
+			// Button must use Outline styling rather than stark primary fill in dark mode.
+			theme := state.Theme()
+			foundRect := false
+			for _, rect := range canvas.Rectangles() {
+				if rect.Bounds == open {
+					foundRect = true
+					if rect.Color == theme.Primary {
+						t.Fatalf("open button painted with primary fill %+v, want outline style", rect.Color)
+					}
+					break
+				}
+			}
+			if !foundRect {
+				t.Fatalf("did not find painted rectangle for open button %+v", open)
+			}
+
+			foundLabel := false
+			for _, text := range canvas.Texts() {
+				if text.Value == label && text.Bounds.X >= open.X && text.Bounds.X+text.Bounds.Width <= open.X+open.Width {
+					foundLabel = true
+					if text.Style.Color != theme.Foreground {
+						t.Fatalf("open button label color = %+v, want theme foreground %+v", text.Style.Color, theme.Foreground)
+					}
+					break
+				}
+			}
+			if !foundLabel {
+				t.Fatalf("open button label %q was missing or outside button bounds %+v", label, open)
+			}
+		})
 	}
 }

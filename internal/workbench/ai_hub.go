@@ -61,6 +61,11 @@ type AIHub struct {
 	port     int
 	startErr string
 	mode     gate.Mode
+	// calls ends when the access level drops below the one in force or the
+	// server stops. A call ends with it, and a background job keeps it: that is
+	// how the window tells this service's jobs from another door's.
+	calls    context.Context
+	endCalls context.CancelFunc
 
 	// The standalone server can edit the note library only with full access.
 	// Once that has been enabled the process watches the configuration
@@ -127,7 +132,8 @@ func (hub *AIHub) Address() string {
 }
 
 // Reconfigure reads the settings and starts, restarts or stops the server to
-// match. Call it at startup and whenever an assistant setting changed.
+// match, or changes the access level of the running one. Call it at startup and
+// whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
 	enabled, mode, token, rememberedPort, fixedPort, stdio, err := hub.readSettings()
 	if err != nil {
@@ -141,13 +147,20 @@ func (hub *AIHub) Reconfigure() error {
 	if requestedPort == 0 {
 		requestedPort = rememberedPort
 	}
-	same := running && hub.token == token && hub.mode == mode && hub.port == requestedPort
+	// Only what a client's configuration names needs a new server: the token
+	// and the port. A changed access level does not, and a restart cost every
+	// client the session it had initialized (#2583).
+	same := running && hub.token == token && hub.port == requestedPort
+	changed := running && hub.mode != mode
 	hub.mu.Unlock()
 	if !enabled {
 		hub.stop()
 		return nil
 	}
 	if same {
+		if changed {
+			return hub.setLevel(mode)
+		}
 		return nil
 	}
 	hub.stop()
@@ -215,12 +228,16 @@ func mcpModeFromSetting(value string) gate.Mode {
 	}
 }
 
+// hubCatalog is what the server offers at an access level: the note library
+// can be edited only with full access.
+func hubCatalog(mode gate.Mode) []tools.Spec {
+	return append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+}
+
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
-	catalog := tools.All()
-	catalog = append(catalog, tools.ExternalNotes(mode == gate.ModeAllowAll)...)
 	server, err := mcp.New(mcp.Config{
 		Token: token, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
-		CallTimeout: mcpCallTimeout, Tools: catalog,
+		CallTimeout: mcpCallTimeout, Tools: hubCatalog(mode),
 	})
 	if err != nil {
 		return err
@@ -231,9 +248,11 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	}
 	address := "http://" + listener.Addr().String() + mcp.Path
 	done := make(chan struct{})
+	calls, endCalls := context.WithCancel(hub.lifetime)
 	hub.mu.Lock()
 	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr, hub.mode =
 		server, done, address, token, listener.Addr().(*net.TCPAddr).Port, "", mode
+	hub.calls, hub.endCalls = calls, endCalls
 	hub.mu.Unlock()
 	if db, openErr := store.Open(hub.path); openErr == nil {
 		_ = db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
@@ -282,7 +301,9 @@ func (hub *AIHub) stop() {
 	hub.mu.Lock()
 	server, done := hub.server, hub.done
 	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr = nil, nil, "", "", 0, ""
+	windows := hub.endCallsLocked()
 	hub.mu.Unlock()
+	hub.stopEndedJobs(windows)
 	if server == nil {
 		hub.outputs.Clear()
 		return
@@ -413,15 +434,74 @@ func (hub *AIHub) publishEndpoint() {
 	}
 }
 
+// setLevel applies a changed access level to the running server in place.
+// Raising it disturbs nothing a client is doing. Lowering it ends the calls
+// and the background jobs the higher level let through: a command that ran
+// without approval must not keep running once the user took that away, as in
+// the server that needs no window.
+func (hub *AIHub) setLevel(mode gate.Mode) error {
+	hub.mu.Lock()
+	previous := hub.mode
+	hub.mode = mode
+	var windows []*hubWindow
+	if agentModeRank(mode) < agentModeRank(previous) {
+		windows = hub.endCallsLocked()
+	}
+	server := hub.server
+	hub.mu.Unlock()
+	hub.stopEndedJobs(windows)
+	_, err := server.SetTools(hubCatalog(mode))
+	return err
+}
+
+// endCallsLocked ends the calls of the level that was in force and starts
+// those of the next. It returns the windows that may hold jobs the ended calls
+// started, and none when the calls were ended already. The caller holds mu.
+func (hub *AIHub) endCallsLocked() []*hubWindow {
+	if hub.calls == nil || hub.calls.Err() != nil {
+		return nil
+	}
+	hub.endCalls()
+	hub.calls, hub.endCalls = context.WithCancel(hub.lifetime)
+	return append([]*hubWindow(nil), hub.windows...)
+}
+
+// stopEndedJobs interrupts the running jobs the calls of an ended level
+// started. It is posted because a job belongs to the window thread.
+func (hub *AIHub) stopEndedJobs(windows []*hubWindow) {
+	for _, window := range windows {
+		window.state.aiPost(func(state *State) { state.stopEndedJobs() })
+	}
+}
+
+// hubCallsKey carries the period of calls a call was admitted in, so the job
+// it starts can be told from one another door started.
+type hubCallsKey struct{}
+
+// callEnded reports whether the call ctx belongs to has ended: by its caller,
+// or by a level lowered while its work waited for the window.
+func callEnded(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	calls, _ := ctx.Value(hubCallsKey{}).(context.Context)
+	return calls != nil && calls.Err() != nil
+}
+
 // dispatch checks the profile before serving even cached tool outputs.
 func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Result {
 	hub.mu.Lock()
 	locked := len(hub.windows) == 0 || hub.windows[0].state.appAccessBlocked()
+	calls := hub.calls
 	hub.mu.Unlock()
 	if locked {
 		return gate.Result{Text: errAppLocked.Error(), IsError: true, Denied: true}
 	}
-	return hub.gate().Run(ctx, name, raw)
+	// A level lowered while the call runs ends it here, where the command it
+	// is typing is interrupted with it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer context.AfterFunc(calls, cancel)()
+	return hub.gate().Run(context.WithValue(ctx, hubCallsKey{}, calls), name, raw)
 }
 
 // gate is the Gate for the next request: the hub's backend over all windows, an

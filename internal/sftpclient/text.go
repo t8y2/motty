@@ -178,11 +178,23 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 	if worker.canceled(generation) {
 		return ErrCanceled
 	}
-	if err = commitRemote(advanced, target, remotePath, true); err != nil {
+	if err = commitDocument(advanced, target, remotePath); err != nil {
 		return err
 	}
 	committed = true
 	return nil
+}
+
+// commitDocument moves a saved document's staged copy over the original. A
+// server that replaces in one step (posix-rename) and refuses is the answer:
+// moving the original aside to try again with plain renames would only put the
+// user's file at risk, since a refused move back leaves it under another name.
+// The aside renames are for servers that cannot replace in one step at all.
+func commitDocument(client transferRemote, staged, final string) error {
+	if supportsPosixRename(client) {
+		return client.PosixRename(staged, final)
+	}
+	return replaceRemoteAside(client, staged, final, nil)
 }
 
 // preserveDocumentOwner gives the staged replacement the original file's owner

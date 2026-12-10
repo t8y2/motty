@@ -1,0 +1,52 @@
+# 端到端：「会话结束时 = 总是关闭」在停靠的 SFTP 面板开着时也关掉标签页（#2589）。
+# 修复前，文件面板占用连接让标签页留下来，停在「[会话已结束]」和重连提示；
+# 修复后退出 shell 标签页连同面板一起关掉，回到主机列表。
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .) && /tmp/e2esshd 2391 &
+#   rm -rf /tmp/motty-2589-home
+#   python3 tools/headless_drive.py --build /tmp/motty-2589-home \
+#       tools/e2e/close_on_end_sftp_panel_e2e.txt
+#
+# lang: zh-CN
+resize 1400 900
+settle 500
+click "搜索"
+type tester@127.0.0.1:2391
+settle 300
+click "连接"
+waitfor "信任此主机" 5000
+click "仅本次连接"
+waitfor "密码" 3000
+type secret
+key enter
+waitfor "tester@e2e" 10000
+settle 800
+
+# 打开停靠的文件面板，连接因此会比 shell 活得久。
+key cmd+shift+s
+waitfor "alpha.txt" 5000
+settle 500
+
+# 设置 → 连接 → 会话结束时 = 总是关闭。
+click id:shell/window-settings
+settle 800
+click "连接"
+settle 600
+click "总是关闭"
+settle 600
+key escape
+settle 500
+
+# 回到终端退出 shell：标签页和面板必须一起关掉，主机列表回来。
+click "127.0.0.1:2391"
+settle 500
+type exit
+key enter
+settle 1500
+expect no-text "按回车重新连接。" within 5000
+expect no-text "alpha.txt" within 2000
+expect text "添加你的主机" within 2000
+settle 300
+texts
+layout
+shot /tmp/motty-2589-after.png

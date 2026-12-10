@@ -143,6 +143,16 @@ func (host Host) isDesktop() bool {
 	return host.Protocol.isDesktop()
 }
 
+// applyNewHostDefaults fills the choices a freshly created host starts with,
+// before the user changes any. A remote desktop shares its clipboard by default,
+// as the Windows remote desktop client's local clipboard redirect does; the
+// host editor carries the same default for a host its form creates.
+func (host *Host) applyNewHostDefaults() {
+	if host.isDesktop() {
+		host.Clipboard = true
+	}
+}
+
 // isRouteTarget reports whether a jump route can reach the host as its target:
 // an SSH host, whose connection the route extends, or a remote desktop, whose
 // port the route's jump host forwards. A jump itself is always an SSH host.
@@ -247,7 +257,9 @@ type savedTransport struct {
 	RemoteLogPaths       []remoteLogPath `json:"remote_log_paths,omitempty"`
 	// Transfer is "sftp" or "scp" for an SSH host whose file panel does not
 	// choose by itself.
-	Transfer string `json:"transfer,omitempty"`
+	Transfer        string `json:"transfer,omitempty"`
+	SFTPLocalStart  string `json:"sftp_local_start,omitempty"`
+	SFTPRemoteStart string `json:"sftp_remote_start,omitempty"`
 	// ViaSSH and Clipboard are a remote desktop host's (VNC or RDP): reached
 	// through an SSH connection to the same machine, and sharing the clipboard
 	// with the remote desktop. Console is an RDP host's: connect to the server's
@@ -371,6 +383,7 @@ func (host Host) transport() savedTransport {
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
+	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
@@ -468,6 +481,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.bootTerminal() {
 			host.Backspace = restoredBackspace(transport.Backspace)
 		}
+		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
 	case "telnet":
 		host.Protocol, host.Credential = protocolTelnet, ""

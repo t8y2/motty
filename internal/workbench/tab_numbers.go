@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	hitSettingsTabNumbers        = tree.ID(settingsHits, "tab-numbers")
-	hitSettingsTabNumbersPrimary = tree.ID(settingsHits, "tab-numbers-primary")
-	hitSettingsTabNumbersAlt     = tree.ID(settingsHits, "tab-numbers-alt")
-	hitSettingsTabNumbersShift   = tree.ID(settingsHits, "tab-numbers-shift")
+	hitSettingsTabNumbers          = tree.ID(settingsHits, "tab-numbers")
+	hitSettingsNumberDuplicateTabs = tree.ID(settingsHits, "number-duplicate-tabs")
+	hitSettingsTabNumbersPrimary   = tree.ID(settingsHits, "tab-numbers-primary")
+	hitSettingsTabNumbersAlt       = tree.ID(settingsHits, "tab-numbers-alt")
+	hitSettingsTabNumbersShift     = tree.ID(settingsHits, "tab-numbers-shift")
 )
 
 const (

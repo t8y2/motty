@@ -60,6 +60,51 @@ func remoteContainerStatusText(status string, m i18n.ToolsMessages) string {
 	return text
 }
 
+// remoteContainerHealth reads the health Docker folds into a container's status
+// line: "Up 2 hours (healthy)", "(unhealthy)", "(health: starting)". A container
+// with no health check reports "". "unhealthy" contains "healthy" as a
+// substring, so it is matched first.
+func remoteContainerHealth(status string) string {
+	text := strings.ToLower(status)
+	switch {
+	case strings.Contains(text, "(unhealthy)"):
+		return "unhealthy"
+	case strings.Contains(text, "(healthy)"):
+		return "healthy"
+	case strings.Contains(text, "(health: starting)"):
+		return "starting"
+	}
+	return ""
+}
+
+// remoteContainerHealthText names a health state in the interface's language.
+func remoteContainerHealthText(health string, m i18n.ToolsMessages) string {
+	switch health {
+	case "healthy":
+		return m.RemoteHealthHealthy
+	case "unhealthy":
+		return m.RemoteHealthUnhealthy
+	case "starting":
+		return m.RemoteHealthStarting
+	}
+	return m.RemoteHealthNone
+}
+
+// formatContainerNetRate prints a container's network throughput as the list
+// shows it ("0.0 B/s", "12.2 KB/s", "1.3 MB/s").
+func formatContainerNetRate(bytesPerSecond uint64) string {
+	switch {
+	case bytesPerSecond < 1<<10:
+		return fmt.Sprintf("%.1f B/s", float64(bytesPerSecond))
+	case bytesPerSecond < 1<<20:
+		return fmt.Sprintf("%.1f KB/s", float64(bytesPerSecond)/(1<<10))
+	case bytesPerSecond < 1<<30:
+		return fmt.Sprintf("%.1f MB/s", float64(bytesPerSecond)/(1<<20))
+	default:
+		return fmt.Sprintf("%.1f GB/s", float64(bytesPerSecond)/(1<<30))
+	}
+}
+
 // remoteDockerDuration reads one of docker's humanized durations ("30 minutes",
 // "an hour", "About a minute", "Less than a second") as the interface spells
 // it, either as a length of time or as a moment in the past.

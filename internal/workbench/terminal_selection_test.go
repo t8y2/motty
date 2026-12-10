@@ -694,9 +694,13 @@ func TestTerminalMouseWheelPrecedesAlternateScroll(t *testing.T) {
 		X:         x, Y: y, DeltaX: state.cellWidth, DeltaY: -state.cellHeight,
 		Viewport: state.viewport, Target: terminalTestHit(state, session), Precise: true,
 	})
-	// The wheel keeps its xterm button codes. Primary is Control on Windows and
-	// Linux, and Command on macOS; neither maps to xterm's Alt modifier bit.
+	// The wheel keeps its xterm button codes, with the modifier the platform's
+	// primary key stands for. Primary is Command on macOS, which xterm has no bit
+	// for; on Windows and Linux it is Control, xterm's 16. Neither is the Alt bit.
 	want := "\x1b[<64;8;3M\x1b[<67;8;3M"
+	if keymap.Primary == gfx.ModifierControl {
+		want = "\x1b[<80;8;3M\x1b[<83;8;3M"
+	}
 	if !result.Handled || result.Repaint || shell.typed() != want {
 		t.Fatalf("result=%+v input=%q, want %q", result, shell.typed(), want)
 	}
@@ -858,6 +862,50 @@ func TestRightClickPastesOnlyWhenChosenAndShiftKeepsTheMenu(t *testing.T) {
 	rightClick(gfx.ModifierShift)
 	if !state.terminalMenu.open {
 		t.Fatal("Shift+right click no longer reaches the menu")
+	}
+}
+
+// A program that tracks the mouse (vim, tmux) used to receive the right button
+// instead of the terminal's "Right-click to paste" action, so the setting worked
+// in nano but did nothing there. The paste must win over mouse reporting.
+func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = true
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	if session.term.screen.Modes().Mouse == term.MouseOff {
+		t.Fatal("the fixture did not turn on mouse reporting")
+	}
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	if result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	}); !result.Handled {
+		t.Fatalf("right click was not handled: %+v", result)
+	}
+	if got := shell.typed(); got != "ls -la" {
+		t.Fatalf("right click in a mouse-tracking program sent %q, want the paste %q", got, "ls -la")
+	}
+}
+
+// With the setting off, the press still belongs to a program that asked for the
+// mouse, so it is reported rather than pasted.
+func TestRightClickReportsToTheProgramWhenPasteIsOff(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = false
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	})
+	if got := shell.typed(); got == "ls -la" || !strings.Contains(got, "\x1b[<") {
+		t.Fatalf("right click with paste off sent %q, want a mouse report", got)
 	}
 }
 

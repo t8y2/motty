@@ -149,7 +149,8 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 	if hidden.version == status.Version && hidden.phase == status.Phase {
 		return
 	}
-	hidden.version, hidden.phase, hidden.attempt, hidden.round, hidden.prompt = status.Version, status.Phase, status.Attempt, status.Round, status.Prompt
+	hidden.version, hidden.phase = status.Version, status.Phase
+	state.adoptAuthPrompt(hidden, status)
 	hidden.hostKey, hidden.questions, hidden.identity = status.HostKey, status.Questions, status.IdentityPath
 	hidden.role, hidden.err = status.EndpointRole, status.Err
 	if status.Endpoint.Host != "" {

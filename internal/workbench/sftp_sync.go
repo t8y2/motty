@@ -159,7 +159,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 // still not a prompt. The terminator is required and trailing spaces are
 // anchored, so an echoed command line cannot match.
 var familiarShellPrompt = regexp.MustCompile(
-	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\r\n]*@[^\r\n]*\]|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
+	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\s@\[\]]+@[^\s\[\]:]+(?:(?:[ \t]+|:)[^\r\n\[\]#$]*)?\][ \t]?|[A-Za-z][A-Za-z0-9._-]*:(?:~(?:/[^\s:#$]+)*|/(?:[^/\s:#$][^\s:#$]*)?)[ \t]?|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
 
 func (state *State) terminalLocateReady(session *Session) bool {
 	if state.terminalDirectoryReady(session) {

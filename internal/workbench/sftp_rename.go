@@ -44,7 +44,7 @@ func (state *State) beginSFTPRename(view *sftpView) bool {
 	} else if view.worker == nil {
 		return false
 	}
-	if view.rename != nil || busy || folder.path == "" || folder.searching() ||
+	if view.rename != nil || busy || view.compressionProtectsSelection(view.local) || folder.path == "" || folder.searching() ||
 		view.dialog != sftpDialogNone || view.editPath != "" {
 		return false
 	}
@@ -263,6 +263,9 @@ func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) boo
 	}
 	if folder.hasEntry(encoded) {
 		return fail(state.messages.SFTPErrDirectoryExists)
+	}
+	if view.compression.protects(edit.local, edit.directory, encoded) {
+		return fail(state.messages.Tools.CompressReserved)
 	}
 	if edit.local {
 		return state.submitLocalRename(view, edit, name, fail)

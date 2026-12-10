@@ -226,3 +226,39 @@ func TestClearScreenPreservesMultiLineAndCtrlLPromptInputEmpty(t *testing.T) {
 		t.Fatalf("after standalone token-bound 133;B: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
 	}
 }
+
+func TestInputSawTextAndLiveCursorStampDistinguishEditsFromMetadata(t *testing.T) {
+	term := promptTerminal(40, "")
+	term.ResetInputSawText()
+	id0, ver0 := term.LiveCursorStamp()
+
+	// Window-title OSC and bare 133;B must neither report input text nor mutate
+	// the live cursor row stamp (#2556).
+	term.Write([]byte("\x1b]0;root@XTJQASSOAP01:~\a" + inputMarkB))
+	if term.TakeInputSawText() {
+		t.Fatal("metadata/133;B falsely reported TakeInputSawText=true")
+	}
+	if id1, ver1 := term.LiveCursorStamp(); id1 != id0 || ver1 != ver0 {
+		t.Fatalf("metadata changed LiveCursorStamp: (%d,%d) -> (%d,%d)", id0, ver0, id1, ver1)
+	}
+
+	// Rewriting the prompt prefix before inputStart (SIGWINCH redraw) must not
+	// report text written into the input region.
+	term.Write([]byte("\r$ \x1b[K" + inputMarkB))
+	if term.TakeInputSawText() {
+		t.Fatal("prompt prefix redraw before inputStart reported TakeInputSawText=true")
+	}
+
+	// Coalesced type + erase in a single Write must latch TakeInputSawText=true
+	// while ending at InputEmpty=true (#2556).
+	term.Write([]byte("ls\b\b\x1b[K"))
+	if !term.InputEmpty() {
+		t.Fatal("expected InputEmpty=true after coalesced erase")
+	}
+	if !term.TakeInputSawText() {
+		t.Fatal("coalesced type+erase in one Write did not latch TakeInputSawText")
+	}
+	if term.TakeInputSawText() {
+		t.Fatal("TakeInputSawText did not reset after being taken")
+	}
+}

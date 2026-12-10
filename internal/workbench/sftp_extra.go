@@ -28,15 +28,16 @@ import (
 
 // The panel's ids live in the file panel's range, which clickSFTP serves.
 var (
-	hitSFTPNewLink         = tree.ID(sftpHits, "sftp-new-link")
-	hitSFTPBookmarkToggle  = tree.ID(sftpHits, "sftp-bookmark-toggle")
-	hitSFTPBookmarkList    = tree.ID(sftpHits, "sftp-bookmark-list")
-	hitSFTPBookmarkDismiss = tree.ID(sftpHits, "sftp-bookmark-dismiss")
-	hitSFTPExtract         = tree.ID(sftpHits, "sftp-extract")
-	hitSFTPExtractDirect   = tree.ID(sftpHits, "sftp-extract-direct")
-	hitSFTPCompress        = tree.ID(sftpHits, "sftp-compress")
-	hitSFTPLocateTerminal  = tree.ID(sftpHits, "sftp-locate-terminal")
-	hitSFTPDialogField2    = tree.ID(sftpHits, "sftp-dialog-field2")
+	hitSFTPNewLink           = tree.ID(sftpHits, "sftp-new-link")
+	hitSFTPBookmarkToggle    = tree.ID(sftpHits, "sftp-bookmark-toggle")
+	hitSFTPBookmarkList      = tree.ID(sftpHits, "sftp-bookmark-list")
+	hitSFTPBookmarkDismiss   = tree.ID(sftpHits, "sftp-bookmark-dismiss")
+	hitSFTPExtract           = tree.ID(sftpHits, "sftp-extract")
+	hitSFTPCompressionCancel = tree.ID(sftpHits, "compression-cancel")
+	hitSFTPExtractDirect     = tree.ID(sftpHits, "sftp-extract-direct")
+	hitSFTPCompress          = tree.ID(sftpHits, "sftp-compress")
+	hitSFTPLocateTerminal    = tree.ID(sftpHits, "sftp-locate-terminal")
+	hitSFTPDialogField2      = tree.ID(sftpHits, "sftp-dialog-field2")
 )
 
 var (
@@ -66,6 +67,7 @@ var (
 	hitSettingsDownloadByHostDate   = tree.ID(sftpHits, "settings-download-by-host-date")
 	hitSettingsDownloadAsk          = tree.ID(sftpHits, "settings-download-ask")
 	hitSettingsReceiveQuiet         = tree.ID(sftpHits, "settings-receive-quiet")
+	hitSettingsSZOverwrite          = tree.ID(sftpHits, "settings-sz-overwrite")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
 	hitSettingsPreviewPlus          = tree.ID(sftpHits, "settings-preview-plus")
@@ -275,7 +277,7 @@ func (state *State) selectedArchive(session *Session, view *sftpView) (sftpclien
 
 func (state *State) openSFTPExtractDialog(view *sftpView) {
 	session, ok := state.sftpSession(view)
-	if !ok {
+	if !ok || view.extracting {
 		return
 	}
 	entry, ok := state.selectedArchive(session, view)
@@ -499,6 +501,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			if state.sftpDownloadDirectory != "" {
 				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
 			}
+			page.toggleRow(m.FilesSZOverwrite, m.FilesSZOverwriteDescription, state.szOverwrite, hitSettingsSZOverwrite)
 			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
@@ -564,6 +567,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpDownloadDirectory = ""
 		state.terminalReceiveQuiet = false
 		state.status = state.messages.Tools.FilesDownloadAskSaved
+		state.save()
+	case hitSettingsSZOverwrite:
+		state.szOverwrite = !state.szOverwrite
 		state.save()
 	case hitSettingsReceiveQuiet:
 		state.terminalReceiveQuiet = !state.terminalReceiveQuiet
@@ -703,6 +709,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	// The switch only exists next to a folder, so a setting whose folder was
 	// cleared (or never set) cannot leave terminal receives unasked.
 	state.terminalReceiveQuiet = saved.TerminalReceiveQuiet && state.sftpDownloadDirectory != ""
+	state.szOverwrite = saved.SZOverwrite
 	state.sftpDownloadByHostDate = saved.SFTPDownloadByHostDate
 	if saved.SFTPTransferFilter >= transferFilterAll && saved.SFTPTransferFilter < transferFilterCount {
 		state.transfers.filter = saved.SFTPTransferFilter
@@ -728,6 +735,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.relaunchAction = relaunchActionFromString(saved.RelaunchAction)
 	state.trayHintShown = saved.TrayHintShown
 	state.trayIconOff = saved.TrayIconOff
+	state.jmsHandlerPrevious = saved.JMSHandlerPrevious
 	state.update.skipped = saved.UpdateSkipped
 	clear(state.sftpBookmarks)
 	state.sftpBookmarks = state.sftpBookmarks[:0]

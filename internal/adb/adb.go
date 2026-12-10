@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ var (
 	ErrADBNotFound     = errors.New("adb executable not found")
 	ErrScrcpyNotFound  = errors.New("scrcpy executable not found")
 	ErrInvalidSelector = errors.New("invalid ADB device selector")
+	ErrConnectFailed   = errors.New("adb could not connect the wireless selector")
 )
 
 const discoveryTimeout = 5 * time.Second
@@ -190,6 +192,34 @@ func (client Client) Connect(ctx context.Context, selector string) error {
 		return fmt.Errorf("run adb connect: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// Discover lists the devices the local adb server knows, after asking it to
+// connect selector when that is a wireless host:port: adb only lists a
+// wireless device once it is connected, while a USB serial, an mDNS name and
+// an empty selector are already there or need no connection.
+//
+// The list is the answer, not adb's exit status: some adb versions print a
+// refused connection and still exit 0. A wireless selector that is missing
+// from the list afterwards is reported as ErrConnectFailed together with the
+// devices adb does know, so the caller can still offer them.
+func (client Client) Discover(ctx context.Context, selector string) ([]Device, error) {
+	normalized, ok := NormalizeSelector(selector)
+	wireless := ok && IsNetworkSelector(normalized)
+	if wireless {
+		// A missing adb is the one failure a listing cannot explain better.
+		if err := client.Connect(ctx, normalized); err != nil && errors.Is(err, ErrADBNotFound) {
+			return nil, err
+		}
+	}
+	devices, err := client.Devices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if wireless && !slices.ContainsFunc(devices, func(device Device) bool { return device.Serial == normalized }) {
+		return devices, fmt.Errorf("%w: %s", ErrConnectFailed, normalized)
+	}
+	return devices, nil
 }
 
 // Executable resolves the adb program this computer has.
@@ -462,6 +492,11 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 // Close waits for the device shell to finish and reports what it said when the
 // write failed.
 func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error) {
+	return runner.OpenWriteContext(context.Background(), path, append)
+}
+
+// OpenWriteContext cancels the device process when ctx ends.
+func (runner Runner) OpenWriteContext(ctx context.Context, path string, append bool) (io.WriteCloser, error) {
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -474,7 +509,7 @@ func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error)
 	if append {
 		redirect = "cat >> "
 	}
-	cmd := exec.Command(executable, "-s", runner.Serial, "shell", redirect+quoted)
+	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "shell", redirect+quoted)
 	configureCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

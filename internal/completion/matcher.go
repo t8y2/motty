@@ -54,11 +54,13 @@ type Candidate struct {
 	// for them; the matcher never sets it, and it says nothing about how the
 	// row is accepted.
 	Snippet bool
-	// SnippetSend marks a row that sends the quick command it names instead of
-	// typing it: the command cannot be entered as one line (it is several
-	// lines, or asks for template variables), so accepting the row opens the
-	// snippet send flow where the user confirms. SnippetIndex names the quick
-	// command in the workbench's own list. The matcher never sets either field.
+	// SnippetSend marks a row for a quick command that cannot be typed as one
+	// line: it is several lines, or it asks for template variables. Accepting
+	// the row pastes the command onto the prompt as text without running it, so
+	// the code appears where the user can review it; a template asks for its
+	// values first, and a line break the shell cannot paste safely opens the
+	// snippet picker instead. SnippetIndex names the quick command in the
+	// workbench's own list. The matcher never sets either field.
 	SnippetSend  bool
 	SnippetIndex int
 }

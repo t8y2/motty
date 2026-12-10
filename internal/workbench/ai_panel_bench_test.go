@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -74,4 +75,50 @@ func benchAIConversation(b *testing.B, count int) {
 			state.Paint(&canvas, sizes[i%2])
 		}
 	})
+}
+
+// A streamed answer grows a few bytes at a time, and every frame that shows it
+// lays the answer out again. What a frame costs must not grow with how much of
+// the answer has arrived: the answer is laid out from where the last frame
+// stopped.
+func BenchmarkAIPanelStreamingAnswer(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+		code bool
+	}{
+		{"20KB-text", 20 << 10, false},
+		{"100KB-text", 100 << 10, false},
+		{"100KB-code", 100 << 10, true},
+		{"300KB-code", 300 << 10, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			state, _ := panelState(b, nil)
+			withModel(b, state)
+			state.ai.open = true
+			var canvas gfx.Canvas
+			state.Paint(&canvas, panelWide)
+			var answer strings.Builder
+			answer.WriteString("## Answer\n\n")
+			if tc.code {
+				answer.WriteString("```go\n")
+			}
+			line := "The answer explains what happens on the window thread while it streams.\n"
+			if tc.code {
+				line = "func renderFrame(canvas *gfx.Canvas, size gfx.Size) error { return nil }\n"
+			}
+			for answer.Len() < tc.size {
+				answer.WriteString(line)
+			}
+			state.ai.items = append(state.ai.items, aiItem{kind: aiAssistant, text: answer.String()})
+			state.Paint(&canvas, panelWide)
+			b.ReportAllocs()
+			for b.Loop() {
+				answer.WriteString("more ")
+				state.ai.items[len(state.ai.items)-1].text = answer.String()
+				canvas.Reset()
+				state.Paint(&canvas, panelWide)
+			}
+		})
+	}
 }

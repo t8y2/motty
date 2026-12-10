@@ -46,11 +46,14 @@ func (draft *workspaceDraft) commandField(id string) *ui.Field {
 	return field
 }
 
-func (state *State) workspaceDraftCommands() (map[string]WorkspaceCommand, bool) {
+func (state *State) workspaceDraftCommands() ([]WorkspaceCommand, bool) {
 	draft := &state.workspaceDraft
-	var commands map[string]WorkspaceCommand
-	for id, editor := range draft.commandEditors {
-		if !draft.selected[id] || id == workspaceLocalTerminalRef {
+	keys := state.workspaceDraftOrderedKeys()
+	var commands []WorkspaceCommand
+	for index, key := range keys {
+		editor := draft.commandEditors[key]
+		id := draft.hostID(key)
+		if editor == nil || id == workspaceLocalTerminalRef {
 			continue
 		}
 		if host, found := state.workspaceHostByID(id); found && !workspaceCommandHost(host) {
@@ -62,9 +65,9 @@ func (state *State) workspaceDraftCommands() (map[string]WorkspaceCommand, bool)
 		}
 		if command != "" {
 			if commands == nil {
-				commands = make(map[string]WorkspaceCommand)
+				commands = make([]WorkspaceCommand, len(keys))
 			}
-			commands[id] = WorkspaceCommand{Command: command}
+			commands[index] = WorkspaceCommand{Command: command}
 		}
 	}
 	return commands, true
@@ -132,7 +135,7 @@ func (state *State) clickWorkspaceCommand(id gfx.ID) bool {
 			t.takeOutput()
 		}
 		if session.term == t && t.folderToken == token && workspaceCommandPending(session) {
-			state.sendInitializationCommand(t)
+			state.sendInitializationCommand(session)
 		}
 	}
 	state.fitTerminals()

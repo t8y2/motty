@@ -387,19 +387,35 @@ func TestSearchResultsPaintAddsNoAllocations(t *testing.T) {
 	}
 }
 
-func TestContainerBashPreferenceIsSearchableAndSaved(t *testing.T) {
+func TestContainerShellSettingIsSearchableAndSaved(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
-	if state.containerPreferBash {
-		t.Fatal("new settings must keep sh first")
+	if state.containerShellMode != containerShellAuto {
+		t.Fatalf("new settings container shell mode = %v, want auto", state.containerShellMode)
 	}
-	searchSettings(t, state, state.messages.Tools.ContainerPreferBash)
+	searchSettings(t, state, state.messages.Tools.ContainerShellRow)
 	if state.settings.count != 1 || state.settings.results[0].category != settingsTerminal {
 		t.Fatalf("container shell setting search results: %+v", state.settings.results[:state.settings.count])
 	}
-	state.Click(hitSettingsContainerBash)
-	if !newTestState(t, options).containerPreferBash {
-		t.Fatal("reopening the workbench lost the preferred container shell")
+	state.containerShellMode = containerShellCustom
+	state.saveContainerShellCommand("bash -l")
+	reopened := newTestState(t, options)
+	if reopened.containerShellMode != containerShellCustom || reopened.containerShellCommand != "bash -l" || reopened.containerShellField.Text() != "bash -l" {
+		t.Fatalf("reopened container shell = mode:%v cmd:%q field:%q", reopened.containerShellMode, reopened.containerShellCommand, reopened.containerShellField.Text())
+	}
+	searchSettings(t, reopened, reopened.messages.Tools.ContainerShellCustomRow)
+	foundCustom := false
+	for _, item := range reopened.settings.results[:reopened.settings.count] {
+		if item.category == settingsTerminal && item.label == reopened.messages.Tools.ContainerShellCustomRow {
+			foundCustom = true
+			break
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("custom container command search results: %+v", reopened.settings.results[:reopened.settings.count])
+	}
+	if got := parseContainerShellMode("", true); got != containerShellBash {
+		t.Fatalf("legacy container_prefer_bash migration = %v, want bash", got)
 	}
 }
 
@@ -463,7 +479,10 @@ func TestEveryEntryOfTheSearchIndexPointsAtSomethingThePageDraws(t *testing.T) {
 	if len(entries)*4 > maxSettingsEntries*3 {
 		t.Fatalf("%d entries fill more than three quarters of the %d-slot index; raise it before the rest spills out", len(entries), maxSettingsEntries)
 	}
-	size := gfx.Size{Width: 1400, Height: 3400}
+	// Tall enough for the longest page (Terminal ran past 3400 once the find,
+	// highlight and background image rows joined it): a page draws only what is
+	// in view.
+	size := gfx.Size{Width: 1400, Height: 6000}
 	for _, entry := range entries {
 		state.selectSettingsCategory(entry.category)
 		var canvas gfx.Canvas

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"regexp"
+	"strings"
 
 	"motty/internal/autofill"
 	"motty/internal/term"
@@ -77,6 +78,10 @@ func (state *State) setPasswordHint(on bool) bool {
 
 // notePasswordPrompt looks at the line under the cursor after output arrived and
 // tracks password prompts while they wait for input, including for keepalive.
+// When the prompt belongs to a command the assistant is running, it also marks
+// that command as waiting for the user and hands the keyboard back to the
+// terminal, so the person can type the password (or pick a saved identity)
+// instead of the command dying at the deadline with the question erased.
 func (state *State) notePasswordPrompt(session *Session) {
 	t := session.term
 	if t.shell == nil || t.ended || t.screen == nil {
@@ -84,9 +89,32 @@ func (state *State) notePasswordPrompt(session *Session) {
 		return
 	}
 	prompt := t.passwordPromptAtCursor()
-	if isAccountPasswordPrompt(prompt.line) {
+	waiting := isAccountPasswordPrompt(prompt.line)
+	if waiting {
 		t.passwordHint = prompt.line
+	} else {
+		t.passwordHint = ""
+	}
+	if t.exec != nil && t.exec.awaitingInput.Swap(waiting) != waiting && waiting {
+		state.handBackToTerminalForPassword(session)
+	}
+}
+
+// handBackToTerminalForPassword gives the keyboard to the terminal showing an
+// assistant command's password prompt. It moves focus only when the
+// assistant panel could be holding it, the message box is empty (so a draft is
+// never interrupted), and the terminal is the one on screen.
+func (state *State) handBackToTerminalForPassword(session *Session) {
+	if session == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal {
 		return
 	}
-	t.passwordHint = ""
+	if state.modal != modalNone || !state.aiPanelVisible() || strings.TrimSpace(state.ai.input.String()) != "" {
+		return
+	}
+	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
+		state.pendingFocus = focus
+		if state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
+	}
 }

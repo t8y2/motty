@@ -537,6 +537,61 @@ func TestRDPRemoteAudioIsAnRDPOnlySwitch(t *testing.T) {
 	}
 }
 
+// A new remote desktop shares its clipboard by default, as the Windows remote
+// desktop client's local clipboard redirect does: both VNC and RDP offer the
+// switch, checked, and turning it off is saved with the host.
+func TestNewDesktopSharesClipboardByDefault(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		protocol hostProtocol
+	}{
+		{"VNC", protocolVNC},
+		{"RDP", protocolRDP},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.openHostDialog()
+			state.editor.setProtocol(test.protocol)
+			if !state.editor.clipboard {
+				t.Fatalf("%v: a new host does not share its clipboard by default", test.protocol)
+			}
+			_, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+			state.editor.form.scrollTo(100000)
+			canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+			hit, ok := hitByID(canvas, hitDialogClipboard)
+			if !ok {
+				t.Fatalf("%v: the clipboard switch was not painted", test.protocol)
+			}
+			if !hit.Checked {
+				t.Fatalf("%v: the clipboard switch is not checked by default", test.protocol)
+			}
+
+			// The default is what the new host is saved with and reloaded as.
+			host := state.editor.host(1)
+			if !host.Clipboard {
+				t.Fatalf("%v: the formed host does not share its clipboard", test.protocol)
+			}
+			host.finish()
+			var restored Host
+			if !restored.applyTransport(host.transport()) || !restored.Clipboard {
+				t.Fatalf("%v: restored clipboard = %v, want sharing", test.protocol, restored.Clipboard)
+			}
+		})
+	}
+
+	// Turning sharing off is saved with the host, not reset to the default.
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolRDP)
+	state.editor.clipboard = false
+	host := state.editor.host(2)
+	host.finish()
+	var restored Host
+	if !restored.applyTransport(host.transport()) || restored.Clipboard {
+		t.Fatalf("restored clipboard = %v, want it off", restored.Clipboard)
+	}
+}
+
 // Microphone forwarding is an RDP-only switch and is off by default:
 // existing hosts keep it off until turned on.
 func TestRDPMicrophoneIsAnRDPOnlySwitch(t *testing.T) {

@@ -160,12 +160,13 @@ func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 
 func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
+	calls, _ := ctx.Value(hubCallsKey{}).(context.Context)
 	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
 		session, err := b.session(args.Session)
 		if err != nil {
 			return gate.JobStatus{}, err
 		}
-		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command})
+		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command}, calls)
 	})
 }
 

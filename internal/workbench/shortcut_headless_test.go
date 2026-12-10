@@ -15,8 +15,10 @@ import (
 func TestHeadlessTabNumberShortcutHasASettingsRow(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	showShortcutSettings(state)
+	// The list draws the rows in view only, and shortcuts added since put this
+	// row below a 900-pixel window: the window is tall enough for the whole list.
 	session, err := headless.Open(app.Config{
-		Title: "shortcuts", Width: 1400, Height: 900,
+		Title: "shortcuts", Width: 1400, Height: 2400,
 		Paint: state.Paint, OnPointer: state.Pointer,
 		OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
 	}, nil, headless.Options{})

@@ -148,9 +148,10 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		return
 	}
 	plan.Commands = template.Commands
+	plan.PaneCommands = template.PaneCommands
 	plan = orderedWorkspaceLaunch(plan, template.HostIDs)
 	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, template.Name, workspaceLaunchIdentity{
-		managedLayout: template.Layout,
+		managedLayout: plan.Layout,
 	})
 	if err != nil {
 		state.showActionWarning(template.Name, state.messages.WorkspaceTemplateApplyFailed)
@@ -281,19 +282,21 @@ func (state *State) declareWorkspaceLibraryList(c ui.C, view *workspaceLibrarySe
 }
 
 // workspaceLibraryOpenWidth is how wide a row's Enter button is: the small
-// button's padding and icon around its label, and 28 for the compact
-// one-icon form.
+// outline button's horizontal padding, border, icon and gap around its label
+// (28 + 2 + 16 + 8 = 54, rounded up with 2px breathing room), and 28 for the
+// compact one-icon form.
 func workspaceLibraryOpenWidth(canvas *gfx.Canvas, label string, compact bool) float32 {
 	if compact {
 		return 28
 	}
-	return canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium) + 44
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)))) + 56
 }
 
-// workspaceLibraryRowButtons is where a row's open and more buttons go.
+// workspaceLibraryRowButtons is where a row's open and more buttons go,
+// vertically centered on the 76px header midline (bounds.Y + 38).
 func workspaceLibraryRowButtons(bounds gfx.Rect, openWidth float32) (open, more gfx.Rect) {
 	more = gfx.Rect{X: bounds.X + bounds.Width - 16 - 28, Y: bounds.Y + 22, Width: 28, Height: 32}
-	open = gfx.Rect{X: more.X - 8 - openWidth, Y: bounds.Y + 22, Width: openWidth, Height: 32}
+	open = gfx.Rect{X: more.X - 8 - openWidth, Y: bounds.Y + 24, Width: openWidth, Height: 28}
 	return open, more
 }
 
@@ -305,13 +308,13 @@ func (state *State) declareWorkspaceLibraryRowActions(c ui.C, contentWidth float
 		bounds := gfx.Rect{Width: contentWidth, Height: row.bounds.Height, Y: row.bounds.Y}
 		compact := bounds.Width < 340
 		openBounds, _ := workspaceLibraryRowButtons(bounds, workspaceLibraryOpenWidth(c.Canvas(), m.WorkspaceEnter, compact))
-		button := ui.Button(c, m.WorkspaceEnter).Small().Icon(lucideIcons[iconPlay]).
+		button := ui.Button(c, m.WorkspaceEnter).Small().Outline().Icon(lucideIcons[iconPlay]).
 			Hit(hitWorkspaceTemplateOpen.At(row.index), m.WorkspaceEnter).
 			Absolute().Left(openBounds.X).Top(openBounds.Y)
 		if compact {
-			button.IconOnly().Size(28, 28)
+			button.IconOnly().Size(openBounds.Height, openBounds.Height)
 		} else {
-			button.Size(openBounds.Width, 28)
+			button.Size(openBounds.Width, openBounds.Height)
 		}
 	}
 }
@@ -330,9 +333,9 @@ func (state *State) declareWorkspaceInlineEditor(c ui.C, contentWidth float32, r
 		return
 	}
 	template := state.templates[templateIndex]
-	hostIndex := slices.Index(template.HostIDs, edit.host)
+	hostIndex := edit.pane
 	cells := workspaceLayoutCells(len(template.HostIDs), template.Layout)
-	if hostIndex < 0 || hostIndex >= len(cells) {
+	if hostIndex >= len(cells) || template.HostIDs[hostIndex] != edit.host {
 		return
 	}
 	row := rows[templateIndex].bounds

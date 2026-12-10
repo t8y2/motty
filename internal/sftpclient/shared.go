@@ -35,11 +35,12 @@ type Sharer interface {
 // A backend that cannot be shared, such as SCP whose every operation is a
 // command of its own, is handed out as it is: one per caller, as before.
 type Shared struct {
-	mu      sync.Mutex
-	open    func() (Remote, error)
-	current Remote
-	leases  int
-	closed  bool
+	mu         sync.Mutex
+	open       func() (Remote, error)
+	current    Remote
+	generation uint64
+	leases     int
+	closed     bool
 }
 
 // NewShared returns a pool whose subsystem is opened by open on first use.
@@ -55,6 +56,18 @@ func (shared *Shared) Acquire() (Remote, error) {
 	if shared.closed {
 		return nil, ErrSharedClosed
 	}
+	if shared.current != nil && !IsAlive(shared.current) {
+		stale := shared.current
+		shared.current = nil
+		shared.leases = 0
+		shared.generation++
+		shared.mu.Unlock()
+		_ = stale.Close()
+		shared.mu.Lock()
+		if shared.closed {
+			return nil, ErrSharedClosed
+		}
+	}
 	if shared.current == nil {
 		opened, err := shared.open()
 		if err != nil {
@@ -66,6 +79,7 @@ func (shared *Shared) Acquire() (Remote, error) {
 			return opened, nil
 		}
 		shared.current = opened
+		shared.generation++
 	}
 	shared.leases++
 	return shared.current.(Sharer).Share(shared), nil
@@ -77,6 +91,19 @@ func (shared *Shared) Acquire() (Remote, error) {
 // waits for a write a stalled link may still hold.
 func (shared *Shared) Release() error {
 	shared.mu.Lock()
+	return shared.releaseLocked()
+}
+
+func (shared *Shared) releaseGeneration(gen uint64) error {
+	shared.mu.Lock()
+	if gen != shared.generation {
+		shared.mu.Unlock()
+		return nil
+	}
+	return shared.releaseLocked()
+}
+
+func (shared *Shared) releaseLocked() error {
 	if shared.leases > 0 {
 		shared.leases--
 	}

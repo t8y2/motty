@@ -367,6 +367,26 @@ func TestValuesAreQuotedWhenNeeded(t *testing.T) {
 	}
 }
 
+// A # inside a value is part of it, so an edit replaces all of it, and a comment
+// right where the value goes stays a comment.
+func TestEditsReplaceAValueHoldingAHash(t *testing.T) {
+	config, path := loadText(t, "Host box\n    User ops#2\nHost team\n    User ops#2 # shared\nHost spare\n    User # todo\n")
+	for _, alias := range []string{"box", "team", "spare"} {
+		if err := config.Apply(Edit{Alias: alias, User: str("deploy")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "Host box\n    User deploy\nHost team\n    User deploy # shared\nHost spare\n    User deploy # todo\n"
+	if got := saved(t, config, path); got != want {
+		t.Fatalf("file =\n%s\nwant\n%s", got, want)
+	}
+	for _, alias := range []string{"box", "team", "spare"} {
+		if host, _ := config.Host(alias); host.User != "deploy" {
+			t.Errorf("%s user read back = %q", alias, host.User)
+		}
+	}
+}
+
 func TestAliasForAndValidAlias(t *testing.T) {
 	for label, want := range map[string]string{
 		"web":          "web",
@@ -395,6 +415,22 @@ func TestFormatJumps(t *testing.T) {
 	parsed, err := parseProxyJump(got)
 	if err != nil || len(parsed) != 3 || parsed[1] != (JumpHost{Host: "::1", User: "u", Port: 2200}) {
 		t.Fatalf("parse back = %+v, %v", parsed, err)
+	}
+}
+
+func TestParseProxyJumpSSHURI(t *testing.T) {
+	got, err := parseProxyJump("ssh://alice@bastion:2222,ssh://jump,ssh://first.last%40corp@[2001:db8::1]:22,bob@plain")
+	want := []JumpHost{
+		{Host: "bastion", User: "alice", Port: 2222},
+		{Host: "jump"},
+		{Host: "2001:db8::1", User: "first.last@corp", Port: 22},
+		{Host: "plain", User: "bob"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseProxyJump = %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := parseProxyJump("ssh://bad%zz@host"); err == nil {
+		t.Fatal("a malformed escape in the user was accepted")
 	}
 }
 

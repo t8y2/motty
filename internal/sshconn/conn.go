@@ -203,6 +203,12 @@ type Status struct {
 	// keyboard-interactive exchange may ask several (for example, a forced
 	// password change).
 	Round int
+	// Exchange identifies one authentication exchange. A partial success starts
+	// another at attempt 1, round 1, so attempt and round alone do not: the
+	// next factor can ask the same question as the factor the server accepted.
+	// Rounds inside one exchange share it. Prompt numbers each published
+	// question, so the window can tell those rounds apart as well.
+	Exchange int
 	// Prompt numbers the questions this connection publishes, from the first
 	// it ever asked. A reader that has answered one prompt needs this number
 	// to recognize the next: a server may accept one method as a partial
@@ -398,6 +404,10 @@ type Conn struct {
 	proxyJumpClient *ssh.Client
 	// attempts counts password prompts across authentication methods.
 	attempts int
+	// exchange counts authentication exchanges. It advances for a new password
+	// prompt and for each keyboard-interactive method, including the one a
+	// partial success opens, and stays put across rounds of that method.
+	exchange int
 	// prompts counts every question this connection published, so a prompt
 	// can be told from the one before it even when both look the same.
 	prompts    uint64
@@ -468,6 +478,19 @@ type Conn struct {
 	// that sshd prints nothing for.
 	primary     chan struct{}
 	primaryOnce sync.Once
+
+	// fileMu serializes the dedicated auxiliary SSH transport opened for file
+	// transfers so bulk uploads do not share the interactive shell's TCP send
+	// buffer. fileFallback latches after one failed dial/auth so later file
+	// operations reuse the primary connection without repeatedly timing out.
+	fileMu       sync.Mutex
+	fileEntry    *fileTransport
+	fileFallback bool
+	fileClosed   bool
+	fileStop     chan struct{}
+	fileStopOnce sync.Once
+	fileAuth     fileAuthSnapshot
+	hasShell     atomic.Bool
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
@@ -481,8 +504,9 @@ type prompt struct {
 }
 
 type reply struct {
-	accept bool
-	save   bool
+	accept   bool
+	save     bool
+	reusable bool
 	// answers are the replies to Questions, in order; a key passphrase is one.
 	answers []string
 }
@@ -491,7 +515,14 @@ type reply struct {
 func Dial(config Config) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	generation := nextConnectionGeneration.Add(1)
-	conn := &Conn{config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}), probes: newAuxiliaryProbes()}
+	conn := &Conn{
+		config:   config,
+		ctx:      ctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		probes:   newAuxiliaryProbes(),
+		fileStop: make(chan struct{}),
+	}
 	if config.PrimaryShell {
 		conn.primary = make(chan struct{})
 	}
@@ -654,9 +685,20 @@ func (conn *Conn) SubmitAnswers(answers []string) {
 	conn.answer(PhasePasswordPrompt, reply{accept: true, answers: append([]string(nil), answers...)})
 }
 
-// SubmitPassword answers a password prompt, which is one question.
+// SubmitPassword answers a password prompt, which is one question. Callers
+// that supply an interactive or potentially one-time credential (such as an OTP
+// or password+TOTP) use this method; it is never replayed on auxiliary
+// transports.
 func (conn *Conn) SubmitPassword(password string) {
 	conn.SubmitAnswers([]string{password})
+}
+
+// SubmitReusablePassword answers a password prompt with a static credential
+// known to be reusable (for example, a saved vault password without any OTP
+// combined), allowing FileClient to open a dedicated auxiliary file transport
+// without prompting again.
+func (conn *Conn) SubmitReusablePassword(password string) {
+	conn.answer(PhasePasswordPrompt, reply{accept: true, reusable: true, answers: []string{password}})
 }
 
 // SubmitKeyPassphrase answers an encrypted private-key prompt.
@@ -974,6 +1016,7 @@ func (conn *Conn) dialEndpointThrough(previous *ssh.Client, previousEndpoint, en
 func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.mu.Lock()
 	conn.attempts = 0
+	conn.exchange = 0
 	conn.lastMethod = ""
 	conn.status.Version++
 	conn.status.Phase = PhaseConnecting
@@ -981,6 +1024,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
 	conn.status.Round = 0
+	conn.status.Exchange = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}
@@ -1031,13 +1075,22 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
-	auth, interactive := conn.authMethods(endpoint.Host, authentication)
+	isTarget := endpoint.normalized() == target
+	var capture *fileAuthCapture
+	if isTarget {
+		capture = &fileAuthCapture{}
+	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			return conn.verifyHostKey(known, hostname, remote, key)
+			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
+				return err
+			}
+			capture.recordHostKey(key)
+			return nil
 		},
 		BannerCallback: func(message string) error {
 			conn.update(func(status *Status) { status.Banner = message })
@@ -1047,8 +1100,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil {
+	if authentication.RequirePublicKey || interactive != nil || capture != nil {
 		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if len(authCtx.PartialSuccessMethods) > 0 {
+				capture.markPartialSuccess()
+			}
 			if authentication.RequirePublicKey {
 				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
 					return method, err
@@ -1067,6 +1123,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	if err != nil {
 		socket.Close()
 		return nil, "", conn.explain(err)
+	}
+	if capture != nil {
+		conn.mu.Lock()
+		conn.fileAuth = capture.finish(conn.lastMethod)
+		conn.mu.Unlock()
 	}
 	if negotiated, ok := negotiatedFrom(sshConn); ok {
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
@@ -1152,7 +1213,9 @@ func (conn *Conn) closeAuxiliary() {
 	closers := conn.closers
 	conn.closers = nil
 	conn.closersClosed = true
+	conn.fileAuth = fileAuthSnapshot{}
 	conn.mu.Unlock()
+	conn.closeFileClient()
 	for index := len(closers) - 1; index >= 0; index-- {
 		closers[index].Close()
 	}

@@ -444,6 +444,8 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "images_unsupported":
+		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":
 		return m.CLIErrModels
 	default:

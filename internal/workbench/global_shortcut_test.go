@@ -370,6 +370,16 @@ func TestGlobalShortcutStartupAndResumeErrorsAreSurfaced(t *testing.T) {
 	state := newTestState(t, opts)
 	showShortcutSettings(state)
 
+	// Startup ErrUnsupported records the Settings explanation without queueing
+	// an intrusive error toast on every launch.
+	state.NoteGlobalShortcutError(app.ErrUnsupported)
+	if state.globalToggleError != state.messages.ShortcutsGlobalUnsupported {
+		t.Fatalf("startup unsupported error = %q, want %q", state.globalToggleError, state.messages.ShortcutsGlobalUnsupported)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("startup ErrUnsupported should not queue an error toast: %+v", state.fileNotices.items)
+	}
+
 	// Startup failure surfaces notice/status and shows the error on the Settings row.
 	state.NoteGlobalShortcutError(errors.New("already in use"))
 	if !strings.Contains(state.status, "already in use") {
@@ -439,5 +449,87 @@ func TestGlobalShortcutUpgradeRespectsExistingCustomBinding(t *testing.T) {
 	state.restoreSettings(saved2)
 	if _, ok := state.GlobalToggleShortcut(); ok {
 		t.Fatal("upgrade claimed default global shortcut even though a snippet already used it")
+	}
+}
+
+func TestGlobalShortcutIsTheSavedOneAcrossALockedStart(t *testing.T) {
+	// A window the application lock starts cannot read the profile, but it does
+	// register the system-wide toggle hotkey as it opens. That chord must be the
+	// device's saved one, and the profile the lock hid must be re-applied when it
+	// loads: otherwise the OS keeps the default while Settings shows the user's.
+	type registration struct {
+		shortcut app.GlobalShortcut
+		enabled  bool
+	}
+	var registrations []registration
+	options := testOptions(t)
+	options.SetGlobalToggleShortcut = func(shortcut app.GlobalShortcut, enabled bool) error {
+		registrations = append(registrations, registration{shortcut: shortcut, enabled: enabled})
+		return nil
+	}
+	want := app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "SPACE"}
+
+	first := newTestState(t, options)
+	showShortcutSettings(first)
+	first.Click(hitShortcutGlobalToggle)
+	first.Key(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: gfx.KeySpace})
+	if got, ok := first.GlobalToggleShortcut(); !ok || got != want {
+		t.Fatalf("the saved chord = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+	if err := finishAppLock(t, first, appLockEnable, "", "fixture password"); err != nil {
+		t.Fatal(err)
+	}
+
+	registrations = nil
+	cold := newTestState(t, options)
+	if !cold.profileDeferred {
+		t.Fatal("the application lock did not defer the profile")
+	}
+	if got, ok := cold.GlobalToggleShortcut(); !ok || got != want {
+		t.Fatalf("a locked window would register (%+v, %v), want the saved chord (%+v, true)", got, ok, want)
+	}
+	cold.resumeApplication([]*State{cold})
+	if cold.profileDeferred {
+		t.Fatal("the deferred profile did not load")
+	}
+	if got, ok := cold.GlobalToggleShortcut(); !ok || got != want {
+		t.Fatalf("the loaded profile binds (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+	if len(registrations) != 1 || !registrations[0].enabled || registrations[0].shortcut != want {
+		t.Fatalf("registrations after the profile loaded = %+v, want one enable of %+v", registrations, want)
+	}
+}
+
+func TestGlobalShortcutReconcileReleasesAndReports(t *testing.T) {
+	type registration struct {
+		shortcut app.GlobalShortcut
+		enabled  bool
+	}
+	var calls []registration
+	var registerErr error
+	options := testOptions(t)
+	options.SetGlobalToggleShortcut = func(shortcut app.GlobalShortcut, enabled bool) error {
+		calls = append(calls, registration{shortcut, enabled})
+		if enabled {
+			return registerErr
+		}
+		return nil
+	}
+	state := newTestState(t, options)
+	state.globalToggleShortcut = keymap.Chord{}
+	state.applyGlobalToggleShortcut()
+	if len(calls) != 1 || calls[0].enabled || calls[0].shortcut != (app.GlobalShortcut{}) {
+		t.Fatalf("an unbound profile registered %+v, want a single release", calls)
+	}
+
+	calls = nil
+	registerErr = errors.New("hotkey already registered")
+	state.setGlobalToggleChord(keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'm'})
+	state.applyGlobalToggleShortcut()
+	if len(calls) != 1 || !calls[0].enabled {
+		t.Fatalf("a bound profile registered %+v, want one enable", calls)
+	}
+	if !strings.Contains(state.globalToggleError, "hotkey already registered") {
+		t.Fatalf("the failed registration is not shown on the settings row: %q", state.globalToggleError)
 	}
 }

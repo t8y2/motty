@@ -270,3 +270,16 @@ func TestAppLockPrintableInputDoesNotFallThroughToWorkspace(t *testing.T) {
 		t.Fatal("stale workspace focus received input")
 	}
 }
+
+func TestValidateNewLockPasswordAcceptsAnyNonEmptyMaster(t *testing.T) {
+	if err := validateNewLockPassword(""); !errors.Is(err, errLockPasswordEmpty) {
+		t.Fatalf("empty master error = %v, want errLockPasswordEmpty", err)
+	}
+	if err := validateNewLockPassword("x"); err != nil {
+		t.Fatalf("a one-character master was refused: %v", err)
+	}
+	oversized := string(bytes.Repeat([]byte("a"), lockPasswordMaxBytes+1))
+	if err := validateNewLockPassword(oversized); !errors.Is(err, errLockPasswordTooLong) {
+		t.Fatalf("oversized master error = %v, want errLockPasswordTooLong", err)
+	}
+}

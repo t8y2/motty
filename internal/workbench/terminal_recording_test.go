@@ -19,6 +19,7 @@ func liveRecordingSession(t testing.TB, now *time.Duration) (*State, *fakeConn, 
 	options.Invalidate = func() {}
 	options.Now = func() time.Duration { return *now }
 	state := newTestState(t, options)
+	state.closeOnEnd = closeOnEndKeep // recording is the subject; keep the ended tab
 	// These tests check what recording captures; the multi-line paste review is
 	// tested separately in paste_review_test.go, so pastes go straight through.
 	state.pasteConfirmOff = true
@@ -185,6 +186,7 @@ func liveAutoRecordSession(t testing.TB, now *time.Duration) (*State, *world, *f
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
+	state.closeOnEnd = closeOnEndKeep // auto-record tests keep the ended tab too
 	state.pasteConfirmOff = true
 	state.connectionReconnect = reconnectThree
 	fake := connect(t, state, w)
@@ -200,6 +202,7 @@ func liveAutoRecordSession(t testing.TB, now *time.Duration) (*State, *world, *f
 // reconnect policy will retry, and advances the clock past the retry's delay.
 func disconnectWithReconnect(t testing.TB, state *State, w *world, now *time.Duration, fake *fakeConn, shell *fakeShell) *fakeConn {
 	t.Helper()
+	state.closeOnEnd = closeOnEndKeep // the reconnect, not the close, is what is tested
 	shell.end(nil)
 	fake.set(func(status *sshconn.Status) {
 		status.Phase = sshconn.PhaseClosed
@@ -236,14 +239,29 @@ func TestTerminalRecordingAutoRecordPreservesUnexportedEventsAcrossReconnect(t *
 	if eventsBefore == 0 {
 		t.Fatal("no events captured before disconnect")
 	}
+	before := make([]string, eventsBefore)
+	for i, event := range session.term.recording.events {
+		before[i] = string(event.data)
+	}
 
 	retried := disconnectWithReconnect(t, state, w, &now, fake, shell)
 	retried.shell(t).say("reconnected\r\n")
 	state.Wake()
 
-	// Events accumulated before the disconnect must not be cleared by the reconnect.
-	if len(session.term.recording.events) != eventsBefore {
-		t.Fatalf("reconnect changed event count from %d to %d", eventsBefore, len(session.term.recording.events))
+	// Events accumulated before the disconnect must not be cleared by the
+	// reconnect: they stay first, and the resumed recording adds what the new
+	// shell says after them.
+	events := session.term.recording.events
+	if len(events) < eventsBefore {
+		t.Fatalf("reconnect dropped events: %d before, %d after", eventsBefore, len(events))
+	}
+	for i, data := range before {
+		if string(events[i].data) != data {
+			t.Fatalf("event %d changed across the reconnect: %q, was %q", i, events[i].data, data)
+		}
+	}
+	if last := events[len(events)-1]; string(last.data) != "reconnected\r\n" {
+		t.Fatalf("the resumed recording did not capture the new shell's output: last event %q", last.data)
 	}
 	// AutoRecord must resume (not restart) while there are unexported events.
 	if !session.term.recording.active {

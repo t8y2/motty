@@ -31,7 +31,8 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"transfers", hitTransferCenter, iconTransfer}, {"hosts", hitHostsPanel, iconDirectoryTree}, {"assistant", hitAIToggle, iconBot},
 		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"terminal-only", hitTerminalOnlyToggle, iconSquareTerminal},
 		{"commands", hitCommandPalette, iconSearch},
-		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub}, {"settings", hitWindowSettings, iconSettings},
+		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub},
+		{"app-navigation", hitAppNavigation, iconPanelsTopLeft}, {"settings", hitWindowSettings, iconSettings},
 	},
 	toolbarTerminal: {
 		// Latency is a status readout, not an action: it shares the Settings >
@@ -65,7 +66,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 // latency readout has its own switch under Settings > Show latency, so an
 // untouched layout keeps it out of the rail instead of turning it on.
 func toolbarDefaultEnabled(group toolbarGroup, key string) bool {
-	return !(group == toolbarTerminal && key == "latency")
+	return !(group == toolbarTerminal && key == "latency" || group == toolbarWindow && key == "app-navigation")
 }
 
 var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
@@ -145,9 +146,9 @@ func (state *State) syncLatencyToolbarEntry() {
 // windowBarButtons counts the top dock's slots, including its overflow entry.
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
-	var tools [maxBarTools]barTool
-	count := min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
-	if state.appNavigationButtonShown() {
+	dock := &state.toolbarDock
+	count := dock.topLeft.visible + dock.topRight.visible
+	if dock.topOverflow {
 		count++
 	}
 	return count
@@ -191,7 +192,11 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 			continue
 		}
 		at := len(result)
-		if index > 0 {
+		if group == toolbarWindow && entry.Key == "app-navigation" {
+			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == "settings" }); found >= 0 {
+				at = found
+			}
+		} else if index > 0 {
 			previous := toolbarDefaults[group][index-1].Key
 			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == previous }); found >= 0 {
 				at = found + 1
@@ -268,6 +273,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.SettingsAppearance
 	case hitGitHub:
 		return m.LabelGitHub
+	case hitAppNavigation:
+		return m.ShowAppNavigation
 	case hitWindowSettings:
 		return m.NavSettings
 	case hitTerminalOnlyToggle:

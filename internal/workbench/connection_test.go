@@ -1297,7 +1297,7 @@ func TestUnexpectedDisconnectIsReportedAsAFailure(t *testing.T) {
 	if session.tone != toneFail || !errors.Is(session.err, sshconn.ErrKeepAliveTimeout) || state.status != state.messages.StatusConnectFailed+session.Title {
 		t.Fatalf("tone=%d err=%v status=%q", session.tone, session.err, state.status)
 	}
-	if text := session.term.screen.Text(); !strings.Contains(text, "keepalive timed out") || !strings.Contains(text, state.messages.SessionReconnectHint) {
+	if text := session.term.screen.Text(); !strings.Contains(text, "keepalive timed out") || !strings.Contains(text, state.reconnectHint()) {
 		t.Fatalf("terminal failure text = %q", text)
 	}
 }

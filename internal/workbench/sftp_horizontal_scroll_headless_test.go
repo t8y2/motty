@@ -536,7 +536,7 @@ func TestSFTPSidebarColumnHeaderDragReordersWithoutSortingAndPersists(t *testing
 
 	view := openSFTPPagePreview(t, state)
 	folder := session.files.active()
-	sortBefore := folder.sortChosen
+	sortBefore := folder.sortOrder
 
 	permHit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPColumnList.At(int(sftpColumnPermissions)))
 	if !ok {
@@ -572,8 +572,8 @@ func TestSFTPSidebarColumnHeaderDragReordersWithoutSortingAndPersists(t *testing
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("column order after drag = %v, want %v", got, want)
 	}
-	if folder.sortChosen != sortBefore {
-		t.Fatalf("dragging a column header unexpectedly triggered sort: sortChosen=%v", folder.sortChosen)
+	if folder.sortOrder != sortBefore {
+		t.Fatalf("dragging a column header unexpectedly triggered sort: sortOrder=%+v, want %+v", folder.sortOrder, sortBefore)
 	}
 
 	// Reloading from disk confirms the new column order was persisted.
@@ -593,8 +593,8 @@ func TestSFTPSidebarColumnHeaderDragReordersWithoutSortingAndPersists(t *testing
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	if !folder.sortChosen || folder.sortOrder.column != int(sftpColumnSize) {
-		t.Fatalf("plain click after reorder did not sort by size: chosen=%v col=%d", folder.sortChosen, folder.sortOrder.column)
+	if folder.sortOrder.column != int(sftpColumnSize) {
+		t.Fatalf("plain click after reorder did not sort by size: order=%+v", folder.sortOrder)
 	}
 }
 

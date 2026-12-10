@@ -118,6 +118,30 @@ func (state *State) restoreGlobalToggleShortcut(saved *savedGlobalShortcut) {
 	state.setGlobalToggleChord(chord)
 }
 
+// applyGlobalToggleShortcut makes the configured system-wide toggle hotkey the
+// one the OS holds, or releases it when the state binds none. The first window
+// of a run applies it as it opens; a window the application lock started applies
+// it again once the profile loads, because the chord the lock hid is the one the
+// OS must hold from then on. A suspended binding belongs to the capture dialog
+// and is left to it.
+func (state *State) applyGlobalToggleShortcut() {
+	if state == nil || state.options.SetGlobalToggleShortcut == nil || state.globalShortcutSuspended {
+		return
+	}
+	global, bound := chordToGlobalShortcut(state.globalToggleShortcut)
+	if !bound {
+		// A profile that binds nothing releases what a start before it assumed,
+		// so the default a locked window registered never outlives it.
+		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+		return
+	}
+	if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
+		state.NoteGlobalShortcutError(err)
+		return
+	}
+	state.clearGlobalShortcutError()
+}
+
 func savedGlobalToggleShortcut(chord keymap.Chord) *savedGlobalShortcut {
 	if _, ok := chordToGlobalShortcut(chord); !ok {
 		// Record an explicit empty key so deleting the global shortcut stays
@@ -183,8 +207,11 @@ func (state *State) refreshGlobalShortcutError() {
 }
 
 // NoteGlobalShortcutError records a registration failure (for example at
-// startup) so it is surfaced via notice/status and shown on the Settings row
-// until a valid binding succeeds or the shortcut is cleared.
+// startup) so it is shown on the Settings row until a valid binding succeeds
+// or the shortcut is cleared. When the desktop session does not support global
+// shortcuts (app.ErrUnsupported), keep the explanation in Settings instead of
+// popping up an error toast on every launch; real registration failures still
+// surface a failure notice.
 func (state *State) NoteGlobalShortcutError(err error) {
 	if state == nil || err == nil {
 		return
@@ -192,6 +219,9 @@ func (state *State) NoteGlobalShortcutError(err error) {
 	detail := state.globalShortcutErrorText(err)
 	state.globalToggleErr = err
 	state.globalToggleError = detail
+	if errors.Is(err, app.ErrUnsupported) {
+		return
+	}
 	state.showActionFailure(state.messages.ShortcutGlobalToggle, err, detail)
 }
 

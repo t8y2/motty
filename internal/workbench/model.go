@@ -131,7 +131,8 @@ type Host struct {
 	// field, so it never reaches the state file.
 	linkPassword string
 	// Transfer is the file protocol of the host's file panel.
-	Transfer transferMode
+	Transfer                        transferMode
+	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.
 	Proxy *outboundProxy
@@ -322,11 +323,22 @@ type Session struct {
 	HostID      uint32
 	Title       string
 	customTitle bool // 仅用户命名或复制自定义名称时设置。
-	// Mention is this session's unique @ name. Titles may repeat; the mention
-	// stays distinct so a message names exactly one terminal.
-	Mention  string
-	Address  string // dialed address; changes to a saved host take effect on reconnect
-	paneSlot uint8
+	// Mention is this session's unique @ name. A title that normalizes like
+	// another's still gets a distinct mention, so a message names exactly one
+	// terminal.
+	Mention string
+	// tabHint caches the tab's hover identity, "<id>:<label>". A warm paint
+	// must not allocate, so the number and label are joined only when they
+	// change; tabHintID catches a session moved to another window, which gives
+	// it a new number.
+	tabHint           string
+	tabHintLabel      string
+	tabHintID         uint32
+	tabLockedHintBase string
+	tabLockedHintText string
+	tabLockedHint     string
+	Address           string // dialed address; changes to a saved host take effect on reconnect
+	paneSlot          uint8
 	// localDirectory is this shell's last reported directory, independent of
 	// the files panel and of other sessions on the same machine.
 	localDirectory string
@@ -427,7 +439,14 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret            string
+	filledSecret string
+	// exchange is the authentication exchange of the open prompt. seenExchange
+	// is the last one the password dialog considered. factorAccepted means an
+	// earlier factor of this endpoint was accepted, so a later factor's refusal
+	// must not delete that password.
+	exchange                int
+	seenExchange            int
+	factorAccepted          bool
 	pendingSecretName       string
 	pendingSecretValue      string
 	pendingCredentialHostID uint32

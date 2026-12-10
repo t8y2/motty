@@ -130,6 +130,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// The optional probes wait for this: the login message belongs to the
 	// interactive session, not to a command session that sshd prints nothing
 	// for (ADR 0025).
+	conn.transport().hasShell.Store(true)
 	defer conn.releasePrimaryShell()
 	command := config.Command
 	if config.Sudo && command == "" {

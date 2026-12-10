@@ -189,6 +189,74 @@ func TestHostCatalogExportsCheckedSubsetAndHandlesPickerErrors(t *testing.T) {
 	}
 }
 
+func TestHostCatalogKeepsUnboundProfilePasswordsOutOfExports(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	profile := proxyProfile{ID: "prof_example", Name: "Gateway", Kind: sshconn.ProxySOCKS5, Address: "proxy.example:1080", User: "demo"}
+	state.proxyProfiles = []proxyProfile{profile}
+	host := state.hosts[0]
+	host.ProxyProfile = profile.ID
+	// This was the key in a v4 catalog. Its value has no recorded endpoint.
+	const oldKey = "proxy-profile:prof_example:password"
+	if err := state.secrets.vault.Set(oldKey, "test-legacy-value"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := state.buildHostCatalogDocument([]Host{host}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range doc.Secrets {
+		if secret.Name == oldKey || secret.Value == "test-legacy-value" {
+			t.Fatal("export attached an unbound password to the current profile")
+		}
+	}
+	if doc.Version != hostCatalogProxyProfileVersion {
+		t.Fatalf("authenticated proxy catalog version = %d", doc.Version)
+	}
+
+	// Importing the same value from a legacy catalog must retain it for
+	// explicit review without turning it into a password for this endpoint.
+	doc.Version = hostCatalogSchemaVersion
+	doc.Secrets = []hostCatalogSecret{{Name: oldKey, Value: "test-legacy-value"}}
+	imported := newTestState(t, freshOptions(t))
+	if added, _, err := imported.applyHostCatalogWithSecrets(doc); err != nil || added != 1 {
+		t.Fatalf("import legacy catalog: %d hosts, %v", added, err)
+	}
+	if value, found, err := imported.secrets.vault.Get(oldKey); err != nil || !found || value != "test-legacy-value" {
+		t.Fatal("legacy value was lost on import")
+	}
+	if proxy := imported.proxyForHost(imported.hosts[0]); proxy == nil || proxy.Password != "" {
+		t.Fatal("legacy value was used as an endpoint password")
+	}
+}
+
+func TestHostCatalogKeepsExistingProfileWhenImportedEndpointDiffers(t *testing.T) {
+	source := newTestState(t, testOptions(t))
+	profile := proxyProfile{ID: "prof_gateway", Name: "Gateway", Kind: sshconn.ProxyHTTPConnect, Address: "first.example:8080", User: "demo"}
+	source.proxyProfiles = []proxyProfile{profile}
+	host := source.hosts[0]
+	host.ProxyProfile = profile.ID
+	if err := source.secrets.vault.Set(profile.passwordSecretName(), "test-imported-value"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := source.buildHostCatalogDocument([]Host{host}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := profile
+	local.Address = "second.example:8080"
+	imported := newTestState(t, freshOptions(t))
+	imported.proxyProfiles = []proxyProfile{local}
+	if added, _, err := imported.applyHostCatalogWithSecrets(doc); err != nil || added != 1 {
+		t.Fatalf("import catalog: %d hosts, %v", added, err)
+	}
+	if p := imported.proxyForHost(imported.hosts[0]); p == nil || p.Address != local.Address || p.Password != "" {
+		t.Fatal("catalog import changed the existing local proxy route or its password")
+	}
+	if _, found, err := imported.secrets.vault.Get(profile.passwordSecretName()); err != nil || found {
+		t.Fatal("import kept an unrelated credential for the conflicting profile ID")
+	}
+}
+
 func TestHostCatalogEncryptedExportImportRoundTripWithPasswords(t *testing.T) {
 	exportPath := filepath.Join(t.TempDir(), "motty-hosts-encrypted.json")
 	options := testOptions(t)
@@ -220,7 +288,8 @@ func TestHostCatalogEncryptedExportImportRoundTripWithPasswords(t *testing.T) {
 
 	state.hosts = append(state.hosts, vncHost, rdpHost)
 	state.credentials = append(state.credentials, credential{ID: "cred_shared", Name: "Shared Login", User: "shared-user"})
-	state.proxyProfiles = append(state.proxyProfiles, proxyProfile{ID: "prof_corp", Name: "Corp SOCKS", Kind: sshconn.ProxySOCKS5, Address: "proxy.corp.local:1080", User: "corp-proxy"})
+	profile := proxyProfile{ID: "prof_corp", Name: "Corp SOCKS", Kind: sshconn.ProxySOCKS5, Address: "proxy.corp.local:1080", User: "corp-proxy"}
+	state.proxyProfiles = append(state.proxyProfiles, profile)
 	state.hostDataChanged()
 	state.save()
 
@@ -231,7 +300,7 @@ func TestHostCatalogEncryptedExportImportRoundTripWithPasswords(t *testing.T) {
 		hostSecretName(vncHost.CatalogID, vncSystemPasswordPart("pi")): "vnc-pi-pw",
 		hostSecretName(rdpHost.CatalogID, hostPasswordPart):            "rdp-secret-pw",
 		credentialSecretName("cred_shared"):                            "shared-cred-pw",
-		proxyProfileSecretName("prof_corp"):                            "corp-proxy-pw",
+		profile.passwordSecretName():                                   "corp-proxy-pw",
 	}
 	for name, val := range wantSecrets {
 		if err := state.secrets.vault.Set(name, val); err != nil {

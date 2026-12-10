@@ -19,30 +19,33 @@ const monitorClockSteps = 12
 // paint: the scroll area, and the interval control the menu hangs from.
 type monitorPageUI struct {
 	scroll ui.Box
-	// contentTop is the y the scrolled content starts at with no offset: the
-	// split slots of the process tab each need it to cull against the same
-	// viewport.
-	contentTop float32
+}
+
+// monitorPlacement resolves the monitor's dock placement, or its drawer bounds
+// when it does not fit beside the panes.
+func (state *State) monitorPlacement(size gfx.Size) (components.DockPlacement, gfx.Rect, bool) {
+	workspace := state.deck.ActiveWorkspace()
+	placement := state.workspaceDockPlan(workspace, size).at[sidePanelMonitor]
+	if placement.Docked {
+		return placement, placement.Panel, false
+	}
+	context, _ := state.deck.Context(workspace)
+	extent := state.panelDrawerExtent(sidePanelMonitor, state.monitorPreferredWidth(context), size)
+	switch state.panelEdge(sidePanelMonitor) {
+	case components.DockLeft:
+		return components.DockPlacement{}, gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
+	case components.DockRight:
+		return components.DockPlacement{}, gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
+	}
+	return components.DockPlacement{}, gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
 }
 
 // monitorBaseBounds is the monitor's rectangle: its place beside the panes when
 // it is docked, or its drawer's, which uses the whole window edge, and reports
 // true then.
 func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
-	workspace := state.deck.ActiveWorkspace()
-	plan := state.workspaceDockPlan(workspace, size)
-	if plan.docked(sidePanelMonitor) {
-		return plan.rect(sidePanelMonitor), false
-	}
-	context, _ := state.deck.Context(workspace)
-	extent := state.panelDrawerExtent(sidePanelMonitor, state.monitorPreferredWidth(context), size)
-	switch state.panelEdge(sidePanelMonitor) {
-	case components.DockLeft:
-		return gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
-	case components.DockRight:
-		return gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
-	}
-	return gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
+	_, bounds, drawer := state.monitorPlacement(size)
+	return bounds, drawer
 }
 
 // declareIndependentMonitor declares the monitor panel in the workbench page:
@@ -52,7 +55,7 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 		return
 	}
 	size := state.viewport
-	base, drawer := state.monitorBaseBounds(size)
+	placement, base, drawer := state.monitorPlacement(size)
 	state.monitorRect = base
 	if drawer {
 		side := state.panelDrawerSide(sidePanelMonitor)
@@ -83,7 +86,7 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 			state.paintMonitorSurface(d.Canvas, d.Rect)
 		}).
 		Children(func() { state.declareMonitorContent(c, base.Width, base.Height) })
-	state.declareDockDivider(c, sidePanelMonitor, state.messages.Monitor.Title, state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelMonitor].Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelMonitor, state.messages.Monitor.Title, placement)
 }
 
 // monitorLabel paints a one-line label with a width-aware ellipsis.
@@ -359,7 +362,7 @@ func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView,
 			return
 		}
 		ui.Slot(c).FillWidth().Height(p.contentHeight).Draw(func(d *ui.DrawContext) {
-			state.paintMonitorSections(d.Canvas, session, session.stats, d.Rect, state.monitorDrawViewport(d, d.Rect.Y))
+			state.paintMonitorSections(d.Canvas, session, session.stats, d.Rect, state.monitorDrawViewport(d))
 		})
 	})
 	scroll.DrawOver(func(d *ui.DrawContext) {
@@ -371,18 +374,18 @@ func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView,
 }
 
 // monitorDrawViewport is the part of the scrolled content the window shows, in
-// the coordinates the sections are painted in: contentTop is the y the content
-// starts at when the offset is zero, which only the first slot of a split page
-// knows and the page records as it paints.
-func (state *State) monitorDrawViewport(d *ui.DrawContext, contentTop float32) gfx.Rect {
-	viewport := gfx.Rect{X: d.Rect.X, Y: contentTop, Width: d.Rect.Width, Height: d.Rect.Height}
+// the on-screen coordinates the slots paint in. The scroll area's own rectangle
+// is that band: the layout has already moved its children by the offset, so the
+// visible rows lie between its top and its bottom whatever part of the page is
+// currently drawn. Reading it from the scroll box, not from a slot, keeps the
+// band right when that slot scrolls out and Viva culls its paint.
+func (state *State) monitorDrawViewport(d *ui.DrawContext) gfx.Rect {
 	if state.monitorUI.scroll.Valid() {
-		if area := state.monitorUI.scroll.ScrollState(); area != nil {
-			viewport.Y = contentTop + area.Offset
-			viewport.Height = area.Viewport
+		if box := state.monitorUI.scroll.Rect(); box.Width > 0 && box.Height > 0 {
+			return box
 		}
 	}
-	return viewport
+	return d.Rect
 }
 
 // declareMonitorProcessPage declares the process tab in the pieces it scrolls
@@ -391,15 +394,11 @@ func (state *State) monitorDrawViewport(d *ui.DrawContext, contentTop float32) g
 // are declared together — because a text field cannot live in a painted slot.
 func (state *State) declareMonitorProcessPage(c ui.C, session *Session, p *monitorView) {
 	ui.Slot(c).FillWidth().Height(monitorProcessTopHeight(p)).Draw(func(d *ui.DrawContext) {
-		// The first slot of the page is where the content begins: the split
-		// slots below are painted at their own y, so the shared viewport has to
-		// be taken from here, not from each slot's own rectangle.
-		state.monitorUI.contentTop = d.Rect.Y
-		state.paintMonitorProcessTop(d.Canvas, p, d.Rect, state.monitorDrawViewport(d, d.Rect.Y))
+		state.paintMonitorProcessTop(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
 	})
 	state.declareMonitorProcessCard(c, p)
 	ui.Slot(c).FillWidth().Height(monitorProcessHintHeight()).Draw(func(d *ui.DrawContext) {
-		state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d, state.monitorUI.contentTop))
+		state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d))
 	})
 }
 
@@ -423,7 +422,7 @@ func (state *State) declareMonitorProcessCard(c ui.C, p *monitorView) {
 		}
 		state.declareMonitorProcessSearch(c, p)
 		ui.Slot(c).FillWidth().Height(monitorProcessRowsHeight(p)).Draw(func(d *ui.DrawContext) {
-			state.paintMonitorProcessRows(d.Canvas, p, d.Rect, state.monitorDrawViewport(d, state.monitorUI.contentTop))
+			state.paintMonitorProcessRows(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
 		})
 	})
 }

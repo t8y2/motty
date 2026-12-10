@@ -55,6 +55,7 @@ func (state *State) runSync(quiet bool) {
 		return
 	}
 	state.sync.working, state.sync.err, state.sync.runText = true, "", ""
+	state.sync.retryTag = ""
 	if !quiet {
 		state.status = state.messages.Tools.SyncWorking
 	}
@@ -110,6 +111,15 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		state.syncDone(tag, "")
 		return
 	}
+	// What the upload is conditioned on. A server that refuses a conditional
+	// upload but keeps serving the same version cannot be told apart from a real
+	// race by the refusal alone; re-reading the same version on a retry is what
+	// tells them apart. Then the file goes back unconditionally, because holding
+	// on to the condition would fail every upload after the first forever.
+	previous := tag
+	if state.sync.retryTag != "" && state.sync.retryTag == tag && tag != cloudsync.NoVersion {
+		previous = cloudsync.NoVersion
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
@@ -118,7 +128,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		sealed, err := backup.Seal(*upload, password)
 		newTag := ""
 		if err == nil {
-			newTag, err = store.Put(ctx, sealed, tag)
+			newTag, err = store.Put(ctx, sealed, previous)
 		}
 		if err == nil && newTag == "" {
 			// The server did not say which version it stored; reading it back does.
@@ -136,6 +146,9 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			}
 			switch {
 			case errors.Is(err, cloudsync.ErrChanged) && attempt < syncAttempts:
+				if tag != "" && tag != cloudsync.NoVersion {
+					state.sync.retryTag = tag
+				}
 				state.syncRound(store, password, attempt+1)
 			case err != nil:
 				state.syncFailed(err)
@@ -149,6 +162,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 func (state *State) syncDone(tag, created string) {
 	state.sync.working, state.sync.err, state.sync.retries = false, "", 0
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
+	state.sync.retryTag = ""
 	state.sync.runText = ""
 	if state.sync.kind == syncGist && created != "" && created != state.sync.gist.id {
 		state.sync.gist.id, state.sync.rowText = created, ""

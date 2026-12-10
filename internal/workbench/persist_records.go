@@ -94,7 +94,9 @@ import (
 // records, so an older writer would drop those fields and reorder the list.
 // Toolbar preferences use optional setting records. Older clients preserve
 // unknown setting IDs, so promoting them from local state needs no new epoch.
-const configFormat = 29
+// Version 30 permits command proxy profiles. Older builds discard the profile
+// and would connect a host referencing it directly.
+const configFormat = 30
 
 const (
 	kindSetting             = "setting"
@@ -269,10 +271,15 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	// How the editing chords reach a remote desktop is a preference about the
+	// keys, not about this computer: a second Mac wants the same choice. Where
+	// Command is not the primary modifier the field is never read.
+	"desktop_command_ctrl_off":     true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
 	"tab_title_mode":               true,
+	"number_duplicate_tabs":        true,
 	"terminal_show_latency":        true,
 	"toolbars":                     true,
 	"toast_position":               true,
@@ -283,9 +290,11 @@ var syncedSettings = map[string]bool{
 	"terminal_scheme_dark":         true,
 	"terminal_scheme_light":        true,
 	"appearance_follow_terminal":   true,
+	"animations_off":               true,
 	"custom_schemes":               true,
 	"terminal_padding":             true,
 	"terminal_gutter":              true,
+	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
 	"terminal_line_height_percent": true,
@@ -293,34 +302,41 @@ var syncedSettings = map[string]bool{
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
 	"container_prefer_bash":        true,
-	"terminal_password_hint":       true,
-	"terminal_close_confirm":       true,
-	"close_window_confirm":         true,
-	"sftp_parallel":                true,
-	"file_preview_mb":              true,
-	"sftp_keep_times":              true,
-	"sftp_follow":                  true,
-	"sftp_terminal_follow":         true,
-	"sftp_path_input":              true,
-	"sftp_panel_auto_open":         true,
-	"sftp_clear_uploads":           true,
-	"sftp_download_by_host_date":   true,
-	"sftp_transfer_auto_open_off":  true,
-	"sftp_panel_side":              true,
-	"sftp_default_sort":            true,
-	"sftp_window_order":            true,
-	"sftp_open_mode":               true,
-	"sftp_directory_tree":          true,
-	"sftp_rename_on_click":         true,
-	"sftp_hidden_off":              true,
-	"sftp_local_show_hidden":       true,
-	"sftp_columns":                 true,
-	"command_history":              true,
-	"command_completion_mode":      true,
-	"command_suggest_off":          true,
-	"command_inline_suggest_off":   true,
-	"command_accept_hint_off":      true,
-	"command_tab_cycle":            true,
+	// The container shell replaces container_prefer_bash, which every device
+	// shares: the choice it migrates from keeps travelling with the user.
+	"container_shell_mode":    true,
+	"container_shell_command": true,
+	// The host list's hidden columns are chosen like the file browser's
+	// (sftp_columns) and the host tags it hides (hidden_host_tags).
+	"hidden_host_fields":          true,
+	"terminal_password_hint":      true,
+	"terminal_close_confirm":      true,
+	"close_window_confirm":        true,
+	"sftp_parallel":               true,
+	"file_preview_mb":             true,
+	"sftp_keep_times":             true,
+	"sftp_follow":                 true,
+	"sftp_terminal_follow":        true,
+	"sftp_path_input":             true,
+	"sftp_panel_auto_open":        true,
+	"sftp_clear_uploads":          true,
+	"sftp_download_by_host_date":  true,
+	"sftp_transfer_auto_open_off": true,
+	"sftp_panel_side":             true,
+	"sftp_default_sort":           true,
+	"sftp_window_order":           true,
+	"sftp_open_mode":              true,
+	"sftp_directory_tree":         true,
+	"sftp_rename_on_click":        true,
+	"sftp_hidden_off":             true,
+	"sftp_local_show_hidden":      true,
+	"sftp_columns":                true,
+	"command_history":             true,
+	"command_completion_mode":     true,
+	"command_suggest_off":         true,
+	"command_inline_suggest_off":  true,
+	"command_accept_hint_off":     true,
+	"command_tab_cycle":           true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -707,6 +723,12 @@ func appendNoteEntries(entries []configstore.Entry, own map[string]json.RawMessa
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// The record key is the note's identity in the store. When a duplicate
+		// forces a suffixed key, carry that key into the note itself, so the two
+		// notes reload as two distinct notes instead of two rows that share one
+		// ID. The notes tree keys rows by ID, and the framework refuses two
+		// siblings with one key.
+		note.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(note)
@@ -759,6 +781,9 @@ func appendNoteFolderEntries(entries []configstore.Entry, own map[string]json.Ra
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// Keep the folder's own ID equal to its record key for the same reason a
+		// note's is: a duplicated key must not load as two folders with one ID.
+		folder.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(folder)
@@ -843,6 +868,32 @@ func mergeLinkedNotes(shared, linked json.RawMessage) json.RawMessage {
 	return merged
 }
 
+// noteRecordIdentity returns a note or note-folder payload whose ID is the
+// record's own key. The store keys items by ID; a payload whose ID drifted from
+// its key must not load as a second item carrying the first one's ID, which the
+// notes tree keys its rows by. Other kinds are returned unchanged.
+func noteRecordIdentity(kind, id string, data json.RawMessage) json.RawMessage {
+	switch kind {
+	case "note":
+		var n savedNote
+		if json.Unmarshal(data, &n) == nil && n.ID != id {
+			n.ID = id
+			if raw, err := json.Marshal(n); err == nil {
+				return raw
+			}
+		}
+	case "note-folder":
+		var f savedNoteFolder
+		if json.Unmarshal(data, &f) == nil && f.ID != id {
+			f.ID = id
+			if raw, err := json.Marshal(f); err == nil {
+				return raw
+			}
+		}
+	}
+	return data
+}
+
 // joinState builds a state from records and this device's own values, and the
 // base that describes them.
 func joinState(entries []configstore.Entry, local []byte) (savedState, *configBase, error) {
@@ -895,7 +946,7 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			}
 			continue
 		}
-		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, payload.Data})
+		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, noteRecordIdentity(entry.Kind, entry.ID, payload.Data)})
 	}
 	for _, entity := range entityFields {
 		items := lists[entity.kind]

@@ -18,7 +18,7 @@ func init() {
 	for _, id := range []gfx.ID{
 		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
 		hitHostMenuEdit, hitHostMenuCopyEdit, hitHostMenuSetJump, hitHostMenuMove, hitHostMenuDelete,
-		hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
+		hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
 		hitHostBlankNewHost, hitHostBlankNewGroup, hitHostBlankPaste,
 		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
@@ -80,6 +80,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.MoveHostGroup
 	case hitHostMenuDelete:
 		return m.DeleteHost
+	case hitGroupSelectDescendants:
+		return m.HostsPanel.SelectDescendants
 	case hitGroupNewHost:
 		return m.NewHost
 	case hitGroupNewChild:
@@ -187,6 +189,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.WorkspaceTemplateDelete
 	case hitToolbarDockTop:
 		return m.Toolbars.MoveTop
+	case hitToolbarDockTopLeft:
+		return m.Toolbars.MoveTopLeft
 	case hitToolbarDockSideTop:
 		return m.Toolbars.MoveSideTop
 	case hitToolbarDockSideBottom:
@@ -208,9 +212,9 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitTabMenuRename:
 		return m.MenuRenameTab
 	case hitTabMenuDuplicate:
-		return m.MenuDuplicateTab
+		return state.duplicateTabLabel()
 	case hitTabMenuDuplicateTerminal:
-		return m.MenuDuplicateTerminal
+		return state.duplicateTerminalLabel()
 	case hitTabMenuEditHost:
 		return m.EditHostTitle
 	case hitTabMenuNewWindow:

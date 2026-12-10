@@ -9,6 +9,7 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
 	"motty/internal/i18n"
+	"motty/internal/term"
 )
 
 // completionWorld is a live SSH terminal with shell integration: the prompt
@@ -655,6 +656,71 @@ func TestCompletionClickAfterTabOnASendRowOpensTheSendFlow(t *testing.T) {
 	}
 	if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
 		t.Fatal("the quick command send flow did not open")
+	}
+}
+
+// A quick command that cannot be typed as one line still brings its own code
+// out: accepting the row pastes the command onto the prompt, where the user can
+// read it before pressing Enter. The list itself runs nothing (issue #2781).
+func TestAQuickCommandTooLongForOneLineIsPastedOnThePrompt(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.shell.say("\x1b[?2004h")       // the shell enabled bracketed paste
+	w.state.Wake()
+	if !w.session.term.screen.Modes().BracketedPaste {
+		t.Fatal("the test shell did not enable bracketed paste")
+	}
+	const command = "read -p \"输入文件名称: \" file_name\ndu -sh $file_name"
+	w.state.snippets.list = []snippet{{Name: "清空文件内容", Command: command}}
+	w.type_("清空")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) != 1 || !list.candidates[0].SnippetSend {
+		t.Fatalf("candidates = %+v, want one send row", list.candidates)
+	}
+	// Tab steps onto the row and leaves the typed label; Enter then pastes the
+	// command, which is exactly the code the bare label used to hide.
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "清空" {
+		t.Fatalf("line %q after stepping onto the send row, want the label", got)
+	}
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	want := before + "\x15" + string(term.EncodePaste(command, true))
+	if got := w.shell.typed(); got != want {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+	if strings.HasSuffix(w.shell.typed(), "\r") {
+		t.Fatal("accepting the row ran the command")
+	}
+	if list.active {
+		t.Fatal("the completion list stayed open")
+	}
+}
+
+// Without bracketed paste a line break would run each line where it was typed,
+// so a multi-line quick command keeps the confirmation flow instead.
+func TestAQuickCommandWithNoBracketedPasteOpensThePicker(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{{Name: "Deploy broken", Command: "git log\nstatus"}}
+	w.type_("Deploy")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) != 1 || !list.candidates[0].SnippetSend {
+		t.Fatalf("candidates = %+v, want one send row", list.candidates)
+	}
+	before := w.shell.typed()
+	list.selected = 0
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.shell.typed(); got != before+"\x15" {
+		t.Fatalf("typed %q, want only the label cleared", got)
+	}
+	if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+		t.Fatal("the quick command picker did not open")
 	}
 }
 

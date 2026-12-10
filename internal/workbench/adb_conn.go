@@ -2,16 +2,23 @@ package workbench
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"regexp"
+	"strings"
 	"sync"
+	"time"
 
 	"motty/internal/adb"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
+	"motty/internal/term"
+	"motty/internal/termsize"
 )
 
 // adbConn is the Connection of an Android device tab. There is no ssh server
@@ -26,6 +33,7 @@ type adbConn struct {
 	messages i18n.ToolsMessages
 	notify   func()
 	cancel   context.CancelFunc
+	ctx      context.Context
 }
 
 // newADBConn starts checking that adb knows the device and returns at once, so
@@ -38,6 +46,7 @@ func (state *State) newADBConn(host Host, notify func()) *adbConn {
 		messages: state.messages.Tools,
 		notify:   notify,
 		cancel:   cancel,
+		ctx:      ctx,
 		status:   sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting},
 	}
 	go conn.run(ctx)
@@ -103,10 +112,45 @@ func (conn *adbConn) SkipIdentity()              {}
 // Cancel stops the device check. The shell is the terminal's to close.
 func (conn *adbConn) Cancel() { conn.cancel() }
 
+func (*adbConn) opensShellSlowly() bool { return true }
+
 // OpenShell runs the device's interactive shell in a local pty.
 func (conn *adbConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	executable, err := conn.client.Executable()
 	if err != nil {
+		return nil, err
+	}
+	ctx := conn.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var reporterPath string
+	var cleanup func()
+	integrated := false
+	if config.IntegrationToken != "" {
+		reporterPath = adbReporterPrefix + rand.Text()
+		cleanup = sync.OnceFunc(func() {
+			go func() {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				for range 2 {
+					if _, err := conn.client.Output(cleanupCtx, executable, conn.serial, "rm -f "+shellQuote(reporterPath), 1024); err == nil || cleanupCtx.Err() != nil {
+						return
+					}
+				}
+			}()
+		})
+		installCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		integrated = conn.installDirectoryReporter(installCtx, executable, reporterPath, config.IntegrationToken)
+		cancel()
+		if !integrated {
+			cleanup()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return nil, err
 	}
 	shell, err := localshell.Start(localshell.Config{
@@ -118,9 +162,266 @@ func (conn *adbConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 		PixelHeight: config.PixelHeight,
 	})
 	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return nil, err
 	}
+	if integrated {
+		startup := newADBStartupShell(shell, config.Cols, config.Rows, config.IntegrationToken, reporterPath)
+		startup.cleanup = cleanup
+		startup.notify = config.Notify
+		go func() { <-shell.Done(); cleanup() }()
+		return startup, nil
+	}
 	return shell, nil
+}
+
+type adbStartupShell struct {
+	Shell
+	mu           sync.Mutex
+	ready        bool
+	sent         bool
+	pending      []byte
+	reporterPath string
+	cleanup      func()
+	hintAt       time.Time
+	promptAt     time.Time
+	promptWake   *time.Timer
+	notify       func()
+	confirmed    bool
+	timer        *time.Timer
+	idleAt       time.Time
+	idleWake     *time.Timer
+	plainShell   bool
+	screen       *term.Terminal
+}
+
+const adbStartupHintDelay = 5 * time.Second
+const adbStartupIdle = 10 * time.Second
+const adbPromptQuiet = 400 * time.Millisecond
+
+var adbNativePrompt = regexp.MustCompile(`^(?:[0-9]+\|)?[[:alnum:]_.-]+:/[^\r\n]* [#$]$`)
+
+func newADBStartupShell(shell Shell, cols, rows int, token, reporterPath string) *adbStartupShell {
+	startup := &adbStartupShell{Shell: shell, screen: term.New(max(1, cols), max(1, rows), 0), reporterPath: reporterPath, hintAt: time.Now().Add(adbStartupHintDelay)}
+	startup.screen.SetPromptToken(token)
+	startup.screen.SetShellDirectory(func(term.Cwd, string) { startup.confirmed = true })
+	startup.resetIdle()
+	return startup
+}
+
+// resetIdle starts the idle fallback: a shell that produces nothing for this
+// long has no recognizable prompt, so its queued input must not stay trapped.
+// Any output resets the timer.
+func (shell *adbStartupShell) resetIdle() {
+	shell.idleAt = time.Now().Add(adbStartupIdle)
+	if shell.idleWake != nil {
+		shell.idleWake.Reset(adbStartupIdle)
+		return
+	}
+	shell.idleWake = time.AfterFunc(adbStartupIdle, shell.fallbackIdle)
+}
+
+func (shell *adbStartupShell) clearIdle() {
+	if shell.idleWake != nil {
+		shell.idleWake.Stop()
+		shell.idleWake = nil
+	}
+	shell.idleAt = time.Time{}
+}
+
+func (shell *adbStartupShell) fallbackIdle() {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	if shell.ready || shell.idleAt.IsZero() {
+		return
+	}
+	if wait := time.Until(shell.idleAt); wait > 0 {
+		shell.idleWake = time.AfterFunc(wait, shell.fallbackIdle)
+		return
+	}
+	shell.fallbackLocked()
+}
+
+// fallbackLocked turns the shell into a plain one and releases the input typed
+// while the terminal state was unverified. The caller holds the lock.
+func (shell *adbStartupShell) fallbackLocked() {
+	shell.plainShell = true
+	if shell.cleanup != nil {
+		shell.cleanup()
+	}
+	shell.release()
+}
+
+// directoryFollowing reports whether reports from this shell may move the file
+// panel. A fallback shell keeps its prompt but stops following.
+func (shell *adbStartupShell) directoryFollowing() bool {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	return !shell.plainShell
+}
+
+func (shell *adbStartupShell) arm(delay time.Duration) {
+	if shell.timer != nil {
+		shell.timer.Reset(delay)
+		return
+	}
+	shell.timer = time.AfterFunc(delay, func() {
+		shell.mu.Lock()
+		defer shell.mu.Unlock()
+		shell.release()
+	})
+}
+
+func (shell *adbStartupShell) release() {
+	if shell.timer != nil {
+		shell.timer.Stop()
+	}
+	shell.clearIdle()
+	shell.ready = true
+	shell.screen = nil
+	shell.clearPromptCandidate()
+	if shell.cleanup != nil && (!shell.sent || shell.confirmed) {
+		shell.cleanup()
+	}
+	select {
+	case <-shell.Shell.Done():
+		shell.pending = nil
+		return
+	default:
+	}
+	for len(shell.pending) > 0 {
+		n := min(len(shell.pending), 32<<10)
+		if !shell.Shell.Write(shell.pending[:n]) {
+			shell.arm(10 * time.Millisecond)
+			return
+		}
+		shell.pending = shell.pending[n:]
+	}
+	shell.pending = nil
+	if shell.notify != nil {
+		shell.notify()
+	}
+}
+
+func (shell *adbStartupShell) Write(p []byte) bool {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	if shell.ready && len(shell.pending) == 0 {
+		return shell.Shell.Write(p)
+	}
+	if len(p) > (4<<20)-len(shell.pending) {
+		return false
+	}
+	shell.pending = append(shell.pending, p...)
+	if shell.ready {
+		shell.release()
+	}
+	return true
+}
+
+func (shell *adbStartupShell) Resize(size termsize.Size) {
+	shell.mu.Lock()
+	if shell.screen != nil && size.Cols > 0 && size.Rows > 0 {
+		shell.screen.Resize(size.Cols, size.Rows)
+	}
+	shell.mu.Unlock()
+	shell.Shell.Resize(size)
+}
+
+func (shell *adbStartupShell) WriteProtocol(p []byte) bool { return shell.Shell.Write(p) }
+
+func (shell *adbStartupShell) clearPromptCandidate() {
+	shell.promptAt = time.Time{}
+	if shell.promptWake != nil {
+		shell.promptWake.Stop()
+		shell.promptWake = nil
+	}
+}
+
+func (shell *adbStartupShell) Drain(dst []byte) []byte {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	before := len(dst)
+	out := shell.Shell.Drain(dst)
+	if shell.ready {
+		return out
+	}
+	select {
+	case <-shell.Shell.Done():
+		shell.clearPromptCandidate()
+		return out
+	default:
+	}
+	if len(out) > before {
+		shell.screen.Write(out[before:])
+		if !shell.sent {
+			shell.resetIdle()
+			shell.clearPromptCandidate()
+			cursor := shell.screen.Cursor()
+			if cursor.X != 0 && adbNativePrompt.MatchString(strings.TrimSpace(shell.screen.RowText(cursor.Y))) {
+				shell.promptAt = time.Now().Add(adbPromptQuiet)
+				if shell.notify != nil {
+					shell.promptWake = time.AfterFunc(adbPromptQuiet, shell.notify)
+				}
+			}
+		}
+	}
+	if shell.sent && shell.confirmed {
+		shell.release()
+	} else if !shell.sent && !shell.promptAt.IsZero() && !time.Now().Before(shell.promptAt) {
+		shell.clearPromptCandidate()
+		shell.sent = shell.Shell.Write([]byte(adbStartup(shell.reporterPath)))
+		if shell.sent {
+			shell.resetIdle()
+			shell.hintAt = time.Now().Add(adbStartupHintDelay)
+		}
+	} else if !shell.idleAt.IsZero() && !time.Now().Before(shell.idleAt) {
+		shell.fallbackLocked()
+	}
+	return out
+}
+
+func (shell *adbStartupShell) Close() {
+	shell.mu.Lock()
+	shell.clearPromptCandidate()
+	shell.clearIdle()
+	if shell.timer != nil {
+		shell.timer.Stop()
+	}
+	shell.pending = nil
+	shell.ready = true
+	shell.mu.Unlock()
+	shell.Shell.Close()
+}
+
+// Erase the startup command echoed on the previous line.
+const adbShellReporter = `printf '\033[1A\r\033[2K'
+[ -r /system/etc/mkshrc ] && . /system/etc/mkshrc 2>/dev/null
+unset ENV
+_motty_adb_token=$MOTTY_ADB_TOKEN _motty_adb_pid=$$
+unset MOTTY_ADB_TOKEN
+case "$PS1" in
+?$'\r'*) d=${PS1%${PS1#?}}; PS1=${PS1#??} ;;
+*) d=$'\001' ;;
+esac
+PS1="$d"$'\r'"$d"'$(if [ "$$" = "$_motty_adb_pid" ] && [ -n "$_motty_adb_token" ]; then p=${PWD//%/\%25}; p=${p//#/\%23}; p=${p//\?/\%3F}; printf "\033]777;motty-cwd;%s;%s;file://localhost%s\a" "$_motty_adb_token" "$RANDOM.$RANDOM.$RANDOM" "$p"; fi)'"$d${PS1:-$ }"`
+
+const adbReporterPrefix = "/data/local/tmp/.motty-adb-shell-env."
+
+func adbStartup(reporterPath string) string {
+	return "ENV=" + shellQuote(reporterPath) + " exec sh\n"
+}
+
+func (conn *adbConn) installDirectoryReporter(ctx context.Context, executable, reporterPath, token string) bool {
+	writer, err := (adb.Runner{ADB: executable, Serial: conn.serial}).OpenWriteContext(ctx, reporterPath, false)
+	if err != nil {
+		return false
+	}
+	_, writeErr := io.WriteString(writer, strings.Replace(adbShellReporter, "$MOTTY_ADB_TOKEN", shellQuote(token), 1))
+	closeErr := writer.Close()
+	return writeErr == nil && closeErr == nil
 }
 
 // OpenSFTP opens the device's files. The panel uses the same lookup as the

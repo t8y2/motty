@@ -16,8 +16,15 @@ var (
 	hitSFTPColumnSettingsHandles = tree.Sub(sftpColumnSettingsHits, tree.Name("handle"))
 )
 
+const (
+	sftpColumnCardHeight = float32(48)
+	sftpColumnGap        = float32(4)
+	sftpColumnRowHeight  = sftpColumnCardHeight + sftpColumnGap
+)
+
 type sftpColumnSettingsUI struct {
 	rows ui.ListState
+	list ui.Box
 }
 
 func (state *State) sftpColumnLabel(key sftpColumnKey) string {
@@ -96,6 +103,17 @@ func (state *State) sftpColumnSettingsKey(event gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
+// sftpColumnSettingsScroll gives the wheel over the columns list to the page's
+// list and keeps it from reaching what lies behind the dialog.
+func (state *State) sftpColumnSettingsScroll(event gfx.ScrollEvent) gfx.EventResult {
+	result := gfx.EventResult{Handled: true}
+	if pointInRect(event.X, event.Y, state.sftpColumnEditor.list.Rect()) {
+		result = state.windowPage().RouteWheel(event)
+		result.Handled = true
+	}
+	return result
+}
+
 // declareSFTPColumnSettings declares the columns editor as a dialog of the page: the
 // columns are a List whose rows are dragged, or moved with Alt and the arrows, and each
 // has a switch; the name column is fixed in front.
@@ -110,13 +128,21 @@ func (state *State) declareSFTPColumnSettings(c ui.C) {
 		}
 	}
 	editor.rows.Handle = hitSFTPColumnSettingsHandles
+	listHeight := float32(len(state.sftpColumns.entries)) * sftpColumnRowHeight
+	viewport := dialogViewport(c)
+	bodyHeight := min(listHeight, max(viewport.Height-250, 96))
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: 560, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSFTPColumnSettingsDismiss, CloseID: hitSFTPColumnSettingsClose,
 	})
 	dialog.Body(func() {
-		ui.List(c, &editor.rows, len(state.sftpColumns.entries), state.declareSFTPColumn).
-			FillWidth().Height(float32(len(state.sftpColumns.entries))*48 - 4).Shrink(0).Label(m.FilesColumnsTitle)
+		list := ui.List(c, &editor.rows, len(state.sftpColumns.entries), state.declareSFTPColumn).
+			FillWidth().Height(bodyHeight).Shrink(0).
+			AlwaysScrollbars().ScrollbarSize(14).Label(m.FilesColumnsTitle)
+		if bodyHeight < listHeight {
+			list.PadSides(0, 14, 0, 0)
+		}
+		editor.list = list
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(c,
@@ -138,17 +164,21 @@ func (state *State) declareSFTPColumn(row ui.ListRow) {
 	if !enabled {
 		color = theme.MutedForeground
 	}
-	row.Element.Height(48).MarginBottom(4).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
-		Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
-		// The handle is named by its row, which is what the list's Handle scope
-		// maps back to; the switch and position keep the column's key.
-		reorderHandle(c, hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, 48)
-		ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
-			ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-			toggle := ui.Switch(c, state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
-			if fixed {
-				toggle.Disabled(true)
-			}
+	// The List measures the element it declares. Give it the card and the gap as
+	// one row so scrolling reaches the card's whole height at the end.
+	row.Element.Height(sftpColumnRowHeight).Children(func() {
+		ui.Row(c).FillWidth().Height(sftpColumnCardHeight).MarginBottom(sftpColumnGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
+			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
+			// The handle is named by its row, which is what the list's Handle scope
+			// maps back to; the switch and position keep the column's key.
+			reorderHandle(c, hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, sftpColumnCardHeight)
+			ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
+				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
+				toggle := ui.Switch(c, state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
+				if fixed {
+					toggle.Disabled(true)
+				}
+			})
 		})
 	})
 }

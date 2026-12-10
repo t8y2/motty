@@ -43,8 +43,9 @@ uses the same authorized hosts and access settings as the current window.
 Choosing **Allow all** opens a risk confirmation. The option is saved and selected
 only after confirmation; Cancel or Escape keeps the previous access level. It
 applies to every client connected to the local MCP service and every session they
-can access. Switching back to **Observe** or **Ask** restores that mode's limits
-for new calls immediately.
+can access. Switching back to **Observe** or **Ask** applies to new calls at once
+and ends the calls and background commands the higher level let start. Connected
+clients keep their sessions; none needs to reconnect.
 
 ## Tools
 
@@ -203,16 +204,16 @@ omit `session`. Without `--host`, the client sees all SSH hosts open to agents.
 | Tools | Depending on the access level: `list_sessions` (authorized saved hosts), `host_resources`, `host_activity`, `terminal_exec`, `terminal_exec_many`, `sftp_list`, `sftp_read`, `note_query`. Allow all also offers `sftp_write`, `sftp_remove` and `note_edit`. There is no terminal screen to read. |
 | Commands | Run through an SSH exec channel: no terminal, and nothing carries over from one call to the next. |
 | Read only | The default. **Commands** lets agents run commands rated low risk. Anything that would need your approval is refused, because nobody is there to ask. |
-| Allow all | Saved and selected only after risk confirmation. Runs commands of any risk level and writes or deletes files on authorized hosts without approval. Configured separately from HTTP; applies the next time the client starts the service. |
+| Allow all | Saved and selected only after risk confirmation. Runs commands of any risk level and writes or deletes files on authorized hosts without approval. Configured separately from HTTP. |
 | Sign in | From what Motty saved: keys, ssh-agent, and passwords or key passphrases in the saved passwords. A master password locks those out; use a key. A server that asks for a one-time code cannot be used. |
 | Host keys | Only keys Motty already trusts. An unknown or changed key is refused; connect to the host once from the window. The agent never trusts a key. |
 | Activity | Settings > MCP lists the latest calls (host, tool, command or path, and how it ended) for 30 days. Output is never kept. |
 
 If the audit log cannot be opened, nothing is served.
 
-The independent service also keeps a full-access warning visible. Restart it
-through the client after changing access: a running child retains the level it
-started with. HTTP changes apply immediately to new calls.
+The independent service also keeps a full-access warning visible. Both services
+follow a changed access level while they run: no client has to restart or
+reconnect.
 
 ### The note library
 

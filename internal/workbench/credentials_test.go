@@ -224,18 +224,24 @@ func TestASavedPasswordNeedsANameAndAPassword(t *testing.T) {
 	if state.modal != modalCredential || state.credentialForm.dialogError != state.messages.Credentials.ErrorName {
 		t.Fatalf("an empty name: modal %d, %q", state.modal, state.credentialForm.dialogError)
 	}
-	typeInto(state, hitCredentialName, "internal") // the same name in another case
-	typeInto(state, hitCredentialPassword, "x")
-	state.Click(hitCredentialSubmit)
-	if state.credentialForm.dialogError != state.messages.Credentials.ErrorNameTaken {
-		t.Fatalf("a repeated name: %q", state.credentialForm.dialogError)
-	}
-	state.credentialForm.name = text.Editor{}
-	typeInto(state, hitCredentialName, "Other")
-	state.credentialForm.password = text.Editor{}
+	// A name that differs only in case is another identity, shown as written.
+	typeInto(state, hitCredentialName, "internal")
 	state.Click(hitCredentialSubmit)
 	if state.credentialForm.dialogError != state.messages.Credentials.ErrorPassword {
 		t.Fatalf("an empty password: %q", state.credentialForm.dialogError)
+	}
+	typeInto(state, hitCredentialPassword, "x")
+	state.Click(hitCredentialSubmit)
+	if state.modal != modalNone || len(state.credentials) != 2 || state.credentials[1].Name != "internal" {
+		t.Fatalf("a name in another case was refused: modal %d, identities %+v", state.modal, state.credentials)
+	}
+	// The name itself is still unique.
+	state.Click(hitCredentialAdd)
+	typeInto(state, hitCredentialName, "internal")
+	typeInto(state, hitCredentialPassword, "y")
+	state.Click(hitCredentialSubmit)
+	if state.modal != modalCredential || state.credentialForm.dialogError != state.messages.Credentials.ErrorNameTaken {
+		t.Fatalf("a repeated name: modal %d, %q", state.modal, state.credentialForm.dialogError)
 	}
 }
 
