@@ -631,15 +631,30 @@ func TestRemoteToolsLoadingPlaceholderKeepsItsOldGeometry(t *testing.T) {
 	spinner := gfx.Rect{
 		X: centerX - 8, Y: label.Bounds.Y - 24, Width: 16, Height: 16,
 	}
+	// The spokes are stroked paths, which the canvas keeps as triangles, each
+	// spoke a shade lighter than the last: any shape inside the spinner's square
+	// is one. A pixel of slack holds the round caps.
+	within := spinner
+	within.X, within.Y, within.Width, within.Height = within.X-1, within.Y-1, within.Width+2, within.Height+2
 	found := false
 	for _, rectangle := range canvas.Rectangles() {
 		bounds := rectangle.Bounds
-		if bounds.X >= spinner.X && bounds.X+bounds.Width <= spinner.X+spinner.Width &&
-			bounds.Y >= spinner.Y && bounds.Y+bounds.Height <= spinner.Y+spinner.Height &&
+		if bounds.X >= within.X && bounds.X+bounds.Width <= within.X+within.Width &&
+			bounds.Y >= within.Y && bounds.Y+bounds.Height <= within.Y+within.Height &&
 			bounds.Width > 0 && bounds.Height > 0 {
 			found = true
 			break
 		}
+	}
+	for _, triangle := range canvas.Triangles() {
+		inside := true
+		for _, point := range triangle.Points {
+			if point.X < within.X || point.X > within.X+within.Width || point.Y < within.Y || point.Y > within.Y+within.Height {
+				inside = false
+				break
+			}
+		}
+		found = found || inside
 	}
 	if !found {
 		var near []gfx.Rectangle
