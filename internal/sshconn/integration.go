@@ -17,41 +17,64 @@ const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 // asked for separately, only after the shell is known to be POSIX.
 const shellProbe = shellkind.Probe
 
+// ErrIntegrationUnavailable reports that the shell integration's own command
+// sessions cannot be used on this connection: the host is kept to its
+// interactive session, or the server's banner is not a recognized
+// implementation. The caller can still reach the shell over the pty; see
+// PtyDirectoryIntegration.
+var ErrIntegrationUnavailable = errors.New("sshconn: shell integration needs a command session")
+
+// ErrIntegrationUnsupported reports that the shell is reachable over the pty but
+// not one whose integration the uploaded script installs (anything but Bash and
+// Zsh). It is distinct from ErrIntegrationUnavailable: the server permits
+// command sessions, the shell itself is what the integration does not cover.
+var ErrIntegrationUnsupported = errors.New("sshconn: shell does not support integration")
+
 // ProbeShell learns the server's login shell over a command session. It must be
 // called only after the interactive shell session is open: on the first session
 // of a connection it would consume the login message (ADR 0025). A gateway whose
 // banner does not name a full server is not asked at all, and a refusal is
 // reported to the connection the way every optional probe is.
 func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.Kind) {
+	path, kind, _ = conn.ProbeShellResult(ctx)
+	return path, kind
+}
+
+// ProbeShellResult is ProbeShell that also reports why it could not answer:
+// ErrIntegrationUnavailable when the connection has no command session to ask
+// on, and the probe's own error when the server refused or never answered it.
+// Callers use that to tell an unreachable integration apart from an unreachable
+// shell: the first can still be typed into the pty, the second cannot.
+func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
 	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
-		return "", shellkind.Unknown
+		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
 	probes.begin()
 	data, err := conn.RunCommand(ctx, shellProbe, 4096)
 	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
-		return "", shellkind.Unknown
+		return "", shellkind.Unknown, err
 	}
 	kind = shellkind.ParseProbe(string(data))
 	if kind != shellkind.POSIX {
-		return "", kind
+		return "", kind, nil
 	}
 	probes.begin()
 	data, err = conn.RunCommand(ctx, shellIntegrationProbe, 4096)
 	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
-		return "", kind
+		return "", kind, err
 	}
 	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
 	if !ok {
-		return "", kind
+		return "", kind, nil
 	}
 	shell, _, ok := strings.Cut(value, "\x1f")
 	if !ok {
-		return "", kind
+		return "", kind, nil
 	}
-	return shell, kind
+	return shell, kind, nil
 }
 
 func validUnixUsername(user string) bool {
@@ -141,7 +164,7 @@ func IntegrationCommandStartMarker(token string) []byte {
 func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
-		return "", errors.New("sshconn: shell does not support integration")
+		return "", ErrIntegrationUnsupported
 	}
 	start := ""
 	if validStartDirectory(directory) {
@@ -214,6 +237,64 @@ func integrationActivation(name, token, file, dir string) string {
 		return " " + tag + "fc -p 2>/dev/null\n" + install + "; [[ -n ${ZSH_VERSION-} ]] && " + ready + "; fc -P 2>/dev/null\n"
 	}
 	return ""
+}
+
+// ptyDirectoryInstall is the reporting hook the pty-only integration installs.
+// It is written to be parsed by both Bash and Zsh without naming either in
+// advance: the shell test in its last line picks the hook that shell has, and
+// the branch the other shell would take is never run. It reports the folder with
+// OSC 7 on every prompt, percent-encoding the path the way the uploaded script
+// does, and clears the hidden injection line's leftover from the first prompt.
+// It does not report the command/prompt markers, which the uploaded file adds;
+// a pty-only shell follows the folder but does not get their extra behaviour.
+const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; fi; return "$_motty_status"; }
+if [ -n "${BASH_VERSION-}" ]; then _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then _motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+
+// PtyDirectoryIntegration returns the line that installs folder reporting by
+// typing it into the running shell, for a server that will not open the command
+// session the uploaded integration needs (a bastion that permits only the
+// interactive shell). It is the same history-guarded, output-hidden form the
+// upload uses: the line disables history, installs the hook, drops the one line
+// the shell recorded, restores history and ends with the private ready marker.
+// The shell family is not probed first, so the hook itself branches on
+// BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
+// entered first, as the uploaded file does. It returns "" for a token that is
+// not accepted.
+func PtyDirectoryIntegration(token, directory string) string {
+	if !validIntegrationToken(token) {
+		return ""
+	}
+	start := ""
+	if validStartDirectory(directory) {
+		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
+	}
+	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
+	prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
+	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
+		`if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi; ` +
+		`elif [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
+	restore := `; if [ "${_motty_hist_on-}" = 1 ]; then ` + prune +
+		`; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
+	// One physical line, terminated once at the end. An interactive line editor
+	// that changes history state cannot reorder the rest of a line it has already
+	// buffered as typeahead, as it could reorder later lines of a multi-line
+	// paste; the hook's own semicolons keep the statements separate.
+	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
+	return guard + start + install + restore
+}
+
+// PtyShellIntegration returns PtyDirectoryIntegration for this connection and
+// whether it is safe to type into the pty at all. Only a recognized server
+// implementation qualifies: its pty is the login shell, so a script typed into
+// it runs. An unrecognized gateway banner is not typed to, because it names an
+// appliance whose pty may be a menu rather than a shell.
+func (conn *Conn) PtyShellIntegration(token, directory string) (string, bool) {
+	if !standardImplementation(conn.Status().ServerVersion) {
+		return "", false
+	}
+	line := PtyDirectoryIntegration(token, directory)
+	return line, line != ""
 }
 
 // Only recognized Unix shells opt into the startup shim. The probe and shim
