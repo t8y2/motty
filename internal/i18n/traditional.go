@@ -2498,6 +2498,7 @@ var traditionalTools = ToolsMessages{
 	ImportGuideURL:               "https://motty.page/zh/docs/connections/hosts-and-authentication#匯入",
 	ImportPickerFmt:              "匯入 %s 工作階段",
 	ImportFolderPickerFmt:        "選擇 %s 的 Sessions 資料夾",
+	ImportFolderEntryFmt:         "%s 的 Sessions 資料夾",
 	ImportConfigFolderPickerFmt:  "選擇 %s 的資料資料夾",
 	ImportCanceled:               "已取消匯入。",
 	ImportFailedFmt:              "無法匯入：%v",

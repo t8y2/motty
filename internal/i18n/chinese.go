@@ -2498,6 +2498,7 @@ var chineseTools = ToolsMessages{
 	ImportGuideURL:               "https://motty.page/zh/docs/connections/hosts-and-authentication#导入",
 	ImportPickerFmt:              "导入 %s 会话",
 	ImportFolderPickerFmt:        "选择 %s 的 Sessions 文件夹",
+	ImportFolderEntryFmt:         "%s 的 Sessions 文件夹",
 	ImportConfigFolderPickerFmt:  "选择 %s 的数据文件夹",
 	ImportCanceled:               "已取消导入。",
 	ImportFailedFmt:              "无法导入：%v",
