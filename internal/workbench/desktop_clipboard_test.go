@@ -1015,3 +1015,12 @@ func TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind(t *testing.T) {
 		t.Fatalf("menu Find on VNC opened=%v keys=%+v, want false/empty", vncSession.term.find.open, vncRemote.keys)
 	}
 }
+
+func TestShortcutResetTurnsDesktopCommandCtrlBackOn(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.desktopCommandCtrlOff = true
+	state.Click(hitShortcutReset)
+	if state.desktopCommandCtrlOff {
+		t.Fatal("Reset defaults left Command-as-Ctrl for remote desktops turned off")
+	}
+}
