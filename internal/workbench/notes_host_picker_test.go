@@ -51,7 +51,9 @@ func TestNotesHostPickerUsesIndependentOrderedGroups(t *testing.T) {
 	s.hostFilterOn = true
 	s.hostFilter = "Dev"
 	rows := s.layoutNoteHostPicker(nil, 400, "")
-	if keys := noteHostPickerKeys(rows); !slices.Equal(keys, []string{"", "root", "Prod", "Prod/DB", "b", "a", "Dev", "dev", "Empty"}) {
+	// Pinned Prod comes before the ungrouped bucket, which is ordered among the
+	// groups as the host list orders it rather than always first.
+	if keys := noteHostPickerKeys(rows); !slices.Equal(keys, []string{"Prod", "Prod/DB", "b", "a", "", "root", "Dev", "dev", "Empty"}) {
 		t.Fatalf("order: %v", keys)
 	}
 	together := false

@@ -123,6 +123,12 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// Ligatures depend on the font this computer has installed, which is
 		// its own choice, like the font itself.
 		"terminal_ligatures_off": true,
+		// Hiding the app navigation and floating the RDP host list lay out this
+		// computer's window, as terminal_only and hidden_nav do.
+		"hide_app_navigation": true, "rdp_floating_hosts": true,
+		// The handler jms:// had before Motty claimed it is an application of this
+		// computer; another device has its own to hand the scheme back to.
+		"jms_handler_previous": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {

@@ -278,9 +278,10 @@ func (state *State) failureLine(session *Session) string {
 
 // Card metrics, in logical pixels. The width sizes the card for its widest
 // footer: a reconnect's localized countdown beside its four actions, whole in
-// every supported language.
+// every supported language and in the wider interface fonts of Linux as well
+// as macOS'.
 const (
-	cardWidth  = float32(560)
+	cardWidth  = float32(600)
 	cardPad    = float32(28)
 	cardHeader = float32(106)
 	cardFooter = float32(64)

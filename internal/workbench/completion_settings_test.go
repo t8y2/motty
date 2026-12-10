@@ -108,7 +108,9 @@ func TestCompletionControlsAndKeysHaveSeparateSettingsHomes(t *testing.T) {
 			}
 			state.selectSettingsCategory(settingsShortcuts)
 			canvas.Reset()
-			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+			// The page draws the rows in view only, and the completion keys come
+			// last, after every configurable shortcut: the window holds them all.
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 4000})
 			if _, ok := hitByID(&canvas, hitShortcutRowList.At(int(shortcutCompletion-1))); !ok {
 				t.Fatal("the shortcut for opening completions is not visible")
 			}

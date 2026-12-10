@@ -399,15 +399,10 @@ func paintRemoteMetricCard(
 	}
 }
 
-// paintRemoteRowCells draws every data column of one visible table row on a
-// single gfx.Canvas pass (0 heap allocations in steady-state paint!).
-func (state *State) paintRemoteRowCells(d *ui.DrawContext) {
+// paintRemoteRowCells draws every data column of table row rowIdx on a single
+// gfx.Canvas pass.
+func (state *State) paintRemoteRowCells(d *ui.DrawContext, rowIdx int) {
 	view := &state.remote
-	if view.rowDrawCur >= len(view.rowDrawRows) {
-		return
-	}
-	rowIdx := view.rowDrawRows[view.rowDrawCur]
-	view.rowDrawCur++
 	if rowIdx < 0 || rowIdx >= len(view.rows) {
 		return
 	}

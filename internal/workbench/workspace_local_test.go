@@ -144,6 +144,9 @@ func TestWorkspaceLocalTemplateReopensFreshWithoutACatalog(t *testing.T) {
 	}
 	state := newTestState(t, options)
 	state.localShell = "/bin/sh"
+	// The test reads the pane after its shell exits: keep the tab, which a clean
+	// exit closes by default.
+	state.closeOnEnd = closeOnEndKeep
 	state.hosts = nil
 	state.selectedWorkspaceTemplateID = template.ID
 	state.applySelectedWorkspaceTemplate()

@@ -26,8 +26,8 @@ const (
 	updateWhyLines              = 2
 	// updateDialogWidth leaves the footer's single row room for the source
 	// picker and the three actions in English, whose words are the widest the
-	// dialog ships.
-	updateDialogWidth float32 = 640
+	// dialog ships, with the wider interface fonts of Linux as well as macOS'.
+	updateDialogWidth float32 = 660
 	// updateSourceSelectWidth is the footer's source picker: the host the check
 	// and the download use, in the corner the actions leave free. It is a
 	// maximum: the select takes what the row leaves so it can shrink instead of

@@ -165,9 +165,10 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	if box := d.ui.contentBox.Rect(); box.Y < standaloneTitlebarHeight || box.Width <= 0 {
 		t.Fatalf("editor content starts at %+v, inside the titlebar", box)
 	}
+	// The strip moves the window down to the one-pixel line under it.
 	movable := false
 	for _, hit := range canvas.Hits() {
-		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == standaloneTitlebarHeight
+		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height >= standaloneTitlebarHeight-1
 	}
 	if !movable {
 		t.Fatal("document window has no draggable titlebar")

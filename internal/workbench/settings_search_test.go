@@ -479,7 +479,10 @@ func TestEveryEntryOfTheSearchIndexPointsAtSomethingThePageDraws(t *testing.T) {
 	if len(entries)*4 > maxSettingsEntries*3 {
 		t.Fatalf("%d entries fill more than three quarters of the %d-slot index; raise it before the rest spills out", len(entries), maxSettingsEntries)
 	}
-	size := gfx.Size{Width: 1400, Height: 3400}
+	// Tall enough for the longest page (Terminal ran past 3400 once the find,
+	// highlight and background image rows joined it): a page draws only what is
+	// in view.
+	size := gfx.Size{Width: 1400, Height: 6000}
 	for _, entry := range entries {
 		state.selectSettingsCategory(entry.category)
 		var canvas gfx.Canvas

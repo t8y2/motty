@@ -29,6 +29,16 @@ func (policy closeOnEndPolicy) String() string {
 	}
 }
 
+// saved is the policy as a state records it: nothing for the default, which a
+// state that saved nothing reads back as, so a computer that never chose one
+// writes no record to outrank another computer's choice.
+func (policy closeOnEndPolicy) saved() string {
+	if policy == closeOnEndClean {
+		return ""
+	}
+	return policy.String()
+}
+
 // closeOnEndPolicyFromString reads a saved choice. A state that saved nothing —
 // a fresh install, or one written before this setting existed — gets the
 // default, closeOnEndClean. A saved "keep" is a real choice and stays keep;
