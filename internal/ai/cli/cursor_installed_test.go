@@ -17,7 +17,13 @@ func TestInstalledCursorProbeAndLogin(t *testing.T) {
 	if exe == "" {
 		t.Skip("set MOTTY_TEST_CURSOR to a cursor-agent executable")
 	}
-	c := command{program: exe}
+	// Resolve first: on Windows the selected launcher is a .cmd/.ps1 shim, and
+	// the runnable program is the node.exe/index.js pair behind it.
+	resolved, err := resolve(store.KindCursorCLI, exe)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	c := resolved
 	if err := probe(t.Context(), store.KindCursorCLI, &c); err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -28,7 +34,8 @@ func TestInstalledCursorProbeAndLogin(t *testing.T) {
 	}
 	t.Logf("cursor-agent auth state = %s", state)
 	cmd, err := LoginCommand(store.KindCursorCLI, exe, false)
-	if err != nil || cmd.Program != exe || !slices.Equal(cmd.Args, []string{"login"}) {
-		t.Fatalf("login = %+v, %v", cmd, err)
+	want := append(append([]string{}, resolved.args...), "login")
+	if err != nil || cmd.Program != resolved.program || !slices.Equal(cmd.Args, want) {
+		t.Fatalf("login = %+v, %v; want %q %v", cmd, err, resolved.program, want)
 	}
 }

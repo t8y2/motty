@@ -75,6 +75,12 @@ func locateExecutable(kind, name string) (string, bool) {
 		}
 		if kind == store.KindCursorCLI {
 			dirs = append(dirs, filepath.Join(home, ".cursor", "bin"))
+			// The Windows installer puts cursor-agent.cmd/agent.cmd here and
+			// prepends it to the user PATH; a GUI process started before the
+			// install still holds the old environment, so search it directly.
+			if local := os.Getenv("LOCALAPPDATA"); local != "" {
+				dirs = append(dirs, filepath.Join(local, "cursor-agent"))
+			}
 		}
 		for _, dir := range dirs {
 			if candidate, e := exec.LookPath(filepath.Join(dir, name)); e == nil {
@@ -110,6 +116,12 @@ func resolve(kind, path string) (command, error) {
 	c := command{program: resolved}
 	if runtime.GOOS == "windows" && kind == store.KindPiCLI {
 		return resolvePiLauncher(resolved)
+	}
+	if runtime.GOOS == "windows" && kind == store.KindCursorCLI {
+		switch strings.ToLower(filepath.Ext(resolved)) {
+		case ".cmd", ".bat", ".ps1":
+			return resolveCursorLauncher(resolved)
+		}
 	}
 	if runtime.GOOS == "windows" && (strings.EqualFold(filepath.Ext(resolved), ".cmd") || strings.EqualFold(filepath.Ext(resolved), ".bat")) {
 		dir := filepath.Dir(resolved)
