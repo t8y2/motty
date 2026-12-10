@@ -617,6 +617,23 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
 		return gfx.EventResult{}
 	}
+	if session := state.runningTerminalSession(event.Target); session != nil {
+		// Ctrl+V belongs to the foreground program: it is vim's blockwise visual
+		// mode and the shell's quoted-insert, so decline both the press and the
+		// release and let terminalKey encode 0x16 (or the negotiated kitty chord)
+		// instead of pasting the clipboard. Paste keeps its own chord here,
+		// Ctrl+Shift+V, the way Ctrl+Shift+C keeps Copy in the terminal.
+		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste {
+			return gfx.EventResult{}
+		}
+		if chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && chord.Char == 'v' {
+			if event.Release || event.Repeat {
+				return gfx.EventResult{Handled: true}
+			}
+			state.pasteIntoTerminal(session)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if state.notesOverlayOpen() {
 		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
@@ -771,8 +788,15 @@ func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
 }
 
 func (state *State) runningTerminalInput(target gfx.ID) bool {
+	return state.runningTerminalSession(target) != nil
+}
+
+// runningTerminalSession is the live terminal that owns key input for target, or
+// nil: the session a Control chord would reach when the terminal, and not a
+// dialog or text field, holds the keyboard.
+func (state *State) runningTerminalSession(target gfx.ID) *Session {
 	if state.modal != modalNone || !state.terminalPage() || target.IsZero() {
-		return false
+		return nil
 	}
 	if _, local, embedded := state.decodePaneHit(target); embedded {
 		target = local
@@ -781,7 +805,10 @@ func (state *State) runningTerminalInput(target gfx.ID) bool {
 	if session == nil {
 		session = state.terminalPageSession(target)
 	}
-	return session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended
+	if session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended {
+		return session
+	}
+	return nil
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
