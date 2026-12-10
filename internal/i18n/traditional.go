@@ -2322,6 +2322,7 @@ var traditionalTools = ToolsMessages{
 	ZoomReset:                  "恢復終端機文字大小",
 	StatusFontSizeFmt:          "終端機字號 %d。",
 	PaddingRow:                 "終端機邊距",
+	TerminalBottomRows:         "本機與 Linux SSH 底部保留列數",
 	PaddingCompact:             "緊湊",
 	PaddingNormal:              "標準",
 	PaddingRoomy:               "寬鬆",

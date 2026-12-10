@@ -254,6 +254,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
 	row(settingsTerminal, tools.PaddingRow, "")
+	row(settingsTerminal, tools.TerminalBottomRows, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)

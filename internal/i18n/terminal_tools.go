@@ -258,6 +258,7 @@ type ToolsMessages struct {
 	ZoomReset                  string
 	StatusFontSizeFmt          string
 	PaddingRow                 string
+	TerminalBottomRows         string
 	PaddingCompact             string
 	PaddingNormal              string
 	PaddingRoomy               string
