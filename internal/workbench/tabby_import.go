@@ -31,7 +31,7 @@ func (state *State) importTabby() {
 		return
 	}
 	if len(paths) > 1 {
-		state.readSessionImport(sessionimport.Tabby, paths, sessionimport.ParseOptions{})
+		state.readSessionImport(sessionimport.Tabby, paths, sessionimport.ParseOptions{}, false)
 		return
 	}
 	source, err := sessionimport.OpenTabbyConfig(paths[0])

@@ -466,6 +466,12 @@ type Options struct {
 	// ClipboardText reads the system clipboard for an explicit paste shortcut.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// SetPrimarySelection updates X11 PRIMARY as terminal text is selected. Nil
+	// uses app.SetPrimarySelection; unsupported platforms ignore the error.
+	SetPrimarySelection func(string) error
+	// PrimarySelection reads X11 PRIMARY for a terminal middle-click. Nil uses
+	// app.PrimarySelection.
+	PrimarySelection func() (string, error)
 	// ClipboardFiles reads the paths of the files the system clipboard holds: a
 	// desktop session offers them to the remote system, and a paste in the
 	// assistant's message box attaches them. Nil uses app.ClipboardFiles.
@@ -645,6 +651,12 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+	}
+	if options.SetPrimarySelection == nil {
+		options.SetPrimarySelection = app.SetPrimarySelection
+	}
+	if options.PrimarySelection == nil {
+		options.PrimarySelection = app.PrimarySelection
 	}
 	if options.ClipboardFiles == nil {
 		options.ClipboardFiles = app.ClipboardFiles
@@ -1574,6 +1586,11 @@ func (state *State) setSessionSystem(session *Session, system sshconn.RemoteSyst
 				state.sessions[index].host.System = system
 			}
 		}
+	}
+	// Identification may arrive after the shell opens, including for other
+	// tabs already connected to the same saved host.
+	if state.terminalBottomRows > 0 {
+		state.fitTerminals()
 	}
 	state.save()
 }
