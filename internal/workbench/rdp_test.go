@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
 	rdpdesktop "motty/internal/desktop/rdp"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
 
@@ -383,6 +384,94 @@ func TestLegacyTLSRetryOnlyForAnRDPTLSFailure(t *testing.T) {
 			session := &Session{host: test.host, err: test.err, phase: sshconn.PhaseFailed}
 			if got := state.offersLegacyTLSRetry(session); got != test.wanted {
 				t.Fatalf("offersLegacyTLSRetry = %v, want %v", got, test.wanted)
+			}
+		})
+	}
+}
+
+// A server that offers only standard RDP security says why on the failure page
+// and offers to connect with it: the click saves the host's fallback (TLS is
+// still asked for first) and dials again.
+func TestRDPStandardSecurityOnlyOffersStandardSecurityRetry(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	var mu sync.Mutex
+	var opened []desktopRequest
+	state.dialDesktop = func(_ context.Context, request desktopRequest) (desktop.Session, error) {
+		mu.Lock()
+		opened = append(opened, request)
+		first := len(opened) == 1
+		mu.Unlock()
+		if first {
+			return nil, fmt.Errorf("protocol negotiation failed: %w", rdpdesktop.ErrStandardSecurityOnly)
+		}
+		return newPictureOnly(), nil
+	}
+	host := addStreamHost(state, Host{Label: "xrdp", Address: "xrdp.example.com", User: "alice", Protocol: protocolRDP})
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "the negotiation failure", func() bool { return session.phase == sshconn.PhaseFailed })
+	if got := state.failureLine(session); got != state.messages.ConnStandardSecurityOnly {
+		t.Fatalf("failure line = %q, want the standard security explanation", got)
+	}
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 800})
+	if _, ok := hitByID(canvas, hitConnStandardSecurity); !ok {
+		t.Fatal("a standard-only server did not offer to connect with standard security")
+	}
+	if _, ok := hitByID(canvas, hitConnLegacyTLS); ok {
+		t.Fatal("a standard-only server offered the legacy TLS retry")
+	}
+	if _, ok := hitByID(canvas, hitConnRetry); !ok {
+		t.Fatal("a standard-only server lost the plain retry")
+	}
+
+	state.Click(hitConnStandardSecurity)
+	waitUntil(t, state, "the second dial", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(opened) == 2
+	})
+	mu.Lock()
+	second := opened[1]
+	mu.Unlock()
+	if !second.Host.StandardFallback || second.Host.StandardSecurity {
+		t.Fatalf("the second dial is %+v, want the fallback and not standard security alone", second.Host)
+	}
+	index := state.hostIndex(host.ID)
+	if index < 0 || !state.hosts[index].StandardFallback {
+		t.Fatalf("the host was not saved with the fallback: %+v", state.hosts)
+	}
+	var restored Host
+	if !restored.applyTransport(state.hosts[index].transport()) || !restored.StandardFallback {
+		t.Fatalf("restored = %+v", restored)
+	}
+}
+
+// The standard security action is only for an RDP server that offers nothing
+// else, on a host that allowed neither standard security nor asked for TLS only.
+func TestStandardSecurityRetryOnlyForAStandardOnlyServer(t *testing.T) {
+	standardOnly := fmt.Errorf("protocol negotiation failed: %w", rdpdesktop.ErrStandardSecurityOnly)
+	tests := []struct {
+		name   string
+		host   Host
+		err    error
+		wanted bool
+	}{
+		{"standard-only server", Host{Protocol: protocolRDP}, standardOnly, true},
+		{"standard security chosen", Host{Protocol: protocolRDP, StandardSecurity: true}, standardOnly, false},
+		{"fallback already allowed", Host{Protocol: protocolRDP, StandardFallback: true}, standardOnly, false},
+		{"TLS only host", Host{Protocol: protocolRDP, TLSOnly: true}, standardOnly, false},
+		{"TLS failure", Host{Protocol: protocolRDP}, fmt.Errorf("%w: EOF", rdpdesktop.ErrTLSFailed), false},
+		{"VNC", Host{Protocol: protocolVNC}, standardOnly, false},
+	}
+	state := &State{}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			session := &Session{host: test.host, err: test.err, phase: sshconn.PhaseFailed}
+			if got := state.offersStandardSecurityRetry(session); got != test.wanted {
+				t.Fatalf("offersStandardSecurityRetry = %v, want %v", got, test.wanted)
 			}
 		})
 	}
@@ -829,5 +918,62 @@ func TestRDPH264IsAnRDPOnlySwitchThatIsOnByDefault(t *testing.T) {
 	var restored Host
 	if !restored.applyTransport(host.transport()) || !restored.NoH264 {
 		t.Fatalf("restored = %+v", restored)
+	}
+}
+
+// An edit keeps the standard security fallback the failure page saved, and
+// the TLS-only switch, which asks for no fallback, clears it.
+func TestEditorKeepsTheStandardSecurityFallback(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := Host{Label: "xrdp", Address: "xrdp.example.com", Port: 3389, Protocol: protocolRDP, StandardFallback: true}
+	state.editor.load(host)
+	if edited := state.editor.host(1); !edited.StandardFallback {
+		t.Fatalf("an edit dropped the fallback: %+v", edited)
+	}
+	state.editor.load(host)
+	state.editor.tlsOnly = true
+	if edited := state.editor.host(1); edited.StandardFallback {
+		t.Fatal("a TLS-only host kept the standard security fallback")
+	}
+	state.editor.reset()
+	if state.editor.standardFallback {
+		t.Fatal("a new host starts with the fallback")
+	}
+}
+
+// The host form shows the fallback, so a host that allowed it can turn it off;
+// TLS only, which asks for no fallback, and the fallback turn each other off.
+func TestHostFormTogglesTheStandardSecurityFallback(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	clickHostAction(state, hitAddHost)
+	state.editor.load(Host{Label: "xrdp", Address: "xrdp.example.com", Port: 3389, Protocol: protocolRDP, StandardFallback: true})
+	state.editor.advancedOpen = true
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 2400})
+	if _, ok := hitByID(canvas, hitDialogStandardFallback); !ok {
+		t.Fatal("the RDP host form has no box for the standard security fallback")
+	}
+	state.clickHostProtocol(hitDialogStandardFallback)
+	if state.editor.host(1).StandardFallback {
+		t.Fatal("unchecking the box kept the fallback")
+	}
+	state.clickHostProtocol(hitDialogStandardFallback)
+	state.clickHostProtocol(hitDialogTLSOnly)
+	if state.editor.standardFallback || !state.editor.tlsOnly {
+		t.Fatal("TLS only did not turn the fallback off")
+	}
+	state.clickHostProtocol(hitDialogStandardFallback)
+	if !state.editor.standardFallback || state.editor.tlsOnly {
+		t.Fatal("the fallback did not turn TLS only off")
+	}
+}
+
+// A TLS-only host is not offered standard security, so its failure line is
+// the server's refusal rather than the explanation of an action it lacks.
+func TestTLSOnlyHostKeepsTheRawStandardOnlyError(t *testing.T) {
+	err := fmt.Errorf("protocol negotiation failed: %w", rdpdesktop.ErrStandardSecurityOnly)
+	state := &State{messages: i18n.For(i18n.English)}
+	session := &Session{host: Host{Protocol: protocolRDP, TLSOnly: true}, err: err, phase: sshconn.PhaseFailed}
+	if got := state.failureLine(session); got != err.Error() {
+		t.Fatalf("failure line = %q, want the raw error", got)
 	}
 }

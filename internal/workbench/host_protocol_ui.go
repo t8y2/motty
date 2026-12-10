@@ -29,6 +29,7 @@ var (
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
+	hitDialogStandardFallback     = tree.ID(hostProtocolUiHits, "dialog-standard-fallback")
 	hitDialogTLSOnlyHelp          = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
 	hitDialogLegacyTLS            = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
 	hitDialogLegacyTLSHelp        = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
@@ -725,10 +726,18 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
 			editor.tlsOnly = false
+			editor.standardFallback = false
 		}
 	case id == hitDialogTLSOnly:
 		editor.tlsOnly = !editor.tlsOnly
 		if editor.tlsOnly {
+			editor.standardSecurity = false
+			editor.standardFallback = false
+		}
+	case id == hitDialogStandardFallback:
+		editor.standardFallback = !editor.standardFallback
+		if editor.standardFallback {
+			editor.tlsOnly = false
 			editor.standardSecurity = false
 		}
 	case id == hitDialogLegacyTLS:
@@ -1303,6 +1312,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			_, b.rawNTLMHelp = state.declareDialogCheckHelp(c, hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
+			state.declareDialogCheck(c, hitDialogStandardFallback, m.StandardFallback, editor.standardFallback, 12, 0)
 			state.declareDialogCheck(c, hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
 		}
 		ui.Slot(c).Height(16)
