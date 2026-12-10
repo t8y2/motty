@@ -801,7 +801,11 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
 	editor.enterCRLF = false
-	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
+	editor.viaSSH, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false
+	// A remote desktop shares its clipboard until the user unchecks the box, as
+	// the Windows remote desktop client's local clipboard redirect does. The
+	// choice is only read for a VNC or RDP host, so a terminal form keeps it too.
+	editor.clipboard = true
 	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()

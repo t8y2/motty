@@ -3182,6 +3182,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
 		InteractiveOnly: parsed.interactiveOnly,
 	}
+	adhoc.applyNewHostDefaults()
 	adhoc.finish()
 	adhoc.Label = adhoc.target
 	if parsed.label != "" {

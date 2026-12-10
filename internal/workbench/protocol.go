@@ -143,6 +143,16 @@ func (host Host) isDesktop() bool {
 	return host.Protocol.isDesktop()
 }
 
+// applyNewHostDefaults fills the choices a freshly created host starts with,
+// before the user changes any. A remote desktop shares its clipboard by default,
+// as the Windows remote desktop client's local clipboard redirect does; the
+// host editor carries the same default for a host its form creates.
+func (host *Host) applyNewHostDefaults() {
+	if host.isDesktop() {
+		host.Clipboard = true
+	}
+}
+
 // isRouteTarget reports whether a jump route can reach the host as its target:
 // an SSH host, whose connection the route extends, or a remote desktop, whose
 // port the route's jump host forwards. A jump itself is always an SSH host.
