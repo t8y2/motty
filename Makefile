@@ -1,4 +1,4 @@
-.PHONY: dev run head gtk check test-dev race race-workbench race-heavy race-rest audit
+.PHONY: dev run build head gtk check test-dev race race-workbench race-heavy race-rest audit
 
 RACE_PACKAGES = \
 	./cmd/motty \
@@ -68,6 +68,10 @@ dev:
 
 run:
 	tools/dev.sh --once
+
+# Release-shaped local binary. -H=windowsgui hides the console window on Windows.
+build:
+	go build -ldflags="$(if $(filter windows,$(shell go env GOOS)),-H=windowsgui,)" -o motty$(shell go env GOEXE) ./cmd/motty
 
 # The headless build used to iterate the interface includes the dev-tagged
 # component gallery; the release build does not.
