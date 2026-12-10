@@ -1659,6 +1659,7 @@ func (state *State) goLive(session *Session) {
 	if t := session.term; !t.live {
 		t.live = true
 		session.finished = state.now()
+		state.muxTabPrinted(session)
 	}
 }
 

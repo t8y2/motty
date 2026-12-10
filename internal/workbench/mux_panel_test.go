@@ -361,3 +361,109 @@ func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
 		t.Fatalf("creating a session listed %d times, want 1", calls)
 	}
 }
+
+// The list read before an attach was taken while the session had no client.
+// Once the tab's program prints, it has attached, and the list is read again:
+// the session shows the tab's client.
+func TestAnAttachedMuxTabReadsTheListOnceItPrints(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	before := muxListedEverywhere(world)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 1 {
+		t.Fatalf("opening a session listed %d times before it printed, want 1", calls)
+	}
+	attached := func() bool {
+		for _, entry := range state.mux.view(muxKeyOf(source)).kinds[muxsession.Tmux].sessions {
+			if entry.Name == "a" {
+				return entry.Attached
+			}
+		}
+		return false
+	}
+	if attached() {
+		t.Fatal("a shows attached before its tab attached")
+	}
+	tab := world.shared[0]
+	for _, fake := range append(append([]*fakeConn(nil), world.conns...), world.shared...) {
+		fake.mu.Lock()
+		fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+			return muxAnswer("a\t1\t1\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n"), nil
+		}
+		fake.mu.Unlock()
+	}
+	waitUntil(t, state, "the tab's shell", func() bool {
+		tab.mu.Lock()
+		defer tab.mu.Unlock()
+		return len(tab.shells) == 1
+	})
+	tab.mu.Lock()
+	shell := tab.shells[0]
+	tab.mu.Unlock()
+	shell.say("tmux\r\n")
+	waitUntil(t, state, "a attached", attached)
+	muxSettle(t, state, source)
+	shell.say("more\r\n")
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 2 {
+		t.Fatalf("an attach listed %d times, want 2: once to find it, once after it printed", calls)
+	}
+}
+
+// A host slow to log the user in holds the list until its shell is accepted.
+// The list's time limit starts after that wait, so a slow login does not use it
+// up and fail a list the host answers at once.
+func TestAMuxListsTimeLimitStartsOnceTheHostAcceptsTheShell(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	var accepted time.Time
+	type run struct {
+		early    bool
+		deadline time.Time
+	}
+	runs := make(chan run, 8)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		early := true
+		select {
+		case <-login:
+			early = false
+		default:
+		}
+		deadline, _ := ctx.Deadline()
+		select {
+		case runs <- run{early, deadline}:
+		default:
+		}
+		return muxAnswer(listing), nil
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	time.Sleep(100 * time.Millisecond)
+	accepted = time.Now()
+	close(login)
+	select {
+	case ran := <-runs:
+		if ran.early {
+			t.Fatal("the list started its time limit before the shell was accepted")
+		}
+		if left := ran.deadline.Sub(accepted); left < remoteTimeout-time.Second {
+			t.Fatalf("the list had %v left once the shell was accepted, want about %v", left, remoteTimeout)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the list never ran")
+	}
+}

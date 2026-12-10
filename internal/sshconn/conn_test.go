@@ -1598,3 +1598,43 @@ func TestIsRemoteForwardRefused(t *testing.T) {
 		t.Fatal("IsRemoteForwardRefused(nil) = true, want false")
 	}
 }
+
+// A command waits for the interactive shell to be accepted, and no longer than
+// its context or the connection allows; a connection without a shell does not
+// hold it at all.
+func TestCommandReadyWaitsForTheShell(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &Conn{ctx: ctx, cancel: cancel, primary: make(chan struct{})}
+	short, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	if err := conn.CommandReady(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CommandReady before the shell = %v, want the context's deadline", err)
+	}
+	ready := make(chan error, 1)
+	go func() { ready <- conn.CommandReady(context.Background()) }()
+	select {
+	case err := <-ready:
+		t.Fatalf("CommandReady returned %v before the shell was accepted", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	conn.releasePrimaryShell()
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatalf("CommandReady after the shell = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CommandReady still waiting after the shell was accepted")
+	}
+
+	closing, closeConn := context.WithCancel(context.Background())
+	ended := &Conn{ctx: closing, cancel: closeConn, primary: make(chan struct{})}
+	closeConn()
+	if err := ended.CommandReady(context.Background()); !errors.Is(err, ErrCanceled) {
+		t.Fatalf("CommandReady on a closed connection = %v, want ErrCanceled", err)
+	}
+	if err := (&Conn{}).CommandReady(context.Background()); err != nil {
+		t.Fatalf("CommandReady without a shell = %v", err)
+	}
+}

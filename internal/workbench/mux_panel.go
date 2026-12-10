@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -42,6 +43,9 @@ const (
 	muxPanelHeader   = float32(40)
 	muxRowHeight     = float32(52)
 	muxOutputLimit   = 256 << 10
+	// muxLoginWait is how long a list waits for its host to accept the shell
+	// before its own time limit starts.
+	muxLoginWait = time.Minute
 )
 
 // muxPanel is the panel's window state. The sessions it lists are kept per host
@@ -60,6 +64,10 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
+	// attaching holds the tabs opened to attach to a listed session whose
+	// program has not printed yet. Their session was listed before they
+	// attached, so the list is read again once they print (muxTabPrinted).
+	attaching map[uint32]muxsession.Kind
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -191,6 +199,12 @@ func (state *State) closeMuxPanel() {
 	}
 }
 
+// muxCommandGate is a connection whose commands wait for its shell to be
+// accepted before they start (sshconn.Conn.CommandReady).
+type muxCommandGate interface {
+	CommandReady(context.Context) error
+}
+
 // muxRunner is where a session's multiplexer commands run. The sudo switch is
 // not applied: a session belongs to the account that started it.
 func muxRunner(session *Session) remotestats.DetailRunner {
@@ -293,9 +307,23 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 	serial := data.serial
 	data.loading = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
-		defer cancel()
-		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+		// The time limit is the command's. A host slow to log the user in holds
+		// every command until its shell is accepted, which can take most of
+		// the limit: the list would fail on a host that answers it at once.
+		// The login gets a limit of its own, so a shell that never comes still
+		// ends in an error and not in a list loading forever.
+		var output []byte
+		var err error
+		if ready, ok := runner.(muxCommandGate); ok {
+			login, stop := context.WithTimeout(context.Background(), muxLoginWait)
+			err = ready.CommandReady(login)
+			stop()
+		}
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+			output, err = runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+			cancel()
+		}
 		listing, parseErr := muxsession.ReadList(kind, output)
 		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
 		state.aiPost(func(state *State) {
@@ -400,8 +428,11 @@ func muxListed(sessions []muxsession.Session, name string) bool {
 
 // openMuxTab opens the tab that attaches to, or creates, the session. An attach
 // follows the reading that found the session, which is the list the panel
-// shows: the tab asks for no other. A new session is not on any list yet, so
-// the list is read once the tab is open.
+// shows: opening the tab asks for no other. That reading was taken before the
+// tab attached, so it shows the session without the tab's client: the list is
+// read again once the tab's program prints, which it does only after it has
+// attached or failed to. A new session is not on any list yet, so the list is
+// read once the tab is open.
 func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name string, create bool) {
 	command := kind.AttachCommand(name)
 	if create {
@@ -416,9 +447,34 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 		state.showActionError(state.messages.Mux.ActionFailed, err.Error())
 		return
 	}
-	if created := state.muxSession(); create && created != nil {
-		state.refreshMux(created)
+	created := state.muxSession()
+	if create {
+		if created != nil {
+			state.refreshMux(created)
+		}
+		return
 	}
+	if created == nil || created == session {
+		return
+	}
+	if state.mux.attaching == nil {
+		state.mux.attaching = map[uint32]muxsession.Kind{}
+	}
+	state.mux.attaching[created.ID] = kind
+}
+
+// muxTabPrinted reads the list again when a tab opened to attach to a session
+// prints for the first time: its client is on the host's list now, or its
+// attach failed. The list is marked stale, so a panel showing another host, or
+// one that is closed, reads it when that host is next on show.
+func (state *State) muxTabPrinted(session *Session) {
+	kind, ok := state.mux.attaching[session.ID]
+	if !ok {
+		return
+	}
+	delete(state.mux.attaching, session.ID)
+	state.mux.view(muxKeyOf(session)).kinds[kind].stale = true
+	state.syncMux()
 }
 
 // runMuxCommand runs one management command and reads the list again once it is

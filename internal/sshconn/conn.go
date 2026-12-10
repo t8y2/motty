@@ -609,27 +609,42 @@ func (conn *Conn) waitPrimaryShell() {
 // drops it for anything but a shell (ADR 0025). It returns early, with the
 // error that ended the wait, when ctx or the connection is done.
 func (conn *Conn) SessionClient(ctx context.Context) (*ssh.Client, error) {
-	if gate := conn.transport(); gate.primary != nil {
-		// A tab sharing the transport also stops waiting when it lets go.
-		var own <-chan struct{}
-		if conn.ctx != nil {
-			own = conn.ctx.Done()
-		}
-		select {
-		case <-gate.primary:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-own:
-			return nil, ErrCanceled
-		case <-gate.ctx.Done():
-			return nil, ErrCanceled
-		}
+	if err := conn.CommandReady(ctx); err != nil {
+		return nil, err
 	}
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
 	}
 	return client, nil
+}
+
+// CommandReady waits until a session that is not the interactive shell may
+// start: until the shell has been accepted, as SessionClient does. A server
+// slow to log a user in keeps every command waiting here, so a caller that
+// bounds how long its command may run starts that clock once this returns. It
+// returns ctx's error, or ErrCanceled when the connection or the tab sharing it
+// is done; a connection that never asked for a shell does not wait.
+func (conn *Conn) CommandReady(ctx context.Context) error {
+	gate := conn.transport()
+	if gate.primary == nil {
+		return nil
+	}
+	// A tab sharing the transport also stops waiting when it lets go.
+	var own <-chan struct{}
+	if conn.ctx != nil {
+		own = conn.ctx.Done()
+	}
+	select {
+	case <-gate.primary:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-own:
+		return ErrCanceled
+	case <-gate.ctx.Done():
+		return ErrCanceled
+	}
 }
 
 // Status returns the current snapshot.
