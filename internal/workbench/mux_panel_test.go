@@ -333,6 +333,7 @@ func muxSettle(t *testing.T, state *State, source *Session) {
 func TestOpeningAMuxSessionListsItOnce(t *testing.T) {
 	listing := muxTwoSessions
 	state, world, source := muxSharedHost(t, &listing)
+	state.mux.attachPoll = time.Hour // the readings that watch the attach come later
 	before := muxListedEverywhere(world)
 	state.openMuxSession(source, muxsession.Tmux, "a", false)
 	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
@@ -362,38 +363,37 @@ func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
 	}
 }
 
-// The list read before an attach was taken while the session had no client.
-// Once the tab's program prints, it has attached, and the list is read again:
-// the session shows the tab's client.
-func TestAnAttachedMuxTabReadsTheListOnceItPrints(t *testing.T) {
-	listing := muxTwoSessions
-	state, world, source := muxSharedHost(t, &listing)
-	before := muxListedEverywhere(world)
-	state.openMuxSession(source, muxsession.Tmux, "a", false)
-	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
-	muxSettle(t, state, source)
-	if calls := muxListedEverywhere(world) - before; calls != 1 {
-		t.Fatalf("opening a session listed %d times before it printed, want 1", calls)
-	}
-	attached := func() bool {
-		for _, entry := range state.mux.view(muxKeyOf(source)).kinds[muxsession.Tmux].sessions {
-			if entry.Name == "a" {
-				return entry.Attached
-			}
-		}
-		return false
-	}
-	if attached() {
-		t.Fatal("a shows attached before its tab attached")
-	}
-	tab := world.shared[0]
+// muxAnswerAll has every connection of the host answer the list with listing.
+func muxAnswerAll(world *sharingWorld, listing string) {
 	for _, fake := range append(append([]*fakeConn(nil), world.conns...), world.shared...) {
 		fake.mu.Lock()
-		fake.runCommand = func(context.Context, string, int) ([]byte, error) {
-			return muxAnswer("a\t1\t1\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n"), nil
-		}
+		fake.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(listing), nil }
 		fake.mu.Unlock()
 	}
+}
+
+// muxShowsAttached reports whether the list on show has session name attached.
+func muxShowsAttached(state *State, source *Session, name string) bool {
+	for _, entry := range state.mux.view(muxKeyOf(source)).kinds[muxsession.Tmux].sessions {
+		if entry.Name == name {
+			return entry.Attached
+		}
+	}
+	return false
+}
+
+// The list read before an attach was taken while the session had no client.
+// The tab's first output is no sign the attach ran: a login's startup files
+// print before it. The list is read again until it shows the tab's client,
+// though the attach itself prints nothing more, and then no longer.
+func TestAnAttachedMuxTabReadsTheListUntilItShowsTheClient(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.mux.attachPoll = 10 * time.Millisecond
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxAnswerAll(world, muxTwoSessions)
+	tab := world.shared[0]
 	waitUntil(t, state, "the tab's shell", func() bool {
 		tab.mu.Lock()
 		defer tab.mu.Unlock()
@@ -402,14 +402,37 @@ func TestAnAttachedMuxTabReadsTheListOnceItPrints(t *testing.T) {
 	tab.mu.Lock()
 	shell := tab.shells[0]
 	tab.mu.Unlock()
-	shell.say("tmux\r\n")
-	waitUntil(t, state, "a attached", attached)
+	shell.say("Last login: Thu Dec 10 09:00:00 2026\r\n") // the shell, not tmux
 	muxSettle(t, state, source)
-	shell.say("more\r\n")
-	muxSettle(t, state, source)
-	if calls := muxListedEverywhere(world) - before; calls != 2 {
-		t.Fatalf("an attach listed %d times, want 2: once to find it, once after it printed", calls)
+	if muxShowsAttached(state, source, "a") {
+		t.Fatal("a shows attached before its tab attached")
 	}
+	muxAnswerAll(world, "a\t1\t1\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n")
+	waitUntil(t, state, "a attached", func() bool { return muxShowsAttached(state, source, "a") })
+	muxSettle(t, state, source)
+	settled := muxListedEverywhere(world)
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world); calls != settled {
+		t.Fatalf("the list was read %d more times after it showed the client", calls-settled)
+	}
+}
+
+// A tab's shell can print as the tab opens, before openMuxTab has the tab to
+// watch: the output is pumped while the tab is made. The list must still be
+// read until it shows the tab's client.
+func TestAMuxTabThatPrintsAsItOpensStillReadsTheList(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.mux.attachPoll = 10 * time.Millisecond
+	world.greeting = "Last login: Thu Dec 10 09:00:00 2026\r\n"
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	tab, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || tab == source || tab.term == nil || !tab.term.live {
+		t.Fatal("the tab's greeting was not pumped while the tab was made")
+	}
+	muxAnswerAll(world, "a\t1\t1\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n")
+	waitUntil(t, state, "a attached", func() bool { return muxShowsAttached(state, source, "a") })
 }
 
 // A host slow to log the user in holds the list until its shell is accepted.

@@ -26,7 +26,7 @@ func (l *lender) Share(func()) (Connection, error) {
 	if !connected || l.world.refuse {
 		return nil, sshconn.ErrNotShareable
 	}
-	child := &fakeConn{}
+	child := &fakeConn{greeting: l.world.greeting}
 	l.fakeConn.mu.Lock()
 	generation, fingerprint := l.fakeConn.status.ConnectionGeneration, l.fakeConn.status.HostKey.Fingerprint
 	l.fakeConn.mu.Unlock()
@@ -56,6 +56,8 @@ type sharingWorld struct {
 	// slowShells lends connections whose shells open in the background, so a
 	// test can hold the request there.
 	slowShells bool
+	// greeting is what the shells of lent connections print as they open.
+	greeting string
 }
 
 // newSharingWorld dials connections that can be shared.

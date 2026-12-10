@@ -40,7 +40,10 @@ type fakeConn struct {
 	shellErr          error
 	// shellHold, when set, keeps every shell request unanswered until it is
 	// closed: a gateway that silently drops the channel request.
-	shellHold      chan struct{}
+	shellHold chan struct{}
+	// greeting is what every shell has printed by the time it is handed out:
+	// a login's startup files.
+	greeting       string
 	configs        []sshconn.ShellConfig
 	sftp           sftpclient.Remote
 	sftpErr        error
@@ -111,7 +114,7 @@ func (fake *fakeConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if shellErr != nil {
 		return nil, shellErr
 	}
-	shell := &fakeShell{done: make(chan struct{})}
+	shell := &fakeShell{done: make(chan struct{}), output: []byte(fake.greeting)}
 	fake.shells = append(fake.shells, shell)
 	fake.configs = append(fake.configs, config)
 	return shell, nil

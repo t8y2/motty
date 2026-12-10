@@ -46,6 +46,11 @@ const (
 	// muxLoginWait is how long a list waits for its host to accept the shell
 	// before its own time limit starts.
 	muxLoginWait = time.Minute
+	// muxAttachPoll is how often the list is read while a tab attaches, and
+	// muxAttachReads how many times at most: about fifteen seconds for the
+	// tab's shell to start and its program to attach.
+	muxAttachPoll  = time.Second
+	muxAttachReads = 15
 )
 
 // muxPanel is the panel's window state. The sessions it lists are kept per host
@@ -64,10 +69,9 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
-	// attaching holds the tabs opened to attach to a listed session whose
-	// program has not printed yet. Their session was listed before they
-	// attached, so the list is read again once they print (muxTabPrinted).
-	attaching map[uint32]muxsession.Kind
+	// attachPoll, when set, replaces muxAttachPoll: a test does not wait
+	// seconds for an attach.
+	attachPoll time.Duration
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -430,9 +434,8 @@ func muxListed(sessions []muxsession.Session, name string) bool {
 // follows the reading that found the session, which is the list the panel
 // shows: opening the tab asks for no other. That reading was taken before the
 // tab attached, so it shows the session without the tab's client: the list is
-// read again once the tab's program prints, which it does only after it has
-// attached or failed to. A new session is not on any list yet, so the list is
-// read once the tab is open.
+// read again until it shows the tab attached (watchMuxAttach). A new session
+// is not on any list yet, so the list is read once the tab is open.
 func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name string, create bool) {
 	command := kind.AttachCommand(name)
 	if create {
@@ -457,24 +460,51 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 	if created == nil || created == session {
 		return
 	}
-	if state.mux.attaching == nil {
-		state.mux.attaching = map[uint32]muxsession.Kind{}
-	}
-	state.mux.attaching[created.ID] = kind
+	state.watchMuxAttach(created.ID, muxKeyOf(created), kind, name, muxAttachReads)
 }
 
-// muxTabPrinted reads the list again when a tab opened to attach to a session
-// prints for the first time: its client is on the host's list now, or its
-// attach failed. The list is marked stale, so a panel showing another host, or
-// one that is closed, reads it when that host is next on show.
-func (state *State) muxTabPrinted(session *Session) {
-	kind, ok := state.mux.attaching[session.ID]
-	if !ok {
-		return
+// watchMuxAttach reads the list again, a while after a tab opened to attach to
+// a session and then at intervals, until the list shows the session as the
+// attach leaves it (muxAttachSettled), the tab can no longer list, or it has
+// read the list reads times. Only the list says the tab's client has attached: the
+// tab's first output may come from the shell's startup files before the attach
+// ran, and an attach that succeeds need not print anything more. The readings
+// are taken one after another, never two at once.
+func (state *State) watchMuxAttach(tabID uint32, host muxHostKey, kind muxsession.Kind, name string, reads int) {
+	wait := cmp.Or(state.mux.attachPoll, muxAttachPoll)
+	time.AfterFunc(wait, func() {
+		state.aiPost(func(state *State) {
+			tab, ok := state.sessionByIDPointer(tabID)
+			if !ok || !muxOffered(tab) || !state.mux.open {
+				// The tab ended, or nothing is on show: the list is read when
+				// its host is next on show.
+				state.mux.view(host).kinds[kind].stale = true
+				state.syncMux()
+				return
+			}
+			state.readMux(tab, kind, func(state *State, reading muxReading) {
+				if reads > 1 && !muxAttachSettled(kind, reading, name) {
+					state.watchMuxAttach(tabID, host, kind, name, reads-1)
+				}
+			})
+		})
+	})
+}
+
+// muxAttachSettled reports whether a reading shows session name as an attach
+// leaves it: running, and for tmux, the one program that lists its clients,
+// attached. A complete reading without the session says the attach found
+// nothing to attach to. A reading that failed says nothing.
+func muxAttachSettled(kind muxsession.Kind, reading muxReading, name string) bool {
+	if reading.err != nil || reading.parseErr != nil {
+		return false
 	}
-	delete(state.mux.attaching, session.ID)
-	state.mux.view(muxKeyOf(session)).kinds[kind].stale = true
-	state.syncMux()
+	for _, entry := range reading.listing.Sessions {
+		if entry.Name == name {
+			return !entry.Exited && (entry.Attached || kind != muxsession.Tmux)
+		}
+	}
+	return reading.listing.Complete
 }
 
 // runMuxCommand runs one management command and reads the list again once it is
