@@ -1026,6 +1026,7 @@ type State struct {
 	filePreviewMB   int
 	filePreviewEdit numberStepperEdit
 	sftpColumns     sftpColumnPreferences
+	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
