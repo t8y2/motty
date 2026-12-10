@@ -184,6 +184,8 @@ func TestListCommandTellsAnEmptyListFromAFailedOne(t *testing.T) {
 		{"zellij with no sessions", Zellij, "echo 'No active zellij sessions found.' >&2; exit 1", 0, true, ""},
 		{"zellij that prints no sessions on its output", Zellij, "echo 'No active zellij sessions found.'; exit 1", 0, true, ""},
 		{"zellij without --no-formatting", Zellij, "case \"$*\" in *--no-formatting*) echo \"error: unexpected argument '--no-formatting' found\" >&2; exit 2;; esac; echo dev", 1, true, ""},
+		{"zellij before clap 4 without --no-formatting", Zellij, "case \"$*\" in *--no-formatting*) echo \"error: Found argument '--no-formatting' which wasn't expected, or isn't valid in this context\" >&2; exit 1;; esac; echo dev", 1, true, ""},
+		{"zellij that lists and then fails", Zellij, "echo dev; echo 'Error: a session could not be read' >&2; exit 1", 1, false, "Error: a session could not be read"},
 		{"zellij failing", Zellij, "echo 'Error occurred: Permission denied' >&2; exit 1", 0, false, "Error occurred: Permission denied"},
 		{"herdr with no sessions", Herdr, "echo '[]'", 0, true, ""},
 		{"herdr failing", Herdr, "echo 'herdr: server not reachable' >&2; exit 1", 0, false, "herdr: server not reachable"},
