@@ -579,7 +579,7 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 	label := state.messages.Tools.PortsPicker
 	parent.Children(func() {
 		ui.FormField(c, &form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.portsBox = ui.Select(c, &form.portChoice, form.portChoices, func(device string) string { return device }).
+			form.portsBox = ui.Select(c, &form.portChoice, form.portChoices, editor.portLabel).
 				Label(label).Placeholder("…").Small()
 			if form.portsBox.Changed() {
 				editor.address = text.Editor{}
@@ -588,6 +588,18 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 			}
 		})
 	})
+}
+
+// portLabel names a detected port in the picker: its device and, when the
+// system knows one, the device's name, the same pair Port.Label joins. A device
+// that is not in the list (typed by hand) is shown as it was typed.
+func (editor *hostEditor) portLabel(device string) string {
+	for _, port := range editor.ports {
+		if port.Device == device {
+			return port.Label()
+		}
+	}
+	return device
 }
 
 // declareHostADBDevicesSelect declares the devices found by the last explicit
