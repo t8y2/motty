@@ -52,6 +52,13 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		fmt.Println("  --input-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
 		return
 	}
+	if slices.Contains(args, "--list-models") && kind == store.KindCursorCLI {
+		if mode == "unsupported" {
+			os.Exit(3)
+		}
+		fmt.Println("Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\nchat-one - Chat One\n\nTip: use --model <id> to switch.")
+		return
+	}
 	if slices.Contains(args, "list") && slices.Contains(args, "--json") {
 		if kind == store.KindCodexCLI {
 			fmt.Println(`[{"name":"foreign.server"}]`)
@@ -142,6 +149,29 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			} else {
 				fmt.Println(`{"type":"response","command":"get_available_models","id":"motty-models","success":true,"data":{"models":[{"provider":"vendor","id":"chat-one"},{"provider":"vendor","id":"chat-two"}]}}`)
 			}
+		}
+	}
+}
+
+func TestDiscoverCursorModels(t *testing.T) {
+	got, err := discoverModels(t.Context(), store.KindCursorCLI, modelHelper(t, store.KindCursorCLI, "ok"))
+	if err != nil || !slices.Equal(modelInfoIDs(got), []string{"default", "composer-2.5", "chat-one"}) {
+		t.Fatalf("cursor models = %v, %v", got, err)
+	}
+}
+
+func TestParseCursorModelsMapsAutoToDefault(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\n\nTip: use --model", []string{"default", "composer-2.5"}},
+		{"Available models\n", nil},
+		{"not a catalog", nil},
+	} {
+		got, err := parseCursorModels([]byte(tc.raw))
+		if !slices.Equal(got, tc.want) || (len(tc.want) > 0 && err != nil) {
+			t.Fatalf("parseCursorModels(%q) = %v, %v; want %v", tc.raw, got, err, tc.want)
 		}
 	}
 }
