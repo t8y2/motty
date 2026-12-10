@@ -514,6 +514,27 @@ func TestADeferredFindAsksForTheFrameThatCatchesUp(t *testing.T) {
 	}
 }
 
+func TestFindEscapeRepeatIsNotLeakedWithDefaultKeyboard(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+	target := terminalTestHit(state, session)
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Repeat: true})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if find.open {
+		t.Fatal("Escape did not close the find bar")
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("find Escape leaked across repeat/release: %q", got)
+	}
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	if got := shell.typed(); got != "\x1b" {
+		t.Fatalf("fresh Escape reached the shell as %q", got)
+	}
+}
+
 // The find bar's Escape stays out of a program that asked for key releases:
 // its repeat and release arrive after the bar has closed, and must not reach
 // the shell as an orphaned key (#2748).
