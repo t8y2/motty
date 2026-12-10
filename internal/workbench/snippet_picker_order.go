@@ -24,15 +24,12 @@ func (state *State) snippetPickerNeighbor(source, direction int) int {
 	return -1
 }
 
-// reorderSnippetPicker 为拖拽、菜单和键盘共用持久化及选中项恢复逻辑。
-func (state *State) reorderSnippetPicker(source, to int) bool {
-	if !state.moveSnippetInOrder(source, to) {
+func (state *State) moveSnippetPicker(source, direction int) bool {
+	selected := state.snippetPickerNeighbor(source, direction)
+	if selected < 0 {
 		return false
 	}
-	selected := to
-	if source < to {
-		selected--
-	}
+	state.swapSnippetOrder(source, selected)
 	palette := &state.commandPalette
 	scroll := palette.scroll
 	state.rebuildCommandPalette()
@@ -47,36 +44,26 @@ func (state *State) reorderSnippetPicker(source, to int) bool {
 	return true
 }
 
-func (state *State) moveSnippetPicker(source, direction int) bool {
-	target := state.snippetPickerNeighbor(source, direction)
-	if target < 0 {
-		return false
-	}
-	if target > source {
-		target++
-	}
-	return state.reorderSnippetPicker(source, target)
-}
-
 func (state *State) snippetPickerOrderKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	palette := &state.commandPalette
 	if !palette.snippets || event.Release || event.Modifiers != gfx.ModifierAlt ||
 		(event.Key != gfx.KeyUp && event.Key != gfx.KeyDown) || state.snippetSend.target == sendChosen {
 		return gfx.EventResult{}, false
 	}
-	row := palette.selected
-	if row >= 0 && row < len(palette.visible) {
-		if source, ok := palette.entries[palette.visible[row]].target.In(hitSnippetSendList); ok {
-			direction := -1
-			if event.Key == gfx.KeyDown {
-				direction = 1
-			}
-			state.moveSnippetPicker(source, direction)
-		}
+	row, focused := palette.rowIndex(event.Target)
+	if !focused || palette.query != "" || row < 0 || row >= len(palette.visible) {
+		return gfx.EventResult{Handled: true}, true
 	}
-	focus := hitCommandPaletteSearch
-	if _, inItems := palette.rowIndex(event.Target); inItems {
-		focus = palette.rowID(palette.selected)
+	source, ok := palette.entries[palette.visible[row]].target.In(hitSnippetSendList)
+	if !ok {
+		return gfx.EventResult{Handled: true}, true
 	}
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: focus}, true
+	direction := -1
+	if event.Key == gfx.KeyDown {
+		direction = 1
+	}
+	if !state.moveSnippetPicker(source, direction) {
+		return gfx.EventResult{Handled: true}, true
+	}
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: palette.rowID(palette.selected), FocusVisible: true}, true
 }

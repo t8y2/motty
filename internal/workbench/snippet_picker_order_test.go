@@ -1,47 +1,63 @@
 package workbench
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/vivaui/viva/gfx"
-)
-
-func TestSnippetPickerKeyboardReordersSearchAndPersists(t *testing.T) {
-	world, options := newSharingWorld(t)
+func TestSnippetPickerKeyboardReordersFocusedSiblingsAndPersists(t *testing.T) {
+	options := testOptions(t)
 	state := newTestState(t, options)
-	world.connectFirst(t, state)
-	shell := world.conns[0].shell(t)
 	addTestSnippets(state,
-		snippet{Name: "First", Command: "echo first", Group: "Ops/Prod"},
-		snippet{Name: "Other", Command: "echo other", Group: "Other"},
-		snippet{Name: "Last", Command: "echo last", Group: "Ops/Prod"},
+		snippet{Name: "First", Command: "one", Group: "Ops"},
+		snippet{Name: "Other", Command: "two", Group: "Tools"},
+		snippet{Name: "Last", Command: "three", Group: "Ops"},
 	)
-	state.snippets.filter = snippetFilter{group: "Other"}
 	state.openSnippetPicker()
-	state.commandPalette.search.Insert("Ops")
-	state.refreshCommandPalette()
-	for _, step := range []struct {
-		key  gfx.Key
-		want []string
-	}{
-		{gfx.KeyDown, []string{"Last", "First"}},
-		{gfx.KeyUp, []string{"First", "Last"}},
-		{gfx.KeyDown, []string{"Last", "First"}},
-	} {
-		result, handled := state.commandPaletteKey(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: step.key, Modifiers: gfx.ModifierAlt})
-		if !handled || !result.Handled || result.Focus != hitCommandPaletteSearch || !sameShape(pickerShape(state), step.want) {
-			t.Fatalf("key=%v result=%+v order=%v", step.key, result, pickerShape(state))
+	state.foldSnippetGroup("ops", true)
+	view := openPickerView(t, state, 1)
+	press := func(key string) {
+		t.Helper()
+		if err := view.Keys(key); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if shell.typed() != "" || state.modal != modalCommandPalette || state.commandPalette.search.String() != "Ops" {
-		t.Fatal("reorder sent a command or lost the picker search")
+	press("Down")
+	press("Alt+Down")
+	if state.snippets.list[0].Name != "First" {
+		t.Fatal("reordered from the search field")
+	}
+	press("Tab")
+	press("Tab")
+	press("Home")
+	press("Down")
+	for _, key := range []string{"Alt+Down", "Alt+Up", "Alt+Down"} {
+		press(key)
+		palette := &state.commandPalette
+		row, focused := palette.rowIndex(view.Snapshot().Focused)
+		if !focused || palette.entries[palette.visible[row]].label != "First" {
+			t.Fatalf("lost focus after %s: row=%d focus=%v rows=%v selected=%d list=%v", key, row, view.Snapshot().Focused, pickerShape(state), palette.selected, state.snippets.list)
+		}
 	}
 	restored := newTestState(t, options)
-	restored.openSnippetPicker()
-	restored.commandPalette.search.Insert("Ops")
-	restored.refreshCommandPalette()
-	if !sameShape(pickerShape(restored), []string{"Last", "First"}) {
-		t.Fatalf("restored order=%v", pickerShape(restored))
+	list := restored.snippets.list
+	if list[0].Name != "Last" || list[1].Name != "Other" || list[2].Name != "First" {
+		t.Fatalf("saved order: %v", list)
+	}
+}
+
+func TestSnippetPickerFilteredRowsKeepTheirOrder(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addTestSnippets(state, snippet{Name: "One", Command: "echo one"}, snippet{Name: "Two", Command: "echo two"})
+	state.openSnippetPicker()
+	view := openPickerView(t, state, 1)
+	if err := view.Type("echo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"Tab", "Home", "Alt+Down"} {
+		if err := view.Keys(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if view.Snapshot().Focused != state.commandPalette.rowID(0) || state.snippets.list[0].Name != "One" {
+		t.Fatal("reordering changed the filtered list or its focus")
 	}
 }
 

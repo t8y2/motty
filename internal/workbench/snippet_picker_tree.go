@@ -93,7 +93,7 @@ func (state *State) declareSnippetPickerTree(c ui.C) {
 		Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
 		Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).
 		PadSides(0, commandPaletteBarGap+commandPaletteBarWidth, 0, 0).
-		Scrollbars().TreeKeys(false).Label(state.messages.Tools.SnippetListScroll).DrawOver(palette.listOver)
+		Scrollbars().Label(state.messages.Tools.SnippetListScroll).DrawOver(palette.listOver)
 	palette.scrollState = picker.state.Scroll
 	if palette.scrollState != nil {
 		palette.scroll = palette.scrollState.Offset
