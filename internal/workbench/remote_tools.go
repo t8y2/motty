@@ -419,6 +419,9 @@ type remoteToolsView struct {
 	borderDraw func(*ui.DrawContext)
 	// rowDraws holds one cells painter per row index, made the first time the
 	// row shows and kept, so painting an unchanged table allocates nothing.
+	// rebuildRemoteRows keeps as many as the rows it builds, and never fewer
+	// than remoteRowDrawsKept, so their number is bounded by the longest list
+	// that is still showing.
 	rowDraws []func(*ui.DrawContext)
 	// emptyDraw and loadingDraw paint the placeholders the old table control
 	// painted: components.Empty and the centered spinner over its label.
@@ -1575,10 +1578,22 @@ func (state *State) runContainerTerminalAction(
 	}()
 }
 
+// remoteRowDrawsKept is how many row painters stay however few rows show.
+const remoteRowDrawsKept = 1024
+
 func (state *State) rebuildRemoteRows() {
 	view := &state.remote
 	view.rows = view.rows[:0]
 	query := strings.ToLower(strings.TrimSpace(view.searches[view.tab].queryEditor().String()))
+	defer func() {
+		// A long list shown once must not keep a painter per row afterwards.
+		// A short one keeps a floor of them, so a search or a tab switch that
+		// shortens the list for a moment makes few of them again.
+		if keep := max(len(view.rows), remoteRowDrawsKept); len(view.rowDraws) > keep {
+			clear(view.rowDraws[keep:])
+			view.rowDraws = view.rowDraws[:keep]
+		}
+	}()
 	if view.tab == remoteProcesses {
 		for _, process := range view.procs {
 			if view.processScope == processScopeHost && process.ContainerName != "" {
