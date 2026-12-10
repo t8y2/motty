@@ -1139,7 +1139,14 @@ func TestIntegrationReadonlyPromptCommandStillReportsFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() {
+		shell.Close()
+		select {
+		case <-shell.Done():
+		case <-time.After(5 * time.Second):
+			t.Error("integrated bash did not exit during cleanup")
+		}
+	})
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("readonly-token")
 	var folders []string

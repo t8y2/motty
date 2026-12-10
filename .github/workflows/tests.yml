@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 96a6e96b3c68fab5c98c28b75b4d8245a69165f9
+  VIVA_REF: 511dc97f27a79aa3e6337581cd23313cf9184d36
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the

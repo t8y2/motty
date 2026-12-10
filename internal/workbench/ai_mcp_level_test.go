@@ -369,7 +369,7 @@ func TestMCPLoweringTheLevelLeavesAnotherServersCommandsAlone(t *testing.T) {
 // A new token still replaces the server: a client that kept the old one is
 // refused, whatever session it presents.
 func TestMCPANewTokenEndsTheClientsSessions(t *testing.T) {
-	state, hub, address, token := hubFixture(t, "ask")
+	state, hub, address, token := hubFixtureWith(t, "ask", func(*State, *fakeShell) {})
 	session := newJobClient(t, state, address, token).id
 	db, err := state.aiStore()
 	if err != nil {
