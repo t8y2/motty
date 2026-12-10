@@ -582,6 +582,11 @@ func (state *State) workspaceStripGround() gfx.Color {
 	if state.showsBackground() {
 		return state.ground(state.pal.shell)
 	}
+	if transparency := state.desktopTransparency(); transparency > 0 {
+		color := state.pal.shell
+		color.Alpha *= 1 - transparency
+		return color
+	}
 	return withAlpha(state.pal.shell, 0.6)
 }
 
