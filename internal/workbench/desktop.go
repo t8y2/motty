@@ -980,21 +980,25 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 }
 
 // remoteControlChord presses Ctrl+<r> on the remote side and lets go of it.
+//
 // When the local Command/Meta key is held down on the remote (from macOS
-// Command+A/C/F/V/X/Z), releasing it after pressing Control masks the bare
-// Windows/Super release so the remote does not open its Start menu or overview,
-// and drops it from view.held so the later physical release is ignored.
+// Command+A/C/F/X/Z, and the paste of Command+V), it has to go first: a bare
+// release opens the remote's Start menu or overview, so Control masks it.
+// Control that was down across that release does not reach the chord on an RDP
+// server (the letter arrives alone), so the mask is a whole press and release
+// of its own, and the chord is sent once Meta is gone. Meta is dropped from
+// view.held, so the later physical release is ignored.
 func (view *desktopView) remoteControlChord(r rune) {
-	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1)
-	if !controlHeld {
-		_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
+	letter := desktop.KeyEvent{Rune: r}
+	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
+		view.tap([]desktop.Key{desktop.KeyControl}, letter)
+		return
 	}
+	// The mask, then the chord, as two whole presses of Control.
+	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
 	view.releaseRemoteModifier(desktop.KeyMeta)
-	_ = view.session.SendKey(desktop.KeyEvent{Rune: r, Down: true})
-	_ = view.session.SendKey(desktop.KeyEvent{Rune: r})
-	if !controlHeld {
-		_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl})
-	}
+	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl})
+	view.tap([]desktop.Key{desktop.KeyControl}, letter)
 }
 
 // copyChord presses Ctrl+C on the remote side and lets go of it.
@@ -1002,11 +1006,12 @@ func (view *desktopView) copyChord() {
 	view.remoteControlChord('c')
 }
 
-// macOSRDPControlRune maps a single-letter Command chord that macOS users
-// expect to behave as Ctrl+<letter> inside a Windows RDP session (Select All,
-// Copy, Find, Cut, Undo) instead of firing as Win+<letter> or triggering a
-// local menu action.
-func macOSRDPControlRune(text string) (rune, bool) {
+// desktopControlRune maps a single-letter Command chord that macOS users expect
+// to behave as Ctrl+<letter> inside a Windows desktop (Select All, Copy, Cut,
+// Find, Undo) instead of firing as Win+<letter> or triggering a local menu
+// action. Paste is not among them: it is the remote's paste of this computer's
+// clipboard, which the chord alone would not carry, so it has a path of its own.
+func desktopControlRune(text string) (rune, bool) {
 	if len(text) != 1 {
 		return 0, false
 	}
@@ -1176,6 +1181,31 @@ func (state *State) syncShortcutCapture() {
 	}
 }
 
+// desktopCommandAsCtrl reports whether Command chords of desktopControlRune are
+// sent to view as Ctrl+<letter>: the user's choice on macOS, where Command is the
+// key such chords are made with, for an RDP session, which is a Windows desktop.
+// Over VNC the remote may be a Mac or Linux desktop, where Ctrl+C is not what
+// Command+C means, so Command stays the Windows key there.
+func (state *State) desktopCommandAsCtrl(view *desktopView) bool {
+	return primaryModifier == gfx.ModifierMeta && !state.desktopCommandCtrlOff && view.isRDP()
+}
+
+// desktopControlChord sends Command+<letter> as the remote's Ctrl+<letter> when
+// the user had it so. It reports whether the chord was taken.
+func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) bool {
+	if !state.desktopCommandAsCtrl(view) || event.Modifiers != gfx.ModifierMeta {
+		return false
+	}
+	r, ok := desktopControlRune(event.Text)
+	if !ok {
+		return false
+	}
+	if !event.Repeat {
+		view.remoteControlChord(r)
+	}
+	return true
+}
+
 // desktopShortcut keeps Motty's own shortcuts from running while the keyboard
 // belongs to the remote desktop. Only the escape chord is Motty's then.
 func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.EventResult {
@@ -1185,27 +1215,32 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	// On macOS, standard editing and find Command chords on an RDP session
-	// translate to the remote desktop's Ctrl+<letter> so they do not fire as
-	// Win+<letter> (e.g. Win+A opening Windows Notification Center) or fall
-	// through to local menu entries.
-	if !event.Release && !view.released && !view.ended && view.isRDP() &&
-		primaryModifier == gfx.ModifierMeta && event.Modifiers == gfx.ModifierMeta {
-		if r, ok := macOSRDPControlRune(event.Text); ok {
-			if !event.Repeat {
-				view.remoteControlChord(r)
-			}
-			return gfx.EventResult{Handled: true}
-		}
-	}
 	// The paste shortcut of this computer, when what is to be pasted is files: the
 	// text system would paste text (and nothing at all from a clipboard that has
 	// none, as a file manager's copy on Windows is), so Motty presses the remote's
 	// own paste instead. Held until the files are offered, in an event of its own.
+	// Files are pasted by the remote's own Ctrl+V as well, so this comes before
+	// the chord below.
 	if !event.Release && event.Modifiers == primaryModifier && strings.EqualFold(event.Text, "v") {
 		if !event.Repeat && state.pasteFiles(view) {
 			return gfx.EventResult{Handled: true}
 		}
+		// What is to be pasted is on this computer's clipboard, which the remote
+		// has not seen unless it was shared: pressing its Ctrl+V alone would
+		// paste what it held before. So the chord takes the path of the Edit ->
+		// Paste menu entry, which syncs the clipboard first and types the text
+		// when it cannot. Only where Command chords are translated: elsewhere
+		// the chord is left as it was.
+		if !event.Repeat && event.Modifiers == gfx.ModifierMeta && state.desktopCommandAsCtrl(view) {
+			state.pasteDesktopFromClipboard(view)
+			return gfx.EventResult{Handled: true}
+		}
+	}
+	// Standard editing and find Command chords translate to the remote desktop's
+	// Ctrl+<letter> so they do not fire as Win+<letter> (e.g. Win+A opening
+	// Windows Notification Center).
+	if !event.Release && state.desktopControlChord(view, event) {
+		return gfx.EventResult{Handled: true}
 	}
 	return gfx.EventResult{}
 }

@@ -939,7 +939,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		state.openNewWindow()
 	case shortcutFind:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
 				session.desk.remoteControlChord('f')
 			}
 			break
@@ -949,7 +949,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
 				session.desk.copyChord()
 			}
 			break

@@ -168,6 +168,23 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonOutline})
 			})
 		}
+		if primaryModifier == gfx.ModifierMeta {
+			page.group(messages.ShortcutsDesktopGroup, func() {
+				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
+				// What Command+C and the like reach the remote as, one chord a
+				// row, as the completion keys are listed below. The keys are key
+				// caps and stay as they are in every language.
+				for _, pair := range state.desktopCommandCtrlKeys() {
+					page.line(pair.label, "", 180).Children(func() {
+						ui.Row(page.c).Items(ui.Center).Gap(6).Children(func() {
+							ui.Text(page.c, pair.mac).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text(page.c, "→").FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text(page.c, pair.win).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+						})
+					})
+				}
+			})
+		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			for action := shortcutAction(1); action < shortcutActionCount; action++ {
@@ -183,6 +200,28 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			}
 		})
 	})
+}
+
+// desktopCommandCtrlRow is one row of the list under the remote desktop switch:
+// an action, the Mac chord and the Windows chord it reaches the remote as.
+type desktopCommandCtrlKey struct {
+	label string
+	mac   string
+	win   string
+}
+
+// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing
+// chord reaches the remote as.
+func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
+	m := state.messages
+	return []desktopCommandCtrlKey{
+		{m.ShortcutsDesktopCommandCtrlCopy, "Command+C", "Ctrl+C"},
+		{m.ShortcutsDesktopCommandCtrlCut, "Command+X", "Ctrl+X"},
+		{m.ShortcutsDesktopCommandCtrlPaste, "Command+V", "Ctrl+V"},
+		{m.ShortcutsDesktopCommandCtrlSelectAll, "Command+A", "Ctrl+A"},
+		{m.ShortcutsDesktopCommandCtrlUndo, "Command+Z", "Ctrl+Z"},
+		{m.ShortcutsDesktopCommandCtrlFind, "Command+F", "Ctrl+F"},
+	}
 }
 
 func (state *State) declareShortcutCaptureDialog(c ui.C) {

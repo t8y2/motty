@@ -156,6 +156,9 @@ var (
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
 )
 
+// hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
+var hitShortcutDesktopCtrl = tree.ID(settingsHits, "shortcut-desktop-command-ctrl")
+
 // Lists whose items are numbered by a database or session number: a host row, a
 // tab, a tab's close button and the session's terminal.
 var (
@@ -1077,6 +1080,10 @@ type State struct {
 	// Settings, and customHostTags the tags added there, which are suggested
 	// whether or not a host has them; see host_tag_settings.go.
 	hiddenHostTags, customHostTags []string
+	// desktopCommandCtrlOff turns off sending Command+C/X/V/A/Z/F to a remote
+	// desktop as Ctrl+<letter>. Saved as the negative so that it is on by
+	// default; it only applies on macOS (see desktopCommandAsCtrl).
+	desktopCommandCtrlOff bool
 	// tabTitleMode selects the dynamic label without changing the stored name.
 	tabTitleMode           tabTitleMode
 	backgroundOutputAlerts bool
@@ -2575,6 +2582,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openGlobalShortcutCapture()
 	case id == hitShortcutPriority:
 		state.terminalShortcutPriority = !state.terminalShortcutPriority
+		state.save()
+	case id == hitShortcutDesktopCtrl:
+		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
 		state.save()
 	case id == hitConnect:
 		state.connectTyped()

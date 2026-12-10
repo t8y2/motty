@@ -532,6 +532,15 @@ type Messages struct {
 	ShortcutsReset                       string
 	ShortcutsTerminalPriority            string
 	ShortcutsTerminalPriorityDescription string
+	ShortcutsDesktopCommandCtrl          string
+	ShortcutsDesktopCommandCtrlDesc      string
+	ShortcutsDesktopGroup                string
+	ShortcutsDesktopCommandCtrlCopy      string
+	ShortcutsDesktopCommandCtrlCut       string
+	ShortcutsDesktopCommandCtrlPaste     string
+	ShortcutsDesktopCommandCtrlSelectAll string
+	ShortcutsDesktopCommandCtrlUndo      string
+	ShortcutsDesktopCommandCtrlFind      string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string
