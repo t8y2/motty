@@ -509,7 +509,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	}
 	if view.bookmarksOpen {
 		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(c, s.crumbs)
+		places.declareDirectoryPlaces(c, s.crumbs, ui.Start)
 	}
 }
 
