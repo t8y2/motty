@@ -23,6 +23,20 @@ type Disk struct {
 	Used, Total, Available uint64
 	Percent                float64
 	Virtual                bool
+	// ReadBytesPerSecond and WriteBytesPerSecond are the mount's backing
+	// device throughput over the last two detail readings. HasIO stays false
+	// when the platform cannot attribute the mount to a device or cannot split
+	// reads from writes (macOS), so the row shows no invented rate.
+	ReadBytesPerSecond  uint64
+	WriteBytesPerSecond uint64
+	HasIO               bool
+
+	// readBytes and writeBytes are the device's cumulative byte counters that
+	// the rate between two readings is worked out from; ioCounters says they
+	// were reported, so a device that has simply done no I/O is told apart from
+	// one whose counters are missing.
+	readBytes, writeBytes uint64
+	ioCounters            bool
 }
 
 type Network struct {
@@ -147,6 +161,7 @@ func startDetails(runner DetailRunner, notify func(), seconds int, command strin
 			if err == nil {
 				if !previousAt.IsZero() {
 					networkRates(&current, previous, at.Sub(previousAt).Seconds())
+					diskRates(&current, previous, at.Sub(previousAt).Seconds())
 				}
 				previous, previousAt = current, at
 			}
@@ -187,11 +202,38 @@ physical=$(awk '/^physical id/{pid=$NF} /^core id/{seen[pid"-"$NF]=1} END{print 
 read -r load1 load5 load15 _ </proc/loadavg
 read -r uptime _ </proc/uptime
 printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15" "$uptime" "$(uname -r)" "${physical:-0}"
-df -Pk -l 2>/dev/null | awk 'NR>1 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
+# Each mount's I/O comes from the block device that backs it: /proc/self/mountinfo
+# gives every mount point its device number, which matches the major:minor a
+# /proc/diskstats row carries. The match goes by the mount point, not by the df
+# source name, so partitions, device-mapper volumes and bind mounts resolve to
+# the right device; virtual filesystems (tmpfs, overlay) have no diskstats entry
+# and keep I/O unset rather than reporting zero.
+df -Pk -l 2>/dev/null | awk '
+BEGIN {
+    while ((getline line < "/proc/diskstats") > 0) {
+        n = split(line, df, " ")
+        if (n >= 10) diskio[df[1] ":" df[2]] = df[6] "\t" df[10]
+    }
+    while ((getline line < "/proc/self/mountinfo") > 0) {
+        n = split(line, mi, " ")
+        if (n >= 5) {
+            mp = mi[5]
+            gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\012/, "\n", mp); gsub(/\\134/, "\\", mp)
+            devnum[mp] = mi[3]
+        }
+    }
+}
+NR>1 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
     mount=$0; for (i=0;i<5;i++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", mount)
     virtual=($1=="tmpfs" || $1=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
-    printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\n", $2,$3,$4,$5,virtual,mount
-    if (++n>=64) exit
+    key = devnum[mount]
+    if (key in diskio) {
+        split(diskio[key], io, "\t")
+        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", $2,$3,$4,$5,virtual,mount,io[1],io[2]
+    } else {
+        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", $2,$3,$4,$5,virtual,mount
+    }
+    if (++count>=64) exit
 }'
 awk 'NR>2 {
     split($0,parts,":"); name=parts[1]; gsub(/^[ \t]+|[ \t]+$/, "", name)
@@ -321,7 +363,7 @@ func parseDetails(data []byte) (Details, error) {
 	// addresses wait for the rows they name.
 	addresses := make(map[string][]string, 8)
 	for _, line := range strings.Split(string(data), "\n") {
-		p := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 8)
+		p := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 10)
 		switch p[0] {
 		case "logins-ready":
 			d.LoginsAvailable = true
@@ -365,7 +407,8 @@ func parseDetails(data []byte) (Details, error) {
 				}
 			}
 		case "disk":
-			if len(p) != 7 || len(d.Disks) >= 64 || !strings.HasPrefix(p[6], "/") {
+			// disk\t<total>\t<used>\t<available>\t<percent>%\t<virtual>\t<mount>[\t<sectors read>\t<sectors written>\t<has io>]
+			if len(p) < 7 || len(d.Disks) >= 64 || !strings.HasPrefix(p[6], "/") {
 				continue
 			}
 			total, ok1 := detailBytes(p[1])
@@ -375,7 +418,15 @@ func parseDetails(data []byte) (Details, error) {
 			if !ok1 || !ok2 || !ok3 || !ok4 || total == 0 {
 				continue
 			}
-			d.Disks = append(d.Disks, Disk{Path: detailText(p[6], 2048), Total: total, Used: used, Available: available, Percent: min(percent, 100), Virtual: p[5] == "1"})
+			disk := Disk{Path: detailText(p[6], 2048), Total: total, Used: used, Available: available, Percent: min(percent, 100), Virtual: p[5] == "1"}
+			if len(p) == 10 && p[9] == "1" {
+				read, okr := detailSectors(p[7])
+				write, okw := detailSectors(p[8])
+				if okr && okw {
+					disk.readBytes, disk.writeBytes, disk.ioCounters = read, write, true
+				}
+			}
+			d.Disks = append(d.Disks, disk)
 		case "net":
 			if len(p) != 4 || len(d.Networks) >= 64 {
 				continue
@@ -541,6 +592,13 @@ func detailBytes(value string) (uint64, bool) {
 	v, e := strconv.ParseUint(value, 10, 64)
 	return v << 10, e == nil && v <= math.MaxUint64>>10
 }
+
+// detailSectors converts a /proc/diskstats sector count, which the kernel always
+// reports in 512-byte units, to bytes.
+func detailSectors(value string) (uint64, bool) {
+	v, e := strconv.ParseUint(value, 10, 64)
+	return v << 9, e == nil && v <= math.MaxUint64>>9
+}
 func networkRates(current *Details, previous Details, seconds float64) {
 	if seconds <= 0 {
 		return
@@ -554,6 +612,32 @@ func networkRates(current *Details, previous Details, seconds float64) {
 				after.HasRate = true
 				break
 			}
+		}
+	}
+}
+
+// diskRates turns each mount's cumulative device counters into throughput
+// between the two readings. A disk whose counters were not reported keeps
+// HasIO false; a counter that moved backwards (a reset device) reports zero
+// rather than a wrapped rate.
+func diskRates(current *Details, previous Details, seconds float64) {
+	if seconds <= 0 {
+		return
+	}
+	for i := range current.Disks {
+		after := &current.Disks[i]
+		if !after.ioCounters {
+			continue
+		}
+		for j := range previous.Disks {
+			before := &previous.Disks[j]
+			if before.Path != after.Path || !before.ioCounters {
+				continue
+			}
+			after.ReadBytesPerSecond = rate(before.readBytes, after.readBytes, seconds)
+			after.WriteBytesPerSecond = rate(before.writeBytes, after.writeBytes, seconds)
+			after.HasIO = true
+			break
 		}
 	}
 }
