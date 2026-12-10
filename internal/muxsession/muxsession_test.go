@@ -150,6 +150,69 @@ func TestCommandsQuoteNames(t *testing.T) {
 	}
 }
 
+// Older tmux versions (< 2.1, such as tmux 1.8 on RHEL/CentOS 7) do not
+// support the '=' exact-match target prefix and fail with "session not found: =<name>".
+func TestTmuxTargetMatchesVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands run on a POSIX remote shell")
+	}
+	for _, tc := range []struct {
+		version   string
+		wantExact bool
+	}{
+		{"tmux 0.9", false},
+		{"tmux 1.6", false},
+		{"tmux 1.8", false},
+		{"tmux 1.9a", false},
+		{"tmux 2.0", false},
+		{"tmux 2.0a", false},
+		{"tmux 2.1", true},
+		{"tmux 2.9a", true},
+		{"tmux 3.0a", true},
+		{"tmux 3.4", true},
+		{"tmux next-3.6", true},
+		{"tmux master", true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			bin := t.TempDir()
+			body := "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then\n  printf '%s\\n' " + quote(tc.version) + "\n  exit 0\nfi\nprintf '<%s>' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"1", `it's "$(touch pwned)"; x`} {
+				target := name
+				if tc.wantExact {
+					target = "=" + name
+				}
+				for _, sub := range []struct {
+					label   string
+					command string
+					want    string
+				}{
+					{"attach", Tmux.AttachCommand(name), "<attach-session><-t><" + target + ">"},
+					{"end", Tmux.EndCommand(Session{Name: name}), "<kill-session><-t><" + target + ">"},
+					{"rename", Tmux.RenameCommand(name, "next"), "<rename-session><-t><" + target + "><next>"},
+				} {
+					dir := t.TempDir()
+					cmd := exec.Command("sh", "-c", sub.command)
+					cmd.Dir = dir
+					cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s (%s): %v\n%s", sub.label, name, err, out)
+					}
+					if string(out) != sub.want {
+						t.Errorf("%s (%s): arguments = %q, want %q", sub.label, name, out, sub.want)
+					}
+					if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+						t.Errorf("%s (%s): the name ran as shell syntax: %v", sub.label, name, entries)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSessionCapabilities(t *testing.T) {
 	if !Tmux.CanRename(Session{}) || Herdr.CanRename(Session{}) || Zellij.CanRename(Session{Exited: true}) || !Zellij.CanRename(Session{}) {
 		t.Fatal("rename capabilities do not match the programs")
