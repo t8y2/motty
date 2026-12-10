@@ -3,6 +3,7 @@ package sshconn
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -164,5 +165,53 @@ func TestShellAgentForwardFollowedByDirectCopyCommand(t *testing.T) {
 	}
 	if len(lines) != 1 || lines[0] != "transfer ok\n" {
 		t.Fatalf("streamed lines: %q", lines)
+	}
+}
+
+// Concurrent agent-forwarded sessions on the same OpenSSH connection must
+// serialize check, request, and record so only the first session sends
+// auth-agent-req@openssh.com and every concurrent session succeeds.
+func TestExecAgentForwardedConcurrentSessionsSerializeOnOpenSSH(t *testing.T) {
+	startTestAgent(t, "concurrent@e2e")
+	server := startServer(t, func(server *testServer) {
+		server.version = "SSH-2.0-OpenSSH_9.6"
+		server.password = "pw"
+		server.agentForward = true
+		server.agentForwardOnce = true
+		server.command = func(command string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte(command + " ok\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	const workers = 6
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			if id%2 == 0 {
+				_, err := harness.conn.ExecAgentForwarded(context.Background(), "exec", 4096)
+				errs <- err
+				return
+			}
+			err := harness.conn.StreamCommandAgentForwarded(context.Background(), "stream", 1024, func([]byte) bool {
+				return true
+			})
+			errs <- err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent OpenSSH agent-forwarded session failed: %v", err)
+		}
 	}
 }
