@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -1018,6 +1019,54 @@ func TestCommandsDrawerRespectsPictureVisibility(t *testing.T) {
 					return rect.Bounds == tabs && rect.Color == want
 				}) {
 					t.Fatalf("placement %v visibility %v: missing matching focus tab strip fill", placement, visibility)
+				}
+			}
+		}
+	}
+}
+
+func TestCommandsDrawerRespectsDesktopTransparency(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.windowComposited.Store(true)
+	state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
+	state.togglePaneMaximized(0)
+	state.commands.shown = true
+	size := gfx.Size{Width: 1400, Height: 900}
+	for _, placement := range commandsPlacementChoices {
+		state.commands.placement = placement
+		for _, percent := range []int{0, 15, 50, 100} {
+			state.terminalTransparency.Value = float32(percent)
+			canvas, _ := paintAt(state, size)
+			wantAlpha := 1 - float64(percent)/100
+			bar := state.commands.bar
+			if bar.Width <= 0 || bar.Height <= 0 {
+				t.Fatalf("placement %v transparency %d%%: empty drawer bounds %+v", placement, percent, bar)
+			}
+			// Sample an unobstructed pixel inside the drawer strip (away from the 1px border and controls).
+			sampleX, sampleY := bar.X+bar.Width/2, bar.Y+bar.Height-4
+			if placement == commandsPlacementSide {
+				sampleX, sampleY = bar.X+bar.Width/2, bar.Y+bar.Height-10
+			}
+			if got, _ := compositedAlphaAt(canvas, sampleX, sampleY); math.Abs(got-wantAlpha) > 0.001 {
+				t.Fatalf("placement %v transparency %d%%: drawer alpha = %v, want %v", placement, percent, got, wantAlpha)
+			}
+			if percent > 0 {
+				want := state.pal.shell
+				want.Alpha *= float32(wantAlpha)
+				found := slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+					return rect.Bounds == bar && rect.Color == want
+				})
+				if !found {
+					t.Fatalf("placement %v transparency %d%%: missing drawer fill %+v", placement, percent, want)
+				}
+				if percent < 100 {
+					tabs := state.workspaceFocusTabsBounds(state.deck.ActiveWorkspace(), state.viewport)
+					if !slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+						return rect.Bounds == tabs && rect.Color == want
+					}) {
+						t.Fatalf("placement %v transparency %d%%: missing matching focus tab strip fill %+v", placement, percent, want)
+					}
 				}
 			}
 		}
