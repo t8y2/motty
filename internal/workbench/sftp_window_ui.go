@@ -648,7 +648,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				treeStyle = iconButtonActive
 			}
 			icon(sftpWindowTreeToggle[sideIndex(local)], iconDirectoryTree, treeHint, treeDisabled, treeStyle)
-			if !local && bounds.Width >= 420 {
+			if !local && bounds.Width >= sftpPaneTransferWidth {
 				icon(hitSFTPWindowUpload, iconSFTPUpload, m.SFTPWindow.Upload, !w.canTransfer(true), iconButtonQuiet)
 				icon(hitSFTPWindowDownload, iconDownload, m.SFTPWindow.Download, !w.canTransfer(false), iconButtonQuiet)
 			}
@@ -907,7 +907,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 			if column.Key == sftpColumnModified {
 				full := w.owner.sftpColumnModifiedText
 				switch {
-				case paneWidth < 420 && len(text) >= 10:
+				case paneWidth < sftpPaneShortDateWidth && len(text) >= 10:
 					text = text[5:10]
 				case full > 0 && columns[column.Key] < full && len(text) > 5:
 					text = text[5:]
@@ -926,7 +926,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 // date, so a larger interface text size cannot cut the time off.
 func (w *sftpWindow) dateWidth(width float32) float32 {
 	base, content := float32(118), w.owner.sftpColumnModifiedText
-	if width < 420 {
+	if width < sftpPaneShortDateWidth {
 		base, content = 76, w.owner.sftpColumnShortText
 	}
 	if content > 0 {
