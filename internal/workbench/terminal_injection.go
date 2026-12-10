@@ -90,6 +90,10 @@ type shellProbe struct {
 	kind shellkind.Kind
 	line string
 	err  error
+	// directoryOnly marks the pty-only fallback hook: it reports the folder
+	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
+	// integration adds, so the shell must not be taken as prompt-reporting.
+	directoryOnly bool
 }
 
 // terminalInjection is one shell's integration installation.
@@ -275,7 +279,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
 			if fallback {
 				if line, ok := prober.PtyShellIntegration(token, directory); ok {
-					probe = shellProbe{kind: shellkind.POSIX, line: line}
+					probe = shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true}
 				}
 			}
 		}
@@ -451,9 +455,12 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			injection.subshellActive = false
 			injection.parentProbe = shellProbe{}
 		}
-		if !t.integrated {
-			t.integrated = true
-		}
+		// The pty-only fallback hook does not report prompts, so a shell it
+		// installed into must not be taken as prompt-reporting: consumers such
+		// as the login command and the assistant would otherwise wait for an
+		// announcement that never comes. Folder following still works from its
+		// OSC 7 reports, which do not depend on this flag.
+		t.integrated = !injection.probe.directoryOnly
 		// The hidden echo ended the first prompt line, and the shell's next
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
