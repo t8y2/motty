@@ -336,6 +336,7 @@ func TestLocalTerminalIsSavedAndRestoredAsLocalNotAsAHost(t *testing.T) {
 
 func TestLocalTerminalReconnectsWithANewShellAfterItEnds(t *testing.T) {
 	state, session := openLocal(t)
+	state.closeOnEnd = closeOnEndKeep // a clean exit would close the tab this test reconnects
 	state.Wake()
 	session.term.send([]byte("exit 0\n"))
 	deadline := time.Now().Add(waitBudget())
