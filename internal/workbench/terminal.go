@@ -2441,9 +2441,10 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	t.input.Color = state.termPal.termFG
 	t.input.State = t.preedit
 	t.input.AltSendsEscape = state.terminalOption == terminalOptionMeta
-	// A program that asked for kitty keyboard enhancements needs presses,
-	// releases and raw printable keys, which Viva only delivers when the
-	// terminal asks for key releases.
+	// A program that asked for kitty keyboard enhancements, xterm
+	// modifyOtherKeys or win32 input records needs presses, releases and raw
+	// printable keys, which Viva only delivers when the terminal asks for key
+	// releases.
 	t.input.KeyReleases = t.keyReleases()
 	if t.input.OnEvent == nil {
 		// Closing or moving a tab shifts the session slice. Keep the identity,
@@ -2612,10 +2613,11 @@ type acceptedKey struct {
 	text string
 }
 
-// keyReleases reports whether the terminal expects both key presses and key
-// releases from the platform (either kitty keyboard flags or win32 input mode).
+// keyReleases reports whether the terminal expects raw key presses and
+// releases from the platform (kitty keyboard flags, xterm modifyOtherKeys,
+// or win32 input mode).
 func (t *terminal) keyReleases() bool {
-	return t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input
+	return t.screen.KeyboardFlags() != 0 || t.screen.ModifyOtherKeys() != 0 || t.screen.Modes().Win32Input
 }
 
 func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {

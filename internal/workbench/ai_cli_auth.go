@@ -279,8 +279,10 @@ func (s *State) aiCLILoginKey(event gfx.KeyEvent) gfx.EventResult {
 		if event.Modifiers&gfx.ModifierMeta != 0 {
 			return gfx.EventResult{}
 		}
-		input := term.EncodeKeyEventWithModifyOtherKeys(event, login.term.screen.KeyboardFlags(), login.term.screen.ModifyOtherKeys(), login.term.screen.Modes().AppCursorKeys, login.term.backspace.byte())
-		login.term.shell.Write(input)
+		input, _ := login.term.encodeTerminalKey(event)
+		if len(input) > 0 {
+			login.term.shell.Write(input)
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
@@ -296,6 +298,8 @@ func (s *State) aiCLILoginInput(context app.TextInputContext) *app.TextInput {
 	t.input.MonoFace = s.terminalFontFace
 	t.input.Color = s.termPal.termFG
 	t.input.State = t.preedit
+	t.input.AltSendsEscape = s.terminalOption == terminalOptionMeta
+	t.input.KeyReleases = t.keyReleases()
 	t.input.OnEvent = func(e app.TextEvent) (app.TextState, error) {
 		if s.ai.login != login || t.shell == nil || login.finished {
 			return app.TextState{}, nil
