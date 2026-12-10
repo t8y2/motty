@@ -14,8 +14,16 @@ func TestSnippetPickerKeyboardMovesGroupAndDescendants(t *testing.T) {
 	if err := view.Keys("Up"); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Keys("Alt+Enter"); err != nil {
+	if err := view.Keys("Shift+F10"); err != nil {
 		t.Fatal(err)
+	}
+	if !state.snippets.folderMenu.open || state.snippets.folderMenu.group != "Ops" {
+		t.Fatal("keyboard did not open the selected group menu")
+	}
+	for _, key := range []string{"Home", "Down", "Down", "Enter"} {
+		if err := view.Keys(key); err != nil {
+			t.Fatal(err)
+		}
 	}
 	modal := &state.snippets.moveModal
 	if state.modal != modalSnippetMoveGroup || modal.sourceFolder != "Ops" || !sameShape(modal.choices, []string{"Tools"}) {

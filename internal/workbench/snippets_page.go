@@ -827,7 +827,7 @@ func (state *State) declareSnippetFolderMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
 	if picker {
-		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup, Shortcut: "Alt+Enter",
+		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup,
 			Icon: icon(iconFolderOpen), Disabled: !menu.canMove})
 	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupRename, Icon: icon(iconPencil)})
