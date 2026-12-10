@@ -2412,8 +2412,8 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	}
 	geometry := state.layoutForSession(session.ID)
 	cursor := t.screen.Cursor()
-	if _, cells, ok := t.prediction.overlay(state.now()); ok {
-		cursor.X += cells
+	if caretX, ok := t.prediction.caretX(state.now()); ok {
+		cursor.X = caretX
 	}
 	cells := 1
 	if t.preedit.Composing {
@@ -2799,14 +2799,31 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		handled.Repaint = t.prepareTypedKey(logical)
+		scrolled := t.screen.ViewOffset() > 0
+		proof := t.inputLine && !session.isLocal()
+		var accepted bool
 		if win32Key {
-			state.typedWin32Key(session, bytes, logical, true)
+			accepted = state.typedWin32Key(session, bytes, logical, true)
 		} else {
-			state.typed(session, bytes)
+			accepted = state.typed(session, bytes)
+		}
+		if accepted {
+			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
+		} else {
+			handled.Repaint = scrolled
 		}
 	}
 	return handled
+}
+
+// applyTypedKeyPrediction updates the prediction overlay after a key was
+// accepted by the shell: editing/cursor keys are predicted locally, Tab/Enter
+// seal an existing guess, and all other keys reset it.
+func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, proof bool) bool {
+	if handled, redraw := t.prediction.key(t.screen, logical, now, proof, t.lastInputID); handled {
+		return redraw
+	}
+	return t.prepareTypedKey(logical)
 }
 
 // prepareTypedKey reports whether typing will change the view or its prediction.

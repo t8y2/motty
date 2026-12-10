@@ -316,8 +316,8 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 	}
 	canvas, texts := paintedTexts(state)
 	if !containsExact(texts, "abcdeploy") {
-		t.Fatalf("verified prediction was not painted on the row: %q; phase=%v length=%d confirmed=%d now=%v", texts,
-			session.term.prediction.phase, session.term.prediction.length, session.term.prediction.confirmed,
+		t.Fatalf("verified prediction was not painted on the row: %q; phase=%v opCount=%d confirmed=%d now=%v", texts,
+			session.term.prediction.phase, session.term.prediction.opCount, session.term.prediction.confirmed,
 			state.now())
 	}
 	foundPrediction := false
@@ -496,12 +496,12 @@ func BenchmarkTerminalPredictionRoundTrip(b *testing.B) {
 // acknowledged but nothing echoes it — the password-prompt case.
 func TestTerminalPredictionKeepsUnacknowledgedMoshInput(t *testing.T) {
 	prediction := terminalPrediction{
-		phase: terminalPredictionActive, length: 1, cells: 1, chunks: 1,
-		chunkEnd: [maxTerminalPredictionChunks]uint16{1},
-		echo:     40 * time.Millisecond, shown: true,
+		phase:   terminalPredictionActive,
+		opCount: 1,
+		echo:    40 * time.Millisecond, shown: true,
 		inputID: 1,
 	}
-	prediction.data[0] = 'a'
+	prediction.ops[0] = predictionOp{kind: predictionOpInsert, r: 'a', width: 1, inputID: 1}
 	prediction.observe(0, true)
 
 	if !prediction.visibleAt(time.Second) {
@@ -678,8 +678,8 @@ func TestTerminalPredictionSealedGuessExpiresAndYieldsToControlKeys(t *testing.T
 		t.Fatal("sealed guess outlived its stale deadline")
 	}
 	prediction.input(screen, []byte("x"), expiredAt, false, 0)
-	if prediction.sealed || prediction.length != 0 {
-		t.Fatalf("stale sealed guess was not cleared on input: sealed=%v length=%d", prediction.sealed, prediction.length)
+	if prediction.sealed || prediction.opCount != 0 {
+		t.Fatalf("stale sealed guess was not cleared on input: sealed=%v opCount=%d", prediction.sealed, prediction.opCount)
 	}
 
 	// Verify workbench control keys other than Tab/Enter still withdraw immediately.
@@ -795,5 +795,284 @@ func TestWorkbenchPredictionMatchesEchoedPixels(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Backspace deletes both unconfirmed typed text and already-confirmed text on
+// a proven row immediately, reconciling both step-by-step echoes and coalesced
+// Mosh state diffs without flickering the deleted characters back on screen.
+func TestTerminalPredictionBackspaceUnconfirmedAndConfirmed(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ "))
+	var prediction terminalPrediction
+	now := time.Second
+
+	// Prove the row with one echoed character.
+	prediction.input(screen, []byte("a"), now, false, 1)
+	echoed(screen, &prediction, "a", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+
+	// Type "bc" then immediately press Backspace before any echo returns.
+	prediction.input(screen, []byte("bc"), now, false, 2)
+	handled, redraw := prediction.key(screen, []byte{0x7f}, now+10*time.Millisecond, false, 3)
+	if !handled || !redraw {
+		t.Fatalf("backspace on pending text: handled=%v redraw=%v", handled, redraw)
+	}
+	if caretX, ok := prediction.caretX(now + 10*time.Millisecond); !ok || caretX != 4 {
+		t.Fatalf("caret after unconfirmed backspace = %d (ok=%v), want 4", caretX, ok)
+	}
+	if text, visible := visibleAt(&prediction, now+10*time.Millisecond); !visible || text != "b" {
+		t.Fatalf("overlay after unconfirmed backspace = %q (visible=%v), want %q", text, visible, "b")
+	}
+
+	// Step-by-step SSH echoes: "b", then "c", then "\b \b". Caret must stay at 4.
+	echoed(screen, &prediction, "b", now+80*time.Millisecond)
+	if caretX, ok := prediction.caretX(now + 80*time.Millisecond); !ok || caretX != 4 {
+		t.Fatalf("caret after echo 'b' = %d (ok=%v), want 4", caretX, ok)
+	}
+	echoed(screen, &prediction, "c", now+90*time.Millisecond)
+	if caretX, ok := prediction.caretX(now + 90*time.Millisecond); !ok || caretX != 4 {
+		t.Fatalf("caret after echo 'c' flickered to %d (ok=%v), want 4", caretX, ok)
+	}
+	echoed(screen, &prediction, "\b \b", now+100*time.Millisecond)
+	if prediction.visibleAt(now + 100*time.Millisecond) {
+		t.Fatal("prediction remained visible after all echoes arrived")
+	}
+	if prediction.phase != terminalPredictionActive {
+		t.Fatalf("row proof was lost after backspace: phase=%v", prediction.phase)
+	}
+
+	// Now delete already-confirmed text ("b" then "a") immediately.
+	now += 150 * time.Millisecond
+	handled, redraw = prediction.key(screen, []byte{0x7f}, now, false, 4)
+	if !handled || !redraw {
+		t.Fatalf("backspace on confirmed text: handled=%v redraw=%v", handled, redraw)
+	}
+	if caretX, ok := prediction.caretX(now); !ok || caretX != 3 {
+		t.Fatalf("caret after confirmed backspace = %d (ok=%v), want 3", caretX, ok)
+	}
+	prediction.key(screen, []byte{0x08}, now+10*time.Millisecond, false, 5)
+	if caretX, ok := prediction.caretX(now + 10*time.Millisecond); !ok || caretX != 2 {
+		t.Fatalf("caret after second confirmed backspace = %d (ok=%v), want 2", caretX, ok)
+	}
+	// Mosh-style coalesced erase of both characters in one frame.
+	prediction.observe(5, true)
+	echoed(screen, &prediction, "\x1b[2D\x1b[K", now+90*time.Millisecond)
+	if prediction.visibleAt(now + 90*time.Millisecond) {
+		t.Fatal("prediction remained visible after coalesced backspace echo")
+	}
+	if prediction.phase != terminalPredictionActive {
+		t.Fatalf("row proof was lost after coalesced backspace: phase=%v", prediction.phase)
+	}
+}
+
+// Left/Right cursor movement, mid-line insert, mid-line backspace and forward
+// delete must all update the predicted caret and row immediately, including
+// wide CJK characters and Application Cursor Keys mode.
+func TestTerminalPredictionCursorMovementAndMidLineEdit(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ "))
+	var prediction terminalPrediction
+	now := time.Second
+
+	prediction.input(screen, []byte("hello"), now, false, 1)
+	echoed(screen, &prediction, "hello", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+
+	// Move left twice (normal and application cursor encodings): "$ hel|lo" (col 5).
+	if handled, redraw := prediction.key(screen, []byte("\x1b[D"), now, false, 2); !handled || !redraw {
+		t.Fatalf("left arrow: handled=%v redraw=%v", handled, redraw)
+	}
+	if handled, redraw := prediction.key(screen, []byte("\x1bOD"), now+10*time.Millisecond, false, 3); !handled || !redraw {
+		t.Fatalf("app-cursor left arrow: handled=%v redraw=%v", handled, redraw)
+	}
+	if caretX, ok := prediction.caretX(now + 10*time.Millisecond); !ok || caretX != 5 {
+		t.Fatalf("caret after 2 lefts = %d (ok=%v), want 5", caretX, ok)
+	}
+	if from, to, _ := prediction.dirtyRange(); from != 0 || to != 0 {
+		t.Fatalf("cursor-only movement dirtied cells [%d,%d)", from, to)
+	}
+
+	// Insert 'p' in the middle -> "$ help|lo" (caret 6).
+	prediction.input(screen, []byte("p"), now+20*time.Millisecond, false, 4)
+	if caretX, ok := prediction.caretX(now + 20*time.Millisecond); !ok || caretX != 6 {
+		t.Fatalf("caret after mid-line insert = %d (ok=%v), want 6", caretX, ok)
+	}
+	// Move right -> "$ helpl|o" (caret 7), then forward-delete 'o' -> "$ helpl|" (caret 7).
+	prediction.key(screen, []byte("\x1b[C"), now+30*time.Millisecond, false, 5)
+	if caretX, ok := prediction.caretX(now + 30*time.Millisecond); !ok || caretX != 7 {
+		t.Fatalf("caret after right arrow = %d (ok=%v), want 7", caretX, ok)
+	}
+	prediction.key(screen, []byte("\x1b[3~"), now+40*time.Millisecond, false, 6)
+	if caretX, ok := prediction.caretX(now + 40*time.Millisecond); !ok || caretX != 7 {
+		t.Fatalf("caret after forward delete = %d (ok=%v), want 7", caretX, ok)
+	}
+
+	// Server catches up in one Mosh frame showing "$ helpl" with cursor at 7.
+	prediction.observe(6, true)
+	echoed(screen, &prediction, "\r\x1b[2K$ helpl", now+120*time.Millisecond)
+	if prediction.visibleAt(now + 120*time.Millisecond) {
+		t.Fatal("mid-line edit prediction stayed visible after server caught up")
+	}
+
+	// Wide CJK characters: "$ helpl你好|" (cursor 11) -> Left -> col 9, Backspace -> deletes '你' (col 7), Right -> col 9.
+	now += 150 * time.Millisecond
+	prediction.input(screen, []byte("你好"), now, false, 7)
+	echoed(screen, &prediction, "你好", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+
+	prediction.key(screen, []byte("\x1b[D"), now, false, 8)
+	if caretX, ok := prediction.caretX(now); !ok || caretX != 9 {
+		t.Fatalf("caret after left over wide char = %d (ok=%v), want 9", caretX, ok)
+	}
+	prediction.key(screen, []byte{0x7f}, now+10*time.Millisecond, false, 9)
+	if caretX, ok := prediction.caretX(now + 10*time.Millisecond); !ok || caretX != 7 {
+		t.Fatalf("caret after backspace of wide char = %d (ok=%v), want 7", caretX, ok)
+	}
+	prediction.key(screen, []byte("\x1bOC"), now+20*time.Millisecond, false, 10)
+	if caretX, ok := prediction.caretX(now + 20*time.Millisecond); !ok || caretX != 9 {
+		t.Fatalf("caret after right over wide char = %d (ok=%v), want 9", caretX, ok)
+	}
+}
+
+// After a history recall (Up arrow resets prediction), the first confirmed
+// Backspace or Left arrow proves the row so subsequent presses echo at once,
+// while an echoing-disabled password prompt never proves itself.
+func TestTerminalPredictionProbesOnBackspaceAndLeftAndStaysSafeOnPasswords(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ git commit"))
+	var prediction terminalPrediction
+	now := time.Second
+
+	// First Left on an unproven row is a probe (hidden).
+	prediction.key(screen, []byte("\x1b[D"), now, false, 1)
+	if prediction.visibleAt(now) {
+		t.Fatal("first Left arrow on unproven row was shown before confirmation")
+	}
+	echoed(screen, &prediction, "\x1b[D", now+80*time.Millisecond)
+	if prediction.phase != terminalPredictionActive {
+		t.Fatalf("confirmed Left arrow did not prove the row: phase=%v", prediction.phase)
+	}
+	// Second Left is shown immediately.
+	now += 100 * time.Millisecond
+	prediction.key(screen, []byte("\x1b[D"), now, false, 2)
+	if caretX, ok := prediction.caretX(now); !ok || caretX != 10 {
+		t.Fatalf("second Left arrow not shown immediately: caret=%d ok=%v", caretX, ok)
+	}
+
+	// Move to a password prompt: neither Backspace nor Left ever becomes visible.
+	echoed(screen, &prediction, "\r\nPassword: ", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+	prediction.key(screen, []byte{0x7f}, now, false, 3)
+	if prediction.visibleAt(now) {
+		t.Fatal("backspace became visible at password prompt")
+	}
+	prediction.key(screen, []byte("\x1b[D"), now+10*time.Millisecond, false, 4)
+	if prediction.visibleAt(now + 10*time.Millisecond) {
+		t.Fatal("left arrow became visible at password prompt")
+	}
+}
+
+// Right arrow at EOL must not walk into empty space, grey shell autosuggestions,
+// or a right-hand prompt, and Backspace must not shift a right-hand prompt.
+func TestTerminalPredictionRespectsEOLAutosuggestionAndRightPrompt(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	// Prompt + "ab" + grey autosuggestion + right prompt at col 70.
+	screen.Write([]byte("$ ab\x1b[90m rest\x1b[39m\x1b[1;71H19:41\x1b[1;5H"))
+	var prediction terminalPrediction
+	now := time.Second
+
+	// Prove the row by typing 'c' and confirming.
+	prediction.input(screen, []byte("c"), now, false, 1)
+	echoed(screen, &prediction, "c\x1b[90mest\x1b[39m\x1b[3D", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+
+	// Right arrow at EOL (before grey suggestion) must not move into it.
+	prediction.key(screen, []byte("\x1b[C"), now, false, 2)
+	if prediction.visibleAt(now) {
+		t.Fatal("right arrow moved into grey autosuggestion")
+	}
+
+	// Backspace deletes 'c' without disturbing the right prompt at col 70.
+	prediction.key(screen, []byte{0x7f}, now+10*time.Millisecond, false, 3)
+	if caretX, ok := prediction.caretX(now + 10*time.Millisecond); !ok || caretX != 4 {
+		t.Fatalf("caret after backspace = %d (ok=%v), want 4", caretX, ok)
+	}
+	_, dirtyTo, _ := prediction.dirtyRange()
+	if dirtyTo >= 70 {
+		t.Fatalf("backspace dirtied right prompt columns: dirtyTo=%d", dirtyTo)
+	}
+}
+
+// Workbench paints immediate Backspace deletion and Left/Right block cursor
+// movement ahead of server echoes on a slow link.
+func TestWorkbenchPaintsPredictedBackspaceAndCursorMovement(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	advance := slowLink(state)
+
+	shell.say("$ ")
+	state.Wake()
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "a"})
+	advance(80 * time.Millisecond)
+	shell.say("a")
+	state.Wake()
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "bcd"})
+	advance(80 * time.Millisecond)
+	shell.say("bcd")
+	state.Wake()
+
+	// Backspace removes 'd' from the painted row immediately, before the server echoes.
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyBackspace})
+	if _, texts := paintedTexts(state); !containsExact(texts, "$ abc") {
+		t.Fatalf("predicted backspace did not remove 'd' immediately: %q", texts)
+	}
+	if !strings.Contains(screenText(state, 0), "$ abcd") {
+		t.Fatalf("prediction mutated the underlying emulator: %q", screenText(state, 0))
+	}
+
+	// Left arrow moves the block cursor left immediately without changing the row text.
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyLeft})
+	cursor := session.term.presentedCursor()
+	caretX, ok := session.term.prediction.caretX(state.now())
+	if !ok || caretX != 4 {
+		t.Fatalf("predicted caret after backspace+left = %d (ok=%v), want 4", caretX, ok)
+	}
+
+	var canvas gfx.Canvas
+	hit := terminalHit(state, 0)
+	canvas.SetInteraction(hit, gfx.ID{}, hit, true)
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	geometry := state.layout()
+	hasBlockCursorAt := func(column int) bool {
+		centerX := geometry.left + (float32(column)+0.5)*state.cellWidth
+		centerY := geometry.top + (float32(cursor.Y)+0.5)*state.cellHeight
+		for _, rect := range canvas.Rectangles() {
+			if rect.Color != state.termPal.cursor || rect.Bounds.Height < state.cellHeight {
+				continue
+			}
+			if centerX >= rect.Bounds.X && centerX < rect.Bounds.X+rect.Bounds.Width &&
+				centerY >= rect.Bounds.Y && centerY < rect.Bounds.Y+rect.Bounds.Height {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasBlockCursorAt(4) {
+		t.Fatalf("block cursor was not painted at predicted column 4")
+	}
+	if hasBlockCursorAt(cursor.X) {
+		t.Fatalf("block cursor stayed at emulator column %d", cursor.X)
+	}
+
+	// Server echoes Backspace + Left: prediction clears cleanly.
+	advance(80 * time.Millisecond)
+	shell.say("\b \b\x1b[D")
+	state.Wake()
+	if _, ok := session.term.prediction.caretX(state.now()); ok {
+		t.Fatal("prediction stayed active after server echoed backspace and left")
+	}
+	if _, texts := paintedTexts(state); !containsExact(texts, "$ abc") {
+		t.Fatalf("painted row after server echo = %q, want %q", texts, "$ abc")
 	}
 }
