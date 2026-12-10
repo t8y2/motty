@@ -32,10 +32,13 @@ type directTestConn struct {
 	probeFails       bool
 	agentUnavailable bool
 	inputCmd         string
+	inputCmds        []string
+	onInput          func(command string)
 	records          string
 	streamCmd        string
 	streamOut        []string
 	streamErr        error
+	streamCalled     bool
 }
 
 // AgentForwardAvailable stands in for the local ssh-agent probe: the default
@@ -59,14 +62,22 @@ func (conn *directTestConn) ExecAgentForwarded(ctx context.Context, command stri
 
 func (conn *directTestConn) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
 	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	conn.inputCmd = command
-	conn.records = string(input)
+	if conn.inputCmd == "" {
+		conn.inputCmd = command
+		conn.records = string(input)
+	}
+	conn.inputCmds = append(conn.inputCmds, command)
+	onInput := conn.onInput
+	conn.mu.Unlock()
+	if onInput != nil {
+		onInput(command)
+	}
 	return []byte("/tmp/.motty-known_hosts.test\n"), nil
 }
 
 func (conn *directTestConn) StreamCommandAgentForwarded(ctx context.Context, command string, limit int, line func([]byte) bool) error {
 	conn.mu.Lock()
+	conn.streamCalled = true
 	conn.streamCmd = command
 	out := append([]string(nil), conn.streamOut...)
 	err := conn.streamErr
@@ -192,8 +203,9 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
 		t.Fatalf("rsync command = %q", stream)
 	}
-	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -k -xf -") {
-		t.Fatalf("script should include tar fallback branch: %q", stream)
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -xf -") ||
+		!strings.Contains(stream, ".motty-direct-stage.") {
+		t.Fatalf("script should include staged tar fallback branch: %q", stream)
 	}
 	if strings.Contains(stream, "PIPESTATUS") {
 		t.Fatalf("script must not rely on bash PIPESTATUS: %q", stream)
@@ -254,7 +266,8 @@ func TestSFTPDirectCopyUsesTarWhenBashAndRsyncAreAbsent(t *testing.T) {
 		t.Fatalf("tar-only source must not emit rsync branch: %q", stream)
 	}
 	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "./notes.txt") ||
-		!strings.Contains(stream, "motty-direct-tar-started") || !strings.Contains(stream, "tar -k -xf -") {
+		!strings.Contains(stream, "motty-direct-tar-started") || !strings.Contains(stream, "tar -xf -") ||
+		!strings.Contains(stream, ".motty-direct-stage.") {
 		t.Fatalf("tar command missing expected parts: %q", stream)
 	}
 	destRemote.mu.Lock()
@@ -303,6 +316,69 @@ func TestSFTPDirectCopyTarMidwayFailureDoesNotFallBack(t *testing.T) {
 	if relayed {
 		t.Fatal("midway tar failure wrote through the relayed path")
 	}
+}
+
+// If ctx is canceled or the transfer script fails to start after known_hosts
+// has been written on the source server, directCopyPlan.run must explicitly
+// clean up the temporary known_hosts file instead of leaving it behind.
+func TestSFTPDirectCopyCleansUpKnownHostsOnStartFailureAndCancel(t *testing.T) {
+	t.Run("StartFailure", func(t *testing.T) {
+		runner := &directTestConn{
+			probeOut:  "motty-direct-ssh\nmotty-direct-tar\n",
+			streamErr: errors.New("start command failed"),
+		}
+		plan := directCopyPlan{
+			runner:    runner,
+			sourceDir: "/home/test",
+			sources:   []string{"/home/test/notes.txt"},
+			target:    "deploy@staging.example.com",
+			port:      22,
+			records:   "staging.example.com ssh-ed25519 AAAA\n",
+		}
+		if err := plan.run(context.Background(), "/home/test", func(sftpclient.DirectProgress) {}); err == nil {
+			t.Fatal("expected start failure error")
+		}
+		runner.mu.Lock()
+		cmds := append([]string(nil), runner.inputCmds...)
+		runner.mu.Unlock()
+		if len(cmds) < 2 || !strings.Contains(cmds[1], "rm -f") || !strings.Contains(cmds[1], "/tmp/.motty-known_hosts.test") {
+			t.Fatalf("expected known_hosts cleanup command after start failure, got %q", cmds)
+		}
+	})
+
+	t.Run("CanceledBeforeStart", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		runner := &directTestConn{
+			probeOut: "motty-direct-ssh\nmotty-direct-tar\n",
+			onInput: func(command string) {
+				if strings.Contains(command, "mktemp") {
+					cancel()
+				}
+			},
+		}
+		plan := directCopyPlan{
+			runner:    runner,
+			sourceDir: "/home/test",
+			sources:   []string{"/home/test/notes.txt"},
+			target:    "deploy@staging.example.com",
+			port:      22,
+			records:   "staging.example.com ssh-ed25519 AAAA\n",
+		}
+		err := plan.run(ctx, "/home/test", func(sftpclient.DirectProgress) {})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		runner.mu.Lock()
+		called := runner.streamCalled
+		cmds := append([]string(nil), runner.inputCmds...)
+		runner.mu.Unlock()
+		if called {
+			t.Fatal("transfer script must not start after ctx was canceled")
+		}
+		if len(cmds) < 2 || !strings.Contains(cmds[1], "rm -f") || !strings.Contains(cmds[1], "/tmp/.motty-known_hosts.test") {
+			t.Fatalf("expected known_hosts cleanup command after cancel, got %q", cmds)
+		}
+	})
 }
 
 // When the destination lacks any matching transfer tool, direct copy reports
@@ -700,5 +776,81 @@ exit 23
 	}
 	if !strings.Contains(string(out3), "(xfr#1, to-chk=1/2)") {
 		t.Fatalf("rsync progress line was lost through tr: %q", out3)
+	}
+
+	// 4. Interrupted tar extraction cleans up its staging directory and leaves
+	// no partial files in the destination, so a retry succeeds cleanly.
+	dstDir4 := filepath.Join(root, "dst4")
+	if err := os.MkdirAll(dstDir4, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failBin := filepath.Join(root, "failbin")
+	if err := os.MkdirAll(failBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(failBin, "ssh"), []byte(sshShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulates a tar stream that partially extracts and is then interrupted:
+	// on extraction (-xf), writes a partial file into the staging directory and
+	// exits non-zero; on creation (-cf), delegates to real tar.
+	tarFailShim := `#!/bin/sh
+case "$*" in
+  *-xf*)
+    echo partial > partial.txt
+    exit 1
+    ;;
+  *)
+    exec ` + shellQuote(realTar) + ` "$@"
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(failBin, "tar"), []byte(tarFailShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	knownHosts4 := filepath.Join(root, ".motty-known_hosts.interrupted")
+	if err := os.WriteFile(knownHosts4, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script4 := plan.buildScript(dstDir4, knownHosts4, directSourceCaps{ssh: true, tar: true})
+	cmd4 := exec.Command("/bin/sh", "-c", script4)
+	cmd4.Env = append(os.Environ(), "PATH="+failBin+":"+os.Getenv("PATH"))
+	if out4, err4 := cmd4.CombinedOutput(); err4 == nil {
+		t.Fatalf("expected interrupted tar to fail, got success: %q", out4)
+	}
+	leftovers, err := os.ReadDir(dstDir4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("interrupted tar left partial output or staging dir in destination: %v", leftovers)
+	}
+	// Retrying the same direct copy into dstDir4 must pass conflict checks and succeed.
+	knownHosts5 := filepath.Join(root, ".motty-known_hosts.retry")
+	if err := os.WriteFile(knownHosts5, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script5 := plan.buildScript(dstDir4, knownHosts5, directSourceCaps{ssh: true, tar: true})
+	cmd5 := exec.Command("/bin/sh", "-c", script5)
+	cmd5.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	if out5, err5 := cmd5.CombinedOutput(); err5 != nil {
+		t.Fatalf("retry after interrupted tar failed: %v\noutput:\n%s", err5, out5)
+	}
+	for rel, want := range map[string]string{
+		"my file.txt":        "hello space",
+		"-dash.txt":          "leading dash",
+		"sub dir/nested.txt": "deep content",
+	} {
+		got, err := os.ReadFile(filepath.Join(dstDir4, rel))
+		if err != nil {
+			t.Fatalf("retry missing %s: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Fatalf("retry %s = %q, want %q", rel, got, want)
+		}
 	}
 }

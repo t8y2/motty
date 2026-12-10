@@ -164,20 +164,18 @@ func (conn *Conn) requestAgentForward(session *ssh.Session) error {
 	client := conn.Client()
 	isOpenSSH := client != nil && strings.Contains(string(client.ServerVersion()), "OpenSSH")
 	if isOpenSSH {
+		// Serialize check, request, and record so concurrent sessions on the
+		// same OpenSSH connection cannot race and send duplicate requests.
 		owner.agentmu.Lock()
-		alreadyAccepted := owner.agentForwardAccepted == client
-		owner.agentmu.Unlock()
-		if alreadyAccepted {
+		defer owner.agentmu.Unlock()
+		if owner.agentForwardAccepted == client {
 			return nil
 		}
-	}
-	if err := agent.RequestAgentForwarding(session); err != nil {
-		return err
-	}
-	if isOpenSSH {
-		owner.agentmu.Lock()
+		if err := agent.RequestAgentForwarding(session); err != nil {
+			return err
+		}
 		owner.agentForwardAccepted = client
-		owner.agentmu.Unlock()
+		return nil
 	}
-	return nil
+	return agent.RequestAgentForwarding(session)
 }

@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -252,6 +253,21 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 	if knownHosts == "" || strings.ContainsRune(knownHosts, '\n') {
 		return errors.New("ssh: the source server could not store the destination host keys")
 	}
+	scriptCompleted := false
+	defer func() {
+		if scriptCompleted {
+			return
+		}
+		// Clean up the temporary known_hosts (and any status file) if ctx was
+		// canceled or the transfer script failed before its EXIT trap ran.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cleanupCmd := "sh -c " + shellQuote("rm -f -- "+shellQuote(knownHosts)+" "+shellQuote(knownHosts+".rc"))
+		_, _ = plan.runner.RunCommandInput(cleanupCtx, cleanupCmd, nil, 64)
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	script := plan.buildScript(targetDir, knownHosts, caps)
 	conflict := false
 	noTool := false
@@ -265,9 +281,9 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 			noTool = true
 		}
 		if strings.Contains(text, "motty-direct-tar-started") {
-			// Once the destination tar extraction has started, files may have
-			// been written to the target, so mark non-zero progress to prevent
-			// settleDirectCopy from falling back to a relayed copy on error.
+			// Once the destination begins moving staged entries into targetDir,
+			// mark non-zero progress so settleDirectCopy never falls back to a
+			// relayed copy on error.
 			report(sftpclient.DirectProgress{
 				FilesDone:  1,
 				FilesTotal: len(plan.sources),
@@ -290,6 +306,7 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 		}
 		return err
 	}
+	scriptCompleted = true
 	if !sawProgress {
 		progress := sftpclient.DirectProgress{
 			FilesDone:  len(plan.sources),
@@ -326,6 +343,7 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 	script.WriteString("motty_known_hosts=" + shellQuote(knownHosts) + "\n")
 	script.WriteString("motty_status=\"${motty_known_hosts}.rc\"\n")
 	script.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_status\"' EXIT\n")
+	script.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_status\"; exit 143' INT TERM HUP\n")
 	script.WriteString("export LC_ALL=C\n")
 	script.WriteString("motty_dest_caps=$(" + conflictProbe + `) || { rc=$?; if [ "$rc" -eq 1 ]; then echo motty-direct-exists; fi; exit "$rc"; }` + "\n")
 
@@ -360,18 +378,20 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 		tarCmd.WriteString("(cd ")
 		tarCmd.WriteString(shellQuote(sourceDir))
 		tarCmd.WriteString(" && tar -cf -")
+		names := make([]string, 0, len(plan.sources))
 		for _, source := range plan.sources {
+			name := path.Base(source)
+			names = append(names, name)
 			tarCmd.WriteString(" ")
 			// Prefixing ./ prevents names starting with '-' from being parsed
 			// as options on GNU, BSD, and BusyBox tar alike.
-			tarCmd.WriteString(shellQuote("./" + path.Base(source)))
+			tarCmd.WriteString(shellQuote("./" + name))
 		}
 		tarCmd.WriteString(")")
-		// Emit motty-direct-tar-started once the destination directory is
-		// entered and tar extraction is about to begin, and pass -k so files
-		// created between the pre-check and extraction are not overwritten
-		// (supported by GNU, BSD, and BusyBox tar).
-		extractRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+" && echo motty-direct-tar-started && tar -k -xf -")
+		// Extract into a temporary staging directory inside targetDir and move
+		// entries into place only after tar completes cleanly, so an
+		// interrupted extraction leaves no partial output behind on retry.
+		extractRemote := "sh -c " + shellQuote(directTarExtractCommand(targetDir, names))
 
 		script.WriteString("case \"$motty_dest_caps\" in\n")
 		script.WriteString("  *motty-dest-tar*)\n")
@@ -387,6 +407,36 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 	script.WriteString("echo motty-direct-no-tool\n")
 	script.WriteString("exit 1\n")
 	return script.String()
+}
+
+// directTarExtractCommand builds the destination POSIX sh script that extracts
+// a tar stream into a temporary staging directory inside targetDir and moves
+// the completed top-level entries into place only after tar exits cleanly. Any
+// interruption or error removes the staging directory via trap without leaving
+// partial output behind, so a retry passes the destination conflict check.
+func directTarExtractCommand(targetDir string, names []string) string {
+	var b strings.Builder
+	b.WriteString("cd ")
+	b.WriteString(shellQuote(targetDir))
+	b.WriteString(" || exit 1; ")
+	b.WriteString(`stage=$(mktemp -d "./.motty-direct-stage.XXXXXX") || exit 1; `)
+	b.WriteString(`trap 'rm -rf "$stage"' EXIT; `)
+	b.WriteString(`trap 'rm -rf "$stage"; exit 143' INT TERM HUP; `)
+	b.WriteString(`(cd "$stage" && tar -xf -) || exit $?; `)
+	for _, name := range names {
+		b.WriteString("test ! -e ")
+		b.WriteString(shellQuote("./" + name))
+		b.WriteString(" || { echo motty-direct-exists; exit 1; }; ")
+	}
+	b.WriteString("echo motty-direct-tar-started; ")
+	for _, name := range names {
+		b.WriteString(`mv "$stage"/`)
+		b.WriteString(shellQuote(name))
+		b.WriteString(" ")
+		b.WriteString(shellQuote("./" + name))
+		b.WriteString(" || exit $?; ")
+	}
+	return b.String()
 }
 
 // directDestPrecheck builds the destination command that refuses any existing
