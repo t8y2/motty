@@ -150,11 +150,6 @@ type screen struct {
 	// requires.
 	kittyFlags uint32
 	kittyStack []uint32
-	// modifyOtherKeys is xterm's XTMODKEYS level (0, 1 or 2) for this screen,
-	// set by CSI > 4 ; N m and queried by CSI ? 4 m. Keeping it per-screen
-	// prevents a full-screen program that exits abnormally on the alternate
-	// screen from leaking modified-key escapes into the main shell.
-	modifyOtherKeys uint8
 }
 
 // Terminal is the emulator. Create it with New.
@@ -205,7 +200,12 @@ type Terminal struct {
 	charsets          [4]charset
 	gl                uint8
 	modes             Modes
-	cursor            CursorStyle
+	// modifyOtherKeys is xterm's terminal-wide XTMODKEYS level (0, 1 or 2),
+	// set by CSI > 4 ; N m, disabled by CSI > 4 n and queried by CSI ? 4 m.
+	// Unlike kitty's per-screen stacks, xterm keeps one negotiated mode across
+	// main/alternate screen switches; ReclaimApplicationModes and resets clear it.
+	modifyOtherKeys uint8
+	cursor          CursorStyle
 	// defaultCursor is the shape the cursor takes until a program asks for its
 	// own with DECSCUSR; SetDefaultCursor sets it from the user's settings.
 	defaultCursor CursorStyle

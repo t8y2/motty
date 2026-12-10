@@ -183,13 +183,23 @@ func TestModifyOtherKeysNegotiationAndReset(t *testing.T) {
 	}
 
 	// Unrelated resources and out-of-range levels leave modifyOtherKeys intact.
-	feed(term, "\x1b[>2;1m\x1b[>4;9m")
+	feed(term, "\x1b[>2;1m\x1b[>4;9m\x1b[>n\x1b[>2n")
 	if term.ModifyOtherKeys() != 2 {
-		t.Fatalf("invalid sequences changed level to %d, want 2", term.ModifyOtherKeys())
+		t.Fatalf("unrelated sequences changed level to %d, want 2", term.ModifyOtherKeys())
 	}
 
-	// CSI > 4 m and CSI > m reset the active screen to 0.
-	feed(term, "\x1b[>4m")
+	// CSI > 4 n ("Disable key modifier options", resource value -1), CSI > 4 m
+	// and CSI > m all disable modifyOtherKeys.
+	replies = nil
+	feed(term, "\x1b[>4n\x1b[?4m")
+	if term.ModifyOtherKeys() != 0 || strings.Join(replies, "|") != "\x1b[>4;0m" {
+		t.Fatalf("CSI > 4 n left level=%d replies=%q", term.ModifyOtherKeys(), replies)
+	}
+	feed(term, "\x1b[>4;1m\x1b[>2;4n")
+	if term.ModifyOtherKeys() != 0 {
+		t.Fatalf("CSI > 2;4 n left level=%d, want 0", term.ModifyOtherKeys())
+	}
+	feed(term, "\x1b[>4;2m\x1b[>4m")
 	if term.ModifyOtherKeys() != 0 {
 		t.Fatalf("CSI > 4 m left level=%d, want 0", term.ModifyOtherKeys())
 	}
@@ -198,27 +208,43 @@ func TestModifyOtherKeysNegotiationAndReset(t *testing.T) {
 		t.Fatalf("CSI > m left level=%d, want 0", term.ModifyOtherKeys())
 	}
 
-	// Alternate screen keeps its own modifyOtherKeys state so an abnormal exit
-	// back to the main screen does not leak escapes into the shell.
-	feed(term, "\x1b[?1049h\x1b[>4;2m")
-	if term.ModifyOtherKeys() != 2 {
-		t.Fatalf("alt screen level=%d, want 2", term.ModifyOtherKeys())
+	// Direction 1: enabling modifyOtherKeys before entering the alternate
+	// screen preserves the negotiated mode inside the alternate screen.
+	replies = nil
+	feed(term, "\x1b[>4;2m\x1b[?1049h\x1b[?4m")
+	if term.ModifyOtherKeys() != 2 || strings.Join(replies, "|") != "\x1b[>4;2m" {
+		t.Fatalf("alt screen lost modifyOtherKeys: level=%d replies=%q", term.ModifyOtherKeys(), replies)
 	}
 	cloned := term.Clone()
 	if cloned.ModifyOtherKeys() != 2 {
 		t.Fatalf("cloned alt level=%d, want 2", cloned.ModifyOtherKeys())
 	}
-	feed(term, "\x1b[?1049l")
-	if term.ModifyOtherKeys() != 0 {
-		t.Fatalf("main screen level=%d after leaving alt screen, want 0", term.ModifyOtherKeys())
+
+	// Direction 2: disabling modifyOtherKeys while on the alternate screen
+	// keeps it disabled after returning to the main screen (no leak to shell).
+	replies = nil
+	feed(term, "\x1b[>4n\x1b[?1049l\x1b[?4m")
+	if term.ModifyOtherKeys() != 0 || strings.Join(replies, "|") != "\x1b[>4;0m" {
+		t.Fatalf("main screen re-enabled modifyOtherKeys after alt disable: level=%d replies=%q", term.ModifyOtherKeys(), replies)
 	}
 
-	// DECSTR soft reset clears the active screen; ResetKeyboard clears both.
+	// Enabling on the alternate screen also persists across leaving it until
+	// the program disables it (or a reset / prompt reclaim clears it).
+	feed(term, "\x1b[?1049h\x1b[>4;1m\x1b[?1049l")
+	if term.ModifyOtherKeys() != 1 {
+		t.Fatalf("leaving alt screen dropped modifyOtherKeys: level=%d, want 1", term.ModifyOtherKeys())
+	}
+	feed(term, "\x1b[>4m")
+	if term.ModifyOtherKeys() != 0 {
+		t.Fatalf("CSI > 4 m on main screen left level=%d, want 0", term.ModifyOtherKeys())
+	}
+
+	// DECSTR soft reset, ResetKeyboard and RIS full reset all clear modifyOtherKeys.
 	feed(term, "\x1b[>4;1m\x1b[!p")
 	if term.ModifyOtherKeys() != 0 {
 		t.Fatalf("soft reset left level=%d, want 0", term.ModifyOtherKeys())
 	}
-	feed(term, "\x1b[>4;2m\x1b[?1049h\x1b[>4;1m")
+	feed(term, "\x1b[>4;2m\x1b[?1049h")
 	term.ResetKeyboard()
 	if term.ModifyOtherKeys() != 0 {
 		t.Fatalf("ResetKeyboard left alt level=%d, want 0", term.ModifyOtherKeys())
@@ -226,6 +252,10 @@ func TestModifyOtherKeysNegotiationAndReset(t *testing.T) {
 	feed(term, "\x1b[?1049l")
 	if term.ModifyOtherKeys() != 0 {
 		t.Fatalf("ResetKeyboard left main level=%d, want 0", term.ModifyOtherKeys())
+	}
+	feed(term, "\x1b[>4;2m\x1bc")
+	if term.ModifyOtherKeys() != 0 {
+		t.Fatalf("full reset left level=%d, want 0", term.ModifyOtherKeys())
 	}
 }
 
@@ -241,6 +271,8 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"legacy shift enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, 0, 0, "\r"},
 		{"legacy ctrl enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, 0, 0, "\r"},
 		{"legacy alt enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierAlt}, 0, 0, "\x1b\r"},
+		{"legacy shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift}, 0, 0, " "},
+		{"legacy shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: " ", Typed: " "}, 0, 0, " "},
 
 		// Level 1: chords without a distinct legacy encoding.
 		{"mok1 shift enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, 0, 1, "\x1b[27;2;13~"},
@@ -250,6 +282,12 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"mok1 plain enter stays carriage return", gfx.KeyEvent{Key: gfx.KeyEnter}, 0, 1, "\r"},
 		{"mok1 shift tab stays backtab", gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierShift}, 0, 1, "\x1b[Z"},
 		{"mok1 ctrl tab", gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierControl}, 0, 1, "\x1b[27;5;9~"},
+		{"mok1 shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift}, 0, 1, "\x1b[27;2;32~"},
+		{"mok1 shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: " ", Typed: " "}, 0, 1, "\x1b[27;2;32~"},
+		{"mok1 ctrl space named key stays legacy", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierControl}, 0, 1, "\x00"},
+		{"mok1 ctrl space text key stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: " "}, 0, 1, "\x00"},
+		{"mok1 ctrl shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierControl | gfx.ModifierShift}, 0, 1, "\x1b[27;6;32~"},
+		{"mok1 ctrl shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: " ", Typed: " "}, 0, 1, "\x1b[27;6;32~"},
 		{"mok1 ctrl shift a", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "a", Typed: "A"}, 0, 1, "\x1b[27;6;65~"},
 		{"mok1 ctrl 1", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "1"}, 0, 1, "\x1b[27;5;49~"},
 		{"mok1 ctrl c stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "c"}, 0, 1, "\x03"},
@@ -263,7 +301,14 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"mok2 shift tab stays backtab", gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierShift}, 0, 2, "\x1b[Z"},
 		{"mok2 alt tab", gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierAlt}, 0, 2, "\x1b[27;3;9~"},
 		{"mok2 ctrl backspace", gfx.KeyEvent{Key: gfx.KeyBackspace, Modifiers: gfx.ModifierControl}, 0, 2, "\x1b[27;5;127~"},
-		{"mok2 shift space", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift, Text: " "}, 0, 2, "\x1b[27;2;32~"},
+		{"mok2 shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift}, 0, 2, "\x1b[27;2;32~"},
+		{"mok2 shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: " ", Typed: " "}, 0, 2, "\x1b[27;2;32~"},
+		{"mok2 shift space typed only", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Typed: " "}, 0, 2, "\x1b[27;2;32~"},
+		{"mok2 ctrl space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierControl}, 0, 2, "\x1b[27;5;32~"},
+		{"mok2 ctrl space text key", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: " "}, 0, 2, "\x1b[27;5;32~"},
+		{"mok2 alt space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierAlt}, 0, 2, "\x1b[27;3;32~"},
+		{"mok2 alt space text key", gfx.KeyEvent{Modifiers: gfx.ModifierAlt, Text: " "}, 0, 2, "\x1b[27;3;32~"},
+		{"mok2 plain space text key", gfx.KeyEvent{Text: " ", Typed: " "}, 0, 2, " "},
 		{"mok2 ctrl c", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "c"}, 0, 2, "\x1b[27;5;99~"},
 		{"mok2 ctrl underscore", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "_", Typed: "_"}, 0, 2, "\x1b[27;6;95~"},
 		{"mok2 alt x", gfx.KeyEvent{Modifiers: gfx.ModifierAlt, Text: "x"}, 0, 2, "\x1b[27;3;120~"},

@@ -118,13 +118,49 @@ func TestTerminalUsesModifyOtherKeysProtocolTheProgramAsksFor(t *testing.T) {
 
 	shell.input = nil
 	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeySpace, "")    // Linux named-key path
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyUnknown, " ") // Windows/macOS text-key path
 	pressChord([]gfx.Key{gfx.KeyControlLeft, gfx.KeyShiftLeft}, gfx.KeyUnknown, "u")
 	pressChord([]gfx.Key{gfx.KeyAltLeft}, gfx.KeyUnknown, "x")
 	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyUnknown, "a")
 	pressChord(nil, gfx.KeyUnknown, "a")
-	want := "\x1b[27;2;13~" + "\x1b[27;6;85~" + "\x1b[27;3;120~" + "A" + "a"
+	want := "\x1b[27;2;13~" + "\x1b[27;2;32~" + "\x1b[27;2;32~" + "\x1b[27;6;85~" + "\x1b[27;3;120~" + "A" + "a"
 	if got := string(shell.input); got != want {
 		t.Fatalf("modifyOtherKeys=2 input = %q, want %q", got, want)
+	}
+
+	// Entering the alternate screen keeps modifyOtherKeys active; disabling it
+	// with CSI > 4 n on the alternate screen keeps it disabled on return to main.
+	shell.say("\x1b[?1049h")
+	state.Wake()
+	invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !driver.HoldsKeys() {
+		t.Fatal("entering alternate screen dropped raw-key delivery for modifyOtherKeys")
+	}
+	shell.input = nil
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	if got := string(shell.input); got != "\x1b[27;2;13~" {
+		t.Fatalf("alt-screen Shift+Enter = %q, want %q", got, "\x1b[27;2;13~")
+	}
+	shell.say("\x1b[>4n\x1b[?1049l")
+	state.Wake()
+	invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if input := state.TerminalInput(app.TextInputContext{ID: hit, Terminal: true}); input == nil || input.KeyReleases {
+		t.Fatalf("CSI > 4 n on alt screen left main screen requesting raw keys: %+v", input)
+	}
+	if driver.HoldsKeys() {
+		t.Fatal("driver still holds raw keys on main screen after alt-screen CSI > 4 n")
+	}
+	shell.input = nil
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	if got := string(shell.input); got != "\r" {
+		t.Fatalf("main-screen Shift+Enter after alt disable = %q, want %q", got, "\r")
 	}
 
 	// Switch to modifyOtherKeys level 1: Shift+Enter stays CSI 27;2;13~, Alt+x stays legacy.

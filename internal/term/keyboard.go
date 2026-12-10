@@ -19,46 +19,58 @@ const kittyMaxStack = 32
 // screen: the value the program would get from CSI ? u.
 func (t *Terminal) KeyboardFlags() uint32 { return t.scr.kittyFlags }
 
-// ModifyOtherKeys returns xterm's modifyOtherKeys level (0, 1 or 2) of the
-// active screen: the value the program would get from CSI ? 4 m.
-func (t *Terminal) ModifyOtherKeys() uint8 { return t.scr.modifyOtherKeys }
+// ModifyOtherKeys returns xterm's terminal-wide modifyOtherKeys level (0, 1 or
+// 2): the value the program would get from CSI ? 4 m.
+func (t *Terminal) ModifyOtherKeys() uint8 { return t.modifyOtherKeys }
 
-// ResetKeyboard drops both screens' keyboard protocol modes and stacks. A
-// screen keeps them across a reconnect, so a new shell must start from the
-// terminal's defaults instead of inheriting a program's negotiation.
+// ResetKeyboard drops the terminal's negotiated keyboard protocol modes and
+// stacks. A terminal keeps them across a reconnect, so a new shell must start
+// from the defaults instead of inheriting a program's negotiation.
 func (t *Terminal) ResetKeyboard() {
 	for _, screen := range []*screen{&t.main, &t.alt} {
 		screen.kittyFlags = 0
 		screen.kittyStack = screen.kittyStack[:0]
-		screen.modifyOtherKeys = 0
 	}
+	t.modifyOtherKeys = 0
 }
 
 // setModifyOtherKeys applies xterm's XTMODKEYS (CSI > Pp ; Pv m). Only
 // resource 4 (modifyOtherKeys) is tracked; omitting parameters resets it to 0.
 func (t *Terminal) setModifyOtherKeys() {
 	if t.np == 0 {
-		t.scr.modifyOtherKeys = 0
+		t.modifyOtherKeys = 0
 		return
 	}
 	if t.arg(0, -1) != 4 {
 		return
 	}
 	if t.np < 2 {
-		t.scr.modifyOtherKeys = 0
+		t.modifyOtherKeys = 0
 		return
 	}
 	level := t.arg(1, 0)
 	if level < 0 || level > 2 {
 		return
 	}
-	t.scr.modifyOtherKeys = uint8(level)
+	t.modifyOtherKeys = uint8(level)
+}
+
+// disableModifyOtherKeys applies xterm's "Disable key modifier options"
+// (CSI > Pp n, resource value -1). Omitting Pp defaults to resource 2
+// (modifyFunctionKeys), so only an explicit resource 4 disables
+// modifyOtherKeys.
+func (t *Terminal) disableModifyOtherKeys() {
+	for i := 0; i < t.np; i++ {
+		if t.arg(i, 2) == 4 {
+			t.modifyOtherKeys = 0
+		}
+	}
 }
 
 // answerModifyOtherKeys answers XTQMODKEYS (CSI ? 4 m) with CSI > 4 ; level m.
 func (t *Terminal) answerModifyOtherKeys() {
 	b := append(t.scratch[:0], "\x1b[>4;"...)
-	b = strconv.AppendUint(b, uint64(t.scr.modifyOtherKeys), 10)
+	b = strconv.AppendUint(b, uint64(t.modifyOtherKeys), 10)
 	t.send(append(b, 'm'))
 }
 
@@ -437,7 +449,15 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 		return append(b, '~')
 	}
 
-	switch event.Key {
+	// Linux delivers Space as the named KeySpace, while Windows and macOS
+	// deliver Shift+Space on the raw character path as KeyUnknown with " ".
+	// Normalize both event forms so Space chords encode identically everywhere.
+	key := event.Key
+	if key == gfx.KeyUnknown && (event.Text == " " || (event.Text == "" && event.Typed == " ")) {
+		key = gfx.KeySpace
+	}
+
+	switch key {
 	case gfx.KeyEnter:
 		if level >= 2 || shift || control {
 			return encode(13)
