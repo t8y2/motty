@@ -113,6 +113,7 @@ type sftpWindowUI struct {
 	queueDetails      transferDetails
 	sort              [2]sftpWindowSort
 	headerAnchor      [2]ui.Box
+	placesAnchor      [2]ui.Box
 	selection         [2]sftpWindowSelection
 	profileQuickOpen  bool
 	profileQuickFocus bool
@@ -845,6 +846,8 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			w.ui.headerAnchor[side] = button.box
 		case hitSFTPProfileQuick:
 			w.ui.profileQuickBox = button.box
+		case hitSFTPBookmarkList, hitSFTPLocalPlaces:
+			w.ui.placesAnchor[side] = button.box
 		}
 	}
 }
@@ -973,17 +976,17 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	return rows
 }
 
-// declarePlacesMenu declares the places menu under the address bar of the side
-// that opened it.
+// declarePlacesMenu declares the places menu under the trigger that opened it,
+// on the side that did.
 func (w *sftpWindow) declarePlacesMenu(c ui.C) {
 	if !w.view.bookmarksOpen {
 		return
 	}
-	s := &w.ui.panes[sideIndex(w.view.local)]
-	if !s.address.Valid() {
+	side := sideIndex(w.view.local)
+	if !w.ui.placesAnchor[side].Valid() {
 		return
 	}
-	w.placeBrowser().declareDirectoryPlaces(c, s.address)
+	w.placeBrowser().declareDirectoryPlaces(c, w.ui.placesAnchor[side], ui.End)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point
