@@ -52,7 +52,7 @@ func TestTerminalFolderShortcutSettingsPositionAndPersistence(t *testing.T) {
 	// The page lists the file-manager row above the local-terminal row; assert
 	// the order the user sees rather than enum adjacency.
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1400})
 	folderRow, ok := hitByID(&canvas, hitShortcutRowList.At(int(shortcutTerminalFolder-1)))
 	if !ok {
 		t.Fatal("file manager shortcut row is not painted")

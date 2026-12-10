@@ -584,7 +584,7 @@ func (state *State) resetModifiedItem(item modifiedSettingItem) {
 		state.save()
 		return
 	case strings.HasPrefix(item.key, "shortcut:"):
-		if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "shortcut:")); err == nil {
+		if idx, err := strconv.ParseUint(strings.TrimPrefix(item.key, "shortcut:"), 10, 8); err == nil {
 			state.resetShortcutActionToDefault(shortcutAction(idx))
 			state.markSettingsModifiedDirty()
 			state.save()
@@ -692,7 +692,7 @@ func (state *State) resetAllModifiedSettings() {
 			saved.Shortcuts = state.snapshot().Shortcuts
 			hasSaved = true
 		case strings.HasPrefix(item.key, "shortcut:"):
-			if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "shortcut:")); err == nil {
+			if idx, err := strconv.ParseUint(strings.TrimPrefix(item.key, "shortcut:"), 10, 8); err == nil {
 				state.resetShortcutActionToDefault(shortcutAction(idx))
 				saved.Shortcuts = state.snapshot().Shortcuts
 				hasSaved = true

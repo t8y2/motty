@@ -115,6 +115,7 @@ func TestGutterSettingPersists(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	clickSettingsChoice(t, state, state.settingsGutterLabel(gutterTime))
 	if restored := newTestState(t, options); restored.terminalGutter != gutterTime {
 		t.Fatalf("restored gutter %v", restored.terminalGutter)

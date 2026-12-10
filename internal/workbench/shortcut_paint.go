@@ -163,10 +163,10 @@ var (
 	}
 	shortcutsTabsGroupActions = [...]shortcutAction{
 		shortcutNewTab,
-		shortcutLocalTerminal,
 		shortcutDuplicateTab,
 		shortcutDuplicateTerminal,
 		shortcutTerminalFolder,
+		shortcutLocalTerminal,
 		shortcutCloseTab,
 		shortcutNextTab,
 		shortcutPreviousTab,

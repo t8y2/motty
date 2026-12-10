@@ -41,6 +41,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"terminal_toolbar_position": true,
 		"terminal_toolbar_size":     true,
 		"terminal_find":             true,
+		"terminal_find_history":     true, // search terms stay on this device
 		"workspace":                 true, "active_session": true, "shortcuts": true, "global_toggle_shortcut": true, "identity_files": true, "agent_hosts": true, "agent_host_mode": true, "sessions": true, "deck": true, "sync": true,
 		// The generation of default chords this computer's table was reconciled
 		// against: which defaults a build ships is not another device's business.

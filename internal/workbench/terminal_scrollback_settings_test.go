@@ -29,6 +29,7 @@ func TestScrollbackStepperStepsTypesClampsAndPersists(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
 	for _, id := range []gfx.ID{hitSettingsScrollbackMinus, hitSettingsScrollbackValue, hitSettingsScrollbackPlus} {
