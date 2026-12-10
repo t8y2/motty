@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 
@@ -304,5 +305,59 @@ func TestAMuxListGoneStaleWhileOnItsWayIsReadAgain(t *testing.T) {
 	})
 	if data := state.muxData(source); data.stale {
 		t.Fatalf("the list is still stale after the fresh read: %+v", data)
+	}
+}
+
+// muxListedEverywhere counts the session listings every connection of the
+// world was asked to run, the shared ones included.
+func muxListedEverywhere(world *sharingWorld) int {
+	count := 0
+	for _, fake := range append(append([]*fakeConn(nil), world.conns...), world.shared...) {
+		count += muxListCalls(fake)
+	}
+	return count
+}
+
+// muxSettle lets every reading a step asked for start and land.
+func muxSettle(t *testing.T, state *State, source *Session) {
+	t.Helper()
+	for range 20 {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitUntil(t, state, "the list", func() bool { return !state.muxData(source).loading })
+}
+
+// Opening a session that is there asks the host for its list once: the check
+// before the attach is the list the panel shows after it.
+func TestOpeningAMuxSessionListsItOnce(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	before := muxListedEverywhere(world)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 1 {
+		t.Fatalf("opening a session listed %d times, want 1", calls)
+	}
+}
+
+// A new session is on no list yet: the list is read once its tab is open.
+func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	before := muxListedEverywhere(world)
+	for _, fake := range world.conns {
+		fake.mu.Lock()
+		fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+			return muxAnswer(listing + "c\t1\t1\t1765242000\tbash\n"), nil
+		}
+		fake.mu.Unlock()
+	}
+	state.openMuxSession(source, muxsession.Tmux, "c", true)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 1 {
+		t.Fatalf("creating a session listed %d times, want 1", calls)
 	}
 }

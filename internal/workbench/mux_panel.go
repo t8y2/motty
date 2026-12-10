@@ -56,6 +56,10 @@ type muxPanel struct {
 	list     ui.ListState
 	hosts    map[muxHostKey]*muxHostView
 	rows     []int
+	// opening holds while a session's tab opens: the tab is on the host
+	// whose list was just read, so showing it or connecting it does not ask
+	// for the list again.
+	opening bool
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -223,7 +227,7 @@ func (state *State) syncMux() {
 // sessions may have changed while it was away, so the list read before is read
 // again too, staying on show meanwhile.
 func (state *State) muxConnected(session *Session) {
-	if !state.mux.open || state.muxSession() != session || !muxOffered(session) {
+	if !state.mux.open || state.mux.opening || state.muxSession() != session || !muxOffered(session) {
 		return
 	}
 	view := state.mux.view(muxKeyOf(session))
@@ -239,7 +243,7 @@ func (state *State) muxConnected(session *Session) {
 // their own last program) would still be offered. The old list stays on show
 // while the new one is read.
 func (state *State) muxTerminalSwitched() {
-	if !state.mux.open {
+	if !state.mux.open || state.mux.opening {
 		return
 	}
 	if session := state.muxSession(); muxOffered(session) {
@@ -394,18 +398,25 @@ func muxListed(sessions []muxsession.Session, name string) bool {
 	return false
 }
 
-// openMuxTab opens the tab that attaches to, or creates, the session.
+// openMuxTab opens the tab that attaches to, or creates, the session. An attach
+// follows the reading that found the session, which is the list the panel
+// shows: the tab asks for no other. A new session is not on any list yet, so
+// the list is read once the tab is open.
 func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name string, create bool) {
 	command := kind.AttachCommand(name)
 	if create {
 		command = kind.NewCommand(name)
 	}
-	if err := state.openCommandTab(session, name, command); err != nil {
+	err := func() error {
+		state.mux.opening = true
+		defer func() { state.mux.opening = false }()
+		return state.openCommandTab(session, name, command)
+	}()
+	if err != nil {
 		state.showActionError(state.messages.Mux.ActionFailed, err.Error())
 		return
 	}
-	// The tab that opened is on show now, on the same host: read the list again.
-	if created := state.muxSession(); created != nil {
+	if created := state.muxSession(); create && created != nil {
 		state.refreshMux(created)
 	}
 }

@@ -141,10 +141,11 @@ func (kind Kind) ListCommand() string {
 	guard := "command -v " + program + " >/dev/null 2>&1 || { echo " + missingMarker + "; exit 0; }; "
 	switch kind {
 	case Zellij:
-		// Zellij before --no-formatting refuses the flag: list again without it,
-		// unless the first answer already was an empty list.
+		// Zellij before --no-formatting refuses the flag, and then lists nothing:
+		// list again without it. Only that refusal lists again; a Zellij that
+		// listed its sessions and then failed has already printed them.
 		return script(guard + listed("zellij list-sessions --no-formatting") +
-			`case "$s:$e" in 0:*|*"No active zellij sessions"*) ;; *) ` + listed("zellij list-sessions") + `;; esac; ` + trailer)
+			`case "$s:$e" in 0:*) ;; *--no-formatting*) ` + listed("zellij list-sessions") + `;; esac; ` + trailer)
 	case Herdr:
 		return script(guard + listed("herdr session list --json") + trailer)
 	}
