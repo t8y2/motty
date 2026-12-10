@@ -192,7 +192,7 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
 		t.Fatalf("rsync command = %q", stream)
 	}
-	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -xf -") {
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -k -xf -") {
 		t.Fatalf("script should include tar fallback branch: %q", stream)
 	}
 	if strings.Contains(stream, "PIPESTATUS") {
@@ -253,7 +253,8 @@ func TestSFTPDirectCopyUsesTarWhenBashAndRsyncAreAbsent(t *testing.T) {
 	if strings.Contains(stream, "rsync") {
 		t.Fatalf("tar-only source must not emit rsync branch: %q", stream)
 	}
-	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "./notes.txt") || !strings.Contains(stream, "tar -xf -") {
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "./notes.txt") ||
+		!strings.Contains(stream, "motty-direct-tar-started") || !strings.Contains(stream, "tar -k -xf -") {
 		t.Fatalf("tar command missing expected parts: %q", stream)
 	}
 	destRemote.mu.Lock()
@@ -261,6 +262,46 @@ func TestSFTPDirectCopyUsesTarWhenBashAndRsyncAreAbsent(t *testing.T) {
 	destRemote.mu.Unlock()
 	if relayed {
 		t.Fatal("the tar direct copy fell back to the relayed path")
+	}
+}
+
+// Once the destination tar extraction has started, a midway failure may have
+// left partial files on the target, so settleDirectCopy must NOT fall back to
+// a relayed copy and must preserve the non-zero processed count.
+func TestSFTPDirectCopyTarMidwayFailureDoesNotFallBack(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{
+		fakeConn:  world.conns[0],
+		probeOut:  "motty-direct-ssh\nmotty-direct-tar\n",
+		streamOut: []string{"motty-direct-tar-started"},
+		streamErr: errors.New("Process exited with status 2"),
+	}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferFailed
+	})
+	snapshot := destView.transfers[0]
+	if snapshot.Operation != sftpclient.OperationDirectCopy || snapshot.FilesDone != 1 || snapshot.FilesTotal != 1 {
+		t.Fatalf("midway tar failure snapshot = %+v", snapshot)
+	}
+	if len(state.directCopies) != 0 {
+		t.Fatalf("fallback lease was not released: %d", len(state.directCopies))
+	}
+	if destView.status == state.messages.SFTPDirectFallback {
+		t.Fatalf("midway tar failure unexpectedly fell back to relay")
+	}
+	destRemote.mu.Lock()
+	_, relayed := destRemote.files["/home/test/notes.txt"]
+	destRemote.mu.Unlock()
+	if relayed {
+		t.Fatal("midway tar failure wrote through the relayed path")
 	}
 }
 

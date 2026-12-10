@@ -97,6 +97,7 @@ func TestExecAgentForwardedFailsWhenServerRefuses(t *testing.T) {
 func TestExecAgentForwardedToleratesRepeatRefusalAfterAcceptance(t *testing.T) {
 	startTestAgent(t, "once-per-conn@e2e")
 	server := startServer(t, func(server *testServer) {
+		server.version = "SSH-2.0-OpenSSH_9.6"
 		server.password = "pw"
 		server.agentForward = true
 		server.agentForwardOnce = true
@@ -117,6 +118,49 @@ func TestExecAgentForwardedToleratesRepeatRefusalAfterAcceptance(t *testing.T) {
 		return true
 	}); err != nil {
 		t.Fatalf("second agent-forwarded command must tolerate OpenSSH repeat refusal: %v", err)
+	}
+	if len(lines) != 1 || lines[0] != "transfer ok\n" {
+		t.Fatalf("streamed lines: %q", lines)
+	}
+}
+
+// Opening an interactive shell with agent forwarding first and then running a
+// direct-copy command on the same connection must reuse the accepted client
+// without re-sending auth-agent-req@openssh.com.
+func TestShellAgentForwardFollowedByDirectCopyCommand(t *testing.T) {
+	startTestAgent(t, "shell-then-direct@e2e")
+	server := startServer(t, func(server *testServer) {
+		server.version = "SSH-2.0-OpenSSH_9.6"
+		server.password = "pw"
+		server.agentForward = true
+		server.agentForwardOnce = true
+		server.shell = func(shell *fakeShell) { shell.exit(0) }
+		server.command = func(command string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte(command + " ok\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			_ = channel.Close()
+		}
+	})
+	harness := connectTestServer(t, server)
+
+	shell, err := harness.conn.OpenShell(ShellConfig{AgentForward: true})
+	if err != nil {
+		t.Fatalf("open forwarding shell: %v", err)
+	}
+	defer shell.Close()
+	if note := shell.AgentForwardNote(); note != "" {
+		t.Fatalf("unexpected shell agent-forward note: %q", note)
+	}
+
+	if _, err := harness.conn.ExecAgentForwarded(context.Background(), "probe", 4096); err != nil {
+		t.Fatalf("direct probe after forwarding shell: %v", err)
+	}
+	var lines []string
+	if err := harness.conn.StreamCommandAgentForwarded(context.Background(), "transfer", 1024, func(line []byte) bool {
+		lines = append(lines, string(line))
+		return true
+	}); err != nil {
+		t.Fatalf("direct transfer after forwarding shell: %v", err)
 	}
 	if len(lines) != 1 || lines[0] != "transfer ok\n" {
 		t.Fatalf("streamed lines: %q", lines)

@@ -264,6 +264,15 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 		if strings.Contains(text, "motty-direct-no-tool") {
 			noTool = true
 		}
+		if strings.Contains(text, "motty-direct-tar-started") {
+			// Once the destination tar extraction has started, files may have
+			// been written to the target, so mark non-zero progress to prevent
+			// settleDirectCopy from falling back to a relayed copy on error.
+			report(sftpclient.DirectProgress{
+				FilesDone:  1,
+				FilesTotal: len(plan.sources),
+			})
+		}
 		if progress, ok := parseRsyncProgress(text); ok {
 			sawProgress = true
 			report(progress)
@@ -358,7 +367,11 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 			tarCmd.WriteString(shellQuote("./" + path.Base(source)))
 		}
 		tarCmd.WriteString(")")
-		extractRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+" && tar -xf -")
+		// Emit motty-direct-tar-started once the destination directory is
+		// entered and tar extraction is about to begin, and pass -k so files
+		// created between the pre-check and extraction are not overwritten
+		// (supported by GNU, BSD, and BusyBox tar).
+		extractRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+" && echo motty-direct-tar-started && tar -k -xf -")
 
 		script.WriteString("case \"$motty_dest_caps\" in\n")
 		script.WriteString("  *motty-dest-tar*)\n")
