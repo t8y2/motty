@@ -183,6 +183,7 @@ func TestAIMessageNavigationFollowsActiveQuestionInLongRail(t *testing.T) {
 	state.ai.open = true
 	longConversation(state, 500)
 	paintAt(state, panelWide)
+	paintAt(state, panelWide) // settle the lane before moving the list
 
 	index := 20
 	row := state.ai.panel.navRows[index]
@@ -335,14 +336,129 @@ func TestAIMessageNavigationReservesSeparateLane(t *testing.T) {
 	withModel(t, state)
 	state.ai.open = true
 	longConversation(state, 80)
-	paintAt(state, panelWide)
-
-	panel := &state.ai.panel
-	if panel.navBounds.Width < 32 {
-		t.Fatalf("navigation lane width=%v, want at least 32 px for a separate hit area", panel.navBounds.Width)
+	view := openAIPanelView(t, state)
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
 	}
-	if want := panel.rect.Width - 2*aiPad - 32; panel.rowWidth != want {
+	panel := &state.ai.panel
+	const lane = 28
+	if panel.navBounds.Width != lane {
+		t.Fatalf("navigation hit width=%v, want %v", panel.navBounds.Width, lane)
+	}
+	contentRight := panel.list.X + aiPad + panel.rowWidth
+	if want := panel.rect.Width - 2*aiPad - lane; panel.rowWidth != want {
 		t.Fatalf("message row width=%v, want %v after reserving the navigation lane", panel.rowWidth, want)
+	}
+	if contentRight > panel.navBounds.X {
+		t.Fatalf("content right %v overlaps the navigation at %v", contentRight, panel.navBounds.X)
+	}
+}
+
+func TestAIMessageNavigationFitsAtFullWidthAndChangesOnResize(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.ai.open = true
+	state.ai.items = []aiItem{
+		{kind: aiUser, text: "one question"},
+		{kind: aiAssistant, text: strings.Repeat("A line of the answer.\n\n", 18)},
+	}
+	view := openAIPanelView(t, state)
+	defer view.Close()
+	panel := &state.ai.panel
+	check := func(width, height int, shown bool) {
+		t.Helper()
+		if err := view.Resize(width, height); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		var hit bool
+		for _, entry := range view.Snapshot().Hits {
+			hit = hit || entry.ID == hitAIMessageNavigation
+		}
+		if hit != shown || (panel.navBounds.Width > 0) != shown {
+			t.Fatalf("%dx%d: navigation hit=%v bounds=%+v want shown=%v (viewport=%v offset=%v)", width, height, hit, panel.navBounds, shown, panel.list.Height, panel.maxScroll)
+		}
+		want := panel.rect.Width - 2*aiPad
+		if shown {
+			want -= 28
+		}
+		if panel.rowWidth != want {
+			t.Fatalf("%dx%d: row width=%v, want %v", width, height, panel.rowWidth, want)
+		}
+		if shown && len(panel.navRows) != 1 {
+			t.Fatalf("one question should yield one tick, got %v", panel.navRows)
+		}
+	}
+	check(1400, 1100, false)
+	check(1400, 400, true)
+	check(1400, 1100, false)
+	check(1400, 400, true)
+	check(1400, 1100, false)
+}
+
+// Once the rail takes space it can create additional wrapping. That extra
+// height must not keep it visible when the full-width conversation fits again.
+func TestAIMessageNavigationDoesNotLatchOnWidthDependentWrap(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.ai.open = true
+	state.ai.items = []aiItem{
+		{kind: aiUser, text: "one question"},
+		{kind: aiAssistant, text: "short answer"},
+	}
+	view := openAIPanelView(t, state)
+	defer view.Close()
+	panel := &state.ai.panel
+	resize := func(height int) {
+		t.Helper()
+		if err := view.Resize(1400, height); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contentHeight := func() float32 {
+		return panel.messageList.RowOffset(len(state.ai.items)-1) +
+			panel.messageList.RowHeightAt(len(state.ai.items)-1)
+	}
+
+	const tall = 1400
+	resize(tall)
+	// Pick a paragraph whose wrap changes inside the 28 px interval instead
+	// of relying on a machine-specific word/font breaking at this exact width.
+	var canvas gfx.Canvas
+	var fullRow, narrowRow aiRowView
+	baseWidth := panel.rowWidth
+	for words := 4; words <= 60; words++ {
+		item := &state.ai.items[1]
+		item.text = strings.Repeat(strings.TrimSpace(strings.Repeat("wide ", words))+"\n\n", 9)
+		state.aiBuild(&canvas, &fullRow, item, baseWidth, panel.cell, panel.cellHeight, "")
+		state.aiBuild(&canvas, &narrowRow, item, baseWidth-28, panel.cell, panel.cellHeight, "")
+		if narrowRow.height > fullRow.height+4 {
+			break
+		}
+	}
+	if narrowRow.height <= fullRow.height+4 {
+		t.Fatal("could not build a paragraph with width-dependent wrapping")
+	}
+	resize(tall - 1)
+	resize(tall)
+	full := contentHeight()
+	if panel.navBounds.Width != 0 || full >= panel.list.Height {
+		t.Fatalf("initial full-width content %v should fit in %v", full, panel.list.Height)
+	}
+	fits := tall - int(panel.list.Height-full) + 2
+	resize(fits - 30)
+	if panel.navBounds.Width != 28 || contentHeight() <= full+4 {
+		t.Fatalf("fixture must wrap more with the rail: rail=%+v width=%v full=%v narrow=%v", panel.navBounds, panel.rowWidth, full, contentHeight())
+	}
+	resize(fits)
+	if panel.navBounds.Width != 0 || panel.navLane != 0 || panel.maxScroll > 0.5 {
+		t.Fatalf("full-width fit did not hide the rail: rail=%+v pending=%v scroll=%v viewport=%v full=%v", panel.navBounds, panel.navLane, panel.maxScroll, panel.list.Height, full)
 	}
 }
 
@@ -509,5 +625,71 @@ func TestAIMessageNavigationHoverPreviewIncludesFinalAIReplyAndStaysCompact(t *t
 	}
 	if !strings.Contains(navigationHit.Description, "Navigation question") || !strings.Contains(navigationHit.Description, fmt.Sprintf("Final reply %02d", index)) {
 		t.Fatalf("accessible navigation description omits the question or reply: %q", navigationHit.Description)
+	}
+}
+
+// A tall answer is still a visible list row when its top has scrolled above
+// the viewport. Its text hit must never extend into the title controls.
+func TestAIMessageNavigationLongAnswerDoesNotInterceptTitleButtons(t *testing.T) {
+	for _, size := range [][2]int{{1400, 900}, {800, 700}} {
+		t.Run(fmt.Sprint(size[0]), func(t *testing.T) {
+			state, _ := panelState(t, nil)
+			withModel(t, state)
+			state.ai.open = true
+			state.ai.items = []aiItem{
+				{kind: aiUser, text: "question"},
+				{kind: aiAssistant, text: strings.Repeat("Another paragraph in the long answer.\n\n", 48)},
+			}
+			state.aiMessagesToEnd()
+			view := openAIPanelView(t, state)
+			defer view.Close()
+			if err := view.Resize(size[0], size[1]); err != nil {
+				t.Fatal(err)
+			}
+			rest := func() {
+				t.Helper()
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rest()
+			panel := &state.ai.panel
+			if !panel.messageList.AtEnd() || panel.maxScroll <= 0 || panel.navBounds.Height <= 0 {
+				t.Fatal("fixture must show the bottom of a long, scrollable answer")
+			}
+			find := func(id gfx.ID) gfx.Rect {
+				t.Helper()
+				for _, hit := range view.Snapshot().Hits {
+					if hit.ID == id && !hit.Disabled {
+						return hit.Bounds
+					}
+				}
+				t.Fatalf("missing hit %v", id)
+				return gfx.Rect{}
+			}
+			click := func(id gfx.ID) {
+				t.Helper()
+				rect := find(id)
+				if err := view.Click(rect.X+rect.Width/2, rect.Y+rect.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				rest()
+			}
+			answer := find(hitAIAnswerText.At(1))
+			if answer.Y < panel.list.Y {
+				t.Errorf("answer hit starts at %v, above message viewport at %v", answer.Y, panel.list.Y)
+			}
+			click(hitAIHistory)
+			if !panel.history {
+				t.Error("History click did not reach the title button")
+			}
+			if panel.history {
+				click(hitAIHistory)
+			}
+			click(hitAINew)
+			if len(state.ai.items) != 0 {
+				t.Error("New conversation click did not reach the title button")
+			}
+		})
 	}
 }

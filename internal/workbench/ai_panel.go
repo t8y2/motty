@@ -414,6 +414,11 @@ type aiPanel struct {
 	// The active message or history scrollbar's geometry and pointer drag.
 	scrollbar aiScrollbarState
 
+	// navLane is the width for the next layout. The current pass captures it
+	// before measuring overflow at the independent, unreserved width.
+	navLane     float32
+	navFullRows []aiRowView
+
 	// Message navigation is derived from ai.items and kept only while its
 	// conversation row structure is unchanged.
 	navRows             []int
@@ -701,6 +706,7 @@ func (state *State) aiPanelReset() {
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	panel.history = false
 	panel.navCacheValid = false
+	panel.navLane, panel.navFullRows = 0, nil
 	panel.navScrollOffset = 0
 	panel.navHovering, panel.navKeyboardSet = false, false
 	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
@@ -714,6 +720,7 @@ func (state *State) aiPanelReset() {
 // and asks the next paint to put the reader at its end.
 func (state *State) aiPanelResetMessages() {
 	panel := &state.ai.panel
+	panel.navLane, panel.navFullRows = 0, nil
 	panel.messageList = ui.ListState{}
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navScrollOffset = 0

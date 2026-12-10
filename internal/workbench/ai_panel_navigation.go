@@ -18,7 +18,7 @@ const (
 	aiMessageNavigationSelectedMarkerWidth = float32(20)
 	aiMessageNavigationHoverMarkerWidth    = float32(26)
 	aiMessageNavigationWaveRadius          = 2.5 * aiMessageNavigationTickSpacing
-	aiMessageNavigationLaneWidth           = float32(32)
+	aiMessageNavigationLaneWidth           = float32(28)
 	aiMessageNavigationTickSpacing         = float32(10)
 	aiMessageNavigationRailMaxHeight       = float32(420)
 	aiMessageNavigationRailEdgeInset       = float32(32)
@@ -259,10 +259,72 @@ func (state *State) aiMessageNavigationClickIndex() int {
 	return state.aiMessageNavigationActiveIndex(panel.scrollbar.geometry)
 }
 
+// updateAIMessageNavigationLane measures only enough rows at the full width
+// to know whether they fit. This projection does not change list heights,
+// offsets, or the user-visible row views. Commit a changed lane on the next
+// layout so the existing width-change path can restore the scroll anchor.
+func (state *State) updateAIMessageNavigationLane(canvas *gfx.Canvas, room gfx.Rect) {
+	panel := &state.ai.panel
+	lane := float32(0)
+	width := max(room.Width-2*aiPad, 0)
+	if len(panel.navRows) > 0 && width > aiMessageNavigationLaneWidth && room.Height > 0 &&
+		state.aiMessagesOverflowAtFullWidth(canvas, width, room.Height) {
+		lane = aiMessageNavigationLaneWidth
+	}
+	if panel.navLane != lane {
+		panel.navLane = lane
+		canvas.RequestFrame()
+	}
+}
+
+func (state *State) aiMessagesOverflowAtFullWidth(canvas *gfx.Canvas, width, viewport float32) bool {
+	ai, panel := &state.ai, &state.ai.panel
+	height := aiGap // the gap above the first message
+	for index := range ai.items {
+		item, row := &ai.items[index], &panel.rows[index]
+		title, actions := state.aiMessageRowLabels(index, item)
+		if !row.current(item, width, panel.cell, title) || row.actions != actions {
+			for len(panel.navFullRows) <= index {
+				panel.navFullRows = append(panel.navFullRows, aiRowView{})
+			}
+			probe := &panel.navFullRows[index]
+			if probe.kind != item.kind {
+				probe.valid = false
+				probe.kind = item.kind
+			}
+			probe.expanded = row.expanded
+			if !probe.current(item, width, panel.cell, title) || probe.actions != actions {
+				state.aiBuild(canvas, probe, item, width, panel.cell, panel.cellHeight, title)
+				probe.actions = actions
+				if actions {
+					probe.height += aiAnswerAction
+				}
+			}
+			row = probe
+		}
+		height += row.height + aiGap
+		if height > viewport+0.5 {
+			return true
+		}
+	}
+	if panel.statusLabel != "" {
+		status, usage := state.aiRunStatusText()
+		var lines [8]string
+		bodyWidth := max(width-20, 1)
+		n := len(canvas.WrapLines(lines[:0], status, aiSizes.small, gfx.WeightRegular, bodyWidth, 4))
+		height += max(float32(n)*aiSizes.smallLine, 14) + aiGap
+		if usage != "" {
+			n = len(canvas.WrapLines(lines[:0], usage, aiSizes.small, gfx.WeightRegular, bodyWidth, 8))
+			height += 4 + float32(n)*aiSizes.smallLine
+		}
+	}
+	return height > viewport+0.5
+}
+
 func (state *State) paintAIMessageNavigation(canvas *gfx.Canvas, bounds gfx.Rect, geometry components.MessageScrollerGeometry) {
 	state.ensureAIMessageNavigation()
 	panel, pal := &state.ai.panel, state.pal
-	if len(panel.navRows) == 0 || geometry.MaxOffset <= 0 || geometry.Track.Height <= 0 || geometry.Content.Height <= 0 {
+	if !panel.body.navigation.Valid() || len(panel.navRows) == 0 || geometry.MaxOffset <= 0 || geometry.Track.Height <= 0 || geometry.Content.Height <= 0 {
 		panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 		panel.navHovering = false
 		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
@@ -271,9 +333,9 @@ func (state *State) paintAIMessageNavigation(canvas *gfx.Canvas, bounds gfx.Rect
 		return
 	}
 
-	// Message rows reserve this full lane on their right so the rail has its own
-	// forgiving hit target and never sits over the user's bubble.
-	navBounds := aiMessageNavigationBounds(geometry, aiMessageNavigationLaneWidth)
+	// Use the reserved width from this paint, not next frame's lane decision.
+	// Align the rail alongside the existing scrollbar, outside the row content.
+	navBounds := aiMessageNavigationBounds(geometry, panel.body.navigation.Rect().Width)
 	if navBounds.Height <= 0 {
 		panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 		return
