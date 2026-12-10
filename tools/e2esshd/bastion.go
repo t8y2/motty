@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -47,6 +49,23 @@ func (bastion *bastionState) bind(name string) bool {
 		}
 	}
 	return false
+}
+
+// bastionSFTPRoot is the working directory an SFTP subsystem serves on a
+// transport. With E2E_BASTION_SFTP=1 the bastion stands in for an appliance
+// whose file system belongs to the asset the transport is bound to: a transport
+// that has picked an asset serves that asset's directory, and one that has not
+// (such as a second connection a client opens behind the user's back) serves
+// the bastion's own directory. Without it every transport serves sftpRoot, so
+// existing checks that only care about one directory keep working.
+func bastionSFTPRoot(sftpRoot string, bastion *bastionState) string {
+	if os.Getenv("E2E_BASTION_SFTP") != "1" || bastion == nil {
+		return sftpRoot
+	}
+	if asset := bastion.asset(); asset != "" {
+		return filepath.Join(sftpRoot, asset)
+	}
+	return filepath.Join(sftpRoot, "bastion")
 }
 
 // serveBastion serves the asset menu, then the chosen asset's prompt. A
