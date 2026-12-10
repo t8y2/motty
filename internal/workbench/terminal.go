@@ -2616,10 +2616,10 @@ func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
-// noteAcceptedKey remembers a press the terminal consumed when the program will
-// also be sent its release.
+// noteAcceptedKey remembers a press consumed by the application. Its repeat
+// and, for protocols that encode releases, release still belong to that press.
 func (t *terminal) noteAcceptedKey(event gfx.KeyEvent) {
-	if t.keyReleases() && !event.Release && !event.Repeat {
+	if !event.Release && !event.Repeat {
 		if t.acceptedKeys == nil {
 			t.acceptedKeys = make(map[acceptedKey]struct{})
 		}
@@ -2649,6 +2649,16 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 // line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	t := session.term
+	// The find bar closes from the terminal grid too, not only from its own
+	// field: Escape there dismissed the search instead of being typed into the
+	// shell, so a user who clicked back into the terminal still leaves it with
+	// one key, as a search bar does elsewhere. noteAcceptedKey keeps the find
+	// bar's Escape out of a program that asked for key releases: its repeat and
+	// release arrive after the bar closes, and consumeAcceptedKey drops them.
+	if t.find.open && event.Key == gfx.KeyEscape && event.Modifiers == 0 && !event.Release {
+		t.noteAcceptedKey(event)
+		return state.closeTerminalFind(session)
+	}
 	handled := gfx.EventResult{Handled: true}
 	if event.Key == gfx.KeyCapsLock {
 		// Caps Lock is the platform's lock state, not typing: the program gets
