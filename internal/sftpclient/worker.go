@@ -2134,19 +2134,37 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 }
 
 // sortEntries orders a listing the way the file panel shows it: folders first,
-// then by name. A symbolic link counts as a folder once describeLinks found
-// that its target is one, so the follow-up that carries the resolved links is
-// ordered again.
+// then by name (case-insensitive, with exact name as tie-breaker). A symbolic
+// link counts as a folder once describeLinks found that its target is one, so
+// the follow-up that carries the resolved links is ordered again.
 func sortEntries(entries []Entry) {
-	slices.SortFunc(entries, func(left, right Entry) int {
-		if left.IsDir() != right.IsDir() {
-			if left.IsDir() {
+	if len(entries) < 2 {
+		return
+	}
+	folded := make([]string, len(entries))
+	order := make([]int, len(entries))
+	for index := range entries {
+		folded[index] = strings.ToLower(entries[index].Name)
+		order[index] = index
+	}
+	slices.SortFunc(order, func(left, right int) int {
+		a, b := entries[left], entries[right]
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(left.Name, right.Name)
+		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Name, b.Name)
 	})
+	sorted := make([]Entry, len(entries))
+	for index, source := range order {
+		sorted[index] = entries[source]
+	}
+	copy(entries, sorted)
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {

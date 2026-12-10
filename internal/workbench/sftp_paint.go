@@ -654,7 +654,7 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 // which sorts the list by that column, and the arrow when it does.
 func (state *State) declareSFTPColumnHeader(c ui.C, folder *sftpFolder, column int, label string, width float32) {
 	id := hitSFTPColumnList.At(column)
-	active := folder.sortChosen && folder.sortOrder.column == column
+	active := folder.sortOrder.column == column
 	text := label
 	if active {
 		if folder.sortOrder.descending {

@@ -325,7 +325,10 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			}
 			return 1
 		}
-		return strings.Compare(folded[left], folded[right])
+		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Name, b.Name)
 	})
 	sorted := make([]sftpclient.Entry, len(entries))
 	sortedHidden := make([]bool, len(entries))
