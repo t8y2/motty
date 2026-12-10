@@ -120,7 +120,9 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 	}
 	m.events = append(m.events, event)
 	m.mu.Unlock()
-	state.options.Invalidate()
+	if invalidate := state.options.Invalidate; invalidate != nil {
+		invalidate()
+	}
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {

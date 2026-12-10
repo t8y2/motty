@@ -17,6 +17,15 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestFileDiffEventQueuesWithoutInvalidator(t *testing.T) {
+	state := &State{}
+	document := &fileDocument{owner: state}
+	state.postFileEvent(fileDocumentEvent{document: document, diffTick: true})
+	if events := state.fileWindows.events; len(events) != 1 || events[0].document != document || !events[0].diffTick {
+		t.Fatal("file diff event was not queued")
+	}
+}
+
 func TestDocumentRemoteSaveRequiresConfirmation(t *testing.T) {
 	d := documentFixture(t)
 	d.local = false
