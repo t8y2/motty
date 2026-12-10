@@ -260,8 +260,9 @@ type completionCycle struct {
 }
 
 // completionCycleLine is what typing one row leaves on the prompt. A send row
-// opens the quick command's send flow rather than typing into the shell, so it
-// keeps the line the user typed; a row that names a label replaces it whole.
+// holds a command that cannot be typed as one line, so a Tab preview keeps the
+// line the user typed rather than putting a line break there; Enter accepts the
+// row and pastes the command. A row that names a label replaces it whole.
 func completionCycleLine(base string, candidate completion.Candidate) string {
 	if candidate.SnippetSend {
 		return base
@@ -274,7 +275,7 @@ func completionCycleLine(base string, candidate completion.Candidate) string {
 
 // completionCycleRow reports whether a row can be stepped onto with Tab: either
 // it puts text on the line, or it is a quick-command send row that keeps the
-// typed line and opens the send flow on Enter.
+// typed line and pastes the command on Enter.
 func completionCycleRow(candidate completion.Candidate) bool {
 	return candidate.Insert != "" || candidate.SnippetSend
 }
@@ -929,7 +930,8 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		if len(candidates) >= completion.MaxCandidates {
 			return
 		}
-		// A send row carries no text to insert: it opens the snippet send flow.
+		// A send row carries no text to insert: it names the quick command
+		// whose own text is pasted onto the prompt.
 		if candidate.Insert == "" && !candidate.SnippetSend {
 			return
 		}
@@ -1028,11 +1030,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // continuation, which is the smaller change to the line and never rewrites what
 // the user typed.
 //
-// A command that cannot be entered as one line cannot be typed into the prompt:
-// several lines would run as they are typed, and a template variable has no
-// value yet. Its name row is still offered, but as a send row that opens the
-// snippet flow, where the command is confirmed and sent the way the sidebar
-// sends it.
+// A command that cannot be typed as one line still has a name row: accepting it
+// pastes the command onto the prompt as text, so the code appears and waits for
+// the user's own Enter. A template variable has no value yet, so that row opens
+// the variables dialog; a line break the shell cannot paste safely opens the
+// snippet picker, which is the flow that asks before sending.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
@@ -1380,8 +1382,8 @@ func (state *State) completionStep(session *Session, delta int) bool {
 
 // completionFollowSelection keeps the prompt line aligned with the row the
 // arrows moved to once a Tab cycle is active: a typable row is written onto the
-// line, and a quick-command send row restores the typed base so Enter opens its
-// send flow. It reports whether the list may keep the key.
+// line, and a quick-command send row restores the typed base so Enter pastes
+// its command. It reports whether the list may keep the key.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
 	if !list.cycle.active {
@@ -1564,22 +1566,16 @@ func (state *State) acceptCompletion(session *Session) {
 		if state.completionCycleEchoing(session) {
 			owner := state.cycleInFlightOwner(list.suggestionSnapshot, list.cycle.line)
 			state.closeCompletionList()
-			if owner == nil || !state.clearPromptLine(owner) {
+			if owner == nil {
 				return
 			}
 			owner.term.suggestionPending = nil
-			candidate := list.candidates[list.selected]
-			if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-				snippetHasVariables(state.snippets.list[index].Command) {
-				state.openSnippetVariablesDialog(index, owner.ID, false)
-			} else {
-				state.openSnippetPickerAt(candidate.SnippetIndex)
-			}
+			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex)
 			state.completionHold(owner, list.auto)
 			return
 		}
-		// A send row has no text of its own: the ordinary acceptance below
-		// clears the line and opens the quick command flow.
+		// A send row has no text of its own: the ordinary acceptance below puts
+		// the quick command on the prompt.
 	}
 	selected := list.selected
 	hasCandidate := selected >= 0 && selected < len(list.candidates)
@@ -1604,21 +1600,12 @@ func (state *State) acceptCompletion(session *Session) {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
-		// The quick command cannot be typed into the prompt. Clear the label
-		// the row named, then hand the command to the flow that sends it: a
-		// template's dialog already shows the resolved preview and asks for its
-		// values, so it is the confirmation itself; several lines have no such
-		// dialog, and the snippet picker is where the user confirms them. The
-		// completion list never runs anything.
-		if !state.clearPromptLine(session) {
-			break
-		}
-		if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-			snippetHasVariables(state.snippets.list[index].Command) {
-			state.openSnippetVariablesDialog(index, session.ID, false)
-			break
-		}
-		state.openSnippetPickerAt(candidate.SnippetIndex)
+		// The quick command cannot be typed into the prompt as the user's own
+		// keys, so it is pasted as text instead: the command appears on the
+		// line, ready to review, and the list still runs nothing. A template
+		// has no value yet and a line break may not be pasteable, so those stay
+		// with the flows that ask before sending.
+		state.typeQuickCommand(session, candidate.SnippetIndex)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:
