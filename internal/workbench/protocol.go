@@ -266,6 +266,8 @@ type savedTransport struct {
 	// console session instead of a new one, as mstsc /admin does. NoAudio is an
 	// RDP host's too: ask the server for no audio. StandardSecurity is an RDP
 	// host's as well: use Standard RDP Security alone, with no TLS or NLA.
+	// StandardFallback is an RDP host's too: accept Standard RDP Security from
+	// a server that offers nothing else, after asking for TLS and NLA.
 	// LegacyTLS is an RDP host's too: offer the RSA key exchange TLS suites
 	// that an old server requires. RawNTLM is an RDP host's as well: start
 	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
@@ -282,6 +284,7 @@ type savedTransport struct {
 	Microphone        bool `json:"microphone,omitempty"`
 	AllMonitors       bool `json:"all_monitors,omitempty"`
 	StandardSecurity  bool `json:"standard_security,omitempty"`
+	StandardFallback  bool `json:"standard_fallback,omitempty"`
 	TLSOnly           bool `json:"tls_only,omitempty"`
 	LegacyTLS         bool `json:"legacy_tls,omitempty"`
 	RawNTLM           bool `json:"raw_ntlm,omitempty"`
@@ -341,6 +344,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.StandardSecurity = host.StandardSecurity
+		transport.StandardFallback = host.StandardFallback
 		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
@@ -502,6 +506,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.StandardSecurity = transport.StandardSecurity
+		host.StandardFallback = transport.StandardFallback
 		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM
