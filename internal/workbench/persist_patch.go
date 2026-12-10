@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -139,6 +140,22 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A list is an atomic value in a patch: it can only be written whole, so its
+	// Before must be the bytes the store actually holds. Encoding it through the
+	// typed projection re-encodes a list another build wrote differently (a
+	// field this build dropped, or a zero it now omits), and that phantom
+	// difference would be taken for a concurrent edit and refuse a save that
+	// changed the list on purpose. Keep the stored list bytes; the objects
+	// beside it still go through the typed projection, so the unknown fields
+	// another build wrote there survive.
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &stored); err == nil {
+		for name := range fields {
+			if kept, ok := stored[name]; ok && isJSONList(kept) {
+				fields[name] = kept
+			}
+		}
+	}
 	delete(fields, "recent_connections")
 	// Moving recognized toolbar fields to a shared record removes those fields,
 	// not future metadata an older-compatible writer must keep in this object.
@@ -147,4 +164,11 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 		fields["toolbars"] = json.RawMessage(`{}`)
 	}
 	return json.Marshal(fields)
+}
+
+// isJSONList reports whether raw is a JSON array, the one value kind a patch
+// cannot merge field by field.
+func isJSONList(raw []byte) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '['
 }
