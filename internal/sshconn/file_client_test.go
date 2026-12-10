@@ -139,6 +139,10 @@ type fileTestServerOpts struct {
 	kbdInteractive func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 	maxConns       int
 	swapHostKeyOn2 bool
+	// serverVersion overrides the banner. The default names no real gateway so
+	// the dedicated file transport is exercised; a test that wants to model a
+	// bastion/gateway sets it to a gateway banner such as "SSH-2.0-Go".
+	serverVersion string
 }
 
 type fileTestServer struct {
@@ -181,7 +185,10 @@ func startFileTestServer(t *testing.T, opts fileTestServerOpts) *fileTestServer 
 	}
 
 	makeConfig := func(connNum int32) *ssh.ServerConfig {
-		cfg := &ssh.ServerConfig{}
+		cfg := &ssh.ServerConfig{ServerVersion: "SSH-2.0-GopE2E"}
+		if opts.serverVersion != "" {
+			cfg.ServerVersion = opts.serverVersion
+		}
 		if opts.swapHostKeyOn2 && connNum >= 2 {
 			cfg.AddHostKey(signer2)
 		} else {
@@ -568,6 +575,46 @@ func TestFileClientSkipsDedicatedDialWithoutShell(t *testing.T) {
 	}
 	if fileClient != primary {
 		t.Fatal("FileClient dialed a second connection when no shell is on the connection")
+	}
+	if got := srv.accepted.Load(); got != 1 {
+		t.Fatalf("server accepted %d connections, want 1", got)
+	}
+}
+
+func TestFileClientSkipsDedicatedTransportOnGateway(t *testing.T) {
+	// A bastion/gateway binds each connection to the asset chosen on it, so a
+	// fresh connection would reopen its menu and serve the gateway's own file
+	// system instead of the asset the shell is on (issue #2759). The file
+	// transport must therefore stay on the primary connection.
+	srv := startFileTestServer(t, fileTestServerOpts{password: "secret", serverVersion: "SSH-2.0-Go"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	primary, err := conn.SessionClient(context.Background())
+	if err != nil {
+		t.Fatalf("SessionClient: %v", err)
+	}
+	fileClient, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+	if fileClient != primary {
+		t.Fatal("FileClient dialed a second connection to a gateway; it must reuse the primary connection")
 	}
 	if got := srv.accepted.Load(); got != 1 {
 		t.Fatalf("server accepted %d connections, want 1", got)

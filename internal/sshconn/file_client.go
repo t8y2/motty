@@ -337,7 +337,9 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // If a dedicated transport cannot be opened silently with reusable credentials
 // (for example, because the server requires multi-factor/OTP auth, used a
 // non-reusable password or hardware security key, or refuses a second
-// connection), FileClient falls back cleanly to SessionClient. A dial or
+// connection), or when a second connection would not reach the same endpoint
+// (a proxy jump, a shell relay, or a gateway that binds a connection to the
+// asset chosen on it), FileClient falls back cleanly to SessionClient. A dial or
 // authentication failure latches fileFallback for the lifetime of this Conn so
 // later file operations do not repeatedly pay a failing dial timeout or risk
 // repeated failed auth attempts.
@@ -441,7 +443,16 @@ func (conn *Conn) wantsDedicatedFileClient() bool {
 	if conn.config.interactiveOnly() || conn.interactiveOnlySession() {
 		return false
 	}
-	if len(conn.config.ProxyJumps) > 0 {
+	// A dedicated transport must reach the same endpoint as the interactive
+	// shell. A proxy jump chain and a shell relay are set up only by the primary
+	// connection, and a gateway (JumpServer KoKo, Teleport and the like) binds
+	// each connection to the asset the user chose on it: a fresh connection
+	// reopens its menu and serves the gateway's own file system, not that asset
+	// (issue #2759). Keep file transfers on the primary connection in all cases.
+	if len(conn.config.ProxyJumps) > 0 || len(conn.config.Relays) > 0 {
+		return false
+	}
+	if GatewayBanner(conn.Status().ServerVersion) {
 		return false
 	}
 	conn.mu.Lock()
