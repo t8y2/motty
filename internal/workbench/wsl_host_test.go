@@ -164,6 +164,7 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 	if !state.editor.wslUseUser {
 		t.Fatal("custom user option did not turn on")
 	}
+	state.editor.wslUser.Insert("alice")
 	selectedDistribution := false
 	for _, hit := range view.Snapshot().Hits {
 		if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.WSL.Distribution {
@@ -193,7 +194,7 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 		t.Fatalf("save WSL host: %q", state.dialogError)
 	}
 	hostID := state.selectedHostID
-	if host, ok := state.hostByID(hostID); !ok || !host.AutoRecord {
+	if host, ok := state.hostByID(hostID); !ok || !host.AutoRecord || host.User != "alice" {
 		t.Fatalf("saved WSL host = %+v (%v)", host, ok)
 	}
 
