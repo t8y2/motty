@@ -652,9 +652,9 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				icon(hitSFTPWindowUpload, iconSFTPUpload, m.SFTPWindow.Upload, !w.canTransfer(true), iconButtonQuiet)
 				icon(hitSFTPWindowDownload, iconDownload, m.SFTPWindow.Download, !w.canTransfer(false), iconButtonQuiet)
 			}
-			if bounds.Width >= 340 {
-				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, folder.path == "" || !local && (w.view.busy || !w.connected()), iconButtonQuiet)
-				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, !local && (w.view.busy || (!w.connected() && !w.canReconnectOwned())), iconButtonQuiet)
+			if bounds.Width >= sftpPaneNavigationWidth {
+				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, w.upDisabled(local), iconButtonQuiet)
+				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, w.refreshDisabled(local), iconButtonQuiet)
 			}
 			hiddenStyle := iconButtonQuiet
 			if folder.showHidden {
