@@ -106,7 +106,9 @@ func selectedWindows(script string, m Metrics) string {
 	}
 	if m&CPU == 0 {
 		script = replaceSection(script, "    $cpu=$null;", "    $net=", "    $cpu=$null; $coreRows=@(); $count=0\n")
-		script = replaceSection(script, "        if ($count", "        $meta=", "        $physical=0\n")
+		// The full condition, not a prefix: "if ($count" alone also matches
+		// "if ($counter" inside the GPU probe and would cut Read-GPUs in half.
+		script = replaceSection(script, "        if ($count -eq 0)", "        $meta=", "        $physical=0\n")
 	}
 	return script
 }
