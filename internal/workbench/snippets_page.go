@@ -826,6 +826,10 @@ func (state *State) declareSnippetFolderMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuAdd, Label: m.SnippetFolderAdd, Icon: icon(iconPlus)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
+	if picker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup, Shortcut: "Alt+Enter",
+			Icon: icon(iconFolderOpen), Disabled: !menu.canMove})
+	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupRename, Icon: icon(iconPencil)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuDelete, Label: m.SnippetGroupDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
@@ -849,6 +853,8 @@ func (state *State) chooseSnippetFolderMenu(id gfx.ID) {
 			state.foldSnippetGroup(strings.ToLower(group), true)
 		}
 		state.openSnippetGroupCreate(group)
+	case hitSnippetFolderMenuMove:
+		state.openPickerFolderMove(group)
 	case hitSnippetFolderMenuRename:
 		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupRenameDirect(group)

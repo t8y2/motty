@@ -1789,7 +1789,7 @@ func (state *State) closeModal() {
 		state.lockUI.error = ""
 	}
 	returnToPicker := state.commandPalette.returnToPicker &&
-		(state.modal == modalSnippetDelete || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
+		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone

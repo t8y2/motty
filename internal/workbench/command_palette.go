@@ -767,6 +767,16 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	if !inSearch && !inItems {
 		return gfx.EventResult{}, false
 	}
+	if palette.usesSnippetTree() && !event.Release && event.Key == gfx.KeyEnter && event.Modifiers == gfx.ModifierAlt &&
+		palette.selected >= 0 && palette.selected < len(palette.visible) {
+		entry := palette.entries[palette.visible[palette.selected]]
+		if entry.folds() {
+			if !event.Repeat {
+				state.openPickerFolderMove(entry.foldKey)
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+	}
 	if result, handled := state.snippetPickerOrderKey(event); handled {
 		return result, true
 	}

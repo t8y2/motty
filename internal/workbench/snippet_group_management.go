@@ -59,10 +59,11 @@ type snippetGroupsUI struct {
 }
 
 type snippetMoveGroupModal struct {
-	index       int
-	targetGroup string
-	targetField ui.FormFieldState
-	choices     []string
+	sourceFolder string
+	index        int
+	targetGroup  string
+	targetField  ui.FormFieldState
+	choices      []string
 }
 
 func (state *State) openSnippetGroupsManager() {
@@ -657,6 +658,15 @@ func (state *State) clickSnippetMoveGroupDialog(id gfx.ID) {
 	case hitSnippetMoveGroupClose, hitSnippetMoveGroupCancel, hitSnippetMoveGroupDismiss:
 		state.closeModal()
 	case hitSnippetMoveGroupConfirm:
+		if modal.sourceFolder != "" {
+			source, parent := modal.sourceFolder, modal.targetGroup
+			if state.snippetFolderMoveTarget(source, parent) == "" {
+				return
+			}
+			state.closeModal()
+			state.moveSnippetPickerEntries(snippetTreeEntry{folder: true, group: source}, snippetTreeEntry{folder: true, group: parent}, ui.TreeDropInside)
+			return
+		}
 		index := modal.index
 		target := modal.targetGroup
 		state.closeModal()
@@ -685,10 +695,9 @@ func (state *State) declareSnippetMoveGroupDialog(c ui.C) {
 		InitialFocusID: hitSnippetMoveGroupConfirm,
 	})
 	dialog.Body(func() {
-		choices := modal.choices[:0]
-		choices = append(choices, "")
-		choices = append(choices, form.groups...)
-		modal.choices = choices
+		if modal.sourceFolder == "" {
+			modal.choices = append(append(modal.choices[:0], ""), form.groups...)
+		}
 		ui.Column(c).Fill().Children(func() {
 			ui.FormField(c, &modal.targetField, m.SnippetMoveGroupField).FillWidth().Height(66).Children(func() {
 				ui.Select(c, &modal.targetGroup, modal.choices, state.snippetMoveGroupLabel).

@@ -39,8 +39,12 @@ func (state *State) snippetPickerTreeChanges() {
 
 // 复用目录树的数据操作，同时保留设置页自己的选择和展开状态。
 func (state *State) dropSnippetPickerTree(move ui.TreeMove) {
+	rows := state.commandPalette.snippetTree.rows
+	state.moveSnippetPickerEntries(rows[move.From], rows[move.To], move.Where)
+}
+
+func (state *State) moveSnippetPickerEntries(src, dst snippetTreeEntry, where ui.TreeDrop) {
 	palette, form := &state.commandPalette, &state.snippets
-	src, dst := palette.snippetTree.rows[move.From], palette.snippetTree.rows[move.To]
 	selected, folder := "", form.selectedFolder
 	if form.selected >= 0 && form.selected < len(form.list) {
 		selected = form.list[form.selected].Name
@@ -49,7 +53,7 @@ func (state *State) dropSnippetPickerTree(move ui.TreeMove) {
 	group := src.group
 	if src.folder {
 		parent := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			parent = snippetGroupParent(dst.group)
 		}
 		group = state.snippetFolderMoveTarget(src.group, parent)
@@ -58,7 +62,7 @@ func (state *State) dropSnippetPickerTree(move ui.TreeMove) {
 			folder = remapSnippetGroupPath(folder, src.group, group)
 		}
 	}
-	state.dropSnippetEntries(src, dst, move.Where)
+	state.dropSnippetEntries(src, dst, where)
 	for i, entry := range form.list {
 		if entry.Name == selected {
 			form.selected = i
