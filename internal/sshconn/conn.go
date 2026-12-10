@@ -1108,8 +1108,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// as the user must not be timed out.
 	handshakeSocket := socket
 	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
-		handshakeSocket.Close()
-		conn.closeRoute()
+		conn.abandonHandshake(handshakeSocket)
 	})
 	socket = &boundSocket{Conn: socket, deadline: deadline}
 	conn.mu.Lock()
@@ -1143,8 +1142,9 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 
 	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
 	// The callback runs once the server has answered the "none" request, before
-	// every method after it: authentication has started, and the bound ends
-	// there. (nil, nil) keeps x/crypto's own choice from Auth.
+	// every method after it. The bound has ended before then, when the "none"
+	// request was sent (boundSocket.Write); stop here only learns whether it
+	// ran out first. (nil, nil) keeps x/crypto's own choice from Auth.
 	clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 		if deadline.stop() {
 			return nil, ErrHandshakeTimeout
@@ -1164,13 +1164,15 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
-	// blocked on the network or on a prompt.
-	stop := context.AfterFunc(conn.ctx, func() { socket.Close() })
+	// blocked on the network or on a prompt. Through a jump host that socket
+	// is a channel on a path that may be stalled, so the route goes first.
+	stop := context.AfterFunc(conn.ctx, func() { conn.abandonHandshake(handshakeSocket) })
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
-	// A bound that expired as the handshake ended (a server that let "none"
-	// in) has already closed its route: the client would be dead on arrival.
+	// A bound that expired just as the "none" request went out has already
+	// closed the route, even if the server then let "none" in: the client
+	// would be dead on arrival.
 	timedOut := deadline.stop()
 	if err == nil && timedOut {
 		sshConn.Close()

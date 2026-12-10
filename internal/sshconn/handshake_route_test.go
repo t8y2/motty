@@ -97,9 +97,12 @@ func (relay *darkRelay) host() (string, uint16) {
 
 // newKeysCut passes the server's version line and its key-exchange packets and
 // turns the relay dark at the server's NEWKEYS: the client has seen the host
-// key by then, and waits for a packet that never comes. The packets before
-// NEWKEYS are not encrypted, so their framing can be read.
-func newKeysCut() func([]byte) (int, bool) {
+// key by then, and waits for a packet that never comes. With passNewKeys the
+// NEWKEYS itself still passes, and the path goes dark after it: the key
+// exchange is over, and the client waits for the server to accept its service
+// request. The packets up to NEWKEYS are not encrypted, so their framing can
+// be read.
+func newKeysCut(passNewKeys bool) func([]byte) (int, bool) {
 	var seen []byte // every byte of the server's so far
 	offset := 0     // where the next packet starts in seen; 0 until the version line ends
 	versionSeen := false
@@ -118,11 +121,18 @@ func newKeysCut() func([]byte) (int, bool) {
 			}
 		}
 		for len(seen)-offset >= 6 {
-			if seen[offset+5] == msgNewKeysType {
-				// Forward what comes before this packet, then nothing.
-				return max(offset-start, 0), true
-			}
 			length := int(binary.BigEndian.Uint32(seen[offset:]))
+			if seen[offset+5] == msgNewKeysType {
+				if !passNewKeys {
+					// Forward what comes before this packet, then nothing.
+					return max(offset-start, 0), true
+				}
+				if len(seen)-offset < 4+length {
+					return len(data), false
+				}
+				// Forward up to the end of this packet, then nothing.
+				return min(max(offset+4+length-start, 0), len(data)), true
+			}
 			if len(seen)-offset < 4+length {
 				break
 			}
@@ -252,7 +262,7 @@ func TestAServerThatStopsAfterTheHostKeyFailsWithinItsTimeout(t *testing.T) {
 	server := startServer(t, func(server *testServer) { server.password = "secret" })
 	serverHost, serverPort := server.host()
 	relay := startDarkRelay(t, net.JoinHostPort(serverHost, itoa(serverPort)))
-	relay.cut = newKeysCut()
+	relay.cut = newKeysCut(false)
 	relayHost, relayPort := relay.host()
 	h := dial(t, server, func(config *Config) {
 		config.Host, config.Port = relayHost, relayPort
@@ -409,4 +419,198 @@ func TestHandshakeDeadlineRestartsOnBytesAndHoldsWhilePaused(t *testing.T) {
 		t.Fatal("stop does not report the fired bound")
 	}
 	deadline.heard() // after the end, a read costs nothing and starts nothing
+}
+
+// stalledConn is a socket on a path that stopped taking bytes: once stalled,
+// every write blocks until the socket is closed, as a write does whose kernel
+// buffer is full and whose peer reads nothing more.
+type stalledConn struct {
+	net.Conn
+	stalled chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (socket *stalledConn) Write(p []byte) (int, error) {
+	select {
+	case <-socket.stalled:
+		<-socket.closed
+		return 0, net.ErrClosed
+	default:
+	}
+	return socket.Conn.Write(p)
+}
+
+func (socket *stalledConn) Close() error {
+	socket.once.Do(func() { close(socket.closed) })
+	return socket.Conn.Close()
+}
+
+// The channel to a target behind a jump host cannot be closed while the jump's
+// transport is stalled: closing it writes a message, and that write blocks.
+// Ending a handshake closes the route first, so it never waits on that write,
+// and the route's end lets the channel's own close return too.
+func TestAnExpiredHandshakeClosesItsRouteBeforeAChannelOnAStalledPath(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if socket, err := listener.Accept(); err == nil {
+			accepted <- socket
+		}
+	}()
+	clientSide, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverSide := <-accepted
+	defer serverSide.Close()
+	path := &stalledConn{Conn: clientSide, stalled: make(chan struct{}), closed: make(chan struct{})}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConfig := &ssh.ServerConfig{NoClientAuth: true}
+	serverConfig.AddHostKey(signer)
+	go func() {
+		server, channels, requests, err := ssh.NewServerConn(serverSide, serverConfig)
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		go ssh.DiscardRequests(requests)
+		for request := range channels {
+			channel, channelRequests, err := request.Accept()
+			if err != nil {
+				continue
+			}
+			go ssh.DiscardRequests(channelRequests)
+			defer channel.Close()
+		}
+	}()
+	jumpConn, channels, requests, err := ssh.NewClientConn(path, "jump", &ssh.ClientConfig{
+		User:            "bastion",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jump := ssh.NewClient(jumpConn, channels, requests)
+	defer jump.Close()
+	channel, channelRequests, err := jump.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ssh.DiscardRequests(channelRequests)
+
+	close(path.stalled)
+	closing := make(chan struct{})
+	go func() {
+		channel.Close()
+		close(closing)
+	}()
+	select {
+	case <-closing:
+		t.Fatal("closing the channel did not wait on the stalled path")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	conn := &Conn{route: []interface{ Close() error }{jump}}
+	abandoned := make(chan struct{})
+	go func() {
+		conn.abandonHandshake(channel)
+		close(abandoned)
+	}()
+	for name, done := range map[string]chan struct{}{"the abandoned handshake": abandoned, "the channel's close": closing} {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s still waits on the stalled path", name)
+		}
+	}
+}
+
+// The "none" request is authentication too: a server may hold its answer while
+// it waits for an approval made elsewhere. The bound has stopped by then, so a
+// trusted host that answers "none" after more than the timeout still connects.
+func TestAServerThatAnswersNoneAfterTheTimeoutStillConnects(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.noneAuth = func(ssh.ConnMetadata) (*ssh.Permissions, error) {
+			time.Sleep(800 * time.Millisecond) // approved on another device
+			return nil, nil
+		}
+	})
+	h := dial(t, server, func(config *Config) {
+		config.DialTimeout = 200 * time.Millisecond
+		trustServer(t, config.KnownHostsPath, config.Host, config.Port, server)
+	})
+	if status := h.phase(PhaseConnected); h.conn.Client() == nil {
+		t.Fatalf("connected status = %+v", status)
+	}
+}
+
+// The client's first authentication request is the write after its service
+// request, which is its first write after its NEWKEYS packet, however its
+// earlier writes split the stream.
+func TestClientPacketsSeeTheFirstAuthenticationRequest(t *testing.T) {
+	packet := func(kind byte, body int) []byte {
+		payload := append([]byte{kind}, make([]byte, body)...)
+		padding := 4
+		frame := binary.BigEndian.AppendUint32(nil, uint32(1+len(payload)+padding))
+		frame = append(frame, byte(padding))
+		frame = append(frame, payload...)
+		return append(frame, make([]byte, padding)...)
+	}
+	version := []byte("SSH-2.0-Motty\r\n")
+	kex := append(append([]byte(nil), packet(20, 300)...), packet(30, 40)...)
+	newKeys := packet(sshMsgNewKeys, 0)
+	service, none := []byte("encrypted service request"), []byte("encrypted none request")
+	early := append(append(append([]byte(nil), version...), kex...), newKeys...)
+
+	for _, size := range []int{1, 2, 5, 7, 64, len(early)} {
+		var sent clientPackets
+		for offset := 0; offset < len(early); offset += size {
+			if sent.authenticating(early[offset:min(offset+size, len(early))]) {
+				t.Fatalf("writes of %d bytes: authentication seen at byte %d, before NEWKEYS ended", size, offset)
+			}
+		}
+		if sent.authenticating(service) {
+			t.Fatalf("writes of %d bytes: the service request was taken for authentication", size)
+		}
+		if !sent.authenticating(none) {
+			t.Fatalf("writes of %d bytes: the none request was not seen", size)
+		}
+	}
+	var sent clientPackets
+	if sent.authenticating(append(append([]byte(nil), early...), service...)) {
+		t.Fatal("NEWKEYS and the service request in one write were taken for authentication")
+	}
+	if !sent.authenticating(none) {
+		t.Fatal("the none request after a joint write was not seen")
+	}
+}
+
+// A path that goes dark once the key exchange is over leaves the client
+// waiting for the server to accept its ssh-userauth service request. A server
+// answers that at once, without asking anyone, so the bound still runs there
+// and ends the handshake.
+func TestAServerThatStopsAfterTheKeyExchangeFailsWithinItsTimeout(t *testing.T) {
+	server := startServer(t, func(server *testServer) { server.password = "secret" })
+	serverHost, serverPort := server.host()
+	relay := startDarkRelay(t, net.JoinHostPort(serverHost, itoa(serverPort)))
+	relay.cut = newKeysCut(true)
+	relayHost, relayPort := relay.host()
+	h := dial(t, server, func(config *Config) {
+		config.Host, config.Port = relayHost, relayPort
+		config.DialTimeout = 300 * time.Millisecond
+		trustServer(t, config.KnownHostsPath, relayHost, relayPort, server)
+	})
+	h.timedOut(5 * time.Second)
 }
