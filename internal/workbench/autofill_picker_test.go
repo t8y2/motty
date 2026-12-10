@@ -172,6 +172,7 @@ func TestSudoAndNestedSSHCommandsOfferSavedIdentities(t *testing.T) {
 		"$ su -\r\nPassword: ",
 		"$ ssh deploy@server-b\r\ndeploy@server-b's password: ",
 		"$ scp file deploy@server-b:/tmp/\r\ndeploy@server-b's password: ",
+		"$ ssh root@x.x.x.x\r\n(root@x.x.x.x) Password: ",
 	} {
 		t.Run(output, func(t *testing.T) {
 			w := savedPasswordWorld(t)
