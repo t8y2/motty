@@ -137,9 +137,7 @@ func (view *sftpView) sortFilteredFolder(local bool) {
 		if local {
 			folder = &view.lfolder
 		}
-		if folder.sortChosen {
-			folder.sortRows(folder.sortOrder)
-		}
+		folder.sortRows(folder.sortOrder)
 	}
 }
 

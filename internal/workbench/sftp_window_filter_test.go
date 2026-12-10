@@ -411,11 +411,11 @@ func TestSFTPWindowFilterShortcutUsesFocusedSideToolbar(t *testing.T) {
 	}
 }
 
-func TestSFTPPanelDefaultOrderingPreservesExistingListing(t *testing.T) {
+func TestSFTPPanelDefaultOrderingIgnoresCase(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	state.showSFTPListing(session.files, session.files.path, []sftpclient.Entry{{Name: "A.txt"}, {Name: "B.txt"}, {Name: "a.txt"}, {Name: "b.txt"}})
-	if got := fmt.Sprint(rowNames(session.files.rows)); got != "[A.txt B.txt a.txt b.txt]" {
-		t.Fatalf("new sort affordance changed default listing order: %s", got)
+	if got := fmt.Sprint(rowNames(session.files.rows)); got != "[A.txt a.txt B.txt b.txt]" {
+		t.Fatalf("default listing is not case-insensitive by name: %s", got)
 	}
 }
 

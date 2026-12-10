@@ -36,7 +36,7 @@ func TestSFTPWindowSortReturnsListToTop(t *testing.T) {
 
 func TestSFTPSidebarSortReturnsListToTop(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
-	folder := &sftpFolder{sortChosen: true, sortOrder: sftpWindowSort{column: int(sftpColumnName)}}
+	folder := &sftpFolder{sortOrder: sftpWindowSort{column: int(sftpColumnName)}}
 	fillSortTestRows(folder)
 	folder.first = 3
 	folder.listPendingFirst = 3
