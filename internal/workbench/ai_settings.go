@@ -978,7 +978,6 @@ func (state *State) aiSelectProvider(index int) {
 		return
 	}
 	state.aiInspectProvider(state.ai.providers[index].ID)
-	state.aiSettingsChanged()
 	state.aiAutoFetchModels(false)
 }
 
