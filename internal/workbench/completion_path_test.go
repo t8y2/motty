@@ -389,10 +389,10 @@ func TestPathCompletionClosesItsReaderWithTheSession(t *testing.T) {
 		t.Fatal("the list survived its session's reader")
 	}
 	deadline := time.Now().Add(waitBudget())
-	for !remote.closed && time.Now().Before(deadline) {
+	for !remote.isClosed() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !remote.closed {
+	if !remote.isClosed() {
 		t.Fatal("the SFTP channel stayed open")
 	}
 }
