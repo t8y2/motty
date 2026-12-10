@@ -905,6 +905,44 @@ func TestTerminalSelectionsPublishPrimaryIndependentlyOfCopySetting(t *testing.T
 	}
 }
 
+func TestTerminalPrimaryOwnershipSurvivesUnrelatedEmptySelections(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY publication is Linux-specific")
+	}
+	group := NewGroup()
+	var primary string
+	setPrimary := func(value string) error {
+		primary = value
+		return nil
+	}
+	firstWindow := &State{options: Options{Group: group, SetPrimarySelection: setPrimary}}
+	secondWindow := &State{options: Options{Group: group, SetPrimarySelection: setPrimary}}
+	firstPane, emptyPane, secondWindowTerminal := newTerminal(20, 5), newTerminal(20, 5), newTerminal(20, 5)
+	firstPane.write([]byte("pane A"))
+	secondWindowTerminal.write([]byte("window B"))
+	firstPane.selection.selectRange(term.Point{Line: 0, Column: 0}, term.Point{Line: 0, Column: 5})
+	secondWindowTerminal.selection.selectRange(term.Point{Line: 0, Column: 0}, term.Point{Line: 0, Column: 7})
+
+	firstWindow.publishTerminalPrimary(firstPane)
+	firstWindow.publishTerminalPrimary(emptyPane)
+	if primary != "pane A" {
+		t.Fatalf("an empty pane replaced PRIMARY with %q", primary)
+	}
+
+	secondWindow.publishTerminalPrimary(secondWindowTerminal)
+	firstPane.selection.clear()
+	firstWindow.publishTerminalPrimary(firstPane)
+	if primary != "window B" {
+		t.Fatalf("a previous owner cleared the newer PRIMARY selection: %q", primary)
+	}
+
+	secondWindowTerminal.selection.clear()
+	secondWindow.publishTerminalPrimary(secondWindowTerminal)
+	if primary != "" {
+		t.Fatalf("the current owner did not release PRIMARY: %q", primary)
+	}
+}
+
 func TestDoubleTripleBlockAndShiftSelectionsPublishPrimary(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PRIMARY publication is Linux-specific")
@@ -1236,7 +1274,7 @@ func TestDraggingBelowTheGridScrollsAndSelectsHistory(t *testing.T) {
 	for step := 1; step <= 3; step++ {
 		state.stepSelectionScroll(terminal, time.Duration(step)*selectionScrollInterval)
 	}
-	if primary != terminal.selection.text(terminal.screen) {
+	if runtime.GOOS == "linux" && primary != terminal.selection.text(terminal.screen) {
 		t.Fatalf("auto-scrolled selection PRIMARY = %q, want %q", primary, terminal.selection.text(terminal.screen))
 	}
 	if terminal.screen.ViewOffset() >= before {
