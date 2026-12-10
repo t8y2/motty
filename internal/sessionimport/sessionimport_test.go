@@ -82,6 +82,25 @@ func TestPuTTYUnixSessionFile(t *testing.T) {
 	}
 }
 
+// PuTTY on Unix names a session file after the session with no extension, and
+// keeps a '.' as it is (make_session_filename in unix/storage.c).
+func TestPuTTYUnixSessionFileKeepsTheDotsOfItsName(t *testing.T) {
+	dir := t.TempDir()
+	for file, want := range map[string]string{
+		"web.example.com":    "web.example.com",
+		"10.0.0.5":           "10.0.0.5",
+		"Prod%20db.internal": "Prod db.internal",
+	} {
+		result, err := ParsePuTTY(write(t, dir, file, []byte("HostName=10.0.0.5\nProtocol=ssh\n")))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", file, result, err)
+		}
+		if got := result.Entries[0].Name; got != want {
+			t.Errorf("session file %s read as %q, want %q", file, got, want)
+		}
+	}
+}
+
 const xshellSession = "[CONNECTION]\r\nHost=192.168.1.20\r\nPort=2200\r\nProtocol=SSH\r\n[CONNECTION:AUTHENTICATION]\r\nUserName=admin\r\nPassword=ENCRYPTED\r\nUserKey=mykey\r\n"
 
 func TestXshellSessionFilesAndArchives(t *testing.T) {
