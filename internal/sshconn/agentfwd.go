@@ -35,7 +35,7 @@ func (conn *Conn) agentLink() (agent.ExtendedAgent, error) {
 	if err != nil {
 		return nil, agentUnreachable(address, err)
 	}
-	client := agent.NewClient(owner.agentWaits(link))
+	client := agent.NewClient(link)
 	owner.agentClient = client
 	owner.addCloser(link)
 	return client, nil

@@ -7,13 +7,19 @@ import (
 	"time"
 )
 
-// handshakeDeadline bounds the network waits of one SSH handshake: the version
-// exchange, the key exchange up to NEWKEYS and authentication. It ends the
-// handshake when the server has sent nothing for the whole bound, so a slow
-// path that still answers is not cut off, and a dark one is. The waits for the
-// user (a host-key question, a password, a passphrase, the touch a security
-// key asks for) are not network waits: pause holds the bound while one lasts,
-// and the network gets the whole bound again once the user has answered.
+// handshakeDeadline bounds the network waits of one SSH handshake up to the
+// start of authentication: the version exchange, the key exchange through
+// NEWKEYS and the server's answer to the first ("none") authentication
+// request. It ends the handshake when the server has sent nothing for the
+// whole bound, so a slow path that still answers is not cut off, and a dark
+// one is. The host-key question is the user's time, not the network's: pause
+// holds the bound while it is open, and the network gets the whole bound again
+// once the user has answered.
+//
+// Authentication is not bounded, as OpenSSH's ConnectTimeout does not bound it:
+// a server may rightly stay silent there for long, while a push notification or
+// a PAM approval waits for the user on another device. The handshake stops the
+// bound when authentication starts.
 //
 // Ending the handshake is cancel's job. Closing the handshake's own socket is
 // not always enough: through a jump host that socket is an SSH channel, whose
@@ -161,42 +167,4 @@ func (conn *Conn) closeRoute() {
 	for _, client := range route {
 		_ = client.Close()
 	}
-}
-
-// agentWaits holds the bound of a handshake while the ssh-agent answers it. An
-// agent's answer can wait for the user: a security key's touch, a key added
-// with confirmation, a password manager's approval. Each request pauses the
-// bound and its answer resumes it; the agent protocol answers one request at
-// a time.
-func (conn *Conn) agentWaits(link net.Conn) net.Conn {
-	return &agentWaitLink{Conn: link, conn: conn}
-}
-
-type agentWaitLink struct {
-	net.Conn
-	conn   *Conn
-	mu     sync.Mutex
-	resume func()
-}
-
-func (link *agentWaitLink) Write(p []byte) (int, error) {
-	link.mu.Lock()
-	if link.resume == nil {
-		link.resume = link.conn.pauseHandshake()
-	}
-	link.mu.Unlock()
-	return link.Conn.Write(p)
-}
-
-func (link *agentWaitLink) Read(p []byte) (int, error) {
-	n, err := link.Conn.Read(p)
-	if n > 0 || err != nil {
-		link.mu.Lock()
-		if link.resume != nil {
-			link.resume()
-			link.resume = nil
-		}
-		link.mu.Unlock()
-	}
-	return n, err
 }

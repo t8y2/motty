@@ -1102,9 +1102,10 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// The dial timeout bounds the TCP connect only. A path that accepted the
 	// connect and then went dark (a VPN still coming back after the machine
 	// woke) would leave the handshake waiting forever, and the tab stuck
-	// connecting with nothing to reconnect. The same bound covers every network
-	// wait of the handshake, each time from the server's last bytes; the waits
-	// for the user pause it (pauseHandshake), who must not be timed out.
+	// connecting with nothing to reconnect. The same bound covers the network
+	// waits of the handshake until authentication starts, each time from the
+	// server's last bytes; the host-key question pauses it (pauseHandshake),
+	// as the user must not be timed out.
 	handshakeSocket := socket
 	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
 		handshakeSocket.Close()
@@ -1140,18 +1141,26 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil || capture != nil {
-		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-			if len(authCtx.PartialSuccessMethods) > 0 {
-				capture.markPartialSuccess()
-			}
-			if authentication.RequirePublicKey {
-				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
-					return method, err
-				}
-			}
-			return interactive.next(authCtx)
+	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
+	// The callback runs once the server has answered the "none" request, before
+	// every method after it: authentication has started, and the bound ends
+	// there. (nil, nil) keeps x/crypto's own choice from Auth.
+	clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+		if deadline.stop() {
+			return nil, ErrHandshakeTimeout
 		}
+		if !chooses {
+			return nil, nil
+		}
+		if len(authCtx.PartialSuccessMethods) > 0 {
+			capture.markPartialSuccess()
+		}
+		if authentication.RequirePublicKey {
+			if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+				return method, err
+			}
+		}
+		return interactive.next(authCtx)
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
@@ -1160,7 +1169,13 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
+	// A bound that expired as the handshake ended (a server that let "none"
+	// in) has already closed its route: the client would be dead on arrival.
 	timedOut := deadline.stop()
+	if err == nil && timedOut {
+		sshConn.Close()
+		err = ErrHandshakeTimeout
+	}
 	if err != nil {
 		socket.Close()
 		if timedOut {

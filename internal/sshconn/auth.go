@@ -230,10 +230,7 @@ func (signer *pendingSecurityKeySigner) SignWithAlgorithm(rand io.Reader, data [
 func (conn *Conn) securityKeyAgentSigner(path string, public ssh.PublicKey) (ssh.Signer, error) {
 	var preparedErr error
 	if conn.config.SecurityKeyAgent != nil {
-		// Preparing the device may ask the user for its PIN.
-		resume := conn.pauseHandshake()
 		address, release, err := conn.config.SecurityKeyAgent(SecurityKeyRequest{Path: path, PublicKey: public})
-		resume()
 		switch {
 		case err != nil:
 			preparedErr = err
@@ -269,7 +266,7 @@ func (conn *Conn) agentSignerAt(address string, public ssh.PublicKey) (ssh.Signe
 		return nil, agentUnreachable(address, err)
 	}
 	conn.addCloser(link)
-	signers, err := agent.NewClient(conn.agentWaits(link)).Signers()
+	signers, err := agent.NewClient(link).Signers()
 	if err != nil {
 		return nil, err
 	}

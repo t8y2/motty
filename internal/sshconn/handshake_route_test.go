@@ -310,7 +310,13 @@ func TestAnAgentThatWaitsForTheUserPastTheTimeoutStillConnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "agent.sock")
+	// t.TempDir is too long for a unix socket on macOS (104 bytes).
+	dir, err := os.MkdirTemp("", "motty-agent-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "agent.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -339,6 +345,35 @@ func TestAnAgentThatWaitsForTheUserPastTheTimeoutStillConnects(t *testing.T) {
 	h.conn.TrustHostKey(false)
 	if connected := h.phase(PhaseConnected); connected.Method != "publickey" {
 		t.Fatalf("connected = %+v", connected)
+	}
+}
+
+// A server may stay silent during authentication for longer than the dial
+// timeout once the user has answered: a push to a phone, a PAM approval. That
+// is not a dark path, and the handshake waits for it.
+func TestAServerSilentPastTheTimeoutAfterTheUserAnswersStillConnects(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.interactive = func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			answers, err := challenge("", "", []string{"Passcode or option (1-3): "}, []bool{true})
+			if err != nil {
+				return nil, err
+			}
+			if len(answers) != 1 || answers[0] != "1" {
+				return nil, os.ErrPermission
+			}
+			time.Sleep(800 * time.Millisecond) // the push waits on the phone
+			return nil, nil
+		}
+	})
+	h := dial(t, server, func(config *Config) {
+		config.DialTimeout = 200 * time.Millisecond
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitAnswers([]string{"1"})
+	if status := h.phase(PhaseConnected); h.conn.Client() == nil {
+		t.Fatalf("connected status = %+v", status)
 	}
 }
 
