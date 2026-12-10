@@ -242,9 +242,9 @@ func (client *Client) startTLS(ctx context.Context) error {
 	// puts the data connections inside TLS as well. A server that refuses PROT P
 	// is one whose listings would still travel in the clear, so it is refused.
 	_, _, _ = client.commandLocked("PBSZ 0")
-	if _, text, err := client.commandLocked("PROT P"); err != nil {
+	if code, text, err := client.commandLocked("PROT P"); err != nil {
 		return err
-	} else if !strings.HasPrefix(text, "2") {
+	} else if code/100 != 2 {
 		return fmt.Errorf("ftp: PROT P: %s", text)
 	}
 	return nil
@@ -950,9 +950,6 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 		return Entry{}, "", false
 	}
 	entry := Entry{Name: line[sep+1:], Mode: 0o644}
-	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, "", false
-	}
 	kind := ""
 	for _, fact := range strings.Split(line[:sep], ";") {
 		key, value, found := strings.Cut(fact, "=")
@@ -983,6 +980,13 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 				entry.Mode = os.FileMode(mode).Perm()
 			}
 		}
+	}
+	// ponytail: keep cdir for Stat("/")/empty-dir identity; drop pdir and plain dot entries.
+	if entry.Name == "" {
+		return Entry{}, "", false
+	}
+	if kind == "pdir" || (kind != "cdir" && (entry.Name == "." || entry.Name == "..")) {
+		return Entry{}, "", false
 	}
 	return entry, kind, true
 }

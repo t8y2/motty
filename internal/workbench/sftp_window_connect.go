@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"errors"
-	"log"
+
 	"motty/internal/sshconn"
 )
 
@@ -109,20 +109,16 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 
 func (state *State) raiseSFTPAuthentication(session *Session) {
 	if state.options.Raise == nil {
-		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no Raise option session=%d", session.ID)
 		return
 	}
 	if w := state.sftpWindows[session.ID]; w != nil && w.ownsConnection && !w.closed {
-		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: raise for sftp window session=%d", session.ID)
 		state.options.Raise()
 		return
 	}
 	if state.dedicatedFileSession(session.ID) != nil {
-		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: raise for dedicated file session=%d", session.ID)
 		state.options.Raise()
 		return
 	}
-	log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no matching window/session to raise id=%d", session.ID)
 }
 
 func (state *State) pumpSFTPConnections() {
@@ -135,7 +131,6 @@ func (state *State) pumpSFTPConnections() {
 		if s.version == status.Version && s.phase == status.Phase {
 			continue
 		}
-		log.Printf("[motty/ftpwin] session id=%d host=%s proto=%d phase %v->%v prompt=%d attempt=%d ver=%d->%d", s.ID, s.Address, s.host.Protocol, s.phase, status.Phase, status.Prompt, status.Attempt, s.version, status.Version)
 		s.version, s.phase = status.Version, status.Phase
 		state.adoptAuthPrompt(s, status)
 		s.hostKey, s.questions, s.identity = status.HostKey, status.Questions, status.IdentityPath
@@ -151,7 +146,6 @@ func (state *State) pumpSFTPConnections() {
 		}
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
-			log.Printf("[motty/ftpwin] connected id=%d -> start/reconnect browser", s.ID)
 			w.reveal()
 			state.rememberSecret(s)
 			state.warnFTPPlaintext(w, s)
@@ -161,10 +155,8 @@ func (state *State) pumpSFTPConnections() {
 				w.reconnectBrowser(s)
 			}
 		} else if s.phase == sshconn.PhaseFailed {
-			log.Printf("[motty/ftpwin] failed id=%d err=%v", s.ID, s.err)
 			w.reveal()
 		} else if isPromptPhase(s.phase) {
-			log.Printf("[motty/ftpwin] prompt phase id=%d phase=%v prompt=%d questions=%d", s.ID, s.phase, s.prompt, len(s.questions))
 		}
 		w.view.invalidateDetached()
 	}
