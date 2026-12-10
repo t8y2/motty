@@ -171,6 +171,14 @@ func WritePack(objects []Object) []byte {
 	return out.Bytes()
 }
 
+const (
+	// maxObjectSize bounds one inflated object or delta target, and
+	// maxPackInflated bounds everything a pack may inflate to, so a hostile
+	// server cannot exhaust memory with a small, highly compressed pack.
+	maxObjectSize   = 256 << 20
+	maxPackInflated = 1 << 30
+)
+
 // packed is an entry of a pack that may still be waiting for its base.
 type packed struct {
 	kind   Kind
@@ -199,6 +207,7 @@ func ReadPack(pack []byte) (map[string]Object, error) {
 	reader := bytes.NewReader(body)
 	reader.Seek(12, io.SeekStart)
 	entries := make([]packed, 0, min(count, 1<<16))
+	inflated := 0
 	for range count {
 		entry := packed{offset: len(body) - reader.Len()}
 		header, err := reader.ReadByte()
@@ -230,6 +239,12 @@ func ReadPack(pack []byte) (map[string]Object, error) {
 			entry.kind = Kind(kind)
 		default:
 			return nil, errors.New("gitsmart: the pack holds an object of an unknown type")
+		}
+		if size < 0 || size > maxObjectSize {
+			return nil, errors.New("gitsmart: the pack holds an object that is too large")
+		}
+		if inflated += size; inflated > maxPackInflated {
+			return nil, errors.New("gitsmart: the pack inflates to too much data")
 		}
 		stream, err := zlib.NewReader(reader)
 		if err != nil {
@@ -318,6 +333,9 @@ func applyDelta(base, delta []byte) ([]byte, error) {
 	if !ok {
 		return nil, bad
 	}
+	if target < 0 || target > maxObjectSize {
+		return nil, bad
+	}
 	out := make([]byte, 0, target)
 	for len(delta) > 0 {
 		op := delta[0]
@@ -348,10 +366,16 @@ func applyDelta(base, delta []byte) ([]byte, error) {
 			if offset < 0 || length < 0 || offset+length > len(base) {
 				return nil, bad
 			}
+			if len(out)+length > target {
+				return nil, bad
+			}
 			out = append(out, base[offset:offset+length]...)
 			continue
 		}
 		if op == 0 || int(op) > len(delta) {
+			return nil, bad
+		}
+		if len(out)+int(op) > target {
 			return nil, bad
 		}
 		out = append(out, delta[:op]...)
