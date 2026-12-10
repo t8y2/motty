@@ -1834,6 +1834,8 @@ var traditionalAISettings = AISettingsMessages{
 	ProviderAdd:             "新增服務供應商",
 	ProviderImport:          "匯入",
 	ProviderEdit:            "編輯",
+	ProviderUse:             "用於新會話",
+	ProviderInUse:           "新會話預設服務供應商",
 	ProviderDelete:          "刪除",
 	ProviderEnabled:         "啟用",
 	ProviderKeySaved:        "已儲存金鑰",
@@ -1932,7 +1934,7 @@ var traditionalAISettings = AISettingsMessages{
 	ModelSortNameAsc:     "名稱",
 
 	ModelsProbeAll:    "批次測速",
-	ModelsProbeTip:    "批次測速會消耗一定的 Token 或訂閱額度，如果只想確認用戶端是否可用，建議在下方選擇一個模型單獨測速。",
+	ModelsProbeTip:    "批次測速會消耗一定的 Token 或訂閱額度，如果只想確認用戶端是否可用，建議在下方選擇一個模型單獨測速以減少消耗。",
 	ModelsProbeCancel: "取消測速",
 	ProbeDialogTitle:  "模型批次測速",
 	ProbeDialogDesc:   "測量各模型的首次回應延遲。可設定並行請求數和單次請求的逾時時間。",

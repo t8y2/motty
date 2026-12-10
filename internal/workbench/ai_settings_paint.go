@@ -282,6 +282,7 @@ func (state *State) paintAISettingsHead(page *settingsPage) {
 }
 
 func (state *State) paintAIProviders(page *settingsPage) {
+	const actionWidth, actionHeight = 32, 26
 	c, pal, m := page.c, state.pal, state.messages.AISettings
 	providers := state.ai.providers
 	if state.ai.storeErr != nil {
@@ -292,6 +293,7 @@ func (state *State) paintAIProviders(page *settingsPage) {
 	}
 	count := min(len(providers), aiMaxProviderRows)
 	selected, hasSelected := state.aiSelectedProvider()
+	activeProvider, _ := state.aiDefaultModel()
 	page.group(m.ProvidersTitle, func() {
 		for index := 0; index < count; index++ {
 			provider := providers[index]
@@ -305,8 +307,8 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				nameColor = pal.muted
 			}
 			page.separator()
-			// The row is the pointer target of its own area, but the switch and the
-			// edit and delete buttons sit inside it: its hit is declared on the row
+			// The row is the pointer target of its own area, but its controls sit
+			// inside it: its hit is declared on the row
 			// itself, before its children paint, so a press on one of them is theirs
 			// (a later hit wins at a point). A deferred page hit would be painted over
 			// them and swallow their presses.
@@ -321,12 +323,23 @@ func (state *State) paintAIProviders(page *settingsPage) {
 							ui.Text(c, state.aiProviderMeta(provider)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 						})
 					})
-					ui.Row(c).Gap(12).Items(ui.Center).Shrink(0).Children(func() {
+					ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+						page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false).
+							Icon(lucideIcons[iconPencil]).IconOnly().Size(actionWidth, actionHeight).Tooltip(m.ProviderEdit)
+						inUse := provider.ID == activeProvider
+						useLabel, useStyle := m.ProviderUse, aiButtonOutline
+						if inUse {
+							useLabel, useStyle = m.ProviderInUse, aiButtonPrimary
+						}
+						disabled := !provider.Enabled || state.aiProviderModel(provider) == "" ||
+							(inUse && provider.ID == state.ai.settings.defaultProvider)
+						useID := hitAISetProviderUse.At(index)
+						page.button(useID, useLabel, useStyle, disabled).
+							HitWith(useID, useLabel, gfx.HitOptions{Role: gfx.RoleButton, Selected: inUse, Disabled: disabled}).
+							Icon(lucideIcons[iconCheck]).IconOnly().Size(actionWidth, actionHeight).Tooltip(useLabel)
+						page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false).
+							Icon(lucideIcons[iconTrash]).IconOnly().Size(actionWidth, actionHeight).Tooltip(m.ProviderDelete)
 						page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
-						ui.Row(c).Gap(8).Children(func() {
-							page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false)
-							page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false)
-						})
 					})
 				})
 			})
@@ -418,7 +431,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 		fetchLabel := m.ModelsRefresh
 		description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
 		if !provider.ModelsRefreshedAt.IsZero() {
-			description = fmt.Sprintf(m.ModelsDescRefreshedFmt, total, enabled, provider.ModelsRefreshedAt.Local().Format("2006-01-02 15:04"))
+			description = fmt.Sprintf(m.ModelsDescRefreshedFmt, total, enabled, provider.ModelsRefreshedAt.Local().Format("2006-01-02 15:04:05"))
 		}
 		if cfg.fetch != nil {
 			fetchLabel, description = m.ModelsCancel, m.ModelsFetching

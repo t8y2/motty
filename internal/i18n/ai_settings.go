@@ -15,6 +15,8 @@ type AISettingsMessages struct {
 	ProviderEdit       string
 	ProviderDelete     string
 	ProviderEnabled    string // accessible name of a provider's switch
+	ProviderUse        string
+	ProviderInUse      string
 	ProviderKeySaved   string
 	ProviderNoKey      string
 	ProviderOfficial   string // shown for a provider that uses its official endpoint

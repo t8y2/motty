@@ -1834,6 +1834,8 @@ var englishAISettings = AISettingsMessages{
 	ProviderAdd:             "Add provider",
 	ProviderImport:          "Import",
 	ProviderEdit:            "Edit",
+	ProviderUse:             "Use for new conversations",
+	ProviderInUse:           "Default provider for new conversations",
 	ProviderDelete:          "Delete",
 	ProviderEnabled:         "Enabled",
 	ProviderKeySaved:        "key saved",
@@ -1932,7 +1934,7 @@ var englishAISettings = AISettingsMessages{
 	ModelSortNameAsc:     "Name",
 
 	ModelsProbeAll:    "Probe all",
-	ModelsProbeTip:    "Probing all models uses tokens or subscription quota. To check whether the client works, probe a single model below.",
+	ModelsProbeTip:    "Probing all models uses tokens or subscription quota. To check whether the client works, probe a single model below to use fewer tokens or less subscription quota.",
 	ModelsProbeCancel: "Cancel",
 	ProbeDialogTitle:  "Probe All Models",
 	ProbeDialogDesc:   "Measure time to first response. Set concurrency and the per-request timeout.",

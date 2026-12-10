@@ -1834,6 +1834,8 @@ var chineseAISettings = AISettingsMessages{
 	ProviderAdd:             "添加服务商",
 	ProviderImport:          "导入",
 	ProviderEdit:            "编辑",
+	ProviderUse:             "用于新会话",
+	ProviderInUse:           "新会话默认服务商",
 	ProviderDelete:          "删除",
 	ProviderEnabled:         "启用",
 	ProviderKeySaved:        "已保存密钥",
@@ -1932,7 +1934,7 @@ var chineseAISettings = AISettingsMessages{
 	ModelSortNameAsc:     "名称",
 
 	ModelsProbeAll:    "批量测速",
-	ModelsProbeTip:    "批量测速会消耗一定的 Token 或订阅额度，如果只想确认客户端是否可用，建议在下方选择一个模型单独测速。",
+	ModelsProbeTip:    "批量测速会消耗一定的 Token 或订阅额度，如果只想确认客户端是否可用，建议在下方选择一个模型单独测速以减少消耗。",
 	ModelsProbeCancel: "取消测速",
 	ProbeDialogTitle:  "模型批量测速",
 	ProbeDialogDesc:   "测量各模型的首个响应耗时。可设置并发数和单次请求超时时间。",

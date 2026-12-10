@@ -93,6 +93,7 @@ var (
 	hitAISetProviderRow    = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-row"))    // select, per provider
 	hitAISetProviderSwitch = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-switch")) // enable, per provider
 	hitAISetProviderEdit   = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-edit"))
+	hitAISetProviderUse    = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-use"))
 	hitAISetProviderDelete = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-delete"))
 	hitAISetModelDelete    = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-delete"))
 	hitAISetModelUse       = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-use"))
@@ -563,6 +564,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		if index, _ := id.In(hitAISetProviderEdit); index < len(state.ai.providers) {
 			state.aiOpenProviderForm(state.ai.providers[index].ID)
 		}
+	case id.Scope() == hitAISetProviderUse:
+		index, _ := id.In(hitAISetProviderUse)
+		state.aiUseProvider(index)
 	case id.Scope() == hitAISetProviderDelete:
 		if index, _ := id.In(hitAISetProviderDelete); index < len(state.ai.providers) {
 			cfg.deleteID, cfg.dialog = state.ai.providers[index].ID, aiDialogDelete
@@ -973,7 +977,20 @@ func (state *State) aiSelectProvider(index int) {
 	if index >= len(state.ai.providers) {
 		return
 	}
+	state.aiInspectProvider(state.ai.providers[index].ID)
+	state.aiSettingsChanged()
+	state.aiAutoFetchModels(false)
+}
+
+// aiUseProvider makes its saved model the default for new conversations.
+func (state *State) aiUseProvider(index int) {
+	if index >= len(state.ai.providers) {
+		return
+	}
 	provider := state.ai.providers[index]
+	if !provider.Enabled || state.aiProviderModel(provider) == "" {
+		return
+	}
 	db, err := state.aiStore()
 	if err == nil {
 		err = db.SetPreferredProvider(provider.ID)
@@ -982,10 +999,8 @@ func (state *State) aiSelectProvider(index int) {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
-	state.aiInspectProvider(provider.ID)
 	state.reloadAISettings()
 	state.aiSettingsChanged()
-	state.aiAutoFetchModels(false)
 }
 
 // aiInspectProvider resets the model panel when it switches to another provider.

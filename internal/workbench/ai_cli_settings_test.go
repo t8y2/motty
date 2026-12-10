@@ -121,6 +121,13 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 	driver := modalEventDriverSize(t, state, 1400, 900)
 	clickPaintedHit(t, driver, hitAISetProviderRow.At(2))
 	pumpSettings(t, state, "OpenCode model refresh", func() bool { return state.ai.cfg.fetch == nil })
+	if active := state.ai.settings.defaultProvider; active != "codex" {
+		t.Fatalf("browsing OpenCode changed the preferred provider to %q", active)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderUse.At(2))
+	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetProviderUse.At(2)); !ok || !hit.Selected || !hit.Disabled {
+		t.Fatalf("the provider selected for new conversations = %+v", hit)
+	}
 	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "codex-custom" {
 		t.Fatalf("routing for the existing conversation = %q/%q, %v", provider.ID, model, err)
 	}

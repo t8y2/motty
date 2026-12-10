@@ -170,7 +170,7 @@ func TestCLISavingExistingProviderKeepsItsCatalog(t *testing.T) {
 func TestAIRefreshEmptyCatalogPersists(t *testing.T) {
 	for _, kind := range []string{store.KindClaudeCLI, store.KindOpenAI} {
 		t.Run(kind, func(t *testing.T) {
-			now := time.Date(2026, time.June, 1, 12, 34, 0, 0, time.UTC)
+			now := time.Date(2026, time.June, 1, 12, 34, 56, 0, time.UTC)
 			fake := newLister()
 			if kind == store.KindClaudeCLI {
 				fake = newLister("default")
@@ -219,7 +219,7 @@ func TestAIRefreshEmptyCatalogPersists(t *testing.T) {
 			if !contains(texts, s.messages.AISettings.ModelsRefresh) {
 				t.Fatal("the shared refresh button is missing")
 			}
-			if !strings.Contains(strings.Join(texts, " "), refreshedAt.Local().Format("2006-01-02 15:04")) {
+			if !strings.Contains(strings.Join(texts, " "), refreshedAt.Local().Format("2006-01-02 15:04:05")) {
 				t.Fatal("the saved refresh time is missing from settings")
 			}
 
