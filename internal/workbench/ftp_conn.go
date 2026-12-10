@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"log"
 	"context"
 	"errors"
 	"net"
@@ -178,7 +177,6 @@ func (conn *ftpConn) ask() bool {
 	conn.status.Attempt = conn.attempt
 	conn.status.Prompt = conn.prompt
 	conn.status.Questions = []sshconn.Question{{Secret: true}}
-	log.Printf("[motty/ftp] published PhasePasswordPrompt prompt=%d attempt=%d host=%s:%d", conn.prompt, conn.attempt, conn.host.Address, conn.host.Port)
 	conn.mu.Unlock()
 	if conn.notify != nil {
 		conn.notify()
@@ -186,7 +184,6 @@ func (conn *ftpConn) ask() bool {
 	select {
 	case answers := <-conn.answers:
 		if len(answers) == 0 {
-			log.Printf("[motty/ftp] password answers empty (user canceled) prompt=%d", conn.prompt)
 			return false
 		}
 		conn.mu.Lock()
@@ -195,10 +192,8 @@ func (conn *ftpConn) ask() bool {
 		conn.status.Phase = sshconn.PhaseConnecting
 		conn.status.Questions = nil
 		conn.mu.Unlock()
-		log.Printf("[motty/ftp] received password answer, set PhaseConnecting prompt=%d", conn.prompt)
 		return true
 	case <-conn.ctx.Done():
-		log.Printf("[motty/ftp] ask canceled by ctx (prompt=%d)", conn.prompt)
 		return false
 	}
 }

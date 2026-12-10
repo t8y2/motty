@@ -70,7 +70,11 @@ type ftpRemote struct {
 // asked the server yet. A session the server closed between two of the panel's
 // requests is opened again rather than reported as broken, because an FTP server
 // ends an idle control connection whenever it likes.
-func (remote *ftpRemote) do(run func(FTPAccount) error) error {
+func (remote *ftpRemote) do(run func(FTPAccount) error) error { return remote.doRetry(run, true) }
+
+func (remote *ftpRemote) doOnce(run func(FTPAccount) error) error { return remote.doRetry(run, false) }
+
+func (remote *ftpRemote) doRetry(run func(FTPAccount) error, retry bool) error {
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if remote.closed {
@@ -81,7 +85,7 @@ func (remote *ftpRemote) do(run func(FTPAccount) error) error {
 		return err
 	}
 	err = run(session)
-	if err != nil && brokenFTP(err) {
+	if retry && err != nil && brokenFTP(err) {
 		_ = remote.session.Close()
 		remote.session = nil
 		if session, err = remote.sessionLocked(); err != nil {
@@ -199,6 +203,8 @@ func (remote *ftpRemote) Create(name string) (io.WriteCloser, error) {
 
 // CreateFile makes an empty file, so a new document has a name before it holds
 // anything. It fails if the name already exists.
+// Note: FTP has no atomic exclusive-create; this is stat-then-STOR and a race
+// with another client can overwrite. Callers that need atomicity must not rely on it.
 func (remote *ftpRemote) CreateFile(name string) error {
 	file, err := remote.openFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
@@ -209,13 +215,13 @@ func (remote *ftpRemote) CreateFile(name string) error {
 
 // Mkdir makes one folder.
 func (remote *ftpRemote) Mkdir(name string) error {
-	return remote.do(func(session FTPAccount) error { return session.Mkdir(name) })
+	return remote.doOnce(func(session FTPAccount) error { return session.Mkdir(name) })
 }
 
 // MkdirAll makes a chain of folders, which is what a transfer carrying a tree
 // asks for.
 func (remote *ftpRemote) MkdirAll(name string) error {
-	return remote.do(func(session FTPAccount) error { return makeFTPDirectories(session, name) })
+	return remote.doOnce(func(session FTPAccount) error { return makeFTPDirectories(session, name) })
 }
 
 // makeFTPDirectories walks the chain one name at a time, ignoring the folders
@@ -246,19 +252,19 @@ func makeFTPDirectories(session FTPAccount, name string) error {
 
 // Remove deletes a file.
 func (remote *ftpRemote) Remove(name string) error {
-	return remote.do(func(session FTPAccount) error { return session.Remove(name) })
+	return remote.doOnce(func(session FTPAccount) error { return session.Remove(name) })
 }
 
 // RemoveDirectory deletes a folder, which FTP allows only once it is empty.
 func (remote *ftpRemote) RemoveDirectory(name string) error {
-	return remote.do(func(session FTPAccount) error { return session.RemoveDirectory(name) })
+	return remote.doOnce(func(session FTPAccount) error { return session.RemoveDirectory(name) })
 }
 
 // Rename never replaces, the way SFTP's rename behaves: the panel asks for this
 // one when a name is being chosen and for PosixRename when a file is being put
 // over another.
 func (remote *ftpRemote) Rename(oldPath, newPath string) error {
-	return remote.do(func(session FTPAccount) error {
+	return remote.doOnce(func(session FTPAccount) error {
 		if _, err := session.Stat(newPath); err == nil {
 			return fmt.Errorf("%s: %w", newPath, os.ErrExist)
 		}
@@ -269,13 +275,13 @@ func (remote *ftpRemote) Rename(oldPath, newPath string) error {
 // PosixRename replaces whatever stands at the destination, which is all an FTP
 // rename has ever done.
 func (remote *ftpRemote) PosixRename(oldPath, newPath string) error {
-	return remote.do(func(session FTPAccount) error { return session.Rename(oldPath, newPath) })
+	return remote.doOnce(func(session FTPAccount) error { return session.Rename(oldPath, newPath) })
 }
 
 // Chmod asks the server to set a mode. SITE CHMOD is an extension: a server
 // without it says so, and that refusal is the answer the panel shows.
 func (remote *ftpRemote) Chmod(name string, mode os.FileMode) error {
-	return remote.do(func(session FTPAccount) error { return session.Chmod(name, uint32(mode.Perm())) })
+	return remote.doOnce(func(session FTPAccount) error { return session.Chmod(name, uint32(mode.Perm())) })
 }
 
 // OpenTransferFile opens a stream in the direction the flags ask for. A write

@@ -244,12 +244,18 @@ type ftpExtended interface {
 
 func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+		Remote
+		Create(string) (io.WriteCloser, error)
+		MkdirAll(string) error
+		Rename(string, string) error
+		PosixRename(string, string) error
+	})
 	writer, err := remote.Create("/new.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(writer.(io.Writer), "hello"); err != nil {
+	if _, err := io.WriteString(writer, "hello"); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
@@ -280,7 +286,10 @@ func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 
 func TestFTPBackendCreateFileExclusive(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+		Remote
+		CreateFile(string) error
+	})
 	if err := remote.CreateFile("/brandnew.txt"); err != nil {
 		t.Fatal(err)
 	}
@@ -344,11 +353,13 @@ func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
 	return nil, net.ErrClosed
 }
 
-
 func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
 	fake := newFakeFTP()
 	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+		Remote
+		CreateFile(string) error
+	})
 	if err := remote.CreateFile("/perm.txt"); err == nil {
 		t.Fatal("expected error")
 	} else if !strings.Contains(err.Error(), "Permission denied") {
