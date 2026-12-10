@@ -91,7 +91,7 @@ type testServer struct {
 	agentForward             bool
 	agentForwardOnce         bool
 	agentForwardAcceptedOnce bool
-	lastConn     *ssh.ServerConn // the most recent connection, guarded by mu
+	lastConn                 *ssh.ServerConn // the most recent connection, guarded by mu
 
 	mu        sync.Mutex
 	passwords []string // every password the server was offered

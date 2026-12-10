@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -147,9 +148,11 @@ func (shell *Shell) AgentForwardNote() string {
 // requestAgentForward makes the local ssh-agent reachable from one session.
 // The channel handler is registered once per client. OpenSSH sshd only accepts
 // auth-agent-req@openssh.com once per connection and keeps SSH_AUTH_SOCK active
-// for every subsequent session, rejecting repeat requests; once the server has
-// accepted forwarding on this client, a repeat refusal is treated as already
-// active.
+// for every subsequent session, rejecting repeat requests; once an OpenSSH
+// server has accepted forwarding on this client, subsequent sessions skip
+// re-sending the request. Non-OpenSSH servers that authorize agent forwarding
+// per session still receive a request on every session and any refusal is
+// surfaced directly.
 func (conn *Conn) requestAgentForward(session *ssh.Session) error {
 	if err := conn.forwardAgent(); err != nil {
 		return err
@@ -159,15 +162,22 @@ func (conn *Conn) requestAgentForward(session *ssh.Session) error {
 		owner = conn.owner
 	}
 	client := conn.Client()
-	err := agent.RequestAgentForwarding(session)
-	owner.agentmu.Lock()
-	defer owner.agentmu.Unlock()
-	if err == nil {
+	isOpenSSH := client != nil && strings.Contains(string(client.ServerVersion()), "OpenSSH")
+	if isOpenSSH {
+		owner.agentmu.Lock()
+		alreadyAccepted := owner.agentForwardAccepted == client
+		owner.agentmu.Unlock()
+		if alreadyAccepted {
+			return nil
+		}
+	}
+	if err := agent.RequestAgentForwarding(session); err != nil {
+		return err
+	}
+	if isOpenSSH {
+		owner.agentmu.Lock()
 		owner.agentForwardAccepted = client
-		return nil
+		owner.agentmu.Unlock()
 	}
-	if client != nil && owner.agentForwardAccepted == client {
-		return nil
-	}
-	return err
+	return nil
 }
