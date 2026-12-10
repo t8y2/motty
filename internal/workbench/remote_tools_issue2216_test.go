@@ -144,12 +144,12 @@ func TestRemoteComposeTreeExpandAndYAMLPreview(t *testing.T) {
 		t.Fatalf("collapsed compose tree rows = %+v, want 1 project row", state.remote.rows)
 	}
 	// Expand project node to reveal its child containers.
-	state.clickRemoteTools(hitRemoteRowExpand.At(0))
+	state.clickRemoteTools(state.remote.rowExpandID(0))
 	if len(state.remote.rows) != 3 || state.remote.rows[1].kind != remoteRowComposeChild || state.remote.rows[2].kind != remoteRowComposeChild {
 		t.Fatalf("expanded compose tree rows = %+v, want project + 2 children", state.remote.rows)
 	}
 	// Checking the project row checks both child containers.
-	state.clickRemoteTools(hitRemoteRowCheck.At(0))
+	state.clickRemoteTools(state.remote.rowCheckID(0))
 	if state.checkedCount() != 2 {
 		t.Fatalf("checking project row checked %d containers, want 2", state.checkedCount())
 	}
@@ -545,7 +545,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 	// Logs action from an expanded Compose child row clears loading and types into the source shell.
 	state.openRemoteToolsTab(source, remoteCompose, true)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
-	state.clickRemoteTools(hitRemoteRowExpand.At(0))
+	state.clickRemoteTools(state.remote.rowExpandID(0))
 	if len(state.remote.rows) != 2 || state.remote.rows[1].key != composeChildRowPrefix+containerID {
 		t.Fatalf("expanded compose rows = %+v", state.remote.rows)
 	}
@@ -560,7 +560,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 	// Enter Shell action from an expanded Compose child row clears loading and opens the container tab.
 	state.openRemoteToolsTab(source, remoteCompose, true)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
-	state.clickRemoteTools(hitRemoteRowExpand.At(0))
+	state.clickRemoteTools(state.remote.rowExpandID(0))
 	selectRemoteToolsRow(state, 1)
 	clickRemoteToolsAction(t, state, hitRemoteShell)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
@@ -606,7 +606,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 		clickRemoteTabChoice(t, cw, cw.owner.messages.Tools.RemoteTabCompose)
 		host.until(t, func() bool { return !cw.ui.remote.loading && len(cw.ui.remote.rows) == 1 })
 
-		cw.act(hitRemoteRowExpand.At(0))
+		cw.act(cw.ui.remote.rowExpandID(0))
 		if len(cw.ui.remote.rows) != 2 {
 			t.Fatalf("compose window rows = %+v", cw.ui.remote.rows)
 		}
@@ -669,7 +669,7 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 
 	state.openRemoteToolsTab(source, remoteCompose, true)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
-	state.clickRemoteTools(hitRemoteRowExpand.At(0))
+	state.clickRemoteTools(state.remote.rowExpandID(0))
 
 	// Check worker container, then open Container Details for api container.
 	state.toggleRemoteRowCheck(composeChildRowPrefix+workerID, remoteRowComposeChild)

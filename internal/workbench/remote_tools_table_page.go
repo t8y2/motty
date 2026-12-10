@@ -42,6 +42,12 @@ func (state *State) ensureRemoteTableHooks() {
 		return
 	}
 	view.rowDecl = state.declareRemoteTableRow
+	// The list names each row by its key, not by where it stands: a refresh sorts
+	// the rows under the pointer, and a click must still reach the row it was
+	// aimed at.
+	for tab := range view.lists {
+		view.lists[tab].Key = view.rowKey
+	}
 	view.rowMenu = state.declareRemoteTableMenu
 	view.headerDraw = state.paintRemoteTableHeader
 	view.columnResize.draw = state.paintRemoteTableColumnResize
@@ -359,7 +365,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	element.Children(func() {
 		ui.Row(row.C).Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
-				checkID := hitRemoteRowCheck.At(row.Index)
+				checkID := view.rowCheckID(row.Index)
 				box := ui.Checkbox(row.C, state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
 				if view.loading {
 					box.Disabled(true)
@@ -378,7 +384,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 				expandTip = state.messages.Tools.RemoteComposeCollapseAll
 			}
 			toggle := ui.Button(row.C, record.cells[0]).Icon(chevron).IconOnly().Ghost().Size(22, 22).Shrink(0).
-				Tooltip(expandTip).Hit(hitRemoteRowExpand.At(row.Index), record.cells[0])
+				Tooltip(expandTip).Hit(view.rowExpandID(row.Index), record.cells[0])
 			if toggle.Clicked() {
 				k, rk := record.key, record.kind
 				row.C.After(func() { state.toggleRemoteRowExpand(k, rk) })

@@ -410,11 +410,19 @@ type remoteToolsView struct {
 	autoHandlers    ui.Handlers
 	// The table is a page List: one ListState per tab keeps each tab's choice
 	// and scroll, and rowDecl declares a visible row. They are made once.
-	lists      [6]ui.ListState
-	rowDecl    func(ui.ListRow)
-	rowMenu    func(*ui.MenuItems)
-	headerDraw func(*ui.DrawContext)
-	borderDraw func(*ui.DrawContext)
+	lists [6]ui.ListState
+	// rowKeyIDs names each row's key as the integer the list knows the row by,
+	// and nextRowKeyID hands out the ones not named yet: a row keeps its identity
+	// when a refresh sorts the rows under it, so a click reaches the row it was
+	// aimed at rather than the one that took its place (see ui.ListState.Key).
+	rowKeyIDs    map[string]int
+	rowIDs       []int
+	rowIDKeys    []string
+	nextRowKeyID int
+	rowDecl      func(ui.ListRow)
+	rowMenu      func(*ui.MenuItems)
+	headerDraw   func(*ui.DrawContext)
+	borderDraw   func(*ui.DrawContext)
 	// rowDraws holds one cells painter per row index, made the first time the
 	// row shows and kept, so painting an unchanged table allocates nothing.
 	rowDraws []func(*ui.DrawContext)
@@ -597,14 +605,14 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		return
 	}
 	if id.Scope() == hitRemoteRowCheck {
-		if idx := item(id); idx >= 0 && idx < len(view.rows) {
+		if idx := view.rowIndexByID(item(id)); idx >= 0 {
 			row := view.rows[idx]
 			state.toggleRemoteRowCheck(row.key, row.kind)
 		}
 		return
 	}
 	if id.Scope() == hitRemoteRowExpand {
-		if idx := item(id); idx >= 0 && idx < len(view.rows) {
+		if idx := view.rowIndexByID(item(id)); idx >= 0 {
 			row := view.rows[idx]
 			state.toggleRemoteRowExpand(row.key, row.kind)
 		}
@@ -1571,6 +1579,7 @@ func (state *State) runContainerTerminalAction(
 
 func (state *State) rebuildRemoteRows() {
 	view := &state.remote
+	defer view.assignRowKeyIDs()
 	view.rows = view.rows[:0]
 	query := strings.ToLower(strings.TrimSpace(view.searches[view.tab].queryEditor().String()))
 	if view.tab == remoteProcesses {
@@ -1830,6 +1839,66 @@ func (state *State) rebuildRemoteRows() {
 	state.filterRemoteRows()
 	state.sortRemoteRows()
 	state.pruneHiddenCheckedKeys()
+}
+
+// rowKey names row i for the list by an integer kept per row key, so the row
+// keeps its identity when a refresh sorts the rows under it: a click delivered
+// for it reaches it wherever it moved, instead of the row that took its place.
+func (view *remoteToolsView) rowKey(i int) int {
+	if i < 0 || i >= len(view.rows) {
+		return 0
+	}
+	if i >= len(view.rowIDKeys) || view.rowIDKeys[i] != view.rows[i].key {
+		// The rows behind this list changed since they were named: name them
+		// again rather than hand out the names of the rows that stood there.
+		view.assignRowKeyIDs()
+	}
+	return view.rowIDs[i]
+}
+
+// rowCheckID is the identity of row i's checkbox, and rowExpandID that of its
+// expand control: the row's own name, so a press reaches the row it was aimed at
+// after a refresh sorted the rows under it, as a press on the row does.
+func (view *remoteToolsView) rowCheckID(i int) gfx.ID {
+	return hitRemoteRowCheck.At(view.rowKey(i))
+}
+
+func (view *remoteToolsView) rowExpandID(i int) gfx.ID {
+	return hitRemoteRowExpand.At(view.rowKey(i))
+}
+
+// rowIndexByID is the row named id, or -1: a press carries the row's identity,
+// not its place, so it finds the row wherever a refresh moved it.
+func (view *remoteToolsView) rowIndexByID(id int) int {
+	for i := range view.rows {
+		if view.rowKey(i) == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// assignRowKeyIDs names each row for the list: a row keeps the identity its key
+// had, and rows that share a key get one each, in the order they are listed, so
+// that no two rows of one list are named alike. Identities of rows a rebuild
+// dropped are forgotten: a click aimed at one finds no row rather than another.
+func (view *remoteToolsView) assignRowKeyIDs() {
+	ids, keys := make([]int, len(view.rows)), make([]string, len(view.rows))
+	kept := make(map[string]int, len(view.rows))
+	seen := make(map[string]int, len(view.rows))
+	for i, row := range view.rows {
+		occurrence := seen[row.key]
+		seen[row.key] = occurrence + 1
+		name := strconv.Itoa(occurrence) + "\x00" + row.key
+		id, ok := view.rowKeyIDs[name]
+		if !ok {
+			view.nextRowKeyID++
+			id = view.nextRowKeyID
+		}
+		ids[i], keys[i] = id, row.key
+		kept[name] = id
+	}
+	view.rowIDs, view.rowIDKeys, view.rowKeyIDs = ids, keys, kept
 }
 
 func containerMatchesQuery(c remotetools.Container, query string) bool {
