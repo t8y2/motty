@@ -120,6 +120,7 @@ func (t *Terminal) csiStandard(final byte) {
 	l := t.scr.lines[t.cy]
 	switch final {
 	case '@':
+		t.pend = false
 		t.insertCells(l, t.cx, n)
 	case 'A', 'B':
 		t.moveVertical(final, n)
@@ -171,6 +172,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.rotate(t.cy, t.bot, n, true, false)
 		}
 	case 'P':
+		t.pend = false
 		t.deleteCells(l, t.cx, n)
 	case 'S':
 		t.scrollUp(n)
@@ -179,6 +181,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.scrollDown(n)
 		}
 	case 'X':
+		t.pend = false
 		t.eraseRange(l, t.cx, t.cx+n)
 	case 'b':
 		if t.lastRune != 0 {
@@ -319,6 +322,11 @@ func (t *Terminal) setMargins() {
 }
 
 func (t *Terminal) eraseDisplay(mode int) {
+	// Erasing the screen clears a pending wrap, as xterm does; erasing only the
+	// scrollback (mode 3) leaves the cursor alone.
+	if mode <= 2 {
+		t.pend = false
+	}
 	lines := t.scr.lines
 	switch mode {
 	case 0:
@@ -371,7 +379,12 @@ func (t *Terminal) eraseLine(mode int) {
 		t.eraseRange(l, 0, t.cx+1)
 	case 2:
 		t.eraseLine2(l)
+	default:
+		return
 	}
+	// As in xterm, the next character goes in the cursor's cell, not on the
+	// next row.
+	t.pend = false
 }
 
 // insertCells shifts the cells from x right by n, blanking the gap.
