@@ -2,7 +2,7 @@ package workbench
 
 import "testing"
 
-func TestSnippetPickerKeyboardMovesGroupAndDescendants(t *testing.T) {
+func TestSnippetPickerGroupContextMenuMovesExpandedGroupWithArrowKeys(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
 	addTestSnippets(state, snippet{Name: "First", Command: "one", Group: "Ops/Linux"},
@@ -11,14 +11,12 @@ func TestSnippetPickerKeyboardMovesGroupAndDescendants(t *testing.T) {
 	state.foldSnippetGroup("ops", true)
 	state.foldSnippetGroup("ops/linux", true)
 	view := openPickerView(t, state, 1)
-	if err := view.Keys("Up"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Keys("Shift+F10"); err != nil {
+	row := dualHit(t, view, state.commandPalette.rowID(0))
+	if err := view.RightClick(row.X+80, row.Y+row.Height/2); err != nil {
 		t.Fatal(err)
 	}
 	if !state.snippets.folderMenu.open || state.snippets.folderMenu.group != "Ops" {
-		t.Fatal("keyboard did not open the selected group menu")
+		t.Fatal("right click did not open the group menu")
 	}
 	for _, key := range []string{"Home", "Down", "Down", "Enter"} {
 		if err := view.Keys(key); err != nil {

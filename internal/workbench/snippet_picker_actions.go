@@ -14,31 +14,26 @@ func (state *State) openSnippetPickerMenuOn(canvas *gfx.Canvas, id gfx.ID, entry
 	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary {
 		return
 	}
-	if state.openSnippetPickerRowMenu(entry, gfx.Point{X: event.X, Y: event.Y}) {
-		canvas.Consume()
-	}
-}
-
-func (state *State) openSnippetPickerRowMenu(entry commandPaletteEntry, at gfx.Point) bool {
 	if entry.foldKey != "" {
 		for _, group := range state.snippets.groups {
 			if strings.ToLower(group) == entry.foldKey {
 				state.snippetMenu.open = false
 				state.snippets.folderMenu = snippetFolderMenu{open: true, fromPicker: true,
-					canMove: len(state.snippetFolderMoveChoices(group)) > 0, group: group, at: at}
-				return true
+					canMove: len(state.snippetFolderMoveChoices(group)) > 0, group: group, at: gfx.Point{X: event.X, Y: event.Y}}
+				canvas.Consume()
+				return
 			}
 		}
-		return false
+		return
 	}
 	index, ok := entry.target.In(hitSnippetSendList)
 	if !ok {
-		return false
+		return
 	}
 	state.snippets.folderMenu.open = false
 	state.snippetMenu = snippetMenu{open: true, fromPicker: true, index: index,
-		name: state.snippets.list[index].Name, at: at}
-	return true
+		name: state.snippets.list[index].Name, at: gfx.Point{X: event.X, Y: event.Y}}
+	canvas.Consume()
 }
 
 func (state *State) snippetFolderMoveChoices(source string) []string {
