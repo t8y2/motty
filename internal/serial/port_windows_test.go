@@ -24,6 +24,22 @@ func TestComNumbersSortNumerically(t *testing.T) {
 	}
 }
 
+// A device name Windows reports carries the port it is on as "(COM3)", which
+// the picker already shows beside it; only that exact suffix is dropped.
+func TestAFriendlyNameDropsThePortItRepeats(t *testing.T) {
+	for _, test := range []struct{ name, want string }{
+		{"USB Serial Port (COM3)", "USB Serial Port"},
+		{"WCH USB-SERIAL Ch B (COM11)", "WCH USB-SERIAL Ch B"},
+		{"Communications Port (COM1)", "Communications Port"},
+		{"USB Serial Port", "USB Serial Port"},
+		{"Port (COMx)", "Port (COMx)"},
+	} {
+		if got := trimPortSuffix(test.name); got != test.want {
+			t.Errorf("trimPortSuffix(%q) = %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
 // A port keeps the line whoever opened it last left behind, and Windows takes
 // the frame from the DCB alone. The settings must overwrite every field they
 // name, or another program's parity silently decides how this one reads.
