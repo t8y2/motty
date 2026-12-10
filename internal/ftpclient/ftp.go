@@ -10,10 +10,10 @@
 package ftpclient
 
 import (
-	"path"
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +48,9 @@ type Config struct {
 	// it takes.
 	Timeout time.Duration
 	Dialer  Dialer
+
+	// tlsRootCAs is a test seam for loopback FTPS servers; nil uses system roots.
+	tlsRootCAs *x509.CertPool
 }
 
 const defaultTimeout = 30 * time.Second
@@ -100,8 +103,9 @@ type Client struct {
 	dataMu sync.Mutex
 	data   net.Conn
 
-	secure bool // the control connection is inside TLS
-	feat   map[string]bool
+	secure     bool // the control connection is inside TLS
+	feat       map[string]bool
+	tlsSession tls.ClientSessionCache
 }
 
 // ErrNoTime is a server's refusal to say when a name last changed.
@@ -227,7 +231,8 @@ func (client *Client) startTLS(ctx context.Context) error {
 	}
 	// The 234 goes out in the clear; the conversation is TLS from here on.
 	name := client.serverName()
-	secure := tls.Client(client.conn, &tls.Config{ServerName: name, MinVersion: tls.VersionTLS12})
+	client.tlsSession = tls.NewLRUClientSessionCache(1)
+	secure := tls.Client(client.conn, &tls.Config{ServerName: name, MinVersion: tls.VersionTLS12, ClientSessionCache: client.tlsSession, RootCAs: client.config.tlsRootCAs})
 	if err := secure.HandshakeContext(ctx); err != nil {
 		return fmt.Errorf("ftp: %w", err)
 	}
@@ -284,6 +289,14 @@ func (client *Client) closeLocked() error {
 	if client.closed.Swap(true) {
 		return nil
 	}
+	// Best-effort QUIT when idle (lock free). Do not wait: a stuck transfer holds
+	// the lock and closing the conns below unblocks it.
+	if client.mu.TryLock() {
+		_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = client.conn.Write([]byte("QUIT\r\n"))
+		_, _, _ = client.replyLocked()
+		client.mu.Unlock()
+	}
 	// Closing the data connection unblocks a transfer that is stuck reading; the
 	// session lock may be held by that transfer, so we must not wait for it.
 	client.dataMu.Lock()
@@ -293,7 +306,7 @@ func (client *Client) closeLocked() error {
 		_ = data.Close()
 	}
 	// Close the control connection too; this also unblocks any command/response
-	// wait. We skip QUIT because the session lock may be held.
+	// wait.
 	return client.conn.Close()
 }
 
@@ -307,6 +320,9 @@ func (client *Client) command(line string) (int, string, error) {
 func (client *Client) commandLocked(line string) (int, string, error) {
 	if client.closed.Load() {
 		return 0, "", net.ErrClosed
+	}
+	if strings.ContainsAny(line, "\r\n\x00") {
+		return 0, "", fmt.Errorf("ftp: command contains forbidden control byte")
 	}
 	if err := client.conn.SetDeadline(time.Now().Add(client.timeout)); err != nil {
 		return 0, "", err
@@ -401,8 +417,15 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	if client.feat["mlsd"] {
-		if entries, err := client.listFactsLocked("MLSD " + directory); err == nil {
-			return entries, nil
+		if entries, kinds, err := client.listFactsLockedRaw("MLSD " + directory); err == nil {
+			out := make([]Entry, 0, len(entries))
+			for i, entry := range entries {
+				if kinds[i] == "cdir" || kinds[i] == "pdir" {
+					continue
+				}
+				out = append(out, entry)
+			}
+			return out, nil
 		}
 	}
 	lines, err := client.listTextLocked("LIST " + directory)
@@ -424,21 +447,26 @@ func (client *Client) Stat(name string) (Entry, error) {
 	defer client.mu.Unlock()
 	base := baseName(name)
 	if client.feat["mlsd"] {
-		if entries, err := client.listFactsLocked("MLSD " + name); err == nil {
+		if entries, kinds, err := client.listFactsLockedRaw("MLSD " + name); err == nil {
 			// MLSD on a file returns that file's facts; MLSD on a directory returns
-			// its children. Only a self-matching entry identifies the target.
-			for _, entry := range entries {
-				if entry.Name == base || entry.Name == name || entry.Name == path.Clean(name) {
+			// its children (and usually cdir/pdir markers). Only cdir identifies the
+			// target directory itself; never match a child by name (a dir may contain
+			// a same-named child).
+			for i, entry := range entries {
+				if kinds[i] == "cdir" {
 					entry.Name = base
 					return entry, nil
 				}
 			}
-			if len(entries) == 1 && base == "" {
-				return entries[0], nil
-			}
 			if len(entries) > 0 {
-				// Children were listed, so the target is a directory.
-				return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
+				// No cdir: this is a directory listing (children) or an ambiguous
+				// single-entry response. Don't guess from a same-named child; fall
+				// through to SIZE/MDTM/LIST to disambiguate file-vs-directory.
+				if !(len(entries) == 1 && (base == "" || entries[0].Name == base || entries[0].Name == name)) {
+					return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
+				}
+				// Single self-named entry, no cdir: ambiguous (file stat or one-child
+				// dir listing). Fall through.
 			}
 		}
 	}
@@ -457,8 +485,13 @@ func (client *Client) Stat(name string) (Entry, error) {
 		}
 		if listed, ok := parseListLine(lines[0]); ok {
 			if listed.Name == base {
-				listed.Name = base
-				return listed, nil
+				// SIZE already failed; a same-named single entry can also be a child
+				// inside a directory (same-name child). Prefer the directory reading.
+				if listed.IsDir {
+					listed.Name = base
+					return listed, nil
+				}
+				return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 			}
 			// A single entry whose name is not the queried name means we listed the
 			// directory's contents (the entry is a child), so the target is a dir.
@@ -623,7 +656,7 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 	// connection happens after the command/reply, not before sending the command,
 	// otherwise servers that expect the command first deadlock.
 	if client.secure && code/100 == 1 {
-		secure := tls.Client(data, &tls.Config{ServerName: client.serverName(), MinVersion: tls.VersionTLS12})
+		secure := tls.Client(data, &tls.Config{ServerName: client.serverName(), MinVersion: tls.VersionTLS12, ClientSessionCache: client.tlsSession, RootCAs: client.config.tlsRootCAs})
 		if err := secure.Handshake(); err != nil {
 			_ = data.Close()
 			client.clearData(data)
@@ -639,8 +672,17 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 		}
 		data = secure
 	}
+	// An immediate 2xx means the transfer is already complete; no completion
+	// reply will follow, so Close must not wait for one.
+	if code == 226 || code == 250 {
+		return &immediateConn{Conn: data}, nil
+	}
 	return data, nil
 }
+
+// immediateConn marks a data connection whose transfer command already returned
+// a final 2xx reply, so Close must not wait for another completion reply.
+type immediateConn struct{ net.Conn }
 
 func (client *Client) clearData(data net.Conn) {
 	client.dataMu.Lock()
@@ -653,12 +695,21 @@ func (client *Client) clearData(data net.Conn) {
 // finishLocked ends a transfer: the data connection goes, and the server's
 // completion reply is read before the caller lets go of the session.
 func (client *Client) finishLocked(data net.Conn) (int, string, error) {
+	_, immediate := data.(*immediateConn)
 	err := data.Close()
+	if err != nil && isBenignTLSClose(err) {
+		err = nil
+	}
 	client.dataMu.Lock()
 	if client.data == data {
 		client.data = nil
+	} else if ic, ok := data.(*immediateConn); ok && client.data == ic.Conn {
+		client.data = nil
 	}
 	client.dataMu.Unlock()
+	if immediate {
+		return 226, "", err
+	}
 	code, text, replyErr := client.replyLockedAfterTransfer()
 	if err == nil {
 		err = replyErr
@@ -667,6 +718,12 @@ func (client *Client) finishLocked(data net.Conn) (int, string, error) {
 		err = fmt.Errorf("ftp: %s", text)
 	}
 	return code, text, err
+}
+
+// isBenignTLSClose reports a TLS close_notify write that failed because the peer
+// already closed the connection after the transfer payload was fully exchanged.
+func isBenignTLSClose(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "closeNotify alert (but connection was closed anyway)")
 }
 
 // openDataLocked asks for a passive port and dials it, through the same route
@@ -689,17 +746,13 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		if code != 227 {
 			return nil, fmt.Errorf("ftp: PASV: %s", text)
 		}
-		parsed, port, ok := passiveAddress(text)
+		_, port, ok := passiveAddress(text)
 		if !ok {
 			return nil, fmt.Errorf("ftp: damaged PASV reply %q", text)
 		}
-		// A server behind a NAT reports an address that may be unreachable, and a
-		// secure one is told to report zeroes instead (RFC 4217). The control
-		// connection's own address is the one that answered.
-		if parsed == "" || strings.HasPrefix(parsed, "0.") {
-			parsed = host
-		}
-		address = net.JoinHostPort(parsed, strconv.Itoa(port))
+		// Use the control connection's host and take only the port from PASV: a
+		// server-supplied IP can steer the client to an internal address.
+		address = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	conn, err := client.dialLocked(address)
 	if err != nil {
@@ -733,29 +786,46 @@ func (client *Client) listTextLocked(line string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer client.finishLocked(data)
-	text, err := io.ReadAll(io.LimitReader(data, 32<<20))
-	if err != nil {
-		return nil, err
+	const maxListing = 32 << 20
+	text, readErr := io.ReadAll(io.LimitReader(data, maxListing+1))
+	_, _, finishErr := client.finishLocked(data)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if finishErr != nil {
+		return nil, finishErr
+	}
+	if len(text) > maxListing {
+		return nil, fmt.Errorf("ftp: listing exceeds %d bytes", maxListing)
+	}
+	if len(text) == 0 {
+		return nil, nil
 	}
 	return strings.Split(strings.TrimRight(string(text), "\r\n"), "\n"), nil
 }
 
 func (client *Client) listFactsLocked(line string) ([]Entry, error) {
+	entries, _, err := client.listFactsLockedRaw(line)
+	return entries, err
+}
+
+func (client *Client) listFactsLockedRaw(line string) ([]Entry, []string, error) {
 	lines, err := client.listTextLocked(line)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var entries []Entry
+	var kinds []string
 	for _, text := range lines {
-		if entry, ok := parseFactLine(text); ok {
+		if entry, kind, ok := parseFactLineRaw(text); ok {
 			entries = append(entries, entry)
+			kinds = append(kinds, kind)
 		}
 	}
 	if len(entries) == 0 {
-		return nil, ErrNoTime
+		return nil, nil, ErrNoTime
 	}
-	return entries, nil
+	return entries, kinds, nil
 }
 
 // Stream is one FTP transfer. Reading or writing moves the file's bytes; closing
@@ -869,15 +939,21 @@ func baseName(name string) string {
 
 // parseFactLine reads one MLSD entry: its facts, a space, then its name.
 func parseFactLine(line string) (Entry, bool) {
+	entry, _, ok := parseFactLineRaw(line)
+	return entry, ok
+}
+
+func parseFactLineRaw(line string) (Entry, string, bool) {
 	line = strings.TrimRight(line, "\r")
 	sep := strings.Index(line, " ")
 	if sep < 0 {
-		return Entry{}, false
+		return Entry{}, "", false
 	}
 	entry := Entry{Name: line[sep+1:], Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, false
+		return Entry{}, "", false
 	}
+	kind := ""
 	for _, fact := range strings.Split(line[:sep], ";") {
 		key, value, found := strings.Cut(fact, "=")
 		if !found {
@@ -885,7 +961,8 @@ func parseFactLine(line string) (Entry, bool) {
 		}
 		switch strings.ToLower(key) {
 		case "type":
-			switch strings.ToLower(value) {
+			kind = strings.ToLower(value)
+			switch kind {
 			case "dir", "cdir", "pdir":
 				entry.IsDir, entry.Mode = true, 0o755
 			case "link", "slink":
@@ -907,7 +984,7 @@ func parseFactLine(line string) (Entry, bool) {
 			}
 		}
 	}
-	return entry, true
+	return entry, kind, true
 }
 
 // parseListLine reads one line of a LIST listing: the Unix ls form most servers

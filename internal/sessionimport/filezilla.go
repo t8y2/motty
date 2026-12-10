@@ -69,16 +69,21 @@ type fileZillaPassword struct {
 	Encoding string `xml:"encoding,attr"`
 }
 
-func (p fileZillaPassword) decoded() string {
+func (p fileZillaPassword) decoded() (string, bool) {
 	value := strings.TrimSpace(p.Value)
-	if !strings.EqualFold(strings.TrimSpace(p.Encoding), "base64") {
-		return value
+	enc := strings.TrimSpace(p.Encoding)
+	if strings.EqualFold(enc, "crypt") {
+		// Master-password-protected FileZilla export: secret is encrypted, not plaintext.
+		return "", true
+	}
+	if !strings.EqualFold(enc, "base64") {
+		return value, false
 	}
 	plain, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return string(plain)
+	return string(plain), false
 }
 
 // fileZillaTree is one Folder of the site manager, whose own name is its text.
@@ -162,7 +167,11 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 		return
 	}
 	user := strings.TrimSpace(site.User)
-	password := site.Pass.decoded()
+	password, encrypted := site.Pass.decoded()
+	if encrypted {
+		result.warn("%s: %s has a master-password-protected password; import the password manually", source, host)
+		password = ""
+	}
 	protocol, _ := strconv.Atoi(strings.TrimSpace(site.Protocol))
 	logonText := strings.TrimSpace(site.LogonType)
 	if logonText == "" {

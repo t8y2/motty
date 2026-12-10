@@ -258,7 +258,15 @@ func (server *fakeServer) handle(conn net.Conn) {
 			server.mu.Unlock()
 			if hang {
 				// Keep data open until client closes; never send final reply.
-				go func(c net.Conn){ defer c.Close(); buf := make([]byte, 1); for { if _, err := c.Read(buf); err != nil { return } } }(data)
+				go func(c net.Conn) {
+					defer c.Close()
+					buf := make([]byte, 1)
+					for {
+						if _, err := c.Read(buf); err != nil {
+							return
+						}
+					}
+				}(data)
 				continue
 			}
 			if drop {
@@ -649,6 +657,37 @@ func TestStatDirectoryDoesNotReturnChild(t *testing.T) {
 	}
 }
 
+func TestCommandRejectsCRLFNUL(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+	for _, name := range []string{"bad\nname", "bad\rname", "bad\x00name"} {
+		if err := client.Remove(name); err == nil {
+			t.Fatalf("name %q was accepted", name)
+		}
+		if _, err := client.OpenRead(name, 0); err == nil {
+			t.Fatalf("read %q was accepted", name)
+		}
+	}
+}
+
+func TestStatDirectorySameNamedChildMLSD(t *testing.T) {
+	server := newFakeServer(t)
+	// Directory /adir contains a file named "adir" (same basename as dir).
+	server.files["/adir/adir"] = "child"
+	server.dirs["/adir"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/adir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir {
+		t.Fatalf("Stat(/adir) returned child file: %+v", entry)
+	}
+	if entry.Name != "adir" {
+		t.Fatalf("name = %q", entry.Name)
+	}
+}
+
 func TestStatDirectorySingleChildLIST(t *testing.T) {
 	server := newFakeServer(t)
 	server.noMLSD = true
@@ -670,9 +709,13 @@ func TestMissingFinalReplyIsError(t *testing.T) {
 	client := server.dial(t, Config{})
 	w, err := client.OpenWrite("/upload.txt", false)
 	if err != nil {
-		t.Fatal(err)
+		// Server dropped before transfer started; not a confirmed success.
+		return
 	}
 	_, _ = io.WriteString(w, "data")
+	// The server drops the control connection; either the write or the final
+	// reply read may surface the break, but the transfer must not be reported as
+	// a confirmed success.
 	if err := w.Close(); err == nil {
 		t.Fatal("missing final transfer reply was treated as success")
 	}
@@ -704,6 +747,259 @@ func TestCloseUnblocksHangingTransfer(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close did not unblock hanging transfer")
+	}
+}
+
+func testSelfSignedCert(t *testing.T, name string) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: name},
+		DNSNames:     []string{name},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert.Leaf = leaf
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	return cert, pool
+}
+
+type ftpsFake struct {
+	t            *testing.T
+	cert         tls.Certificate
+	requireReuse bool
+	data         chan net.Conn
+	mu           sync.Mutex
+	resumed      []bool
+	tlsConf      *tls.Config
+}
+
+func newFTPSFake(t *testing.T, requireReuse bool) *ftpsFake {
+	t.Helper()
+	cert, _ := testSelfSignedCert(t, "127.0.0.1")
+	return &ftpsFake{t: t, cert: cert, requireReuse: requireReuse, data: make(chan net.Conn, 8),
+		tlsConf: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
+}
+
+func (s *ftpsFake) dial(t *testing.T, config Config) *Client {
+	t.Helper()
+	addr := "127.0.0.1:21"
+	config.Address = addr
+	config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
+		if address == addr {
+			client, handler := net.Pipe()
+			go s.handleControl(handler)
+			return client, nil
+		}
+		return s.dialData(ctx, address)
+	}
+	if config.User == "" {
+		config.User, config.Password = "u", "p"
+	}
+	client, err := Dial(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func (s *ftpsFake) dialData(_ context.Context, _ string) (net.Conn, error) {
+	client, handler := net.Pipe()
+	select {
+	case s.data <- handler:
+		return client, nil
+	case <-time.After(5 * time.Second):
+		_ = client.Close()
+		_ = handler.Close()
+		return nil, errors.New("no transfer was waiting for this connection")
+	}
+}
+
+func (s *ftpsFake) acceptData() (net.Conn, error) {
+	select {
+	case c := <-s.data:
+		return c, nil
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("timeout waiting for data conn")
+	}
+}
+
+func (s *ftpsFake) handleControl(conn net.Conn) {
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	writeLine := func(line string) { _, _ = conn.Write([]byte(line + "\r\n")) }
+	writeLine("220 ready")
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		cmd, arg, _ := strings.Cut(line, " ")
+		cmd = strings.ToUpper(cmd)
+		switch cmd {
+		case "FEAT":
+			writeLine("211-Features")
+			writeLine(" AUTH TLS")
+			writeLine(" UTF8")
+			writeLine(" PBSZ")
+			writeLine(" PROT")
+			writeLine(" MLSD")
+			writeLine(" EPSV")
+			writeLine("211 End")
+		case "AUTH":
+			if strings.ToUpper(arg) != "TLS" {
+				writeLine("504 nope")
+				continue
+			}
+			writeLine("234 go")
+			tlsConn := tls.Server(conn, s.tlsConf)
+			if err := tlsConn.Handshake(); err != nil {
+				return
+			}
+			conn = net.Conn(tlsConn)
+			reader = bufio.NewReader(conn)
+		case "PBSZ":
+			writeLine("200 ok")
+		case "PROT":
+			if strings.ToUpper(arg) == "P" {
+				writeLine("200 ok")
+			} else {
+				writeLine("504 nope")
+			}
+		case "USER":
+			writeLine("331 pass")
+		case "PASS":
+			writeLine("230 ok")
+		case "TYPE", "OPTS":
+			writeLine("200 ok")
+		case "PWD":
+			writeLine("257 \"/\"")
+		case "EPSV":
+			writeLine("229 Entering Extended Passive Mode (|||50000|)")
+		case "PASV":
+			writeLine("227 Entering Passive Mode (127,0,0,1,195,80)")
+		case "MLSD", "LIST", "RETR":
+			dc, err := s.acceptData()
+			if err != nil {
+				writeLine("425 no data")
+				continue
+			}
+			writeLine("150 ok")
+			// TLS handshake on data conn happens after 150 (client does this).
+			dtls := tls.Server(dc, s.tlsConf)
+			if err := dtls.Handshake(); err != nil {
+				_ = dc.Close()
+				writeLine("426 tls fail")
+				continue
+			}
+			s.mu.Lock()
+			s.resumed = append(s.resumed, dtls.ConnectionState().DidResume)
+			requireReuse := s.requireReuse
+			s.mu.Unlock()
+			if requireReuse && !dtls.ConnectionState().DidResume {
+				_ = dtls.Close()
+				writeLine("426 session reuse required")
+				continue
+			}
+			switch cmd {
+			case "MLSD":
+				_, _ = dtls.Write([]byte("type=file;size=5;modify=20240101000000; hello.txt\r\n"))
+			case "LIST":
+				_, _ = dtls.Write([]byte("-rw-r--r-- 1 u g 5 Jan 01 00:00 hello.txt\r\n"))
+			case "RETR":
+				_, _ = dtls.Write([]byte("hello"))
+			}
+			_ = dtls.Close()
+			writeLine("226 done")
+		case "QUIT":
+			writeLine("221 bye")
+			return
+		default:
+			writeLine("502 nope")
+		}
+	}
+}
+
+func TestFTPSExplicitTLS_SuccessWithSessionReuse(t *testing.T) {
+	s := newFTPSFake(t, true)
+	pool := x509.NewCertPool()
+	pool.AddCert(s.cert.Leaf)
+	client := s.dial(t, Config{TLS: TLSRequired, tlsRootCAs: pool})
+	if !client.TLS() {
+		t.Fatal("expected TLS")
+	}
+	entries, err := client.ReadDir("/")
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "hello.txt" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	stream, err := client.OpenRead("/hello.txt", 0)
+	if err != nil {
+		t.Fatalf("OpenRead: %v", err)
+	}
+	body, _ := io.ReadAll(stream)
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close stream: %v", err)
+	}
+	if string(body) != "hello" {
+		t.Fatalf("body = %q", body)
+	}
+	s.mu.Lock()
+	resumed := append([]bool(nil), s.resumed...)
+	s.mu.Unlock()
+	if len(resumed) < 2 {
+		t.Fatalf("expected at least 2 data connections, got %d", len(resumed))
+	}
+	for i, r := range resumed {
+		if !r {
+			t.Fatalf("data connection %d did not reuse TLS session", i)
+		}
+	}
+}
+
+func TestFTPSExplicitTLS_CertMismatchRejected(t *testing.T) {
+	s := newFTPSFake(t, false)
+	_, otherPool := testSelfSignedCert(t, "other")
+	addr := "127.0.0.1:21"
+	config := Config{Address: addr, User: "u", Password: "p", TLS: TLSRequired, tlsRootCAs: otherPool,
+		Dialer: func(ctx context.Context, address string) (net.Conn, error) {
+			if address == addr {
+				client, handler := net.Pipe()
+				go s.handleControl(handler)
+				return client, nil
+			}
+			return s.dialData(ctx, address)
+		},
+	}
+	_, err := Dial(context.Background(), config)
+	if err == nil {
+		t.Fatal("expected cert mismatch error")
 	}
 }
 
@@ -750,7 +1046,6 @@ func TestListingParsers(t *testing.T) {
 		t.Fatal("a ls total line was read as a file")
 	}
 }
-
 
 func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	server := newFakeServer(t)

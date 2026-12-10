@@ -221,6 +221,35 @@ func TestParseFileZillaDecodesBase64Passwords(t *testing.T) {
 	}
 }
 
+func TestParseFileZillaDropsCryptPasswordWithWarning(t *testing.T) {
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.72.1">
+	<Servers>
+		<Server>
+			<Host>secret.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>demo</User>
+			<Pass encoding="crypt">abc123enc</Pass>
+			<Logontype>1</Logontype>
+		</Server>
+	</Servers>
+</FileZilla3>`
+	result, err := ParseFileZilla(writeFileZilla(t, "sites.xml", content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 {
+		t.Fatalf("entries = %+v", result.Entries)
+	}
+	if result.Entries[0].Password != "" {
+		t.Fatalf("encrypted password was imported as plaintext: %q", result.Entries[0].Password)
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(result.Warnings[0], "master-password") {
+		t.Fatalf("warnings = %v", result.Warnings)
+	}
+}
+
 func TestParseFileZillaFollowsANameWhenTheSiteHasOne(t *testing.T) {
 	// A site's own name wins over the address, whichever way the file spells it.
 	for _, content := range []string{
