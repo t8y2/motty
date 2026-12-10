@@ -280,7 +280,11 @@ func validIntegrationToken(token string) bool {
 }
 
 // startScript starts the shell in $1 ("bash" or "zsh") with a private startup
-// that sources the user's own files and then reports through report.
+// that sources the user's own files and then reports through report. It ends
+// with exec so the interactive shell replaces sh as the PTY session leader:
+// otherwise sh stays as the session leader waiting on its child, defers the
+// trapped SIGHUP when the PTY closes, and leaves foreground jobs orphaned
+// (issue #2742). Both shells remove $_motty_dir themselves once initialized.
 func startScript(name, report, suffix string, forceTrap bool) string {
 	script := `if [ -n "${2-}" ]; then cd -- "$2" 2>/dev/null; fi
 _motty_umask=$(umask)
@@ -294,7 +298,9 @@ trap 'exit 143' TERM
 	if name == "bash" {
 		script += "cat > \"$_motty_dir/bashrc\" <<'MOTTY_BASH'\n" + bashIntegration(report, forceTrap) + "\nMOTTY_BASH\n" +
 			`umask "$_motty_umask"
-MOTTY_SHELL_DIR=$_motty_dir "$1" --rcfile "$_motty_dir/bashrc" -i
+MOTTY_SHELL_DIR=$_motty_dir
+export MOTTY_SHELL_DIR
+exec "$1" --rcfile "$_motty_dir/bashrc" -i
 `
 	} else {
 		script += `cat > "$_motty_dir/.zshenv" <<'MOTTY_ENV'
@@ -333,10 +339,13 @@ command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_user_zdotdir _motty_user_zdotdir_set
 MOTTY_ZSH
 umask "$_motty_umask"
-MOTTY_USER_ZDOTDIR=${ZDOTDIR-$HOME} MOTTY_USER_ZDOTDIR_SET=${ZDOTDIR+x} ZDOTDIR=$_motty_dir "$1" -l
+MOTTY_USER_ZDOTDIR=${ZDOTDIR-$HOME}
+MOTTY_USER_ZDOTDIR_SET=${ZDOTDIR+x}
+ZDOTDIR=$_motty_dir
+export MOTTY_USER_ZDOTDIR MOTTY_USER_ZDOTDIR_SET ZDOTDIR
+exec "$1" -l
 `
 	}
-	script += "_motty_status=$?\nexit \"$_motty_status\"\n"
 	script = strings.ReplaceAll(script, "__MOTTY_INPUT_TOKEN__", strings.TrimPrefix(suffix, integrationSuffix))
 	return strings.ReplaceAll(script, "__MOTTY_SUFFIX__", suffix)
 }
