@@ -96,10 +96,28 @@ async function verifySignedPayload<T>(value: string | undefined, secret: string)
  * though the string starts with a single slash.
  */
 function sanitizeReturnTo(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
-    return '/zh/contributors';
+  const fallback = '/zh/contributors';
+  // Browsers strip tab/CR/LF inside URLs, so "/\t/evil.com" would become
+  // "//evil.com". Reject control characters and verify the parsed origin.
+  // eslint-disable-next-line no-control-regex
+  if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(value, 'https://return.invalid');
+    if (parsed.origin !== 'https://return.invalid') return fallback;
+  } catch {
+    return fallback;
   }
   return value;
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
 }
 
 function parseCookies(request: Request): Record<string, string> {
@@ -112,7 +130,7 @@ function parseCookies(request: Request): Record<string, string> {
         const separator = part.indexOf('=');
         return separator < 0
           ? [part, '']
-          : [part.slice(0, separator), decodeURIComponent(part.slice(separator + 1))];
+          : [part.slice(0, separator), safeDecode(part.slice(separator + 1))];
       }),
   );
 }

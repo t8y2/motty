@@ -204,12 +204,17 @@ func ReadComposeFile(ctx context.Context, runner Runner, filePath string) (strin
 	}
 	var command string
 	if runnerSystem(runner) == "windows" {
-		escaped := strings.ReplaceAll(filePath, "'", "''")
+		escaped := escapePowerShellSingleQuoted(filePath)
 		command = encodePowerShell(`$p='` + escaped + `'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) { [Console]::Error.WriteLine('file not found'); exit 1 }; $raw=[System.IO.File]::ReadAllText($p); if ($raw.Length -gt 262145) { $raw=$raw.Substring(0,262145) }; [Console]::Write($raw)`)
 	} else {
 		// Use '"'"' rather than '\'' so wrapping the whole command in
 		// exec /bin/sh -c '...' never creates a '\'' sequence inside single
 		// quotes, which fish treats as an escaped closing quote.
+		// A backslash before a quote is an escape under fish's single quotes
+		// and would unbalance the wrapped command, so refuse it outright.
+		if strings.Contains(filePath, `\`) {
+			return "", false, fmt.Errorf("remotetools: invalid compose file path")
+		}
 		quotedPath := "'" + strings.ReplaceAll(filePath, "'", `'"'"'`) + "'"
 		command = "LC_ALL=C head -c " + strconv.Itoa(maxComposeFileBytes+1) + " -- " + quotedPath + " 2>&1"
 	}
@@ -248,4 +253,19 @@ func Renice(ctx context.Context, runner Runner, pid, nice int) error {
 		return fmt.Errorf("remotetools: niceness %d is out of range", nice)
 	}
 	return run(ctx, runner, "renice "+strconv.Itoa(nice)+" -p "+strconv.Itoa(pid)+" 2>&1")
+}
+
+// escapePowerShellSingleQuoted doubles every character PowerShell accepts as a
+// single quote inside a single-quoted string. Besides ASCII ' that includes
+// the typographic quotes U+2018, U+2019, U+201A and U+201B.
+func escapePowerShellSingleQuoted(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		switch r {
+		case '\'', '\u2018', '\u2019', '\u201a', '\u201b':
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
