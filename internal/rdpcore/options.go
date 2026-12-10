@@ -75,6 +75,16 @@ type Options struct {
 	// negotiating ECDHE, because the modern suites stay in the offer.
 	LegacyTLS bool
 
+	// StandardSecurityFallback lets a SecurityNegotiate connection accept
+	// Standard RDP Security from a server that offers nothing else. TLS and
+	// NLA are still asked for first, so a server that offers them is not
+	// downgraded. As there is no TLS certificate then, VerifyCertificate is
+	// given the server's RSA public key instead (PKIX DER) before any
+	// credential is sent, so a caller that pins it notices an attacker on the
+	// path who answers for the server. Off refuses such a server with
+	// ErrStandardSecurityOnly.
+	StandardSecurityFallback bool
+
 	// RawNTLM starts CredSSP with unwrapped NTLM tokens instead of SPNEGO
 	// tokens. TLS, NTLMv2 MIC/channel binding and CredSSP public-key
 	// verification stay in force. It is for a server whose SPNEGO support is

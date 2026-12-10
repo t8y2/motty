@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -35,6 +36,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"math/big"
 	"net"
 	"strconv"
 	"sync"
@@ -241,6 +243,9 @@ type Client struct {
 
 	// certErr is why Options.VerifyCertificate refused the server (Motty addition).
 	certErr error
+	// standardSecurity says the last negotiation selected Standard RDP
+	// Security; it is read from other goroutines (StandardSecurity).
+	standardSecurity atomic.Bool
 
 	// redirection is the Server Redirection PDU the connection being
 	// established follows (MS-RDPBCGR 2.2.13.1): read while dialing,
@@ -548,8 +553,10 @@ func (c *Client) connect() error {
 		return err
 	}
 	if c.selectedProtocol == x224.ProtocolRDP && c.opts.Security != SecurityStandard {
-		c.abandonAttempt()
-		return fmt.Errorf("%w: the server only offers standard RDP security, which is not protected against an attacker on the path", ErrNegotiationFailed)
+		if c.opts.Security != SecurityNegotiate || !c.opts.StandardSecurityFallback {
+			c.abandonAttempt()
+			return fmt.Errorf("%w: %w", ErrNegotiationFailed, ErrStandardSecurityOnly)
+		}
 	}
 	if c.selectedProtocol != x224.ProtocolRDP && c.opts.Security == SecurityStandard {
 		c.abandonAttempt()
@@ -818,10 +825,19 @@ func (c *Client) negotiateX224WithFallback() error {
 			attempt{x224.ProtocolSSL | x224.ProtocolHybrid, "TLS+NLA", 0},
 			attempt{x224.ProtocolSSL, "TLS", 0},
 		)
+		// A server set to Standard RDP Security alone may refuse a request for
+		// TLS outright (SSL_NOT_ALLOWED_BY_SERVER) instead of selecting it. A
+		// connection allowed to fall back asks it once more for that layer.
+		if c.opts.StandardSecurityFallback {
+			attempts = append(attempts, attempt{x224.ProtocolRDP, "RDP Security", 0})
+		}
 	}
 
 	var lastErr error
 	for i, a := range attempts {
+		if a.protos == x224.ProtocolRDP && c.opts.Security != SecurityStandard && !errors.Is(lastErr, ErrStandardSecurityOnly) {
+			break // the TLS attempts failed for another reason: report it
+		}
 		if i > 0 {
 			// Reconnect TCP for the retry — server closed the previous socket.
 			c.conn.Close()
@@ -850,6 +866,48 @@ func (c *Client) negotiateX224WithFallback() error {
 			slog.String("tried", a.label), slog.Any("err", err))
 	}
 	return lastErr
+}
+
+// StandardSecurity reports whether the last connection negotiated Standard
+// RDP Security, whose keys come from a server key no certificate authority
+// vouches for. It is safe to call while the client runs.
+func (c *Client) StandardSecurity() bool {
+	return c.standardSecurity.Load()
+}
+
+// verifyStandardSecurityKey hands the RSA key of a server reached by falling
+// back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
+// the caller can pin it as it pins a TLS certificate. A connection that asked
+// for Standard RDP Security itself is not asked about it.
+func (c *Client) verifyStandardSecurityKey(key sec.RSAPublicKey) error {
+	if c.opts.Security == SecurityStandard || c.opts.VerifyCertificate == nil {
+		return nil
+	}
+	// A redirection's target is asked about too: unlike a TLS target, whose
+	// certificate the redirection may name, nothing vouches for its key.
+	der, err := standardSecurityKeyDER(key)
+	if err != nil {
+		return fmt.Errorf("%w: server key: %v", ErrSecurityExchangeFailed, err)
+	}
+	if err := c.opts.VerifyCertificate(der); err != nil {
+		c.certErr = err
+		return fmt.Errorf("%w: %w", ErrCertificateRejected, err)
+	}
+	return nil
+}
+
+// standardSecurityKeyDER encodes a Standard RDP Security server key, whose
+// modulus is little-endian, as a PKIX public key.
+func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
+	modulus := make([]byte, len(key.Modulus))
+	for i, b := range key.Modulus {
+		modulus[len(modulus)-1-i] = b
+	}
+	public := &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(key.PubExp)}
+	if public.N.Sign() == 0 || public.E == 0 {
+		return nil, errors.New("empty RSA key")
+	}
+	return x509.MarshalPKIXPublicKey(public)
 }
 
 // negotiateX224 performs a single X.224 connection negotiation attempt with
@@ -898,6 +956,11 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 	}
 
 	if cc.Type == x224.TypeRDPNegFail {
+		// Both say TLS cannot be had from this server: its administrator chose
+		// the RDP security layer, or it has no certificate to offer.
+		if cc.FailureCode == x224.FailSSLNotAllowedByServer || cc.FailureCode == x224.FailSSLCertNotOnServer {
+			return fmt.Errorf("%w: %s: %w", ErrNegotiationFailed, x224.FailureReason(cc.FailureCode), ErrStandardSecurityOnly)
+		}
 		return fmt.Errorf("%w: %s", ErrNegotiationFailed, x224.FailureReason(cc.FailureCode))
 	}
 	if c.opts.Security == SecurityTLSOnly && cc.SelectedProto != x224.ProtocolSSL {
@@ -905,6 +968,7 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 	}
 
 	c.selectedProtocol = cc.SelectedProto
+	c.standardSecurity.Store(cc.SelectedProto == x224.ProtocolRDP)
 	c.extendedClientData = cc.Type == x224.TypeRDPNegRsp && cc.Flags&x224.ExtendedClientDataSupported != 0
 	c.logX224.LogAttrs(context.Background(), slog.LevelDebug, "server selected protocol",
 		slog.String("protocol", x224.ProtocolName(c.selectedProtocol)))
@@ -1836,6 +1900,13 @@ func (c *Client) securityExchange() error {
 	blob, err := sec.DecodeServerSecurityBlob(c.serverSec.RawData)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSecurityExchangeFailed, err)
+	}
+
+	// A connection that fell back to this layer has the server's key as its
+	// only identity: it is checked before the client random, and the
+	// credentials after it, are sent.
+	if err := c.verifyStandardSecurityKey(blob.Certificate.PublicKey); err != nil {
+		return err
 	}
 
 	// RSA encrypt the client random with the server's public key
@@ -2876,6 +2947,7 @@ func (c *Client) resetForReconnect() {
 	c.writeMu.Unlock()
 
 	c.selectedProtocol = 0
+	c.standardSecurity.Store(false)
 	c.tlsMinVersion = 0
 	c.tlsMaxVersion = 0
 	c.tlsHello = helloGo

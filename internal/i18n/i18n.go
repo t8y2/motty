@@ -1551,6 +1551,8 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnStandardSecurity       string
+	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string
 	ConnExportLog              string
 	ConnReconnectWaitingFmt    string

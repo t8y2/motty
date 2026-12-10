@@ -558,6 +558,12 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// AllowStandardSecurity lets an RDP connection that asks for TLS and NLA
+	// accept Standard RDP Security from a server that offers nothing else, as
+	// the Windows client does once its user agreed. A server that offers TLS
+	// is still connected with TLS. The backend reports a session that fell
+	// back as not encrypted.
+	AllowStandardSecurity bool
 	// TLSOnly makes an RDP connection use TLS without CredSSP.
 	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
