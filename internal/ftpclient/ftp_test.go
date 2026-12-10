@@ -359,6 +359,12 @@ func (server *fakeServer) listing(directory string, facts bool) string {
 	}
 	sort.Strings(names)
 	builder := &strings.Builder{}
+	if facts && server.dirs[directory] {
+		// Real servers emit cdir/pdir; cdir identifies the directory itself (Stat),
+		// and neither marker is a child entry (ReadDir).
+		fmt.Fprintf(builder, "type=cdir;modify=20240203040506; .\r\n")
+		fmt.Fprintf(builder, "type=pdir;modify=20240203040506; ..\r\n")
+	}
 	for _, name := range names {
 		isDir := server.dirs[name]
 		size := len(server.files[name])
@@ -670,6 +676,78 @@ func TestCommandRejectsCRLFNUL(t *testing.T) {
 	}
 }
 
+func TestReadDirFiltersMLSDMarkers(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+	entries, err := client.ReadDir("/in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name != "deep.txt" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	for _, e := range entries {
+		if e.Name == "." || e.Name == ".." {
+			t.Fatalf("marker leaked into ReadDir: %+v", e)
+		}
+	}
+}
+
+func TestStatEmptyDirMLSDCdir(t *testing.T) {
+	server := newFakeServer(t)
+	server.dirs["/empty"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("Stat(/empty) = %+v", entry)
+	}
+	entries, err := client.ReadDir("/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("empty dir ReadDir = %+v", entries)
+	}
+}
+
+func TestStatRootMLSDCdir(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir {
+		t.Fatalf("Stat(/) = %+v", entry)
+	}
+}
+
+func TestStatDirWithCdirAndSameNamedChild(t *testing.T) {
+	server := newFakeServer(t)
+	// /adir contains a regular file named "adir" AND the listing includes cdir.
+	// cdir must win (identifies the directory), child must not leak as Stat result.
+	server.files["/adir/adir"] = "child"
+	server.dirs["/adir"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/adir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir || entry.Name != "adir" {
+		t.Fatalf("Stat(/adir) = %+v", entry)
+	}
+	// The same-named child is a real entry in ReadDir.
+	entries, err := client.ReadDir("/adir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name != "adir" || entries[0].IsDir {
+		t.Fatalf("ReadDir(/adir) = %+v", entries)
+	}
+}
 func TestStatDirectorySameNamedChildMLSD(t *testing.T) {
 	server := newFakeServer(t)
 	// Directory /adir contains a file named "adir" (same basename as dir).
