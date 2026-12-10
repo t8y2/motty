@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -34,7 +35,8 @@ func ExecutablePath(kind, path string) (string, error) {
 		return "", errors.New("cli: unsupported_provider")
 	}
 	path = strings.TrimSpace(path)
-	if path == "" {
+	auto := path == ""
+	if auto {
 		path = a.program
 	}
 	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
@@ -44,28 +46,60 @@ func ExecutablePath(kind, path string) (string, error) {
 		}
 		path = filepath.Join(home, path[2:])
 	}
-	resolved, err := exec.LookPath(path)
-	if err != nil && !strings.ContainsAny(path, `/\`) {
+	// Cursor installs both `agent` (primary) and `cursor-agent` (legacy)
+	// symlinks; a partial or older install may expose only one, so automatic
+	// lookup tries both names before giving up.
+	names := []string{path}
+	if auto && kind == store.KindCursorCLI {
+		names = []string{"cursor-agent", "agent"}
+	}
+	for _, name := range names {
+		if resolved, ok := locateExecutable(kind, name); ok {
+			return resolved, nil
+		}
+	}
+	return "", errors.New("cli: not_installed")
+}
+
+// locateExecutable searches the process PATH and the application's own lookup
+// directories for one program name, returning its absolute path. A bare name
+// that no directory holds still falls back to Cursor's versioned binary, whose
+// bin symlink can be missing.
+func locateExecutable(kind, name string) (string, bool) {
+	resolved, err := exec.LookPath(name)
+	if err != nil && !strings.ContainsAny(name, `/\`) {
 		home, _ := os.UserHomeDir()
 		dirs := []string{filepath.Join(home, ".qoder", "entry"), filepath.Join(home, ".qoder", "bin"), filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin"}
 		if kind == store.KindPiCLI {
 			dirs = append(dirs, filepath.Join(home, ".pi", "agent", "bin"))
 		}
+		if kind == store.KindCursorCLI {
+			dirs = append(dirs, filepath.Join(home, ".cursor", "bin"))
+		}
 		for _, dir := range dirs {
-			if candidate, e := exec.LookPath(filepath.Join(dir, path)); e == nil {
+			if candidate, e := exec.LookPath(filepath.Join(dir, name)); e == nil {
 				resolved, err = candidate, nil
 				break
 			}
 		}
 	}
-	if err != nil {
-		return "", errors.New("cli: not_installed")
+	if err != nil && kind == store.KindCursorCLI && !strings.ContainsAny(name, `/\`) {
+		if home, e := os.UserHomeDir(); e == nil {
+			matches, _ := filepath.Glob(filepath.Join(home, ".local", "share", "cursor-agent", "versions", "*", name))
+			if len(matches) > 0 {
+				sort.Strings(matches)
+				resolved, err = matches[len(matches)-1], nil
+			}
+		}
 	}
-	resolved, err = filepath.Abs(resolved)
 	if err != nil {
-		return "", errors.New("cli: invalid_path")
+		return "", false
 	}
-	return resolved, nil
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", false
+	}
+	return abs, true
 }
 
 func resolve(kind, path string) (command, error) {
