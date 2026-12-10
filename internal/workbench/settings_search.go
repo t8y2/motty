@@ -189,6 +189,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
+	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
@@ -201,6 +202,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
+	}
+	if state.options.DefaultSchemeRoute != nil {
+		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
 	}
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
@@ -252,6 +256,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
@@ -269,9 +274,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
-	row(settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBashHint)
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
+	if state.containerShellMode == containerShellCustom {
+		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
+	}
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
@@ -364,6 +372,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.sftpDownloadDirectory != "" {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
+	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)

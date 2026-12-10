@@ -48,6 +48,31 @@ func TestWorkspaceInlineSaveRollbackAndIsolation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceInlineEditOnSecondCopyOfAnSSHHost(t *testing.T) {
+	state := templateManagementState(t, 1)
+	template := &state.templates[0]
+	host := template.HostIDs[0]
+	template.HostIDs = []string{host, host}
+	template.Layout = DefaultWorkspaceLayout(2)
+	template.setPaneCommands([]WorkspaceCommand{{Command: "tail -f api.log"}, {Command: "tail -f worker.log"}})
+	state.Click(hitWorkspaceInlineEdit.At(1))
+	if got := state.workspaceCommandEdit.editor.String(); got != "tail -f worker.log" {
+		t.Fatalf("second pane opened command %q", got)
+	}
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	second := panelHit(t, canvas, hitWorkspaceTemplateCards.At(1))
+	field := panelHit(t, canvas, hitWorkspaceInlineField)
+	if field.Bounds.X < second.Bounds.X || field.Bounds.X >= second.Bounds.X+second.Bounds.Width {
+		t.Fatal("editor was painted outside the second pane")
+	}
+	state.workspaceCommandEdit.editor = *text.NewEditor("tail -f jobs.log")
+	state.Click(hitWorkspaceInlineSave)
+	got := state.templates[0].paneCommands()
+	if got[0].Command != "tail -f api.log" || got[1].Command != "tail -f jobs.log" {
+		t.Fatalf("commands after editing the second pane: %+v", got)
+	}
+}
+
 func TestWorkspaceInlineMissingTargetAndOutsideClick(t *testing.T) {
 	state := templateManagementState(t, 1)
 	id := state.templates[0].HostIDs[0]

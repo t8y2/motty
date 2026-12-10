@@ -215,6 +215,45 @@ func TestNothingIsRecordedOnTheAlternateScreen(t *testing.T) {
 	s.wantNothing()
 }
 
+func TestTypingAfterExitingAlternateScreenWithoutEnterIsSuggestableAndRecorded(t *testing.T) {
+	s := newShell(t, 80)
+	s.prompt("$ ")
+	s.typeEchoed("git log")
+	s.wantRecorded("git log")
+
+	// Pager (such as less for git log) enters alternate screen; user navigates
+	// and quits with 'q' without pressing Enter.
+	s.out("\x1b[?1049hcommit 123456\r\n:")
+	s.now += time.Second
+	s.send("j")
+	s.send("q")
+	s.out("\x1b[?1049l")
+
+	// Back on the primary screen at a fresh shell prompt.
+	s.prompt("$ ")
+	s.typeEchoed("git s")
+	if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git s" {
+		t.Fatalf("after alt-screen exit, LineAllowingSuggestion() = %q, %v; want %q, true", line, ok, "git s")
+	}
+	if line, ok := s.rec.Line(TermScreen{s.screen}); !ok || line != "git s" {
+		t.Fatalf("after alt-screen exit, Line() = %q, %v; want %q, true", line, ok, "git s")
+	}
+	s.typeEchoed("tatus")
+	s.wantRecorded("git status")
+
+	// UnknownInput on the alternate screen must not poison the next primary line either.
+	s.out("\x1b[?1049h")
+	s.now += time.Second
+	s.rec.UnknownInput(TermScreen{s.screen}, s.now)
+	s.out("\x1b[?1049l")
+	s.prompt("$ ")
+	s.typeEchoed("ls")
+	if line, ok := s.rec.Line(TermScreen{s.screen}); !ok || line != "ls" {
+		t.Fatalf("after alt-screen UnknownInput, Line() = %q, %v; want %q, true", line, ok, "ls")
+	}
+	s.wantRecorded("ls")
+}
+
 func TestALongCommandIsJoinedAcrossWrappedRows(t *testing.T) {
 	s := newShell(t, 20)
 	s.prompt("$ ")

@@ -822,6 +822,9 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 						deleteWaits = !local && w.view.deletingRemote()
 					}
 					blocked := w.view.archiveBlocksAction(sftpWindowActionIDs[action.index], protected)
+					if !local && sftpWindowActionIDs[action.index] == hitSFTPEditExternal {
+						blocked = blocked || !w.owner.externalEditReady()
+					}
 					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || w.view.busy && !local || local && w.view.localBusy || !local && !w.connected() || deleteWaits || blocked, style)
 				}
 			})
@@ -961,6 +964,9 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				item.Disabled = item.Disabled || w.browse.pending != nil || w.pendingLocal != "" || w.activeLocal && w.view.localBusy || w.owner.revealBusy
 			} else if action != hitSFTPProperties {
 				item.Disabled = w.view.archiveBlocksAction(action, protected) || w.browse.pending != nil || w.pendingLocal != "" || w.activeLocal && w.view.localBusy || !w.activeLocal && (!w.connected() || w.view.busy)
+				if action == hitSFTPEditExternal && !w.activeLocal {
+					item.Disabled = item.Disabled || !w.owner.externalEditReady()
+				}
 			}
 		}
 	}

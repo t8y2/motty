@@ -25,8 +25,8 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -59,6 +59,7 @@ var (
 		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
+		"output_log_timestamp",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
@@ -79,7 +80,7 @@ var (
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
 		"sftp_default_sort",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
-		"terminal_receive_quiet", "sftp_download_by_host_date",
+		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",
 	}}
 )

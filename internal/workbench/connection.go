@@ -400,6 +400,16 @@ type Options struct {
 	// custom URL scheme, to list only the editors that are installed. Nil uses
 	// app.SchemeHandlerAvailable.
 	SchemeHandlerAvailable func(scheme string) (bool, error)
+	// DefaultSchemeRoute reports which application handles a custom URL scheme,
+	// so the jms:// setting can say whether links open here or elsewhere. Nil
+	// uses app.DefaultSchemeRoute.
+	DefaultSchemeRoute func(scheme string) (app.SchemeRoute, error)
+	// ClaimSchemeHandler makes Motty the handler for a custom URL scheme. Nil
+	// uses app.ClaimSchemeHandler.
+	ClaimSchemeHandler func(scheme string) error
+	// ReleaseSchemeHandler puts back the handler a custom URL scheme had before
+	// Motty claimed it. Nil uses app.ReleaseSchemeHandler.
+	ReleaseSchemeHandler func(scheme, previous string) error
 	// FileIcon returns the system's icon for a local file or folder at the given
 	// pixel size, as the file panel shows an application bundle with its own icon.
 	// Nil uses app.FileIcon.
@@ -588,6 +598,15 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SchemeHandlerAvailable == nil {
 		options.SchemeHandlerAvailable = app.SchemeHandlerAvailable
+	}
+	if options.DefaultSchemeRoute == nil {
+		options.DefaultSchemeRoute = app.DefaultSchemeRoute
+	}
+	if options.ClaimSchemeHandler == nil {
+		options.ClaimSchemeHandler = app.ClaimSchemeHandler
+	}
+	if options.ReleaseSchemeHandler == nil {
+		options.ReleaseSchemeHandler = app.ReleaseSchemeHandler
 	}
 	if options.PreferredLanguages == nil {
 		options.PreferredLanguages = app.PreferredLanguages
@@ -994,6 +1013,7 @@ func (state *State) connectionEnv(notify func()) connectEnv {
 		Notify:                  notify,
 		ProxyLocked:             errors.New(state.messages.Tools.ProxyPasswordLocked),
 		ProxyCommandUnconfirmed: errors.New(state.messages.Tools.ProxyCommandUnconfirmed),
+		ProxyProfileUnconfirmed: errors.New(state.messages.ProxyProfiles.CommandUnconfirmed),
 	}
 	if state.secrets.vault != nil {
 		env.Passwords = state.secrets.vault
@@ -1394,6 +1414,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		} else {
 			state.openShell(session)
 		}
+		if previousPhase != sshconn.PhaseConnected {
+			state.muxConnected(session)
+		}
 	}
 	state.describe(session)
 
@@ -1641,7 +1664,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	if session.reconnectPending {
 		t.say(sgrMuted, fmt.Sprintf(m.ConnReconnectWaitingFmt, session.reconnectAttempt, clockText(int64(reconnectDelay(session.reconnectAttempt)/time.Second))))
 	} else {
-		t.say(sgrMuted, m.SessionReconnectHint)
+		t.say(sgrMuted, state.endedHint(session))
 	}
 }
 

@@ -717,6 +717,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsNumberDuplicateTabs:
+		state.numberDuplicateTabs = !state.numberDuplicateTabs
+		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
 		changed = true
@@ -724,6 +727,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.backgroundOutputAlerts = !state.backgroundOutputAlerts
 		state.clearOutputAlerts()
 		changed = true
+	case hitSettingsJMSHandlerToggle:
+		changed = state.toggleJMSHandler()
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
@@ -958,6 +963,7 @@ var (
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
 	settingsGutterChoices          = [...]terminalGutter{gutterOff, gutterNumbers, gutterTime, gutterBoth}
+	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
@@ -1010,6 +1016,16 @@ func (state *State) settingsGutterLabel(gutter terminalGutter) string {
 		return m.GutterBoth
 	}
 	return m.GutterOff
+}
+
+func (state *State) settingsOutputLogTimeLabel(format outputLogTimeFormat) string {
+	switch format {
+	case outputLogTimeSeconds:
+		return state.messages.Tools.OutputLogSeconds
+	case outputLogTimeMilliseconds:
+		return state.messages.Tools.OutputLogMilliseconds
+	}
+	return state.messages.Tools.GutterOff
 }
 
 func (state *State) settingsIntenseLabel(style terminalIntense) string {
@@ -1181,6 +1197,104 @@ func (state *State) sshDefaultUsernameInput(input *app.TextInput) *app.TextInput
 func (state *State) saveDefaultSSHUsername(value string) {
 	if username := strings.TrimSpace(value); username != state.defaultSSHUsername {
 		state.defaultSSHUsername = username
+		state.save()
+	}
+}
+
+type containerShellMode uint8
+
+const (
+	containerShellAuto containerShellMode = iota
+	containerShellSh
+	containerShellBash
+	containerShellAsh
+	containerShellZsh
+	containerShellCustom
+)
+
+var settingsContainerShellChoices = [...]containerShellMode{
+	containerShellAuto,
+	containerShellSh,
+	containerShellBash,
+	containerShellAsh,
+	containerShellZsh,
+	containerShellCustom,
+}
+
+func (mode containerShellMode) String() string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return "custom"
+	default:
+		return ""
+	}
+}
+
+func parseContainerShellMode(value string, legacyPreferBash bool) containerShellMode {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "sh":
+		return containerShellSh
+	case "bash":
+		return containerShellBash
+	case "ash":
+		return containerShellAsh
+	case "zsh":
+		return containerShellZsh
+	case "custom":
+		return containerShellCustom
+	case "", "auto":
+		if legacyPreferBash {
+			return containerShellBash
+		}
+		return containerShellAuto
+	default:
+		return containerShellAuto
+	}
+}
+
+func (state *State) settingsContainerShellLabel(mode containerShellMode) string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return state.messages.Tools.ContainerShellCustom
+	default:
+		return state.messages.Tools.ContainerShellAuto
+	}
+}
+
+func (state *State) containerShellCommandInput(input *app.TextInput) *app.TextInput {
+	editor := input.Editor
+	tracked := *input
+	tracked.Editor = nil
+	tracked.State = app.TextStateOf(editor)
+	tracked.OnEvent = func(event app.TextEvent) (app.TextState, error) {
+		event.Apply(editor)
+		if !editor.CompositionActive() {
+			state.saveContainerShellCommand(editor.String())
+		}
+		return app.TextStateOf(editor), nil
+	}
+	return &tracked
+}
+
+func (state *State) saveContainerShellCommand(value string) {
+	if cmd := strings.TrimSpace(value); cmd != state.containerShellCommand {
+		state.containerShellCommand = cmd
 		state.save()
 	}
 }

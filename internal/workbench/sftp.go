@@ -768,7 +768,7 @@ func (state *State) toggleSFTPSidebarSort(folder *sftpFolder, column int) {
 		folder.sortChosen = true
 	}
 	folder.sortRows(folder.sortOrder)
-	folder.scrollOffset = float32(folder.first) * sftpRowHeight
+	folder.resetSFTPListToTop()
 }
 
 func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
@@ -2060,7 +2060,21 @@ func safeSFTPName(name string) bool {
 // queueRemoteCopies copies entries from source's folder sourceDir into dest's
 // folder targetDir without routing them through this computer's disk. The batch
 // is one transfer: one source subsystem and one card in the transfer center.
+// When the two servers can reach each other with the user's own agent, the
+// copy is handed to them entirely (see queueDirectCopies) and this computer
+// only watches; a copy that cannot run that way streams through it instead.
 func (state *State) queueRemoteCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) (queued, rejected int) {
+	if state.queueDirectCopies(dest, source, sourceDir, targetDir, entries) {
+		return len(entries), 0
+	}
+	return state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+}
+
+// queueStreamedCopies is the relayed route: this computer reads from one
+// server and writes to the other, in memory, without touching either disk. A
+// failed server-run copy falls back straight into it, never into the direct
+// attempt again.
+func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) (queued, rejected int) {
 	if dest == nil || dest.worker == nil || source.open == nil ||
 		sourceDir == "" || targetDir == "" || dest.busy {
 		return 0, len(entries)
@@ -2113,6 +2127,7 @@ func (state *State) queueRemoteCopies(dest *sftpView, source remoteCopySource, s
 // releaseRemoteCopySource lets go of the source view of a copy that settled.
 // A source window closed while the copy ran releases its connection now.
 func (state *State) releaseRemoteCopySource(dest *sftpView, id uint64) {
+	delete(state.directCopies, directCopyKey{dest, id})
 	origin, ok := dest.remoteCopies[id]
 	if !ok || origin.source == nil {
 		return

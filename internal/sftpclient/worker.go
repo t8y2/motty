@@ -101,6 +101,10 @@ const (
 	// server. The source is read through its own subsystem opener; the data
 	// never goes through this computer's disk.
 	OperationRemoteCopy
+	// OperationDirectCopy is a server-to-server copy the servers run between
+	// themselves, so not even the bytes travel over this computer. The work of
+	// one runs in the workbench-provided DirectJob.Run of the request.
+	OperationDirectCopy
 	// OperationChmodSelection changes permissions on selected paths, and can
 	// also walk every folder below a selected directory.
 	OperationChmodSelection
@@ -333,6 +337,8 @@ type request struct {
 	copySource  RemoteSource
 	copySources []string
 	copyRoot    string
+	// direct is the server-run job of an OperationDirectCopy request.
+	direct DirectJob
 	// removalEpoch is the worker's removal epoch when a removal was asked
 	// for; CancelRemovals moves the epoch on and so stops it.
 	removalEpoch uint64
@@ -832,7 +838,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
-	case OperationRemoteCopy:
+	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
@@ -1120,11 +1126,14 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 }
 
 // Pause holds a transfer back: one that has not started stays where it is, one
-// that is running stops moving data and keeps its files open.
+// that is running stops moving data and keeps its files open. A server-run
+// direct copy cannot be paused: the transfer lives on another machine once it
+// starts, so the job offers no pause rather than one that only changes the
+// label while the copy goes on.
 func (worker *Worker) Pause(id uint64) bool {
 	worker.mu.Lock()
 	record := worker.transferLocked(id)
-	if record == nil || record.settled || record.paused ||
+	if record == nil || record.settled || record.paused || record.snapshot.Operation == OperationDirectCopy ||
 		(record.snapshot.State != TransferQueued && record.snapshot.State != TransferRunning) {
 		worker.mu.Unlock()
 		return false
@@ -1769,6 +1778,11 @@ func (worker *Worker) execute(next request) Result {
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
+		result.Path = next.destination
+	case OperationDirectCopy:
+		// The job runs between the two servers; this worker's subsystem is
+		// not opened for it, only kept for the listings that show the result.
+		result.Files, result.Bytes, result.Err = worker.directCopy(next, generation)
 		result.Path = next.destination
 	case OperationCreateDirectory:
 		if next.recursive {
@@ -3513,7 +3527,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			}
 		}
 	}
-	if err := worker.commitUpload(&finalizeTimer, client, generation, transferID, partial, remotePath, finalExists, finalInfo, commitProof{size: written, modTime: committedTime}); err != nil {
+	if err := worker.commitUpload(&finalizeTimer, client, generation, transferID, partial, remotePath, finalExists, commitProof{size: written, modTime: committedTime}); err != nil {
 		return written, resumed, err
 	}
 	return written, resumed, nil
@@ -3845,21 +3859,37 @@ func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, trans
 // can execute the rename and lose or hold back the reply; the bytes are then
 // on the server under the final name while a bare deadline would record the
 // upload as failed. When the request misses its deadline the upload waits one
-// short grace for the late reply, then asks the directory itself. Only a
-// commit that cannot be proven is a failure: the final name must hold a
-// regular file of exactly the uploaded size, the partial must be gone, and a
-// replacement must differ from what the name held before, so a rename that
-// never ran or never took cannot be mistaken for one that did.
-func (worker *Worker) commitUpload(shared **time.Timer, client transferRemote, generation, transferID uint64, partial, final string, finalExists bool, previous os.FileInfo, proof commitProof) error {
+// short grace for the late reply, then asks the directory itself. A rename
+// answered with "no such file" is asked the same question before it is
+// believed: a gateway that replays a rename whose reply it lost gets that
+// error for the copy the first execution already moved onto the final name,
+// and hands it back as the answer. Only a commit that cannot be proven is a
+// failure: the final name must hold a regular file of exactly the uploaded
+// size, the partial must be gone, and a replacement must carry the time
+// preserved onto the partial. The rename is the only step that removes the
+// partial, so a rename that never ran leaves it behind and cannot be mistaken
+// for one that did, while a replacement whose final name still looks exactly
+// as before is still proven by the consumed partial.
+func (worker *Worker) commitUpload(shared **time.Timer, client transferRemote, generation, transferID uint64, partial, final string, finalExists bool, proof commitProof) error {
 	timeout := worker.finalizeWindow()
+	confirm := func() bool {
+		grace := worker.commitGrace
+		if grace <= 0 {
+			grace = uploadCommitGrace
+		}
+		return worker.confirmRemoteCommit(client, partial, final, finalExists, proof, grace)
+	}
 	done := make(chan error, 1)
 	go func() { done <- commitRemote(client, partial, final, finalExists) }()
 	select {
 	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("sftp rename: %w", err)
+		if err == nil {
+			return nil
 		}
-		return nil
+		if errors.Is(err, os.ErrNotExist) && confirm() {
+			return nil
+		}
+		return fmt.Errorf("sftp rename: %w", err)
 	case <-armFinalizeTimer(shared, timeout).C:
 	}
 	// The deadline passed with the commit still unanswered. A late reply is
@@ -3870,15 +3900,20 @@ func (worker *Worker) commitUpload(shared **time.Timer, client transferRemote, g
 	}
 	select {
 	case late := <-done:
-		if late != nil {
-			// The server answered with a refusal: nothing was committed and
-			// the subsystem is healthy, exactly as for any answered error.
-			return fmt.Errorf("sftp rename: %w", late)
+		if late == nil {
+			return nil
 		}
-		return nil
+		if errors.Is(late, os.ErrNotExist) && confirm() {
+			// The replayed rename's "no such file" says the copy is gone
+			// because the commit already consumed it, not that it never ran.
+			return nil
+		}
+		// Any other refusal means nothing was committed and the subsystem
+		// is healthy, exactly as for any answered error.
+		return fmt.Errorf("sftp rename: %w", late)
 	case <-time.After(grace):
 	}
-	if worker.confirmRemoteCommit(client, partial, final, finalExists, previous, proof, grace) {
+	if confirm() {
 		// The commit landed even though its reply did not. The request that
 		// is still unanswered keeps waiting on the subsystem like any other
 		// orphaned response and ends with it; the connection itself answered
@@ -3899,11 +3934,15 @@ type commitProof struct {
 
 // confirmRemoteCommit checks the directory for the outcome of a commit whose
 // reply was lost: the final name must hold a regular file of exactly the
-// uploaded size and the partial must be gone. For a replacement, a final file
-// that still carries the pre-upload size and time proves nothing, so it is not
-// confirmed. Each query is bounded; a subsystem that stopped answering never
+// uploaded size, a replacement must carry the time preserved onto the
+// partial, and the partial must be gone. The partial is the decisive
+// witness: only the rename under test consumes it, so its absence proves the
+// commit ran even when the final name cannot be told apart from what it held
+// before — replacing an identical file with its time preserved leaves exactly
+// that ambiguity, and rejecting it would report an upload that did commit as
+// failed. Each query is bounded; a subsystem that stopped answering never
 // confirms a commit.
-func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final string, finalExists bool, previous os.FileInfo, proof commitProof, window time.Duration) bool {
+func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final string, finalExists bool, proof commitProof, window time.Duration) bool {
 	query := func(action func() error) bool {
 		done := make(chan error, 1)
 		go func() { done <- action() }()
@@ -3926,18 +3965,6 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 	if !exists || !info.Mode().IsRegular() || info.Size() != proof.size {
 		return false
 	}
-	if finalExists && !proof.modTime.IsZero() && info.ModTime().Unix() != proof.modTime.Unix() {
-		// A replacement carries the time the partial was given; SFTP v3
-		// times have one-second resolution. A file of the right size with
-		// another time was written by someone else.
-		return false
-	}
-	if finalExists && previous != nil && previous.Size() == info.Size() && previous.ModTime().Equal(info.ModTime()) {
-		// The name still holds what it held before the upload. Whatever
-		// happened to the partial, the commit cannot be told apart from
-		// nothing having happened.
-		return false
-	}
 	var partialExists bool
 	if !query(func() error {
 		var err error
@@ -3946,7 +3973,19 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 	}) {
 		return false
 	}
-	return !partialExists
+	if partialExists {
+		// The rename never consumed it, so nothing was committed no matter
+		// what the final name shows.
+		return false
+	}
+	if finalExists && !proof.modTime.IsZero() && info.ModTime().Unix() != proof.modTime.Unix() {
+		// The consumed partial says the commit ran, yet the final file does
+		// not carry the time it was given; someone else wrote that name
+		// afterwards and the upload cannot vouch for its content. SFTP v3
+		// times have one-second resolution.
+		return false
+	}
+	return true
 }
 
 func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {

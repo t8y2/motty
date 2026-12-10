@@ -861,6 +861,50 @@ func TestRightClickPastesOnlyWhenChosenAndShiftKeepsTheMenu(t *testing.T) {
 	}
 }
 
+// A program that tracks the mouse (vim, tmux) used to receive the right button
+// instead of the terminal's "Right-click to paste" action, so the setting worked
+// in nano but did nothing there. The paste must win over mouse reporting.
+func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = true
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	if session.term.screen.Modes().Mouse == term.MouseOff {
+		t.Fatal("the fixture did not turn on mouse reporting")
+	}
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	if result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	}); !result.Handled {
+		t.Fatalf("right click was not handled: %+v", result)
+	}
+	if got := shell.typed(); got != "ls -la" {
+		t.Fatalf("right click in a mouse-tracking program sent %q, want the paste %q", got, "ls -la")
+	}
+}
+
+// With the setting off, the press still belongs to a program that asked for the
+// mouse, so it is reported rather than pasted.
+func TestRightClickReportsToTheProgramWhenPasteIsOff(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = false
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	})
+	if got := shell.typed(); got == "ls -la" || !strings.Contains(got, "\x1b[<") {
+		t.Fatalf("right click with paste off sent %q, want a mouse report", got)
+	}
+}
+
 func TestRightClickCopiesTheSelectionAndTheNextOnePastes(t *testing.T) {
 	state, session, geometry := selectionState()
 	shell := &fakeShell{done: make(chan struct{})}

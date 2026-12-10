@@ -220,6 +220,8 @@ type Messages struct {
 	WorkspaceDraftPreviewEmpty            string
 	WorkspaceDraftTemporaryHint           string
 	WorkspaceDraftFixedHint               string
+	WorkspaceDraftDuplicateFmt            string
+	WorkspaceDraftPaneFmt                 string
 	WorkspaceDraftRemoveFmt               string
 	WorkspaceHeaderBack                   string
 	WorkspaceHeaderConnectionFmt          string
@@ -321,6 +323,8 @@ type Messages struct {
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
+	SettingsNumberDuplicateTabs            string
+	SettingsNumberDuplicateTabsDescription string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -816,9 +820,8 @@ type Messages struct {
 	SSHBrowserChromium          string
 	SSHBrowserChosenNotFoundFmt string
 
-	// TabLockedHint is the tab's accessible description while it is protected.
-	TabLockedHint                 string
 	CloseLockedTabTitle           string
+	TabLockedHint                 string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string
@@ -896,6 +899,16 @@ type Messages struct {
 	SessionRestoredBody   string
 	SessionReconnect      string
 	SessionReconnectHint  string
+	// SessionReconnectHintFmt takes the key that closes the tab, so the ended
+	// screen names the platform's own shortcut instead of asking the reader to
+	// remember it.
+	SessionReconnectHintFmt string
+	// SessionCommandEndedHint and SessionCommandEndedHintFmt replace the
+	// reconnect hint in a tab that ran one command on a borrowed connection:
+	// such a tab never dials again, so offering Enter would leave the key
+	// doing nothing. The Fmt form takes the key that closes the tab.
+	SessionCommandEndedHint    string
+	SessionCommandEndedHintFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.
@@ -1342,21 +1355,24 @@ type Messages struct {
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
 	// up, and SFTPDedicatedCanceled says the user stopped it.
-	SFTPDedicatedConnecting     string
-	SFTPDedicatedFailedFmt      string
-	SFTPDedicatedCanceled       string
-	SFTPItemsFmt                string
-	SCPItemsFmt                 string
-	SFTPDownloadedFmt           string
-	SFTPUploadTitle             string
-	SFTPUploadCanceled          string
-	SFTPUploadedFmt             string
-	SFTPCopiedFmt               string
-	SFTPCopiedCountFmt          string
-	SFTPUploadDirectoryTitle    string
-	SFTPDownloadDirectoryTitle  string
-	SFTPTransferQueue           string
-	SFTPQueuedFmt               string
+	SFTPDedicatedConnecting    string
+	SFTPDedicatedFailedFmt     string
+	SFTPDedicatedCanceled      string
+	SFTPItemsFmt               string
+	SCPItemsFmt                string
+	SFTPDownloadedFmt          string
+	SFTPUploadTitle            string
+	SFTPUploadCanceled         string
+	SFTPUploadedFmt            string
+	SFTPCopiedFmt              string
+	SFTPCopiedCountFmt         string
+	SFTPUploadDirectoryTitle   string
+	SFTPDownloadDirectoryTitle string
+	SFTPTransferQueue          string
+	SFTPQueuedFmt              string
+	// SFTPDirectFallback is the panel status when a server-run copy failed
+	// before moving bytes and the streamed route took it over.
+	SFTPDirectFallback          string
 	SFTPProgressFmt             string
 	SFTPTransferDoneFmt         string
 	SFTPTransferFailedFmt       string

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -50,6 +51,12 @@ type aiExec struct {
 	countedSubmit bool
 	inputSeq      uint64
 	startErr      error
+	// awaitingInput is set while the command sits at an interactive account
+	// prompt (a sudo/su/ssh password question) that only the user can answer.
+	// The deadline must not interrupt it: the prompt is there for a person, and
+	// Ctrl-C would erase the question before they can type. Written on the
+	// window thread after output, read by the waiting goroutine.
+	awaitingInput atomic.Bool
 }
 
 const (
@@ -1395,13 +1402,23 @@ func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-cha
 			return finish(gate.ExecResult{TimedOut: true})
 		}
 	}
-	select {
-	case r := <-exec.done:
-		return finish(r)
-	case <-timer.C:
-		return abort()
-	case <-cancel:
-		return abort()
+	for {
+		select {
+		case r := <-exec.done:
+			return finish(r)
+		case <-timer.C:
+			// A command waiting for the user to type an account password is not
+			// a hung command: the deadline must not interrupt it, or the prompt
+			// the user is answering is erased under them. Give it another full
+			// window and keep waiting while the prompt is still on screen.
+			if exec.awaitingInput.Load() {
+				timer.Reset(timeout)
+				continue
+			}
+			return abort()
+		case <-cancel:
+			return abort()
+		}
 	}
 }
 
