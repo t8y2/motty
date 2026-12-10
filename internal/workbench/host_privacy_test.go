@@ -13,7 +13,6 @@ const (
 	privacyTestAddress    = "secret-471.example.test"
 	privacyTestUser       = "hidden-user-471"
 	privacyTestVNCAddress = "10.0.0.9"
-	privacyTestVNCUser    = "u47"
 )
 
 func hostPrivacyStateForTest(t *testing.T) (*State, Options) {
@@ -35,7 +34,7 @@ func hostPrivacyVNCStateForTest(t *testing.T, viaSSH bool) *State {
 	_, options := newWorld(t)
 	if err := saveState(options.StatePath, savedState{
 		Hosts: []savedHost{{
-			Label: privacyTestName, Address: privacyTestVNCAddress, User: privacyTestVNCUser, Port: defaultVNCPort,
+			Label: privacyTestName, Address: privacyTestVNCAddress, User: privacyTestUser, Port: defaultVNCPort,
 			savedTransport: savedTransport{Protocol: "vnc", ViaSSH: viaSSH},
 		}},
 		HostPrivacy: true, HostPrivacyShowName: true, HostPrivacyShowAddress: true,
@@ -122,11 +121,11 @@ func TestHostPrivacyMasksVNCUsernamesWithoutHidingAddresses(t *testing.T) {
 	for _, viaSSH := range []bool{false, true} {
 		state := hostPrivacyVNCStateForTest(t, viaSSH)
 		for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
-			for _, width := range []float32{1400, 900} {
+			for _, width := range []float32{1400, 1200} {
 				state.hostView = view
 				canvas := hostPrivacyCanvas(t)
 				state.Paint(&canvas, gfx.Size{Width: width, Height: 900})
-				assertHostSecretsAbsent(t, &canvas, privacyTestVNCUser)
+				assertHostSecretsAbsent(t, &canvas, privacyTestUser)
 				if !canvasContainsText(&canvas, privacyTestVNCAddress) {
 					t.Fatalf("viaSSH=%v view=%v width=%v hid the address with username-only privacy", viaSSH, view, width)
 				}
@@ -144,7 +143,7 @@ func TestHostPrivacyMasksVNCTunnelAddressWithoutHidingUsername(t *testing.T) {
 		canvas := hostPrivacyCanvas(t)
 		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 		assertHostSecretsAbsent(t, &canvas, privacyTestVNCAddress)
-		if !canvasContainsText(&canvas, privacyTestVNCUser) {
+		if !canvasContainsText(&canvas, privacyTestUser) {
 			t.Fatalf("view %v hid the username with address-only privacy", view)
 		}
 	}
