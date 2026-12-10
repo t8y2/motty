@@ -1592,18 +1592,7 @@ func seedKnownSFTPLinks(view *sftpView, directory string, entries []sftpclient.E
 		return entries
 	}
 	if dirChanged {
-		slices.SortFunc(seeded, func(left, right sftpclient.Entry) int {
-			if left.IsDir() != right.IsDir() {
-				if left.IsDir() {
-					return -1
-				}
-				return 1
-			}
-			if cmp := strings.Compare(strings.ToLower(left.Name), strings.ToLower(right.Name)); cmp != 0 {
-				return cmp
-			}
-			return strings.Compare(left.Name, right.Name)
-		})
+		sftpclient.SortEntries(seeded)
 	}
 	return seeded
 }
