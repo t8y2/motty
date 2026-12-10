@@ -580,6 +580,7 @@ type Messages struct {
 	ShortcutDuplicateTerminal            string
 	ShortcutTerminalFolder               string
 	ShortcutLocalTerminal                string
+	ShortcutQuickConnect                 string
 	ShortcutCloseTab                     string
 	ShortcutNextTab                      string
 	ShortcutPreviousTab                  string
@@ -609,19 +610,28 @@ type Messages struct {
 	RecordingTruncated                   string
 
 	// Toolbar and host table.
-	NewHost          string
-	NewGroup         string
-	EditHost         string
-	CopyHost         string
-	CopyHostTo       string
-	CopyHostAndEdit  string
-	PasteHost        string
-	DeleteHost       string
-	MoveHostGroup    string
-	HostGroupActions HostGroupMessages
-	HostCatalog      HostCatalogMessages
-	ExportHosts      string
-	ImportCatalog    string
+	NewHost string
+	// QuickConnect is the toolbar button and dialog for a one-off connection
+	// that is not saved as a host.
+	QuickConnect                   string
+	QuickConnectDescription        string
+	QuickConnectProtocol           string
+	QuickConnectAddressPlaceholder string
+	QuickConnectUserPlaceholder    string
+	QuickConnectInvalidAddress     string
+	QuickConnectURLUnsupported     string
+	NewGroup                       string
+	EditHost                       string
+	CopyHost                       string
+	CopyHostTo                     string
+	CopyHostAndEdit                string
+	PasteHost                      string
+	DeleteHost                     string
+	MoveHostGroup                  string
+	HostGroupActions               HostGroupMessages
+	HostCatalog                    HostCatalogMessages
+	ExportHosts                    string
+	ImportCatalog                  string
 	// ImportCatalogExcel and ExportHostsExcel are the spreadsheet's entries
 	// beside the catalog's own: the catalog file is the whole backup, the sheet
 	// is the connection list to read and fill in.
