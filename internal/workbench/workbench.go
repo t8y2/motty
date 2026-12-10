@@ -928,6 +928,10 @@ type State struct {
 	workspaceMaxPanes  int
 	terminalFindPrefs  terminalFindPreferences
 	findSettingsUI     terminalFindSettingsUI
+	// terminalFindHistory is the recent find queries offered by the bar's
+	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
+	terminalFindHistory []string
+	findHistoryOpen     bool
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
