@@ -153,6 +153,31 @@ func TestIntegrationCommandStartMarkerMatchesScripts(t *testing.T) {
 	}
 }
 
+// The integration wrapper must replace itself with the interactive shell via
+// exec so the shell becomes the PTY session leader and forwards SIGHUP to its
+// foreground process group when the terminal closes (issue #2742).
+func TestStartScriptExecsTheShellAsSessionLeader(t *testing.T) {
+	const token = "exec-token"
+	bashExec := `exec "$1" --rcfile "$_motty_dir/bashrc" -i`
+	zshExec := `exec "$1" -l`
+	if script := integrationScript("/bin/bash", token); !strings.Contains(script, bashExec) {
+		t.Errorf("bash integration script does not exec bash: %q", script)
+	}
+	if script := integrationScript("/bin/zsh", token); !strings.Contains(script, zshExec) {
+		t.Errorf("zsh integration script does not exec zsh: %q", script)
+	}
+	wsl := WSLIntegrationScript(token, "MOTTY_CD")
+	if !strings.Contains(wsl, bashExec) {
+		t.Errorf("WSL integration script does not exec bash: %q", wsl)
+	}
+	if !strings.Contains(wsl, zshExec) {
+		t.Errorf("WSL integration script does not exec zsh: %q", wsl)
+	}
+	if strings.Contains(wsl, `exit "$_motty_status"`) {
+		t.Errorf("WSL integration script still waits after launching the shell: %q", wsl)
+	}
+}
+
 // Zsh themes such as Powerlevel10k overwrite PROMPT after __motty_report runs,
 // stripping the PS1 133;B suffix. Verify that both startup and WSL scripts
 // install the tokenized zle-line-init fallback gated on CONTEXT=start.
