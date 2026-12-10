@@ -415,6 +415,9 @@ type remoteToolsView struct {
 	rowMenu    func(*ui.MenuItems)
 	headerDraw func(*ui.DrawContext)
 	borderDraw func(*ui.DrawContext)
+	// rowDraws holds one cells painter per row index, made the first time the
+	// row shows and kept, so painting an unchanged table allocates nothing.
+	rowDraws []func(*ui.DrawContext)
 	// emptyDraw and loadingDraw paint the placeholders the old table control
 	// painted: components.Empty and the centered spinner over its label.
 	emptyDraw   func(*ui.DrawContext)

@@ -320,6 +320,16 @@ type remoteCellStyle struct {
 // declareRemoteTableRow declares one visible row: its checkbox, optional tree
 // toggle, custom-drawn canvas cells at the fitted column widths, inline quick
 // actions (in standalone window), selection/hover surface, and context menu.
+// remoteRowCellsDraw returns the painter bound to table row index, made once.
+func (state *State) remoteRowCellsDraw(index int) func(*ui.DrawContext) {
+	view := &state.remote
+	for len(view.rowDraws) <= index {
+		i := len(view.rowDraws)
+		view.rowDraws = append(view.rowDraws, func(d *ui.DrawContext) { state.paintRemoteRowCells(d, i) })
+	}
+	return view.rowDraws[index]
+}
+
 func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	view, theme := &state.remote, state.Theme()
 	if row.Index < 0 || row.Index >= len(view.rows) {
@@ -377,8 +387,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		// The row is bound to its own cells: the list does not paint a row that
 		// cannot show (an overscan row above the view), so a draw cannot tell
 		// which row it is by the order the draws come in.
-		index := row.Index
-		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(func(d *ui.DrawContext) { state.paintRemoteRowCells(d, index) })
+		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(state.remoteRowCellsDraw(row.Index))
 		if state.remoteWindow != nil {
 			state.declareRemoteRowQuickActions(row.C, record, height, view.paintTab, state.remoteWindow.actRow)
 		}
