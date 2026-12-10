@@ -261,9 +261,7 @@ DesktopSize; pointer, key and cut-text messages.
 * Key releases reach the remote on macOS, Windows and X11; they were exercised
   with synthetic key events on the Windows and Linux machines (xdotool,
   `keybd_event`), not with a physical keyboard or an input method. Viva's web
-  backend does not deliver them. macOS menu equivalents (Cmd+Q, Cmd+W,
-  Cmd+H, Cmd+M) are taken by the system before Viva sees them and cannot be
-  captured; Command is sent as Super/Windows.
+  backend does not deliver them.
 * KasmVNC (a TigerVNC fork) reads a PointerEvent as 12 bytes (16-bit button mask
   plus scroll deltas) instead of the 6 of RFC 6143, so it cannot be driven by a
   standards-following client. TigerVNC, and any server that follows the RFC,
@@ -442,6 +440,37 @@ the picture is shown at — the pane's own picture at the scale the server was
 asked for, a picture shown pixel for pixel at the display's scale, and a
 picture scaled to the pane (a chosen resolution, or a server that cannot
 follow the pane) at the scale it is scaled by.
+
+### The keyboard
+
+On macOS, Command is sent as the Windows key, except for the chords below, which
+reach the remote as the Ctrl chord of the same letter, as they do in Microsoft's
+own clients:
+
+| Mac chord | Reaches the remote as | Function |
+| --- | --- | --- |
+| Command+C | Ctrl+C | Copy |
+| Command+X | Ctrl+X | Cut |
+| Command+V | Ctrl+V | Paste |
+| Command+A | Ctrl+A | Select all |
+| Command+Z | Ctrl+Z | Undo |
+| Command+F | Ctrl+F | Find |
+
+Every other chord keeps Command as the Windows key, so Command+R and Command+E
+still open Run and Explorer, and Command+W closes the Motty tab as in the rest
+of the app. **Keyboard shortcuts** in Settings lists these chords under a
+switch, on by default; it shows on macOS only. Off, the chords are left alone.
+
+Command+V is not translated like the others. Pressing the remote's Ctrl+V alone
+would paste what the remote already held, which is not what is on this computer's
+clipboard unless the two are shared. So the chord takes the path of the
+application's Edit -> Paste entry instead: it gives the remote the clipboard
+first, and types the text when it cannot.
+
+The Windows key is let go of before the Ctrl chord is sent, masked by a Ctrl
+press of its own, and that mask is a whole press and release: on an RDP server a
+Ctrl held across the Windows key's release does not reach the chord, and the
+letter arrives alone.
 
 ### Quality and bandwidth
 

@@ -271,6 +271,10 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	// How the editing chords reach a remote desktop is a preference about the
+	// keys, not about this computer: a second Mac wants the same choice. Where
+	// Command is not the primary modifier the field is never read.
+	"desktop_command_ctrl_off":     true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
