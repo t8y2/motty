@@ -1,0 +1,60 @@
+name: PR checks
+
+on:
+  push:
+    branches: [feat/ftp]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # This branch uses Viva APIs newer than the pin in tests.yml (e.g. SchemeRoute).
+  VIVA_REF: 484b0f15138ab351ed66fed5bbcdb6e476fcb9fe
+
+jobs:
+  test:
+    name: Vet and test changed packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: motty
+          fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+
+      - name: Check formatting
+        working-directory: motty
+        run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+
+      - name: Vet
+        working-directory: motty
+        run: go vet ./...
+
+      - name: Test changed packages
+        working-directory: motty
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=1 2>/dev/null || true
+          base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD^)
+          mapfile -t pkgs < <(git diff --name-only "$base"...HEAD -- '*.go' | sed -E 's|/[^/]+$||' | sort -u)
+          if [ ${#pkgs[@]} -eq 0 ]; then
+            echo "no changed Go packages"
+            exit 0
+          fi
+          args=()
+          for p in "${pkgs[@]}"; do args+=("./$p"); done
+          echo "testing: ${args[*]}"
+          go test -count=1 -timeout 20m "${args[@]}"
