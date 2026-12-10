@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,10 @@ var terminalFindHits = tree.Feature("terminal-find")
 var (
 	hitTerminalFindSettings = tree.ID(terminalFindHits, "terminal-find-settings")
 	hitTerminalFindField    = tree.ID(terminalFindHits, "terminal-find-field")
+	hitTerminalFindCase     = tree.ID(terminalFindHits, "terminal-find-case")
+	hitTerminalFindWord     = tree.ID(terminalFindHits, "terminal-find-word")
+	hitTerminalFindRegexp   = tree.ID(terminalFindHits, "terminal-find-regexp")
+	hitTerminalFindHistory  = tree.ID(terminalFindHits, "terminal-find-history")
 	hitTerminalFindPrevious = tree.ID(terminalFindHits, "terminal-find-previous")
 	hitTerminalFindNext     = tree.ID(terminalFindHits, "terminal-find-next")
 	hitTerminalFindClose    = tree.ID(terminalFindHits, "terminal-find-close")
@@ -30,6 +35,9 @@ const (
 	terminalFindMaxQuery   = 256
 	terminalFindMaxMatches = 1000
 	terminalFindKeep       = 128
+	// terminalFindHistoryMax bounds the recent queries a bar remembers, so the
+	// drop-down stays a quick pick and the saved state stays small.
+	terminalFindHistoryMax = 20
 	// terminalFindRefreshInterval bounds how often a find bar open over moving
 	// output rescans the retained buffer. A scan of 5000 lines is 1.6 ms, and
 	// output can change the screen many times a second; 10 Hz keeps the count
@@ -39,15 +47,21 @@ const (
 )
 
 type terminalFind struct {
-	editor                     text.Editor
-	input                      app.TextInput
-	open                       bool
-	matches                    []term.SearchMatch
-	paintRuns                  []gfx.TextRun
-	active                     int
-	truncated                  bool
-	query                      string
-	count                      string
+	editor    text.Editor
+	input     app.TextInput
+	open      bool
+	matches   []term.SearchMatch
+	paintRuns []gfx.TextRun
+	active    int
+	truncated bool
+	query     string
+	count     string
+	// options is how the query is read. It follows the bar's own toggles and
+	// keeps its value across opens, as a find widget remembers them.
+	options term.SearchOptions
+	// invalid records that a regular expression did not parse, so the bar can
+	// say so instead of reporting "no matches".
+	invalid                    bool
 	start                      terminalFindOrigin
 	viewTop, viewBottom        uint64
 	matchBase, matchGeneration uint64
@@ -113,9 +127,10 @@ func (find *terminalFind) refresh(screen *term.Terminal, messages i18n.Messages,
 	base, _ := screen.RetainedFrom()
 	generation := screen.BufferGeneration()
 	line, backward := find.startLine(screen)
-	matches, first, truncated := screen.SearchFrom(find.matches[:0], query, terminalFindMaxMatches, line, backward)
+	matches, first, truncated := screen.SearchFromWith(find.matches[:0], query, find.options, terminalFindMaxMatches, line, backward)
 	find.matches, find.active, find.truncated = matches, first, truncated
 	find.query = query
+	find.invalid = query != "" && term.ValidateSearch(query, find.options) != nil
 	if !queryChanged && oldActive >= 0 && first >= 0 && generation == find.matchGeneration {
 		shift := int64(find.matchBase) - int64(base)
 		oldMatch.Start.Line += int(shift)
@@ -160,6 +175,8 @@ func (find *terminalFind) describe(messages i18n.Messages) {
 	switch {
 	case find.query == "":
 		find.count = ""
+	case find.invalid:
+		find.count = messages.TerminalFindInvalidRegex
 	case len(find.matches) == 0:
 		find.count = messages.TerminalFindNoMatches
 	case find.truncated:
@@ -293,6 +310,8 @@ func (state *State) openTerminalFind(session *Session) gfx.EventResult {
 
 func (state *State) closeTerminalFind(session *Session) gfx.EventResult {
 	state.findSettingsUI.close()
+	state.findHistoryOpen = false
+	state.recordFindHistory(session.term.find.editor.String())
 	session.term.find.close()
 	state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 	session.term.pageIdentity(session.ID)
@@ -404,6 +423,20 @@ func (state *State) clickTerminalFind(id gfx.ID) bool {
 			state.findSettingsUI.open = true
 			state.findSettingsUI.session = session.ID
 		}
+	case hitTerminalFindCase:
+		find := &session.term.find
+		find.options.MatchCase = !find.options.MatchCase
+		find.refresh(session.term.screen, state.messages, true)
+	case hitTerminalFindWord:
+		find := &session.term.find
+		find.options.WholeWord = !find.options.WholeWord
+		find.refresh(session.term.screen, state.messages, true)
+	case hitTerminalFindRegexp:
+		find := &session.term.find
+		find.options.Regexp = !find.options.Regexp
+		find.refresh(session.term.screen, state.messages, true)
+	case hitTerminalFindHistory:
+		state.findHistoryOpen = true
 	case hitTerminalFindPrevious:
 		session.term.find.move(session.term.screen, state.messages, -1)
 	case hitTerminalFindNext:
@@ -431,4 +464,67 @@ func (state *State) describeTerminalFinds() {
 			t.find.describe(state.messages)
 		}
 	}
+}
+
+// cleanFindHistory keeps at most terminalFindHistoryMax loaded queries, dropping
+// blank and duplicate entries, so a hand-edited state file cannot grow it.
+func cleanFindHistory(saved []string) []string {
+	if len(saved) == 0 {
+		return nil
+	}
+	history := make([]string, 0, min(len(saved), terminalFindHistoryMax))
+	for _, query := range saved {
+		if strings.TrimSpace(query) == "" {
+			continue
+		}
+		if slices.Contains(history, query) {
+			continue
+		}
+		history = append(history, query)
+		if len(history) == terminalFindHistoryMax {
+			break
+		}
+	}
+	if len(history) == 0 {
+		return nil
+	}
+	return history
+}
+
+// recordFindHistory remembers a query the user searched with, most recent first
+// and without duplicates, bounded by terminalFindHistoryMax, and saves it so the
+// next session offers the same list.
+func (state *State) recordFindHistory(query string) {
+	if strings.TrimSpace(query) == "" {
+		return
+	}
+	history := make([]string, 0, min(len(state.terminalFindHistory)+1, terminalFindHistoryMax))
+	history = append(history, query)
+	for _, previous := range state.terminalFindHistory {
+		if previous == query {
+			continue
+		}
+		if len(history) == terminalFindHistoryMax {
+			break
+		}
+		history = append(history, previous)
+	}
+	if slices.Equal(history, state.terminalFindHistory) {
+		return
+	}
+	state.terminalFindHistory = history
+	state.save()
+}
+
+// applyFindHistory puts a remembered query in the open bar, selects it and
+// searches it, as typing the query would.
+func (state *State) applyFindHistory(query string) {
+	session, ok := state.activeTerminalFind()
+	if !ok || !session.term.find.open {
+		return
+	}
+	find := &session.term.find
+	find.setQuery(query)
+	find.selectQuery()
+	find.refresh(session.term.screen, state.messages, true)
 }

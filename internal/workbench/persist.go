@@ -92,6 +92,7 @@ type savedState struct {
 	TerminalFontBold           int                     `json:"terminal_font_bold_weight,omitempty"`
 	TerminalFontFallbacks      []string                `json:"terminal_font_fallbacks,omitempty"`
 	TerminalFind               terminalFindPreferences `json:"terminal_find,omitzero"`
+	TerminalFindHistory        []string                `json:"terminal_find_history,omitempty"`
 	TerminalScrollback         int                     `json:"terminal_scrollback,omitempty"`
 	WorkspaceMaxPanes          int                     `json:"workspace_max_panes,omitempty"`
 	TerminalCursor             string                  `json:"terminal_cursor,omitempty"`
@@ -688,6 +689,7 @@ func (state *State) snapshot() savedState {
 		TerminalFontBold:           state.fonts.bold,
 		TerminalFontFallbacks:      slices.Clone(state.fonts.fallbacks),
 		TerminalFind:               state.terminalFindPrefs,
+		TerminalFindHistory:        slices.Clone(state.terminalFindHistory),
 		TerminalScrollback:         state.terminalScrollback,
 		WorkspaceMaxPanes:          state.workspaceMaxPanes,
 		TerminalCursor:             state.terminalCursorStyle.String(),
@@ -1282,6 +1284,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
+	state.terminalFindHistory = cleanFindHistory(saved.TerminalFindHistory)
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
 	state.localShellArgs = cleanLocalShellArgs(saved.LocalShellArgs)

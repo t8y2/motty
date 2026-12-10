@@ -1520,6 +1520,12 @@ type Messages struct {
 	TerminalFindClose        string
 	TerminalFindNoMatches    string
 	TerminalFindCountFmt     string
+	TerminalFindMatchCase    string
+	TerminalFindWholeWord    string
+	TerminalFindRegexp       string
+	TerminalFindHistory      string
+	TerminalFindHistoryEmpty string
+	TerminalFindInvalidRegex string
 	FindSettings             TerminalFindSettingsMessages
 	TerminalFindTruncatedFmt string
 

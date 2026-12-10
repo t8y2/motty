@@ -10,23 +10,27 @@ import (
 
 const (
 	terminalFindButtonSize = float32(24)
-	terminalFindMinWidth   = float32(260)
+	terminalFindMinWidth   = float32(360)
 	terminalFindCountWidth = float32(64)
+	// terminalFindButtonCount is the buttons at the field's end: case, whole
+	// word, regexp, history, settings, previous, next and close.
+	terminalFindButtonCount = 8
 	// terminalFindControlsWidth is what the controls at the field's right end
-	// take, with their gaps and the field's inset: the count, four buttons and
-	// the 2 px between each. The field keeps its text clear of it.
-	terminalFindControlsWidth = terminalFindCountWidth + 4*terminalFindButtonSize + 4*2 + 8
+	// take, with their gaps and the field's inset: the count, the buttons and
+	// the 2 px after each but the last. The field keeps its text clear of it.
+	terminalFindControlsWidth = terminalFindCountWidth + terminalFindButtonCount*terminalFindButtonSize + (terminalFindButtonCount)*2 + 8
 )
 
 // findBarSlots are the places of the find field and its count, which
 // declareFindBar lays out and paintFindBarSlots fills.
 type findBarSlots struct {
-	field, count, settings ui.Box
+	field, count, settings, history ui.Box
 }
 
 // declareFindBar declares the bar of a pane whose search is open: one field
 // across the row, with the magnifier inside its start and the match count, the
-// settings, previous, next and close buttons inside its end.
+// option toggles, the history, settings, previous, next and close buttons inside
+// its end.
 func (state *State) declareFindBar(c ui.C, session *Session) (slots findBarSlots) {
 	find := &session.term.find
 	disabled := len(find.matches) == 0
@@ -37,6 +41,10 @@ func (state *State) declareFindBar(c ui.C, session *Session) (slots findBarSlots
 			slots.field = ui.Slot(c).Fill().Draw(session.term.findDraw)
 			ui.Row(c).Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
 				slots.count = ui.Slot(c).Size(terminalFindCountWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(c, hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(c, hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(c, hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
+				slots.history = state.declareFindButton(c, hitTerminalFindHistory, icons.History, state.messages.TerminalFindHistory, len(state.terminalFindHistory) == 0).MarginSides(0, 2, 0, 0)
 				slots.settings = state.declareFindButton(c, hitTerminalFindSettings, icons.Settings, state.messages.FindSettings.Title, false).MarginSides(0, 2, 0, 0)
 				state.declareFindButton(c, hitTerminalFindPrevious, icons.ArrowUp, state.messages.TerminalFindPrevious, disabled).MarginSides(0, 2, 0, 0)
 				state.declareFindButton(c, hitTerminalFindNext, icons.ArrowDown, state.messages.TerminalFindNext, disabled).MarginSides(0, 2, 0, 0)
@@ -48,6 +56,7 @@ func (state *State) declareFindBar(c ui.C, session *Session) (slots findBarSlots
 		}
 	})
 	state.declareFindSettingsPopover(c, slots.settings)
+	state.declareFindHistoryMenu(c, slots.history)
 	return slots
 }
 
@@ -70,6 +79,7 @@ func (state *State) drawFindField(d *ui.DrawContext, sessionID uint32) {
 		Value:         value,
 		Placeholder:   state.messages.TerminalFindPlaceholder,
 		Focused:       focused,
+		Invalid:       session.term.find.invalid,
 		NativeEditing: focused && value != "",
 		InlineStart:   components.InputGroupSlot{Kind: components.InputGroupSlotIcon, Icon: icons.Search},
 		// An empty addon only reserves the room the declared controls sit in.
@@ -96,6 +106,52 @@ func (state *State) declareFindButton(c ui.C, id gfx.ID, icon gfx.Icon, label st
 		icon := ui.Icon(c, icon).Size(14, 14).Color(foreground)
 		if !disabled {
 			icon.StateFrom(button).Hover(ui.Look{}.Color(state.pal.text))
+		}
+	})
+}
+
+// declareFindToggle declares one option toggle of the bar: a short caption that
+// reads as pressed when the option is on, as a code editor's find bar shows
+// "Aa", "W" and ".*".
+func (state *State) declareFindToggle(c ui.C, id gfx.ID, caption, label string, active bool) ui.Box {
+	fill := gfx.Color{}
+	foreground := state.pal.muted
+	if active {
+		fill = state.pal.accent
+		foreground = state.pal.onAccent
+	}
+	toggle := ui.Row(c).Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
+		Background(fill).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Checked: active, Selected: active, SkipFocus: true})
+	if !active {
+		toggle = toggle.Hover(ui.Look{}.Background(state.pal.surfaceHot))
+	}
+	return toggle.Children(func() {
+		captionText := ui.Text(c, caption).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Mono().Color(foreground)
+		if !active {
+			captionText.StateFrom(toggle).Hover(ui.Look{}.Color(state.pal.text))
+		}
+	})
+}
+
+// declareFindHistoryMenu declares the drop-down of remembered queries under the
+// history button. Choosing one puts it in the field and searches it, as typing
+// it would.
+func (state *State) declareFindHistoryMenu(c ui.C, anchor ui.Box) {
+	if !state.findHistoryOpen {
+		return
+	}
+	m := state.messages
+	ui.Menu(c, anchor, &state.findHistoryOpen, func(menu *ui.MenuItems) {
+		history := state.terminalFindHistory
+		if len(history) == 0 {
+			menu.Label(m.TerminalFindHistoryEmpty)
+			return
+		}
+		for _, entry := range history {
+			query := entry
+			if menu.Item(query).Clicked() {
+				c.After(func() { state.applyFindHistory(query) })
+			}
 		}
 	})
 }
