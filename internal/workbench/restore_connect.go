@@ -120,6 +120,8 @@ func (state *State) abandonRestoredConnect(session *Session) {
 	session.phase = sshconn.PhaseClosed
 	session.attempt = 0
 	session.round = 0
+	session.prompt = 0
+	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.passwordSaveChoice = false
 	session.busy = false
 	session.tone = toneBusy // the zero tone, as a freshly restored tab has

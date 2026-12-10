@@ -55,12 +55,19 @@ func decodeNoteStore(entries []configstore.Entry, rawLocal []byte) (noteStoreSna
 			if err = json.Unmarshal(p.Data, &n); err != nil {
 				return out, err
 			}
+			// The record key is the note's identity. Take it as the note's own ID:
+			// a payload whose ID drifted from its key (an older save could suffix a
+			// duplicate key while keeping the original ID) must not load as a
+			// second note carrying the first one's ID. The notes tree keys its rows
+			// by that ID, and the framework panics on two siblings with one key.
+			n.ID = e.ID
 			out.notes = append(out.notes, n)
 		} else {
 			var f savedNoteFolder
 			if err = json.Unmarshal(p.Data, &f); err != nil {
 				return out, err
 			}
+			f.ID = e.ID
 			out.folders = append(out.folders, f)
 		}
 	}
@@ -82,8 +89,31 @@ func decodeNoteStore(entries []configstore.Entry, rawLocal []byte) (noteStoreSna
 			return out, err
 		}
 	}
-	out.notes = append(out.notes, linked...)
-	out.folders = append(out.folders, folders...)
+	// A note lives either in a shared record or in this device's linked list, not
+	// both. Skip a linked one the records already carry, so a stale local entry
+	// cannot become a second row with the same ID.
+	noteIDs := make(map[string]bool, len(out.notes)+len(linked))
+	for _, n := range out.notes {
+		noteIDs[n.ID] = true
+	}
+	for _, n := range linked {
+		if noteIDs[n.ID] {
+			continue
+		}
+		noteIDs[n.ID] = true
+		out.notes = append(out.notes, n)
+	}
+	folderIDs := make(map[string]bool, len(out.folders)+len(folders))
+	for _, f := range out.folders {
+		folderIDs[f.ID] = true
+	}
+	for _, f := range folders {
+		if folderIDs[f.ID] {
+			continue
+		}
+		folderIDs[f.ID] = true
+		out.folders = append(out.folders, f)
+	}
 	return out, nil
 }
 func (db noteStoreSnapshot) payload(kind, id string) []byte {

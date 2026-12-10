@@ -1,12 +1,67 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	layoutcore "motty/internal/workspace"
 )
+
+func TestWorkspaceReorderKeepsInlineCommandOnItsPane(t *testing.T) {
+	for _, move := range []string{"keyboard", "dock"} {
+		t.Run(move, func(t *testing.T) {
+			state := templateManagementState(t, 1)
+			template := &state.templates[0]
+			host := template.HostIDs[0]
+			template.HostIDs = []string{host, host}
+			template.Layout = DefaultWorkspaceLayout(2)
+			template.setPaneCommands([]WorkspaceCommand{{Command: "first"}, {Command: "second"}})
+			state.Click(hitWorkspaceInlineEdit.At(1))
+			state.workspaceCommandEdit.editor = *text.NewEditor("edited second")
+			if move == "keyboard" {
+				paintAt(state, gfx.Size{Width: 1400, Height: 900})
+				event := gfx.KeyEvent{Key: gfx.KeyLeft, Modifiers: gfx.ModifierAlt, Target: hitWorkspaceTemplateCards.At(1)}
+				if _, handled := state.workspaceCardsKey(event); !handled {
+					t.Fatal("keyboard move was not handled")
+				}
+			} else {
+				state.dockWorkspaceTemplateCard(template.ID, template.Layout, []int{2, 1})
+			}
+			state.Click(hitWorkspaceInlineSave)
+			got := state.templates[0].paneCommands()
+			if got[0].Command != "edited second" || got[1].Command != "first" {
+				t.Fatalf("commands after moving and saving the edit: %+v", got)
+			}
+		})
+	}
+}
+
+func TestWorkspaceLayoutPresetsStayVisibleAboveCards(t *testing.T) {
+	for _, width := range []float32{360, 663, 664, 689, 690, 691, 700, 768, 1400} {
+		t.Run(fmt.Sprintf("width_%g", width), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			launchTemporaryWorkspace(t, state, 0, 1, 2)
+			state.openWorkspaceArrangement()
+			canvas, _ := paintAt(state, gfx.Size{Width: width, Height: 900})
+			firstCard := panelHit(t, canvas, hitWorkspaceLayoutCards.At(0)).Bounds
+			for index := range workspacePresets {
+				preset := panelHit(t, canvas, hitWorkspaceHeaderPresets.At(index)).Bounds
+				if preset.Width <= 0 || preset.Height != workspacePresetHeight {
+					t.Errorf("preset %d is clipped: %+v", index, preset)
+				}
+				if preset.X < 0 || preset.X+preset.Width > width {
+					t.Errorf("preset %d is outside the window: %+v", index, preset)
+				}
+				if preset.Y+preset.Height > firstCard.Y {
+					t.Errorf("preset %d overlaps the host cards: preset %+v, first card %+v", index, preset, firstCard)
+				}
+			}
+		})
+	}
+}
 
 func TestWorkspaceLibraryCardsFollowLayoutAndKeepOpenInHeader(t *testing.T) {
 	state := newTestState(t, testOptions(t))

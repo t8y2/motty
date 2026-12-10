@@ -121,7 +121,7 @@ func TestWorkspaceLocalTerminalLaunchesWithSSHAndBroadcasts(t *testing.T) {
 	state.openWorkspaceArrangement()
 	moveWorkspaceItem(state.workspaceLayoutDraft.items, 0, 1)
 	state.applyWorkspaceArrangement()
-	if got, err := state.workspaceSaveHostCatalogIDs(workspace); err != nil || !slices.Equal(got, []string{remote.host.CatalogID, localRef}) {
+	if got, _, err := state.workspaceSaveComposition(workspace); err != nil || !slices.Equal(got, []string{remote.host.CatalogID, localRef}) {
 		t.Fatalf("save references after reordering = %v, %v", got, err)
 	}
 	if len(world.conns) != 1 || state.sessions[0].ID != local.ID {
@@ -144,6 +144,9 @@ func TestWorkspaceLocalTemplateReopensFreshWithoutACatalog(t *testing.T) {
 	}
 	state := newTestState(t, options)
 	state.localShell = "/bin/sh"
+	// The test reads the pane after its shell exits: keep the tab, which a clean
+	// exit closes by default.
+	state.closeOnEnd = closeOnEndKeep
 	state.hosts = nil
 	state.selectedWorkspaceTemplateID = template.ID
 	state.applySelectedWorkspaceTemplate()
@@ -315,7 +318,7 @@ func TestWorkspaceLaunchesTheChosenShellAndSavesItsReference(t *testing.T) {
 		t.Fatalf("the workspace ran %q, want the chosen /bin/bash", got)
 	}
 	finishWorkspaceConnection(t, state, world.conns[0])
-	got, err := state.workspaceSaveHostCatalogIDs(state.deck.ActiveWorkspace())
+	got, _, err := state.workspaceSaveComposition(state.deck.ActiveWorkspace())
 	if err != nil || !slices.Equal(got, []string{workspaceLocalShellReference("/bin/bash"), remote.host.CatalogID}) {
 		t.Fatalf("save references = %v, %v", got, err)
 	}

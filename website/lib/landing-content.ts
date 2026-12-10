@@ -29,6 +29,8 @@ export type LandingContent = {
    */
   testimonialsTitle: string;
   testimonials: { quote: string; author: string; avatar: string; post: number }[];
+  contributorsTitle: string;
+  contributorsDesc: string;
   faq: { q: string; a: string }[];
   // The page's foot: who made it, on what, under what. Kept apart from the
   // license link so the line reads as two facts rather than one claim.
@@ -255,6 +257,9 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       'Motty is a free, open-source SSH client for macOS, Windows and Linux that puts a terminal, a file panel, port forwarding, remote desktops and an AI assistant in one native window. It is written in Go on the Viva desktop framework, so there is no Electron runtime and no embedded browser: the window draws through Metal, Direct3D or Vulkan, starts in under a second, and schedules nothing while it sits idle. Host keys are verified against Motty\'s own known_hosts before any credential is sent, and the vault is AES-256-GCM with its key in the system secret store. The same window carries SFTP and SCP with a resumable queue, local, remote, SOCKS5 and HTTP CONNECT forwarding with X11, jump chains that verify every hop, and VNC and RDP tabs whose certificates can be pinned.',
     testimonialsTitle: 'What users say',
     testimonials: pickTestimonials('en'),
+    contributorsTitle: 'Built in the open',
+    contributorsDesc:
+      'Motty grows with the people who use it: every feature, fix and document that lands leaves a name on this wall.',
     faqTitle: 'Frequently asked questions',
     // Answers run 40-60 words: long enough to be a self-contained citation, short
     // enough that an answer engine can lift one without trimming it. Keep that
@@ -398,6 +403,9 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       'Motty 是面向 macOS、Windows 和 Linux 的免费开源 SSH 客户端，把终端、文件面板、端口转发、远程桌面和 AI 助手放进同一个原生窗口。它用 Go 写于 Viva 桌面框架之上，因此没有 Electron 运行时，也没有内嵌浏览器：窗口经 Metal、Direct3D 或 Vulkan 直接绘制，启动不到一秒，空闲时不调度任何工作。主机密钥在发送任何凭据之前先与 Motty 自己的 known_hosts 核对，保险库使用 AES-256-GCM，密钥存放在系统密钥库。同一个窗口里还有带可续传队列的 SFTP 与 SCP、本地/远程/SOCKS5/HTTP CONNECT 转发与 X11、逐跳校验的跳板链，以及可固定证书的 VNC 与 RDP 标签页。',
     testimonialsTitle: '用户怎么说',
     testimonials: pickTestimonials('zh'),
+    contributorsTitle: '和用户一起成长',
+    contributorsDesc:
+      'Motty 和使用它的人一起长大：每一个被合并的功能、修复和文档，都在这面墙上留下名字。',
     faqTitle: '常见问题',
     faq: [
       {

@@ -204,6 +204,8 @@ func (state *State) highlightRuleName(rule highlightRule) string {
 func (state *State) presetName(id string) string {
 	m := state.messages.Tools
 	switch id {
+	case "prompt":
+		return m.HighlightPresetPrompt
 	case "url":
 		return m.HighlightPresetURL
 	case "error":

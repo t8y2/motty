@@ -189,6 +189,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
+	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
@@ -201,6 +202,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
+	}
+	if state.jmsHandlerOffered() {
+		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
 	}
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
@@ -222,9 +226,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
+		if state.options.WindowBlur {
+			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
+		}
 	}
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
 	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
+	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
 	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
@@ -246,8 +254,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
 	row(settingsTerminal, tools.PaddingRow, "")
+	row(settingsTerminal, tools.TerminalBottomRows, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
@@ -265,9 +275,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
-	row(settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBashHint)
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
+	if state.containerShellMode == containerShellCustom {
+		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
+	}
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
@@ -317,7 +330,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
-	row(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription)
+	// The agent row is found by the password managers whose keys it offers,
+	// which its label never names.
+	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
+	switch state.language {
+	case i18n.Chinese:
+		agentAlias += " 密钥 密码管理器"
+	case i18n.TraditionalChinese:
+		agentAlias += " 金鑰 密碼管理器"
+	}
+	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
@@ -335,6 +357,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
 	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
+	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrderDescription)
 	row(settingsFiles, tools.FilesOpenMode, tools.FilesOpenModeDescription)
 	row(settingsFiles, tools.FilesDirectoryTree, "")
@@ -350,6 +373,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.sftpDownloadDirectory != "" {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
+	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
@@ -406,7 +430,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsMCP, ai.AgentConfig, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
+	if state.options.SetGlobalToggleShortcut != nil {
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
 	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if primaryModifier == gfx.ModifierMeta {
+		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste control 远程桌面 复制 粘贴")
+	}
 	for action := shortcutAction(1); action < shortcutActionCount; action++ {
 		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
 	}

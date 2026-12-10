@@ -223,3 +223,149 @@ func TestSFTPPanelRemembersResizedWidthAcrossWorkspacesAndRestores(t *testing.T)
 	}
 	_ = session
 }
+
+// openTwoDockedPanels opens two terminal tabs to the same host, each with its
+// files panel showing the server's /home/test folder.
+func openTwoDockedPanels(t *testing.T) (*State, *Session, *Session, layoutcore.WorkspaceID, *workbenchSFTPRemote) {
+	t.Helper()
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	remote := &workbenchSFTPRemote{
+		cwd: "/home/test",
+		entries: map[string][]os.FileInfo{
+			"/home/test": {
+				workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644, when: time.Unix(1_700_000_000, 0)},
+				workbenchFileInfo{name: "docs", mode: os.ModeDir | 0o755, when: time.Unix(1_700_000_100, 0)},
+			},
+		},
+		files: map[string][]byte{"/home/test/notes.txt": []byte("hello world")},
+	}
+	var ids []uint32
+	var first layoutcore.WorkspaceID
+	for range 2 {
+		session := state.newHostSession(state.hosts[0])
+		if session == nil {
+			t.Fatal("the tab was not created")
+		}
+		fake := world.conns[len(world.conns)-1]
+		fake.mu.Lock()
+		fake.sftp = remote
+		fake.mu.Unlock()
+		fake.set(func(status *sshconn.Status) {
+			status.Phase = sshconn.PhaseConnected
+			status.ServerVersion = "SSH-2.0-Test"
+			status.Method = "password"
+		})
+		state.Wake()
+		if len(ids) == 0 {
+			first = state.deck.ActiveWorkspace()
+		}
+		ids = append(ids, session.ID)
+		state.Click(hitSFTPOpen)
+		waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 2 })
+	}
+	firstSession, ok := state.sessionByIDPointer(ids[0])
+	if !ok {
+		t.Fatal("the first tab lost its session")
+	}
+	secondSession, ok := state.sessionByIDPointer(ids[1])
+	if !ok {
+		t.Fatal("the second tab lost its session")
+	}
+	if firstSession.ID == secondSession.ID || state.activeSessionID != secondSession.ID {
+		t.Fatal("the second tab did not come to the front")
+	}
+	t.Cleanup(func() {
+		state.closeSFTP(firstSession)
+		state.closeSFTP(secondSession)
+	})
+	return state, firstSession, secondSession, first, remote
+}
+
+// A terminal tab keeps its own files panel while another tab is in front. When
+// it comes back, the rows it kept may name files the server deleted meanwhile;
+// like window activation, the returning panel reads its folder again without
+// moving the user's selection.
+func TestSwitchingTerminalTabsRereadsTheReturningFilesPanel(t *testing.T) {
+	state, first, second, firstWorkspace, remote := openTwoDockedPanels(t)
+	view := first.files
+	view.selectRow(0, 0)
+	selected := view.rows[0].entry.Name
+
+	remote.mu.Lock()
+	remote.entries["/home/test"] = remote.entries["/home/test"][1:]
+	remote.mu.Unlock()
+
+	if state.activeSessionID != second.ID {
+		t.Fatal("the second tab is not in front")
+	}
+	if !state.activateWorkspace(firstWorkspace) {
+		t.Fatal("the first tab could not be activated")
+	}
+	waitSFTP(t, state, first, func(view *sftpView) bool { return !view.busy && len(view.rows) == 1 })
+	if got := view.rows[0].entry.Name; got != selected {
+		t.Fatalf("the returning tab shows %q, want %q", got, selected)
+	}
+	if !view.rows[0].selected {
+		t.Fatal("rereading the folder lost the user's selection")
+	}
+
+	// A tab that is already in front has nothing newer to read.
+	before := remote.readCount("/home/test")
+	state.activateWorkspace(firstWorkspace)
+	for range 4 {
+		state.Wake()
+	}
+	if got := remote.readCount("/home/test"); got != before {
+		t.Fatalf("activating the front tab reread the folder %d more times", got-before)
+	}
+}
+
+// The rows under an open dialog belong to that dialog: switching back to the
+// tab must not replace them while it is up.
+func TestSwitchingToATerminalLeavesAnOpenFilesDialogInCharge(t *testing.T) {
+	state, first, _, firstWorkspace, remote := openTwoDockedPanels(t)
+	first.files.dialog = sftpDialogDelete
+	before := remote.readCount("/home/test")
+	if !state.activateWorkspace(firstWorkspace) {
+		t.Fatal("the first tab could not be activated")
+	}
+	for range 4 {
+		state.Wake()
+	}
+	if got := remote.readCount("/home/test"); got != before {
+		t.Fatalf("a tab switch reread the folder under an open dialog: %d -> %d", before, got)
+	}
+	if len(first.files.rows) != 2 {
+		t.Fatalf("a tab switch replaced the rows under an open dialog: %d rows", len(first.files.rows))
+	}
+}
+
+// The panel can show this computer's files instead of the server's. Returning
+// to the tab reads that side again too.
+func TestSwitchingTerminalTabsRereadsTheLocalSideOfAPanel(t *testing.T) {
+	state, first, _, firstWorkspace, _ := openTwoDockedPanels(t)
+	view := first.files
+	directory := t.TempDir()
+	view.local = true
+	view.lfolder.path = directory
+	state.listLocal(view, directory)
+	if len(view.lfolder.rows) != 0 {
+		t.Fatalf("the local folder started with %d rows", len(view.lfolder.rows))
+	}
+	if err := os.WriteFile(filepath.Join(directory, "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !state.activateWorkspace(firstWorkspace) {
+		t.Fatal("the first tab could not be activated")
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for len(view.lfolder.rows) == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if len(view.lfolder.rows) != 1 || view.lfolder.rows[0].entry.Name != "new.txt" {
+		t.Fatalf("the returning tab kept a stale local folder: %+v", view.lfolder.rows)
+	}
+}

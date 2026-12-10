@@ -98,6 +98,9 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// AutoRecord starts a terminal recording automatically when a new tab opens
+	// for this host.
+	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
@@ -128,7 +131,8 @@ type Host struct {
 	// field, so it never reaches the state file.
 	linkPassword string
 	// Transfer is the file protocol of the host's file panel.
-	Transfer transferMode
+	Transfer                        transferMode
+	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.
 	Proxy *outboundProxy
@@ -151,7 +155,9 @@ type Host struct {
 	// the Windows client's "Use all my monitors" does, when the server accepts
 	// several monitors. StandardSecurity is
 	// an RDP host's as well: the connection uses Standard RDP Security alone,
-	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
+	// with no TLS or NLA, for a server that requires it. StandardFallback is
+	// an RDP host's too: TLS and NLA are asked for first, and Standard RDP
+	// Security is accepted from a server that offers nothing else. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
 	// and AES-GCM) that an old server offers and Go leaves out by default.
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
@@ -160,18 +166,20 @@ type Host struct {
 	// RemoteFX or ClearCodec.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
-	ViaSSH           bool
-	Clipboard        bool
-	Console          bool
-	NoAudio          bool
-	Microphone       bool
-	AllMonitors      bool
-	StandardSecurity bool
-	TLSOnly          bool // use TLS without CredSSP
-	LegacyTLS        bool
-	RawNTLM          bool
-	NoH264           bool
-	Chromeless       bool
+	ViaSSH            bool
+	Clipboard         bool
+	Console           bool
+	NoAudio           bool
+	Microphone        bool
+	AllMonitors       bool
+	StandardSecurity  bool
+	StandardFallback  bool
+	TLSOnly           bool // use TLS without CredSSP
+	LegacyTLS         bool
+	RawNTLM           bool
+	NoH264            bool
+	ReconnectOnResize bool
+	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
@@ -203,43 +211,46 @@ type Host struct {
 }
 
 type reuseHostPolicy struct {
-	line             serial.Settings
-	backspace        backspaceKey
-	enterCRLF        bool
-	setEnv           string
-	encoding         string
-	user             string
-	localShell       string
-	wslDirectory     string
-	wslNoGUI         bool
-	wslCommand       string
-	viaSSH           bool
-	clipboard        bool
-	console          bool
-	noAudio          bool
-	microphone       bool
-	allMonitors      bool
-	standardSecurity bool
-	tlsOnly          bool
-	legacyTLS        bool
-	rawNTLM          bool
-	noH264           bool
-	interactiveOnly  bool
-	deviceConsole    bool
-	colorDepth       int
-	desktopEncoding  desktop.Encoding
-	effects          desktop.Effects
-	desktopWidth     int
-	desktopHeight    int
-	desktopScale     desktopScale
+	line              serial.Settings
+	backspace         backspaceKey
+	enterCRLF         bool
+	setEnv            string
+	encoding          string
+	user              string
+	localShell        string
+	wslDirectory      string
+	wslNoGUI          bool
+	wslCommand        string
+	viaSSH            bool
+	clipboard         bool
+	reconnectOnResize bool
+	console           bool
+	noAudio           bool
+	microphone        bool
+	allMonitors       bool
+	standardSecurity  bool
+	standardFallback  bool
+	tlsOnly           bool
+	legacyTLS         bool
+	rawNTLM           bool
+	noH264            bool
+	interactiveOnly   bool
+	deviceConsole     bool
+	colorDepth        int
+	desktopEncoding   desktop.Encoding
+	effects           desktop.Effects
+	desktopWidth      int
+	desktopHeight     int
+	desktopScale      desktopScale
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
-		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		reconnectOnResize: host.ReconnectOnResize,
+		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
@@ -316,11 +327,22 @@ type Session struct {
 	HostID      uint32
 	Title       string
 	customTitle bool // 仅用户命名或复制自定义名称时设置。
-	// Mention is this session's unique @ name. Titles may repeat; the mention
-	// stays distinct so a message names exactly one terminal.
-	Mention  string
-	Address  string // dialed address; changes to a saved host take effect on reconnect
-	paneSlot uint8
+	// Mention is this session's unique @ name. A title that normalizes like
+	// another's still gets a distinct mention, so a message names exactly one
+	// terminal.
+	Mention string
+	// tabHint caches the tab's hover identity, "<id>:<label>". A warm paint
+	// must not allocate, so the number and label are joined only when they
+	// change; tabHintID catches a session moved to another window, which gives
+	// it a new number.
+	tabHint           string
+	tabHintLabel      string
+	tabHintID         uint32
+	tabLockedHintBase string
+	tabLockedHintText string
+	tabLockedHint     string
+	Address           string // dialed address; changes to a saved host take effect on reconnect
+	paneSlot          uint8
 	// localDirectory is this shell's last reported directory, independent of
 	// the files panel and of other sessions on the same machine.
 	localDirectory string
@@ -421,7 +443,14 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret            string
+	filledSecret string
+	// exchange is the authentication exchange of the open prompt. seenExchange
+	// is the last one the password dialog considered. factorAccepted means an
+	// earlier factor of this endpoint was accepted, so a later factor's refusal
+	// must not delete that password.
+	exchange                int
+	seenExchange            int
+	factorAccepted          bool
 	pendingSecretName       string
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
@@ -433,7 +462,7 @@ type Session struct {
 	passwordSaveEndpoint sshconn.Endpoint
 	passwordSaveRole     sshconn.EndpointRole
 	passwordSaveAttempt  int
-	term                    *terminal
+	term                 *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
@@ -446,6 +475,11 @@ type Session struct {
 	phase   sshconn.Phase
 	attempt int
 	round   int
+	// prompt is the connection's number for the question it waits on; answered
+	// is the one the user has handled. Two prompts can share an attempt and a
+	// round (a second factor asked after a partial success), so the number is
+	// what tells them apart.
+	prompt uint64
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64

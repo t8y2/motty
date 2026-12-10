@@ -5,9 +5,11 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-// closeOnEndPolicy is what happens to a tab when the session in it ends. Keeping
-// the tab is what Motty has always done — the screen stays to be read, and Enter
-// connects again — so a state that never chose one keeps it.
+// closeOnEndPolicy is what happens to a tab when the session in it ends. The
+// default is closeOnEndClean: a session that exits on its own (an "exit" from a
+// shell, a clean remote close) takes its pane with it, and the last pane takes
+// the tab. An unclean end — a crash, a dropped link — keeps the screen to be
+// read and to reconnect from with Enter; so does a tab the user chose to keep.
 type closeOnEndPolicy uint8
 
 const (
@@ -27,14 +29,28 @@ func (policy closeOnEndPolicy) String() string {
 	}
 }
 
+// saved is the policy as a state records it: nothing for the default, which a
+// state that saved nothing reads back as, so a computer that never chose one
+// writes no record to outrank another computer's choice.
+func (policy closeOnEndPolicy) saved() string {
+	if policy == closeOnEndClean {
+		return ""
+	}
+	return policy.String()
+}
+
+// closeOnEndPolicyFromString reads a saved choice. A state that saved nothing —
+// a fresh install, or one written before this setting existed — gets the
+// default, closeOnEndClean. A saved "keep" is a real choice and stays keep;
+// "clean" and "always" read as themselves.
 func closeOnEndPolicyFromString(value string) closeOnEndPolicy {
 	switch value {
-	case closeOnEndClean.String():
-		return closeOnEndClean
+	case closeOnEndKeep.String():
+		return closeOnEndKeep
 	case closeOnEndAlways.String():
 		return closeOnEndAlways
 	default:
-		return closeOnEndKeep
+		return closeOnEndClean
 	}
 }
 
@@ -54,9 +70,11 @@ func (state *State) settingsCloseOnEndLabel(policy closeOnEndPolicy) string {
 // shouldCloseEndedSession reports whether this tab's session has ended and the
 // choice says the tab goes with it. An ended tab stays for the reasons it always
 // did: a Disconnect keeps the screen on purpose, an automatic retry is about to
-// connect again, a file panel or window still works over the connection, and a
-// locked tab is only closed through its own question. A remote desktop is not a
-// session with an exit status, so this choice leaves its tab alone.
+// connect again, a file window or file tab of its own still works over the
+// connection, and a locked tab is only closed through its own question. A remote
+// desktop is not a session with an exit status, so this choice leaves its tab
+// alone. The docked file panel is not one of those reasons: it is part of the
+// tab, so the tab's own choice takes both.
 func (state *State) shouldCloseEndedSession(session *Session) bool {
 	if state.closeOnEnd == closeOnEndKeep || session == nil || session.desk != nil {
 		return false
@@ -68,7 +86,7 @@ func (state *State) shouldCloseEndedSession(session *Session) bool {
 	if state.closeOnEnd == closeOnEndClean && !t.endedClean {
 		return false
 	}
-	if state.connectionInUse(session) {
+	if state.fileWindowInUse(session) {
 		return false
 	}
 	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok &&

@@ -67,4 +67,5 @@ func (state *State) declareWSLAdvanced(c ui.C, height float32) {
 	state.declareHostTextField(c, command, &form.wslCommandField, hitDialogWSLCommand, &editor.wslCommand, m.StartupCommand, "", false, height)
 	state.declareDialogCheck(c, hitDialogWSLGraphics, m.Graphics, !editor.wslNoGUI, 6, 6)
 	state.declareDialogCheck(c, hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 6, 6)
+	state.declareDialogCheck(c, hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 6, 6)
 }

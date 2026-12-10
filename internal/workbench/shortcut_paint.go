@@ -94,6 +94,8 @@ func (state *State) openShortcutCapture(action shortcutAction) {
 	if action <= shortcutNone || action >= shortcutActionCount {
 		return
 	}
+	state.globalShortcutCapture = false
+	state.globalShortcutSuspended = false
 	state.shortcutCapture = action
 	state.shortcutError = ""
 	state.modal = modalShortcutCapture
@@ -102,14 +104,20 @@ func (state *State) openShortcutCapture(action shortcutAction) {
 func (state *State) clickShortcutCapture(id gfx.ID) {
 	switch id {
 	case hitShortcutCaptureReset:
+		if state.globalShortcutCapture {
+			state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+			return
+		}
 		defaults := defaultShortcuts()
 		state.captureShortcut(gfx.KeyEvent{}, defaults.chords.Chord(state.shortcutCapture))
 	case hitShortcutCaptureDelete:
+		if state.globalShortcutCapture {
+			state.clearGlobalToggleShortcut()
+			return
+		}
 		state.clearShortcut(state.shortcutCapture)
 	case hitShortcutCaptureDismiss, hitShortcutCaptureClose, hitShortcutCaptureCancel:
-		state.modal = modalNone
-		state.shortcutCapture = shortcutNone
-		state.shortcutError = ""
+		state.cancelShortcutCapture()
 	}
 }
 
@@ -150,6 +158,33 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	messages := state.messages
 	page.rowHeight = shortcutRowHeight
 	page.groups(func() {
+		if state.options.SetGlobalToggleShortcut != nil {
+			description := messages.ShortcutGlobalToggleDescription
+			if state.globalToggleError != "" {
+				description = state.globalToggleError
+			}
+			page.group(messages.ShortcutsGlobalGroup, func() {
+				page.actionRow(messages.ShortcutGlobalToggle, description, false,
+					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonOutline})
+			})
+		}
+		if primaryModifier == gfx.ModifierMeta {
+			page.group(messages.ShortcutsDesktopGroup, func() {
+				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
+				// What Command+C and the like reach the remote as, one chord a
+				// row, as the completion keys are listed below. The keys are key
+				// caps and stay as they are in every language.
+				for _, pair := range state.desktopCommandCtrlKeys() {
+					page.line(pair.label, "", 180).Children(func() {
+						ui.Row(page.c).Items(ui.Center).Gap(6).Children(func() {
+							ui.Text(page.c, pair.mac).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text(page.c, "→").FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text(page.c, pair.win).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+						})
+					})
+				}
+			})
+		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			for action := shortcutAction(1); action < shortcutActionCount; action++ {
@@ -167,23 +202,51 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	})
 }
 
+// desktopCommandCtrlRow is one row of the list under the remote desktop switch:
+// an action, the Mac chord and the Windows chord it reaches the remote as.
+type desktopCommandCtrlKey struct {
+	label string
+	mac   string
+	win   string
+}
+
+// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing
+// chord reaches the remote as.
+func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
+	m := state.messages
+	return []desktopCommandCtrlKey{
+		{m.ShortcutsDesktopCommandCtrlCopy, "Command+C", "Ctrl+C"},
+		{m.ShortcutsDesktopCommandCtrlCut, "Command+X", "Ctrl+X"},
+		{m.ShortcutsDesktopCommandCtrlPaste, "Command+V", "Ctrl+V"},
+		{m.ShortcutsDesktopCommandCtrlSelectAll, "Command+A", "Ctrl+A"},
+		{m.ShortcutsDesktopCommandCtrlUndo, "Command+Z", "Ctrl+Z"},
+		{m.ShortcutsDesktopCommandCtrlFind, "Command+F", "Ctrl+F"},
+	}
+}
+
 func (state *State) declareShortcutCaptureDialog(c ui.C) {
 	messages := state.messages
+	description := messages.ShortcutsCaptureDescription
+	actionLabel := state.shortcutActionLabel(state.shortcutCapture)
+	if state.globalShortcutCapture {
+		description = messages.ShortcutsGlobalCaptureDescription
+		actionLabel = messages.ShortcutGlobalToggle
+	}
 	// The name of the action, and under it the reason a key was refused.
 	body := float32(34)
 	if state.shortcutError != "" {
 		body = 88
 	}
 	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, messages.ShortcutsCaptureDescription, body)
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, body)
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: messages.ShortcutsCaptureTitle, Description: messages.ShortcutsCaptureDescription,
+		Title: messages.ShortcutsCaptureTitle, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitShortcutCaptureDismiss, CloseID: hitShortcutCaptureClose,
 	})
 	dialog.Body(func() {
 		ui.Column(c).Fill().PadX(4).Children(func() {
-			ui.Text(c, state.shortcutActionLabel(state.shortcutCapture)).FontSize(metrics.FontSizeM).Bold().Color(state.pal.text).LineHeight(24).MarginSides(8, 0, 0, 0)
+			ui.Text(c, actionLabel).FontSize(metrics.FontSizeM).Bold().Color(state.pal.text).LineHeight(24).MarginSides(8, 0, 0, 0)
 			if state.shortcutError != "" {
 				ui.Text(c, state.shortcutError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(40).MarginSides(14, 0, 0, 0)
 			}
@@ -193,7 +256,11 @@ func (state *State) declareShortcutCaptureDialog(c ui.C) {
 		var actions [3]components.ButtonAction
 		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline}
 		count := 1
-		if state.shortcuts.chords.Chord(state.shortcutCapture).Valid() {
+		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
+		if state.globalShortcutCapture {
+			hasBinding = state.globalToggleShortcut.Valid()
+		}
+		if hasBinding {
 			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
 			count++
 		}

@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"runtime"
 	"strconv"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -122,17 +124,11 @@ const settingsWorkspacePart = "settings-workspace"
 // been laid out so the settings can be declared in it.
 func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 	chrome := &state.chrome
-	left := state.toolbarDockSideReserveFor(true, false)
-	rail := state.navigationRailWidth()
-	if rail == 0 {
-		// Without the sidebar the card keeps the same margin on both sides.
-		rail = chrome.shellCardRight
-	}
-	left += chrome.shellCardAssistant
+	left := state.toolbarDockSideReserveFor(true, false) + state.sectionCardLeft() + chrome.shellCardAssistant
 	return gfx.Rect{
-		X:      left + rail,
+		X:      left,
 		Y:      windowBarHeight,
-		Width:  max(window.Width-left-rail-chrome.shellCardRight, 0),
+		Width:  max(window.Width-left-chrome.shellCardRight, 0),
 		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-state.sectionCardBottom(), 0),
 	}.Inset(gfx.All(workspaceBorder))
 }
@@ -195,7 +191,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	view.declared = page
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
-	if state.settingsCategory == settingsTerminal && !state.settingsSearching() && state.modal == modalNone && state.schemeBrowserOpen {
+	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
 		state.declareSchemeDrawer(c)
 	}
 }
@@ -302,8 +298,9 @@ func (page *settingsPage) header(title string) {
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
 		case settingsShortcuts:
 			messages := page.state.messages
+			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleShortcut.Valid()
 			page.headerButtons(
-				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound()},
+				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
 				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline},
 			)
 		}
@@ -369,6 +366,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 				func() { state.save() })
 			page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+			page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
 			numberKey := state.tabNumberChoice()
 			settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
 				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
@@ -383,6 +381,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}
+			state.paintJMSHandlerSetting(page)
 			if state.closeActionVisible() {
 				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
@@ -411,12 +410,14 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.group("", func() {
 			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
+			page.toggleRow(messages.SettingsAnimationsOff, "", state.animationsOff, hitSettingsAnimationsOff)
 			state.paintApplicationOpacity(page)
 		})
 		state.paintApplicationThemeSettings(page)
 		page.group("", func() {
 			if state.terminalTransparent() {
 				state.paintTerminalTransparencySetting(page)
+				state.paintTerminalBlurSetting(page)
 			}
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
@@ -501,6 +502,42 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 	})
 }
 
+// defaultTerminalBlur is what the switch turns on where the platform picks
+// the blur strength itself.
+const defaultTerminalBlur = 50
+
+// paintTerminalBlurSetting puts the blur beside the transparency it belongs to.
+// Platforms that honor a radius show one; the others get a switch, because a
+// system material or compositor effect has a strength the application cannot
+// set.
+func (state *State) paintTerminalBlurSetting(page *settingsPage) {
+	if !state.options.WindowBlur {
+		return
+	}
+	m, c := state.messages, page.c
+	if state.options.WindowBlurRadius {
+		page.lineFor(gfx.ID{}, m.SettingsTerminalBlur, "", 182, func() {
+			ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+				slider := &state.terminalBlur
+				wasDragging := slider.Dragging()
+				control := ui.Slider(c, slider).Range(0, app.BlurRadiusMax).Step(1).Label(m.SettingsTerminalBlur).Hit(hitTerminalBlur, m.SettingsTerminalBlur).Grow(1).Shrink(1)
+				slider.ID = hitTerminalBlur
+				changed := control.Changed()
+				if !slider.Dragging() && (wasDragging || changed) {
+					state.save()
+				}
+				ui.Text(c, strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			})
+		})
+		return
+	}
+	description := ""
+	if runtime.GOOS == "linux" {
+		description = m.SettingsTerminalBlurDescription
+	}
+	page.toggleRow(m.SettingsTerminalBlur, description, state.terminalBlur.Value > 0, hitTerminalBlur)
+}
+
 func (state *State) paintTerminalSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
@@ -528,8 +565,12 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 			settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 				func() { state.applyTerminalPadding(); state.save() }, nil)
+			settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
+				func() { state.applyTerminalPadding(); state.save() }, nil)
 			settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 				func() { state.applyTerminalGutter(); state.save() }, nil)
+			settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
+				func() { state.save() }, nil)
 			page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
 			settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
 				func() { state.applyTerminalCursorStyle(); state.save() }, nil)
@@ -564,7 +605,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
-			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
+			state.paintContainerShellSetting(page)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 		})
@@ -574,6 +615,29 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 		state.paintBackgroundSettings(page)
 		state.paintTerminalFindSettingsGroup(page)
 	})
+}
+
+func (state *State) paintContainerShellSetting(page *settingsPage) {
+	if canvas := page.canvas(); !canvas.NativeTextMenu() && state.containerShellMode == containerShellCustom {
+		if _, clicked := canvas.ClickTarget(); clicked {
+			before := state.containerShellField.Text()
+			page.c.After(func() {
+				if value := state.containerShellField.Text(); value != before {
+					state.saveContainerShellCommand(value)
+				}
+			})
+		}
+	}
+	m := state.messages.Tools
+	settingsSelectRow(page, m.ContainerShellRow, m.ContainerShellDescription,
+		&state.containerShellMode, settingsContainerShellChoices[:], state.settingsContainerShellLabel, nil,
+		func() { state.save() })
+	if state.containerShellMode == containerShellCustom {
+		page.lineFor(hitSettingsContainerShellCommand, m.ContainerShellCustomRow, m.ContainerShellCustomDescription, 220, func() {
+			ui.TextField(page.c, &state.containerShellField, m.ContainerShellCustomRow, m.RemoteShellCustomPlaceholder, ui.WithID(hitSettingsContainerShellCommand)).
+				FillWidth().Height(32)
+		})
+	}
 }
 
 var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")

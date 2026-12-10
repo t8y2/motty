@@ -78,7 +78,7 @@ func TestCatalogImportExplainsMalformedAndNewerFiles(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "hosts.json")
 				data := "{broken-json"
 				if newer {
-					data = fmt.Sprintf(`{"format":%q,"version":%d}`, hostCatalogFormat, hostCatalogSchemaVersion+1)
+					data = fmt.Sprintf(`{"format":%q,"version":%d}`, hostCatalogFormat, hostCatalogProxyProfileVersion+1)
 				}
 				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 					t.Fatal(err)

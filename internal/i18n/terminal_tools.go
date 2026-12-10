@@ -52,6 +52,7 @@ type ToolsMessages struct {
 	HighlightTurnOnFmt           string
 	HighlightTurnOffFmt          string
 	HighlightHandleFmt           string
+	HighlightPresetPrompt        string
 	HighlightPresetURL           string
 	HighlightPresetError         string
 	HighlightPresetWarning       string
@@ -257,11 +258,16 @@ type ToolsMessages struct {
 	ZoomReset                  string
 	StatusFontSizeFmt          string
 	PaddingRow                 string
+	TerminalBottomRows         string
 	PaddingCompact             string
 	PaddingNormal              string
 	PaddingRoomy               string
 	LineHeightRow              string
 	GutterRow                  string
+	OutputLogTimeRow           string
+	OutputLogTimeDescription   string
+	OutputLogSeconds           string
+	OutputLogMilliseconds      string
 	GutterOff                  string
 	GutterNumbers              string
 	GutterTime                 string
@@ -344,11 +350,24 @@ type ToolsMessages struct {
 	PasteImageTooLarge      string
 	PasteConfirmRow         string
 	PasteConfirmDescription string
-	ContainerPreferBash     string
-	ContainerPreferBashHint string
 	PasswordHintRow         string
 	PasswordHintDescription string
 	CloseConfirmRow         string
+
+	// Container default shell setting and context menu custom command dialog.
+	ContainerShellRow               string
+	ContainerShellDescription       string
+	ContainerShellAuto              string
+	ContainerShellCustom            string
+	ContainerShellCustomRow         string
+	ContainerShellCustomDescription string
+	RemoteShellCustom               string
+	RemoteShellCustomTitle          string
+	RemoteShellCustomDescription    string
+	RemoteShellCustomField          string
+	RemoteShellCustomPlaceholder    string
+	RemoteShellCustomSubmit         string
+	RemoteShellCustomInvalid        string
 
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string
@@ -434,6 +453,7 @@ type ToolsMessages struct {
 	ImportPickerFmt              string // the client's name
 	ImportFolderPickerFmt        string // the client's name; it keeps sessions in a folder
 	ImportConfigFolderPickerFmt  string // the client's name; it keeps its data in a folder
+	ImportFolderEntryFmt         string // a client's sessions folder, as the chooser's second entry for it
 	ImportCanceled               string
 	ImportFailedFmt              string
 	ImportSummaryFmt             string // hosts, client, duplicates
@@ -534,6 +554,8 @@ type ToolsMessages struct {
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
 
+	ADBPreparing string
+
 	ADBDevice            string
 	ADBDevicePlaceholder string
 	ADBDevices           string
@@ -541,6 +563,7 @@ type ToolsMessages struct {
 	ADBDetecting         string
 	ADBNoDevices         string
 	ADBDiscoveryFailed   string
+	ADBConnectFailedFmt  string
 	ADBInvalid           string
 	ADBNotFound          string
 	ADBDeviceMissingFmt  string
@@ -706,6 +729,8 @@ type ToolsMessages struct {
 	CompressConfirm                 string
 	CompressErrorName               string
 	CompressRunningFmt              string
+	CompressProcessedFmt            string
+	CompressReserved                string
 	CompressDoneFmt                 string
 	CompressFailedTitle             string
 	CompressFailedFmt               string
@@ -761,6 +786,12 @@ type ToolsMessages struct {
 	LaunchPasswordWarning           string
 	LaunchFTPUnsupported            string
 	LaunchJMSUnsupportedFmt         string // protocol name
+	GeneralJMSHandler               string
+	GeneralJMSHandlerThisApp        string
+	GeneralJMSHandlerOther          string
+	GeneralJMSHandlerNone           string
+	GeneralJMSHandlerUnknown        string
+	GeneralJMSHandlerErrorFmt       string // error
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name
@@ -1030,6 +1061,10 @@ type ToolsMessages struct {
 	RemoteReniceHigher              string
 	RemoteReniceDoneFmt             string
 	RemoteColSize                   string
+	RemoteColInUse                  string
+	RemoteColUsage                  string
+	RemoteUnused                    string
+	RemoteImageInUseRemove          string
 	RemoteColCreated                string
 	RemoteColSubnet                 string
 	RemoteColDriver                 string
@@ -1120,6 +1155,12 @@ type ToolsMessages struct {
 	RemoteColStatus                   string
 	RemoteColID                       string
 	RemoteColContainerMemory          string
+	RemoteColNetwork                  string
+	RemoteColHealth                   string
+	RemoteHealthHealthy               string
+	RemoteHealthUnhealthy             string
+	RemoteHealthStarting              string
+	RemoteHealthNone                  string
 	RemoteRefresh                     string
 	RemoteAutoRefresh                 string
 	RemoteAutoStart                   string
@@ -1282,6 +1323,7 @@ type ToolsMessages struct {
 	ExtEditConflictTitle              string
 	ExtEditConflictDescriptionFmt     string
 	ExtEditReplace                    string
+	ExtEditReplaceBusy                string
 	HostViewList                      string
 	HostViewGrid                      string
 	HostViewTree                      string
@@ -1353,6 +1395,7 @@ type ToolsMessages struct {
 	IdentitiesOnlyNote                string
 	AdvancedSession                   string
 	AdvancedAgents                    string
+	AutoRecord                        string
 	AgentForwardUnavailableFmt        string
 	OTPKeep                           string
 	ErrOTPInvalid                     string
@@ -1365,6 +1408,9 @@ type ToolsMessages struct {
 	OTPSavedFmt                       string
 	OTPRemovedFmt                     string
 	AlgoField                         string
+	StartFolders                      string
+	LocalStartFolder                  string
+	RemoteStartFolder                 string
 	AdvancedOptions                   string
 	TransferField                     string
 	TransferAuto                      string
@@ -1449,6 +1495,8 @@ type ToolsMessages struct {
 	FilesDownloadAsk                     string
 	FilesReceiveQuiet                    string
 	FilesReceiveQuietDescription         string
+	FilesSZOverwrite                     string
+	FilesSZOverwriteDescription          string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string
@@ -1458,7 +1506,15 @@ type ToolsMessages struct {
 	FilesTransferAutoOpen                               string
 	FilesClearCompleted, FilesClearCompletedDescription string
 
-	FilesPanelGroup  string
-	FilesWindowGroup string
-	FilesCommonGroup string
+	FilesPanelGroup                               string
+	FilesDefaultSort, FilesDefaultSortDescription string
+	FilesSortName                                 string
+	FilesSortCreatedDesc                          string
+	FilesSortCreatedAsc                           string
+	FilesSortModifiedDesc                         string
+	FilesSortModifiedAsc                          string
+	FilesSortSizeAsc                              string
+	FilesSortSizeDesc                             string
+	FilesWindowGroup                              string
+	FilesCommonGroup                              string
 }

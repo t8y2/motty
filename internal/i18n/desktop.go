@@ -27,12 +27,14 @@ type DesktopMessages struct {
 	ShareClipboard            string
 	HideBars                  string
 	CaptureKeyboard           string
+	ReconnectOnResize         string
 	ConsoleSession            string
 	RemoteAudio               string
 	Microphone                string
 	AllMonitors               string
 	StandardSecurity          string
 	StandardSecurityNote      string
+	StandardFallback          string
 	TLSOnly                   string
 	TLSOnlyNote               string
 	LegacyTLS                 string

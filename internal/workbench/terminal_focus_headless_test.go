@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"motty/internal/sshconn"
@@ -180,4 +181,50 @@ func TestTerminalReportsFocusSymmetricallyAcrossAppLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTyped("activate after unlock", "\x1b[O\x1b[I\x1b[O\x1b[I")
+}
+
+func TestTerminalReportsFocusAfterQueuedModeChanges(t *testing.T) {
+	for _, mode := range []struct {
+		name, initial, pending, want string
+	}{
+		{"enable", "\x1b[?1004l", "\x1b[?1004h", "\x1b[O"},
+		{"disable", "\x1b[?1004h", "\x1b[?1004l", ""},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			shell.say(mode.initial)
+			state.Wake()
+			base := len(shell.typed())
+			shell.say(strings.Repeat("x", 2*pumpSlice) + mode.pending)
+			state.windowInactive = true
+			state.syncTerminalFocus()
+			if got := shell.typed()[base:]; got != "" {
+				t.Fatalf("reported focus before parsing output backlog: %q", got)
+			}
+			state.Wake()
+			state.Wake()
+			if got := shell.typed()[base:]; got != mode.want {
+				t.Fatalf("reported focus after mode change: %q, want %q", got, mode.want)
+			}
+		})
+	}
+}
+
+func TestTerminalRetriesRejectedFocusReport(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[?1004h")
+	state.Wake()
+	base := len(shell.typed())
+	shell.refuse = true
+	state.windowInactive = true
+	state.syncTerminalFocus()
+	if got := shell.typed()[base:]; got != "" {
+		t.Fatalf("rejected write reached shell: %q", got)
+	}
+	shell.refuse = false
+	state.Wake()
+	state.Wake()
+	if got := shell.typed()[base:]; got != "\x1b[O" {
+		t.Fatalf("retried focus report: %q, want exactly one focus-out", got)
+	}
 }

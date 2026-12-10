@@ -513,3 +513,170 @@ func TestADeferredFindAsksForTheFrameThatCatchesUp(t *testing.T) {
 		t.Fatalf("deferred find scheduled frame delay=%v ok=%t, want within %v", delay, ok, terminalFindRefreshInterval)
 	}
 }
+
+func TestTerminalFindOptionTogglesRefineTheMatches(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("Cat concat cats cat.\r\n")
+	state.Wake()
+	_, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "cat")
+	if len(find.matches) != 4 {
+		t.Fatalf("literal matches = %d, want 4", len(find.matches))
+	}
+	if !state.clickTerminalFind(hitTerminalFindCase) || !find.options.MatchCase {
+		t.Fatal("the case toggle did not turn match-case on")
+	}
+	if len(find.matches) != 3 {
+		t.Fatalf("match-case matches = %d, want 3", len(find.matches))
+	}
+	state.clickTerminalFind(hitTerminalFindCase)
+	if find.options.MatchCase || len(find.matches) != 4 {
+		t.Fatalf("turning case off = %d matches, MatchCase=%t", len(find.matches), find.options.MatchCase)
+	}
+	if !state.clickTerminalFind(hitTerminalFindWord) || !find.options.WholeWord {
+		t.Fatal("the whole-word toggle did not turn on")
+	}
+	if len(find.matches) != 2 {
+		t.Fatalf("whole-word matches = %d, want 2", len(find.matches))
+	}
+}
+
+func TestTerminalFindRegexpToggleReadsTheQueryAsAnExpression(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("Cat concat cats cat.\r\n")
+	state.Wake()
+	session, find := openFindForTest(t, state)
+	find.setQuery(`\bcat\b`)
+	find.refresh(session.term.screen, state.messages, true)
+	if len(find.matches) != 0 {
+		t.Fatalf("literal backslash query matched %d, want 0", len(find.matches))
+	}
+	if !state.clickTerminalFind(hitTerminalFindRegexp) || !find.options.Regexp {
+		t.Fatal("the regexp toggle did not turn on")
+	}
+	find.setQuery(`\bcat\b`)
+	find.refresh(session.term.screen, state.messages, true)
+	if len(find.matches) != 2 {
+		t.Fatalf("regexp matches = %d, want 2", len(find.matches))
+	}
+	find.setQuery(`(`)
+	find.refresh(session.term.screen, state.messages, true)
+	if !find.invalid || find.count != state.messages.TerminalFindInvalidRegex {
+		t.Fatalf("invalid regexp: invalid=%t count=%q", find.invalid, find.count)
+	}
+}
+
+func TestTerminalFindHistoryRemembersAndReplaysQueries(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	_, find := openFindForTest(t, state)
+	find.setQuery("needle")
+	state.Key(gfx.KeyEvent{Target: hitTerminalFindField, Key: gfx.KeyEscape})
+	if len(state.terminalFindHistory) != 1 || state.terminalFindHistory[0] != "needle" {
+		t.Fatalf("history = %v, want [needle]", state.terminalFindHistory)
+	}
+	openFindForTest(t, state)
+	state.terminalFindHistory = []string{"alpha", "needle", "beta"}
+	find.setQuery("")
+	state.applyFindHistory("beta")
+	if find.editor.String() != "beta" || find.query != "beta" {
+		t.Fatalf("applied history query = %q / %q", find.editor.String(), find.query)
+	}
+	if selected := find.editor.Selection(); selected.Start != 0 || selected.End != find.editor.RuneCount() {
+		t.Fatalf("replayed query selection = %+v, want all", selected)
+	}
+}
+
+func TestCleanFindHistoryBoundsAndDeduplicates(t *testing.T) {
+	saved := []string{"a", "", "a", "b"}
+	if got := cleanFindHistory(saved); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("cleanFindHistory(%v) = %v", saved, got)
+	}
+	many := make([]string, terminalFindHistoryMax+5)
+	for index := range many {
+		many[index] = strings.Repeat("q", index+1)
+	}
+	if got := cleanFindHistory(many); len(got) != terminalFindHistoryMax {
+		t.Fatalf("bounded history has %d, want %d", len(got), terminalFindHistoryMax)
+	}
+}
+
+func TestFindEscapeRepeatIsNotLeakedWithDefaultKeyboard(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+	target := terminalTestHit(state, session)
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Repeat: true})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if find.open {
+		t.Fatal("Escape did not close the find bar")
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("find Escape leaked across repeat/release: %q", got)
+	}
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	if got := shell.typed(); got != "\x1b" {
+		t.Fatalf("fresh Escape reached the shell as %q", got)
+	}
+}
+
+// The find bar's Escape stays out of a program that asked for key releases:
+// its repeat and release arrive after the bar has closed, and must not reach
+// the shell as an orphaned key (#2748).
+func TestFindEscapeIsNotLeakedToAReleaseAwareProgram(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[=3u")
+	state.Wake()
+	if state.sessions[0].term.screen.KeyboardFlags() == 0 {
+		t.Fatal("setup: kitty keyboard flags were not enabled")
+	}
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+	target := terminalTestHit(state, session)
+
+	if result := state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape}); !result.Handled || !result.Repaint || find.open {
+		t.Fatalf("press result = %+v open=%t", result, find.open)
+	}
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Repeat: true})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if got := shell.typed(); got != "" {
+		t.Fatalf("find Escape leaked to the shell across press/repeat/release: %q", got)
+	}
+
+	// A fresh press with the bar closed reaches the program, and its release
+	// follows it rather than being dropped as the bar's.
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape, Release: true})
+	if got := shell.typed(); got != "\x1b[27;1:1u\x1b[27;1:3u" {
+		t.Fatalf("a fresh Escape did not reach the shell in full: %q", got)
+	}
+}
+
+// Escape closes the find bar from the terminal grid too, not only from the
+// field: a user who clicks back into the terminal still leaves the search with
+// one key, and the shell never receives the Escape that closed it (#2748).
+func TestEscapeFromTheTerminalGridClosesTheFindBar(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "needle")
+	shell.input = nil
+
+	result := state.Key(gfx.KeyEvent{Target: terminalTestHit(state, session), Key: gfx.KeyEscape})
+	if !result.Handled || result.Focus != terminalTestHit(state, session) {
+		t.Fatalf("grid Escape result = %+v", result)
+	}
+	if find.open {
+		t.Fatal("Escape on the terminal grid left the find bar open")
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("Escape closed the find bar but also reached the shell: %q", got)
+	}
+
+	// With the bar closed, Escape is the shell's again.
+	state.Key(gfx.KeyEvent{Target: terminalTestHit(state, session), Key: gfx.KeyEscape})
+	if got := shell.typed(); got != "\x1b" {
+		t.Fatalf("Escape after closing find reached the shell as %q, want the raw ESC", got)
+	}
+}

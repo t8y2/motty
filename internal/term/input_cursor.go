@@ -20,6 +20,7 @@ const maxInputMove = 4096
 // position yet.
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+	t.inputSawText = false
 	t.dropPromptRows()
 	if !own || t.onAlt || t.pend {
 		return
@@ -60,7 +61,7 @@ func (t *Terminal) notePromptColumn() {
 // be taken for a prompt. A cursor with a pending wrap has no settled position
 // yet, so it records nothing.
 func (t *Terminal) markInputStart(own bool) {
-	t.inputStartSet = false
+	t.inputStartSet, t.inputSawText = false, false
 	if own {
 		t.notePromptColumn()
 		t.promptDrawing = false
@@ -148,6 +149,42 @@ func (t *Terminal) LiveCursorRow() (before, full string, ok bool) {
 		}
 	}
 	return string(dst), l.text(t.cols), true
+}
+
+// LiveCursorStamp returns the stable identity and content version of the row
+// the live cursor stands on, independent of the scrollback view offset.
+// Non-content sequences such as window-title OSC updates leave both unchanged.
+func (t *Terminal) LiveCursorStamp() (id, version uint64) {
+	if t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return 0, 0
+	}
+	l := t.scr.lines[t.cy]
+	return l.id, uint64(l.version)
+}
+
+// noteInputText records when printable non-space text is written into the
+// shell's editable input region (at or after inputStart), so a fast type-and-erase
+// arriving within a single Write call is still observed as having echoed text.
+func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
+	if t.inputSawText || !nonSpace || !t.promptActive || !t.inputStartSet || t.onAlt {
+		return
+	}
+	line := t.scrolled + uint64(t.cy) + 1
+	if line > t.inputStart.Line || (line == t.inputStart.Line && endCol > t.inputStart.Column) {
+		t.inputSawText = true
+	}
+}
+
+// ResetInputSawText clears the latched record of non-space input written after
+// OSC 133 B.
+func (t *Terminal) ResetInputSawText() { t.inputSawText = false }
+
+// TakeInputSawText reports and clears whether non-space printable text was
+// written into the OSC 133 B input region since the last reset or prompt marker.
+func (t *Terminal) TakeInputSawText() bool {
+	saw := t.inputSawText
+	t.inputSawText = false
+	return saw
 }
 
 // InputMove is the number of characters the shell's editing cursor has to move

@@ -4,6 +4,10 @@ import { landing } from '@/lib/landing-content';
 import { resolveLang } from '@/lib/i18n';
 import { LandingShowcase } from '@/components/landing-showcase';
 import { LandingTestimonials } from '@/components/landing-testimonials';
+import { ContributorsWall } from '@/components/contributors/ContributorsWall';
+import contributorSnapshot from '@/data/contributors.json';
+import type { ContributorActivityData } from '@/lib/contributorActivity';
+import { contributorsFromActivity } from '@/lib/contributors';
 
 const icons: Record<(typeof landing.en.features)[number]['icon'], LucideIcon> = {
   terminal: Terminal,
@@ -17,6 +21,9 @@ const icons: Record<(typeof landing.en.features)[number]['icon'], LucideIcon> = 
 export function Landing({ lang }: { lang: string }) {
   const l = resolveLang(lang);
   const c = landing[l];
+  const contributors = contributorsFromActivity(
+    (contributorSnapshot as ContributorActivityData).contributors,
+  );
 
   return (
     <main className="flex-1">
@@ -110,6 +117,15 @@ export function Landing({ lang }: { lang: string }) {
         items={c.testimonials}
         label={l === 'zh' ? '用户评价' : 'Testimonials'}
       />
+
+      <section className="mx-auto max-w-6xl px-4 py-16">
+        <ContributorsWall
+          contributors={contributors}
+          title={c.contributorsTitle}
+          desc={c.contributorsDesc}
+          lang={l}
+        />
+      </section>
 
       <section className="mx-auto max-w-3xl px-4 py-16">
         <h2 className="mb-6 text-2xl font-semibold tracking-tight">{c.aboutTitle}</h2>

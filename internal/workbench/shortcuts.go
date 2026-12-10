@@ -506,7 +506,11 @@ func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	}
 	if !ok {
 		if state.modal == modalShortcutCapture && !event.Release {
-			state.shortcutError = state.messages.ShortcutsInvalid
+			if state.globalShortcutCapture {
+				state.shortcutError = state.messages.ShortcutsGlobalInvalid
+			} else {
+				state.shortcutError = state.messages.ShortcutsInvalid
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{}
@@ -613,6 +617,23 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
 		return gfx.EventResult{}
 	}
+	if session := state.runningTerminalSession(event.Target); session != nil {
+		// Ctrl+V belongs to the foreground program: it is vim's blockwise visual
+		// mode and the shell's quoted-insert, so decline both the press and the
+		// release and let terminalKey encode 0x16 (or the negotiated kitty chord)
+		// instead of pasting the clipboard. Paste keeps its own chord here,
+		// Ctrl+Shift+V, the way Ctrl+Shift+C keeps Copy in the terminal.
+		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste {
+			return gfx.EventResult{}
+		}
+		if chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && chord.Char == 'v' {
+			if event.Release || event.Repeat {
+				return gfx.EventResult{Handled: true}
+			}
+			state.pasteIntoTerminal(session)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if state.notesOverlayOpen() {
 		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
@@ -668,7 +689,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.remoteLogShortcut(event); handled {
 		return result
 	}
-	if state.modal != modalNone {
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}
 	}
 	if _, view := state.focusedDesktop(event.Target); view != nil && (isEscapeChord(event) || !view.released) {
@@ -767,8 +788,15 @@ func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
 }
 
 func (state *State) runningTerminalInput(target gfx.ID) bool {
+	return state.runningTerminalSession(target) != nil
+}
+
+// runningTerminalSession is the live terminal that owns key input for target, or
+// nil: the session a Control chord would reach when the terminal, and not a
+// dialog or text field, holds the keyboard.
+func (state *State) runningTerminalSession(target gfx.ID) *Session {
 	if state.modal != modalNone || !state.terminalPage() || target.IsZero() {
-		return false
+		return nil
 	}
 	if _, local, embedded := state.decodePaneHit(target); embedded {
 		target = local
@@ -777,7 +805,10 @@ func (state *State) runningTerminalInput(target gfx.ID) bool {
 	if session == nil {
 		session = state.terminalPageSession(target)
 	}
-	return session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended
+	if session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended {
+		return session
+	}
+	return nil
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
@@ -806,11 +837,18 @@ func (state *State) tabNumberShortcut(chord keymap.Chord, event gfx.KeyEvent) gf
 // captureShortcut binds the chord the shortcut dialog is waiting for, or says
 // why it cannot be: another action or a snippet already has it.
 func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
+	if state.globalShortcutCapture {
+		return state.captureGlobalShortcut(event, chord)
+	}
 	if event.Repeat {
 		return gfx.EventResult{Handled: true}
 	}
 	if state.shortcutCapture == shortcutAcceptSuggestion && !validForAcceptSuggestion(chord) {
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if owner := state.snippetNamed(chord); owner != "" {
@@ -928,7 +966,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		state.openNewWindow()
 	case shortcutFind:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
 				session.desk.remoteControlChord('f')
 			}
 			break
@@ -938,7 +976,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
 				session.desk.copyChord()
 			}
 			break
@@ -1111,14 +1149,7 @@ func (state *State) pasteIntoTerminal(session *Session) {
 	}
 	value, err := state.options.ClipboardText()
 	if err == nil && value != "" {
-		state.cancelPasteQueue(session.term)
-		if state.reviewTerminalPaste(session, value) {
-			return
-		}
-		if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
-			return
-		}
-		state.typed(session, encodeTerminalPaste(value, session.term))
+		state.pasteTerminalText(session, value)
 		return
 	}
 	// A clipboard with a picture and no words is not an empty one on a server that
@@ -1137,6 +1168,23 @@ func (state *State) pasteIntoTerminal(session *Session) {
 		return
 	}
 	state.status = fmt.Sprintf(state.messages.StatusClipboardReadFailedFmt, err)
+}
+
+// pasteTerminalText sends text through the same review, multiline guard and
+// bracketed-paste path as clipboard text. PRIMARY has no image or empty-paste
+// fallback: an empty or unavailable selection is simply not pasted.
+func (state *State) pasteTerminalText(session *Session, value string) {
+	if value == "" || session.term == nil || session.term.shell == nil || state.modal != modalNone {
+		return
+	}
+	state.cancelPasteQueue(session.term)
+	if state.reviewTerminalPaste(session, value) {
+		return
+	}
+	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		return
+	}
+	state.typed(session, encodeTerminalPaste(value, session.term))
 }
 
 // clipboardHoldsImage reports whether the system clipboard has a picture, for a

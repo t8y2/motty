@@ -27,8 +27,8 @@ var processGuardMarker = regexp.MustCompile(`motty-guard-[0-9a-f]{32}:`)
 var processGuardAction = regexp.MustCompile(`\n(kill -(TERM|KILL|HUP) ([0-9]+)|renice (-?[0-9]+) -p ([0-9]+)) 2>&1\n`)
 var processEnvironmentPID = regexp.MustCompile(`(?m)^pid=([0-9]+)$`)
 
-const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago
-cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago
+const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|0
+cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago|0
 `
 
 const containerFixture = `a1b2c3d4e5f6|old-job|alpine:3.19|exited|Exited (0) 3 days ago
@@ -62,9 +62,21 @@ type remoteServer struct {
 	commandFailure       string
 }
 
+// unwrapRemoteShell strips the POSIX `exec /bin/sh -c '...'` wrapper that
+// remotetools.ForSystem adds on Unix hosts so test fixtures can match the inner
+// script directly.
+func unwrapRemoteShell(command string) string {
+	const prefix = "exec /bin/sh -c '"
+	if strings.HasPrefix(command, prefix) && strings.HasSuffix(command, "'") {
+		return strings.ReplaceAll(command[len(prefix):len(command)-1], `'\''`, "'")
+	}
+	return command
+}
+
 func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byte, error) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	command = unwrapRemoteShell(command)
 	server.commands = append(server.commands, command)
 	switch {
 	case strings.HasPrefix(command, "# motty-process-ports\n"):
@@ -554,6 +566,62 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	}
 }
 
+func TestRemoteToolsContainerShellUsesConfiguredCustomCommand(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.containerShellMode = containerShellCustom
+	state.containerShellCommand = `sh -c "cd /app && exec sh"`
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("configured custom container command = %+v, want %q", world.shared, want)
+	}
+}
+
+func TestRemoteToolsContainerShellCustomDialog(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	ct, ok := state.selectedContainer()
+	if !ok {
+		t.Fatal("missing selected container")
+	}
+	state.askCustomContainerShell(ct)
+	if state.modal != modalForm {
+		t.Fatalf("askCustomContainerShell did not open form modal: modal=%d", state.modal)
+	}
+	state.form.set(0, "bash 'unclosed")
+	state.submitForm()
+	if state.modal != modalForm || state.form.dialogError == "" {
+		t.Fatalf("invalid custom command was not rejected: modal=%d err=%q", state.modal, state.form.dialogError)
+	}
+	state.form.set(0, `sh -c "cd /app && exec sh"`)
+	state.submitForm()
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("custom container command = %+v, want %q", world.shared, want)
+	}
+}
+
 func TestRemoteToolsContainerShellRejectsStoppedSelection(t *testing.T) {
 	state, server, _ := openRemoteContainersDialog(t)
 	selectRemoteToolsRow(state, 1) // exited job
@@ -723,6 +791,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 	b.term.live = true
 	startA, releaseA := make(chan struct{}), make(chan struct{})
 	world.conns[0].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		command = unwrapRemoteShell(command)
 		switch {
 		case strings.HasPrefix(command, "# motty-process-ports\n"):
 			return []byte("9090 8080\n"), nil
@@ -735,6 +804,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 		}
 	}
 	world.conns[1].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		command = unwrapRemoteShell(command)
 		switch {
 		case strings.HasPrefix(command, "# motty-process-ports\n"):
 			return []byte("9090 443\n"), nil
@@ -1006,12 +1076,12 @@ func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
 // again. Refresh and auto refresh are the ways to read it again.
 func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
 	state, server, _ := openRemoteContainersDialog(t)
-	containers := server.ranPart("docker ps")
+	containers := server.ranPart("{{.Names}}")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	images := server.ranPart("docker images")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("docker ps") != containers {
+	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("{{.Names}}") != containers {
 		t.Fatalf("containers were read again: loading=%v rows=%d commands=%q", state.remote.loading, len(state.remote.rows), server.commands)
 	}
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)

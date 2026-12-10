@@ -612,9 +612,385 @@ func TestHeadlessQuestionsSitAtTheEndOfTheirRows(t *testing.T) {
 	}
 }
 
+// TestHeadlessConversationScrollsUpSmoothlyAfterWidthResize verifies that
+// resizing the assistant panel width during or after a multi-turn agent run
+// does not reset the conversation's scroll state when scrolling upward causes
+// Viva's List to re-measure off-screen rows and retry the page paint.
+func TestHeadlessConversationScrollsUpSmoothlyAfterWidthResize(t *testing.T) {
+	cases := []struct {
+		name      string
+		startW    float32
+		endW      float32
+		streaming bool
+	}{
+		{name: "widen", startW: 360, endW: 700, streaming: false},
+		{name: "narrow", startW: 700, endW: 360, streaming: false},
+		{name: "widen_streaming", startW: 360, endW: 700, streaming: true},
+		{name: "widen_narrow_start_streaming", startW: 320, endW: 650, streaming: true},
+		{name: "narrow_streaming", startW: 700, endW: 360, streaming: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := agentPanel(t)
+			state.ai.panelWidth = tc.startW
+			state.ai.open = true
+			view := openAIPanelView(t, state)
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Build up a multi-turn agent conversation so every row is measured at startW.
+			for i := 0; i < 18; i++ {
+				switch i % 3 {
+				case 0:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiUser,
+						text: fmt.Sprintf("Question %d: %s", i, strings.Repeat("please inspect the remote server logs and check disk usage ", 4)),
+					})
+				case 1:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiReasoning,
+						text: fmt.Sprintf("Thinking %d: %s", i, strings.Repeat("analyzing command output and planning next step ", 10)),
+					})
+				default:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiAssistant,
+						text: fmt.Sprintf("## Step %d\n\n%s\n\n```sh\ndf -h && ls -la /var/log\n```\n\n%s",
+							i,
+							strings.Repeat("Here is a detailed explanation of the current system state and findings. ", 6),
+							strings.Repeat("Additional notes about configuration and next actions to take. ", 5)),
+					})
+				}
+				if err := view.Resize(1400, 900); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.streaming {
+				state.ai.run = &aiRun{cancel: func() {}}
+			}
+
+			state.ai.panelWidth = tc.endW
+			if err := view.Resize(1400, 900); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			list := state.ai.panel.list
+			at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			prevDistFromEnd := float32(0)
+			reachedTop := false
+
+			for step := 1; step <= 80; step++ {
+				if tc.streaming && step%2 == 0 {
+					lastIdx := len(state.ai.items) - 1
+					state.ai.items[lastIdx].text += " more streamed output tokens"
+				}
+				if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -72, Precise: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				scroll := aiListScroll(t, state)
+				if scroll.Content <= 0 || scroll.Max() <= 0 {
+					t.Fatalf("step %d: scroll state was lost on retry: offset=%.1f max=%.1f content=%.1f",
+						step, scroll.Offset, scroll.Max(), scroll.Content)
+				}
+				if aiListFollows(state) {
+					t.Fatalf("step %d: scrolling up snapped back to following the end: offset=%.1f max=%.1f",
+						step, scroll.Offset, scroll.Max())
+				}
+				distFromEnd := scroll.Max() - scroll.Offset
+				if !tc.streaming && distFromEnd < prevDistFromEnd-1 {
+					t.Fatalf("step %d: distance from end moved backward while scrolling up: %.1f -> %.1f (offset=%.1f max=%.1f)",
+						step, prevDistFromEnd, distFromEnd, scroll.Offset, scroll.Max())
+				}
+				prevDistFromEnd = distFromEnd
+				first, _ := state.ai.panel.messageList.Visible()
+				if scroll.Offset <= 0.5 && first == 0 {
+					reachedTop = true
+					break
+				}
+			}
+			if !reachedTop {
+				first, last := state.ai.panel.messageList.Visible()
+				scroll := aiListScroll(t, state)
+				t.Fatalf("failed to reach top of conversation after resizing width: offset=%.1f max=%.1f visible=[%d,%d]",
+					scroll.Offset, scroll.Max(), first, last)
+			}
+		})
+	}
+}
+
 func abs32(v float32) float32 {
 	if v < 0 {
 		return -v
 	}
 	return v
+}
+
+func variableHeightSavedConversation(t *testing.T, state *State) int64 {
+	t.Helper()
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := db.CreateConversation("Long chat", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		if _, err := db.AppendMessage(conv.ID, store.StoredMessage{
+			Role: "user",
+			Text: fmt.Sprintf("Question %d: short user message", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reps := 5
+		if i < 20 {
+			reps = 40
+		}
+		if _, err := db.AppendMessage(conv.ID, store.StoredMessage{
+			Role: "assistant",
+			Text: fmt.Sprintf("Answer %d:\n\n%s", i, strings.Repeat("Detailed explanation line with markdown **bold** and `code`.\n\n", reps)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return conv.ID
+}
+
+// TestHeadlessVariableHeightConversationScrollsUpToTop verifies that scrolling
+// upward through a long saved conversation with varying row heights survives
+// Viva's list-anchor layout retry without sweeping the panel's ScrollState,
+// both by continuous mouse wheel scrolling and by dragging the scrollbar thumb.
+func TestHeadlessVariableHeightConversationScrollsUpToTop(t *testing.T) {
+	t.Run("continuous_wheel_up", func(t *testing.T) {
+		state, _ := panelState(t, nil)
+		withModel(t, state)
+		convID := variableHeightSavedConversation(t, state)
+		state.ai.open = true
+		state.aiOpenConversation(convID)
+
+		view := openAIPanelView(t, state)
+		defer view.Close()
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+
+		list := state.ai.panel.list
+		at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+		scroll := aiListScroll(t, state)
+		if scroll.Max() <= 0 || !aiListFollows(state) {
+			t.Fatalf("opened conversation is not at its end: offset=%.1f max=%.1f following=%v", scroll.Offset, scroll.Max(), aiListFollows(state))
+		}
+
+		reachedTop := false
+		for step := 1; step <= 400; step++ {
+			if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -240}); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			sc := aiListScroll(t, state)
+			if sc.Max() <= 0 || sc.Viewport <= 0 || sc.Content <= sc.Viewport {
+				t.Fatalf("step %d: scroll state was swept/zeroed: offset=%.1f max=%.1f content=%.1f viewport=%.1f",
+					step, sc.Offset, sc.Max(), sc.Content, sc.Viewport)
+			}
+			if sc.Offset == 0 {
+				first, _ := state.ai.panel.messageList.Visible()
+				if first != 0 {
+					t.Fatalf("step %d: offset reached 0 but first visible row is %d", step, first)
+				}
+				reachedTop = true
+				break
+			}
+		}
+		if !reachedTop {
+			sc := aiListScroll(t, state)
+			first, last := state.ai.panel.messageList.Visible()
+			t.Fatalf("continuous wheel up did not reach top: offset=%.1f max=%.1f visible=%d..%d", sc.Offset, sc.Max(), first, last)
+		}
+		if !view.HasText("Question 0: short user message") {
+			t.Fatal("scrolling to top did not reveal the first message")
+		}
+	})
+
+	t.Run("scrollbar_thumb_drag_up", func(t *testing.T) {
+		state, _ := panelState(t, nil)
+		withModel(t, state)
+		convID := variableHeightSavedConversation(t, state)
+		state.ai.open = true
+		state.aiOpenConversation(convID)
+
+		view := openAIPanelView(t, state)
+		defer view.Close()
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+
+		geom := state.ai.panel.scrollbar.geometry
+		if geom.MaxOffset <= 0 || geom.Thumb.Height <= 0 {
+			t.Fatalf("variable-height conversation has no scrollbar: %+v", geom)
+		}
+		x := geom.Track.X + geom.Track.Width/2
+		yStart := geom.Thumb.Y + geom.Thumb.Height/2
+		if err := view.Press(x, yStart); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if !aiListScroll(t, state).Dragging() {
+			t.Fatal("pressing the scrollbar thumb did not start dragging")
+		}
+
+		for _, frac := range []float32{0.75, 0.5, 0.25, 0.0} {
+			y := geom.Track.Y + geom.Track.Height*frac
+			if err := view.Move(x, y); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			sc := aiListScroll(t, state)
+			if sc.Max() <= 0 || sc.Viewport <= 0 {
+				t.Fatalf("drag to %.0f%% swept scroll state: offset=%.1f max=%.1f viewport=%.1f", frac*100, sc.Offset, sc.Max(), sc.Viewport)
+			}
+			if !sc.Dragging() {
+				t.Fatalf("drag to %.0f%% lost scrollbar capture", frac*100)
+			}
+		}
+
+		if err := view.Release(x, geom.Track.Y); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		sc := aiListScroll(t, state)
+		if sc.Offset > 1 || sc.Max() <= 0 {
+			t.Fatalf("dragging scrollbar thumb to top left offset=%.1f max=%.1f", sc.Offset, sc.Max())
+		}
+		if !view.HasText("Question 0: short user message") {
+			t.Fatal("dragging scrollbar to top did not reveal the first message")
+		}
+	})
+}
+
+// TestHeadlessResizeMidLongMessagePreservesIntraRowPosition verifies that
+// widening or narrowing the AI panel while the reader is midway through a tall
+// assistant message preserves the reader's intra-row scroll position instead of
+// jumping back to the start of that message.
+func TestHeadlessResizeMidLongMessagePreservesIntraRowPosition(t *testing.T) {
+	cases := []struct {
+		name      string
+		fromWidth float32
+		toWidth   float32
+	}{
+		{name: "widen", fromWidth: 360, toWidth: 680},
+		{name: "narrow", fromWidth: 680, toWidth: 360},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _ := panelState(t, nil)
+			withModel(t, state)
+			var longBody strings.Builder
+			for p := 0; p < 60; p++ {
+				fmt.Fprintf(&longBody, "Section %02d: detailed explanation paragraph that wraps across multiple lines in the assistant panel.\n\n", p)
+			}
+			state.ai.items = []aiItem{
+				{kind: aiUser, text: "First short question"},
+				{kind: aiAssistant, text: "First short answer."},
+				{kind: aiUser, text: "Explain everything in detail"},
+				{kind: aiAssistant, text: longBody.String()},
+				{kind: aiUser, text: "Follow-up question"},
+				{kind: aiAssistant, text: "Short follow-up answer."},
+			}
+			const longRow = 3
+			state.ai.panelWidth = tc.fromWidth
+			state.ai.open = true
+
+			view := openAIPanelView(t, state)
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Scroll to roughly the middle of the tall assistant message (row 3).
+			list := state.ai.panel.list
+			at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			for step := 0; step < 80; step++ {
+				rowTop := state.ai.panel.messageList.RowOffset(longRow)
+				rowHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+				sc := aiListScroll(t, state)
+				if rowHeight > list.Height*2 && sc.Offset >= rowTop+rowHeight*0.4 && sc.Offset <= rowTop+rowHeight*0.6 {
+					break
+				}
+				if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -120, Precise: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			beforeTop := state.ai.panel.messageList.RowOffset(longRow)
+			beforeHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+			beforeOffset := aiListScroll(t, state).Offset
+			beforeFrac := (beforeOffset - beforeTop) / beforeHeight
+			if beforeFrac < 0.35 || beforeFrac > 0.65 {
+				t.Fatalf("failed to position reader midway through long row: offset=%.1f top=%.1f height=%.1f frac=%.3f",
+					beforeOffset, beforeTop, beforeHeight, beforeFrac)
+			}
+
+			// Resize the AI panel width while reading the middle of the long row.
+			state.ai.panelWidth = tc.toWidth
+			if err := view.Resize(1400, 900); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			afterTop := state.ai.panel.messageList.RowOffset(longRow)
+			afterHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+			afterScroll := aiListScroll(t, state)
+			afterFrac := (afterScroll.Offset - afterTop) / afterHeight
+
+			if aiListFollows(state) {
+				t.Fatalf("resizing mid-row snapped back to following the end: offset=%.1f max=%.1f", afterScroll.Offset, afterScroll.Max())
+			}
+			if afterScroll.Offset <= afterTop+50 {
+				t.Fatalf("resizing mid-row jumped back to row start: offset=%.1f top=%.1f height=%.1f (before frac=%.3f)",
+					afterScroll.Offset, afterTop, afterHeight, beforeFrac)
+			}
+			if diff := abs32(afterFrac - beforeFrac); diff > 0.05 {
+				t.Fatalf("intra-row position drifted across resize: beforeFrac=%.3f afterFrac=%.3f (offset=%.1f top=%.1f height=%.1f)",
+					beforeFrac, afterFrac, afterScroll.Offset, afterTop, afterHeight)
+			}
+
+			// Continuing to scroll up from the preserved mid-row position must work smoothly.
+			prevOffset := afterScroll.Offset
+			list = state.ai.panel.list
+			at = gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -120, Precise: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			if got := aiListScroll(t, state).Offset; got >= prevOffset {
+				t.Fatalf("upward scroll after mid-row resize did not move up: %.1f -> %.1f", prevOffset, got)
+			}
+		})
+	}
 }

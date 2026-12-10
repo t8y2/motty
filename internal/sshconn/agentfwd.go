@@ -119,3 +119,13 @@ func (shell *Shell) AgentForwardNote() string {
 	}
 	return shell.agentForwardErr.Error()
 }
+
+// requestAgentForward makes the local ssh-agent reachable from one command
+// session. The channel handler is registered once per client; the request
+// names this session only.
+func (conn *Conn) requestAgentForward(session *ssh.Session) error {
+	if err := conn.forwardAgent(); err != nil {
+		return err
+	}
+	return agent.RequestAgentForwarding(session)
+}

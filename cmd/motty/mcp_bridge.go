@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"motty/internal/ai/mcp"
 )
@@ -27,8 +28,14 @@ func runMCPBridge(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: MOTTY_MCP_TOKEN=... motty mcp-bridge --url http://127.0.0.1:PORT/mcp")
 		return 2
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// On Windows the client's pipes are often inherited by other processes, so
+	// stdin may never reach EOF once the client exits and the bridge would stay
+	// alive holding motty.exe open; watchParent ends it with the client.
+	defer watchParent(cancel)()
 	if err := mcp.Bridge(ctx, os.Stdin, os.Stdout, *url, token, http.DefaultClient); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-bridge:", err)
 		return 1

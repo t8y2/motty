@@ -81,7 +81,8 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, session.ID, w
 	w.ui.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: mode, tab: tab, sort: state.remote.sort, serial: 1,
-		columnWidths: &w.owner.remoteColumnWidths,
+		columnWidths:    &w.owner.remoteColumnWidths,
+		shellCustomLast: state.remote.shellCustomLast,
 	}
 	window, err := state.options.OpenContentWindow(w.config(), nil)
 	if err != nil {
@@ -111,7 +112,7 @@ func (w *remoteToolsWindow) windowTitle() string {
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
+		Icon:  AppIcon(), Width: 1240, Height: 800, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,

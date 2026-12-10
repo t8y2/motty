@@ -207,7 +207,7 @@ servers, stay separate. Grouping only changes the vertical list: it never merges
 or disconnects sessions, and turning it off or returning to horizontal mode
 restores the original order.
 
-Window and terminal toolbar icons can be dragged to the top, either side's
+Window and terminal toolbar icons can be dragged to either side of the top tab strip, either side bar's
 upper or lower group, or either end of the bottom bar. A drop commits on release;
 Escape or dropping outside a dock keeps the layout unchanged. Right-click an
 icon to move or hide it, customize the toolbar, or restore its default layout.

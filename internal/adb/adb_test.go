@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +88,67 @@ func TestConnectUsesTheWirelessSelectorAsOneArgument(t *testing.T) {
 	}
 }
 
+func TestDiscoverConnectsAWirelessSelectorBeforeListing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "connect")
+	t.Setenv("MOTTY_ADB_CONNECT_MARKER", marker)
+	t.Setenv("MOTTY_ADB_HELPER_DEVICES", "List of devices attached\n192.168.1.8:5555 device model:Pixel_8\n")
+	devices, err := (Client{ADB: helperExecutable(t)}).Discover(context.Background(), "192.168.1.8:5555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].Serial != "192.168.1.8:5555" || devices[0].State != "device" {
+		t.Fatalf("devices = %#v", devices)
+	}
+	if got := connectedSelectors(t, marker); !reflect.DeepEqual(got, []string{"192.168.1.8:5555"}) {
+		t.Fatalf("adb connect was asked for %q", got)
+	}
+}
+
+func TestDiscoverLeavesSelectorsADBAlreadyListsAlone(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "connect")
+	t.Setenv("MOTTY_ADB_CONNECT_MARKER", marker)
+	client := Client{ADB: helperExecutable(t)}
+	for _, selector := range []string{"", "R58M123", "adb-R58M123-_adb-tls-connect._tcp", "two devices"} {
+		devices, err := client.Discover(context.Background(), selector)
+		if err != nil {
+			t.Fatalf("Discover(%q) error = %v", selector, err)
+		}
+		if len(devices) != 1 || devices[0].Serial != "R58M123" {
+			t.Fatalf("Discover(%q) devices = %#v", selector, devices)
+		}
+	}
+	if got := connectedSelectors(t, marker); got != nil {
+		t.Fatalf("adb connect ran for selectors adb already lists: %q", got)
+	}
+}
+
+// adb reports a refused connection in its output and, on some versions, still
+// exits 0: the device list is what tells whether the connect took.
+func TestDiscoverReportsAWirelessSelectorThatIsNotInTheList(t *testing.T) {
+	for _, exitStatus := range []string{"0", "1"} {
+		t.Run("connect exits "+exitStatus, func(t *testing.T) {
+			t.Setenv("MOTTY_ADB_CONNECT_EXIT", exitStatus)
+			t.Setenv("MOTTY_ADB_HELPER_DEVICES", "List of devices attached\nR58M123 device model:Test_Phone\n")
+			devices, err := (Client{ADB: helperExecutable(t)}).Discover(context.Background(), "192.168.1.8:5555")
+			if !errors.Is(err, ErrConnectFailed) {
+				t.Fatalf("Discover error = %v, want %v", err, ErrConnectFailed)
+			}
+			if len(devices) != 1 || devices[0].Serial != "R58M123" {
+				t.Fatalf("a failed connect hid the devices adb knows: %#v", devices)
+			}
+		})
+	}
+}
+
+func connectedSelectors(t *testing.T, marker string) []string {
+	t.Helper()
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(data))
+}
+
 func TestScrcpyCommandPassesTheSelectorWithoutAShell(t *testing.T) {
 	command := scrcpyCommand("scrcpy", "R58M123")
 	want := []string{"scrcpy", "--serial", "R58M123"}
@@ -124,6 +188,210 @@ func TestLaunchRejectsAnInvalidSelectorBeforeStarting(t *testing.T) {
 	}
 }
 
+func TestExecutableFindsADBInDefaultSDKLocation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	localAppData := filepath.Join(home, "AppData", "Local")
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	var sdkDir string
+	switch runtime.GOOS {
+	case "darwin":
+		sdkDir = filepath.Join(home, "Library", "Android", "sdk", "platform-tools")
+	case "windows":
+		sdkDir = filepath.Join(localAppData, "Android", "Sdk", "platform-tools")
+	default:
+		sdkDir = filepath.Join(home, "Android", "Sdk", "platform-tools")
+	}
+	adbPath := filepath.Join(sdkDir, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(sdkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubLoginShellEnv(t, shellEnv{})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestExecutableFindsADBFromLoginShellPATH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+
+	customDir := filepath.Join(t.TempDir(), "custom-tools")
+	adbPath := filepath.Join(customDir, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubFallbackLocations(t)
+	stubLoginShellEnv(t, shellEnv{path: customDir})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestExecutableFindsADBFromLoginShellAndroidHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+
+	sdkRoot := filepath.Join(t.TempDir(), "android-sdk")
+	platformTools := filepath.Join(sdkRoot, "platform-tools")
+	adbPath := filepath.Join(platformTools, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(platformTools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubFallbackLocations(t)
+	stubLoginShellEnv(t, shellEnv{androidHome: sdkRoot})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestScrcpyExecutableFindsScrcpyFromLoginShellPATH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	customDir := filepath.Join(t.TempDir(), "custom-scrcpy")
+	scrcpyPath := filepath.Join(customDir, executableName("scrcpy", runtime.GOOS))
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scrcpyPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubFallbackLocations(t)
+	stubLoginShellEnv(t, shellEnv{path: customDir})
+	got, err := (Client{}).ScrcpyExecutable()
+	if err != nil {
+		t.Fatalf("ScrcpyExecutable() error = %v, want %q", err, scrcpyPath)
+	}
+	if got != scrcpyPath {
+		t.Fatalf("ScrcpyExecutable() = %q, want %q", got, scrcpyPath)
+	}
+}
+
+func TestADBCandidateDirsCoverPlatformSDKAndPackageManagers(t *testing.T) {
+	darwinDirs := adbCandidateDirs("darwin", "/Users/zjf", "")
+	for _, want := range []string{
+		filepath.Join("/Users/zjf", "Library", "Android", "sdk", "platform-tools"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+	} {
+		if !slices.Contains(darwinDirs, want) {
+			t.Errorf("darwin dirs %v missing %q", darwinDirs, want)
+		}
+	}
+
+	linuxDirs := adbCandidateDirs("linux", "/home/alice", "")
+	for _, want := range []string{
+		filepath.Join("/home/alice", "Android", "Sdk", "platform-tools"),
+		"/usr/local/bin",
+	} {
+		if !slices.Contains(linuxDirs, want) {
+			t.Errorf("linux dirs %v missing %q", linuxDirs, want)
+		}
+	}
+
+	winDirs := adbCandidateDirs("windows", `C:\Users\alice`, `C:\Users\alice\AppData\Local`)
+	for _, want := range []string{
+		filepath.Join(`C:\Users\alice\AppData\Local`, "Android", "Sdk", "platform-tools"),
+		filepath.Join(`C:\Users\alice`, "scoop", "shims"),
+	} {
+		if !slices.Contains(winDirs, want) {
+			t.Errorf("windows dirs %v missing %q", winDirs, want)
+		}
+	}
+}
+
+func TestScrcpyCandidatePathsCoverPlatformLocations(t *testing.T) {
+	darwinPaths := scrcpyCandidatePaths("darwin", "/Users/zjf")
+	for _, want := range []string{
+		"/Applications/scrcpy.app/Contents/MacOS/scrcpy",
+		"/opt/homebrew/bin/scrcpy",
+		"/usr/local/bin/scrcpy",
+	} {
+		if !slices.Contains(darwinPaths, want) {
+			t.Errorf("darwin scrcpy paths %v missing %q", darwinPaths, want)
+		}
+	}
+}
+
+func TestParseShellEnvExtractsPATHAndAndroidRoots(t *testing.T) {
+	output := "welcome to zsh\n" +
+		"PATH=/usr/bin:/bin\n" +
+		"PATH=/Users/zjf/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/bin\n" +
+		"ANDROID_HOME=/Users/zjf/Library/Android/sdk\n" +
+		"ANDROID_SDK_ROOT=/opt/android-sdk\n"
+	got := parseShellEnv(output)
+	want := shellEnv{
+		path:           "/Users/zjf/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/bin",
+		androidHome:    "/Users/zjf/Library/Android/sdk",
+		androidSDKRoot: "/opt/android-sdk",
+	}
+	if got != want {
+		t.Fatalf("parseShellEnv() = %#v, want %#v", got, want)
+	}
+}
+
+func stubFallbackLocations(t *testing.T) {
+	t.Helper()
+	previousADB := adbFallbackDirs
+	previousScrcpy := scrcpyFallbackPaths
+	adbFallbackDirs = func(string, string, string) []string { return nil }
+	scrcpyFallbackPaths = func(string, string) []string { return nil }
+	t.Cleanup(func() {
+		adbFallbackDirs = previousADB
+		scrcpyFallbackPaths = previousScrcpy
+	})
+}
+
+func stubLoginShellEnv(t *testing.T, env shellEnv) {
+	t.Helper()
+	previous := readLoginShellEnv
+	readLoginShellEnv = func() shellEnv { return env }
+	t.Cleanup(func() { readLoginShellEnv = previous })
+}
+
 func helperExecutable(t *testing.T) string {
 	t.Helper()
 	executable, err := os.Executable()
@@ -144,8 +412,23 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MOTTY_ADB_HELPER") == "1" {
 		switch os.Args[1] {
 		case "devices":
+			if output, ok := os.LookupEnv("MOTTY_ADB_HELPER_DEVICES"); ok {
+				os.Stdout.WriteString(output)
+				return
+			}
 			os.Stdout.WriteString("List of devices attached\nR58M123 device model:Test_Phone transport_id:1\n")
 		case "connect":
+			if marker := os.Getenv("MOTTY_ADB_CONNECT_MARKER"); marker != "" {
+				if file, err := os.OpenFile(marker, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					file.WriteString(os.Args[2] + "\n")
+					file.Close()
+				}
+			}
+			if status := os.Getenv("MOTTY_ADB_CONNECT_EXIT"); status != "" {
+				os.Stdout.WriteString("cannot connect to " + os.Args[2] + ": Connection refused\n")
+				code, _ := strconv.Atoi(status)
+				os.Exit(code)
+			}
 			if os.Args[2] != "192.168.1.8:5555" {
 				os.Exit(2)
 			}
@@ -169,4 +452,37 @@ func FuzzParseDevices(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestOpenWriteContextQuotesPathAndCancels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	program := filepath.Join(t.TempDir(), "adb")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nshift 3\nexec /bin/sh -c \"$1\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{ADB: program, Serial: "phone-B"}
+	destination := filepath.Join(t.TempDir(), "space ' quote")
+	for _, appendMode := range []bool{false, true} {
+		writer, err := runner.OpenWriteContext(context.Background(), destination, appendMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = writer.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+		if err = writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(destination); err != nil || string(data) != "datadata" {
+		t.Fatalf("data=%q, err=%v", data, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if writer, err := runner.OpenWriteContext(ctx, destination, false); err == nil {
+		writer.Close()
+		t.Fatal("cancelled write started")
+	}
 }

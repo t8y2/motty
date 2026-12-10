@@ -118,13 +118,33 @@ while ($true) {
     if ($net.Count -eq 0) { $netOK=$false }
     if (!$meta -or (([DateTime]::UtcNow-$lastMeta).TotalSeconds -ge 5)) {
         $disks=@()
+        # Read/write throughput per logical disk, keyed by its drive name ("C:"),
+        # so each capacity row carries the I/O of the volume it shows.
+        $diskIO=@{}
+        try {
+            foreach ($p in (Query 'Win32_PerfFormattedData_PerfDisk_LogicalDisk' | Select-Object -First 64)) {
+                if ($p.Name -eq '_Total' -or $null -eq $p.DiskReadBytesPersec -or $null -eq $p.DiskWriteBytesPersec) { continue }
+                $diskIO[[string]$p.Name]=@{r=[uint64]$p.DiskReadBytesPersec;w=[uint64]$p.DiskWriteBytesPersec}
+            }
+        } catch { }
         try {
             foreach ($d in (Query 'Win32_LogicalDisk' | Where-Object { $_.DriveType -eq 3 -and $_.Size -gt 0 -and $null -ne $_.FreeSpace } | Select-Object -First 32)) {
-                $disks+=@{path=([string]$d.DeviceID+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                $id=[string]$d.DeviceID
+                $entry=@{path=($id+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                if ($diskIO.ContainsKey($id)) { $entry['read']=[uint64]$diskIO[$id].r; $entry['write']=[uint64]$diskIO[$id].w; $entry['io']=$true }
+                $disks+=$entry
             }
         } catch { }
         if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }
-        $meta=@{count=$count;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
+        $physical=0
+        try {
+            foreach ($processor in (Query 'Win32_Processor')) {
+                if ($null -eq $processor.NumberOfCores -or $processor.NumberOfCores -le 0) { throw 'unavailable' }
+                $physical += [int]$processor.NumberOfCores
+                if ($physical -gt 1048576) { throw 'unavailable' }
+            }
+        } catch { $physical=0 }
+        $meta=@{count=$count;physical=$physical;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
         $lastMeta=[DateTime]::UtcNow
     }
     $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta;gpus=@(Read-GPUs $gpuAdapters)}
@@ -158,10 +178,13 @@ func parseWindows(line []byte) (Result, error) {
 		Meta             struct {
 			PrimaryDisk string
 			Count       int
+			Physical    int
 			Kernel      string
 			Disks       []struct {
 				Path        string
 				Total, Free uint64
+				Read, Write uint64
+				IO          bool
 			}
 		}
 	}
@@ -183,7 +206,7 @@ func parseWindows(line []byte) (Result, error) {
 		seen[c.ID] = true
 		s.Cores = append(s.Cores, Core{ID: c.ID, Percent: c.Percent})
 	}
-	d := Details{LoadUnavailable: true, PrimaryDisk: detailText(r.Meta.PrimaryDisk, 32), CPUCount: r.Meta.Count, Uptime: r.Uptime, Kernel: detailText(r.Meta.Kernel, 120)}
+	d := Details{LoadUnavailable: true, PrimaryDisk: detailText(r.Meta.PrimaryDisk, 32), CPUCount: r.Meta.Count, CPUPhysicalCount: r.Meta.Physical, Uptime: r.Uptime, Kernel: detailText(r.Meta.Kernel, 120)}
 	s.GPUs = windowsGPUs(r.GPUs)
 	for _, n := range r.Net {
 		if math.MaxUint64-s.ReceiveBytesPerSecond < n.RX || math.MaxUint64-s.SendBytesPerSecond < n.TX {
@@ -197,7 +220,7 @@ func parseWindows(line []byte) (Result, error) {
 		if disk.Total == 0 || disk.Free > disk.Total {
 			continue
 		}
-		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total)})
+		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total), ReadBytesPerSecond: disk.Read, WriteBytesPerSecond: disk.Write, HasIO: disk.IO})
 	}
 	sort.Slice(s.Cores, func(i, j int) bool {
 		a, b := coreOrder(s.Cores[i].ID)

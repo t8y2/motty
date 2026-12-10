@@ -1,14 +1,15 @@
 package workbench
 
 import (
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/sshconn"
 )
 
 const (
-	remoteToolsModalWidth = float32(940)
+	remoteToolsModalWidth = float32(1060)
 	remoteSearchHeight    = float32(40)
 )
 
@@ -352,10 +353,13 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 270}, {Width: 230}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteImages:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
-		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
-		return view.processColumns[:4], view.columns[:4]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated, m.RemoteColUsage}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}, {}}
+		// The age takes the room a wide table leaves; the usage badge fills the
+		// remaining flexible column at the end.
+		created := max(width-360-145-100-84, 120)
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 360}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: created}, {Width: 0}}
+		return view.processColumns[:5], view.columns[:5]
 	case remoteVolumes:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
 		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
@@ -381,11 +385,12 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		}
 		view.columns = [remoteMaxColumns]string{
 			m.RemoteColName, m.RemoteColImage, m.RemoteColCPU, m.RemoteColContainerMemory,
-			m.RemoteColState, portsCol, m.RemoteColStatus,
+			m.RemoteColState, portsCol, m.RemoteColNetwork, m.RemoteColHealth, m.RemoteColStatus,
 		}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{
-			{Width: 200}, {Width: 160}, {Width: 72, Alignment: components.TableAlignRight},
-			{Width: 132, Alignment: components.TableAlignRight}, {Width: 88}, {Width: 146}, {Width: 0},
+			{Width: 150}, {Width: 110}, {Width: 56, Alignment: components.TableAlignRight},
+			{Width: 128, Alignment: components.TableAlignRight}, {Width: 80}, {Width: 100},
+			{Width: 92, Alignment: components.TableAlignRight}, {Width: 88}, {Width: 0},
 		}
 		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{
 			{},
@@ -394,12 +399,16 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 			{kind: remoteCellMemory},
 			{kind: remoteCellState},
 			{muted: true, mono: true},
+			{mono: true},
+			{},
 			{muted: true},
 		}
-		const fixed = 200 + 160 + 72 + 132 + 88 + 146
+		const fixed = 150 + 110 + 56 + 128 + 80 + 100 + 92 + 88
 		if width < fixed+remoteContainerStatusWidth {
 			scale := min(max(width-remoteContainerStatusWidth, 1)/fixed, 1)
-			for index := range view.processColumns[:6] {
+			// The status column (the last one) stays flexible: it takes the
+			// remainder rather than being scaled with the fixed columns.
+			for index := 0; index < 8; index++ {
 				view.processColumns[index].Width *= scale
 			}
 		} else {
@@ -410,7 +419,7 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 			spare = stretchRemoteTableColumn(&view.processColumns[1], spare, remoteContainerImageStretch)
 			stretchRemoteTableColumn(&view.processColumns[0], spare, remoteContainerNameStretch)
 		}
-		return view.processColumns[:7], view.columns[:7]
+		return view.processColumns[:9], view.columns[:9]
 	}
 }
 

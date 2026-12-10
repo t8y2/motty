@@ -2,12 +2,16 @@ package workbench
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/configstore"
 	"motty/internal/desktop"
 )
 
@@ -281,7 +285,9 @@ func (s *vncProtocolDesktop) Info() desktop.Info { return desktop.Info{Protocol:
 // every Enter into Win+Enter and flattening multiline text into one line.
 // With clipboard sharing enabled on RDP, TextPaste syncs the clipboard and
 // presses remote Ctrl+V while cleanly releasing held Meta (masked by Control so
-// the Windows Start menu / GNOME overview does not open).
+// the Windows Start Menu / GNOME overview does not open, and that Control is
+// let go of before the chord: held across the Meta release it does not reach
+// the chord on an RDP server).
 func TestRDPPasteWithClipboardSharingUsesRemoteClipboardAndReleasesMeta(t *testing.T) {
 	multiline := "line1\nline2\nline3"
 	remote := newFileDesktop()
@@ -305,6 +311,8 @@ func TestRDPPasteWithClipboardSharingUsesRemoteClipboardAndReleasesMeta(t *testi
 		{Key: desktop.KeyMeta, Down: true},
 		{Key: desktop.KeyControl, Down: true},
 		{Key: desktop.KeyMeta, Down: false},
+		{Key: desktop.KeyControl, Down: false},
+		{Key: desktop.KeyControl, Down: true},
 		{Rune: 'v', Down: true},
 		{Rune: 'v', Down: false},
 		{Key: desktop.KeyControl, Down: false},
@@ -382,7 +390,7 @@ func TestRDPPasteWithoutClipboardSharingReleasesMetaBeforeTyping(t *testing.T) {
 // never received Ctrl+C. On macOS, Cmd+C on a focused RDP session sends remote
 // Ctrl+C (cleanly releasing held Meta) and handles the shortcut so the menu
 // bar does not swallow it; on Windows/Linux Win+C stays untouched, and VNC
-// keeps Meta+C for macOS VNC servers.
+// keeps Meta+C for a Mac VNC server.
 func TestMacOSCommandCInRDPCopiesViaRemoteControlC(t *testing.T) {
 	savedPrimary := primaryModifier
 	primaryModifier = gfx.ModifierMeta
@@ -400,8 +408,13 @@ func TestMacOSCommandCInRDPCopiesViaRemoteControlC(t *testing.T) {
 	}
 	wantKeys := []desktop.KeyEvent{
 		{Key: desktop.KeyMeta, Down: true},
+		// Control masks the Meta release, and is let go of before the chord:
+		// Control held across that release does not reach the chord on an RDP
+		// server, where the letter then arrives alone.
 		{Key: desktop.KeyControl, Down: true},
 		{Key: desktop.KeyMeta, Down: false},
+		{Key: desktop.KeyControl, Down: false},
+		{Key: desktop.KeyControl, Down: true},
 		{Rune: 'c', Down: true},
 		{Rune: 'c', Down: false},
 		{Key: desktop.KeyControl, Down: false},
@@ -438,7 +451,7 @@ func TestMacOSCommandCInRDPCopiesViaRemoteControlC(t *testing.T) {
 		t.Fatalf("Win+C on non-macOS was intercepted: %+v, keys = %+v", result, remote.keys[before:])
 	}
 
-	// On VNC, Cmd+C stays Meta+C rather than being rewritten to Ctrl+C.
+	// On VNC, Cmd+C stays Meta+C: the remote may be a Mac desktop.
 	primaryModifier = gfx.ModifierMeta
 	vncRemote := &vncProtocolDesktop{fileDesktop: newFileDesktop()}
 	vncState, _ := fileDesktopState(t, vncRemote, true, Options{})
@@ -452,6 +465,10 @@ func TestMacOSCommandCInRDPCopiesViaRemoteControlC(t *testing.T) {
 // and Edit -> Paste from the macOS menu bar while an RDP session holds the
 // keyboard.
 func TestMenuBarCopyAndPasteWorkOnFocusedRDPDesktop(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
 	clipboard := "first\nsecond"
 	remote := newFileDesktop()
 	state, _ := fileDesktopState(t, remote, true, Options{
@@ -542,16 +559,19 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 	primaryModifier = gfx.ModifierMeta
 	t.Cleanup(func() { primaryModifier = savedPrimary })
 
+	// bound says whether a desktop that does not translate the chord hands it
+	// back to Motty's own table (copy, paste, find) or leaves it to the remote.
 	for _, tc := range []struct {
-		text string
-		want rune
+		text  string
+		want  rune
+		bound bool
 	}{
-		{"a", 'a'},
-		{"A", 'a'},
-		{"c", 'c'},
-		{"f", 'f'},
-		{"x", 'x'},
-		{"z", 'z'},
+		{"a", 'a', false},
+		{"A", 'a', false},
+		{"c", 'c', true},
+		{"f", 'f', true},
+		{"x", 'x', false},
+		{"z", 'z', false},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			remote := newFileDesktop()
@@ -568,8 +588,13 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 			}
 			wantKeys := []desktop.KeyEvent{
 				{Key: desktop.KeyMeta, Down: true},
+				// Control masks the Meta release and is let go of before the
+				// chord: held across that release it does not reach the chord
+				// on an RDP server, where the letter then arrives alone.
 				{Key: desktop.KeyControl, Down: true},
 				{Key: desktop.KeyMeta, Down: false},
+				{Key: desktop.KeyControl, Down: false},
+				{Key: desktop.KeyControl, Down: true},
 				{Rune: tc.want, Down: true},
 				{Rune: tc.want, Down: false},
 				{Key: desktop.KeyControl, Down: false},
@@ -607,9 +632,12 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 				{Key: desktop.KeyMeta, Down: true},
 				{Key: desktop.KeyControl, Down: true},
 				{Key: desktop.KeyMeta, Down: false},
+				{Key: desktop.KeyControl, Down: false},
+				{Key: desktop.KeyControl, Down: true},
 				{Rune: tc.want, Down: true},
 				{Rune: tc.want, Down: false},
 				{Key: desktop.KeyControl, Down: false},
+				// Meta is gone from the remote, so the second chord needs no mask.
 				{Key: desktop.KeyControl, Down: true},
 				{Rune: 'c', Down: true},
 				{Rune: 'c', Down: false},
@@ -620,30 +648,28 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 					tc.text, remote.keys[beforeSecond:], wantConsecutive)
 			}
 
-			// Releasing keyboard capture stops sending the chord to the remote
-			// (chords bound in Motty's own shortcut table like Cmd+C / Cmd+F return
-			// to Motty rather than reaching the remote).
+			// Releasing keyboard capture stops translating the chord. A chord
+			// Motty's own table binds (Cmd+C, Cmd+V, Cmd+F) is then Motty's
+			// action again, and is taken; any other is left to the remote.
 			state.toggleCapture(session.desk)
 			before := len(remote.keys)
 			res := state.Shortcut(chord)
 			if len(remote.keys) != before {
 				t.Fatalf("released desktop still sent Cmd+%s to remote: %+v", tc.text, remote.keys[before:])
 			}
-			if tc.want != 'c' && tc.want != 'f' && res.Handled {
-				t.Fatalf("released desktop intercepted unbound Cmd+%s: %+v", tc.text, res)
+			if res.Handled != tc.bound {
+				t.Fatalf("released desktop: Cmd+%s handled=%v, want %v", tc.text, res.Handled, tc.bound)
 			}
 			state.toggleCapture(session.desk)
 
-			// Ending the desktop stops translating the chord (chords bound in
-			// Motty's own shortcut table like Cmd+C / Cmd+F return to Motty
-			// rather than reaching the remote).
+			// Ending the desktop does the same.
 			session.desk.ended = true
 			res = state.Shortcut(chord)
 			if len(remote.keys) != before {
 				t.Fatalf("ended desktop still sent Cmd+%s to remote: %+v", tc.text, remote.keys[before:])
 			}
-			if tc.want != 'c' && tc.want != 'f' && res.Handled {
-				t.Fatalf("ended desktop intercepted unbound Cmd+%s: %+v", tc.text, res)
+			if res.Handled != tc.bound {
+				t.Fatalf("ended desktop: Cmd+%s handled=%v, want %v", tc.text, res.Handled, tc.bound)
 			}
 			session.desk.ended = false
 		})
@@ -673,7 +699,8 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 		}
 	}
 
-	// On VNC, Cmd+A/F/X/Z stay Meta chords for macOS VNC servers.
+	// On VNC, Cmd+A/F/X/Z stay Meta chords: the remote may be a Mac or Linux
+	// desktop, where Ctrl+C is not what Command+C means.
 	primaryModifier = gfx.ModifierMeta
 	vncRemote := &vncProtocolDesktop{fileDesktop: newFileDesktop()}
 	vncState, _ := fileDesktopState(t, vncRemote, true, Options{})
@@ -685,10 +712,285 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 	}
 }
 
+// With the setting off the chords are left alone: Command stays the Windows key
+// for all of them.
+func TestDesktopCommandAsCtrlSettingOff(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
+	remote := newFileDesktop()
+	state, _ := fileDesktopState(t, remote, true, Options{})
+	hit := state.activeTerminalFocusHit()
+	state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta, Target: hit})
+	state.desktopCommandCtrlOff = true
+	before := len(remote.keys)
+	if res := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "c", Target: hit}); res.Handled {
+		t.Fatalf("Command+C was translated with the setting off: %+v", res)
+	}
+	state.Key(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "c", Target: hit})
+	if want := []desktop.KeyEvent{
+		{Rune: 'c', Down: true},
+	}; !slices.Equal(remote.keys[before:], want) {
+		t.Fatalf("Command+C with the setting off sent %+v, want Win+C %+v", remote.keys[before:], want)
+	}
+}
+
+// The switch is a preference about the keys rather than about this computer,
+// so a second Mac gets the same choice: it travels with the shared settings
+// and is not kept to the device that made it. Like every synced setting, its
+// zero value has no record, which here is the default: the mapping is on, so
+// a device that reads no record agrees with the one that wrote none.
+func TestDesktopCommandAsCtrlSettingIsSynced(t *testing.T) {
+	if !syncedSettings["desktop_command_ctrl_off"] {
+		t.Fatal("the remote desktop switch is not a synced setting")
+	}
+	for _, off := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "config.db")
+		want := richState()
+		want.DesktopCommandCtrlOff = off
+		if err := saveState(path, want); err != nil {
+			t.Fatal(err)
+		}
+		got, report, err := loadState(path)
+		if err != nil || report.outcome != loadOK {
+			t.Fatalf("load: %+v, %v", report, err)
+		}
+		if got.DesktopCommandCtrlOff != off {
+			t.Fatalf("off=%v: the saved switch did not come back (got %v)", off, got.DesktopCommandCtrlOff)
+		}
+		store, err := configstore.Open(path, configFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, local, err := store.Load()
+		store.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(local[localKey], []byte("desktop_command_ctrl_off")) {
+			t.Fatalf("off=%v: the switch is kept to this device: %s", off, local[localKey])
+		}
+		// A shared setting that is set is one record of its own, named after
+		// the field, with its value under "d".
+		var payload []byte
+		for _, entry := range entries {
+			if entry.Kind == kindSetting && entry.ID == "desktop_command_ctrl_off" {
+				payload = entry.Payload
+			}
+		}
+		if !off {
+			if payload != nil {
+				t.Fatalf("off=%v: the default has a record, so a device could read a choice that was never made: %s", off, payload)
+			}
+			continue
+		}
+		var data struct {
+			D *bool `json:"d"`
+		}
+		if err := json.Unmarshal(payload, &data); err != nil || data.D == nil || !*data.D {
+			t.Fatalf("off=%v: the shared record does not carry the choice: %s (%v)", off, payload, err)
+		}
+	}
+}
+
+// remoteClipDesktop is a desktop that has something on its clipboard and hands
+// it out, as a server does after a copy on the remote.
+type remoteClipDesktop struct {
+	*fileDesktop
+	text string
+}
+
+func (s *remoteClipDesktop) RemoteClipboard() (string, bool) { return s.text, true }
+
+// refusingClipDesktop is a desktop whose clipboard cannot be written, as one
+// whose clipboard channel is not ready: it takes keys and typed text as usual.
+type refusingClipDesktop struct {
+	*fileDesktop
+}
+
+func (s *refusingClipDesktop) SetClipboard(string) error {
+	return errors.New("clipboard not ready")
+}
+
+// commandVPaste presses Command with V on a focused RDP desktop the way Viva
+// delivers it: Command goes down first, then the chord. It returns the result
+// of the shortcut table.
+func commandVPaste(state *State, hit gfx.ID) gfx.EventResult {
+	state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta, Target: hit})
+	return state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "v", Target: hit})
+}
+
+// wantCommandVPasteKeys is what reaches the remote for a Command+V that pastes:
+// Meta goes down with the physical key, Control masks its release, and the
+// chord is a whole press of its own.
+var wantCommandVPasteKeys = []desktop.KeyEvent{
+	{Key: desktop.KeyMeta, Down: true},
+	{Key: desktop.KeyControl, Down: true},
+	{Key: desktop.KeyMeta, Down: false},
+	{Key: desktop.KeyControl, Down: false},
+	{Key: desktop.KeyControl, Down: true},
+	{Rune: 'v', Down: true},
+	{Rune: 'v', Down: false},
+	{Key: desktop.KeyControl, Down: false},
+}
+
+// TestMacOSCommandVPastesTheLocalClipboard guards Command+V on a focused RDP
+// desktop. The chord is not translated like Command+C: pressing the remote's
+// Ctrl+V alone would paste what the remote already held, which is not what is
+// on this computer's clipboard unless it was shared. It takes the path of the
+// Edit -> Paste menu entry instead, which gives the remote the clipboard first
+// and types the text when it cannot.
+func TestMacOSCommandVPastesTheLocalClipboard(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
+	const copied = "copied on the Mac"
+
+	t.Run("clipboard shared", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, session := fileDesktopState(t, remote, true, Options{
+			ClipboardText: func() (string, error) { return copied, nil },
+		})
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); !res.Handled {
+			t.Fatalf("Command+V was not handled: %+v", res)
+		}
+		if offered := remote.sentTexts(); len(offered) != 1 || offered[0] != copied {
+			t.Fatalf("the remote clipboard was offered %v, want [%q]: Ctrl+V would paste what it held before", offered, copied)
+		}
+		if typed := remote.typedTexts(); len(typed) != 0 {
+			t.Fatalf("text was typed although the clipboard was shared: %q", typed)
+		}
+		if !slices.Equal(remote.keys, wantCommandVPasteKeys) {
+			t.Fatalf("remote keys = %+v, want %+v", remote.keys, wantCommandVPasteKeys)
+		}
+		if len(session.desk.held) != 0 {
+			t.Fatalf("held keys remained: %+v", session.desk.held)
+		}
+	})
+
+	// A copy made on the remote and pasted there: the remote already has the
+	// text, so it is not sent back, and only the paste chord reaches it.
+	t.Run("copied on the remote", func(t *testing.T) {
+		const copiedThere = "copied on the remote"
+		var onThisMac string
+		remote := &remoteClipDesktop{fileDesktop: newFileDesktop(), text: copiedThere}
+		state, session := fileDesktopState(t, remote, true, Options{
+			// What this computer's clipboard answers from now on.
+			ClipboardText: func() (string, error) { return onThisMac, nil },
+			// Motty puts the remote's clipboard on this computer's.
+			SetClipboardText: func(text string) error { onThisMac = text; return nil },
+		})
+
+		// The server reports its clipboard, as after a copy on the remote.
+		state.pumpDesktop(session)
+		if got := session.desk.sentClip; got != copiedThere {
+			t.Fatalf("sentClip = %q, want %q: what the remote has is not to be sent back", got, copiedThere)
+		}
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); !res.Handled {
+			t.Fatalf("Command+V was not handled: %+v", res)
+		}
+		if offered := remote.sentTexts(); len(offered) != 0 {
+			t.Fatalf("the clipboard was sent back to the remote: %q. It already had it", offered)
+		}
+		if typed := remote.typedTexts(); len(typed) != 0 {
+			t.Fatalf("text was typed: %q", typed)
+		}
+		if !slices.Equal(remote.keys, wantCommandVPasteKeys) {
+			t.Fatalf("remote keys = %+v, want only the paste chord %+v", remote.keys, wantCommandVPasteKeys)
+		}
+	})
+
+	t.Run("clipboard not shared", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, _ := fileDesktopState(t, remote, false, Options{
+			ClipboardText: func() (string, error) { return copied, nil },
+		})
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); !res.Handled {
+			t.Fatalf("Command+V was not handled: %+v", res)
+		}
+		if offered := remote.sentTexts(); len(offered) != 0 {
+			t.Fatalf("the clipboard was offered although it is not shared: %q", offered)
+		}
+		if remote.pasted() {
+			t.Fatalf("Ctrl+V was pressed with the clipboard not shared, pasting what the remote held: %+v", remote.keys)
+		}
+		if typed := remote.typedTexts(); len(typed) != 1 || typed[0] != copied {
+			t.Fatalf("typed = %q, want [%q]: the clipboard's text is what the user is pasting", typed, copied)
+		}
+	})
+
+	t.Run("clipboard cannot be shared", func(t *testing.T) {
+		remote := &refusingClipDesktop{fileDesktop: newFileDesktop()}
+		state, _ := fileDesktopState(t, remote, true, Options{
+			ClipboardText: func() (string, error) { return copied, nil },
+		})
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); !res.Handled {
+			t.Fatalf("Command+V was not handled: %+v", res)
+		}
+		if remote.pasted() {
+			t.Fatalf("Ctrl+V was pressed although the remote never got the text, pasting what it held: %+v", remote.keys)
+		}
+		if typed := remote.typedTexts(); len(typed) != 1 || typed[0] != copied {
+			t.Fatalf("typed = %q, want [%q]", typed, copied)
+		}
+	})
+
+	t.Run("nothing to paste", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, _ := fileDesktopState(t, remote, true, Options{
+			ClipboardText: func() (string, error) { return "", nil },
+		})
+		before := len(remote.keys)
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); !res.Handled {
+			t.Fatalf("Command+V was not handled: %+v", res)
+		}
+		if remote.pasted() {
+			t.Fatalf("Ctrl+V was pressed with an empty clipboard, pasting what the remote held: %+v", remote.keys[before:])
+		}
+	})
+
+	t.Run("with the setting off", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, _ := fileDesktopState(t, remote, true, Options{
+			ClipboardText: func() (string, error) { return copied, nil },
+		})
+		state.desktopCommandCtrlOff = true
+		if res := commandVPaste(state, state.activeTerminalFocusHit()); res.Handled {
+			t.Fatalf("Command+V was taken with the setting off: %+v", res)
+		}
+	})
+
+	// The translation itself must not know the letter. desktopShortcut takes
+	// Command+V before the translation sees it, so the cases above pass whether
+	// or not it is in the list: this asks the translation directly, where a V
+	// in the list would send a bare Ctrl+V and paste what the remote held.
+	t.Run("V is not a translated chord", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, session := fileDesktopState(t, remote, true, Options{
+			ClipboardText: func() (string, error) { return copied, nil },
+		})
+		hit := state.activeTerminalFocusHit()
+		state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta, Target: hit})
+		before := len(remote.keys)
+		if state.desktopControlChord(session.desk, gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "v", Target: hit}) {
+			t.Fatalf("the translation took Command+V and sent %+v: it would paste what the remote held, not the clipboard of this computer", remote.keys[before:])
+		}
+		if _, ok := desktopControlRune("v"); ok {
+			t.Fatal("V is in the list of translated letters")
+		}
+	})
+}
+
 // TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind checks that choosing
 // Edit -> Find from the macOS menu bar sends Ctrl+F to a focused RDP desktop
 // (and does nothing on VNC) instead of opening the terminal find bar.
 func TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
 	remote := newFileDesktop()
 	state, session := fileDesktopState(t, remote, true, Options{})
 
@@ -711,5 +1013,14 @@ func TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind(t *testing.T) {
 	vncState.MenuBar()[1].Items[3].OnSelect()
 	if vncSession.term.find.open || len(vncRemote.keys) != 0 {
 		t.Fatalf("menu Find on VNC opened=%v keys=%+v, want false/empty", vncSession.term.find.open, vncRemote.keys)
+	}
+}
+
+func TestShortcutResetTurnsDesktopCommandCtrlBackOn(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.desktopCommandCtrlOff = true
+	state.Click(hitShortcutReset)
+	if state.desktopCommandCtrlOff {
+		t.Fatal("Reset defaults left Command-as-Ctrl for remote desktops turned off")
 	}
 }

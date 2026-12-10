@@ -11,6 +11,7 @@ type toolbarDockZone string
 
 const (
 	toolbarDockTop         toolbarDockZone = "top"
+	toolbarDockTopLeft     toolbarDockZone = "top-left"
 	toolbarDockSideTop     toolbarDockZone = "side-top"
 	toolbarDockSideBottom  toolbarDockZone = "side-bottom"
 	toolbarDockBottom      toolbarDockZone = "bottom"
@@ -19,14 +20,14 @@ const (
 	toolbarDockBottomRight toolbarDockZone = "bottom-right"
 )
 
-var toolbarDockZones = [...]toolbarDockZone{toolbarDockTop, toolbarDockSideTop, toolbarDockSideBottom, toolbarDockBottom, toolbarDockLeftTop, toolbarDockLeftBottom, toolbarDockBottomRight}
+var toolbarDockZones = [...]toolbarDockZone{toolbarDockTop, toolbarDockSideTop, toolbarDockSideBottom, toolbarDockBottom, toolbarDockLeftTop, toolbarDockLeftBottom, toolbarDockBottomRight, toolbarDockTopLeft}
 
 func toolbarDockAtBottom(zone toolbarDockZone) bool {
 	return zone == toolbarDockBottom || zone == toolbarDockBottomRight
 }
 
 func toolbarDockVertical(zone toolbarDockZone) bool {
-	return zone != toolbarDockTop && !toolbarDockAtBottom(zone)
+	return zone != toolbarDockTop && zone != toolbarDockTopLeft && !toolbarDockAtBottom(zone)
 }
 
 func toolbarDockLeft(zone toolbarDockZone) bool {
@@ -87,10 +88,24 @@ func (state *State) ensureToolbarDock() {
 	if state.toolbars.dock != nil {
 		return
 	}
-	state.toolbars.restoreDock([]toolbarDockEntry{})
-	for i := range state.toolbars.dock {
-		entry := &state.toolbars.dock[i]
-		entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
+	// Materialize the same layout toolbarDockTools shows before the first move.
+	// restoreDock migrates saved layouts and can reorder tools across groups.
+	state.toolbars.dock = make([]toolbarDockEntry, 0, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
+	state.eachDefaultDockEntry(func(entry toolbarDockEntry) { state.toolbars.dock = append(state.toolbars.dock, entry) })
+}
+
+// Put session actions before the navigation and settings buttons when both
+// groups share the top bar. Use the same order when the first drag saves it.
+func (state *State) eachDefaultDockEntry(visit func(toolbarDockEntry)) {
+	terminal := state.toolbars.entries(toolbarTerminal)
+	for _, entry := range state.toolbars.entries(toolbarWindow) {
+		if entry.Key == "app-navigation" || entry.Key == "settings" {
+			for _, action := range terminal {
+				visit(toolbarDockEntry{toolbarTerminal, action.Key, state.defaultToolbarDockZoneFor(toolbarTerminal, action.Key)})
+			}
+			terminal = nil
+		}
+		visit(toolbarDockEntry{toolbarWindow, entry.Key, state.defaultToolbarDockZoneFor(toolbarWindow, entry.Key)})
 	}
 }
 
@@ -167,6 +182,13 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 				continue
 			}
 			placed := toolbarDockEntry{group, entry.Key, missingZone(group)}
+			if group == toolbarWindow && entry.Key == "app-navigation" {
+				if found := slices.IndexFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == toolbarWindow && other.Key == "settings" }); found >= 0 {
+					placed.Zone = prefs.dock[found].Zone
+					prefs.dock = slices.Insert(prefs.dock, found, placed)
+					continue
+				}
+			}
 			// The latency readout used to sit at the top of the rail; keep it
 			// ahead of the actions it was pinned above.
 			if group == toolbarTerminal && entry.Key == "latency" {
@@ -202,6 +224,10 @@ func toolbarDockIdentity(id gfx.ID) (toolbarDockEntry, bool) {
 func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	tool := barTool{id: spec.id, icon: spec.icon, hint: state.toolbarLabel(spec.id)}
 	switch spec.id {
+	case hitAppNavigation:
+		if state.appNavigation.menu || !state.appNavigationUsesMenu() && !state.appNavigationPagesHidden() {
+			tool.hint, tool.style = state.messages.HideAppNavigation, iconButtonActive
+		}
 	case hitTheme:
 		tool.icon, tool.hint = iconSun, state.messages.LabelThemeToLight
 		if state.appearance == appearanceLight {
@@ -296,13 +322,11 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			}
 		}
 	} else {
-		for group := toolbarWindow; group <= toolbarTerminal; group++ {
-			for _, entry := range state.toolbars.entries(group) {
-				if state.defaultToolbarDockZoneFor(group, entry.Key) == zone {
-					appendEntry(group, entry.Key)
-				}
+		state.eachDefaultDockEntry(func(entry toolbarDockEntry) {
+			if entry.Zone == zone {
+				appendEntry(entry.Group, entry.Key)
 			}
-		}
+		})
 	}
 	// The compact pane-tools menu is synthesized after catalog ordering and has
 	// no customizable entry of its own. Keep it with the terminal's default rail.
@@ -440,6 +464,9 @@ func (state *State) toolbarDockChanged() {
 
 // Shared restores need the same geometry update without saving recursively.
 func (state *State) refitToolbarDock() {
+	if !state.appNavigationButtonShown() {
+		state.appNavigation = appNavigationState{hide: state.appNavigation.hide}
+	}
 	state.chrome.geometry.valid = false
 	state.toolbarDock.sideScroll = [4]float32{}
 	state.toolbarDock.bottomScroll = [2]float32{}
@@ -451,13 +478,7 @@ func (state *State) refitToolbarDock() {
 // Keep a useful tab area; excess top actions remain available in the menu.
 func (state *State) toolbarTopLimit() int {
 	leading, trailing := state.windowTitlebarInsets()
-	limit := max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
-	if state.appNavigationButtonShown() {
-		// Reserve the way back to navigation. At the narrowest width all the
-		// regular tools can still fit in their overflow menu.
-		limit--
-	}
-	return limit
+	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
@@ -474,6 +495,8 @@ func (state *State) toolbarDockZoneLabel(zone toolbarDockZone) string {
 	switch zone {
 	case toolbarDockTop:
 		return m.Top
+	case toolbarDockTopLeft:
+		return m.TopLeft
 	case toolbarDockSideTop:
 		return m.SideTop
 	case toolbarDockSideBottom:

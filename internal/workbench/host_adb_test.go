@@ -75,7 +75,7 @@ func TestADBHostRejectsInvalidSelectors(t *testing.T) {
 
 func TestADBDiscoveryPopulatesTheDevicePicker(t *testing.T) {
 	options := testOptions(t)
-	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+	options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
 		return []adb.Device{{Serial: "R58M123", State: "device", Model: "OPPO_A92"}, {Serial: "192.168.1.8:5555", State: "offline"}}, nil
 	}
 	state := newTestState(t, options)
@@ -95,7 +95,7 @@ func TestADBDiscoveryPopulatesTheDevicePicker(t *testing.T) {
 
 func TestADBDiscoveryFillsTheOnlyConnectedDevice(t *testing.T) {
 	options := testOptions(t)
-	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+	options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
 		return []adb.Device{{Serial: "R58M123", State: "device", Model: "OPPO_A92"}}, nil
 	}
 	state := newTestState(t, options)
@@ -113,7 +113,7 @@ func TestADBDiscoveryFillsTheOnlyConnectedDevice(t *testing.T) {
 
 func TestADBDiscoveryLeavesTheFieldAloneWithSeveralDevices(t *testing.T) {
 	options := testOptions(t)
-	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+	options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
 		return []adb.Device{{Serial: "R58M123", State: "device"}, {Serial: "192.168.1.8:5555", State: "offline"}}, nil
 	}
 	state := newTestState(t, options)
@@ -126,9 +126,52 @@ func TestADBDiscoveryLeavesTheFieldAloneWithSeveralDevices(t *testing.T) {
 	}
 }
 
+func TestADBDetectConnectsTheTypedWirelessSelector(t *testing.T) {
+	options := testOptions(t)
+	asked := make(chan string, 1)
+	options.ADBDevices = func(_ context.Context, selector string) ([]adb.Device, error) {
+		asked <- selector
+		return []adb.Device{{Serial: selector, State: "device", Model: "Pixel_8"}}, nil
+	}
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.editor.address.Insert("192.168.1.8:5555")
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery", func() bool { return !state.editor.adbScanning })
+	if got := <-asked; got != "192.168.1.8:5555" {
+		t.Fatalf("detection was asked about %q", got)
+	}
+	if state.dialogError != "" {
+		t.Fatalf("the connected selector reported %q", state.dialogError)
+	}
+	if got := state.editor.value(fieldAddress); got != "192.168.1.8:5555" {
+		t.Fatalf("detection replaced the typed selector with %q", got)
+	}
+}
+
+func TestADBDetectReportsAWirelessSelectorADBRefused(t *testing.T) {
+	options := testOptions(t)
+	options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
+		return []adb.Device{{Serial: "R58M123", State: "device"}}, fmt.Errorf("%w: 192.168.1.8:5555", adb.ErrConnectFailed)
+	}
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.editor.address.Insert("192.168.1.8:5555")
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery", func() bool { return !state.editor.adbScanning })
+	if want := fmt.Sprintf(state.messages.Tools.ADBConnectFailedFmt, "192.168.1.8:5555"); state.dialogError != want {
+		t.Fatalf("refused connect error = %q, want %q", state.dialogError, want)
+	}
+	if !reflect.DeepEqual(state.editor.adbDevices, []adb.Device{{Serial: "R58M123", State: "device"}}) {
+		t.Fatalf("a refused connect hid the devices adb knows: %#v", state.editor.adbDevices)
+	}
+}
+
 func TestADBDiscoveryFailureDoesNotPreventSavingASerial(t *testing.T) {
 	options := testOptions(t)
-	options.ADBDevices = func(context.Context) ([]adb.Device, error) { return nil, adb.ErrADBNotFound }
+	options.ADBDevices = func(context.Context, string) ([]adb.Device, error) { return nil, adb.ErrADBNotFound }
 	state := newTestState(t, options)
 	state.openHostDialog()
 	state.editor.setProtocol(protocolADB)

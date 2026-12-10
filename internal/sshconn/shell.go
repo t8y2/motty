@@ -130,6 +130,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// The optional probes wait for this: the login message belongs to the
 	// interactive session, not to a command session that sshd prints nothing
 	// for (ADR 0025).
+	conn.transport().hasShell.Store(true)
 	defer conn.releasePrimaryShell()
 	command := config.Command
 	if config.Sudo && command == "" {
@@ -146,7 +147,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// the vendor's own server; otherwise the family is learned after the shell
 	// starts, by ProbeShell.
 	kind := shellkind.Unknown
-	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
 		kind = shellkind.Console
 	}
 	session, err := client.NewSession()

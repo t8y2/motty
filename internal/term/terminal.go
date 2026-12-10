@@ -189,15 +189,18 @@ type Terminal struct {
 	clockAt              int64              // clock() for the current Write, see clockNow
 	clockValid           bool
 
-	cx, cy   int
-	pend     bool // a character was written in the last column; wrap on the next
-	pen      pen
-	top, bot int // scroll region, inclusive
-	tabs     []bool
-	charsets [4]charset
-	gl       uint8
-	modes    Modes
-	cursor   CursorStyle
+	cx, cy int
+	pend   bool // a character was written in the last column; wrap on the next
+	// mainScreenCleared prevents repeated CSI 2J redraws from the same
+	// main-screen program from adding one copy of every frame to history.
+	mainScreenCleared bool
+	pen               pen
+	top, bot          int // scroll region, inclusive
+	tabs              []bool
+	charsets          [4]charset
+	gl                uint8
+	modes             Modes
+	cursor            CursorStyle
 	// defaultCursor is the shape the cursor takes until a program asks for its
 	// own with DECSCUSR; SetDefaultCursor sets it from the user's settings.
 	defaultCursor CursorStyle
@@ -229,11 +232,13 @@ type Terminal struct {
 	bellFn                   func()
 	cwdFn                    func(Cwd)
 	cwdReportFn              func(Cwd)
+	shellDirectoryFn         func(Cwd, string)
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
+	inputSawText             bool // printable non-space text was written at/after inputStart
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see
@@ -403,6 +408,7 @@ func (t *Terminal) ClearScreen() bool {
 	if t.onAlt {
 		return false
 	}
+	t.mainScreenCleared = false
 	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
 	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
@@ -658,6 +664,7 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 // Reset restores the power-on state and clears the screen. History stays.
 func (t *Terminal) Reset() {
 	t.parser = parser{}
+	t.mainScreenCleared = false
 	t.kitty = nil
 	t.discardImageJobs()
 	if t.images != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -18,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -33,7 +35,8 @@ func ExecutablePath(kind, path string) (string, error) {
 		return "", errors.New("cli: unsupported_provider")
 	}
 	path = strings.TrimSpace(path)
-	if path == "" {
+	auto := path == ""
+	if auto {
 		path = a.program
 	}
 	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
@@ -43,28 +46,66 @@ func ExecutablePath(kind, path string) (string, error) {
 		}
 		path = filepath.Join(home, path[2:])
 	}
-	resolved, err := exec.LookPath(path)
-	if err != nil && !strings.ContainsAny(path, `/\`) {
+	// Cursor installs both `agent` (primary) and `cursor-agent` (legacy)
+	// symlinks; a partial or older install may expose only one, so automatic
+	// lookup tries both names before giving up.
+	names := []string{path}
+	if auto && kind == store.KindCursorCLI {
+		names = []string{"cursor-agent", "agent"}
+	}
+	for _, name := range names {
+		if resolved, ok := locateExecutable(kind, name); ok {
+			return resolved, nil
+		}
+	}
+	return "", errors.New("cli: not_installed")
+}
+
+// locateExecutable searches the process PATH and the application's own lookup
+// directories for one program name, returning its absolute path. A bare name
+// that no directory holds still falls back to Cursor's versioned binary, whose
+// bin symlink can be missing.
+func locateExecutable(kind, name string) (string, bool) {
+	resolved, err := exec.LookPath(name)
+	if err != nil && !strings.ContainsAny(name, `/\`) {
 		home, _ := os.UserHomeDir()
 		dirs := []string{filepath.Join(home, ".qoder", "entry"), filepath.Join(home, ".qoder", "bin"), filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin"}
 		if kind == store.KindPiCLI {
 			dirs = append(dirs, filepath.Join(home, ".pi", "agent", "bin"))
 		}
+		if kind == store.KindCursorCLI {
+			dirs = append(dirs, filepath.Join(home, ".cursor", "bin"))
+			// The Windows installer puts cursor-agent.cmd/agent.cmd here and
+			// prepends it to the user PATH; a GUI process started before the
+			// install still holds the old environment, so search it directly.
+			if local := os.Getenv("LOCALAPPDATA"); local != "" {
+				dirs = append(dirs, filepath.Join(local, "cursor-agent"))
+			}
+		}
 		for _, dir := range dirs {
-			if candidate, e := exec.LookPath(filepath.Join(dir, path)); e == nil {
+			if candidate, e := exec.LookPath(filepath.Join(dir, name)); e == nil {
 				resolved, err = candidate, nil
 				break
 			}
 		}
 	}
-	if err != nil {
-		return "", errors.New("cli: not_installed")
+	if err != nil && kind == store.KindCursorCLI && !strings.ContainsAny(name, `/\`) {
+		if home, e := os.UserHomeDir(); e == nil {
+			matches, _ := filepath.Glob(filepath.Join(home, ".local", "share", "cursor-agent", "versions", "*", name))
+			if len(matches) > 0 {
+				sort.Strings(matches)
+				resolved, err = matches[len(matches)-1], nil
+			}
+		}
 	}
-	resolved, err = filepath.Abs(resolved)
 	if err != nil {
-		return "", errors.New("cli: invalid_path")
+		return "", false
 	}
-	return resolved, nil
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", false
+	}
+	return abs, true
 }
 
 func resolve(kind, path string) (command, error) {
@@ -75,6 +116,12 @@ func resolve(kind, path string) (command, error) {
 	c := command{program: resolved}
 	if runtime.GOOS == "windows" && kind == store.KindPiCLI {
 		return resolvePiLauncher(resolved)
+	}
+	if runtime.GOOS == "windows" && kind == store.KindCursorCLI {
+		switch strings.ToLower(filepath.Ext(resolved)) {
+		case ".cmd", ".bat", ".ps1":
+			return resolveCursorLauncher(resolved)
+		}
 	}
 	if runtime.GOOS == "windows" && (strings.EqualFold(filepath.Ext(resolved), ".cmd") || strings.EqualFold(filepath.Ext(resolved), ".bat")) {
 		dir := filepath.Dir(resolved)
@@ -88,6 +135,28 @@ func resolve(kind, path string) (command, error) {
 					c.program = exe
 					return c, nil
 				}
+			}
+		}
+		if kind == store.KindClaudeCLI {
+			shim, e := os.ReadFile(resolved)
+			if e != nil {
+				return command{}, fmt.Errorf("cli: read_launcher: %w", e)
+			}
+			normalized := strings.ToLower(strings.ReplaceAll(string(shim), "/", `\`))
+			if strings.Contains(normalized, `claude-code\bin\claude.exe`) {
+				exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+				st, statErr := os.Stat(exe)
+				if statErr != nil {
+					if !errors.Is(statErr, os.ErrNotExist) {
+						return command{}, fmt.Errorf("cli: stat_launcher: %w", statErr)
+					}
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
+				if st.IsDir() {
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
+				c.program = exe
+				return c, nil
 			}
 		}
 		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js")}

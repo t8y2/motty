@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -819,6 +820,67 @@ func TestToolbarDockLatencyReadoutReachesEveryZone(t *testing.T) {
 	}
 }
 
+func TestToolbarDockFirstMovePreservesExistingTopOrder(t *testing.T) {
+	for _, method := range []string{"drag", "menu"} {
+		t.Run(method, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			session := &state.sessions[0]
+			state.terminalShowLatency = true
+			state.terminalToolbarPosition = terminalToolbarRight
+			state.activeSection = sectionTerminal
+			atomic.StoreInt64(&session.rttMs, 42)
+			atomic.StoreInt32(&session.rttAvailable, 1)
+			size := gfx.Size{Width: 1200, Height: 800}
+			state.Resize(size)
+
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			if state.toolbars.dock != nil {
+				t.Fatal("test requires the default dock layout")
+			}
+			topOrder := func() []string {
+				var buffer [maxBarTools]barTool
+				var keys []string
+				for _, tool := range state.toolbarDockTools(toolbarDockTop, &buffer) {
+					if entry, ok := toolbarDockIdentity(tool.id); ok && tool.id != hitToolbarLatency {
+						keys = append(keys, entry.Key)
+					}
+				}
+				return keys
+			}
+			before := topOrder()
+			if !slices.Contains(before, "files") || !slices.Contains(before, "file-transfer") {
+				t.Fatalf("test requires the Files tools in the top bar, got %v", before)
+			}
+			switch method {
+			case "drag":
+				hit, ok := hitByID(&canvas, hitToolbarLatency)
+				if !ok {
+					t.Fatal("the latency readout was not painted")
+				}
+				top := state.toolbarDock.zones[0]
+				x, y := top.X+2, top.Y+top.Height/2
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitToolbarLatency,
+					X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2, Viewport: size})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: x, Y: y, Viewport: size})
+				if !state.toolbarDock.drag.active {
+					t.Fatal("the latency drag did not start")
+				}
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, X: x, Y: y, Viewport: size})
+			case "menu":
+				state.toolbarDock.menuTool = hitToolbarLatency
+				state.chooseToolbarDockMenu(hitToolbarDockTop)
+			}
+			if zone := state.toolbarDockZoneFor(toolbarTerminal, "latency"); zone != toolbarDockTop {
+				t.Fatalf("latency moved to %q, want top", zone)
+			}
+			if after := topOrder(); !slices.Equal(before, after) {
+				t.Errorf("unmoved top tools changed order: got %v, want %v", after, before)
+			}
+		})
+	}
+}
+
 func TestToolbarDockTopLatencyHighRTTCompleteDisplay(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	session := &state.sessions[0]
@@ -1106,6 +1168,74 @@ func TestToolbarDockVerticalTabsIndependentLeftAndRight(t *testing.T) {
 	reopened := newTestState(t, options)
 	if !reflect.DeepEqual(reopened.toolbars.snapshot(), state.toolbars.snapshot()) {
 		t.Fatal("independent left/right positions were not restored")
+	}
+}
+
+func TestToolbarDockTopLeftAndRightGroups(t *testing.T) {
+	dir := t.TempDir()
+	options := Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")}
+	state := newTestState(t, options)
+	view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	// A drag can target the empty left group before any layout has been saved.
+	empty := state.toolbarDockDropZones()[toolbarDockZoneIndex(toolbarDockTopLeft)]
+	theme := dualHit(t, view, hitTheme)
+	if err := view.Press(theme.X+theme.Width/2, theme.Y+theme.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(empty.X+empty.Width/2, empty.Y+empty.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(empty.X+empty.Width/2, empty.Y+empty.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.toolbarDockZoneFor(toolbarWindow, "theme"); got != toolbarDockTopLeft {
+		t.Fatalf("drop selected %q, want top-left", got)
+	}
+	left, tabs, right := dualHit(t, view, hitTheme), dualHit(t, view, hitNewTab), dualHit(t, view, hitWindowSettings)
+	if left.X+left.Width > tabs.X || tabs.X+tabs.Width > right.X {
+		t.Fatalf("top groups overlap tab controls: left=%v tabs=%v right=%v", left, tabs, right)
+	}
+	if err := view.RightClick(right.X+right.Width/2, right.Y+right.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := view.Hit(state.messages.Toolbars.MoveTopLeft)
+	if !ok || first.Bounds.Y < TitlebarHeight {
+		t.Fatalf("first move action overlaps the native title bar: %v", first.Bounds)
+	}
+	if err := view.ClickLabel(state.messages.Toolbars.MoveTopLeft); err != nil {
+		t.Fatal(err)
+	}
+	state.save()
+	reopened := newTestState(t, options)
+	if reopened.toolbarDockZoneFor(toolbarWindow, "settings") != toolbarDockTopLeft || reopened.toolbarDockZoneFor(toolbarWindow, "hosts") != "top" {
+		t.Fatal("saved top-left and legacy top positions did not round-trip")
+	}
+	// Both groups contribute hidden actions to the same menu.
+	for index, spec := range toolbarCatalog[toolbarWindow] {
+		if index%2 == 0 {
+			state.moveToolbarDockTool(spec.id, toolbarDockTopLeft, gfx.ID{}, false)
+		}
+	}
+	if err := view.Resize(380, 800); err != nil {
+		t.Fatal(err)
+	}
+	more := dualHit(t, view, hitToolbarDockMore)
+	if err := view.Click(more.X+more.Width/2, more.Y+more.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []*toolbarDockTopGroup{&state.toolbarDock.topLeft, &state.toolbarDock.topRight} {
+		if len(group.tools) <= group.visible {
+			t.Fatal("expected overflow from both top groups")
+		}
+		for _, tool := range group.tools[group.visible:] {
+			if _, ok := view.Hit(tool.hint); !ok {
+				t.Errorf("missing overflow action %q", tool.hint)
+			}
+		}
 	}
 }
 

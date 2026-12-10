@@ -143,6 +143,16 @@ func (host Host) isDesktop() bool {
 	return host.Protocol.isDesktop()
 }
 
+// applyNewHostDefaults fills the choices a freshly created host starts with,
+// before the user changes any. A remote desktop shares its clipboard by default,
+// as the Windows remote desktop client's local clipboard redirect does; the
+// host editor carries the same default for a host its form creates.
+func (host *Host) applyNewHostDefaults() {
+	if host.isDesktop() {
+		host.Clipboard = true
+	}
+}
+
 // isRouteTarget reports whether a jump route can reach the host as its target:
 // an SSH host, whose connection the route extends, or a remote desktop, whose
 // port the route's jump host forwards. A jump itself is always an SSH host.
@@ -230,6 +240,8 @@ type savedTransport struct {
 	DeviceConsole bool `json:"device_console,omitempty"`
 	// NoHistory is set for an SSH host whose commands are not remembered.
 	NoHistory bool `json:"no_history,omitempty"`
+	// AutoRecord starts recording automatically when a new tab opens for this host.
+	AutoRecord bool `json:"auto_record,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
@@ -245,13 +257,17 @@ type savedTransport struct {
 	RemoteLogPaths       []remoteLogPath `json:"remote_log_paths,omitempty"`
 	// Transfer is "sftp" or "scp" for an SSH host whose file panel does not
 	// choose by itself.
-	Transfer string `json:"transfer,omitempty"`
+	Transfer        string `json:"transfer,omitempty"`
+	SFTPLocalStart  string `json:"sftp_local_start,omitempty"`
+	SFTPRemoteStart string `json:"sftp_remote_start,omitempty"`
 	// ViaSSH and Clipboard are a remote desktop host's (VNC or RDP): reached
 	// through an SSH connection to the same machine, and sharing the clipboard
 	// with the remote desktop. Console is an RDP host's: connect to the server's
 	// console session instead of a new one, as mstsc /admin does. NoAudio is an
 	// RDP host's too: ask the server for no audio. StandardSecurity is an RDP
 	// host's as well: use Standard RDP Security alone, with no TLS or NLA.
+	// StandardFallback is an RDP host's too: accept Standard RDP Security from
+	// a server that offers nothing else, after asking for TLS and NLA.
 	// LegacyTLS is an RDP host's too: offer the RSA key exchange TLS suites
 	// that an old server requires. RawNTLM is an RDP host's as well: start
 	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
@@ -261,18 +277,20 @@ type savedTransport struct {
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
 	// the user says so.
-	ViaSSH           bool `json:"via_ssh,omitempty"`
-	Clipboard        bool `json:"clipboard,omitempty"`
-	Console          bool `json:"console,omitempty"`
-	NoAudio          bool `json:"no_audio,omitempty"`
-	Microphone       bool `json:"microphone,omitempty"`
-	AllMonitors      bool `json:"all_monitors,omitempty"`
-	StandardSecurity bool `json:"standard_security,omitempty"`
-	TLSOnly          bool `json:"tls_only,omitempty"`
-	LegacyTLS        bool `json:"legacy_tls,omitempty"`
-	RawNTLM          bool `json:"raw_ntlm,omitempty"`
-	NoH264           bool `json:"no_h264,omitempty"`
-	Chromeless       bool `json:"chromeless,omitempty"`
+	ViaSSH            bool `json:"via_ssh,omitempty"`
+	Clipboard         bool `json:"clipboard,omitempty"`
+	Console           bool `json:"console,omitempty"`
+	NoAudio           bool `json:"no_audio,omitempty"`
+	Microphone        bool `json:"microphone,omitempty"`
+	AllMonitors       bool `json:"all_monitors,omitempty"`
+	StandardSecurity  bool `json:"standard_security,omitempty"`
+	StandardFallback  bool `json:"standard_fallback,omitempty"`
+	TLSOnly           bool `json:"tls_only,omitempty"`
+	LegacyTLS         bool `json:"legacy_tls,omitempty"`
+	RawNTLM           bool `json:"raw_ntlm,omitempty"`
+	NoH264            bool `json:"no_h264,omitempty"`
+	ReconnectOnResize bool `json:"reconnect_on_resize,omitempty"`
+	Chromeless        bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
 	// chose has, so an older record stays byte-for-byte what it was.
@@ -320,11 +338,13 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolRDP:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "rdp", host.ViaSSH, host.Clipboard, host.Chromeless
+		transport.ReconnectOnResize = host.ReconnectOnResize
 		transport.Console = host.Console
 		transport.NoAudio = host.NoAudio
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.StandardSecurity = host.StandardSecurity
+		transport.StandardFallback = host.StandardFallback
 		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
@@ -336,7 +356,7 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolWSL:
 		return savedTransport{Protocol: "wsl", WSLDirectory: host.WSLDirectory, WSLNoGUI: host.WSLNoGUI,
-			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory}
+			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
 	case protocolSerial:
@@ -367,7 +387,8 @@ func (host Host) transport() savedTransport {
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
-	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.savedTransfer()
+	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -427,6 +448,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.InteractiveOnly = transport.InteractiveOnly
 		host.DeviceConsole = transport.DeviceConsole
 		host.NoHistory = transport.NoHistory
+		host.AutoRecord = transport.AutoRecord
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
@@ -463,6 +485,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.bootTerminal() {
 			host.Backspace = restoredBackspace(transport.Backspace)
 		}
+		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
 	case "telnet":
 		host.Protocol, host.Credential = protocolTelnet, ""
@@ -477,11 +500,13 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
 		host.AppendTOTP = transport.AppendTOTP
+		host.ReconnectOnResize = transport.ReconnectOnResize
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.StandardSecurity = transport.StandardSecurity
+		host.StandardFallback = transport.StandardFallback
 		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM
@@ -493,7 +518,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "wsl":
 		host.Protocol = protocolWSL
 		host.WSLDirectory, host.WSLNoGUI = transport.WSLDirectory, transport.WSLNoGUI
-		host.LoginCommand, host.NoHistory = transport.LoginCommand, transport.NoHistory
+		host.LoginCommand, host.NoHistory, host.AutoRecord = transport.LoginCommand, transport.NoHistory, transport.AutoRecord
 		return validWSLDirectory(host.WSLDirectory) && validSingleLineCommand(host.LoginCommand)
 	case "adb":
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror

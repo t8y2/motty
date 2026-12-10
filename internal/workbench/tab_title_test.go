@@ -31,8 +31,8 @@ func TestPathTabsKeepTheEndWhenTheDirectoryDoesNotFit(t *testing.T) {
 				canvas.SetReduceMotion(true)
 				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 				hit, ok := hitByID(&canvas, hitTabList.At(int(state.deck.ActiveWorkspace())))
-				if !ok || hit.Label != directory || hit.Hint != directory {
-					t.Fatalf("orientation %v lost full path: %+v", orientation, hit)
+				if want := sessionHandle(session.ID) + ":" + directory; !ok || hit.Label != directory || hit.Hint != want {
+					t.Fatalf("orientation %v lost full path: %+v, want hint %q", orientation, hit, want)
 				}
 				found := false
 				for _, text := range canvas.Texts() {
@@ -87,8 +87,8 @@ func TestPathTabAbbreviatesOnlyReportedHomeAndKeepsAbsoluteHint(t *testing.T) {
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 		hit, ok := hitByID(&canvas, hitTabList.At(int(state.deck.ActiveWorkspace())))
-		if !ok || hit.Hint != "/home/alice-backup" {
-			t.Fatalf("orientation %v hint = %q, present=%t", orientation, hit.Hint, ok)
+		if want := sessionHandle(session.ID) + ":/home/alice-backup"; !ok || hit.Hint != want {
+			t.Fatalf("orientation %v hint = %q, present=%t, want %q", orientation, hit.Hint, ok, want)
 		}
 	}
 	screen.Write([]byte("\x1b]777;motty-home;" + session.term.folderToken + ";" + url.PathEscape(`/srv/a\b`) + "\a"))

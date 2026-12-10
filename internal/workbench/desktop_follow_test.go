@@ -156,6 +156,78 @@ func followStateOf(t *testing.T, scale float32, can bool, size gfx.Size, host Ho
 	return state, session, server, &asked, screen
 }
 
+func TestRDPResizeReconnectUsesSettledPaneWithoutDisplayControl(t *testing.T) {
+	size := gfx.Size{Width: 1400, Height: 900}
+	host := Host{Label: "Win", Address: "win.example.com", Protocol: protocolRDP, DesktopScale: desktopScaleStandard, ReconnectOnResize: true}
+	var loaded Host
+	loaded.applyTransport(host.transport())
+	if !loaded.ReconnectOnResize {
+		t.Fatal("the host lost its resize preference")
+	}
+	state, session, first, _, screen := followStateOf(t, 1, false, size, host)
+	original := session.conn
+	screen.paint(size, 0)
+	state.setDesktopChromeless(session, true)
+	screen.paint(size, time.Second)
+	size.Height += 48
+	screen.paint(size, time.Second+desktopResizeDelay/2)
+	screen.paint(size, time.Second+desktopResizeDelay)
+	state.Wake()
+	if session.conn != original {
+		t.Fatal("reconnected while the pane was still changing")
+	}
+	// A server may return a different size than requested. It must not cause
+	// another dial until the pane changes again.
+	state.dialDesktop = func(context.Context, desktopRequest) (desktop.Session, error) {
+		return newFollowingDesktop(800, 600, false), nil
+	}
+	screen.paint(size, 2*time.Second)
+	state.Wake()
+	waitUntil(t, state, "replacement desktop", func() bool { return session.conn != original && session.desk != nil })
+	replacement := session.conn.(*desktopConn)
+	want := desktopTargetFor(desktopLayout(size, true).area, 1)
+	if replacement.request.Width != want.width || replacement.request.Height != want.height || len(first.asked()) != 0 {
+		t.Fatalf("wanted a new %dx%d connection, got %dx%d and %v dynamic requests", want.width, want.height, replacement.request.Width, replacement.request.Height, first.asked())
+	}
+	screen.paint(size, 3*time.Second)
+	screen.paint(size, 4*time.Second)
+	state.Wake()
+	if session.conn != replacement {
+		t.Fatal("reconnected again at the same pane size")
+	}
+	state.winChrome.fullscreenSession = session.ID
+	state.SetWindowFullscreen(true)
+	screen.paint(size, 5*time.Second)
+	screen.paint(size, 6*time.Second)
+	state.Wake()
+	waitUntil(t, state, "fullscreen desktop", func() bool { return session.conn != replacement && session.desk != nil })
+	if !session.desk.fullscreen || session.desk.asked.height != int(size.Height) {
+		t.Fatalf("fullscreen redial returned fullscreen=%v, target=%+v", session.desk.fullscreen, session.desk.asked)
+	}
+	fullscreen := session.conn
+	session.host.Address = "edited.example.com"
+	size.Height += 100
+	screen.paint(size, 7*time.Second)
+	screen.paint(size, 8*time.Second)
+	state.Wake()
+	if session.conn != fullscreen {
+		t.Fatal("a resize implicitly applied an edited host address")
+	}
+	screen.canvas.BeginFrame()
+	state.followDesktop(&screen.canvas, session)
+	screen.canvas.EndFrame()
+	if _, scheduled := screen.canvas.NextFrame(); scheduled {
+		t.Fatal("a blocked resize kept scheduling idle frames")
+	}
+	session.host.Address = host.Address
+	screen.canvas.BeginFrame()
+	state.followDesktop(&screen.canvas, session)
+	screen.canvas.EndFrame()
+	if _, scheduled := screen.canvas.NextFrame(); !scheduled {
+		t.Fatal("restoring the host did not resume the pending resize")
+	}
+}
+
 // A host that follows this display is asked for the pane's device pixels at the
 // display's scale, and shows them pixel for pixel.
 func TestRDPDesktopIsAskedForThePanesPixelsAndFollowsItOnceItSettles(t *testing.T) {
@@ -388,14 +460,19 @@ func TestActualSizeKeepsAPictureThatCannotFollowOnDevicePixels(t *testing.T) {
 // by a server that could, and shows the picture scaled to the pane.
 func TestFixedResolutionIsAskedOnceAndScaledToThePane(t *testing.T) {
 	size := gfx.Size{Width: 1400, Height: 900}
-	host := Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP, DesktopWidth: 1920, DesktopHeight: 1080}
-	_, session, server, request, screen := followStateOf(t, 2, true, size, host)
+	host := Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP, DesktopWidth: 1920, DesktopHeight: 1080, ReconnectOnResize: true}
+	state, session, server, request, screen := followStateOf(t, 2, true, size, host)
+	original := session.conn
 	if request.Width != 1920 || request.Height != 1080 || request.Scale != 1 {
 		t.Fatalf("the server was asked for %dx%d at %v, want 1920x1080 at 1", request.Width, request.Height, request.Scale)
 	}
 	screen.paint(size, 10*time.Millisecond)
 	screen.paint(gfx.Size{Width: 900, Height: 700}, 20*time.Millisecond)
 	screen.paint(gfx.Size{Width: 900, Height: 700}, time.Second)
+	state.Wake()
+	if session.conn != original {
+		t.Fatal("a fixed resolution reconnected when the pane changed")
+	}
 	if got := server.asked(); len(got) != 0 {
 		t.Fatalf("a fixed resolution was asked to follow the pane: %v", got)
 	}
