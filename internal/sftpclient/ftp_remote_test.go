@@ -242,6 +242,28 @@ type ftpExtended interface {
 	MkdirAll(string) error
 }
 
+func TestFTPBackendRenameStatErrorPropagates(t *testing.T) {
+	boom := errors.New("permission denied")
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/dst.txt": boom}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+		Remote
+		Rename(string, string) error
+	})
+	fake.files["/src.txt"] = "hello"
+	err := remote.Rename("/src.txt", "/dst.txt")
+	// ponytail: only ErrNotExist may proceed; a permission/timeout Stat must not overwrite.
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("rename returned %v, want permission error", err)
+	}
+	if _, ok := fake.files["/src.txt"]; !ok {
+		t.Fatal("source was renamed despite stat error on destination")
+	}
+	if got := fake.files["/dst.txt"]; got != "" {
+		t.Fatalf("destination was overwritten despite stat error: %q", got)
+	}
+}
+
 func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	fake := newFakeFTP()
 	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
