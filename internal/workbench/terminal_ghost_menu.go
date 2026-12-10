@@ -106,6 +106,10 @@ func (state *State) chooseGhostMenu(id gfx.ID) {
 // bindAcceptSuggestion gives the accept action a chord and saves it, saying why
 // when another action or a snippet already holds it.
 func (state *State) bindAcceptSuggestion(chord keymap.Chord) bool {
+	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+		state.status = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
+		return false
+	}
 	if owner := state.snippetNamed(chord); owner != "" {
 		state.status = fmt.Sprintf(state.messages.ShortcutsConflictFmt, owner)
 		return false

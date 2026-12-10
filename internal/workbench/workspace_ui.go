@@ -233,6 +233,7 @@ func (state *State) declareEmptyPane(c ui.C, frame, bounds gfx.Rect, index int, 
 				ui.Text(c, state.messages.LabelNewTab).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 					Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
 				state.declarePaneMaximizeButton(c, state.panes[index].ID)
+				state.declareEmptyPaneBarClose(c, state.panes[index].ID)
 			})
 			ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
 		})
@@ -492,7 +493,7 @@ func (state *State) declareContextPanel(c ui.C) {
 	state.contextPanelDocked = true
 	state.declareDockHandle(c, sidePanelFiles, plan.rect(sidePanelFiles), infoBarHeight)
 	state.declareContextPanelBody(c, plan.rect(sidePanelFiles), gfx.Point{}, session)
-	state.declareDockDivider(c, sidePanelFiles, state.messages.SFTPFiles, plan.at[sidePanelFiles].Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelFiles, state.messages.SFTPFiles, plan.at[sidePanelFiles])
 	state.contextPanelScope = tree.Sub(tree.Feature(shellPageRoot), tree.Name(contextPanelPart))
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 		state.declareSFTPDialog(c, gfx.Rect{Width: size.Width, Height: size.Height}, session.files)

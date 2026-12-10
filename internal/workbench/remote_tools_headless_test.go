@@ -47,14 +47,22 @@ func TestRemoteToolsPrototypeHeadlessScreenshots(t *testing.T) {
 		"f0a1b2c3d406": {ID: "f0a1b2c3d406", CPUPercent: 0.9, MemoryUsed: "36 MiB", MemoryLimit: "512 MiB", MemoryPercent: 7.0, NetIO: "12.4 GB / 14.1 GB", BlockIO: "12 MB / 184 MB", PIDs: "5"},
 		"c9d8e7f6a507": {ID: "c9d8e7f6a507", CPUPercent: 0.0, MemoryUsed: "42 MiB", MemoryLimit: "512 MiB", MemoryPercent: 8.2, NetIO: "8 MB / 4 MB", BlockIO: "0 B / 12 MB", PIDs: "6"},
 	}
+	netRates := map[string]uint64{
+		"9a4f1b2c8e01": 12493,   // 12.2 KB/s
+		"3c8e7a1f4b02": 1373635, // 1.3 MB/s
+		"e1f2a3b4c504": 155136,  // 151.5 KB/s
+		"b6d7e8f9a005": 23,      // 23.0 B/s
+		"f0a1b2c3d406": 16384,   // 16.0 KB/s
+		"c9d8e7f6a507": 8192,    // 8.0 KB/s
+	}
 	composeProjects := []remotetools.ComposeProject{
 		{Name: "ecommerce-prod", Status: "running(2), exited(1)", ConfigFiles: "/srv/ecommerce/docker-compose.yml"},
 		{Name: "observability", Status: "running(2)", ConfigFiles: "/srv/observability/compose.yaml"},
 	}
 	composeGroups := remotetools.BuildComposeGroups(composeProjects, containers)
 	images := []remotetools.Resource{
-		{Key: "registry.internal/shop/api:v2.14.3", Cells: []string{"registry.internal/shop/api:v2.14.3", "4d1f9b3a2e11", "186 MB", "2 weeks ago"}},
-		{Key: "postgres:16-alpine", Cells: []string{"postgres:16-alpine", "88a1c3f90b22", "244 MB", "3 weeks ago"}},
+		{Key: "registry.internal/shop/api:v2.14.3", Cells: []string{"registry.internal/shop/api:v2.14.3", "4d1f9b3a2e11", "186 MB", "2 weeks ago"}, InUse: true},
+		{Key: "postgres:16-alpine", Cells: []string{"postgres:16-alpine", "88a1c3f90b22", "244 MB", "3 weeks ago"}, InUse: true},
 		{Key: "a7c9e1d20011", Cells: []string{"<none>:<none>", "a7c9e1d20011", "412 MB", "9 days ago"}, Dangling: true},
 		{Key: "f4b8c2a10022", Cells: []string{"<none>:<none>", "f4b8c2a10022", "230 MB", "18 days ago"}, Dangling: true},
 		{Key: "nginx:1.27-alpine", Cells: []string{"nginx:1.27-alpine", "7766554433bb", "47.2 MB", "1 week ago"}},
@@ -88,6 +96,7 @@ func TestRemoteToolsPrototypeHeadlessScreenshots(t *testing.T) {
 			collectedAt:        time.Now(),
 			containers:         containers,
 			containerUsage:     usages,
+			netRate:            netRates,
 			compose:            composeProjects,
 			composeGroups:      composeGroups,
 			resources:          images,

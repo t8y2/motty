@@ -37,11 +37,14 @@ type AIPanelMessages struct {
 	RenameSubmit      string
 	RenameRequired    string
 
-	UsageFmt                string
-	UsageTotalFmt           string
-	UsageCachedFmt          string
-	RunWaiting              string
-	RunWaitingLong          string
+	UsageFmt       string
+	UsageTotalFmt  string
+	UsageCachedFmt string
+	RunWaiting     string
+	RunWaitingLong string
+	// RunAwaitingPassword says a running command is paused on an account password
+	// prompt the user must answer in the terminal.
+	RunAwaitingPassword     string
 	RunAnswering            string
 	RunToolFmt              string
 	RunApproval             string

@@ -658,13 +658,17 @@ func (state *State) schemeQuickPicks() []int {
 // its cards the width of the others.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
 	c := page.c
-	for start := 0; start < len(indices); start += schemeColumns {
-		end := min(start+schemeColumns, len(indices))
+	columns := schemeColumns
+	if page.width < 560 {
+		columns = 3
+	}
+	for start := 0; start < len(indices); start += columns {
+		end := min(start+columns, len(indices))
 		ui.Row(c).Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
 				state.declareScheme(c, page, index)
 			}
-			for pad := end - start; pad < schemeColumns; pad++ {
+			for pad := end - start; pad < columns; pad++ {
 				ui.Spacer(c).Basis(0)
 			}
 		})
@@ -858,7 +862,7 @@ func (state *State) declareSchemeDrawerCard(c ui.C, index int) {
 	card := ui.Column(c).Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
 	card.Children(func() {
 		ui.Row(c).Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Paragraph(c, name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
+			ui.Paragraph(c, name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1).Ellipsis()
 			if selected {
 				ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}

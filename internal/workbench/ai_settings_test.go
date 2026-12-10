@@ -137,6 +137,9 @@ func (world *settingsWorld) paint() (*gfx.Canvas, []string) {
 // does when a person edits the number.
 func setAISteps(t *testing.T, state *State, steps int) {
 	t.Helper()
+	if !state.settings.advOpen[settingsAdvAssistant] {
+		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
+	}
 	state.Click(hitAISetStepsValue)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
@@ -388,7 +391,9 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	if len(state.ai.providers) != 1 || state.ai.providers[0].APIFormat != store.APIFormatResponses {
 		t.Fatalf("stored providers = %v", state.ai.providers)
 	}
-	if _, texts = world.paint(); !contains(texts, "OpenAI-compatible  ·  "+m.ProviderFormatResponses+"  ·  https://relay.example.com/v1  ·  key saved") {
+	if _, texts = world.paint(); !slices.ContainsFunc(texts, func(text string) bool {
+		return strings.HasPrefix(text, "OpenAI-compatible  ·  "+m.ProviderFormatResponses+"  ·  https://relay.example.com/v1")
+	}) {
 		t.Fatalf("the provider row does not name the protocol: %v", texts)
 	}
 
@@ -918,6 +923,7 @@ func TestAIStepsFieldAdjustsAndAcceptsTypedCounts(t *testing.T) {
 func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	m := state.messages.AISettings
 	for _, label := range []string{m.RiskHigh, "120", "8 MiB"} {
 		clickSettingsChoice(t, state, label)
@@ -945,6 +951,7 @@ func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 	if again.ai.settings != want {
 		t.Fatalf("a new window has %+v, want %+v", again.ai.settings, want)
 	}
+	again.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	canvas, _ := paintedSettings(again)
 	for _, id := range []gfx.ID{hitAISetRedact, hitAISetHistory} {
 		if hit, ok := hitByID(canvas, id); !ok || hit.Checked {

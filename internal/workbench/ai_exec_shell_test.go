@@ -1700,3 +1700,528 @@ func BenchmarkConsoleWaitingPrompt(b *testing.B) {
 		}
 	}
 }
+
+// An assistant command's output is parsed under the same budget as any other
+// output, so a command that prints more than one slice takes several frames
+// and its completion marker can fall between two of them. The tap holds back
+// what may still become the marker, so the command still ends, with everything
+// it printed, and the marker never reaches the screen.
+func TestAnAssistantCommandEndsWhenItsMarkerIsSplitBetweenSlices(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "find /"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	typed := shell.typed()
+	at := strings.Index(typed, "GOPAI_")
+	if at < 0 {
+		t.Fatalf("the wrapper does not name its marker: %q", typed)
+	}
+	// The wrapper prints the marker as GOPAI_ and the nonce, side by side.
+	nonce := strings.TrimLeft(typed[at+len("GOPAI_"):], " ")
+	if cut := strings.IndexByte(nonce, ' '); cut >= 0 {
+		nonce = nonce[:cut]
+	}
+	if nonce == "" {
+		t.Fatalf("the wrapper does not carry its nonce: %q", typed)
+	}
+	// More output than one slice parses, cut so that the slice boundary falls
+	// inside the marker: the first slice ends before the marker's end.
+	marker := "\nGOPAI_" + nonce + "0\n"
+	line := "a line of the command's output\r\n"
+	before := pumpSlice - len(marker)/2
+	body := strings.Repeat(line, before/len(line)+1)[:before]
+	if before >= pumpSlice || before+len(marker) <= pumpSlice {
+		t.Fatalf("the test does not split the marker: %d bytes before it", before)
+	}
+	shell.say(body + marker)
+	pumpUntil(t, state, "the command to end", func() bool { return term.exec == nil })
+	result := <-exec.done
+	if result.ExitCode != 0 || result.TimedOut {
+		t.Fatalf("the command ended as %+v, want exit status 0", result)
+	}
+	if result.Truncated || !strings.Contains(result.Output, "a line of the command's output") {
+		t.Fatalf("the captured output is %d bytes, truncated=%v", len(result.Output), result.Truncated)
+	}
+	if strings.Contains(result.Output, "GOPAI_") {
+		t.Fatalf("the marker was captured as output: %q", result.Output)
+	}
+	if screen := screenText(state, 0); strings.Contains(screen, "GOPAI_") || strings.Contains(screen, "printf") {
+		t.Fatalf("the wrapper or its marker reached the screen:\n%s", screen)
+	}
+}
+
+// Issue #2556: real-world screen clears at [root@XTJQASSOAP01 ~]# after prior
+// empty-line keys, coalesced type+erase, Tab/history navigation, rapid Ctrl-L
+// repeats across chunked CSI 2J packets, 133;A+133;B redraws without 133;D,
+// nested child shells (su - / sudo -i), ConPTY PowerShell edits, and
+// non-command-reporting hardened Bash (< 4.4) running `clear` must all keep
+// terminal_exec usable, while stalled unacknowledged history recalls remain
+// blocked.
+func TestAssistantExecAfterDirtyClearScreenScenarios(t *testing.T) {
+	t.Run("integrated-empty-line-keys-then-ui-clear-and-ctrl-l", func(t *testing.T) {
+		for _, clearViaCtrlL := range []bool{false, true} {
+			w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+			session := &w.state.sessions[0]
+			// User presses Ctrl-U, Backspace, Left arrow, and Escape on an empty prompt.
+			w.state.typed(session, []byte{0x15})
+			w.state.typed(session, []byte{0x7f})
+			w.state.typed(session, []byte("\x1b[D"))
+			w.state.typed(session, []byte{0x1b})
+			if clearViaCtrlL {
+				w.state.typed(session, []byte{12})
+				w.shell.say("\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+				w.state.Wake()
+			} else {
+				w.state.clearScreenShortcut(t)
+			}
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "uname -a"})
+			if err != nil || exec == nil || !exec.sent {
+				t.Fatalf("ctrlL=%v: beginExec = %v, %v; want sent", clearViaCtrlL, exec, err)
+			}
+		}
+	})
+
+	t.Run("integrated-coalesced-erase-then-ui-clear-and-tab-then-ctrl-l", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+		session := &w.state.sessions[0]
+		// Type and erase arriving in a single remote chunk recovers across local UI ClearScreen.
+		w.state.typed(session, []byte("ls"))
+		w.state.typed(session, []byte{0x7f, 0x7f})
+		w.shell.say("ls\b\b\x1b[K")
+		w.state.Wake()
+		w.state.clearScreenShortcut(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "pwd"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after coalesced erase + UI clear = %v, %v; want sent", exec, err)
+		}
+		w.shell.say(folderSyncMarker(session, "C") + "/root\r\n")
+		w.state.Wake()
+		w.term.finishExec(endMarker)
+		w.finishToPrompt()
+
+		// Tab conservatively arms execPendingText; BEL alone does not clear it,
+		// whereas a subsequent echoed Ctrl-L redraw to an empty prompt does.
+		w.state.typed(session, []byte("\t"))
+		w.shell.say("\a")
+		w.state.Wake()
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "whoami"})
+		if err != nil || second == nil || !second.sent {
+			t.Fatalf("beginExec after Tab BEL + echoed Ctrl-L = %v, %v; want sent", second, err)
+		}
+	})
+
+	t.Run("integrated-rapid-ctrl-l-across-chunked-csi-2j-and-133A-133B", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+		session := &w.state.sessions[0]
+		// 1st Ctrl-L completes with 133;A + prompt + 133;B (no 133;D).
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J" + folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		// 2nd Ctrl-L arrives; server sends \x1b[H\x1b[2J first (cursor at col 0),
+		// and 3rd key-repeat Ctrl-L fires mid-packet before the prompt chunk arrives.
+		w.tick(20 * time.Millisecond)
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J")
+		w.state.Wake()
+		w.tick(15 * time.Millisecond)
+		w.state.typed(session, []byte{12})
+		w.shell.say(w.prompt + folderSyncMarker(session, "B") + "\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "id"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after chunked rapid Ctrl-L = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("nested-root-shell-dirty-keys-then-ui-clear-or-ctrl-l", func(t *testing.T) {
+		actions := []struct {
+			name string
+			act  func(t *testing.T, w *nestedExecWorld)
+		}{
+			{
+				name: "erased-line-then-ui-clear",
+				act: func(t *testing.T, w *nestedExecWorld) {
+					session := &w.state.sessions[0]
+					w.state.typed(session, []byte("cd /tmp"))
+					w.state.typed(session, []byte{0x15})
+					w.shell.say("cd /tmp\x1b[7D\x1b[K")
+					w.state.Wake()
+					w.state.clearScreenShortcut(t)
+				},
+			},
+			{
+				name: "up-down-tab-then-ctrl-l",
+				act: func(t *testing.T, w *nestedExecWorld) {
+					session := &w.state.sessions[0]
+					w.state.typed(session, []byte("\x1b[A"))
+					w.shell.say("systemctl status nginx")
+					w.state.Wake()
+					w.state.typed(session, []byte("\x1b[B\t"))
+					w.shell.say("\r\x1b[K[root@XTJQASSOAP01 ~]# \a")
+					w.state.Wake()
+					w.state.typed(session, []byte{12})
+					w.shell.say("\x1b[H\x1b[2J[root@XTJQASSOAP01 ~]# ")
+					w.state.Wake()
+				},
+			},
+			{
+				name: "empty-backspace-ctrl-u-then-ui-clear",
+				act: func(t *testing.T, w *nestedExecWorld) {
+					session := &w.state.sessions[0]
+					w.state.typed(session, []byte{0x7f, 0x15})
+					w.state.clearScreenShortcut(t)
+				},
+			},
+			{
+				name: "fast-typing-right-after-command-output-tab-complete-erase-then-ctrl-l",
+				act: func(t *testing.T, w *nestedExecWorld) {
+					session := &w.state.sessions[0]
+					// User runs a command in the nested root shell and begins typing < 50ms
+					// after the prompt returns (before aiPromptQuiet has elapsed).
+					w.state.typed(session, []byte("ls\r"))
+					w.shell.say("ls\r\nbin  etc  var\r\n[root@XTJQASSOAP01 ~]# ")
+					w.state.Wake()
+					w.tick(20 * time.Millisecond)
+
+					w.state.typed(session, []byte("cd /var/lo\t"))
+					w.shell.say("cd /var/log/")
+					w.state.Wake()
+					w.tick(50 * time.Millisecond)
+
+					w.state.typed(session, []byte("\x15\x7f\x1b[A\x1b[B"))
+					w.shell.say("\r\x1b[K[root@XTJQASSOAP01 ~]# ")
+					w.state.Wake()
+					w.tick(50 * time.Millisecond)
+
+					w.state.typed(session, []byte{12})
+					w.shell.say("\x1b[H\x1b[2J[root@XTJQASSOAP01 ~]# ")
+					w.state.Wake()
+				},
+			},
+		}
+		for _, tc := range actions {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newNestedExecWorld(t)
+				w.shell.say("\r\n[root@XTJQASSOAP01 ~]# ")
+				w.state.Wake()
+				w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+				tc.act(t, w)
+				w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+				exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+				if err != nil || exec == nil || !exec.sent {
+					t.Fatalf("%s: beginExec = %v, %v; want sent", tc.name, exec, err)
+				}
+			})
+		}
+	})
+
+	t.Run("hardened-bash-without-command-reporting-clear-command", func(t *testing.T) {
+		state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		term := session.term
+		term.integrated = true
+		term.commandReporting = false
+		term.folderIntegrationSeen = false
+		term.commandActive = false
+		shell.say("[root@XTJQASSOAP01 ~]# ")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		// User types `clear` + Enter: submittedLines becomes 1 with no 133;C/D.
+		state.typed(session, []byte("clear\r"))
+		shell.say("clear\r\n\x1b[H\x1b[2J[root@XTJQASSOAP01 ~]# ")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: "uptime"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after clear command without 133;C = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("powershell-conpty-edits-then-ui-clear-or-ctrl-l", func(t *testing.T) {
+		state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		term := session.term
+		term.shell = kindShell{fakeShell: shell, kind: shellkind.PowerShell}
+		term.integrated = true
+		term.commandReporting = false
+
+		conptyPrompt := folderSyncMarker(session, "A") + folderSyncMarker(session, "B") + "PS C:\\Users\\admin> "
+		shell.say(conptyPrompt)
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		// User types and erases in PSReadLine, then clears via UI ClearScreen.
+		state.typed(session, []byte("dir"))
+		shell.say("dir")
+		state.Wake()
+		state.typed(session, []byte{0x1b}) // Escape clears line in PSReadLine
+		shell.say("\b\b\b   \b\b\b")
+		state.Wake()
+		state.clearScreenShortcut(t)
+		shell.say("\x1b[?25l\x1b[HPS C:\\Users\\admin> \x1b[K\x1b[?25h")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: "Get-Date"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("PowerShell beginExec after Escape + ClearScreen = %v, %v; want sent", exec, err)
+		}
+
+		// Post-command typeahead arriving before PowerShell's next prompt function
+		// prints OSC 133;A/133;B, then erased with Escape + Ctrl-L, must still recover.
+		term.finishExec(endMarker)
+		state.typed(session, []byte("Get-ChildItem"))
+		shell.say("\r\n" + conptyPrompt + "Get-ChildItem")
+		state.Wake()
+		now += 150 * time.Millisecond
+		state.typed(session, []byte{0x1b})
+		shell.say("\rPS C:\\Users\\admin> \x1b[K")
+		state.Wake()
+		now += 150 * time.Millisecond
+		state.typed(session, []byte{12})
+		shell.say("\x1b[H\x1b[2JPS C:\\Users\\admin> ")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		second, err := state.beginExec(tools.TerminalExecArgs{Command: "Get-Location"})
+		if err != nil || second == nil || !second.sent {
+			t.Fatalf("PowerShell beginExec after post-exec typeahead + Escape + Ctrl-L = %v, %v; want sent", second, err)
+		}
+	})
+
+	t.Run("wsl-conpty-bash-col0-133B-dirty-keys-and-rapid-ctrl-l", func(t *testing.T) {
+		state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		term := session.term
+		term.integrated = true
+
+		// ConPTY flushes OSC 133;A and 133;B at column 0 before painting the WSL Bash prompt,
+		// even when Bash reports command starts via OSC 133;C.
+		shell.say(folderSyncMarker(session, "C") + "ready\r\n" +
+			folderSyncMarker(session, "D;0") +
+			folderSyncMarker(session, "A") + folderSyncMarker(session, "B") +
+			"[root@XTJQASSOAP01 ~]# ")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		// Mixed control+Tab slice (echoing only BEL) and single-frame self-cancelling
+		// type+erase (0 bytes emitted by ConPTY frame differencing), followed by two
+		// rapid Ctrl-L presses where the 2nd Ctrl-L at row 0 produces 0 ConPTY bytes.
+		state.typed(session, []byte("\x15\x7f\t"))
+		shell.say("\a")
+		state.Wake()
+		now += 150 * time.Millisecond
+
+		state.typed(session, []byte("ls\x7f\x7f"))
+		now += 150 * time.Millisecond
+
+		state.typed(session, []byte{12})
+		shell.say(folderSyncMarker(session, "B") + "\x1b[H\x1b[2J[root@XTJQASSOAP01 ~]# ")
+		state.Wake()
+		now += 30 * time.Millisecond
+
+		state.typed(session, []byte{12})
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo wsl-ok"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("ConPTY WSL Bash beginExec after dirty keys + rapid Ctrl-L = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("post-command-133D-gap-dirty-keys-and-self-cancelling-erase", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+		session := &w.state.sessions[0]
+
+		// A command finishes and prints 133;D;0 before PROMPT_COMMAND finishes 133;A/133;B.
+		w.state.typed(session, []byte("true\r"))
+		w.shell.say("true\r\n" + folderSyncMarker(session, "C") + folderSyncMarker(session, "D;0"))
+		w.state.Wake()
+
+		// Non-inserting/Tab keys arrive in the 133;D -> 133;A gap, then 133;A/133;B arrive,
+		// followed by a single-frame self-cancelling type+erase and Ctrl-L.
+		w.state.typed(session, []byte("\x15\x7f\t"))
+		w.shell.say(folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		w.tick(150 * time.Millisecond)
+
+		w.state.typed(session, []byte("ls\x7f\x7f"))
+		w.tick(150 * time.Millisecond)
+
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo gap-ok"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after 133;D->133;A gap keys + erase + Ctrl-L = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("stalled-history-recall-remains-blocked", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		session := &w.state.sessions[0]
+		w.shell.say("\r\n[root@XTJQASSOAP01 ~]# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// Up-arrow pressed on a stalled link with zero server echo must not be overtaken.
+		w.state.typed(session, []byte("\x1b[A"))
+		w.state.clearScreenShortcut(t)
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent despite unacknowledged history recall: %q", got)
+		}
+	})
+
+	t.Run("up-or-tab-with-only-osc0-title-or-bel-remains-blocked", func(t *testing.T) {
+		t.Run("integrated-up-with-osc0-and-bel", func(t *testing.T) {
+			w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+			session := &w.state.sessions[0]
+			w.state.typed(session, []byte("\x1b[A"))
+			// Unrelated window-title OSC 0 and BEL arrive before delayed history echo.
+			w.shell.say("\x1b]0;root@XTJQASSOAP01:~\x07\a")
+			w.state.Wake()
+			typedBefore := w.shell.typed()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+			if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("beginExec = %v, %v; want queued", exec, err)
+			}
+			w.tick(aiPromptWait)
+			w.state.checkPendingExec(w.term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+			}
+			if got := w.shell.typed(); got != typedBefore {
+				t.Fatalf("command sent despite unacknowledged Up + OSC 0: %q", got)
+			}
+		})
+
+		t.Run("nested-up-with-osc0-and-bel", func(t *testing.T) {
+			for _, clearUI := range []bool{false, true} {
+				w := newNestedExecWorld(t)
+				session := &w.state.sessions[0]
+				w.shell.say("\r\n[root@XTJQASSOAP01 ~]# ")
+				w.state.Wake()
+				w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+				w.state.typed(session, []byte("\x1b[A"))
+				w.shell.say("\x1b]0;root@XTJQASSOAP01:~\x07\a")
+				w.state.Wake()
+				if clearUI {
+					w.state.clearScreenShortcut(t)
+				}
+				typedBefore := w.shell.typed()
+				w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+				exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+				if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+					t.Fatalf("clearUI=%v: beginExec = %v, %v; want queued", clearUI, exec, err)
+				}
+				w.tick(aiPromptWait)
+				w.state.checkPendingExec(w.term)
+				if !errors.Is(exec.startErr, errPromptNotReady) {
+					t.Fatalf("clearUI=%v: startErr = %v; want errPromptNotReady", clearUI, exec.startErr)
+				}
+				if got := w.shell.typed(); got != typedBefore {
+					t.Fatalf("clearUI=%v: command sent despite unacknowledged Up + OSC 0: %q", clearUI, got)
+				}
+			}
+		})
+
+		t.Run("known-prompt-up-with-osc0-and-bel", func(t *testing.T) {
+			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			session := &state.sessions[0]
+			term := session.term
+			term.shell = kindShell{fakeShell: shell, kind: shellkind.PowerShell}
+			term.integrated = true
+			term.commandReporting = false
+
+			shell.say(folderSyncMarker(session, "A") + folderSyncMarker(session, "B") + "PS C:\\Users\\admin> ")
+			state.Wake()
+			now += aiPromptQuiet + 100*time.Millisecond
+
+			state.typed(session, []byte("\x1b[A"))
+			shell.say("\x1b]0;Windows PowerShell\x07\a")
+			state.Wake()
+			typedBefore := shell.typed()
+			now += aiPromptQuiet + 100*time.Millisecond
+
+			exec, err := state.beginExec(tools.TerminalExecArgs{Command: "Write-Output unsafe"})
+			if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("beginExec = %v, %v; want queued", exec, err)
+			}
+			now += aiPromptWait
+			state.checkPendingExec(term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+			}
+			if got := shell.typed(); got != typedBefore {
+				t.Fatalf("command sent despite unacknowledged PowerShell Up + OSC 0: %q", got)
+			}
+		})
+
+		t.Run("tab-with-only-bel-and-osc0-without-clear-redraw", func(t *testing.T) {
+			w := newIntegratedExecWorld(t, "[root@XTJQASSOAP01 ~]# ")
+			session := &w.state.sessions[0]
+			w.state.typed(session, []byte("\t"))
+			w.shell.say("\a\x1b]0;root@XTJQASSOAP01:~\x07")
+			w.state.Wake()
+			w.state.clearScreenShortcut(t)
+			typedBefore := w.shell.typed()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+			if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("beginExec = %v, %v; want queued", exec, err)
+			}
+			w.tick(aiPromptWait)
+			w.state.checkPendingExec(w.term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+			}
+			if got := w.shell.typed(); got != typedBefore {
+				t.Fatalf("command sent despite unacknowledged Tab + BEL/OSC 0: %q", got)
+			}
+		})
+	})
+}

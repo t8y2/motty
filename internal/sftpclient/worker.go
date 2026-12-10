@@ -2,6 +2,7 @@ package sftpclient
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -23,9 +24,10 @@ import (
 )
 
 const (
-	maxQueuedRequests = 32
-	maxTransferItems  = 100_000
-	maxTransferDepth  = 128
+	maxQueuedRequests  = 32
+	maxTransferItems   = 100_000
+	maxTransferDepth   = 128
+	remoteScanParallel = 4
 )
 
 var (
@@ -99,6 +101,10 @@ const (
 	// server. The source is read through its own subsystem opener; the data
 	// never goes through this computer's disk.
 	OperationRemoteCopy
+	// OperationDirectCopy is a server-to-server copy the servers run between
+	// themselves, so not even the bytes travel over this computer. The work of
+	// one runs in the workbench-provided DirectJob.Run of the request.
+	OperationDirectCopy
 	// OperationChmodSelection changes permissions on selected paths, and can
 	// also walk every folder below a selected directory.
 	OperationChmodSelection
@@ -180,10 +186,11 @@ var transferQueueOrder atomic.Uint64
 
 // Entry is one remote directory item prepared for presentation.
 type Entry struct {
-	Name    string
-	Size    int64
-	Mode    os.FileMode
-	ModTime time.Time
+	Name        string
+	Size        int64
+	Mode        os.FileMode
+	CreatedTime time.Time
+	ModTime     time.Time
 	// UID and GID are the numeric owner and group when the server sent them
 	// (HasOwner); Owner and Group are their names when the server's account
 	// files had them.
@@ -287,14 +294,15 @@ type RemoteCopyRequest struct {
 }
 
 type request struct {
-	sources    []string
-	listID     uint64
-	data       []byte
-	id         uint64
-	background bool // a listing nobody is waiting on: its Result says so
-	namesOnly  bool // a listing for path completion: names and the directory bit
-	operation  Operation
-	remote     string
+	sources       []string
+	listID        uint64
+	data          []byte
+	id            uint64
+	background    bool // a listing nobody is waiting on: its Result says so
+	startupFolder bool
+	namesOnly     bool // a listing for path completion: names and the directory bit
+	operation     Operation
+	remote        string
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -329,6 +337,8 @@ type request struct {
 	copySource  RemoteSource
 	copySources []string
 	copyRoot    string
+	// direct is the server-run job of an OperationDirectCopy request.
+	direct DirectJob
 	// removalEpoch is the worker's removal epoch when a removal was asked
 	// for; CancelRemovals moves the epoch on and so stops it.
 	removalEpoch uint64
@@ -474,6 +484,9 @@ type Worker struct {
 	// times and rename. A server that never answers one of them must not leave
 	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
+	// commitGrace caps the wait for a rename reply that missed its deadline and
+	// is the window of each directory query that then confirms the commit.
+	commitGrace time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
 	ids          IDNames
@@ -503,6 +516,7 @@ func NewWorker(open func() (Remote, error), notify func()) *Worker {
 		parallel: DefaultParallel, resume: make(chan struct{}), clock: time.Now,
 		cancelGrace:     uploadCancelGrace,
 		finalizeTimeout: uploadFinalizeTimeout,
+		commitGrace:     uploadCommitGrace,
 		handles:         newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles),
 		largeUploads:    make(chan struct{}, uploadLargeFilesLimit),
 	}
@@ -528,6 +542,12 @@ func (worker *Worker) ListNames(remotePath string) bool {
 
 func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
 	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
+}
+
+// ListStartupFolder lists the configured startup folder, and falls back to the
+// server's working directory when that folder cannot be read.
+func (worker *Worker) ListStartupFolder(remotePath string, id uint64) bool {
+	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -818,7 +838,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
-	case OperationRemoteCopy:
+	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
@@ -1106,11 +1126,14 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 }
 
 // Pause holds a transfer back: one that has not started stays where it is, one
-// that is running stops moving data and keeps its files open.
+// that is running stops moving data and keeps its files open. A server-run
+// direct copy cannot be paused: the transfer lives on another machine once it
+// starts, so the job offers no pause rather than one that only changes the
+// label while the copy goes on.
 func (worker *Worker) Pause(id uint64) bool {
 	worker.mu.Lock()
 	record := worker.transferLocked(id)
-	if record == nil || record.settled || record.paused ||
+	if record == nil || record.settled || record.paused || record.snapshot.Operation == OperationDirectCopy ||
 		(record.snapshot.State != TransferQueued && record.snapshot.State != TransferRunning) {
 		worker.mu.Unlock()
 		return false
@@ -1729,6 +1752,8 @@ func (worker *Worker) execute(next request) Result {
 		result.NamesOnly = next.namesOnly
 		if next.namesOnly {
 			result.Path, result.Entries, result.Err = worker.listNames(client, next.remote, generation)
+		} else if next.startupFolder {
+			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, generation)
 		} else {
 			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
 		}
@@ -1753,6 +1778,11 @@ func (worker *Worker) execute(next request) Result {
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
+		result.Path = next.destination
+	case OperationDirectCopy:
+		// The job runs between the two servers; this worker's subsystem is
+		// not opened for it, only kept for the listings that show the result.
+		result.Files, result.Bytes, result.Err = worker.directCopy(next, generation)
 		result.Path = next.destination
 	case OperationCreateDirectory:
 		if next.recursive {
@@ -1833,6 +1863,38 @@ func (worker *Worker) execute(next request) Result {
 	default:
 		result.Err = fmt.Errorf("sftp: unknown operation %d", next.operation)
 	}
+	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(client, result.Err) {
+		worker.dropClient(client)
+		if next.operation == OperationList {
+			// An auxiliary file transport may have disconnected while the
+			// terminal remained alive. Re-open once so an open file panel or
+			// window recovers transparently on browse/refresh.
+			if fresh, reopenErr := worker.remote(generation); reopenErr == nil {
+				result.Err = nil
+				result.LinksPending = false
+				result.links = nil
+				if next.namesOnly {
+					result.Path, result.Entries, result.Err = worker.listNames(fresh, next.remote, generation)
+				} else {
+					result.Path, result.Entries, result.Err = worker.list(fresh, next.remote, generation)
+				}
+				result.Approximate = IsApproximate(fresh)
+				if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
+					if _, ok := fresh.(remoteLinks); ok {
+						result.LinksPending = true
+						result.links = &linkJob{
+							listID: next.listID,
+							client: fresh, directory: result.Path, entries: slices.Clone(result.Entries),
+							generation: generation, background: next.background, approximate: result.Approximate,
+						}
+					}
+				}
+				if result.Err != nil && isDeadRemote(fresh, result.Err) {
+					worker.dropClient(fresh)
+				}
+			}
+		}
+	}
 	if worker.canceled(generation) {
 		// A finalization timeout invalidates the subsystem itself; that must not
 		// turn the reason the user saw into a user cancellation. An explicit
@@ -1844,12 +1906,34 @@ func (worker *Worker) execute(next request) Result {
 	return result
 }
 
+func isDeadRemote(client Remote, err error) bool {
+	return !IsAlive(client) || errors.Is(err, sftp.ErrSSHFxConnectionLost)
+}
+
+func (worker *Worker) dropClient(stale Remote) {
+	if stale == nil {
+		return
+	}
+	worker.mu.Lock()
+	matched := worker.client == stale
+	if matched {
+		worker.client = nil
+	}
+	worker.mu.Unlock()
+	if matched {
+		_ = stale.Close()
+	}
+}
+
 func (worker *Worker) remote(generation uint64) (Remote, error) {
 	worker.mu.Lock()
 	client := worker.client
 	worker.mu.Unlock()
 	if client != nil {
-		return client, nil
+		if IsAlive(client) {
+			return client, nil
+		}
+		worker.dropClient(client)
 	}
 	client, err := worker.open()
 	if err != nil {
@@ -1864,6 +1948,25 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 	worker.client = client
 	worker.mu.Unlock()
 	return client, nil
+}
+
+func (worker *Worker) listStartupFolder(client Remote, directory string, generation uint64) (string, []Entry, error) {
+	suffix, fromHome := StartupHomeSuffix(directory)
+	if fromHome || !path.IsAbs(directory) {
+		cwd, err := client.Getwd()
+		if err != nil {
+			return "", nil, err
+		}
+		if fromHome {
+			directory = suffix
+		}
+		directory = path.Join(cwd, directory)
+	}
+	resolved, entries, err := worker.list(client, directory, generation)
+	if err == nil || worker.canceled(generation) {
+		return resolved, entries, err
+	}
+	return worker.list(client, "", generation)
 }
 
 func (worker *Worker) list(client Remote, remotePath string, generation uint64) (string, []Entry, error) {
@@ -1971,7 +2074,7 @@ func (worker *Worker) resolveLinks(job linkJob) {
 	// Resolving a link can reveal that it points at a folder. The listing's
 	// order puts folders first, so the follow-up has to be ordered again now
 	// that those links are known.
-	sortEntries(job.entries)
+	SortEntries(job.entries)
 	worker.publish(Result{
 		ListID:     job.listID,
 		Background: job.background, Operation: OperationList, Path: job.directory,
@@ -2026,24 +2129,48 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 		}
 		entries = append(entries, entry)
 	}
-	sortEntries(entries)
+	SortEntries(entries)
 	return entries
 }
 
-// sortEntries orders a listing the way the file panel shows it: folders first,
-// then by name. A symbolic link counts as a folder once describeLinks found
-// that its target is one, so the follow-up that carries the resolved links is
-// ordered again.
-func sortEntries(entries []Entry) {
-	slices.SortFunc(entries, func(left, right Entry) int {
-		if left.IsDir() != right.IsDir() {
-			if left.IsDir() {
+// SortOrder returns the indices of entries in the order the file panel shows
+// them: folders first, then by name (case-insensitive, with exact name as
+// tie-breaker). A symbolic link counts as a folder once its target is known to
+// be one. Names are folded once rather than in every comparison, which a large
+// folder would pay hundreds of thousands of times.
+func SortOrder(entries []Entry) []int {
+	folded := make([]string, len(entries))
+	order := make([]int, len(entries))
+	for index := range entries {
+		folded[index] = strings.ToLower(entries[index].Name)
+		order[index] = index
+	}
+	slices.SortFunc(order, func(left, right int) int {
+		a, b := entries[left], entries[right]
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(left.Name, right.Name)
+		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Name, b.Name)
 	})
+	return order
+}
+
+// SortEntries orders entries in place by SortOrder.
+func SortEntries(entries []Entry) {
+	if len(entries) < 2 {
+		return
+	}
+	sorted := make([]Entry, len(entries))
+	for index, source := range SortOrder(entries) {
+		sorted[index] = entries[source]
+	}
+	copy(entries, sorted)
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
@@ -3247,14 +3374,20 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	defer func() { err = errors.Join(err, source.Close()) }()
 	// Only a resume keeps what a partial already holds. Every other upload
 	// starts from an empty file, which O_TRUNC gives in the open request itself
-	// instead of a separate truncate round trip per file.
-	flags := os.O_RDWR | os.O_CREATE
-	if policy != ExistingResume || !partialExists {
+	// instead of a separate truncate round trip per file. The partial is opened
+	// write-only, as OpenSSH's sftp opens a put, unless a resume must read its
+	// prefix back to compare it with the source: audit gateways in front of a
+	// host can refuse a read-write open with a bare SSH_FX_FAILURE.
+	resuming := policy == ExistingResume && partialExists
+	flags := os.O_WRONLY | os.O_CREATE
+	if !resuming {
 		flags |= os.O_TRUNC
+	} else if trusted <= 0 || trusted > partialInfo.Size() {
+		flags = os.O_RDWR | os.O_CREATE
 	}
 	destination, releaseHandle, err := worker.openRemoteTransferFile(client, partial, flags, opts.stop, generation, transferID, opts.onBackoff)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nameFailedRequest("open", err)
 	}
 	defer func() { releaseHandle(false) }()
 	closed := false
@@ -3295,7 +3428,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 		err = errors.Join(err, cleanup())
 	}()
-	if policy == ExistingResume && partialExists {
+	if resuming {
 		if partialInfo.Size() > sourceInfo.Size() {
 			return 0, 0, fmt.Errorf("%w: %s", ErrResumeMismatch, partial)
 		}
@@ -3342,6 +3475,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	newBytes, err := worker.uploadCopyTo(destination, source, generation, transferID, resumed, sink)
 	written = resumed + newBytes
 	if err != nil {
+		err = nameFailedRequest("write", err)
 		if errors.Is(err, errUploadAbandoned) {
 			return written, resumed, err
 		}
@@ -3378,6 +3512,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	// mode is latched for a bastion that rejects concurrent requests.
 	timer, keepTimes := client.(remoteChtimes)
 	keepTimes = keepTimes && worker.preserveTimes()
+	// The time the partial was asked to carry, when it was asked at all: the
+	// final name must show it once a replacement is confirmed from the directory.
+	var committedTime time.Time
+	if keepTimes {
+		committedTime = sourceInfo.ModTime()
+	}
 	if keepTimes && !worker.isSerial(generation) {
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
 			timesDone := make(chan struct{})
@@ -3411,9 +3551,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			}
 		}
 	}
-	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "rename", func() error {
-		return commitRemote(client, partial, remotePath, finalExists)
-	}); err != nil {
+	if err := worker.commitUpload(&finalizeTimer, client, generation, transferID, partial, remotePath, finalExists, commitProof{size: written, modTime: committedTime}); err != nil {
 		return written, resumed, err
 	}
 	return written, resumed, nil
@@ -3478,7 +3616,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 	var totalBytes int64
 	var totalFiles, totalItems int
 	for _, root := range next.copySources {
-		items, size, err := scanRemote(remoteSource, root, next.recursive)
+		items, size, err := worker.scanRemote(remoteSource, root, next.recursive, generation, next.id, false)
 		if err != nil {
 			return 0, 0, 0, err
 		}
@@ -3684,26 +3822,48 @@ func (worker *Worker) finalizeUpload(generation, transferID uint64, stage string
 	return worker.finalizeUploadTimer(&timer, generation, transferID, stage, action)
 }
 
-func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, transferID uint64, stage string, action func() error) error {
+// nameFailedRequest prefixes a server status with the upload request it
+// answered. A gateway's generic SSH_FX_FAILURE carries no hint of which step
+// it refused, and the open, the writes and the commit fail for different
+// reasons. Local and cancellation errors already say what happened.
+func nameFailedRequest(stage string, err error) error {
+	var status *sftp.StatusError
+	if !errors.As(err, &status) {
+		return err
+	}
+	return fmt.Errorf("sftp %s: %w", stage, err)
+}
+
+func (worker *Worker) finalizeWindow() time.Duration {
 	timeout := worker.finalizeTimeout
 	if timeout <= 0 {
 		timeout = uploadFinalizeTimeout
 	}
-	done := make(chan error, 1)
-	go func() { done <- action() }()
+	return timeout
+}
+
+// armFinalizeTimer restarts the shared finalize deadline for one stage.
+func armFinalizeTimer(shared **time.Timer, timeout time.Duration) *time.Timer {
 	timer := *shared
 	if timer == nil {
 		timer = time.NewTimer(timeout)
 		*shared = timer
-	} else {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(timeout)
+		return timer
 	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(timeout)
+	return timer
+}
+
+func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, transferID uint64, stage string, action func() error) error {
+	timeout := worker.finalizeWindow()
+	done := make(chan error, 1)
+	go func() { done <- action() }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -3712,10 +3872,144 @@ func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, trans
 			return fmt.Errorf("sftp %s: %w", stage, err)
 		}
 		return nil
-	case <-timer.C:
+	case <-armFinalizeTimer(shared, timeout).C:
 		worker.interruptIfAlone(generation, transferID)
 		return fmt.Errorf("%w: %s did not answer within %s", ErrUploadFinalizeTimeout, stage, timeout)
 	}
+}
+
+// commitUpload renames the finished partial onto its final name, the one
+// finalize step decided on evidence rather than on the clock alone. A gateway
+// can execute the rename and lose or hold back the reply; the bytes are then
+// on the server under the final name while a bare deadline would record the
+// upload as failed. When the request misses its deadline the upload waits one
+// short grace for the late reply, then asks the directory itself. A rename
+// answered with "no such file" is asked the same question before it is
+// believed: a gateway that replays a rename whose reply it lost gets that
+// error for the copy the first execution already moved onto the final name,
+// and hands it back as the answer. Only a commit that cannot be proven is a
+// failure: the final name must hold a regular file of exactly the uploaded
+// size, the partial must be gone, and a replacement must carry the time
+// preserved onto the partial. The rename is the only step that removes the
+// partial, so a rename that never ran leaves it behind and cannot be mistaken
+// for one that did, while a replacement whose final name still looks exactly
+// as before is still proven by the consumed partial.
+func (worker *Worker) commitUpload(shared **time.Timer, client transferRemote, generation, transferID uint64, partial, final string, finalExists bool, proof commitProof) error {
+	timeout := worker.finalizeWindow()
+	confirm := func() bool {
+		grace := worker.commitGrace
+		if grace <= 0 {
+			grace = uploadCommitGrace
+		}
+		return worker.confirmRemoteCommit(client, partial, final, finalExists, proof, grace)
+	}
+	done := make(chan error, 1)
+	go func() { done <- commitRemote(client, partial, final, finalExists) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, os.ErrNotExist) && confirm() {
+			return nil
+		}
+		return fmt.Errorf("sftp rename: %w", err)
+	case <-armFinalizeTimer(shared, timeout).C:
+	}
+	// The deadline passed with the commit still unanswered. A late reply is
+	// the cheapest proof, so wait for it briefly before querying the server.
+	grace := worker.commitGrace
+	if grace <= 0 {
+		grace = uploadCommitGrace
+	}
+	select {
+	case late := <-done:
+		if late == nil {
+			return nil
+		}
+		if errors.Is(late, os.ErrNotExist) && confirm() {
+			// The replayed rename's "no such file" says the copy is gone
+			// because the commit already consumed it, not that it never ran.
+			return nil
+		}
+		// Any other refusal means nothing was committed and the subsystem
+		// is healthy, exactly as for any answered error.
+		return fmt.Errorf("sftp rename: %w", late)
+	case <-time.After(grace):
+	}
+	if confirm() {
+		// The commit landed even though its reply did not. The request that
+		// is still unanswered keeps waiting on the subsystem like any other
+		// orphaned response and ends with it; the connection itself answered
+		// the confirmation and stays in use.
+		return nil
+	}
+	worker.interruptIfAlone(generation, transferID)
+	return fmt.Errorf("%w: rename did not answer within %s and the commit could not be confirmed", ErrUploadFinalizeTimeout, timeout)
+}
+
+// commitProof is what a committed upload must look like under its final name.
+type commitProof struct {
+	size int64
+	// modTime is the modification time the partial was given before the
+	// rename; zero when none was set.
+	modTime time.Time
+}
+
+// confirmRemoteCommit checks the directory for the outcome of a commit whose
+// reply was lost: the final name must hold a regular file of exactly the
+// uploaded size, a replacement must carry the time preserved onto the
+// partial, and the partial must be gone. The partial is the decisive
+// witness: only the rename under test consumes it, so its absence proves the
+// commit ran even when the final name cannot be told apart from what it held
+// before — replacing an identical file with its time preserved leaves exactly
+// that ambiguity, and rejecting it would report an upload that did commit as
+// failed. Each query is bounded; a subsystem that stopped answering never
+// confirms a commit.
+func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final string, finalExists bool, proof commitProof, window time.Duration) bool {
+	query := func(action func() error) bool {
+		done := make(chan error, 1)
+		go func() { done <- action() }()
+		select {
+		case err := <-done:
+			return err == nil
+		case <-time.After(window):
+			return false
+		}
+	}
+	var info os.FileInfo
+	var exists bool
+	if !query(func() error {
+		var err error
+		info, exists, err = remoteLstat(client, final)
+		return err
+	}) {
+		return false
+	}
+	if !exists || !info.Mode().IsRegular() || info.Size() != proof.size {
+		return false
+	}
+	var partialExists bool
+	if !query(func() error {
+		var err error
+		_, partialExists, err = remoteLstat(client, partial)
+		return err
+	}) {
+		return false
+	}
+	if partialExists {
+		// The rename never consumed it, so nothing was committed no matter
+		// what the final name shows.
+		return false
+	}
+	if finalExists && !proof.modTime.IsZero() && info.ModTime().Unix() != proof.modTime.Unix() {
+		// The consumed partial says the commit ran, yet the final file does
+		// not carry the time it was given; someone else wrote that name
+		// afterwards and the upload cannot vouch for its content. SFTP v3
+		// times have one-second resolution.
+		return false
+	}
+	return true
 }
 
 func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
@@ -3733,7 +4027,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
-	plan, totalBytes, err := scanRemote(advanced, next.remote, next.recursive)
+	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -3831,7 +4125,37 @@ type remotePlanItem struct {
 	link string
 }
 
-func scanRemote(client transferRemote, remotePath string, recursive bool) ([]remotePlanItem, int64, error) {
+func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
+	// latchSerial says the server scanned is the one this worker's subsystem is
+	// connected to, so its serial latch applies and a failed concurrent scan
+	// sets it. A server-to-server copy scans the source over its own client,
+	// which says nothing about the latch of this worker's subsystem.
+	parallel := remoteScanParallel
+	if latchSerial && worker.isSerial(generation) {
+		parallel = 1
+	}
+	// Listing the adb or SCP backends runs a command per directory, so
+	// overlapping them multiplies processes instead of hiding latency.
+	if IsApproximate(client) {
+		parallel = 1
+	}
+	proceed := func() bool {
+		return worker.holdWhilePaused(generation, transferID)
+	}
+	plan, bytes, err := scanRemoteTree(client, remotePath, recursive, parallel, proceed)
+	if err != nil && parallel > 1 && isConcurrentSFTPFailure(err) && !worker.stopped(generation, transferID) {
+		plan, bytes, err = scanRemoteTree(client, remotePath, recursive, 1, proceed)
+		if err == nil && latchSerial {
+			worker.latchSerial(generation)
+		}
+	}
+	return plan, bytes, err
+}
+
+func scanRemoteTree(client transferRemote, remotePath string, recursive bool, parallel int, proceed func() bool) ([]remotePlanItem, int64, error) {
+	if proceed != nil && !proceed() {
+		return nil, 0, ErrCanceled
+	}
 	info, exists, err := remoteLstat(client, remotePath)
 	if err != nil {
 		return nil, 0, err
@@ -3843,6 +4167,9 @@ func scanRemote(client transferRemote, remotePath string, recursive bool) ([]rem
 		return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 	}
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", remotePath)
+		}
 		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size()}}, info.Size(), nil
 	}
 	if !recursive {
@@ -3851,66 +4178,100 @@ func scanRemote(client transferRemote, remotePath string, recursive bool) ([]rem
 	root := path.Clean(remotePath)
 	plan := []remotePlanItem{{remote: root, relative: ".", mode: info.Mode(), directory: true}}
 	var bytes int64
-	var walk func(string, string, int) error
-	walk = func(current, relative string, depth int) error {
-		if depth > maxTransferDepth {
-			return fmt.Errorf("sftp: directory exceeds transfer depth %d", maxTransferDepth)
-		}
-		infos, err := client.ReadDir(current)
-		if err != nil {
-			return err
-		}
-		for _, child := range infos {
-			if child == nil {
-				continue
-			}
-			name := child.Name()
-			if !safeRemoteName(name) {
-				return fmt.Errorf("%w: %q", ErrPathTraversal, name)
-			}
-			if child.Mode()&os.ModeSymlink != 0 {
-				links, ok := client.(remoteLinkStore)
-				if !ok {
-					return fmt.Errorf("%w: %s", ErrSymbolicLink, path.Join(current, name))
-				}
-				childRemote, err := joinRemoteWithin(root, path.Join(relative, name))
-				if err != nil {
-					return err
-				}
-				target, err := links.ReadLink(childRemote)
-				if err != nil {
-					return err
-				}
-				plan = append(plan, remotePlanItem{remote: childRemote, relative: path.Join(relative, name), mode: child.Mode(), modTime: child.ModTime(), link: target})
-				if len(plan) > maxTransferItems {
-					return fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
-				}
-				continue
-			}
-			childRemote, err := joinRemoteWithin(root, path.Join(relative, name))
-			if err != nil {
-				return err
-			}
-			childRelative := path.Join(relative, name)
-			plan = append(plan, remotePlanItem{
-				remote: childRemote, relative: childRelative, mode: child.Mode(), modTime: child.ModTime(),
-				size: child.Size(), directory: child.IsDir(),
-			})
-			if len(plan) > maxTransferItems {
-				return fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
-			}
-			if child.IsDir() {
-				if err := walk(childRemote, childRelative, depth+1); err != nil {
-					return err
-				}
-			} else {
-				bytes += child.Size()
-			}
-		}
-		return nil
+	type scanDir struct {
+		remote   string
+		relative string
 	}
-	err = walk(root, "", 1)
-	return plan, bytes, err
+	level := []scanDir{{remote: root, relative: ""}}
+	batchSize := max(parallel, 1)
+	for depth := 1; len(level) > 0; depth++ {
+		if depth > maxTransferDepth {
+			return nil, 0, fmt.Errorf("sftp: directory exceeds transfer depth %d", maxTransferDepth)
+		}
+		var next []scanDir
+		for start := 0; start < len(level); start += batchSize {
+			if proceed != nil && !proceed() {
+				return nil, 0, ErrCanceled
+			}
+			batch := level[start:min(len(level), start+batchSize)]
+			infos := make([][]os.FileInfo, len(batch))
+			errs := make([]error, len(batch))
+			if len(batch) == 1 {
+				infos[0], errs[0] = client.ReadDir(batch[0].remote)
+			} else {
+				var group sync.WaitGroup
+				for index, dir := range batch {
+					group.Add(1)
+					go func(i int, current string) {
+						defer group.Done()
+						infos[i], errs[i] = client.ReadDir(current)
+					}(index, dir.remote)
+				}
+				group.Wait()
+			}
+			for index, dir := range batch {
+				if proceed != nil && !proceed() {
+					return nil, 0, ErrCanceled
+				}
+				if errs[index] != nil {
+					return nil, 0, errs[index]
+				}
+				for _, child := range infos[index] {
+					if child == nil {
+						continue
+					}
+					name := child.Name()
+					if !safeRemoteName(name) {
+						return nil, 0, fmt.Errorf("%w: %q", ErrPathTraversal, name)
+					}
+					if child.Mode()&os.ModeSymlink != 0 {
+						if proceed != nil && !proceed() {
+							return nil, 0, ErrCanceled
+						}
+						links, ok := client.(remoteLinkStore)
+						if !ok {
+							return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, path.Join(dir.remote, name))
+						}
+						childRemote, err := joinRemoteWithin(root, path.Join(dir.relative, name))
+						if err != nil {
+							return nil, 0, err
+						}
+						target, err := links.ReadLink(childRemote)
+						if err != nil {
+							return nil, 0, err
+						}
+						plan = append(plan, remotePlanItem{remote: childRemote, relative: path.Join(dir.relative, name), mode: child.Mode(), modTime: child.ModTime(), link: target})
+						if len(plan) > maxTransferItems {
+							return nil, 0, fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
+						}
+						continue
+					}
+					if !child.IsDir() && !child.Mode().IsRegular() {
+						return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", path.Join(dir.remote, name))
+					}
+					childRemote, err := joinRemoteWithin(root, path.Join(dir.relative, name))
+					if err != nil {
+						return nil, 0, err
+					}
+					childRelative := path.Join(dir.relative, name)
+					plan = append(plan, remotePlanItem{
+						remote: childRemote, relative: childRelative, mode: child.Mode(), modTime: child.ModTime(),
+						size: child.Size(), directory: child.IsDir(),
+					})
+					if len(plan) > maxTransferItems {
+						return nil, 0, fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
+					}
+					if child.IsDir() {
+						next = append(next, scanDir{remote: childRemote, relative: childRelative})
+					} else {
+						bytes += child.Size()
+					}
+				}
+			}
+		}
+		level = next
+	}
+	return plan, bytes, nil
 }
 
 func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, generation uint64) (written int64, err error) {
@@ -4070,6 +4431,13 @@ const uploadCancelGrace = 3 * time.Second
 // without the bound an unadvertised or ignored rename extension holds the
 // transfer at "finishing" indefinitely.
 const uploadFinalizeTimeout = 30 * time.Second
+
+// uploadCommitGrace caps the wait for a rename reply that missed its deadline,
+// and is the window each directory query gets when the outcome of such a
+// commit is confirmed against the final name. A reply that was merely late
+// proves the commit as it is; the queries only speak for a reply that never
+// comes.
+const uploadCommitGrace = 10 * time.Second
 
 const posixRenameExtension = "posix-rename@openssh.com"
 
@@ -4975,24 +5343,59 @@ func ensureLocalDirectory(localPath string, mode os.FileMode) (existing bool, in
 
 // commitRemote moves a finished upload's partial file onto its final name.
 // SFTP v3's rename refuses to replace an existing file; only the OpenSSH
-// posix-rename extension does. Replacing a destination on a server that does
-// not announce it therefore removes the old file first, as clients that stage
-// uploads through a partial name do. The completed partial stays on the server,
-// so a failed replace can be resumed instead of losing the upload.
+// posix-rename extension does, atomically. A server that does not announce it,
+// or announces it and then refuses (gateways that proxy it as a plain rename
+// do), gets the replacement through replaceRemoteAside, which never removes the
+// old file before the new one holds its name.
 func commitRemote(client transferRemote, partial, final string, finalExists bool) error {
 	if supportsPosixRename(client) {
-		if err := client.PosixRename(partial, final); err == nil {
+		err := client.PosixRename(partial, final)
+		if err == nil {
 			return nil
-		} else if finalExists {
-			return fmt.Errorf("sftp: atomic remote replacement is unavailable: %w", err)
+		}
+		if finalExists {
+			return replaceRemoteAside(client, partial, final, err)
 		}
 	}
 	if finalExists {
-		if err := client.Remove(final); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+		return replaceRemoteAside(client, partial, final, nil)
 	}
 	return client.Rename(partial, final)
+}
+
+// replaceRemoteAside replaces final with partial using only plain renames:
+// the old file moves to a hidden sibling, the partial takes its name, and the
+// sibling is removed. Whatever fails, one of the two names still holds the old
+// content: a failed second rename moves it back, and the completed partial
+// stays for a resume. Between the renames final briefly does not exist; that
+// is the cost of a server that cannot replace atomically. atomicErr is the
+// posix-rename refusal that led here, if any, kept for the error report.
+func replaceRemoteAside(client transferRemote, partial, final string, atomicErr error) error {
+	aside := remoteAsideName(final)
+	if err := client.Rename(final, aside); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// The destination went away since it was checked: nothing to keep.
+			return client.Rename(partial, final)
+		}
+		return errors.Join(atomicErr, fmt.Errorf("sftp: move existing file aside: %w", err))
+	}
+	if err := client.Rename(partial, final); err != nil {
+		if restoreErr := client.Rename(aside, final); restoreErr != nil {
+			return fmt.Errorf("sftp: replace %s: %w; the previous file is kept as %s: %v", final, err, aside, restoreErr)
+		}
+		return errors.Join(atomicErr, err)
+	}
+	// The new file is in place. A sibling the server will not delete is only
+	// clutter; the replacement itself succeeded.
+	_ = client.Remove(aside)
+	return nil
+}
+
+// remoteAsideName is a fresh hidden sibling name to move final aside to.
+func remoteAsideName(final string) string {
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	return path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
 }
 
 // supportsPosixRename reports whether the server announced the OpenSSH

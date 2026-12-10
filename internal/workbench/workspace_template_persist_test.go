@@ -59,7 +59,7 @@ func TestAMalformedWorkspaceTemplateDoesNotBlockTheOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var invalid WorkspaceTemplate
-	invalid = WorkspaceTemplate{ID: invalidID, Name: "Bad", HostIDs: []string{"host_a", "host_a"}, Layout: layoutcore.GridSpec(1)}
+	invalid = WorkspaceTemplate{ID: invalidID, Name: "Bad", HostIDs: []string{workspaceLocalTerminalRef, workspaceLocalTerminalRef}, Layout: layoutcore.GridSpec(1)}
 	bad, err := json.Marshal(invalid)
 	if err != nil {
 		t.Fatal(err)

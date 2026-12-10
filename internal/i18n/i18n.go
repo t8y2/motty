@@ -222,6 +222,8 @@ type Messages struct {
 	WorkspaceDraftPreviewEmpty            string
 	WorkspaceDraftTemporaryHint           string
 	WorkspaceDraftFixedHint               string
+	WorkspaceDraftDuplicateFmt            string
+	WorkspaceDraftPaneFmt                 string
 	WorkspaceDraftRemoveFmt               string
 	WorkspaceHeaderBack                   string
 	WorkspaceHeaderConnectionFmt          string
@@ -285,12 +287,15 @@ type Messages struct {
 	SettingsAppearanceDark                 string
 	SettingsAppearanceLight                string
 	SettingsAppearanceFollowTerminal       string
+	SettingsAnimationsOff                  string
 	SettingsTerminalScrollbarSize          string
 	SettingsTerminalScrollbarThin          string
 	SettingsTerminalScrollbarMedium        string
 	SettingsTerminalScrollbarWide          string
 	SettingsTransparency                   string
 	SettingsTransparencyDescription        string
+	SettingsTerminalBlur                   string
+	SettingsTerminalBlurDescription        string
 	SettingsD3D11Memory                    string
 	SettingsD3D11MemoryDescription         string
 	SettingsCorners                        string
@@ -320,6 +325,8 @@ type Messages struct {
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
+	SettingsNumberDuplicateTabs            string
+	SettingsNumberDuplicateTabsDescription string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -465,6 +472,7 @@ type Messages struct {
 	SettingsSSHAgent                       string
 	SettingsSSHAgentDescription            string
 	SettingsSSHAgentUsingFmt               string
+	SettingsSSHAgentMissing                string
 	SettingsSSHAgentSystem                 string
 	SettingsSSHAgentCustom                 string
 	SettingsSSHAgentCustomTitle            string
@@ -526,6 +534,15 @@ type Messages struct {
 	ShortcutsReset                       string
 	ShortcutsTerminalPriority            string
 	ShortcutsTerminalPriorityDescription string
+	ShortcutsDesktopCommandCtrl          string
+	ShortcutsDesktopCommandCtrlDesc      string
+	ShortcutsDesktopGroup                string
+	ShortcutsDesktopCommandCtrlCopy      string
+	ShortcutsDesktopCommandCtrlCut       string
+	ShortcutsDesktopCommandCtrlPaste     string
+	ShortcutsDesktopCommandCtrlSelectAll string
+	ShortcutsDesktopCommandCtrlUndo      string
+	ShortcutsDesktopCommandCtrlFind      string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string
@@ -534,6 +551,13 @@ type Messages struct {
 	ShortcutsInvalid                     string
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
+	ShortcutsGlobalGroup                 string
+	ShortcutGlobalToggle                 string
+	ShortcutGlobalToggleDescription      string
+	ShortcutsGlobalCaptureDescription    string
+	ShortcutsGlobalInvalid               string
+	ShortcutsGlobalUnsupported           string
+	ShortcutsGlobalRegisterFailedFmt     string
 	ShortcutCommandPalette               string
 	ShortcutFind                         string
 	ShortcutFilesPath                    string
@@ -643,6 +667,13 @@ type Messages struct {
 	HostPasswordNotCarried  string
 	FieldGroup              string
 	FieldGroupPlaceholder   string
+
+	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
+	// which agent the SSH Agent choice will use, and where it is changed.
+	HostAgentHintFmt     string
+	HostAgentSystemUnset string
+	HostAgentCustom      string
+
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
 	FieldEncoding                        string
@@ -712,8 +743,8 @@ type Messages struct {
 	HostTestTimeout                      string
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
+	DeleteHostRoutesFmt                  string
 	DeleteHostConfirm                    string
-	HostDeleteBlockedProxyFmt            string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string
 	HostDeletedFmt                       string
@@ -773,8 +804,13 @@ type Messages struct {
 	MenuCloseTabsToRight string
 	MenuCloseTabsBelow   string
 	MenuDuplicateTab     string
-
-	MenuDuplicateTerminal string
+	// The tab menu names its two copy choices by what they will do: both read
+	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
+	// login and asset pick. Duplicate Tab always dials a new connection; the
+	// terminal copy borrows this terminal's transport when sharing is on.
+	MenuDuplicateTabNewConnection string
+	MenuDuplicateTerminalShared   string
+	MenuDuplicateTerminalNew      string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
@@ -795,9 +831,8 @@ type Messages struct {
 	SSHBrowserChromium          string
 	SSHBrowserChosenNotFoundFmt string
 
-	// TabLockedHint is the tab's accessible description while it is protected.
-	TabLockedHint                 string
 	CloseLockedTabTitle           string
+	TabLockedHint                 string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string
@@ -875,6 +910,16 @@ type Messages struct {
 	SessionRestoredBody   string
 	SessionReconnect      string
 	SessionReconnectHint  string
+	// SessionReconnectHintFmt takes the key that closes the tab, so the ended
+	// screen names the platform's own shortcut instead of asking the reader to
+	// remember it.
+	SessionReconnectHintFmt string
+	// SessionCommandEndedHint and SessionCommandEndedHintFmt replace the
+	// reconnect hint in a tab that ran one command on a borrowed connection:
+	// such a tab never dials again, so offering Enter would leave the key
+	// doing nothing. The Fmt form takes the key that closes the tab.
+	SessionCommandEndedHint    string
+	SessionCommandEndedHintFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.
@@ -1321,21 +1366,24 @@ type Messages struct {
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
 	// up, and SFTPDedicatedCanceled says the user stopped it.
-	SFTPDedicatedConnecting     string
-	SFTPDedicatedFailedFmt      string
-	SFTPDedicatedCanceled       string
-	SFTPItemsFmt                string
-	SCPItemsFmt                 string
-	SFTPDownloadedFmt           string
-	SFTPUploadTitle             string
-	SFTPUploadCanceled          string
-	SFTPUploadedFmt             string
-	SFTPCopiedFmt               string
-	SFTPCopiedCountFmt          string
-	SFTPUploadDirectoryTitle    string
-	SFTPDownloadDirectoryTitle  string
-	SFTPTransferQueue           string
-	SFTPQueuedFmt               string
+	SFTPDedicatedConnecting    string
+	SFTPDedicatedFailedFmt     string
+	SFTPDedicatedCanceled      string
+	SFTPItemsFmt               string
+	SCPItemsFmt                string
+	SFTPDownloadedFmt          string
+	SFTPUploadTitle            string
+	SFTPUploadCanceled         string
+	SFTPUploadedFmt            string
+	SFTPCopiedFmt              string
+	SFTPCopiedCountFmt         string
+	SFTPUploadDirectoryTitle   string
+	SFTPDownloadDirectoryTitle string
+	SFTPTransferQueue          string
+	SFTPQueuedFmt              string
+	// SFTPDirectFallback is the panel status when a server-run copy failed
+	// before moving bytes and the streamed route took it over.
+	SFTPDirectFallback          string
 	SFTPProgressFmt             string
 	SFTPTransferDoneFmt         string
 	SFTPTransferFailedFmt       string
@@ -1367,6 +1415,11 @@ type Messages struct {
 	SFTPMoveDescription         string
 	SFTPMoveDestination         string
 	SFTPMoveSubmit              string
+	SFTPFolderBrowse            string
+	SFTPPickFolderTitle         string
+	SFTPPickFolderUp            string
+	SFTPPickFolderSelect        string
+	SFTPPickFolderEmpty         string
 	SFTPErrMoveRequired         string
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string
@@ -1469,6 +1522,12 @@ type Messages struct {
 	TerminalFindClose        string
 	TerminalFindNoMatches    string
 	TerminalFindCountFmt     string
+	TerminalFindMatchCase    string
+	TerminalFindWholeWord    string
+	TerminalFindRegexp       string
+	TerminalFindHistory      string
+	TerminalFindHistoryEmpty string
+	TerminalFindInvalidRegex string
 	FindSettings             TerminalFindSettingsMessages
 	TerminalFindTruncatedFmt string
 
@@ -1500,6 +1559,8 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnStandardSecurity       string
+	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string
 	ConnExportLog              string
 	ConnReconnectWaitingFmt    string

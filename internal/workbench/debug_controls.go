@@ -14,6 +14,7 @@ import (
 type debugControls struct {
 	started  bool
 	checks   [3]bool
+	disabled bool // the disabled checkbox's value, held here so a paint does not allocate it
 	plan     int
 	switches [7]bool
 	volume   ui.SliderState
@@ -33,15 +34,18 @@ func (c *debugControls) init() {
 	}
 	c.started = true
 	c.checks = [3]bool{true, false, false}
+	c.disabled = true
 	c.switches = [7]bool{true, false, true, true, false, true, false}
 	c.volume.Value, c.price.Value = 40, 70
 	c.stars, c.halves, c.locked = rate.New(), rate.New().AllowHalf(), rate.New().AllowHalf().ReadOnly()
 	c.score, c.half, c.average = 3, 2.5, 3.5
 }
 
-// The marks the switches' thumbs carry.
+// The marks the switches' thumbs carry, and the stops the second slider shows. They are
+// package values so a paint hands Viva the same ones instead of building them again.
 var (
-	debugCheckMark = gfx.Icon{ViewBox: 24, Stroke: 3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	debugPriceMarks = []ui.SliderMark{{Value: 0}, {Value: 50}, {Value: 100}}
+	debugCheckMark  = gfx.Icon{ViewBox: 24, Stroke: 3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(4.5, 12.5), gfx.LineTo(9.5, 17.5), gfx.LineTo(19.5, 6.5),
 	}}
 	debugCrossMark = gfx.Icon{ViewBox: 24, Stroke: 3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
@@ -64,8 +68,7 @@ func (state *State) devDeclareControls(c ui.C) {
 			ui.Checkbox(c, &controls.checks[0], "Checked")
 			ui.Checkbox(c, &controls.checks[1], "Unchecked")
 			ui.Checkbox(c, &controls.checks[2], "Mixed").Mixed(!controls.checks[2])
-			disabled := true
-			ui.Checkbox(c, &disabled, "Disabled").Disabled(true)
+			ui.Checkbox(c, &controls.disabled, "Disabled").Disabled(true)
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Radio")
@@ -88,7 +91,7 @@ func (state *State) devDeclareControls(c ui.C) {
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Slider")
 			ui.Slider(c.Key("volume"), &controls.volume).Width(180)
-			ui.Slider(c.Key("price"), &controls.price).Width(180).Marks([]ui.SliderMark{{Value: 0}, {Value: 50}, {Value: 100}})
+			ui.Slider(c.Key("price"), &controls.price).Width(180).Marks(debugPriceMarks)
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Rate")

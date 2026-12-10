@@ -114,6 +114,17 @@ func aiCall[T any](state *State, ctx context.Context, fn func() (T, error)) (T, 
 			done <- reply{err: errAppLocked}
 			return
 		}
+		// A call that ended while its work waited here has nobody left to
+		// answer and must not start it: the command of an access level the
+		// user just lowered is not typed after all.
+		if callEnded(ctx) {
+			err := ctx.Err()
+			if err == nil {
+				err = context.Canceled
+			}
+			done <- reply{err: err}
+			return
+		}
 		value, err := fn()
 		done <- reply{value, err}
 	}) {

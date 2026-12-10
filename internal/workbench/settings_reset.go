@@ -32,7 +32,7 @@ var (
 		fields: []string{
 			"terminal_only", "tab_orientation", "horizontal_tab_width",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping", "tab_title_mode", "terminal_tab_title",
-			"tab_double_click", "tab_numbers", "workspace_max_panes",
+			"tab_double_click", "tab_numbers", "number_duplicate_tabs", "workspace_max_panes",
 			"background_output_alerts", "toast_position",
 			"hidden_nav", "nav_order", "hide_app_navigation", "rdp_floating_hosts",
 			"terminal_toolbar_position", "terminal_toolbar_size",
@@ -48,20 +48,21 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "appearance_follow_terminal", "corners", "icon_color",
+			"theme", "appearance_follow_terminal", "animations_off", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
 		},
 	}
 	terminalDefaults = settingsDefaults{fields: []string{
-		"terminal_transparency", "terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
+		"terminal_transparency", "terminal_blur", "terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
+		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"terminal_show_latency", "terminal_paste_image",
 		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "terminal_password_hint",
-		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "network_proxy",
+		"container_shell_mode", "container_shell_command", "terminal_notifications", "local_start", "local_shell", "network_proxy",
 		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light", "terminal_find",
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off",
 		"command_completion_mode", "command_tab_cycle",
@@ -75,8 +76,9 @@ var (
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_rename_on_click", "sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
+		"sftp_default_sort",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
-		"terminal_receive_quiet", "sftp_download_by_host_date",
+		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",
 	}}
 )

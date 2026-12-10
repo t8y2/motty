@@ -19,8 +19,9 @@ func TestDuplicateTerminalNamesAndLayoutPersist(t *testing.T) {
 		t.Fatal("layout, order or maximized state changed on restore")
 	}
 	for _, session := range restored.sessions {
-		if session.Title != "my-shell" || !session.customTitle {
-			t.Fatalf("custom title not restored: %q custom=%v", session.Title, session.customTitle)
+		want := "my-shell"
+		if session.Title != want || !session.customTitle {
+			t.Fatalf("custom title not restored: %q custom=%v, want %q", session.Title, session.customTitle, want)
 		}
 	}
 }

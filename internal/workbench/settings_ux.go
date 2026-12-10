@@ -108,6 +108,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"terminal_toolbar_position"}, settingsLayout, m.SettingsToolbarPosition, chooseAnchor(navVisible, m.SettingsToolbarPosition, m.SettingsInterface), settingsAdvNone},
 		{[]string{"rdp_floating_hosts"}, settingsLayout, m.HostsPanel.FloatRDP, chooseAnchor(navVisible, state.toolbarGroupName(toolbarWindow), m.SettingsInterface), settingsAdvNone},
 		{[]string{"terminal_toolbar_size"}, settingsLayout, m.SettingsToolbarSize, chooseAnchor(navVisible, state.toolbarGroupName(toolbarTerminal), m.SettingsInterface), settingsAdvNone},
+		{[]string{"number_duplicate_tabs"}, settingsLayout, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabs, settingsAdvLayout},
 		{[]string{"tab_numbers"}, settingsLayout, m.SettingsTabNumbers, m.SettingsTabNumbers, settingsAdvLayout},
 		{[]string{"workspace_max_panes"}, settingsLayout, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanes, settingsAdvLayout},
 		{[]string{"background_output_alerts"}, settingsLayout, m.SettingsOutputAlerts, m.SettingsOutputAlerts, settingsAdvLayout},
@@ -116,6 +117,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		// Appearance
 		{[]string{"theme"}, settingsAppearance, m.SettingsAppearance, m.SettingsAppearance, settingsAdvNone},
 		{[]string{"appearance_follow_terminal"}, settingsAppearance, m.SettingsAppearanceFollowTerminal, m.SettingsAppearanceFollowTerminal, settingsAdvNone},
+		{[]string{"animations_off"}, settingsAppearance, m.SettingsAnimationsOff, m.SettingsAnimationsOff, settingsAdvNone},
 		{[]string{"corners"}, settingsAppearance, m.SettingsCorners, m.SettingsCorners, settingsAdvNone},
 		{[]string{"icon_color"}, settingsAppearance, m.SettingsIconColor, m.SettingsIconColor, settingsAdvNone},
 		{[]string{"interface_text_size"}, settingsAppearance, m.SettingsTextSize, m.SettingsTextSize, settingsAdvNone},
@@ -124,12 +126,15 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		// Terminal
 		{[]string{"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light"}, settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, settingsAdvNone},
 		{[]string{"terminal_transparency"}, settingsTerminal, m.SettingsTransparency, chooseAnchor(state.terminalTransparent(), m.SettingsTransparency, tools.SchemeGroup), settingsAdvNone},
+		{[]string{"terminal_blur"}, settingsTerminal, m.SettingsTerminalBlur, chooseAnchor(state.terminalTransparent() && state.options.WindowBlur, m.SettingsTerminalBlur, tools.SchemeGroup), settingsAdvNone},
 		{[]string{"background"}, settingsTerminal, tools.BgEnabled, tools.BgEnabled, settingsAdvNone},
 		{[]string{"terminal_font_family", "terminal_font_face", "terminal_font_main_weight", "terminal_font_bold_weight"}, settingsTerminal, m.SettingsTerminalFontFamily, m.SettingsTerminalFontFamily, settingsAdvNone},
 		{[]string{"terminal_font_size"}, settingsTerminal, m.SettingsTerminalFontSize, m.SettingsTerminalFontSize, settingsAdvNone},
 		{[]string{"terminal_line_height_percent", "terminal_line_height"}, settingsTerminal, tools.LineHeightRow, tools.LineHeightRow, settingsAdvNone},
 		{[]string{"terminal_ligatures_off"}, settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigatures, settingsAdvNone},
 		{[]string{"terminal_padding"}, settingsTerminal, tools.PaddingRow, tools.PaddingRow, settingsAdvNone},
+		{[]string{"linux_ssh_bottom_rows"}, settingsTerminal, tools.TerminalBottomRows, tools.TerminalBottomRows, settingsAdvNone},
+		{[]string{"output_log_timestamp"}, settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeRow, settingsAdvNone},
 		{[]string{"terminal_cursor_steady"}, settingsTerminal, tools.CursorRow, tools.CursorRow, settingsAdvNone},
 		{[]string{"terminal_cursor"}, settingsTerminal, tools.CursorShapeRow, tools.CursorShapeRow, settingsAdvNone},
 		{[]string{"terminal_cursor_thickness"}, settingsTerminal, tools.CursorThicknessRow, chooseAnchor(state.terminalCursorStyle != cursorBlock, tools.CursorThicknessRow, tools.CursorShapeRow), settingsAdvNone},
@@ -161,7 +166,8 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"command_accept_hint_off"}, settingsTerminal, m.Completion.AcceptHintRow, m.Completion.AcceptHintRow, settingsAdvTerminal},
 		{[]string{"local_startup_commands", "local_shell_args"}, settingsTerminal, m.SettingsLocalStartupCommands, chooseAnchor(localShellVis, m.SettingsLocalStartupCommands, sec.TerminalAdvancedGroup), settingsAdvTerminal},
 		{[]string{"terminal_password_hint"}, settingsTerminal, tools.PasswordHintRow, tools.PasswordHintRow, settingsAdvTerminal},
-		{[]string{"container_prefer_bash"}, settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBash, settingsAdvTerminal},
+		{[]string{"container_shell_mode"}, settingsTerminal, tools.ContainerShellRow, tools.ContainerShellRow, settingsAdvTerminal},
+		{[]string{"container_shell_command"}, settingsTerminal, tools.ContainerShellCustomRow, chooseAnchor(state.containerShellMode == containerShellCustom, tools.ContainerShellCustomRow, tools.ContainerShellRow), settingsAdvTerminal},
 		{[]string{"terminal_show_latency"}, settingsTerminal, tools.LatencyRow, tools.LatencyRow, settingsAdvTerminal},
 		{[]string{"terminal_bell_off"}, settingsTerminal, tools.BellRow, tools.BellRow, settingsAdvTerminal},
 		{[]string{"terminal_notifications"}, settingsTerminal, tools.NotifyRow, tools.NotifyRow, settingsAdvTerminal},
@@ -185,6 +191,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"sftp_panel_auto_open"}, settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpen, settingsAdvNone},
 		{[]string{"sftp_follow"}, settingsFiles, tools.FilesFollow, tools.FilesFollow, settingsAdvNone},
 		{[]string{"sftp_terminal_follow"}, settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollow, settingsAdvNone},
+		{[]string{"sftp_default_sort"}, settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSort, settingsAdvNone},
 		{[]string{"sftp_window_order"}, settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrder, settingsAdvNone},
 		{[]string{"sftp_open_mode"}, settingsFiles, tools.FilesOpenMode, tools.FilesOpenMode, settingsAdvNone},
 		{[]string{"sftp_directory_tree"}, settingsFiles, tools.FilesDirectoryTree, tools.FilesDirectoryTree, settingsAdvNone},
@@ -193,6 +200,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"sftp_download_directory"}, settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadDirectory, settingsAdvNone},
 		{[]string{"terminal_receive_quiet"}, settingsFiles, tools.FilesReceiveQuiet, chooseAnchor(state.sftpDownloadDirectory != "", tools.FilesReceiveQuiet, tools.FilesDownloadDirectory), settingsAdvNone},
 		{[]string{"sftp_rename_on_click"}, settingsFiles, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClick, settingsAdvNone},
+		{[]string{"sz_overwrite"}, settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwrite, settingsAdvNone},
 		{[]string{"sftp_parallel"}, settingsFiles, tools.FilesParallel, tools.FilesParallel, settingsAdvNone},
 		{[]string{"sftp_path_input"}, settingsFiles, tools.FilesPathStyle, tools.FilesPathStyle, settingsAdvFiles},
 		{[]string{"sftp_columns"}, settingsFiles, tools.FilesColumns, tools.FilesColumns, settingsAdvFiles},
@@ -212,6 +220,8 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"sync_excluded"}, settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, settingsAdvNone},
 
 		// Keyboard shortcuts
+		{[]string{"global_toggle_shortcut"}, settingsShortcuts, m.ShortcutGlobalToggle, chooseAnchor(state.options.SetGlobalToggleShortcut != nil, m.ShortcutGlobalToggle, sec.ShortcutsGlobalGroup), settingsAdvNone},
+		{[]string{"desktop_command_ctrl_off"}, settingsShortcuts, m.ShortcutsDesktopCommandCtrl, chooseAnchor(primaryModifier == gfx.ModifierMeta, m.ShortcutsDesktopCommandCtrl, sec.ShortcutsGlobalGroup), settingsAdvNone},
 		{[]string{"terminal_shortcut_priority"}, settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriority, settingsAdvNone},
 
 		// About
@@ -866,6 +876,7 @@ func (state *State) paintLayoutSettings(page *settingsPage) {
 
 		page.advancedGroup(settingsAdvLayout, sec.LayoutAdvancedGroup, func() {
 			page.toggleRow(m.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+			page.toggleRow(m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
 			numberKey := state.tabNumberChoice()
 			settingsChoiceRow(page, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
 				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
@@ -916,7 +927,7 @@ func (state *State) paintWorkspaceModeVisualRow(page *settingsPage) {
 						ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(pal.text)
 					}
 				})
-				ui.Paragraph(c, sub, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
+				ui.Paragraph(c, sub, 3).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
 			})
 			state.settings.visualRadioIDs[slot] = card.N().ID
 		}

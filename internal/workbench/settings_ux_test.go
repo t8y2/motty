@@ -83,9 +83,9 @@ func TestSettingsSearchAutoExpandsAdvancedGroupsAndOpensContextualDrawers(t *tes
 	state.setLanguage(i18n.Chinese)
 
 	// 1. Searching an item inside Terminal's bottom advanced group expands it on preview/open.
-	searchSettings(t, state, state.messages.Tools.ContainerPreferBash)
+	searchSettings(t, state, state.messages.Tools.InputClickRow)
 	if state.settings.count == 0 {
-		t.Fatal("search did not find ContainerPreferBash")
+		t.Fatal("search did not find InputClickRow")
 	}
 	state.Click(hitSettingsResultList.At(0))
 	if state.settingsCategory != settingsTerminal || !state.settings.advOpen[settingsAdvTerminal] {
@@ -97,8 +97,8 @@ func TestSettingsSearchAutoExpandsAdvancedGroupsAndOpensContextualDrawers(t *tes
 	state.Paint(&canvas, size)
 	canvas.Reset()
 	state.Paint(&canvas, size)
-	if _, ok := hitByID(&canvas, hitSettingsContainerBash); !ok {
-		t.Fatal("hitSettingsContainerBash is still not painted after search auto-expanded Terminal advanced group")
+	if _, ok := hitByID(&canvas, hitSettingsInputClick); !ok {
+		t.Fatal("hitSettingsInputClick is still not painted after search auto-expanded Terminal advanced group")
 	}
 
 	// 2. Searching a sync content scope jumps to Backup & sync and opens the Sync Scope drawer on open.
@@ -307,7 +307,7 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 	nonPreferenceKeys := map[string]bool{
 		// Schema versions & read-only legacy migration fields.
 		"version": true, "shortcut_version": true, "shortcut_defaults_generation": true,
-		"host_catalog_version": true, "text_scale": true, "sftp_panel_side": true, "highlight_builtin": true,
+		"container_prefer_bash": true, "host_catalog_version": true, "text_scale": true, "sftp_panel_side": true, "highlight_builtin": true,
 
 		// User entity records, credentials, and collections (not preference defaults).
 		"hosts": true, "host_groups": true, "hidden_host_tags": true, "custom_host_tags": true,
@@ -317,7 +317,7 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 		"autofill_rules": true, "highlights": true, "custom_schemes": true,
 		"notes": true, "note_folders": true, "sftp_bookmarks": true, "sftp_local_bookmarks": true,
 		"workspace_templates": true, "sync": true, "ai_providers": true, "ai_cli_providers": true,
-		"agent_hosts": true,
+		"agent_hosts": true, "proxy_command_approvals": true, "jms_handler_previous": true,
 
 		// Window/panel geometry, open sessions, and per-view runtime state outside Settings.
 		"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
@@ -326,7 +326,7 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 		"monitor_panels": true, "monitor_active": true, "monitor_panel_width": true,
 		"vertical_tabs_width": true, "ai_panel_width": true, "ai_composer_height": true,
 		"sftp_panel_width": true, "panel_docks": true,
-		"desktop_fullscreen_bar_auto_hide": true, "desktop_fullscreen_bar_dock": true,
+		"terminal_find_history": true, "desktop_fullscreen_bar_auto_hide": true, "desktop_fullscreen_bar_dock": true,
 		"desktop_fullscreen_bar_x": true, "desktop_fullscreen_bar_y": true,
 		"sftp_hidden_off": true, "sftp_local_show_hidden": true, "sftp_transfer_filter": true,
 		"notes_view": true, "note_sidebars": true, "session_logs_view": true,
@@ -604,7 +604,17 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 		"command_accept_hint_off":      {apply: func(_ *testing.T, s *State) { s.history.acceptHintOff = true }},
 		"local_startup_commands":       {apply: func(_ *testing.T, s *State) { s.localStartupCommands = map[string]string{"/bin/zsh": "echo hi"} }},
 		"terminal_password_hint":       {apply: func(_ *testing.T, s *State) { s.passwordHintOff = true }},
-		"container_prefer_bash":        {apply: func(_ *testing.T, s *State) { s.containerPreferBash = true }},
+		"container_shell_mode":         {apply: func(_ *testing.T, s *State) { s.containerShellMode = containerShellBash }},
+		"container_shell_command":      {apply: func(_ *testing.T, s *State) { s.containerShellCommand = "bash -l" }},
+		"number_duplicate_tabs":        {apply: func(_ *testing.T, s *State) { s.numberDuplicateTabs = !s.numberDuplicateTabs }},
+		"animations_off":               {apply: func(_ *testing.T, s *State) { s.animationsOff = !s.animationsOff }},
+		"linux_ssh_bottom_rows":        {apply: func(_ *testing.T, s *State) { s.terminalBottomRows = 2 }},
+		"output_log_timestamp":         {apply: func(_ *testing.T, s *State) { s.outputLogTimestamp = outputLogTimeSeconds }},
+		"terminal_blur":                {apply: func(_ *testing.T, s *State) { s.terminalBlur.Value = 25 }},
+		"sftp_default_sort":            {apply: func(_ *testing.T, s *State) { s.sftpDefaultSort = 1 }},
+		"sz_overwrite":                 {apply: func(_ *testing.T, s *State) { s.szOverwrite = !s.szOverwrite }},
+		"desktop_command_ctrl_off":     {apply: func(_ *testing.T, s *State) { s.desktopCommandCtrlOff = !s.desktopCommandCtrlOff }},
+		"global_toggle_shortcut":       {apply: func(_ *testing.T, s *State) { s.setGlobalToggleChord(keymap.Chord{}) }},
 		"terminal_show_latency":        {apply: func(_ *testing.T, s *State) { s.terminalShowLatency = true }},
 		"terminal_bell_off":            {apply: func(_ *testing.T, s *State) { s.terminalBellOff = true }},
 		"terminal_notifications":       {apply: func(_ *testing.T, s *State) { s.notifyOff = true }},

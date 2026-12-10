@@ -41,6 +41,7 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.connectionReconnect = reconnectThree
 	state.sftpParallel = 1
 	state.tabNumbers = true
+	state.numberDuplicateTabs = true
 	state.sftpRenameOnClick = true
 	state.closeWindowConfirmOff = true
 	state.cornerStyle = cornersSquare
@@ -86,13 +87,13 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
 	state.selectSettingsCategory(settingsLayout)
-	if !state.tabNumbers {
-		t.Fatal("tab numbers were reset before Layout & tabs was restored")
+	if !state.tabNumbers || !state.numberDuplicateTabs {
+		t.Fatal("tab numbering preferences were reset before Layout & tabs was restored")
 	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
-	if state.tabNumbers {
-		t.Fatal("restoring Layout & tabs did not reset tab numbers")
+	if state.tabNumbers != pristine.tabNumbers || state.numberDuplicateTabs != pristine.numberDuplicateTabs {
+		t.Fatal("restoring Layout & tabs did not reset tab numbering preferences")
 	}
 	state.selectSettingsCategory(settingsGeneral)
 	if !state.closeWindowConfirmOff || !newTestState(t, options).closeWindowConfirmOff {

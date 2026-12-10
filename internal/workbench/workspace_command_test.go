@@ -204,7 +204,7 @@ func TestWorkspaceCommandNormalizationAndRemoval(t *testing.T) {
 	state.templates = []WorkspaceTemplate{normalized}
 	state.openWorkspaceDraftEdit(template.ID)
 	commands, valid := state.workspaceDraftCommands()
-	if !valid || commands["host_missing"].Command != "tail -f app.log" {
+	if !valid || len(commands) != 2 || commands[1].Command != "tail -f app.log" {
 		t.Fatal("draft lost missing host command")
 	}
 

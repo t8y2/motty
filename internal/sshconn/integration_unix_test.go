@@ -142,6 +142,89 @@ func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 	}
 }
 
+// A server that permits only the interactive shell refuses the command session
+// the uploaded integration needs, as a bastion that restricts exec does. The
+// pty-only line still reports the folder: it installs OSC 7 without a second
+// channel and clears the hidden line on the first prompt. Bash and Zsh both
+// parse its shell branch.
+func TestPtyDirectoryIntegrationReportsFolder(t *testing.T) {
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			program, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s unavailable", name)
+			}
+			h := integrationPTYServer(t, name, program)
+			w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24})
+			// Type at the shell's own prompt, as the injection waits for quiet.
+			prompt := "$ "
+			if name == "zsh" {
+				prompt = "% "
+			}
+			w.until("the shell prompt", func(out string) bool { return strings.Contains(out, prompt) })
+			// Let the startup output settle, as the injection's quiet wait does,
+			// so the line is typed into an idle prompt rather than a redraw.
+			time.Sleep(200 * time.Millisecond)
+			token := "pty-dir-token"
+			line, ok := h.conn.PtyShellIntegration(token, "")
+			if !ok || line == "" {
+				t.Fatalf("PtyShellIntegration = (%q, %v), want a pty line", line, ok)
+			}
+			w.shell.Write([]byte(line))
+			screen := term.New(80, 24, 0)
+			consumed, output := 0, ""
+			parse := func(out string) {
+				screen.Write([]byte(out[consumed:]))
+				consumed = len(out)
+			}
+			wait := func(what string, done func() bool) {
+				t.Helper()
+				w.until(what, func(out string) bool { output = out; parse(out); return done() })
+			}
+			wait("pty integration first prompt", func() bool {
+				if !strings.Contains(output, "motty-ready;"+token) {
+					return false
+				}
+				_, reported := screen.WorkingDirectory()
+				return reported
+			})
+			// The first prompt clears the line the hidden activation occupied,
+			// in the prompt's own write (issue #960).
+			wait("pty first-prompt clear", func() bool { return strings.Contains(output, "\r\x1b[2K") })
+			target := filepath.Join(t.TempDir(), "ssh dir%#")
+			if err := os.MkdirAll(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			w.shell.Write([]byte("cd -- " + shellQuote(target) + "\r"))
+			wait("pty folder report", func() bool {
+				cwd, reported := screen.WorkingDirectory()
+				return reported && cwd.Path == target
+			})
+			w.shell.Write([]byte("exit\r"))
+			w.waitDone()
+		})
+	}
+}
+
+// The pty line refuses an invalid token, enters a start directory the way the
+// uploaded file does, and carries the echo tag and ready marker the injection
+// machinery binds to its shell.
+func TestPtyDirectoryIntegrationShapesLine(t *testing.T) {
+	if line := PtyDirectoryIntegration("bad token", ""); line != "" {
+		t.Fatalf("invalid token produced %q, want empty", line)
+	}
+	line := PtyDirectoryIntegration("tok", "/srv/work dir")
+	if !strings.Contains(line, "cd -- '/srv/work dir' 2>/dev/null; ") {
+		t.Fatalf("the start directory is not entered: %q", line)
+	}
+	if !strings.Contains(line, "motty-ready;tok") {
+		t.Fatalf("the ready marker is missing: %q", line)
+	}
+	if !strings.HasPrefix(line, " : motty-tok; ") {
+		t.Fatalf("the echo tag does not start the line: %q", line)
+	}
+}
+
 // integrationPTYServer serves real shells on a pty the way sshd does, with
 // the integration file delivered over a command session (ADR 0025), for the
 // first-prompt-erase tests. Several shells can run over it one after another.

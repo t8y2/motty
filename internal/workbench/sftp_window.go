@@ -92,6 +92,8 @@ func (state *State) openSFTPWindow(source *Session) {
 
 func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 	w := &sftpWindow{owner: state, activeLocal: true, phase: source.phase, language: state.language, pal: state.pal, sourceConn: source.conn}
+	order := sftpDefaultOrders[state.sftpDefaultSort]
+	w.ui.sort = [2]sftpWindowSort{order, order}
 	w.directoryTree[0].enabled = state.sftpDirectoryTree
 	w.directoryTree[1].enabled = state.sftpDirectoryTree
 	w.view = &sftpView{detached: w, busy: true, operation: sftpclient.OperationList}
@@ -162,19 +164,35 @@ func (w *sftpWindow) startBrowser() {
 	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
 	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
-	state.listLocal(w.view, w.initialLocal)
-	state.listSFTP(w.view, w.initialRemote)
+	local, remote := w.initialLocal, w.initialRemote
+	host := w.session.host
+	configured := w.ownsConnection && host.Transfer == transferSFTP
+	if configured && host.SFTPLocalStart != "" {
+		if dir, err := localStartupPath(host.SFTPLocalStart); err == nil && state.listLocal(w.view, dir) == nil {
+			local = dir
+		} else {
+			state.listLocal(w.view, local)
+		}
+	} else {
+		state.listLocal(w.view, local)
+	}
+	if configured && host.SFTPRemoteStart != "" {
+		nav := state.beginSFTPNavigation(w.view, false, host.SFTPRemoteStart, sftpNavigationPassive, 0)
+		state.sftpListingQueued(w.view, w.view.worker.ListStartupFolder(host.SFTPRemoteStart, nav.id))
+	} else {
+		state.listSFTP(w.view, remote)
+	}
 	if w.directoryTree[0].enabled {
-		w.enableDirectoryTree(0, w.initialLocal)
+		w.enableDirectoryTree(0, local)
 	}
 	if w.directoryTree[1].enabled {
-		w.enableDirectoryTree(1, w.initialRemote)
+		w.enableDirectoryTree(1, remote)
 	}
 	w.invalidate()
 }
 
 func (w *sftpWindow) config() app.Config {
-	base := app.Config{Title: w.owner.messages.SFTPWindow.Title + " — " + w.session.Title + " · " + w.session.Address, Icon: AppIcon(), Width: 1200, Height: 800, MinWidth: sftpWindowMinWidth, MinHeight: sftpWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, ClearColor: windowClearColor(w.pal.workspace), WindowBorderColor: func() app.Color { return windowClearColor(w.pal.windowStroke) }, Tree: Tree(), Paint: w.paint, OnWake: w.wake, OnPointer: w.pointer, OnKey: w.key, OnShortcut: w.shortcut, OnScroll: w.scroll, OnFileDrop: w.fileDrop, TextInput: w.textInput, OnCloseRequest: w.requestClose, OnClosed: w.onClosed}
+	base := app.Config{Title: w.owner.messages.SFTPWindow.Title + " — " + w.session.Title + " · " + w.session.Address, Icon: AppIcon(), Width: 1200, Height: 800, MinWidth: sftpWindowMinWidth, MinHeight: sftpWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: w.owner.WindowControlsStyle, ClearColor: windowClearColor(w.pal.workspace), WindowBorderColor: func() app.Color { return windowClearColor(w.pal.windowStroke) }, Tree: Tree(), Paint: w.paint, OnWake: w.wake, OnPointer: w.pointer, OnKey: w.key, OnShortcut: w.shortcut, OnScroll: w.scroll, OnFileDrop: w.fileDrop, TextInput: w.textInput, OnCloseRequest: w.requestClose, OnClosed: w.onClosed}
 	// The window's page routes its chrome, its panes' Lists and its connecting
 	// state. The window keeps Paint (it also paints the toolbar controls, dialogs
 	// and transfer queue the page only lays out) and OnScroll (a wheel notch moves
@@ -495,6 +513,7 @@ func (w *sftpWindow) onClosed() {
 		w.view.cancelExtract()
 	}
 	w.view.extracting = false
+	w.view.compression = nil
 	w.owner.dropWindowExternalEdits(w)
 	if w.view.sudo {
 		w.owner.forgetSFTPDocumentAccess(w.view)
@@ -703,6 +722,7 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 		return
 	}
 	queued := 0
+	var batch []uint64
 	for _, entry := range entries {
 		if entry.LinkBroken {
 			continue
@@ -712,10 +732,12 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(w.view, entry.Name), components.ToastError)
 			continue
 		}
-		if _, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+		if id, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
 			queued++
+			batch = append(batch, id)
 		}
 	}
+	w.view.recordUploadBatch(batch)
 	if queued > 0 {
 		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, w.view.displayFilename(targetDir)))
 		w.view.errorText = ""

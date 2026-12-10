@@ -228,7 +228,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""
-	} else if kind == secretPassword && session.inheritedPassword != "" {
+	} else if kind == secretPassword && session.role == sshconn.EndpointTarget && session.inheritedPassword != "" {
 		if session.inheritedPasswordName == name {
 			value = session.inheritedPassword
 			name = ""
@@ -252,7 +252,11 @@ func (state *State) autofill(session *Session) autofillResult {
 		if !ok {
 			return autofillNone
 		}
-		session.conn.SubmitPassword(password)
+		if totpName == "" && !isCombinedOTPQuestion(session.questions) {
+			submitReusablePassword(session.conn, password)
+		} else {
+			session.conn.SubmitPassword(password)
+		}
 		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()
@@ -264,7 +268,7 @@ func (state *State) autofill(session *Session) autofillResult {
 	case secretPassphrase:
 		session.conn.SubmitKeyPassphrase(value)
 	}
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.prompt)
 	session.filledSecret = name
 	return autofillSent
 }
@@ -738,7 +742,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
 	session.recordOTPSent()
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.prompt)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.
 		if err := vaultFile.Set(name, secret.Next().String()); err != nil {

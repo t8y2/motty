@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,72 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestStagedWindowsHelperRunsAsInvoker(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "motty-update.exe")
+	if err := os.WriteFile(helper+".manifest", []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := stageHelper(Install{Kind: KindWindowsSetup, Exe: self}, dir)
+	if err != nil || got != helper {
+		t.Fatalf("stage helper: %s, %v", got, err)
+	}
+	data, err := os.ReadFile(helper + ".manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		XMLName    xml.Name `xml:"urn:schemas-microsoft-com:asm.v1 assembly"`
+		Privileges struct {
+			XMLName  xml.Name `xml:"urn:schemas-microsoft-com:asm.v3 requestedExecutionLevel"`
+			Level    string   `xml:"level,attr"`
+			UIAccess string   `xml:"uiAccess,attr"`
+		} `xml:"trustInfo>security>requestedPrivileges>requestedExecutionLevel"`
+	}
+	if err := xml.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Privileges.Level != "asInvoker" || manifest.Privileges.UIAccess != "false" {
+		t.Fatalf("unexpected requested execution level: %+v", manifest.Privileges)
+	}
+	source, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := os.ReadFile(helper)
+	if err != nil || !bytes.Equal(source, staged) {
+		t.Fatalf("staged executable differs from the source: %v", err)
+	}
+}
+
+func TestWindowsHelperManifestFailurePreservesPreviousExecutable(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "motty-update.exe")
+	if err := os.WriteFile(helper, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(helper+".manifest", 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "motty.exe")
+	if err := os.WriteFile(source, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := stageHelper(Install{Kind: KindWindowsSetup, Exe: source}, dir); err == nil || got != "" {
+		t.Fatalf("staging returned %q, %v for an unusable manifest path", got, err)
+	}
+	if data, err := os.ReadFile(helper); err != nil || string(data) != "previous" {
+		t.Fatalf("failed staging changed the existing helper: %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("temporary files left behind: %v, %v", entries, err)
+	}
+}
 
 // The installer fixture records the actual CreateProcess command line. It
 // never installs anything or opens Motty, including for a real-looking /D= path.

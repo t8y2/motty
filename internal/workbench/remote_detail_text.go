@@ -766,6 +766,9 @@ func (state *State) remoteDetailTextShortcut(event gfx.KeyEvent, text *remoteDet
 }
 
 func (state *State) remoteDetailShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.monitorProcessDetailsOpen() {
+		return state.remoteDetailTextShortcut(event, &state.remote.processDetails.text)
+	}
 	if !state.remoteToolsVisible() {
 		return gfx.EventResult{}, false
 	}

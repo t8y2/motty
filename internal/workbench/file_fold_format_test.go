@@ -184,17 +184,58 @@ func TestDocumentFormatAndFoldShortcuts(t *testing.T) {
 		t.Fatal("expected line 1 to expand via shortcut")
 	}
 
-	// Shift+Alt+F 触发格式化
+	// Shift+Alt+F 通过 fileDocument.shortcut 与 fileWindowManager.shortcut 完整链路触发格式化
 	compactDoc := newCodeDocument(t, "data.json", `{"a":1}`)
-	res, ok := compactDoc.codeShortcut(gfx.KeyEvent{
+	if res := compactDoc.shortcut(gfx.KeyEvent{
+		Target:    hitDocumentInput,
+		Text:      "F",
+		Modifiers: gfx.ModifierShift | gfx.ModifierAlt,
+		Release:   true,
+	}); res.Handled {
+		t.Fatal("Shift+Alt+F key release should not be handled")
+	}
+	if got := compactDoc.editor.String(); got != `{"a":1}` {
+		t.Fatalf("key release modified content = %q", got)
+	}
+	if res := compactDoc.shortcut(gfx.KeyEvent{
+		Target:    hitDocumentInput,
+		Text:      "F",
+		Modifiers: gfx.ModifierShift | gfx.ModifierAlt,
+	}); !res.Handled {
+		t.Fatal("Shift+Alt+F shortcut was not handled by fileDocument.shortcut")
+	}
+	if got := compactDoc.editor.String(); got != "{\n  \"a\": 1\n}\n" {
+		t.Fatalf("formatted by fileDocument.shortcut = %q", got)
+	}
+
+	// 验证 fileWindowManager.shortcut 同样能将 Shift+Alt+F 路由到当前文档
+	managerDoc := newCodeDocument(t, "config.json", `{"k":2}`)
+	managerDoc.cacheKey = "/config.json"
+	manager := &fileWindowManager{
+		documents: map[string]*fileDocument{managerDoc.cacheKey: managerDoc},
+		order:     []string{managerDoc.cacheKey},
+		active:    managerDoc.cacheKey,
+	}
+	if res := manager.shortcut(gfx.KeyEvent{
 		Target:    hitDocumentInput,
 		Text:      "f",
 		Modifiers: gfx.ModifierShift | gfx.ModifierAlt,
-	})
-	if !ok || !res.Handled {
-		t.Fatal("Shift+Alt+F shortcut was not handled")
+	}); !res.Handled {
+		t.Fatal("Shift+Alt+F shortcut was not handled by fileWindowManager.shortcut")
 	}
-	if got := compactDoc.editor.String(); got != "{\n  \"a\": 1\n}\n" {
-		t.Fatalf("formatted by shortcut = %q", got)
+	if got := managerDoc.editor.String(); got != "{\n  \"k\": 2\n}\n" {
+		t.Fatalf("formatted by fileWindowManager.shortcut = %q", got)
+	}
+
+	// 不含 Ctrl/Meta 的其他快捷键（如 Alt+S / Shift+Alt+S / Alt+W）不得误触发保存或关闭
+	for _, tc := range []gfx.KeyEvent{
+		{Target: hitDocumentInput, Text: "s", Modifiers: gfx.ModifierAlt},
+		{Target: hitDocumentInput, Text: "s", Modifiers: gfx.ModifierShift | gfx.ModifierAlt},
+		{Target: hitDocumentInput, Text: "w", Modifiers: gfx.ModifierAlt},
+		{Target: hitDocumentInput, Text: "w", Modifiers: gfx.ModifierShift | gfx.ModifierAlt},
+	} {
+		if res := compactDoc.shortcut(tc); res.Handled {
+			t.Fatalf("unexpectedly handled non-primary chord %+v", tc)
+		}
 	}
 }

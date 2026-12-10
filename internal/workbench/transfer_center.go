@@ -486,6 +486,7 @@ func (state *State) syncTransfers(view *sftpView) {
 			changed = true
 		}
 		if !transferActive(snapshot) {
+			state.settleDirectCopy(view, snapshot)
 			state.releaseRemoteCopySource(view, snapshot.ID)
 		}
 	}
@@ -644,7 +645,7 @@ func (state *State) adoptTransfers(entries []transferEntry) {
 func (state *State) describeTransfer(entry *transferEntry) {
 	snapshot, m := entry.snapshot, state.messages.Transfers
 	entry.title = filepath.Base(snapshot.Source)
-	if snapshot.Operation == sftpclient.OperationDownload || snapshot.Operation == sftpclient.OperationRemoteCopy {
+	if snapshot.Operation == sftpclient.OperationDownload || snapshot.Operation == sftpclient.OperationRemoteCopy || snapshot.Operation == sftpclient.OperationDirectCopy {
 		entry.title = path.Base(snapshot.Source)
 	}
 	mode := fs.FileMode(0)
@@ -1170,7 +1171,7 @@ func transferDirectionOf(operation sftpclient.Operation) transferDirection {
 	switch operation {
 	case sftpclient.OperationUpload:
 		return transferUpload
-	case sftpclient.OperationRemoteCopy:
+	case sftpclient.OperationRemoteCopy, sftpclient.OperationDirectCopy:
 		return transferRemoteCopy
 	default:
 		return transferDownload

@@ -169,7 +169,7 @@ func (state *State) toggleRemoteRowCheck(key string, kind remoteRowKind) {
 		}
 		return
 	}
-	target := strings.TrimPrefix(key, "compose-child:")
+	target := strings.TrimPrefix(key, composeChildRowPrefix)
 	if view.checkedKeys[target] {
 		delete(view.checkedKeys, target)
 	} else {
@@ -511,6 +511,14 @@ func (state *State) confirmBatchRemoveResources() {
 	if len(targets) == 0 {
 		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
 		return
+	}
+	if state.remote.tab == remoteImages {
+		for _, resource := range targets {
+			if resource.InUse {
+				state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				return
+			}
+		}
 	}
 	names := make([]string, 0, len(targets))
 	for _, r := range targets {

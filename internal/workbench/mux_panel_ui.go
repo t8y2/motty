@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -19,24 +20,30 @@ var (
 	hitMuxClose      = tree.ID(muxPanelHits, "close")
 )
 
-// muxPanelBounds is where the panel stands: on the edge it is docked to, inside
-// the session manager when both are on that edge.
-func (state *State) muxPanelBounds() (gfx.Rect, bool) {
+// muxPanelPlacement is where the panel stands: on the edge it is docked to,
+// inside the session manager when both are on that edge.
+func (state *State) muxPanelPlacement() (components.DockPlacement, bool) {
 	placement := state.windowDockPlan(state.viewport).at[sidePanelMux]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
-		return gfx.Rect{}, false
+		return components.DockPlacement{}, false
 	}
-	return placement.Panel, true
+	return placement, true
+}
+
+func (state *State) muxPanelBounds() (gfx.Rect, bool) {
+	placement, ok := state.muxPanelPlacement()
+	return placement.Panel, ok
 }
 
 // declareMuxPanel declares the panel in the workbench page: a header with its
 // actions, the program tabs, a search box and the sessions, then the divider the
 // user drags to size it.
 func (state *State) declareMuxPanel(c ui.C) {
-	bounds, ok := state.muxPanelBounds()
+	placement, ok := state.muxPanelPlacement()
 	if !ok || !state.terminalPage() {
 		return
 	}
+	bounds := placement.Panel
 	session := state.muxSession()
 	m, pal, panel := state.messages.Mux, state.pal, &state.mux
 	offered := muxOffered(session)
@@ -90,7 +97,7 @@ func (state *State) declareMuxPanel(c ui.C) {
 		})
 		state.declareMuxBody(c, session, data)
 	})
-	state.declareDockDivider(c, sidePanelMux, m.Resize, state.windowDockPlan(state.viewport).at[sidePanelMux].Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelMux, m.Resize, placement)
 }
 
 // declareMuxNotice declares what stands where the list would: why there is none.

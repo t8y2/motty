@@ -94,7 +94,7 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 					}
 					shot("single-selected")
 					click(hitHostCheckList.At(int(second)))
-					if len(state.hostSelections) != 2 || !hit(hitEditHost).Disabled || !hit(hitCopyHost).Disabled {
+					if len(state.hostSelections) != 2 || hit(hitEditHost).Disabled || !hit(hitCopyHost).Disabled {
 						t.Fatal("multiple selection enablement is wrong")
 					}
 					shot("multiple-selected")

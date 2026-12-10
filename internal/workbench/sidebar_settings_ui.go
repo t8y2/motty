@@ -108,6 +108,8 @@ func (state *State) clickSidebarSettings(id gfx.ID) {
 		state.hiddenNav = 0
 	case id == hitSettingsHideAppNavigation:
 		state.appNavigation = appNavigationState{hide: !state.appNavigation.hide}
+		state.enableNavigationForHiddenSidebar()
+		state.refitToolbarDock()
 	case id.Scope() == hitSidebarToggles:
 		page := navPage(item(id))
 		if page == navPageHosts || page >= navPageCount {

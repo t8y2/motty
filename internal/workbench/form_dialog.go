@@ -78,6 +78,7 @@ type formDialog struct {
 	checkLabel, checkDescription string
 	checked                      bool
 	batchEdit                    bool
+	batch                        *hostBatchEditState
 	selectedFields               [maxFormFields]bool
 	fields                       [maxFormFields]formField
 	count                        int

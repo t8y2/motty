@@ -113,7 +113,10 @@ func TestHostGroupToolbarSelectionKeepsFiltersAndAddsOnlyOneRow(t *testing.T) {
 					if !ok || hit.Bounds.Y < 0 || hit.Bounds.Y+hit.Bounds.Height > state.chrome.hostList.Y {
 						t.Fatalf("batch action %s is missing or overlaps host list: %+v", tree.Text(id), hit)
 					}
-					if (id == hitEditHost || id == hitCopyHost) && hit.Disabled != (count > 1) {
+					if id == hitEditHost && hit.Disabled {
+						t.Fatal("editing several checked hosts is offered by the session manager too")
+					}
+					if id == hitCopyHost && hit.Disabled != (count > 1) {
 						t.Fatal("single-host action enablement regressed")
 					}
 				}
@@ -139,5 +142,86 @@ func TestHostGroupToolbarSelectionKeepsFiltersAndAddsOnlyOneRow(t *testing.T) {
 				t.Fatal("clearing checks did not restore the group filters")
 			}
 		})
+	}
+}
+
+// A protocol filter shows the groups as that view has them open, so the bulk
+// controls must move those folds. The catalog's own expansion belongs to the
+// unfiltered view; the filtered tree never reads it.
+func TestHostGroupToolbarBulkControlsReachTheProtocolFilteredTree(t *testing.T) {
+	for _, mode := range []hostViewMode{hostViewList, hostViewGrid} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			state := nestedHostGroupState(t)
+			state.hostView = mode
+			state.hostSearchType = connectionSSH
+			state.syncVisible()
+			opened := len(state.hostTreeRows)
+			if opened <= 2 {
+				t.Fatalf("the filtered tree has %d rows, want the groups open", opened)
+			}
+			state.Click(groupToolbarHit("collapse-all"))
+			if got := len(state.hostTreeRows); got != 2 {
+				t.Fatalf("collapse all left %d rows in the filtered tree, want two roots", got)
+			}
+			for _, group := range state.hostGroups {
+				if !group.Expanded {
+					t.Fatalf("the filter's fold was written to the catalog (%q)", group.Name)
+				}
+			}
+			state.Click(groupToolbarHit("expand-all"))
+			if got := len(state.hostTreeRows); got != opened {
+				t.Fatalf("expand all left %d rows in the filtered tree, want %d", got, opened)
+			}
+		})
+	}
+}
+
+// The hosts panel shows the catalog's expansion and has its own protocol filter,
+// so its bulk controls must keep moving the catalog even while the page is
+// filtered: the page's view folds are not the panel's tree.
+func TestHostsPanelBulkControlsKeepTheCatalogWhenThePageIsFiltered(t *testing.T) {
+	state := nestedHostGroupState(t)
+	state.hostSearchType = connectionSSH
+	state.syncVisible()
+	state.setHostsPanelGroupsExpanded(false)
+	for _, group := range state.hostGroups {
+		if group.Expanded {
+			t.Fatalf("the panel's collapse left %q open in the catalog", group.Name)
+		}
+	}
+	if len(state.hostSearchGroups.folded) != 0 {
+		t.Fatal("the panel's collapse folded the page's filtered view")
+	}
+}
+
+// Collapse all folds every group a protocol filter lists, and the hosts filed
+// under no folder are a group there like any other: the single disclosure folds
+// it, so the bulk control must too, or the control never finishes its job.
+func TestBulkCollapseUnderAProtocolFilterFoldsTheUnnamedGroup(t *testing.T) {
+	state := nestedHostGroupState(t)
+	state.hosts[0].Group = ""
+	state.hostDataChanged()
+	state.hostSearchType = connectionSSH
+	state.syncVisible()
+	state.Click(groupToolbarHit("collapse-all"))
+	if !state.hostSearchGroups.folded[""] {
+		t.Fatal("the hosts filed under no folder stayed open")
+	}
+}
+
+// A group the protocol filter leaves out has no row to fold, so once every
+// listed group is folded collapse-all has nothing left to do and must say so.
+func TestBulkCollapseUnderAProtocolFilterIgnoresGroupsTheFilterLeavesOut(t *testing.T) {
+	state := nestedHostGroupState(t)
+	state.hosts[2].Protocol = protocolRDP
+	state.hostDataChanged()
+	state.hostSearchType = connectionSSH
+	state.syncVisible()
+	if _, collapse := state.hostGroupsExpansionActions(); !collapse {
+		t.Fatal("collapse all is off while the filtered groups are open")
+	}
+	state.Click(groupToolbarHit("collapse-all"))
+	if expand, collapse := state.hostGroupsExpansionActions(); collapse || !expand {
+		t.Fatalf("after folding every listed group, expand=%v collapse=%v, want expand only", expand, collapse)
 	}
 }

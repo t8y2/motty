@@ -41,6 +41,9 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 				script = detailsCommandDarwin
 			}
 			script = selectedDetails(script, darwin, m)
+			if m&CPU == 0 && (strings.Contains(script, "/proc/cpuinfo") || strings.Contains(script, "hw.physicalcpu")) {
+				t.Fatalf("selection %d still polls physical CPU details", m)
+			}
 			if m&Disks == 0 && strings.Contains(script, "df -Pk") {
 				t.Fatalf("selection %d still polls filesystems", m)
 			}
@@ -48,9 +51,25 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 				t.Fatalf("selection %d still polls network details", m)
 			}
 		}
+		if m&CPU == 0 && (strings.Contains(windows, "Query 'Win32_Processor'") || strings.Contains(windows, "NumberOfLogicalProcessors")) {
+			t.Fatalf("selection %d still polls Windows CPU details", m)
+		}
+		if m&CPU != 0 && !strings.Contains(windows, "Query 'Win32_Processor'") {
+			t.Fatalf("selection %d lost Windows physical CPU collection", m)
+		}
 		if m&Disks == 0 && strings.Contains(windows, "Query 'Win32_LogicalDisk'") {
 			t.Fatalf("selection %d still polls Windows disks", m)
 		}
+	}
+}
+
+func TestFilterDetailsClearsOnlyUnselectedCPU(t *testing.T) {
+	details := Details{CPUCount: 16, CPUPhysicalCount: 8, Load: [3]float64{1, 2, 3}}
+	if got := Memory.FilterDetails(details); got.CPUCount != 0 || got.CPUPhysicalCount != 0 || got.Load != [3]float64{} || !got.LoadUnavailable {
+		t.Fatalf("disabled CPU details leaked: %+v", got)
+	}
+	if got := CPU.FilterDetails(details); got.CPUCount != 16 || got.CPUPhysicalCount != 8 || got.Load != details.Load || got.LoadUnavailable {
+		t.Fatalf("selected CPU details lost: %+v", got)
 	}
 }
 

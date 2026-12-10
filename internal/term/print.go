@@ -40,6 +40,9 @@ func (t *Terminal) printASCII(run []byte) {
 		*c = cell
 		l.setHyperlink(x, t.pen.hyperlink)
 		l.version++
+		if b != ' ' {
+			t.noteInputText(x+1, true)
+		}
 		if x+1 >= t.cols {
 			t.pend = t.modes.Autowrap
 		} else {
@@ -71,6 +74,14 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 	}
 	t.repairWide(l, t.cx-1)
 	t.repairWide(l, end)
+	if !t.inputSawText && t.promptActive && t.inputStartSet && !t.onAlt {
+		for _, value := range run {
+			if value != ' ' {
+				t.noteInputText(end, true)
+				break
+			}
+		}
+	}
 	t.advance(l, end, rune(run[len(run)-1]))
 	return true
 }
@@ -153,6 +164,14 @@ func (t *Terminal) fillRun(runes []rune) int {
 	t.repairWide(l, to)
 	t.notePromptWrite()
 	t.stamp(l)
+	if !t.inputSawText && t.promptActive && t.inputStartSet && !t.onAlt {
+		for i := 0; i < n; i++ {
+			if runes[i] != ' ' {
+				t.noteInputText(to, true)
+				break
+			}
+		}
+	}
 	t.advance(l, to, runes[n-1])
 	return n
 }
@@ -233,6 +252,7 @@ func (t *Terminal) print(r rune) {
 	}
 	l.setHyperlinkRange(x, x+w, t.pen.hyperlink)
 	l.version++
+	t.noteInputText(x+w, r != ' ')
 	if x+w >= t.cols {
 		t.cx = t.cols - 1
 		t.pend = t.modes.Autowrap

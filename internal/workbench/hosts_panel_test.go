@@ -162,6 +162,83 @@ func TestHostsPanelGroupSelectionIncludesCollapsedDescendantsAndRespectsNewFilte
 	}
 }
 
+func TestHostsPanelGroupSelectionRespectsActiveSearchAndProtocolFilters(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hosts = []Host{
+		{ID: 1, CatalogID: "a", Label: "alpha", Address: "alpha.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod"},
+		{ID: 2, CatalogID: "b", Label: "beta", Address: "beta.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod"},
+		{ID: 3, CatalogID: "c", Label: "db-ssh", Address: "db-ssh.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod/db"},
+		{ID: 4, CatalogID: "d", Label: "db-rdp", Address: "db-rdp.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod/db"},
+		{ID: 5, CatalogID: "e", Label: "gamma", Address: "gamma.invalid", Port: 22, User: "ops", Protocol: protocolSSH},
+	}
+	for index := range state.hosts {
+		state.hosts[index].finish()
+	}
+	state.hostGroups = append(state.hostGroups, hostGroup{Name: "empty", Explicit: true, Expanded: true})
+	state.refreshHostGroups()
+
+	// Pre-existing protocol filter with a collapsed subgroup: selects matching SSH descendants
+	// (subgroups first in panel tree order) and excludes filtered-out RDP hosts.
+	state.hostsPanel.kind = connectionSSH
+	state.rebuildHostsPanelRows()
+	if idx := state.hostGroupIndex("prod/db"); idx >= 0 {
+		state.toggleHostsPanelGroup(idx)
+		state.rebuildHostsPanelRows()
+	}
+	if _, visible := hostsPanelRowOf(state, "db-ssh"); visible {
+		t.Fatal("expected prod/db subgroup to be collapsed under active protocol filter")
+	}
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("group selection under SSH filter chose %v, want [3 1]", got)
+	}
+
+	// Pre-existing text search: selects only matching hosts in the group and excludes non-matching hosts.
+	state.hostsPanel.kind = connectionAll
+	state.hostsPanel.search.SetText("alpha")
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1}) {
+		t.Fatalf("group selection under text search chose %v, want [1]", got)
+	}
+
+	// Group selection on a collapsed group followed by a protocol filter change
+	// prunes non-matching protocols while preserving matching collapsed descendants.
+	state.hostsPanel.search.SetText("")
+	state.hostsPanel.kind = connectionAll
+	state.rebuildHostsPanelRows()
+	state.toggleHostGroup(state.hostGroupIndex("prod"))
+	state.toggleHostGroup(state.hostGroupIndex("prod/db"))
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 4, 1, 2}) {
+		t.Fatalf("unfiltered collapsed group selection chose %v, want [3 4 1 2]", got)
+	}
+	state.hostsPanel.kind = connectionSSH
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("switching to SSH filter on collapsed group kept %v, want [3 1]", got)
+	}
+
+	// Explicit group with zero matching hosts disables SelectDescendants and clears batch selection.
+	if state.hostsPanelGroupHasMatches("empty") {
+		t.Fatal("empty explicit group unexpectedly reported matching hosts")
+	}
+	state.openHostGroupActions("empty", gfx.Point{X: 40, Y: 40})
+	state.groupActions.fromPanel = true
+	canvas, _ := paintAt(state, panelWide)
+	item, ok := menuHit(canvas, state, hitGroupSelectDescendants)
+	if !ok || !item.Disabled {
+		t.Fatalf("SelectDescendants on empty group: ok=%v disabled=%v, want present and disabled", ok, item.Disabled)
+	}
+	state.selectHostsPanelGroup("empty")
+	if len(state.hostsPanel.batch.ids) != 0 || state.hostsPanel.batch.includesHidden {
+		t.Fatalf("selecting empty group left batch=%+v, want empty", state.hostsPanel.batch)
+	}
+}
+
 func TestHostsPanelBatchActionsUseOnlyTheSidebarSelection(t *testing.T) {
 	state := hostsPanelFixture(t)
 	state.hostSelections = []uint32{3}
@@ -210,6 +287,98 @@ func TestHostsPanelBatchEditChangesOnlyCheckedFieldsAndSkipsIncompatibleHosts(t 
 	}
 	if !strings.Contains(state.status, "beta") {
 		t.Fatalf("failure feedback did not name beta: %s", state.status)
+	}
+}
+
+// The batch dialog is the one host form's choice for several hosts: a saved
+// password and a key are picked from what is saved, not typed by name, and the
+// tags offer the inventory. Its key row must not borrow the trust checkbox's
+// label.
+func TestHostsPanelBatchEditChoosesSavedPasswordsKeysAndTags(t *testing.T) {
+	state := hostsPanelFixture(t)
+	entry := addCredential(t, state, "Internal", "pw")
+	state.identities = []identityRecord{{ID: 1, Path: "/keys/deploy", Name: "deploy", Fingerprint: "SHA256:deploy"}}
+	state.modal, state.activeSection = modalNone, sectionHosts
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	canvas, _ := paintAt(state, panelWide)
+	for _, label := range []string{state.messages.Credentials.FieldSource, state.messages.FieldIdentity, state.messages.FieldTagsPlaceholder} {
+		if !canvasHasText(canvas, label) {
+			t.Fatalf("the batch dialog does not offer %q", label)
+		}
+	}
+	if canvasHasText(canvas, state.messages.HostKeyTitle) {
+		t.Fatal("the key row is labelled as the trust checkbox")
+	}
+
+	form := &state.form
+	form.selectedFields[batchCredential] = true
+	form.batch.credential = entry.ID
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Credential != entry.ID {
+			t.Fatalf("host %d kept password source %q, want %q", id, host.Credential, entry.ID)
+		}
+	}
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchKey] = true
+	form.batch.identity = "SHA256:deploy"
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Auth != authPrivateKey || host.Identity != "SHA256:deploy" {
+			t.Fatalf("host %d authentication = %d %q", id, host.Auth, host.Identity)
+		}
+	}
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchTags] = true
+	form.batch.tags.SetValues([]string{"production"})
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Tags != "production" {
+			t.Fatalf("host %d tags = %q", id, host.Tags)
+		}
+	}
+
+	// A list typed into the query but not confirmed with Enter is still saved.
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchTags] = true
+	form.batch.tags.Query.Insert("staging, canary")
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Tags != "staging, canary" {
+			t.Fatalf("host %d tags = %q", id, host.Tags)
+		}
+	}
+}
+
+func TestTheHostsPageEditsEveryCheckedHostTogether(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.activeSection = sectionHosts
+	state.hostsPanel.open = false
+	state.modal = modalNone
+	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
+	state.Click(hitHostCheckList.At(int(state.hosts[1].ID)))
+	canvas, _ := paintAt(state, panelWide)
+	hit, ok := hitByID(canvas, hitEditHost)
+	if !ok || hit.Disabled {
+		t.Fatalf("Edit with two hosts checked = %+v found=%v", hit, ok)
+	}
+	state.Click(hitEditHost)
+	if state.modal != modalForm || !state.form.batchEdit || state.form.title != state.messages.HostsPanel.EditSelected {
+		t.Fatalf("Edit opened modal %v (batch %v), want the batch dialog", state.modal, state.form.batchEdit)
 	}
 }
 
@@ -420,5 +589,24 @@ func TestHostsPanelConnectReusesWhenEnabled(t *testing.T) {
 	}
 	if state.activeSessionID != firstID {
 		t.Fatalf("second connect: active session=%d, want %d", state.activeSessionID, firstID)
+	}
+}
+
+func TestNormalizeHostGroupPathKeepsNormalPathsWithoutAllocating(t *testing.T) {
+	for path, want := range map[string]string{
+		"":                  "",
+		"prod":              "prod",
+		" prod ":            "prod",
+		"prod/db":           "prod/db",
+		"prod / db":         "prod/db",
+		"/prod//db/":        "prod/db",
+		"prod/db/replica-1": "prod/db/replica-1",
+	} {
+		if got := normalizeHostGroupPath(path); got != want {
+			t.Errorf("normalizeHostGroupPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = normalizeHostGroupPath("prod/db/replica-1") }); allocs != 0 {
+		t.Fatalf("normalizing an already normal nested path allocated %v times", allocs)
 	}
 }

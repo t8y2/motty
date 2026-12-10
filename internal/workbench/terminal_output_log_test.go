@@ -36,7 +36,7 @@ func TestOutputLogStripperKeepsTextAndDropsSequences(t *testing.T) {
 			var strip outputLogStripper
 			var out []byte
 			for _, chunk := range test.input {
-				out = strip.append(out, []byte(chunk))
+				out = strip.append(out, []byte(chunk), nil)
 			}
 			if got := string(out); got != test.want {
 				t.Fatalf("strip(%q) = %q, want %q", strings.Join(test.input, "+"), got, test.want)
@@ -82,6 +82,65 @@ func TestTerminalOutputLogWritesStrippedOutputToTheChosenFile(t *testing.T) {
 	requirePrivateFile(t, path)
 }
 
+func TestTerminalOutputLogTimestampsFollowVisibleLines(t *testing.T) {
+	const first = "[2026-10-31 15:04:05.123] "
+	const second = "[2026-10-31 15:04:06.123] "
+	const rest = "设备\r\n" + second + "\n" + second + "two\r" + second + "last"
+	for _, test := range []struct{ name, format, existing, lead, want string }{
+		{"milliseconds", "milliseconds", "", "", first + rest},
+		{"existing partial line", "milliseconds", "old", "", "old" + rest},
+		{"existing carriage return", "milliseconds", "old\r", "\n", "old\r\n" + first + rest},
+		{"seconds", "seconds", "old\n", "", "old\n[2026-10-31 15:04:05] 设备\r\n[2026-10-31 15:04:06] \n[2026-10-31 15:04:06] two\r[2026-10-31 15:04:06] last"},
+		{"default", "", "old", "", "old设备\r\n\ntwo\rlast"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Second
+			state, _, shell := liveRecordingSession(t, &now)
+			saved := state.snapshot()
+			saved.OutputLogTimestamp = test.format
+			state.restoreShared(saved)
+			wall := time.Date(2026, 10, 31, 15, 4, 5, 123000000, time.Local)
+			state.options.WallNow = func() time.Time { return wall }
+			path := filepath.Join(t.TempDir(), "session.log")
+			if test.existing != "" {
+				if err := os.WriteFile(path, []byte(test.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+			session := &state.sessions[0]
+			state.toggleTerminalOutputLog(session)
+			for _, chunk := range []string{test.lead + "\x1b[3", "1m设", "备\r\x1b[0m"} {
+				shell.say(chunk)
+				state.Wake()
+			}
+			wall = wall.Add(time.Second)
+			shell.say("\n\ntwo\rlast")
+			state.Wake()
+			state.toggleTerminalOutputLog(session)
+			if got, err := os.ReadFile(path); err != nil || string(got) != test.want {
+				t.Fatalf("log = %q, %v; want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestTerminalOutputLogTimestampSettingPersists(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	clickSettingsChoiceInRow(t, state, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogMilliseconds)
+	restored := newTestState(t, options)
+	if got := restored.outputLogTimestamp; got != outputLogTimeMilliseconds {
+		t.Fatalf("restored timestamp precision = %q, want milliseconds", got)
+	}
+	restored.restoreSettingsDefaults(settingsTerminal)
+	if got := restored.outputLogTimestamp; got != outputLogTimeOff {
+		t.Fatalf("timestamp precision after restoring defaults = %q, want off", got)
+	}
+}
+
 func TestTerminalOutputLogAppendsToAnExistingFile(t *testing.T) {
 	now := time.Second
 	state, _, shell := liveRecordingSession(t, &now)
@@ -122,6 +181,7 @@ func TestTerminalOutputLogStopsWhenTheShellEnds(t *testing.T) {
 	now := time.Second
 	state, _, shell := liveRecordingSession(t, &now)
 	session := &state.sessions[0]
+	state.closeOnEnd = closeOnEndKeep // the log stopping, not the close, is what is tested
 	path := filepath.Join(t.TempDir(), "session.log")
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
 	state.toggleTerminalOutputLog(session)

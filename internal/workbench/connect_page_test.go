@@ -232,7 +232,7 @@ func TestAFailedConnectionOffersAnotherTryAndTheLog(t *testing.T) {
 	// The log is the terminal's screen, with the way back in its info bar.
 	state.Click(hitConnLog)
 	canvas, texts = paintedTexts(state)
-	if _, ok := hitByID(canvas, terminalHit(state, 0)); !ok || !contains(texts, "Press Enter to connect again.") {
+	if _, ok := hitByID(canvas, terminalHit(state, 0)); !ok || !contains(texts, state.reconnectHint()) {
 		t.Fatalf("the log is not up: %q", texts)
 	}
 	if _, ok := hitByID(canvas, hitConnProgress); !ok {

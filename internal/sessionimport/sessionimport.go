@@ -642,9 +642,16 @@ func registryValue(line string) (key, value string, ok bool) {
 
 // ---- Xshell ----
 
-// ParseXshell reads an Xshell session file (.xsh), or an exported archive of
-// them (.xts), whose folders become groups.
+// ParseXshell reads an Xshell session file (.xsh), an exported archive of them
+// (.xts), or a Sessions folder whose subfolders become groups.
 func ParseXshell(path string) (Result, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Result{}, err
+	}
+	if info.IsDir() {
+		return parseXshellFolder(path)
+	}
 	if strings.EqualFold(filepath.Ext(path), ".xts") {
 		return parseXshellArchive(path)
 	}
@@ -761,6 +768,94 @@ func parseXshellArchive(path string) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// parseXshellFolder reads the .xsh files under an Xshell Sessions folder,
+// descending into its subfolders. Each folder becomes a group, the same way the
+// folders inside an .xts export do, so the imported hosts keep the tree the user
+// saved them in. Only .xsh files are read; other files, such as the .xts archive
+// Xshell also exports, are chosen through the file picker instead.
+func parseXshellFolder(root string) (Result, error) {
+	var (
+		result    Result
+		files     int
+		totalSize uint64
+		shortened bool
+	)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				return err
+			}
+			result.warn("%s: %v", filepath.Base(path), err)
+			return nil
+		}
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".xsh") {
+			return nil
+		}
+		if len(result.Entries) >= MaxEntries {
+			result.warn("%s: more than %d sessions; the rest were not read", filepath.Base(root), MaxEntries)
+			return filepath.SkipAll
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			totalSize += uint64(info.Size())
+			if totalSize > maxArchiveSize {
+				result.warn("%s: too large; the rest of the folder was not read", filepath.Base(root))
+				return filepath.SkipAll
+			}
+		}
+		relative, relativeErr := filepath.Rel(root, path)
+		if relativeErr != nil {
+			relative = entry.Name()
+		}
+		relative = filepath.ToSlash(relative)
+		group, cut := xshellGroup(filepath.ToSlash(filepath.Dir(relative)))
+		shortened = shortened || cut
+		text, readErr := readFile(path)
+		if readErr != nil {
+			result.warn("%s: %v", relative, readErr)
+			return nil
+		}
+		files++
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		if err := parseXshellSession(&result, text, name, group, relative); err != nil {
+			result.warn("%s: %v", relative, err)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return result, walkErr
+	}
+	if files == 0 {
+		return result, errors.New("not an Xshell Sessions folder: it holds no .xsh session files")
+	}
+	if shortened {
+		result.warn("%s: folders nested more than %d levels deep were shortened", filepath.Base(root), maxGroupDepth)
+	}
+	return result, nil
+}
+
+// xshellGroup turns the folders between the chosen root and a session file into
+// the "/" path the other imports use. The root itself is not a group.
+func xshellGroup(relativeDir string) (string, bool) {
+	if relativeDir == "" || relativeDir == "." {
+		return "", false
+	}
+	folders := strings.Split(relativeDir, "/")
+	titles := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		if folder = clean(folder, maxNameLength); folder != "" {
+			titles = append(titles, folder)
+		}
+	}
+	cut := len(titles) > maxGroupDepth
+	if cut {
+		titles = titles[len(titles)-maxGroupDepth:]
+	}
+	return strings.Join(titles, "/"), cut
 }
 
 // ---- MobaXterm ----

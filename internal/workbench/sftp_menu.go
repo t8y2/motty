@@ -212,8 +212,8 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 	}
 	if !local && count > 0 {
-		if one && !selected.IsDir() {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy})
+		if view.sftpFolder.selectedFilesOnly() {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
 		}
 		rows.separate()
 		if one {
@@ -228,7 +228,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuExtract, Label: messages.Tools.Extract, Icon: icon(iconArchive), Disabled: busy})
 		}
 		if state.canCompressSFTP(session, view) {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy || view.extracting})
 		}
 		rows.separate()
 	}
@@ -240,6 +240,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 		if localChmodEnabled() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuChmod, Label: messages.SFTPPermissions, Icon: icon(iconLock), Disabled: busy})
+		}
+		if state.canCompressSFTP(session, view) {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
 		}
 		rows.separate()
 	}
@@ -285,6 +288,15 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuSudo, Label: label, Icon: icon(iconLock)})
 	}
 
+	if view.extracting {
+		protected := view.compressionProtectsSelection(local)
+		for index := range rows.count {
+			item := &rows.entries[index].item
+			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
+				item.Disabled = true
+			}
+		}
+	}
 	return rows
 }
 

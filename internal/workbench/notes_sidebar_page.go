@@ -48,7 +48,7 @@ func (s *State) declareNoteSidebar(c ui.C) {
 	column.Children(func() {
 		s.declareNoteSidebarColumn(c, n, b, b.Width)
 	})
-	s.declareDockDivider(c, sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度"), placement.Divider, gfx.Point{}, true)
+	s.declareDockPlacement(c, sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度"), placement)
 	if focus := n.view.focus; !focus.IsZero() {
 		// A one-shot request: the terminal beside the panel asks for the keyboard
 		// on every paint, and a repeated request would take the title's back.

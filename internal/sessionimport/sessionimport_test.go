@@ -129,6 +129,49 @@ func TestXshellSessionFilesAndArchives(t *testing.T) {
 	}
 }
 
+// A Sessions folder is read all the way down: every .xsh under it becomes a
+// host and each subfolder becomes a group, so a tree the user organised in
+// Xshell survives the import. Non-.xsh files in the tree are ignored.
+func TestXshellFolderRecursesAndKeepsGroups(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"root.xsh":        "[CONNECTION]\r\nHost=root.example.test\r\nProtocol=SSH\r\n",
+		"目录A/a.xsh":       "[CONNECTION]\r\nHost=a.example.test\r\nProtocol=SSH\r\n",
+		"目录A/子目录B/b1.xsh": "[CONNECTION]\r\nHost=b1.example.test\r\nProtocol=SSH\r\n",
+		"目录A/子目录B/b2.xsh": "[CONNECTION]\r\nHost=b2.example.test\r\nProtocol=TELNET\r\n",
+		"目录A/notes.txt":   "ignore me",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := ParseXshell(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 4 {
+		t.Fatalf("entries = %+v, warnings %v", result.Entries, result.Warnings)
+	}
+	groups := map[string]string{}
+	for _, entry := range result.Entries {
+		groups[entry.Name] = entry.Group
+	}
+	for name, group := range map[string]string{
+		"root": "", "a": "目录A", "b1": "目录A/子目录B", "b2": "目录A/子目录B",
+	} {
+		if groups[name] != group {
+			t.Fatalf("%s group = %q, want %q (all %v)", name, groups[name], group, groups)
+		}
+	}
+	if _, err := ParseXshell(t.TempDir()); err == nil {
+		t.Fatal("a folder with no .xsh files was accepted")
+	}
+}
+
 func TestXshellArchiveReadsLegacyChineseMemberNames(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "sessions.xts")
 	file, err := os.Create(archive)

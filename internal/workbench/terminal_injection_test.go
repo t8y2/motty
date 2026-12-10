@@ -416,8 +416,8 @@ func TestInjectionFailsFastOnNushellParseError(t *testing.T) {
 	if rest, applied := state.applyInjection(session, []byte("Error: nu::parser::parse_mismatch\r\n")); applied || len(rest) != 0 {
 		t.Fatalf("unexpected release on nushell error: rest=%q applied=%v", rest, applied)
 	}
-	if !t0.injection.nushellDetected || shell.kind != shellkind.Nushell {
-		t.Fatalf("detected=%v kind=%v, want nushell detected and recorded", t0.injection.nushellDetected, shell.kind)
+	if t0.injection.rejectedShell != shellkind.Nushell || shell.kind != shellkind.Nushell {
+		t.Fatalf("rejected=%v kind=%v, want nushell detected and recorded", t0.injection.rejectedShell, shell.kind)
 	}
 	if rest, applied := state.applyInjection(session, []byte("  × Expected keyword\r\n~/project> ")); applied || len(rest) != 0 {
 		t.Fatalf("follow-up error chunk was released: rest=%q applied=%v", rest, applied)
@@ -438,5 +438,58 @@ func TestInjectionFailsFastOnNushellParseError(t *testing.T) {
 	}
 	if text := screen.Text(); strings.Contains(text, "nu::parser::") || strings.Contains(text, "Expected keyword") {
 		t.Fatalf("nushell parse error leaked to screen:\n%s", text)
+	}
+}
+
+// When fish starts from a POSIX login profile ("exec fish" in .bashrc or
+// .profile), the non-interactive SSH probe reports POSIX, so the POSIX
+// activation line is typed into fish and rejected with a parse error. The first
+// error reveals fish so injection keeps the error off the screen and settles
+// after injectionQuiet instead of waiting injectionTimeout.
+func TestInjectionFailsFastOnFishParseError(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("user@host ~> "))
+	t0 := &terminal{screen: screen, folderToken: "fish-token", integrated: true}
+	shell := &setKindShell{fakeShell: &fakeShell{}}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:   injectionSuppressing,
+		token:   "fish-token",
+		marker:  sshconn.IntegrationReadyMarker("fish-token"),
+		echoTag: sshconn.IntegrationEchoTag("fish-token"),
+		probe:   shellProbe{path: "/bin/bash", kind: shellkind.POSIX},
+		started: state.now(),
+	}
+	if !t0.writeShellInput([]byte("pwd\r")) {
+		t.Fatal("input typed during injection was refused")
+	}
+
+	fishError := []byte("fish: Unsupported use of '='. In fish, please use 'set _motty_hist_on '.\r\n" +
+		" _motty_hist_on=; if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi\r\n" +
+		" ^~~~~~~~~~~~~~^\r\n")
+	if rest, applied := state.applyInjection(session, fishError); applied || len(rest) != 0 {
+		t.Fatalf("unexpected release on fish error: rest=%q applied=%v", rest, applied)
+	}
+	if t0.injection.rejectedShell != shellkind.Fish || shell.kind != shellkind.Fish {
+		t.Fatalf("rejected=%v kind=%v, want fish detected and recorded", t0.injection.rejectedShell, shell.kind)
+	}
+
+	// Still suppressing just before injectionQuiet, then settles cleanly at injectionQuiet.
+	state.advanceInjection(session, t0.injection.lastOutput+injectionQuiet-time.Millisecond)
+	if t0.injection.phase != injectionSuppressing {
+		t.Fatalf("settled early at phase %v", t0.injection.phase)
+	}
+	state.advanceInjection(session, t0.injection.lastOutput+injectionQuiet)
+	if t0.injection.phase != injectionFailed || t0.integrated || len(t0.injection.echoTag) != 0 {
+		t.Fatalf("phase=%v integrated=%v echoTag=%q, want failed unintegrated with cleared tag",
+			t0.injection.phase, t0.integrated, t0.injection.echoTag)
+	}
+	if got := string(shell.input); got != "pwd\r" {
+		t.Fatalf("queued input = %q, want pwd\\r released on settle", got)
+	}
+	if text := screen.Text(); strings.Contains(text, "Unsupported use of '='") || strings.Contains(text, "_motty_hist_on") {
+		t.Fatalf("fish parse error leaked to screen:\n%s", text)
 	}
 }

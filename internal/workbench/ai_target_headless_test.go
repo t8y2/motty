@@ -88,8 +88,9 @@ func TestAITargetComposerNativeLayoutAtDisplayScales(t *testing.T) {
 				click(hitAITarget)
 				must(view.Rest())
 				option := find(hitAITargets.At(int(state.sessions[0].ID)))
-				if option.Label != state.sessions[0].Title || option.Bounds.X+option.Bounds.Width > size.Width {
-					t.Fatalf("menu name/placement = %+v", option)
+				wantLabel := sessionHandle(state.sessions[0].ID) + ":" + state.sessions[0].Title
+				if option.Label != wantLabel || option.Bounds.X+option.Bounds.Width > size.Width {
+					t.Fatalf("menu name/placement = %+v, want label %q", option, wantLabel)
 				}
 				click(option.ID)
 				must(view.Rest())

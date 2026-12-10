@@ -360,6 +360,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		MinHeight:      fileWindowMinHeight,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: standaloneTitlebarHeight,
+		WindowControls: m.windowControlsStyle,
 		ClearColor:     windowClearColor(m.ownerTheme()),
 		Tree:           Tree(),
 		Paint:          m.paint,
@@ -482,6 +483,31 @@ func (m *fileWindowManager) declareWindow(c ui.C) {
 		return
 	}
 	d.declareEditWindow(c)
+}
+
+// windowControlsStyle styles the window buttons Viva draws at the trailing end
+// of the strip on Windows and Linux. The window reads it at every paint, so the
+// buttons follow the owner's palette and language as the appearance changes
+// instead of keeping the look the window was opened with.
+func (m *fileWindowManager) windowControlsStyle() app.WindowControlsStyle {
+	if owner := m.pageOwner(); owner != nil {
+		return owner.WindowControlsStyle()
+	}
+	return app.WindowControlsStyle{}
+}
+
+// invalidate repaints the window the documents share and every window a
+// document opened for itself, so a look or language change shows in them
+// without waiting for something else to repaint them.
+func (m *fileWindowManager) invalidate() {
+	if m.window != nil {
+		m.window.Invalidate()
+	}
+	for _, d := range m.documents {
+		if d != nil {
+			d.invalidateWindows()
+		}
+	}
 }
 
 // pageTheme is the theme the shared page paints with: the active document's

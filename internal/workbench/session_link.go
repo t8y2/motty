@@ -177,7 +177,7 @@ func (state *State) disconnect(session *Session) {
 	if session.term.told < toldEnded {
 		state.tell(session, toldEnded, sshconn.Status{Phase: sshconn.PhaseClosed})
 		if session.containerCommand == "" {
-			session.term.say(sgrMuted, state.messages.SessionReconnectHint)
+			session.term.say(sgrMuted, state.reconnectHint())
 		}
 	}
 	state.describe(session)

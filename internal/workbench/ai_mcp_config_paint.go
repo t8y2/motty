@@ -13,7 +13,7 @@ import (
 func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, control func()) {
 	page.separator()
 	c := page.c
-	if page.width >= 500 {
+	if page.width >= 570 {
 		row := ui.Row(c).FillWidth().MinHeight(settingsRowHeight).Pad(18).Gap(24).Items(ui.Center)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {

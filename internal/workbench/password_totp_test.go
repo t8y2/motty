@@ -315,6 +315,35 @@ func TestSharedCredentialAndSplitUseFreshCodesForCombinedPrompts(t *testing.T) {
 	}
 }
 
+func TestInheritedPasswordSurvivesJumpHostPrompt(t *testing.T) {
+	state, _ := otpState(t)
+	host := Host{Label: "Desktop", Address: "desktop.example.com", User: "alice", Protocol: protocolRDP}
+	target := sshconn.Endpoint{Host: host.Address, Port: 3389, User: host.User}
+	jump := sshconn.Endpoint{Host: "jump.example.com", Port: 22, User: "bob"}
+	conn := &fakeConn{}
+	session := &Session{
+		host: host, endpoint: target, role: sshconn.EndpointTarget, conn: conn,
+		phase: sshconn.PhasePasswordPrompt, attempt: 1,
+		questions: []sshconn.Question{{Text: "Password:", Secret: true}},
+	}
+	session.inheritedPasswordName = state.passwordName(session)
+	session.inheritedPassword = "desktop-password"
+	session.endpoint, session.role = jump, sshconn.EndpointProxyJump
+	if err := state.secrets.vault.Set(state.passwordName(session), "jump-password"); err != nil {
+		t.Fatal(err)
+	}
+	if state.autofill(session) != autofillSent || len(conn.passwords) != 1 || conn.passwords[0] != "jump-password" {
+		t.Fatal("the gateway did not receive its own saved password")
+	}
+	session.endpoint, session.role = target, sshconn.EndpointTarget
+	if state.autofill(session) != autofillSent || len(conn.passwords) != 2 || conn.passwords[1] != "desktop-password" {
+		t.Fatal("the target did not receive the inherited password after the gateway")
+	}
+	if session.inheritedPassword != "" {
+		t.Fatal("the target password remained available after being submitted")
+	}
+}
+
 func TestPasswordAndCodePromptWording(t *testing.T) {
 	for _, tc := range []struct {
 		wording                          string
