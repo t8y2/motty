@@ -150,6 +150,69 @@ func TestCommandsQuoteNames(t *testing.T) {
 	}
 }
 
+// Older tmux versions (< 2.1, such as tmux 1.8 on RHEL/CentOS 7) do not
+// support the '=' exact-match target prefix and fail with "session not found: =<name>".
+func TestTmuxTargetMatchesVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands run on a POSIX remote shell")
+	}
+	for _, tc := range []struct {
+		version   string
+		wantExact bool
+	}{
+		{"tmux 0.9", false},
+		{"tmux 1.6", false},
+		{"tmux 1.8", false},
+		{"tmux 1.9a", false},
+		{"tmux 2.0", false},
+		{"tmux 2.0a", false},
+		{"tmux 2.1", true},
+		{"tmux 2.9a", true},
+		{"tmux 3.0a", true},
+		{"tmux 3.4", true},
+		{"tmux next-3.6", true},
+		{"tmux master", true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			bin := t.TempDir()
+			body := "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then\n  printf '%s\\n' " + quote(tc.version) + "\n  exit 0\nfi\nprintf '<%s>' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"1", `it's "$(touch pwned)"; x`} {
+				target := name
+				if tc.wantExact {
+					target = "=" + name
+				}
+				for _, sub := range []struct {
+					label   string
+					command string
+					want    string
+				}{
+					{"attach", Tmux.AttachCommand(name), "<attach-session><-t><" + target + ">"},
+					{"end", Tmux.EndCommand(Session{Name: name}), "<kill-session><-t><" + target + ">"},
+					{"rename", Tmux.RenameCommand(name, "next"), "<rename-session><-t><" + target + "><next>"},
+				} {
+					dir := t.TempDir()
+					cmd := exec.Command("sh", "-c", sub.command)
+					cmd.Dir = dir
+					cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s (%s): %v\n%s", sub.label, name, err, out)
+					}
+					if string(out) != sub.want {
+						t.Errorf("%s (%s): arguments = %q, want %q", sub.label, name, out, sub.want)
+					}
+					if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+						t.Errorf("%s (%s): the name ran as shell syntax: %v", sub.label, name, entries)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSessionCapabilities(t *testing.T) {
 	if !Tmux.CanRename(Session{}) || Herdr.CanRename(Session{}) || Zellij.CanRename(Session{Exited: true}) || !Zellij.CanRename(Session{}) {
 		t.Fatal("rename capabilities do not match the programs")
@@ -184,6 +247,8 @@ func TestListCommandTellsAnEmptyListFromAFailedOne(t *testing.T) {
 		{"zellij with no sessions", Zellij, "echo 'No active zellij sessions found.' >&2; exit 1", 0, true, ""},
 		{"zellij that prints no sessions on its output", Zellij, "echo 'No active zellij sessions found.'; exit 1", 0, true, ""},
 		{"zellij without --no-formatting", Zellij, "case \"$*\" in *--no-formatting*) echo \"error: unexpected argument '--no-formatting' found\" >&2; exit 2;; esac; echo dev", 1, true, ""},
+		{"zellij before clap 4 without --no-formatting", Zellij, "case \"$*\" in *--no-formatting*) echo \"error: Found argument '--no-formatting' which wasn't expected, or isn't valid in this context\" >&2; exit 1;; esac; echo dev", 1, true, ""},
+		{"zellij that lists and then fails", Zellij, "echo dev; echo 'Error: a session could not be read' >&2; exit 1", 1, false, "Error: a session could not be read"},
 		{"zellij failing", Zellij, "echo 'Error occurred: Permission denied' >&2; exit 1", 0, false, "Error occurred: Permission denied"},
 		{"herdr with no sessions", Herdr, "echo '[]'", 0, true, ""},
 		{"herdr failing", Herdr, "echo 'herdr: server not reachable' >&2; exit 1", 0, false, "herdr: server not reachable"},

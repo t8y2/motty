@@ -91,3 +91,26 @@ func TestJMSHandlerSettingHiddenWhenThePlatformCannotTell(t *testing.T) {
 		t.Fatalf("a switch was shown on a platform that cannot report the handler: %q", texts)
 	}
 }
+
+// The settings search offers the switch only where General draws it: a result
+// for a row the page hides would scroll to nothing.
+func TestJMSHandlerSearchFollowsTheSwitch(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		_, options := newWorld(t)
+		options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) {
+			if !supported {
+				return app.SchemeRoute{}, app.ErrUnsupported
+			}
+			return app.SchemeRoute{ThisApp: true}, nil
+		}
+		state := newTestState(t, options)
+		searchSettings(t, state, "jumpserver")
+		found := false
+		for _, result := range state.settings.results[:state.settings.count] {
+			found = found || result.label == state.messages.Tools.GeneralJMSHandler
+		}
+		if found != supported {
+			t.Errorf("platform reports the handler=%v: the search offers the switch=%v", supported, found)
+		}
+	}
+}
