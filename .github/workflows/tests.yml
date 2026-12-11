@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 314cc117e50a397f39c98cc589fe9bcdbf049e0c
+  VIVA_REF: 100a0037b153ecc0f7bc6cab1434f6a4ba5fb57c
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -246,7 +246,11 @@ jobs:
         if: matrix.shard == 0
         working-directory: motty
         run: go test ./internal/workbench -run '^Test(IconColor|ChinaRed|LogoColor)' -count=1 -timeout 3m
+      # The shell is bash for its pipefail: a testslice that cannot list the
+      # tests, as when the package does not build, fails the step instead of
+      # handing the loop nothing to run.
       - name: Test the workbench
+        shell: bash
         working-directory: motty
         env:
           SHARD: ${{ matrix.shard }}
