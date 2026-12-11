@@ -121,7 +121,14 @@ func TestHostPrivacyMasksVNCUsernamesWithoutHidingAddresses(t *testing.T) {
 	for _, viaSSH := range []bool{false, true} {
 		state := hostPrivacyVNCStateForTest(t, viaSSH)
 		for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
-			for _, width := range []float32{1400, 1200} {
+			widths := []float32{1400, 1200}
+			if view == hostViewGrid {
+				// A card is only as wide as its column, so at 1200 the tunnel
+				// line is cut even without privacy. At 1400 it fits once the
+				// username mask gives way to the address.
+				widths = widths[:1]
+			}
+			for _, width := range widths {
 				state.hostView = view
 				canvas := hostPrivacyCanvas(t)
 				state.Paint(&canvas, gfx.Size{Width: width, Height: 900})
