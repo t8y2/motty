@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"motty/internal/sftpclient"
+	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -777,6 +778,18 @@ func (w *sftpWindow) click(id gfx.ID) {
 	}
 	for side := range 2 {
 		local := side == 0
+		if id == hitSFTPWindowNewTab[side] {
+			w.openNewTab()
+			return
+		}
+		if id == hitSFTPWindowLocalTab[side] {
+			w.activateWorkspaceTab(local, 0)
+			return
+		}
+		if workspace, ok := id.In(sftpWindowWorkspaceTabs[side]); ok {
+			w.activateWorkspaceTab(local, layoutcore.WorkspaceID(workspace))
+			return
+		}
 		if id == sftpWindowTreeToggle[side] {
 			w.setActivePane(local)
 			w.toggleDirectoryTree(local)
@@ -1414,6 +1427,11 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if w.fileProperties.open || w.anyDialog() || w.anyBookmarkOpen() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}
+	}
+	for side := range w.ui.tabScroll {
+		if result, handled := w.ui.tabScroll[side].scroll(event); handled {
+			return result
+		}
 	}
 	for side, bounds := range w.ui.list {
 		header := gfx.Rect{}
