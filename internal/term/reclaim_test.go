@@ -14,9 +14,9 @@ func TestShellPromptReclaimsTheModesAKilledProgramLeft(t *testing.T) {
 	term.Write([]byte("\x1b]133;A;motty=tok\a$ \x1b]133;B;motty=tok\a"))
 	term.Write([]byte("\x1b]133;C;motty=tok\a"))
 	term.Write([]byte("\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?1h\x1b[?2004h\x1b[?25l"))
-	term.Write([]byte("\x1b[>1u")) // the kitty keyboard protocol, as Bubble Tea asks for it
-	if modes := term.Modes(); modes.Mouse != MouseAny || !modes.AltScreen {
-		t.Fatalf("the program's modes were not taken: %+v", modes)
+	term.Write([]byte("\x1b[>1u\x1b[>4;2m")) // kitty and xterm modifyOtherKeys
+	if modes := term.Modes(); modes.Mouse != MouseAny || !modes.AltScreen || term.ModifyOtherKeys() != 2 {
+		t.Fatalf("the program's modes were not taken: %+v mok=%d", modes, term.ModifyOtherKeys())
 	}
 	// The program is killed; the shell reports the command as finished and
 	// draws its next prompt itself.
@@ -43,6 +43,9 @@ func TestShellPromptReclaimsTheModesAKilledProgramLeft(t *testing.T) {
 	}
 	if term.KeyboardFlags() != 0 {
 		t.Errorf("kitty keyboard flags were left at %#x", term.KeyboardFlags())
+	}
+	if term.ModifyOtherKeys() != 0 {
+		t.Errorf("modifyOtherKeys was left at %d", term.ModifyOtherKeys())
 	}
 	// The killed program armed bracketed paste and no prompt has re-armed it,
 	// so it must not survive into the prompt the user types at: an old bash
