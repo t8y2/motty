@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -772,6 +773,38 @@ func TestAQuickCommandTooLongForOneLineRunsAfterTabAndEnter(t *testing.T) {
 	}
 }
 
+func TestTabEnterRunsMultilineQuickCommandLineByLine(t *testing.T) {
+	for _, bracketed := range []bool{false, true} {
+		for _, autoEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("bracketed=%t/autoEnter=%t", bracketed, autoEnter), func(t *testing.T) {
+				w := newCompletionWorld(t)
+				w.state.history.inlineOff = true
+				if bracketed {
+					w.shell.say("\x1b[?2004h")
+					w.state.Wake()
+				}
+				w.state.snippets.list = []snippet{{
+					Name: "Deploy multi", Command: "echo first\necho second", Lines: true, Run: autoEnter,
+				}}
+				w.type_("Deploy")
+				waitCompletionList(t, w)
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+				w.state.Wake()
+				before := w.shell.typed()
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+				if got, want := w.shell.typed(), before+"\x15echo first\r"; got != want {
+					t.Fatalf("first line typed %q, want %q", got, want)
+				}
+				w.clock += pasteLineGap
+				w.state.Wake()
+				if got, want := w.shell.typed(), before+"\x15echo first\recho second\r"; got != want {
+					t.Fatalf("completed command typed %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Highlighting a multi-line quick command with the arrows (without a Tab cycle)
 // or accepting it with the accept key still only pastes it onto the prompt
 // without running it, matching a single-line quick command.
@@ -784,7 +817,7 @@ func TestAQuickCommandTooLongForOneLineIsPastedWithoutRunningOnArrowEnter(t *tes
 		t.Fatal("the test shell did not enable bracketed paste")
 	}
 	const command = "read -p \"输入文件名称: \" file_name\ndu -sh $file_name"
-	w.state.snippets.list = []snippet{{Name: "清空文件内容", Command: command}}
+	w.state.snippets.list = []snippet{{Name: "清空文件内容", Command: command, Lines: true}}
 	w.type_("清空")
 	waitCompletionList(t, w)
 	list := &w.state.completion.list
