@@ -229,10 +229,14 @@ func TestTabNumberShortcutIsOneConfigurableFamily(t *testing.T) {
 	state.clickShortcutCapture(hitShortcutCaptureCancel)
 }
 
-func TestANamedKeyNeverBecomesASnippetShortcut(t *testing.T) {
+func TestANonFunctionNamedKeyNeverBecomesASnippetShortcut(t *testing.T) {
 	chord := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Key: gfx.KeyTab}
 	if !chord.Valid() || validForSnippet(chord) {
 		t.Fatalf("valid=%v validForSnippet=%v", chord.Valid(), validForSnippet(chord))
+	}
+	// A function key carries no text, so it is a snippet chord even bare.
+	if !validForSnippet(keymap.Chord{Key: gfx.KeyF1}) {
+		t.Fatal("a bare function key was refused")
 	}
 }
 

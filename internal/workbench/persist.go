@@ -824,7 +824,7 @@ func (state *State) snapshot() savedState {
 		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index})
 		if entry.Shortcut.Valid() {
 			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
-				Name: entry.Name, Key: string([]byte{entry.Shortcut.Char}), Modifiers: uint8(entry.Shortcut.Modifiers),
+				Name: entry.Name, Key: entry.Shortcut.Name(), Modifiers: uint8(entry.Shortcut.Modifiers),
 			})
 		}
 	}
