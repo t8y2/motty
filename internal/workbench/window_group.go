@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -17,6 +18,7 @@ import (
 // Group is the windows of a process.
 type Group struct {
 	protection    *applicationProtection
+	sshDebugLog   atomic.Bool
 	mu            sync.Mutex
 	members       []*State
 	historyClears map[string]*historyClearJob

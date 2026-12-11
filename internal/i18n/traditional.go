@@ -506,6 +506,8 @@ var TraditionalMessages = Messages{
 	SettingsConnectionReconnectOff:         "關閉",
 	SettingsConnectionReconnectThree:       "重試 3 次",
 	SettingsConnectionReconnectForever:     "持續重試",
+	SettingsSSHDebugLog:                    "詳細 SSH 記錄",
+	SettingsSSHDebugLogDescription:         "將去識別化的 SSH 連線階段寫入最近記錄，可透過診斷匯出儲存。這是階段摘要，不是原始 ssh -vvv 封包追蹤。預設關閉。",
 	SettingsCloseOnEnd:                     "工作階段結束時",
 	SettingsCloseOnEndKeep:                 "保留分頁",
 	SettingsCloseOnEndClean:                "正常退出時關閉",
