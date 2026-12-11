@@ -96,6 +96,18 @@ gpu_read() {
 	[ -r "$1" ] && read -r v <"$1" 2>/dev/null
 	case $v in '' | *[!0-9]*) v=- ;; esac
 }
+# gpu_thermal sets v to the gpu-thermal zone's temperature in millidegrees,
+# or "-" when the board has no such zone or it cannot be read.
+gpu_thermal() {
+	v=-
+	for gz in /sys/class/thermal/thermal_zone*; do
+		gn=
+		[ -r "$gz/type" ] && read -r gn <"$gz/type" 2>/dev/null
+		[ "$gn" = gpu-thermal ] || continue
+		gpu_read "$gz/temp"
+		return
+	done
+}
 gpu_probe() {
 	if command -v nvidia-smi >/dev/null 2>&1; then
 		$gpu_timeout nvidia-smi --query-gpu=index,gpu_uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed --format=csv,noheader,nounits 2>&1 | head -n 16 | while IFS= read -r row; do
@@ -108,19 +120,13 @@ gpu_probe() {
 	# A Jetson's integrated GPU: its nvidia-smi names the GPU and reports every
 	# figure as N/A (older JetPack has no nvidia-smi at all), so its load,
 	# temperature and power are read from the kernel.
+	jtegra=
 	for jd in /sys/devices/platform/gpu.0 /sys/devices/gpu.0; do
 		[ -r "$jd/load" ] || continue
 		gpu_read "$jd/load"
 		jl=$v
-		jt=-
-		for jz in /sys/class/thermal/thermal_zone*; do
-			jn=
-			[ -r "$jz/type" ] && read -r jn <"$jz/type" 2>/dev/null
-			[ "$jn" = gpu-thermal ] || continue
-			gpu_read "$jz/temp"
-			jt=$v
-			break
-		done
+		gpu_thermal
+		jt=$v
 		jp=-
 		for jlabel in /sys/class/hwmon/hwmon*/in*_label; do
 			jn=
@@ -136,8 +142,30 @@ gpu_probe() {
 		jm=
 		[ -r /proc/device-tree/model ] && jm=$(tr -d '\000\n\r' </proc/device-tree/model 2>/dev/null | cut -c1-120)
 		printf 'gop-gpu-tegra %s %s %s %s\n' "$jl" "$jt" "$jp" "$jm"
+		jtegra=1
 		break
 	done
+	# An Arm SoC's GPU (Mali on Rockchip, Amlogic, MediaTek, Allwinner) has no
+	# vendor tool; the kernel's devfreq device, named after the GPU's address,
+	# reports its load as "percent@frequency" under both the vendor's mali
+	# driver and the mainline panfrost and panthor ones. A Jetson's GPU was
+	# read above.
+	if [ -z "$jtegra" ]; then
+		for jf in /sys/class/devfreq/*.gpu/load; do
+			[ -r "$jf" ] || continue
+			jl=
+			read -r jl <"$jf" 2>/dev/null
+			jl=${jl%%@*}
+			case $jl in '' | *[!0-9]*) continue ;; esac
+			jd=${jf%/load}
+			jn=${jd##*/}
+			case $jn in *[!0-9a-zA-Z._-]*) continue ;; esac
+			jm=
+			[ -r "$jd/device/gpuinfo" ] && read -r jm <"$jd/device/gpuinfo" 2>/dev/null
+			gpu_thermal
+			printf 'gop-gpu-devfreq %s %s %s %s\n' "$jn" "$jl" "$v" "$jm"
+		done
+	fi
 	amd=
 	if command -v rocm-smi >/dev/null 2>&1; then
 		amd=$($gpu_timeout rocm-smi --showuse --showmemuse --showtemp --showmeminfo vram --showproductname --json 2>/dev/null | tr -d '\n\r' | cut -c1-15000)

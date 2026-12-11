@@ -63,6 +63,7 @@ const (
 	gpuSysfsPrefix         = "gop-gpu-sysfs "
 	gpuDarwinPrefix        = "gop-gpu-darwin "
 	gpuTegraPrefix         = "gop-gpu-tegra "
+	gpuDevfreqPrefix       = "gop-gpu-devfreq "
 )
 
 func isGPULine(line []byte) bool { return bytes.HasPrefix(line, []byte("gop-gpu-")) }
@@ -87,6 +88,10 @@ func parseGPULine(gpus []GPU, line []byte) []GPU {
 		found = parseROCm(text[len(gpuRocmPrefix):])
 	case strings.HasPrefix(text, gpuSysfsPrefix):
 		if gpu, ok := parseSysfs(text[len(gpuSysfsPrefix):]); ok {
+			found = append(found, gpu)
+		}
+	case strings.HasPrefix(text, gpuDevfreqPrefix):
+		if gpu, ok := parseDevfreqGPU(text[len(gpuDevfreqPrefix):], len(gpus)); ok {
 			found = append(found, gpu)
 		}
 	case strings.HasPrefix(text, gpuTegraPrefix):
@@ -128,6 +133,8 @@ func gpuVendor(name string) string {
 		return "NVIDIA"
 	case strings.Contains(lower, "radeon") || strings.Contains(lower, "amd"):
 		return "AMD"
+	case strings.Contains(lower, "mali"):
+		return "Arm"
 	case strings.Contains(lower, "intel") || strings.Contains(lower, "arc"):
 		return "Intel"
 	default:
@@ -429,4 +436,49 @@ func mergeTegra(gpus []GPU, row string) []GPU {
 		UtilPercent: percent(util), TemperatureC: temperature, PowerWatts: power,
 		PowerLimitWatts: -1, FanPercent: -1,
 	})
+}
+
+// parseDevfreqGPU reads the "device load temperature gpuinfo" row the probe
+// prints for an Arm SoC's GPU: the devfreq device's name (its address, such
+// as fb000000.gpu), the load in percent, the gpu-thermal zone in millidegrees
+// or "-", then what the vendor's mali driver reports in gpuinfo, such as
+// "Mali-G610 4 cores r0p0 0xA867", which the mainline drivers leave empty.
+// index is the GPU's place among those already read.
+func parseDevfreqGPU(row string, index int) (GPU, bool) {
+	fields := strings.SplitN(strings.TrimSpace(row), " ", 4)
+	if len(fields) < 3 || fields[0] == "" {
+		return GPU{}, false
+	}
+	util := figure(fields[1])
+	if util < 0 {
+		return GPU{}, false
+	}
+	temperature := figure(fields[2])
+	if temperature >= 0 {
+		temperature /= 1000
+	}
+	name := ""
+	if len(fields) == 4 {
+		name = maliName(detailText(fields[3], 128))
+	}
+	if name == "" {
+		name = "GPU " + detailText(fields[0], 64)
+	}
+	return GPU{
+		Vendor: gpuVendor(name), Index: index, Name: name,
+		UtilPercent: percent(util), TemperatureC: temperature,
+		PowerWatts: -1, PowerLimitWatts: -1, FanPercent: -1,
+	}, true
+}
+
+// maliName turns the mali driver's "Mali-G610 4 cores r0p0 0xA867" into
+// "Mali-G610 (4 cores)"; text in another shape is kept as it is.
+func maliName(info string) string {
+	fields := strings.Fields(info)
+	if len(fields) >= 3 && (fields[2] == "cores" || fields[2] == "core") {
+		if _, err := strconv.Atoi(fields[1]); err == nil {
+			return fields[0] + " (" + fields[1] + " " + fields[2] + ")"
+		}
+	}
+	return info
 }

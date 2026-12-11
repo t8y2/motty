@@ -340,3 +340,28 @@ func TestATegraRowDoesNotOverwriteADiscreteGPU(t *testing.T) {
 		}
 	}
 }
+
+func TestAnArmSoCGPUIsReadFromDevfreq(t *testing.T) {
+	// An RK3588 under the vendor's mali driver, then a board under panfrost,
+	// which has no gpuinfo, and one whose thermal zone is missing.
+	gpus := parseAll(t, `gop-gpu-devfreq fb000000.gpu 37 46230 Mali-G610 4 cores r0p0 0xA867
+gop-gpu-devfreq ff9a0000.gpu 120 -
+gop-gpu-devfreq 13000000.gpu 5 - Mali-G57 MC3`)
+	if len(gpus) != 3 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if g := gpus[0]; g.Vendor != "Arm" || g.Index != 0 || g.Name != "Mali-G610 (4 cores)" || g.UtilPercent != 37 || g.TemperatureC != 46.23 || g.PowerWatts >= 0 || g.MemoryKnown {
+		t.Fatalf("RK3588 GPU = %+v", g)
+	}
+	if g := gpus[1]; g.Index != 1 || g.Name != "GPU ff9a0000.gpu" || g.UtilPercent != 100 || g.TemperatureC >= 0 {
+		t.Fatalf("panfrost GPU = %+v", g)
+	}
+	if g := gpus[2]; g.Index != 2 || g.Vendor != "Arm" || g.Name != "Mali-G57 MC3" {
+		t.Fatalf("GPU without the core count = %+v", g)
+	}
+	for _, row := range []string{"gop-gpu-devfreq", "gop-gpu-devfreq fb000000.gpu", "gop-gpu-devfreq fb000000.gpu - 1", "gop-gpu-devfreq fb000000.gpu x 1 Mali"} {
+		if gpus := parseAll(t, row); len(gpus) != 0 {
+			t.Fatalf("%q parsed to %+v", row, gpus)
+		}
+	}
+}
