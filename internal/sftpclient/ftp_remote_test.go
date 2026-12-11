@@ -292,17 +292,23 @@ func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	if !fake.dirs["/a"] || !fake.dirs["/a/b"] || !fake.dirs["/a/b/c"] {
 		t.Fatalf("dirs = %+v", fake.dirs)
 	}
-	if err := remote.Rename("/new.txt", "/notes.txt"); err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("rename over existing gave %v, want ErrExist", err)
-	}
-	if err := remote.PosixRename("/new.txt", "/notes.txt"); err != nil {
+	if err := remote.Rename("/new.txt", "/moved.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := fake.files["/new.txt"]; ok {
 		t.Fatal("source remained after rename")
 	}
+	if fake.files["/moved.txt"] != "hello" {
+		t.Fatalf("renamed file = %q", fake.files["/moved.txt"])
+	}
+	if err := remote.Rename("/moved.txt", "/notes.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("rename over existing gave %v, want ErrExist", err)
+	}
+	if err := remote.PosixRename("/moved.txt", "/notes.txt"); err != nil {
+		t.Fatal(err)
+	}
 	if fake.files["/notes.txt"] != "hello" {
-		t.Fatalf("renamed file = %q", fake.files["/notes.txt"])
+		t.Fatalf("posix-renamed file = %q", fake.files["/notes.txt"])
 	}
 }
 
