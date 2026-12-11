@@ -146,20 +146,18 @@ func (state *State) clearPromptLine(session *Session) bool {
 }
 
 // typeQuickCommand puts a quick command that cannot be typed as one line onto
-// the prompt as a paste, leaving the command there to review without running
-// it. A row in the completion list promises the picked text appears on the
-// line; pressing Enter afterwards stays the user's own act, so the list still
-// runs nothing.
+// the prompt as a paste. Enter finishing a Tab cycle runs it, respecting the
+// snippet's line-by-line setting; other acceptance leaves it for review.
 //
-// A command with an unresolved template has no value to paste, and a line break
-// cannot be pasted where the shell did not enable bracketed paste (the bytes
-// would run each line). Both keep the confirmation flows that ask first: the
-// variables dialog, or the snippet picker.
-func (state *State) typeQuickCommand(session *Session, index int) bool {
+// Templates keep the variables dialog; a multiline paste without bracketed
+// paste keeps the snippet picker unless explicit line-by-line execution was
+// selected.
+func (state *State) typeQuickCommand(session *Session, index int, run bool) bool {
 	if session == nil || session.term == nil || index < 0 || index >= len(state.snippets.list) {
 		return false
 	}
-	command := state.snippets.list[index].Command
+	entry := state.snippets.list[index]
+	command := entry.Command
 	if snippetHasVariables(command) {
 		if !state.clearPromptLine(session) {
 			return false
@@ -168,6 +166,12 @@ func (state *State) typeQuickCommand(session *Session, index int) bool {
 		return true
 	}
 	multiline := strings.ContainsAny(command, "\r\n")
+	if run && multiline && entry.Lines {
+		if !state.clearPromptLine(session) {
+			return false
+		}
+		return state.startPasteQueue(session, splitPasteLines(command), true, pasteLineGap)
+	}
 	if multiline && !session.term.screen.Modes().BracketedPaste {
 		if !state.clearPromptLine(session) {
 			return false
@@ -178,7 +182,11 @@ func (state *State) typeQuickCommand(session *Session, index int) bool {
 	if !state.clearPromptLine(session) {
 		return false
 	}
-	return state.typed(session, term.EncodePaste(command, multiline))
+	input := term.EncodePaste(command, multiline)
+	if run {
+		input = append(input, '\r')
+	}
+	return state.typed(session, input)
 }
 
 // An accepted suffix must be echoed before the same screen can supply another

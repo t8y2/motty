@@ -1160,7 +1160,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if list.cycle.active {
 			if list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend {
 				session.term.noteAcceptedKey(event)
-				state.acceptCompletion(session)
+				state.acceptCompletionWith(session, true)
 				return handled, true
 			}
 			// Tab has already put a completion on the line (or queued a
@@ -1576,6 +1576,10 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
+	state.acceptCompletionWith(session, false)
+}
+
+func (state *State) acceptCompletionWith(session *Session, runQuickCommand bool) {
 	list := state.completion.list
 	if !list.active {
 		return
@@ -1614,12 +1618,13 @@ func (state *State) acceptCompletion(session *Session) {
 				return
 			}
 			owner.term.suggestionPending = nil
-			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex)
+			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex, runQuickCommand)
 			state.completionHold(owner, list.auto)
 			return
 		}
 		// A send row has no text of its own: the ordinary acceptance below puts
-		// the quick command on the prompt.
+		// the quick command on the prompt (and runs it when Enter finished a
+		// Tab cycle, matching a single-line quick command).
 	}
 	selected := list.selected
 	hasCandidate := selected >= 0 && selected < len(list.candidates)
@@ -1645,11 +1650,12 @@ func (state *State) acceptCompletion(session *Session) {
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
 		// The quick command cannot be typed into the prompt as the user's own
-		// keys, so it is pasted as text instead: the command appears on the
-		// line, ready to review, and the list still runs nothing. A template
-		// has no value yet and a line break may not be pasteable, so those stay
-		// with the flows that ask before sending.
-		state.typeQuickCommand(session, candidate.SnippetIndex)
+		// keys, so it is pasted as text instead. When Enter finishes a Tab
+		// cycle, run it immediately so it matches a single-line quick command
+		// in the same cycle; arrow-selection, Right, and click only paste it.
+		// A template has no value yet and a line break may not be pasteable, so
+		// those stay with the flows that ask before sending.
+		state.typeQuickCommand(session, candidate.SnippetIndex, runQuickCommand)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:
