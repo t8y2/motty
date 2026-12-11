@@ -82,7 +82,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP:
+	case protocolVNC, protocolRDP, protocolFTP:
 	default:
 		return "", false
 	}

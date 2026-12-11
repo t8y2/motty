@@ -249,6 +249,19 @@ func (conn *ftpConn) SkipIdentity()              {}
 func (conn *ftpConn) SubmitPassword(password string) { conn.SubmitAnswers([]string{password}) }
 
 func (conn *ftpConn) SubmitAnswers(answers []string) {
+	// ponytail: replace a stale buffered answer so a repeated submit cannot block the UI.
+	// Upgrade path: carry prompt/attempt id like the SSH transport.
+	select {
+	case conn.answers <- answers:
+		return
+	case <-conn.ctx.Done():
+		return
+	default:
+	}
+	select {
+	case <-conn.answers:
+	default:
+	}
 	select {
 	case conn.answers <- answers:
 	case <-conn.ctx.Done():
