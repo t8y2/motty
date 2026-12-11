@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -162,69 +163,279 @@ func TestPausedFolderUploadsYieldLargeSlotsAndResumeCleanly(t *testing.T) {
 		t.Fatalf("largeUploads.inUse() = %d, want 0", got)
 	}
 	worker.handles.mu.Lock()
-	inFlight, paused := worker.handles.inFlight, worker.handles.paused
+	inFlight := worker.handles.inFlight
 	worker.handles.mu.Unlock()
-	if inFlight != 0 || paused != 0 {
-		t.Fatalf("handles inFlight=%d paused=%d, want 0, 0", inFlight, paused)
+	if inFlight != 0 {
+		t.Fatalf("handles inFlight=%d, want 0", inFlight)
 	}
 }
 
-func TestPausedTransfersYieldHandleBudgetAndCleanUpOnCancel(t *testing.T) {
-	slow := &slowWriteRemote{}
-	slow.delay.Store(int64(15 * time.Millisecond))
-	worker, _ := newProtocolWorkerOn(t, nil, func(client remote) Remote {
-		slow.remote = client
-		return slow
+// cappedSlowRemote enforces a hard concurrent open-handle limit on the SFTP
+// server while pacing writes so tests can deterministically pause while handles
+// are open.
+type cappedSlowRemote struct {
+	remote
+	cap   int
+	delay atomic.Int64
+
+	mu         sync.Mutex
+	open       int
+	maxOpen    int
+	rejections int
+}
+
+type cappedSlowFile struct {
+	TransferFile
+	owner   *cappedSlowRemote
+	writeMu sync.Mutex
+	once    sync.Once
+}
+
+func (f *cappedSlowFile) Write(p []byte) (int, error) {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	if d := time.Duration(f.owner.delay.Load()); d > 0 {
+		time.Sleep(d)
+	}
+	return f.TransferFile.Write(p)
+}
+
+func (f *cappedSlowFile) WriteAt(p []byte, off int64) (int, error) {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	if d := time.Duration(f.owner.delay.Load()); d > 0 {
+		time.Sleep(d)
+	}
+	if wa, ok := f.TransferFile.(interface {
+		WriteAt([]byte, int64) (int, error)
+	}); ok {
+		return wa.WriteAt(p, off)
+	}
+	return f.TransferFile.Write(p)
+}
+
+func (f *cappedSlowFile) Close() error {
+	f.once.Do(func() {
+		f.owner.mu.Lock()
+		f.owner.open--
+		f.owner.mu.Unlock()
+	})
+	return f.TransferFile.Close()
+}
+
+func (r *cappedSlowRemote) OpenTransferFile(p string, flags int) (TransferFile, error) {
+	r.mu.Lock()
+	if r.open >= r.cap {
+		r.rejections++
+		r.mu.Unlock()
+		return nil, fmt.Errorf("too many open files: %w", syscall.EMFILE)
+	}
+	r.open++
+	if r.open > r.maxOpen {
+		r.maxOpen = r.open
+	}
+	r.mu.Unlock()
+	f, err := r.remote.OpenTransferFile(p, flags)
+	if err != nil {
+		r.mu.Lock()
+		r.open--
+		r.mu.Unlock()
+		return nil, err
+	}
+	return &cappedSlowFile{TransferFile: f, owner: r}, nil
+}
+
+func (r *cappedSlowRemote) stats() (open, maxOpen, rejections int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.open, r.maxOpen, r.rejections
+}
+
+func TestSmallHandleLimitPauseResumeNeverExceedsServerCap(t *testing.T) {
+	const handleCap = 4
+	capped := &cappedSlowRemote{cap: handleCap}
+	capped.delay.Store(int64(20 * time.Millisecond))
+	worker, root := newProtocolWorkerOn(t, nil, func(client remote) Remote {
+		capped.remote = client
+		return capped
 	})
 	worker.SetParallel(2)
-	// Constrain handle budget so a single paused folder can fill it completely.
-	worker.handles = newHandleBudget(4, 4)
+	worker.handles = newHandleBudget(handleCap, handleCap)
 
-	payload := bytes.Repeat([]byte("B"), 3*uploadChunkSize)
+	payload := bytes.Repeat([]byte("H"), 6*uploadChunkSize)
 	base := t.TempDir()
-	var ids []uint64
-	for d := 0; d < 2; d++ {
-		dir := filepath.Join(base, fmt.Sprintf("hdir-%d", d))
+	makeDir := func(name string, files int) string {
+		dir := filepath.Join(base, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for f := 0; f < 6; f++ {
-			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f-%02d.bin", f)), payload, 0o600); err != nil {
+		for i := 0; i < files; i++ {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f-%02d.bin", i)), payload, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		id, ok := worker.QueueUpload(dir, fmt.Sprintf("hdir-%d", d), true, ExistingReplace)
-		if !ok {
-			t.Fatalf("queue hdir-%d failed", d)
-		}
-		ids = append(ids, id)
+		return dir
 	}
 
-	waitFor(t, "both folders running", func() bool {
-		return snapshotOf(worker, ids[0]).State == TransferRunning && snapshotOf(worker, ids[1]).State == TransferRunning
+	dirA := makeDir("cap-a", 8)
+	dirB := makeDir("cap-b", 6)
+
+	idA, ok := worker.QueueUpload(dirA, "cap-a", true, ExistingReplace)
+	if !ok {
+		t.Fatal("queue cap-a failed")
+	}
+	// Wait until transfer A fills the server's 4-handle cap.
+	waitFor(t, "transfer A fills handle cap", func() bool {
+		open, _, _ := capped.stats()
+		return open == handleCap
 	})
 
-	// Pause folder 0; folder 1 must complete even though folder 0 holds open handles.
-	worker.Pause(ids[0])
-	res := waitResult(t, worker)
-	if res.TransferID != ids[1] || res.Err != nil {
-		t.Fatalf("folder 1 result = %+v, want success", res)
+	// Pause A while its 4 remote handles remain open, then start B.
+	// Open handles must stay charged in handleBudget so B does not issue a 5th
+	// Open and get rejected by the server.
+	if !worker.Pause(idA) {
+		t.Fatal("pause(A) failed")
+	}
+	idB, ok := worker.QueueUpload(dirB, "cap-b", true, ExistingReplace)
+	if !ok {
+		t.Fatal("queue cap-b failed")
+	}
+	waitFor(t, "transfer B running", func() bool {
+		return snapshotOf(worker, idB).State == TransferRunning
+	})
+	time.Sleep(60 * time.Millisecond)
+
+	if _, maxOpen, rejections := capped.stats(); maxOpen > handleCap || rejections != 0 {
+		t.Fatalf("while A paused: maxOpen=%d (cap %d), rejections=%d", maxOpen, handleCap, rejections)
 	}
 
-	// Cancel paused folder 0 and verify budgets return to zero.
-	worker.CancelTransfer(ids[0])
-	res = waitResult(t, worker)
-	if res.TransferID != ids[0] || !errors.Is(res.Err, ErrCanceled) {
-		t.Fatalf("canceled folder 0 result = %+v, want ErrCanceled", res)
+	// Resume A; both A and B must complete cleanly without ever exceeding cap.
+	capped.delay.Store(0)
+	if !worker.Resume(idA) {
+		t.Fatal("resume(A) failed")
+	}
+	completed := map[uint64]bool{}
+	for len(completed) < 2 {
+		res := waitResult(t, worker)
+		if res.Err != nil {
+			t.Fatalf("transfer %d failed: %v", res.TransferID, res.Err)
+		}
+		completed[res.TransferID] = true
+	}
+
+	open, maxOpen, rejections := capped.stats()
+	if open != 0 || maxOpen > handleCap || rejections != 0 {
+		t.Fatalf("after resume: open=%d maxOpen=%d (cap %d) rejections=%d", open, maxOpen, handleCap, rejections)
+	}
+	for _, pair := range [][2]string{{"cap-a", "f-07.bin"}, {"cap-b", "f-05.bin"}} {
+		got, err := os.ReadFile(filepath.Join(root, pair[0], pair[1]))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("%s/%s mismatch: err=%v len=%d", pair[0], pair[1], err, len(got))
+		}
 	}
 	if got := worker.largeUploads.inUse(); got != 0 {
 		t.Fatalf("largeUploads.inUse() = %d, want 0", got)
 	}
 	worker.handles.mu.Lock()
-	inFlight, paused := worker.handles.inFlight, worker.handles.paused
+	inFlight := worker.handles.inFlight
 	worker.handles.mu.Unlock()
-	if inFlight != 0 || paused != 0 {
-		t.Fatalf("handles inFlight=%d paused=%d, want 0, 0", inFlight, paused)
+	if inFlight != 0 {
+		t.Fatalf("handles inFlight=%d, want 0", inFlight)
+	}
+}
+
+func TestSmallHandleLimitPauseAndCancelReleasesHandlesForWaitingTransfer(t *testing.T) {
+	const handleCap = 4
+	capped := &cappedSlowRemote{cap: handleCap}
+	capped.delay.Store(int64(20 * time.Millisecond))
+	worker, root := newProtocolWorkerOn(t, nil, func(client remote) Remote {
+		capped.remote = client
+		return capped
+	})
+	worker.SetParallel(2)
+	worker.handles = newHandleBudget(handleCap, handleCap)
+
+	payload := bytes.Repeat([]byte("C"), 6*uploadChunkSize)
+	base := t.TempDir()
+	makeDir := func(name string, files int) string {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < files; i++ {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f-%02d.bin", i)), payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	dirA := makeDir("cancel-a", 8)
+	dirB := makeDir("cancel-b", 6)
+
+	idA, ok := worker.QueueUpload(dirA, "cancel-a", true, ExistingReplace)
+	if !ok {
+		t.Fatal("queue cancel-a failed")
+	}
+	waitFor(t, "transfer A fills handle cap", func() bool {
+		open, _, _ := capped.stats()
+		return open == handleCap
+	})
+
+	if !worker.Pause(idA) {
+		t.Fatal("pause(A) failed")
+	}
+	idB, ok := worker.QueueUpload(dirB, "cancel-b", true, ExistingReplace)
+	if !ok {
+		t.Fatal("queue cancel-b failed")
+	}
+	waitFor(t, "transfer B running", func() bool {
+		return snapshotOf(worker, idB).State == TransferRunning
+	})
+	time.Sleep(60 * time.Millisecond)
+
+	if _, maxOpen, rejections := capped.stats(); maxOpen > handleCap || rejections != 0 {
+		t.Fatalf("while A paused: maxOpen=%d (cap %d), rejections=%d", maxOpen, handleCap, rejections)
+	}
+
+	// Cancel paused transfer A: its open handles close and release real budget
+	// capacity so transfer B completes cleanly.
+	capped.delay.Store(0)
+	if !worker.CancelTransfer(idA) {
+		t.Fatal("cancel(A) failed")
+	}
+	var gotA, gotB bool
+	for !gotA || !gotB {
+		res := waitResult(t, worker)
+		switch res.TransferID {
+		case idA:
+			if !errors.Is(res.Err, ErrCanceled) {
+				t.Fatalf("canceled transfer A result = %+v, want ErrCanceled", res)
+			}
+			gotA = true
+		case idB:
+			if res.Err != nil {
+				t.Fatalf("transfer B failed after A canceled: %v", res.Err)
+			}
+			gotB = true
+		}
+	}
+
+	open, maxOpen, rejections := capped.stats()
+	if open != 0 || maxOpen > handleCap || rejections != 0 {
+		t.Fatalf("after cancel cleanup: open=%d maxOpen=%d (cap %d) rejections=%d", open, maxOpen, handleCap, rejections)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "cancel-b", "f-05.bin")); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("cancel-b/f-05.bin mismatch: err=%v len=%d", err, len(got))
+	}
+	if got := worker.largeUploads.inUse(); got != 0 {
+		t.Fatalf("largeUploads.inUse() = %d, want 0", got)
+	}
+	worker.handles.mu.Lock()
+	inFlight := worker.handles.inFlight
+	worker.handles.mu.Unlock()
+	if inFlight != 0 {
+		t.Fatalf("handles inFlight=%d, want 0", inFlight)
 	}
 }
 
