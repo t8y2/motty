@@ -401,7 +401,7 @@ var TraditionalMessages = Messages{
 	SettingsOutputAlertsDescription:        "透過分頁標題提示未檢視的輸出：藍色表示輸出中，綠色表示輸出結束或靜默，黃色表示指令報告失敗。",
 	SettingsTabOrientation:                 "分頁方向",
 	SettingsHorizontalTabWidth:             "水平分頁最大寬度",
-	SettingsHorizontalTabWidthDescription:  "水平分頁預設最大寬度為 170px；更改此選項會依分頁名稱調整寬度，超出最大寬度時，可將滑鼠懸停於分頁上以顯示完整名稱。",
+	SettingsHorizontalTabWidthDescription:  "水平分頁依名稱自適應寬度，不超過此最大值；超出時可將滑鼠懸停於分頁上以顯示完整名稱。",
 	SettingsTabDoubleClick:                 "雙擊分頁",
 	SettingsTabDoubleClickNone:             "不做任何操作",
 	SettingsTabsHorizontal:                 "水平",
@@ -4047,6 +4047,7 @@ var traditionalRemoteLogs = RemoteLogMessages{
 	InvalidPath:   "請輸入名稱和絕對路徑，且不能包含控制字元。",
 	DuplicatePath: "此路徑已儲存。", PathLimit: "最多可儲存 64 個路徑。",
 	PathChanged: "已儲存的路徑發生了變化，請重新開啟後再試。",
+	Unavailable: "伺服器只接受互動式終端工作階段（如堡壘機），無法在此讀取它的記錄。請直連目標主機，或在主機設定中為該主機設定跳板機或 Shell 中繼。",
 }
 
 var traditionalSessionLogs = SessionLogsMessages{

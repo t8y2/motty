@@ -401,7 +401,7 @@ var EnglishMessages = Messages{
 	SettingsOutputAlertsDescription:        "Color tab titles for unseen output: blue while receiving, green when quiet, yellow on a reported command failure.",
 	SettingsTabOrientation:                 "Tab orientation",
 	SettingsHorizontalTabWidth:             "Horizontal tab maximum width",
-	SettingsHorizontalTabWidthDescription:  "Horizontal tabs default to a maximum width of 170 px. Changing this option sizes each tab to its name, up to the selected maximum. Hover to see the full name when it is truncated.",
+	SettingsHorizontalTabWidthDescription:  "Horizontal tabs size to their name up to this maximum width. Hover to see the full name when it is truncated.",
 	SettingsTabDoubleClick:                 "Double-click a tab",
 	SettingsTabDoubleClickNone:             "Do nothing",
 	SettingsTabsHorizontal:                 "Horizontal",

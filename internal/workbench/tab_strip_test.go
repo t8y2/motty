@@ -156,3 +156,42 @@ func TestNewTabButtonSitsOnTheTabsCentreLine(t *testing.T) {
 		t.Fatalf("new-tab button %+v is off the tabs' centre line %+v", plus.Bounds, tab.Bounds)
 	}
 }
+
+// Horizontal tabs size to their titles: a longer name takes more room than a
+// short one, up to the configured maximum, and never below the minimum a tab
+// needs for its chrome. A crowded strip shrinks them to the minimum (covered by
+// TestLockedTabKeepsItsTitleRoomInACrowdedStrip).
+func TestHorizontalTabsSizeToTheirTitles(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	const longTitle = "production-database-replica-eu-west-1-primary"
+	shortID, _, err := state.deck.Create("db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	longID, _, err := state.deck.Create(longTitle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.deck.ActivateWorkspace(longID)
+	state.activeSessionID = 0
+	state.activeSection = sectionTerminal
+	state.rebuildTabOptions()
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	geometry := state.chrome.geometry
+	short := geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(shortID)}))
+	long := geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(longID)}))
+	maximum := state.horizontalTabMaxWidth()
+	if short < barTabMin || long < barTabMin {
+		t.Fatalf("a tab is narrower than the minimum %v: short %v, long %v", barTabMin, short, long)
+	}
+	if long > maximum {
+		t.Fatalf("a tab is wider than the maximum %v: %v", maximum, long)
+	}
+	if short >= long {
+		t.Fatalf("a short title tab (%v) should be narrower than a long title tab (%v)", short, long)
+	}
+	if long < maximum*0.99 {
+		t.Fatalf("a long title should reach the maximum width %v, got %v", maximum, long)
+	}
+}

@@ -289,8 +289,17 @@ func PtyDirectoryIntegration(token, directory string) string {
 // implementation qualifies: its pty is the login shell, so a script typed into
 // it runs. An unrecognized gateway banner is not typed to, because it names an
 // appliance whose pty may be a menu rather than a shell.
+//
+// The hook is Bash and Zsh syntax, and branches on those shells at run time so
+// no family probe is needed. That is what a bastion whose pty is a Unix login
+// shell needs, and it is only safe there: a Windows host's pty runs Windows
+// PowerShell or cmd.exe, which cannot parse the line, so typing it would print
+// the raw script and a parse error and leave the prompt broken (issue #2882).
+// A Windows host is therefore never offered the hook and runs unintegrated when
+// its probe could not answer; a host whose probe answered PowerShell or cmd.exe
+// is integrated by the caller's own line, not this one.
 func (conn *Conn) PtyShellIntegration(token, directory string) (string, bool) {
-	if !standardImplementation(conn.Status().ServerVersion) {
+	if !standardImplementation(conn.Status().ServerVersion) || conn.Status().System == SystemWindows {
 		return "", false
 	}
 	line := PtyDirectoryIntegration(token, directory)
