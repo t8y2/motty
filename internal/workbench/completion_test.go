@@ -531,6 +531,78 @@ func TestCompletionTabStepsThroughCandidates(t *testing.T) {
 	}
 }
 
+// The "accept completion" key (Right by default) takes the list's row too, so
+// the key works in the automatic-list mode that is the fresh default. Nothing is
+// highlighted there, so the first (best) candidate is taken.
+func TestTheAcceptKeyTakesTheFirstListRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("git s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		t.Fatalf("list active=%v candidates=%d", list.active, len(list.candidates))
+	}
+	if list.selected != -1 {
+		t.Fatalf("the automatic list preselected row %d", list.selected)
+	}
+	insert := list.candidates[0].Insert
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: terminalHit(w.state, 0)})
+	if got := w.shell.typed(); got != before+insert {
+		t.Fatalf("Right typed %q, want %q", got, before+insert)
+	}
+	if w.state.completion.list.active {
+		t.Fatal("the list stayed open after the accept key took its row")
+	}
+}
+
+// Once the arrows have highlighted a row, the accept key takes that row rather
+// than the first one.
+func TestTheAcceptKeyTakesTheHighlightedListRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("docker s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) < 2 {
+		t.Fatalf("docker s offered %d candidates", len(list.candidates))
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	list = &w.state.completion.list
+	if list.selected != 1 {
+		t.Fatalf("highlighted row %d, want 1", list.selected)
+	}
+	insert := list.candidates[1].Insert
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: terminalHit(w.state, 0)})
+	if got := w.shell.typed(); got != before+insert {
+		t.Fatalf("Right typed %q, want the highlighted row %q", got, before+insert)
+	}
+}
+
+// The accept key must not take over the list's Enter job: with the automatic
+// list open and nothing highlighted, Enter still runs the line the user typed
+// (#688).
+func TestEnterStillRunsTheLineWithTheAutomaticListOpen(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("git s")
+	waitCompletionList(t, w)
+	if w.state.completion.list.selected != -1 {
+		t.Fatalf("the automatic list preselected row %d", w.state.completion.list.selected)
+	}
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	if w.state.completion.list.active {
+		t.Fatal("Enter left the list open")
+	}
+	if got := w.shell.typed(); got != before+"\r" {
+		t.Fatalf("Enter typed %q, want the typed line to run", got[len(before):])
+	}
+}
+
 // Shift+Tab starts the cycle at the last row when no row is on the line yet.
 func TestCompletionShiftTabStartsAtTheLastCandidate(t *testing.T) {
 	w := newCompletionWorld(t)
