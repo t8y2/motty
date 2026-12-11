@@ -1068,8 +1068,10 @@ type ToolsMessages struct {
 	RemoteColSize                   string
 	RemoteColInUse                  string
 	RemoteColUsage                  string
+	RemoteColContainers             string
 	RemoteUnused                    string
 	RemoteImageInUseRemove          string
+	RemoteVolumeInUseRemove         string
 	RemoteColCreated                string
 	RemoteColSubnet                 string
 	RemoteColDriver                 string

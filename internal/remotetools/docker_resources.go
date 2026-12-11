@@ -27,7 +27,7 @@ type Resource struct {
 	Key      string
 	Cells    []string
 	Dangling bool // true for untagged (<none>:<none>) images
-	InUse    bool // true when at least one container uses this image
+	InUse    bool // true when at least one container uses this image or volume
 }
 
 // listingAttempt is one template to try: the command, the number of cells it
@@ -129,6 +129,9 @@ func Resources(ctx context.Context, runner Runner, kind Kind) ([]Resource, error
 	}
 	if kind == Images {
 		markImagesInUse(ctx, runner, list, attempt.pad > 0)
+	}
+	if kind == Volumes {
+		addVolumeUsers(ctx, runner, list)
 	}
 	if kind == Networks {
 		addNetworkSubnets(ctx, runner, list)
@@ -407,6 +410,128 @@ func addNetworkSubnets(ctx context.Context, runner Runner, list []Resource) {
 	for index := range list {
 		list[index].Cells[networkSubnetCell] = subnets[list[index].Key]
 	}
+}
+
+// addVolumeUsers records which containers mount each volume using typed mount
+// records from `docker inspect` filtered to `Type == "volume"`. This works
+// identically on Docker and Podman and avoids misinterpreting bind-mount paths
+// (including paths containing commas). Best-effort: listing still succeeds if
+// container lookup fails.
+func addVolumeUsers(ctx context.Context, runner Runner, volumes []Resource) {
+	if len(volumes) == 0 {
+		return
+	}
+	known := make(map[string]int, len(volumes))
+	for i := range volumes {
+		known[volumes[i].Key] = i
+	}
+	byVolume := make(map[string][]string)
+
+	lines := readVolumeMountsViaInspect(ctx, runner)
+	if len(lines) == 0 {
+		return
+	}
+
+	seen := make(map[string]bool)
+	for _, line := range lines {
+		name, mounts, ok := strings.Cut(line, "|")
+		if !ok {
+			continue
+		}
+		container := strings.TrimPrefix(strings.TrimSpace(name), "/")
+		if container == "" || strings.TrimSpace(mounts) == "" {
+			continue
+		}
+		clear(seen)
+		for _, rawMount := range strings.Split(mounts, ",") {
+			vol := strings.TrimSpace(rawMount)
+			if vol == "" || seen[vol] {
+				continue
+			}
+			if _, exists := known[vol]; !exists {
+				continue
+			}
+			seen[vol] = true
+			byVolume[vol] = append(byVolume[vol], container)
+		}
+	}
+
+	for vol, containers := range byVolume {
+		idx, ok := known[vol]
+		if !ok || len(containers) == 0 {
+			continue
+		}
+		sort.Strings(containers)
+		volumes[idx].InUse = true
+		usedText := strings.Join(containers, ", ")
+		if len(volumes[idx].Cells) > 3 {
+			volumes[idx].Cells[3] = usedText
+		} else {
+			for len(volumes[idx].Cells) < 3 {
+				volumes[idx].Cells = append(volumes[idx].Cells, "")
+			}
+			volumes[idx].Cells = append(volumes[idx].Cells, usedText)
+		}
+	}
+}
+
+const volumeInspectPrefix = "motty-vol:"
+const volumeInspectFormat = `'` + volumeInspectPrefix + `{{.Name}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}'`
+
+func readVolumeMountsViaInspect(ctx context.Context, runner Runner) []string {
+	idsOut, err := runner.RunCommand(ctx, "docker ps -a -q 2>&1", maxOutput)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, line := range strings.Split(string(idsOut), "\n") {
+		id := strings.TrimSpace(line)
+		if id != "" && referencePattern.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	const chunkSize = 64
+	var records []string
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		batch := ids[start:end]
+		cmd := "docker inspect --format " + volumeInspectFormat + " " + strings.Join(batch, " ") + " 2>&1"
+		out, inspectErr := runner.RunCommand(ctx, cmd, maxOutput)
+		parsed := parseVolumeInspectLines(out)
+		if inspectErr == nil {
+			records = append(records, parsed...)
+			continue
+		}
+		// If a container disappeared between `ps` and `inspect`, some engines
+		// print surviving records alongside a nonzero exit while others abort
+		// early. Retry individually when needed so surviving containers are kept.
+		if len(batch) > 1 && len(parsed) < len(batch) {
+			for _, id := range batch {
+				singleCmd := "docker inspect --format " + volumeInspectFormat + " " + id + " 2>&1"
+				singleOut, singleErr := runner.RunCommand(ctx, singleCmd, maxOutput)
+				if singleErr == nil {
+					records = append(records, parseVolumeInspectLines(singleOut)...)
+				}
+			}
+		} else {
+			records = append(records, parsed...)
+		}
+	}
+	return records
+}
+
+func parseVolumeInspectLines(output []byte) []string {
+	var lines []string
+	for _, raw := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(raw)
+		if rest, ok := strings.CutPrefix(line, volumeInspectPrefix); ok {
+			lines = append(lines, rest)
+		}
+	}
+	return lines
 }
 
 var anonymousVolumePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

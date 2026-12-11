@@ -373,10 +373,10 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 360}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: created}, {Width: 0}}
 		return view.processColumns[:5], view.columns[:5]
 	case remoteVolumes:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
-		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 0}}
-		return view.processColumns[:3], view.columns[:3]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope, m.RemoteColContainers}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}, {}}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 120}, {Width: 120}, {Width: 0}}
+		return view.processColumns[:4], view.columns[:4]
 	case remoteNetworks:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
 		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true, mono: true}, {muted: true}, {muted: true}}

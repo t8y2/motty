@@ -312,10 +312,10 @@ func (state *State) storeRemoteTab(tab remoteTab) {
 }
 
 // bindsEngine reports whether the tab's read runs more than one container
-// command: containers + usage, compose projects + containers, or network
-// listing + subnet inspect.
+// command: containers + usage, compose projects + containers, volume + mount
+// lookup, or network listing + subnet inspect.
 func (tab remoteTab) bindsEngine() bool {
-	return tab == remoteContainers || tab == remoteCompose || tab == remoteNetworks
+	return tab == remoteContainers || tab == remoteCompose || tab == remoteVolumes || tab == remoteNetworks
 }
 
 // kind is the Docker object kind of an images, volumes or networks tab.
@@ -1007,7 +1007,11 @@ func (state *State) removeSelectedResource() {
 		return
 	}
 	if resource.InUse {
-		view.status, view.failed = m.RemoteImageInUseRemove, true
+		if kind == remotetools.Volumes {
+			view.status, view.failed = m.RemoteVolumeInUseRemove, true
+		} else {
+			view.status, view.failed = m.RemoteImageInUseRemove, true
+		}
 		return
 	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
@@ -1832,18 +1836,18 @@ func (state *State) rebuildRemoteRows() {
 				continue
 			}
 			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling, inUse: resource.InUse}
+			copy(row.cells[:], resource.Cells)
 			if view.tab == remoteImages {
 				// The usage cell the listing does not carry comes after the
 				// age. Its text is the badge's label, so search and assistive
 				// reading see the state.
-				copy(row.cells[:], resource.Cells)
 				if resource.InUse {
 					row.cells[4] = state.messages.Tools.RemoteColInUse
 				} else {
 					row.cells[4] = state.messages.Tools.RemoteUnused
 				}
-			} else {
-				copy(row.cells[:], resource.Cells)
+			} else if view.tab == remoteVolumes && !resource.InUse {
+				row.cells[3] = state.messages.Tools.RemoteUnused
 			}
 			view.rows = append(view.rows, row)
 		}
@@ -2024,7 +2028,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 			default:
 				removeDisabled := false
-				if view.tab == remoteImages {
+				if view.tab == remoteImages || view.tab == remoteVolumes {
 					for _, resource := range state.checkedResources() {
 						removeDisabled = removeDisabled || resource.InUse
 					}
@@ -2076,7 +2080,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonOutline})
 		}
 		removeDisabled := false
-		if view.tab == remoteImages {
+		if view.tab == remoteImages || view.tab == remoteVolumes {
 			if resource, ok := state.selectedResource(); ok {
 				removeDisabled = resource.InUse
 			}
