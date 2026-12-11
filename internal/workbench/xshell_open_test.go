@@ -140,3 +140,30 @@ func TestImportingALoopbackXshellSessionWarnsAboutOneShotTunnels(t *testing.T) {
 		t.Fatalf("host = %+v", state.hosts[0])
 	}
 }
+
+// A bastion .xsh carries the target login password for Xshell to use on its
+// own, and asks to save the host key. Opening it must answer with that password
+// for this one connection and trust the loopback tunnel's key without asking.
+func TestOpeningAnXshellFileUsesItsPasswordAndTrustsTheTunnel(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tunnel.xsh")
+	session := "[Information]\r\nMajorVersion=3\r\nMinorVersion=0\r\n" +
+		"[CONNECTION]\r\nHost=127.0.0.1\r\nPort=63871\r\nProtocol=SSH\r\n" +
+		"[CONNECTION:AUTHENTICATION]\r\nUserName=root\r\nPassword=bastionpass\r\nUserKey=fake_rsa\r\r\n" +
+		"[CONNECTION:SSH]\r\nSaveHostKey=1\r\n"
+	if err := os.WriteFile(path, []byte(session), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, world, _ := launchState(t)
+	state.Launch([]string{path})
+	state.Wake()
+	if len(world.configs) != 1 {
+		t.Fatalf("dialed %d connections", len(world.configs))
+	}
+	if !world.configs[0].TrustTunnelHostKey {
+		t.Fatal("the one-shot tunnel did not trust the endpoint's host key")
+	}
+	if len(state.sessions) != 1 || state.sessions[0].host.linkPassword != "bastionpass" {
+		t.Fatalf("session host = %+v", state.sessions)
+	}
+}
