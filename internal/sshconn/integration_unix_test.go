@@ -964,14 +964,28 @@ func writeSystemdOSCContext(t *testing.T, dir string) string {
 	return ". '" + file + "'\n"
 }
 
-// A host whose login profile installs systemd's OSC 3008 hooks keeps them
-// running alongside the integration's PS0 path, and each command line is still
-// announced once.
-func TestIntegrationSystemdOSCContextReportsEachCommandLineOnce(t *testing.T) {
+// arrayPromptCommandBash names the Bash to run a test whose profile makes
+// PROMPT_COMMAND an array, which Bash 5.1 introduced: systemd's OSC 3008 hook
+// makes it one. An older Bash runs only its first element, and without a PS0
+// before 4.4 the integration has nothing left to report with there.
+func arrayPromptCommandBash(t *testing.T) string {
+	t.Helper()
 	program, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash unavailable")
 	}
+	runsArray := exec.Command(program, "-c", `(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))`)
+	if err := runsArray.Run(); err != nil {
+		t.Skipf("%s does not run an array PROMPT_COMMAND: needs Bash 5.1", program)
+	}
+	return program
+}
+
+// A host whose login profile installs systemd's OSC 3008 hooks keeps them
+// running alongside the integration's PS0 path, and each command line is still
+// announced once.
+func TestIntegrationSystemdOSCContextReportsEachCommandLineOnce(t *testing.T) {
+	program := arrayPromptCommandBash(t)
 	output := checkCommandStartReports(t, program, false, writeSystemdOSCContext(t, t.TempDir()))
 	if !strings.Contains(output, "\x1b]3008;start=cmd-") || !strings.Contains(output, "\x1b]3008;end=cmd-") {
 		t.Fatalf("systemd's prompt hooks stopped running: %q", output)
@@ -1116,6 +1130,7 @@ func TestIntegrationAllexportPromptCommandDoesNotBreakChildShell(t *testing.T) {
 // call to a child shell, which has no such function and would print "command
 // not found" before every command.
 func TestIntegrationAllexportKeepsSystemdPS0OutOfChildShell(t *testing.T) {
+	arrayPromptCommandBash(t)
 	checkExportedPromptCommand(t, writeSystemdOSCContext(t, t.TempDir())+"PS1='user-prompt> '\nset -a\n", false)
 }
 
