@@ -108,11 +108,11 @@ type terminalPrediction struct {
 	baseOverflow     []term.Cell
 
 	// Predicted row state obtained by replaying ops[0:opCount] on base.
-	predCursorX int
-	predEditEnd int
-	dirtyStart  int
-	dirtyEnd    int
-	predInline  [terminalPredictionInlineCols]term.Cell
+	predCursorX  int
+	predEditEnd  int
+	dirtyStart   int
+	dirtyEnd     int
+	predInline   [terminalPredictionInlineCols]term.Cell
 	predOverflow []term.Cell
 
 	confirmed int
@@ -446,6 +446,13 @@ func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.
 	screenRow := screen.Row(cursor.Y)
 	base := prediction.baseSlice(cols)
 
+	// Output that left the row and cursor unchanged (a title, a bell, etc.)
+	// cannot prove or confirm any pending edit, even if a sequence of ops such
+	// as Insert + Backspace or Left + Right restores the base row.
+	if predictionStateMatches(screenRow, cols, cursor.X, base, prediction.anchorX, prediction.baseEditEnd, prediction.baseEditEnd) {
+		return wasVisible
+	}
+
 	var simInline [terminalPredictionInlineCols]term.Cell
 	var sim []term.Cell
 	if cols <= len(simInline) {
@@ -473,10 +480,6 @@ func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.
 		}
 	}
 	if match == 0 {
-		// Unchanged row and cursor means non-editing output (title, bell, etc.).
-		if predictionStateMatches(screenRow, cols, cursor.X, base, prediction.anchorX, prediction.baseEditEnd, prediction.baseEditEnd) {
-			return wasVisible
-		}
 		prediction.fail()
 		return wasVisible
 	}

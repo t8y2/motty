@@ -973,6 +973,43 @@ func TestTerminalPredictionProbesOnBackspaceAndLeftAndStaysSafeOnPasswords(t *te
 	}
 }
 
+// An unchanged screen (such as a BEL or OSC title update) must never prove an
+// unproven prompt, even when pending ops like Insert + Backspace or Left + Right
+// cancel out back to the base row state.
+func TestTerminalPredictionUnchangedScreenCannotProvePasswordPrompt(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("Password: "))
+	var prediction terminalPrediction
+	now := time.Second
+
+	// Type a character then Backspace: net predicted row equals the base row.
+	prediction.input(screen, []byte("a"), now, false, 1)
+	prediction.key(screen, []byte{0x7f}, now+10*time.Millisecond, false, 2)
+	// A BEL and an OSC title update leave the screen unchanged.
+	echoed(screen, &prediction, "\x07", now+80*time.Millisecond)
+	echoed(screen, &prediction, "\x1b]0;sudo\x07", now+120*time.Millisecond)
+	if prediction.phase == terminalPredictionActive {
+		t.Fatal("unchanged screen after Insert+Backspace falsely proved the password prompt")
+	}
+	prediction.input(screen, []byte("secret"), now+150*time.Millisecond, false, 3)
+	if prediction.visibleAt(now + 150*time.Millisecond) {
+		t.Fatal("password characters became visible after BEL/title on Insert+Backspace")
+	}
+
+	// Same for Left + Right restoring the original cursor column.
+	prediction.reset()
+	prediction.key(screen, []byte("\x1b[D"), now+200*time.Millisecond, false, 4)
+	prediction.key(screen, []byte("\x1b[C"), now+210*time.Millisecond, false, 5)
+	echoed(screen, &prediction, "\x07", now+280*time.Millisecond)
+	if prediction.phase == terminalPredictionActive {
+		t.Fatal("unchanged screen after Left+Right falsely proved the password prompt")
+	}
+	prediction.input(screen, []byte("secret"), now+300*time.Millisecond, false, 6)
+	if prediction.visibleAt(now + 300*time.Millisecond) {
+		t.Fatal("password characters became visible after BEL on Left+Right")
+	}
+}
+
 // Right arrow at EOL must not walk into empty space, grey shell autosuggestions,
 // or a right-hand prompt, and Backspace must not shift a right-hand prompt.
 func TestTerminalPredictionRespectsEOLAutosuggestionAndRightPrompt(t *testing.T) {
