@@ -129,13 +129,22 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		return
 	}
 	var session *Session
-	for i := range state.sessions {
-		if state.sessions[i].files == view {
-			session = &state.sessions[i]
-			break
+	if view.sessionID != 0 {
+		borrowed, ok := state.sessionByIDPointer(view.sessionID)
+		if !ok {
+			return
+		}
+		session = borrowed
+	}
+	if session == nil {
+		for i := range state.sessions {
+			if state.sessions[i].files == view {
+				session = &state.sessions[i]
+				break
+			}
 		}
 	}
-	if view.detached != nil {
+	if session == nil && view.detached != nil {
 		session = &view.detached.session
 	}
 	if session == nil {

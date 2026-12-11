@@ -80,7 +80,7 @@ func TestSFTPDirectoryTreeRemoteMutationInvalidatesCachedNodesAndOldReads(t *tes
 	if !node.expanded || tree.selectedPath != node.path || tree.nodes[node.path] != node {
 		t.Fatal("cache invalidation discarded expansion, selection or node identity")
 	}
-	if w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
+	if w.acceptDirectoryTreeResult(w.view, sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
 		t.Fatal("a tree read started before the mutation was accepted")
 	}
 }
@@ -145,7 +145,7 @@ func TestSFTPDirectoryTreeNewerListingSupersedesRemoteDisclosure(t *testing.T) {
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.requests = map[uint64]string{id: node.path}
 	w.observeDirectoryTreeListing(false, node.path, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
-	w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
+	w.acceptDirectoryTreeResult(w.view, sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older disclosure read overwrote the newer main listing")
 	}
