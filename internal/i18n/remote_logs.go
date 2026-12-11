@@ -5,6 +5,7 @@ type RemoteLogMessages struct {
 	Search, AutoScroll, Live, Connecting, Stopped, Retry, ResizePaths, PathActionsFmt string
 	Expand, Restore, Close, NoPaths, SelectPath, NoMatches, Disconnected              string
 	InvalidPath, DuplicatePath, PathLimit, PathChanged                                string
+	Unavailable                                                                       string
 }
 
 var remoteLogsEnglish = RemoteLogMessages{
@@ -18,6 +19,7 @@ var remoteLogsEnglish = RemoteLogMessages{
 	InvalidPath:   "Enter a name and an absolute path without control characters.",
 	DuplicatePath: "This path is already saved.", PathLimit: "Up to 64 paths can be saved.",
 	PathChanged: "The saved path changed. Reopen it and try again.",
+	Unavailable: "This server only accepts an interactive terminal session (such as a bastion), so its logs cannot be read from here. Connect to the target directly, or configure a jump host or shell relay for this host.",
 }
 
 var chineseRemoteLogs = RemoteLogMessages{
@@ -31,4 +33,5 @@ var chineseRemoteLogs = RemoteLogMessages{
 	InvalidPath:   "请输入名称和绝对路径，且不能包含控制字符。",
 	DuplicatePath: "此路径已保存。", PathLimit: "最多可保存 64 个路径。",
 	PathChanged: "已保存的路径发生了变化，请重新打开后再试。",
+	Unavailable: "服务器只接受交互式终端会话（如堡垒机），无法在此读取它的日志。请直连目标主机，或在主机设置中为该主机配置跳板机或 Shell 中继。",
 }
