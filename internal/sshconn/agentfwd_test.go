@@ -330,3 +330,17 @@ func TestAgentForwardingRedialsAfterTheAgentDropsIdleLinks(t *testing.T) {
 	second := open()
 	waitForwardedKey(t, second, "idle-drop@e2e")
 }
+
+// A reachable agent must report itself available so the direct-copy route stays
+// open, and a missing one must report unavailable so that copy is relayed
+// instead of failing with "connect to the ssh-agent".
+func TestAgentForwardAvailableProbesTheAgent(t *testing.T) {
+	startTestAgent(t, "probe@test")
+	if !(&Conn{}).AgentForwardAvailable() {
+		t.Fatal("a reachable agent must report available")
+	}
+	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
+	if (&Conn{}).AgentForwardAvailable() {
+		t.Fatal("a missing agent must report unavailable")
+	}
+}

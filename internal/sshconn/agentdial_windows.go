@@ -29,21 +29,20 @@ type cygwinSocket struct {
 
 // dialAgentPipe opens the agent's named pipe with overlapped I/O, so that a
 // pending read does not hold up the write of the next request.
-func dialAgentPipe(address string) (net.Conn, error) {
-	timeout := agentDialTimeout
+func dialAgentPipe(address string, timeout time.Duration) (net.Conn, error) {
 	return winio.DialPipe(address, &timeout)
 }
 
 // dialAgentSocket connects to a Unix socket on Windows: either a Cygwin/MSYS2
 // emulated socket file (created by Git for Windows ssh-agent) or a native
 // WinSock AF_UNIX socket.
-func dialAgentSocket(address string) (net.Conn, error) {
+func dialAgentSocket(address string, timeout time.Duration) (net.Conn, error) {
 	if spec, ok, err := readCygwinSocket(address); err != nil {
 		return nil, err
 	} else if ok {
-		return dialCygwinSocket(spec)
+		return dialCygwinSocket(spec, timeout)
 	}
-	return net.DialTimeout("unix", address, agentDialTimeout)
+	return net.DialTimeout("unix", address, timeout)
 }
 
 func readCygwinSocket(address string) (cygwinSocket, bool, error) {
@@ -107,21 +106,21 @@ func parseCygwinSocket(data []byte) (cygwinSocket, error) {
 
 // dialCygwinSocket connects to a Cygwin/MSYS2 local socket over loopback TCP and
 // completes the 16-byte secret and 12-byte peer-credential handshake.
-func dialCygwinSocket(spec cygwinSocket) (net.Conn, error) {
+func dialCygwinSocket(spec cygwinSocket, timeout time.Duration) (net.Conn, error) {
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(spec.port)))
-	conn, err := net.DialTimeout("tcp", address, agentDialTimeout)
+	conn, err := net.DialTimeout("tcp", address, timeout)
 	if err != nil {
 		return nil, err
 	}
-	if err := handshakeCygwinSocket(conn, spec.secret); err != nil {
+	if err := handshakeCygwinSocket(conn, spec.secret, timeout); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return conn, nil
 }
 
-func handshakeCygwinSocket(conn net.Conn, secret [16]byte) error {
-	if err := conn.SetDeadline(time.Now().Add(agentDialTimeout)); err != nil {
+func handshakeCygwinSocket(conn net.Conn, secret [16]byte, timeout time.Duration) error {
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	if err := writeFull(conn, secret[:]); err != nil {

@@ -26,15 +26,21 @@ import (
 // host-key records and streams back scripted rsync progress.
 type directTestConn struct {
 	*fakeConn
-	mu         sync.Mutex
-	probeCmd   string
-	probeFails bool
-	inputCmd   string
-	records    string
-	streamCmd  string
-	streamOut  []string
-	streamErr  error
+	mu               sync.Mutex
+	probeCmd         string
+	probeFails       bool
+	agentUnavailable bool
+	inputCmd         string
+	records          string
+	streamCmd        string
+	streamOut        []string
+	streamErr        error
 }
+
+// AgentForwardAvailable stands in for the local ssh-agent probe: the default
+// fake connection can forward, and agentUnavailable models a machine with no
+// reachable agent.
+func (conn *directTestConn) AgentForwardAvailable() bool { return !conn.agentUnavailable }
 
 func (conn *directTestConn) ExecAgentForwarded(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
 	conn.mu.Lock()
@@ -261,6 +267,40 @@ func TestSFTPDirectCopyNeedsATrustedDestinationKey(t *testing.T) {
 	runner.mu.Unlock()
 	if probe != "" {
 		t.Fatalf("an untrusted destination was probed anyway: %q", probe)
+	}
+	destRemote.mu.Lock()
+	body := string(destRemote.files["/home/test/notes.txt"])
+	destRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("relayed file = %q", body)
+	}
+}
+
+// A machine with no reachable ssh-agent must not queue a direct attempt that
+// can only fail with "connect to the ssh-agent": the copy goes straight to the
+// relayed route, so no failed direct card is left beside the real transfer.
+func TestSFTPRemoteCopyUsesRelayWhenAgentIsUnreachable(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{fakeConn: world.conns[0], agentUnavailable: true}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	if op := destView.transfers[0].Operation; op != sftpclient.OperationRemoteCopy {
+		t.Fatalf("operation = %v, want the relayed remote copy", op)
+	}
+	runner.mu.Lock()
+	probe := runner.probeCmd
+	runner.mu.Unlock()
+	if probe != "" {
+		t.Fatalf("a direct probe ran on a machine without an agent: %q", probe)
 	}
 	destRemote.mu.Lock()
 	body := string(destRemote.files["/home/test/notes.txt"])
