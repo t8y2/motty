@@ -297,3 +297,97 @@ func TestProbePrintsWhatTheInstalledToolsReport(t *testing.T) {
 		t.Fatalf("probe output %q parsed to %+v", lines, gpus)
 	}
 }
+
+// jetsonOrin is what the probe prints on a Jetson AGX Orin (JetPack 6): its
+// nvidia-smi names the integrated GPU and reports every figure as N/A.
+const jetsonOrin = `gop-gpu-nvidia 0, GPU-6f1c2a40-0000-4000-8000-0000000000a1, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+gop-gpu-nvidia-proc GPU-6f1c2a40-0000-4000-8000-0000000000a1, [N/A], [N/A], [N/A]
+gop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit`
+
+func TestAJetsonGPUTakesItsFiguresFromTheKernel(t *testing.T) {
+	gpus := parseAll(t, jetsonOrin)
+	if len(gpus) != 1 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	gpu := gpus[0]
+	if gpu.Name != "Orin (nvgpu)" || gpu.UUID != "GPU-6f1c2a40-0000-4000-8000-0000000000a1" || gpu.UtilPercent != 43.7 || gpu.TemperatureC != 44.875 || gpu.PowerWatts != 2.912 {
+		t.Fatalf("Jetson GPU = %+v", gpu)
+	}
+	// The memory is the system's; nothing reports a share of it as the GPU's.
+	if gpu.MemoryKnown || gpu.MemoryTotalBytes != 0 || gpu.PowerLimitWatts >= 0 || gpu.FanPercent >= 0 {
+		t.Fatalf("Jetson GPU reports figures it does not have: %+v", gpu)
+	}
+}
+
+func TestAJetsonWithoutNvidiaSMIIsNamedByItsBoard(t *testing.T) {
+	gpus := parseAll(t, "gop-gpu-tegra 1000 - - NVIDIA Jetson Xavier NX Developer Kit")
+	if len(gpus) != 1 || gpus[0].Vendor != "NVIDIA" || gpus[0].Name != "NVIDIA Jetson Xavier NX Developer Kit" || gpus[0].UtilPercent != 100 || gpus[0].TemperatureC >= 0 || gpus[0].PowerWatts >= 0 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if gpus := parseAll(t, "gop-gpu-tegra 0 - -"); len(gpus) != 1 || gpus[0].Name != "NVIDIA Tegra GPU" {
+		t.Fatalf("a board without a name parsed to %+v", gpus)
+	}
+}
+
+func TestATegraRowFillsOnlyTheIntegratedGPU(t *testing.T) {
+	// A discrete card listed first, its figures N/A, then the integrated GPU:
+	// the row belongs to the integrated one only.
+	gpus := parseAll(t, gpuNvidiaPrefix+`0, GPU-1, NVIDIA RTX A2000, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+`+gpuNvidiaPrefix+`1, GPU-2, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+gop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit`)
+	if len(gpus) != 2 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if g := gpus[0]; g.UtilPercent >= 0 || g.TemperatureC >= 0 || g.PowerWatts >= 0 {
+		t.Fatalf("the discrete card took the integrated GPU's figures: %+v", g)
+	}
+	if g := gpus[1]; g.UtilPercent != 43.7 || g.TemperatureC != 44.875 || g.PowerWatts != 2.912 {
+		t.Fatalf("integrated GPU = %+v", g)
+	}
+	// A discrete card the driver reports in full keeps its own figures.
+	gpus = parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA A100, 12, 100, 200, 40, 50, 300, 0\n"+gpuNvidiaPrefix+"1, GPU-2, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\ngop-gpu-tegra 990 - -")
+	if len(gpus) != 2 || gpus[0].UtilPercent != 12 || gpus[0].TemperatureC != 40 || gpus[1].UtilPercent != 99 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+}
+
+func TestATegraRowIsNotGuessedOntoAnUnknownGPU(t *testing.T) {
+	// nvidia-smi lists only a card that is not named as the integrated GPU:
+	// the row is neither merged into it nor added as another GPU.
+	gpus := parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA RTX A2000, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\ngop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit")
+	if len(gpus) != 1 || gpus[0].UtilPercent >= 0 || gpus[0].TemperatureC >= 0 || gpus[0].PowerWatts >= 0 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	for _, row := range []string{"gop-gpu-tegra", "gop-gpu-tegra - 1 2", "gop-gpu-tegra x 1 2 board"} {
+		if gpus := parseAll(t, row); len(gpus) != 0 {
+			t.Fatalf("%q parsed to %+v", row, gpus)
+		}
+	}
+}
+
+func TestAnArmMaliGPUIsFoundByItsDriver(t *testing.T) {
+	// An RK3588 under the vendor's mali driver; a board under mainline
+	// panthor, whose devfreq offers no load and which has no gpuinfo; and one
+	// whose thermal zone is missing.
+	gpus := parseAll(t, `gop-gpu-mali fb000000.gpu mali 37 46230 Mali-G610 4 cores r0p0 0xA867
+gop-gpu-mali fb000000.gpu panthor - 45000
+gop-gpu-mali 13000000.gpu mali 120 - Mali-G57 MC3`)
+	if len(gpus) != 3 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if g := gpus[0]; g.Vendor != "Arm" || g.Index != 0 || g.Name != "Mali-G610 (4 cores)" || g.UtilPercent != 37 || g.TemperatureC != 46.23 || g.PowerWatts >= 0 || g.MemoryKnown {
+		t.Fatalf("vendor driver GPU = %+v", g)
+	}
+	// The mainline GPU is listed though its load is unknown.
+	if g := gpus[1]; g.Vendor != "Arm" || g.Index != 1 || g.Name != "Arm Mali GPU (panthor)" || g.UtilPercent >= 0 || g.TemperatureC != 45 {
+		t.Fatalf("panthor GPU = %+v", g)
+	}
+	if g := gpus[2]; g.Index != 2 || g.Name != "Mali-G57 MC3" || g.UtilPercent != 100 || g.TemperatureC >= 0 {
+		t.Fatalf("GPU without the core count = %+v", g)
+	}
+	for _, row := range []string{"gop-gpu-mali", "gop-gpu-mali fb000000.gpu mali", "gop-gpu-mali fb000000.gpu mali 1", "gop-gpu-mali fb000000.gpu mali x 1 Mali"} {
+		if gpus := parseAll(t, row); len(gpus) != 0 {
+			t.Fatalf("%q parsed to %+v", row, gpus)
+		}
+	}
+}
