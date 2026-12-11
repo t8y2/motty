@@ -842,7 +842,7 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		}
 		palette.selected = selected
 		palette.follow()
-		if inSearch {
+		if inSearch && (!palette.usesSnippetTree() || palette.search.String() != "") {
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitCommandPaletteSearch}, true
 		}
 		return gfx.EventResult{

@@ -10,8 +10,6 @@ func TestSnippetPickerKeyboardReordersFocusedSiblingsAndPersists(t *testing.T) {
 		snippet{Name: "Other", Command: "two", Group: "Tools"},
 		snippet{Name: "Last", Command: "three", Group: "Ops"},
 	)
-	state.openSnippetPicker()
-	state.foldSnippetGroup("ops", true)
 	view := openPickerView(t, state, 1)
 	press := func(key string) {
 		t.Helper()
@@ -19,15 +17,16 @@ func TestSnippetPickerKeyboardReordersFocusedSiblingsAndPersists(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	press("Down")
-	press("Alt+Down")
-	if state.snippets.list[0].Name != "First" {
-		t.Fatal("reordered from the search field")
+	press("Ctrl+Shift+G")
+	press("Up")
+	if view.Snapshot().Focused != state.commandPalette.rowID(0) {
+		t.Fatal("navigation from empty search did not focus the first group")
 	}
-	press("Tab")
-	press("Tab")
-	press("Home")
+	press("Right")
 	press("Down")
+	if view.Snapshot().Focused != state.commandPalette.rowID(1) {
+		t.Fatal("Down from the empty search field did not focus the first command")
+	}
 	for _, key := range []string{"Alt+Down", "Alt+Up", "Alt+Down"} {
 		press(key)
 		palette := &state.commandPalette
