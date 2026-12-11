@@ -236,8 +236,9 @@ func (state *State) paintTerminalMatches(canvas *gfx.Canvas, matches []term.Sear
 	return start
 }
 
-// terminalFindRuns splits only ASCII runs, where each byte is one cell. Wide
-// glyphs and combining marks are already standalone runs and stay intact.
+// terminalFindRuns splits only one-byte-per-cell ASCII runs, where each byte is
+// one cell. Non-ASCII, wide, and combining-mark runs stay intact even when a
+// stale or clamped match boundary lands inside their columns.
 func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, line, cols, first int, ink gfx.Color) ([]gfx.TextRun, int) {
 	start, end := terminalFindRow(find.matches, line, first)
 	if start == end {
@@ -245,8 +246,29 @@ func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, li
 	}
 	dst = dst[:0]
 	matchIndex := start
+	offset := 0
 	for _, run := range entry.runs {
+		runBytes := int(run.Bytes)
+		piece := ""
+		if runBytes >= 0 && offset+runBytes <= len(entry.text) {
+			piece = entry.text[offset : offset+runBytes]
+		}
+		offset += runBytes
 		from, to := int(run.Column), int(run.Column+run.Cells)
+		for matchIndex < end && terminalFindSpan(find.matches[matchIndex], line, cols).to <= from {
+			matchIndex++
+		}
+		if run.Cells <= 0 || run.Bytes != run.Cells || !asciiOnly(piece) {
+			part := run
+			if matchIndex < end {
+				span := terminalFindSpan(find.matches[matchIndex], line, cols)
+				if span.from < to && span.to > from {
+					part.Color = ink
+				}
+			}
+			dst = append(dst, part)
+			continue
+		}
 		for from < to {
 			for matchIndex < end && terminalFindSpan(find.matches[matchIndex], line, cols).to <= from {
 				matchIndex++
