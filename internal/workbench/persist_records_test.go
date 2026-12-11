@@ -129,6 +129,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The handler jms:// had before Motty claimed it is an application of this
 		// computer; another device has its own to hand the scheme back to.
 		"jms_handler_previous": true,
+		// What was searched for in this computer's terminals, like its shell
+		// history: the strings can name hosts, paths or secrets, and another
+		// device keeps its own.
+		"terminal_find_history": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
