@@ -76,7 +76,7 @@ type hostEditor struct {
 	iconChosen bool
 	// port is the current protocol's port or the line settings of a serial host.
 	port text.Editor
-	// portDrafts remembers the SSH and VNC values while this form is open.
+	// portDrafts remembers SSH and VNC values after the first switch between them.
 	portDrafts map[hostProtocol]string
 	// etPort is etserver's port of an Eternal Terminal host, beside the SSH
 	// port the bootstrap uses.
@@ -901,17 +901,19 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 
 func (editor *hostEditor) switchPort(previous hostProtocol) {
 	protocol := editor.protocol
-	port := editor.defaultPortText(protocol)
-	if previous == protocolSSH && protocol == protocolVNC || previous == protocolVNC && protocol == protocolSSH {
-		if editor.portDrafts == nil {
-			editor.portDrafts = make(map[hostProtocol]string)
-		}
+	separatePorts := previous == protocolSSH && protocol == protocolVNC || previous == protocolVNC && protocol == protocolSSH
+	if separatePorts && editor.portDrafts == nil {
+		editor.portDrafts = make(map[hostProtocol]string)
+	}
+	if editor.portDrafts != nil && (previous == protocolSSH || previous == protocolVNC) {
 		editor.portDrafts[previous] = editor.port.String()
-		if draft, ok := editor.portDrafts[protocol]; ok {
-			port = draft
+	}
+	port, remembered := editor.portDrafts[protocol]
+	if !remembered {
+		if value := editor.value(fieldPort); !separatePorts && value != "" && value != editor.defaultPortText(previous) {
+			return
 		}
-	} else if value := editor.value(fieldPort); value != "" && value != editor.defaultPortText(previous) {
-		return
+		port = editor.defaultPortText(protocol)
 	}
 	editor.port = text.Editor{}
 	editor.port.Insert(port)

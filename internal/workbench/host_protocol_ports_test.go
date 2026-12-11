@@ -45,9 +45,14 @@ func TestHostFormKeepsSeparateSSHAndVNCPortDrafts(t *testing.T) {
 			}
 			choose := func(protocol hostProtocol, port uint16) {
 				t.Helper()
-				label := state.messages.Tools.ProtocolSSH
-				if protocol == protocolVNC {
+				var label string
+				switch protocol {
+				case protocolSSH:
+					label = state.messages.Tools.ProtocolSSH
+				case protocolVNC:
 					label = state.messages.Desktop.ProtocolVNC
+				case protocolRDP:
+					label = state.messages.Desktop.ProtocolRDP
 				}
 				clickHostChoice(t, state, label)
 				checkPort(protocol, port)
@@ -73,6 +78,9 @@ func TestHostFormKeepsSeparateSSHAndVNCPortDrafts(t *testing.T) {
 				checkPort(tc.from, tc.original)
 				choose(tc.to, toDefault)
 				setPort(tc.changed)
+				choose(protocolRDP, tc.changed)
+				choose(tc.from, tc.original)
+				choose(tc.to, tc.changed)
 				choose(tc.from, tc.original)
 				choose(tc.to, tc.changed)
 				checkSaved(tc.from, tc.original)
