@@ -146,16 +146,16 @@ func (state *State) clearPromptLine(session *Session) bool {
 }
 
 // typeQuickCommand puts a quick command that cannot be typed as one line onto
-// the prompt as a paste, leaving the command there to review without running
-// it. A row in the completion list promises the picked text appears on the
-// line; pressing Enter afterwards stays the user's own act, so the list still
-// runs nothing.
+// the prompt as a paste. When run is true (Enter finishing a Tab cycle), it
+// appends Return so the command executes immediately, matching a single-line
+// quick command in the same cycle; otherwise the command is left on the prompt
+// to review without running it.
 //
 // A command with an unresolved template has no value to paste, and a line break
 // cannot be pasted where the shell did not enable bracketed paste (the bytes
 // would run each line). Both keep the confirmation flows that ask first: the
 // variables dialog, or the snippet picker.
-func (state *State) typeQuickCommand(session *Session, index int) bool {
+func (state *State) typeQuickCommand(session *Session, index int, run bool) bool {
 	if session == nil || session.term == nil || index < 0 || index >= len(state.snippets.list) {
 		return false
 	}
@@ -178,7 +178,11 @@ func (state *State) typeQuickCommand(session *Session, index int) bool {
 	if !state.clearPromptLine(session) {
 		return false
 	}
-	return state.typed(session, term.EncodePaste(command, multiline))
+	input := term.EncodePaste(command, multiline)
+	if run {
+		input = append(input, '\r')
+	}
+	return state.typed(session, input)
 }
 
 // An accepted suffix must be echoed before the same screen can supply another
