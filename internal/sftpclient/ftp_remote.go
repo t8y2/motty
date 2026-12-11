@@ -316,18 +316,20 @@ func (remote *ftpRemote) openFile(name string, flags int) (*ftpFile, error) {
 				return nil, err
 			}
 		}
+		if appendMode {
+			if info, err := remote.stat(name); err == nil {
+				file.size, file.base = info.Size, info.Size
+			} else if !errors.Is(err, os.ErrNotExist) {
+				_ = session.Close()
+				return nil, err
+			}
+		}
 		stream, err := session.OpenWrite(name, appendMode)
 		if err != nil {
 			_ = session.Close()
 			return nil, mapFTPError(err)
 		}
 		file.closer, file.writer = stream, stream
-		if info, err := remote.stat(name); err == nil {
-			file.size, file.base = info.Size, info.Size
-		} else if !errors.Is(err, os.ErrNotExist) {
-			_ = session.Close()
-			return nil, err
-		}
 		if appendMode {
 			file.offset = file.base
 		}
