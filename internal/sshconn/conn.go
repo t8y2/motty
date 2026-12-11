@@ -378,6 +378,15 @@ type Config struct {
 	// Notify is called from the connection goroutine after every change of
 	// Status. It must be safe to call from any goroutine and must not block.
 	Notify func()
+	// DebugLog receives a redaction-safe trace of connection stages when it is
+	// set. It is called from the connection goroutine and must be safe to call
+	// from any goroutine and must not block. Secrets, terminal content and
+	// server-supplied prompt text are never passed to it.
+	DebugLog func(format string, args ...any)
+	// DebugEnabled is consulted before each trace line. A shared nil hook can
+	// then follow a switch that changes while connections are open. Nil means
+	// DebugLog alone decides.
+	DebugEnabled func() bool
 }
 
 // interactiveOnly reports whether the connection is confined to its interactive
@@ -421,7 +430,22 @@ type Conn struct {
 	// can be told from the one before it even when both look the same.
 	prompts    uint64
 	lastMethod string
-	closers    []io.Closer
+	// debugVersion is the status Version the detailed trace last wrote, so a
+	// notify that follows no status change does not repeat a line.
+	debugVersion uint64
+	// debugWritten is the version whose trace was handed to the writer. It is
+	// set under mu, so two status changes cannot be written out of order by
+	// two concurrent notify calls.
+	debugWritten uint64
+	// debugTrace keeps the most recent trace lines for the connection's own
+	// exported log, under mu and bounded like the report's recent log.
+	debugTrace []string
+	// debugMu serializes the snapshot and its write. Status versions increment
+	// under mu, but two notify calls could otherwise capture versions in one
+	// order and call the writer in the other, putting an older round after a
+	// newer one in the log.
+	debugMu sync.Mutex
+	closers []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
 	// afterwards is closed at once instead of waiting for a drain that already
 	// happened.
@@ -794,10 +818,130 @@ func (conn *Conn) update(change func(*Status)) {
 	conn.notify()
 }
 
+// connectionDebugStatus names one status change without printing credentials,
+// server-supplied prompt text, banners or terminal content.
+func connectionDebugStatus(status Status) string {
+	role := "target"
+	if status.EndpointRole == EndpointProxyJump {
+		role = "jump"
+	}
+	line := fmt.Sprintf("ssh status gen=%d phase=%s role=%s attempt=%d round=%d exchange=%d method=%s server=%s",
+		status.ConnectionGeneration, phaseName(status.Phase), role, status.Attempt, status.Round, status.Exchange, status.Method, status.ServerVersion)
+	if status.AgentErr != nil {
+		line += " agent=unavailable"
+	}
+	if len(status.Skipped) > 0 {
+		// Only the count: a skipped entry names a local key path and its
+		// reason, which the redacted export must not need.
+		line += fmt.Sprintf(" skipped=%d", len(status.Skipped))
+	}
+	if status.Negotiated != (Negotiated{}) {
+		line += " algorithms=" + status.Negotiated.String()
+	}
+	if status.Err != nil {
+		line += " error=" + errorKind(status.Err)
+	}
+	return line
+}
+
+func phaseName(phase Phase) string {
+	switch phase {
+	case PhaseConnecting:
+		return "connecting"
+	case PhaseHostKeyPrompt:
+		return "host-key-prompt"
+	case PhaseAuthenticating:
+		return "authenticating"
+	case PhaseKeyPassphrasePrompt:
+		return "key-passphrase-prompt"
+	case PhasePasswordPrompt:
+		return "password-prompt"
+	case PhaseConnected:
+		return "connected"
+	case PhaseFailed:
+		return "failed"
+	case PhaseClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("phase-%d", phase)
+}
+
+// errorKind is the stable class of a failure. The detailed trace never writes
+// an error's free text: that text can carry a host, an account, a local path or
+// a server-supplied message.
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, ErrCanceled):
+		return "canceled"
+	case errors.Is(err, ErrHostKeyRejected):
+		return "host-key-rejected"
+	case errors.Is(err, ErrHostKeyChanged):
+		return "host-key-changed"
+	case errors.Is(err, ErrAuthFailed):
+		return "auth-failed"
+	case errors.Is(err, ErrDisconnected):
+		return "disconnected"
+	case errors.Is(err, ErrKeepAliveTimeout):
+		return "keepalive-timeout"
+	default:
+		return "other"
+	}
+}
+
 func (conn *Conn) notify() {
+	// The trace is written here, not in update, so every status change is
+	// covered: ask, beginEndpoint, a shared tab ending and a detected system
+	// all move the status without going through update.
+	if debug := conn.config.DebugLog; debug != nil {
+		conn.traceDebug(debug)
+	}
 	if conn.config.Notify != nil {
 		conn.config.Notify()
 	}
+}
+
+// traceDebug takes one status snapshot and writes it, with debugMu held so two
+// notify calls cannot hand their lines to the writer in the opposite order to
+// the versions they describe. The writer is called after conn.mu is released,
+// so it may read the connection again without deadlocking.
+func (conn *Conn) traceDebug(write func(format string, args ...any)) {
+	conn.debugMu.Lock()
+	defer conn.debugMu.Unlock()
+	enabled := conn.config.DebugEnabled == nil || conn.config.DebugEnabled()
+	conn.mu.Lock()
+	version := conn.status.Version
+	changed := version != conn.debugVersion
+	var line string
+	if changed {
+		conn.debugVersion = version
+		if enabled && version != conn.debugWritten {
+			conn.debugWritten = version
+			line = connectionDebugStatus(conn.status)
+			conn.debugTrace = append(conn.debugTrace, line)
+			if len(conn.debugTrace) > maxDebugTraceLines {
+				conn.debugTrace = conn.debugTrace[len(conn.debugTrace)-maxDebugTraceLines:]
+			}
+		}
+	}
+	conn.mu.Unlock()
+	if line != "" {
+		write("%s", line)
+	}
+}
+
+// maxDebugTraceLines bounds what one connection keeps for its own log. The
+// global diagnostic log and a connection's exported log are separate: a
+// session may be saved long after the global log had room for only its latest
+// lines.
+const maxDebugTraceLines = 200
+
+// DebugTrace returns the redacted connection stages kept for this connection,
+// oldest first. It is for an exported connection log; the global diagnostics
+// log holds the same lines as they happen.
+func (conn *Conn) DebugTrace() []string {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return append([]string(nil), conn.debugTrace...)
 }
 
 func (endpoint Endpoint) normalized() Endpoint {

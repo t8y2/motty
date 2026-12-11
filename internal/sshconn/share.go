@@ -41,6 +41,9 @@ func (conn *Conn) Share(notify func()) (*Conn, error) {
 		config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		status: status, client: owner.client, owner: owner, probes: owner.probes,
 	}
+	// A borrowed tab appends its own events after the transport's history, so
+	// exporting the split still shows how the connection was made.
+	child.debugTrace = append([]string(nil), owner.debugTrace...)
 	owner.shares = append(owner.shares, child)
 	return child, nil
 }

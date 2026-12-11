@@ -57,6 +57,7 @@ type fakeConn struct {
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
 	commandCalls   []string
+	debugTrace     []string
 	// verifies counts link checks, and verifyErr is what they answer. A link
 	// change asks every established connection; the fake lets a test see that.
 	verifies  int
@@ -347,6 +348,13 @@ func (fake *fakeConn) Status() sshconn.Status {
 	defer fake.mu.Unlock()
 	fake.statusReads++
 	return fake.status
+}
+
+// DebugTrace stands in for the redacted stages a real connection keeps.
+func (fake *fakeConn) DebugTrace() []string {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return append([]string(nil), fake.debugTrace...)
 }
 
 func (fake *fakeConn) TrustHostKey(save bool) {
