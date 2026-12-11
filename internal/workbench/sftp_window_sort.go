@@ -131,18 +131,26 @@ func (folder *sftpFolder) resetSFTPListToTop() {
 
 func (view *sftpView) sortFilteredFolder(local bool) {
 	if view.detached != nil {
-		view.detached.sortFolder(local)
-	} else {
-		folder := &view.sftpFolder
-		if local {
-			folder = &view.lfolder
+		// The detached window resolves the pane by view, not by the folder
+		// pointer: the left pane's server folder is not its local folder.
+		if side, ok := view.detached.paneSideForView(view, local); ok {
+			view.detached.sortFolder(side == 0)
 		}
-		folder.sortRows(folder.sortOrder)
+		return
 	}
+	folder := &view.sftpFolder
+	if local {
+		folder = &view.lfolder
+	}
+	folder.sortRows(folder.sortOrder)
 }
 
 // Resolve by owning browser, never by whichever tab happens to be active.
 func (state *State) sftpSession(view *sftpView) (*Session, bool) {
+	if view.sessionID != 0 {
+		session, ok := state.sessionByIDPointer(view.sessionID)
+		return session, ok
+	}
 	if view.detached != nil {
 		return &view.detached.session, !view.detached.closed
 	}

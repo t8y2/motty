@@ -45,7 +45,7 @@ func (w *sftpWindow) toggleProfileQuickMenu() {
 
 func (w *sftpWindow) clickProfileQuick(id gfx.ID) bool {
 	if id == hitSFTPProfileQuick {
-		w.activeLocal, w.view.local = true, true
+		w.setActivePane(true)
 		w.toggleProfileQuickMenu()
 		return true
 	}

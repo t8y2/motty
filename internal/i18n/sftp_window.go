@@ -18,7 +18,7 @@ type SFTPWindowMessages struct {
 	ConnectingFmt                                                                                           string
 	Authenticate, AuthenticationHint                                                                        string
 	DropUploadHint, DropDownloadHint, DropCopyHint, DropMoveHint                                            string
-	QueueRejectedFmt                                                                                        string
+	QueueRejectedFmt, PaneBusy, DualLocalNotAllowed                                                         string
 	Open, Title, Local, Remote, Path, Name, Size, Modified                                                  string
 	Upload, Download, DragHint, DragOutFailed, DropUpload, DropDownload                                     string
 	SelectedFmt, CopyName, CopyPath, CopyCurrentPath, CopyFiles, CutFiles, PasteFiles                       string
