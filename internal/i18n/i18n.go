@@ -572,6 +572,7 @@ type Messages struct {
 	ShortcutDuplicateTerminal            string
 	ShortcutTerminalFolder               string
 	ShortcutLocalTerminal                string
+	ShortcutQuickConnect                 string
 	ShortcutCloseTab                     string
 	ShortcutNextTab                      string
 	ShortcutPreviousTab                  string
@@ -601,24 +602,32 @@ type Messages struct {
 	RecordingTruncated                   string
 
 	// Toolbar and host table.
-	NewHost          string
-	NewGroup         string
-	EditHost         string
-	CopyHost         string
-	CopyHostTo       string
-	CopyHostAndEdit  string
-	PasteHost        string
-	DeleteHost       string
-	MoveHostGroup    string
-	HostGroupActions HostGroupMessages
-	HostCatalog      HostCatalogMessages
-	ExportHosts      string
-	ImportCatalog    string
-	ImportMenu       string
-	Connect          string
-	ColumnName       string
-	HostsEmpty       string
-	HostsEmptySub    string
+	NewHost string
+	// QuickConnect is the toolbar button and dialog for a one-off connection
+	// that is not saved as a host.
+	QuickConnect                   string
+	QuickConnectDescription        string
+	QuickConnectProtocol           string
+	QuickConnectAddressPlaceholder string
+	QuickConnectUserPlaceholder    string
+	QuickConnectInvalidAddress     string
+	NewGroup                       string
+	EditHost                       string
+	CopyHost                       string
+	CopyHostTo                     string
+	CopyHostAndEdit                string
+	PasteHost                      string
+	DeleteHost                     string
+	MoveHostGroup                  string
+	HostGroupActions               HostGroupMessages
+	HostCatalog                    HostCatalogMessages
+	ExportHosts                    string
+	ImportCatalog                  string
+	ImportMenu                     string
+	Connect                        string
+	ColumnName                     string
+	HostsEmpty                     string
+	HostsEmptySub                  string
 
 	// OpenSSH config import.
 	SSHConfigImport             string

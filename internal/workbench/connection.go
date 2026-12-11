@@ -812,6 +812,7 @@ const (
 	modalAppLock
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
+	modalQuickConnect
 )
 
 // tone colors a session's headline.

@@ -41,3 +41,10 @@ func defaultSelectAllChord() keymap.Chord {
 func defaultAssistantChord() keymap.Chord {
 	return keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Char: 'a'}
 }
+
+// defaultQuickConnectChord is Control+Shift+Q: the letter says quick, and the
+// chord is clear of Motty's other defaults and of the Control+Shift chords the
+// terminals use (split D/E, broadcast I, select all A).
+func defaultQuickConnectChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'q'}
+}

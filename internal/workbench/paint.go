@@ -154,6 +154,8 @@ const (
 	iconPodman
 	iconCodeXml
 	iconTags
+	// iconQuickConnect is the toolbar's one-off connection action.
+	iconQuickConnect
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -1757,8 +1759,10 @@ type hostsHeaderPlan struct {
 	localWidth                   float32
 	localIcon                    uint8
 	newHostWidth                 float32
+	quickConnectWidth            float32
 	connectIcon, importIcon      uint8
 	newHostIcon                  uint8
+	quickConnectIcon             uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
 	actionWidths                 [7]float32
@@ -1766,6 +1770,7 @@ type hostsHeaderPlan struct {
 	showChips, showGroupControls bool
 	compactHostControls          bool
 	sideVisible                  bool
+	showQuickConnect             bool
 }
 
 // hostsHeaderBoxes are the slots the hosts header's declaration leaves for the
@@ -1773,6 +1778,7 @@ type hostsHeaderPlan struct {
 // controls.
 type hostsHeaderBoxes struct {
 	search, connect, importButton, newHost ui.Box
+	quickConnect                           ui.Box
 	toggle, selectAll, orderButton         ui.Box
 	buttons                                [7]ui.Box
 	groupControls                          [2]ui.Box
@@ -1974,12 +1980,21 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
+		buttonGap + toolbarButtonWidth(canvas, m.QuickConnect, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
 	plan.condensed = labeled > layout.pageWidth-2*toolbarMargin
 	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, m.Connect, 0, iconPlug, plan.condensed)
 	plan.localWidth, plan.localIcon = toolbarButtonLayout(canvas, m.LocalTerminal, iconTerminal, iconTerminal, plan.condensed)
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
+	plan.quickConnectWidth, plan.quickConnectIcon = toolbarButtonLayout(canvas, m.QuickConnect, iconQuickConnect, iconQuickConnect, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
+	// A section too narrow even for the icon row leaves Quick Connect to the
+	// command palette, so the actions that are there stay inside the card.
+	iconRow := searchLeast + 5*toolbarIconButton + 5*buttonGap
+	if layout.pageWidth >= hostTypeSeparateRowWidth {
+		iconRow += hostTypeSelectWidth + buttonGap
+	}
+	plan.showQuickConnect = !plan.condensed || layout.pageWidth-2*toolbarMargin >= iconRow
 	plan.anySelected = layout.anySelected
 	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
@@ -2095,6 +2110,11 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 		state.openLocalShellPickerOn(c.Canvas(), hitHostsLocalTerminal, false)
 		b.importButton = state.declareButtonSized(c, hitImportMenu, m.ImportMenu, plan.importIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.importWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		state.declareImportMenu(c, b.importButton)
+		// A section too narrow for every icon keeps the primary actions and
+		// leaves Quick Connect to the command palette, which still offers it.
+		if plan.showQuickConnect {
+			b.quickConnect = state.declareButtonSized(c, hitQuickConnect, m.QuickConnect, plan.quickConnectIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.quickConnectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
+		}
 		b.newHost = state.declareButtonSized(c, hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
 	if width < hostTypeSeparateRowWidth {
@@ -3632,6 +3652,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPodman:              icons.Podman,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
+	iconQuickConnect:        icons.Zap,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -3720,6 +3741,8 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareKeyPassphraseDialog(c)
 	case modalRenameTab:
 		state.declareTabRenameDialog(c)
+	case modalQuickConnect:
+		state.declareQuickConnectDialog(c)
 	case modalLocalStartupCommand:
 		state.declareLocalStartupCommandDialog(c)
 	case modalDesktopResolution:
