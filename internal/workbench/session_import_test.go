@@ -895,6 +895,49 @@ func TestImportingXshellSessionsFolderRecursesAndKeepsGroups(t *testing.T) {
 	}
 }
 
+// An Xshell Sessions folder can hold RDP sessions next to terminal ones. Those
+// are hosts Motty can open, so importing the folder must create an RDP host for
+// them rather than counting them as skipped; issue #2868.
+func TestImportingXshellSessionsFolderIncludesRDPSessions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Sessions")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"box.xsh":  "[CONNECTION]\r\nHost=box.example.test\r\nProtocol=SSH\r\n",
+		"desk.xsh": "[SessionInfo]\r\nVersion=7.1\r\n[CONNECTION]\r\nHost=win.example.test\r\nPort=53389\r\nProtocol=RDP\r\n[CONNECTION:AUTHENTICATION]\r\nUserName=Administrator\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options := freshOptions(t)
+	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "state.json")
+	options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return root, nil }
+	state := newTestState(t, options)
+
+	state.Click(hitImportSessions)
+	state.Click(hitImportXshellFolder)
+	if state.modal != modalHostImportResult || len(state.hosts) != 2 {
+		t.Fatalf("modal %d, hosts %d: %+v", state.modal, len(state.hosts), state.hosts)
+	}
+	byName := map[string]Host{}
+	for _, host := range state.hosts {
+		byName[host.Label] = host
+	}
+	desk := byName["desk"]
+	if desk.Protocol != protocolRDP || desk.Address != "win.example.test" || desk.Port != 53389 || desk.User != "Administrator" {
+		t.Fatalf("RDP host = %+v", desk)
+	}
+	if box := byName["box"]; box.Protocol != protocolSSH {
+		t.Fatalf("SSH host = %+v", box)
+	}
+	warnings := strings.Join(state.hostImportResult.warnings[:state.hostImportResult.visible], "\n")
+	if strings.Contains(warnings, "are of a kind that is not imported") {
+		t.Fatalf("RDP session was reported skipped: %q", warnings)
+	}
+}
+
 // A SecureCRT session that signs in with a credential entry has no login name
 // of its own in the session file; the import takes the entry's, so the host
 // does not fall back to the account this computer signs in with.
