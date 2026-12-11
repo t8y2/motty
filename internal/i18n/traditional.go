@@ -4047,6 +4047,7 @@ var traditionalRemoteLogs = RemoteLogMessages{
 	InvalidPath:   "請輸入名稱和絕對路徑，且不能包含控制字元。",
 	DuplicatePath: "此路徑已儲存。", PathLimit: "最多可儲存 64 個路徑。",
 	PathChanged: "已儲存的路徑發生了變化，請重新開啟後再試。",
+	Unavailable: "伺服器只接受互動式終端工作階段（如堡壘機），無法在此讀取它的記錄。請直連目標主機，或在主機設定中為該主機設定跳板機或 Shell 中繼。",
 }
 
 var traditionalSessionLogs = SessionLogsMessages{

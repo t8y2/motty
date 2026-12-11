@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -458,6 +459,11 @@ func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (stat
 		return m.Disconnected, p.warning, false, true
 	case view.buffer == nil:
 		return "", gfx.Color{}, false, false
+	case errors.Is(view.snapshot.err, sshconn.ErrCommandRefused):
+		// The server only offers an interactive session, so it refused the
+		// command that would follow the log: guidance replaces the stream, and a
+		// retry would meet the same refusal.
+		return m.Unavailable, p.warning, false, true
 	case view.snapshot.done || view.cancel == nil:
 		status = m.Stopped
 		if view.snapshot.err != nil {
