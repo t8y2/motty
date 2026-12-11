@@ -19,6 +19,19 @@ import (
 	"motty/internal/term"
 )
 
+// closeAndWait closes a test's shell and waits for it to end. Close only hangs
+// the shell up; Bash then writes its history into the test's HOME on the way
+// out, and a temporary HOME removed before that is "directory not empty". The
+// cleanup that calls this is registered after t.TempDir, so it runs first.
+func closeAndWait(t *testing.T, shell *localshell.Shell) {
+	shell.Close()
+	select {
+	case <-shell.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the shell did not end after Close")
+	}
+}
+
 func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 	for _, name := range []string{"bash", "zsh"} {
 		t.Run(name, func(t *testing.T) {
@@ -593,7 +606,7 @@ func TestIntegrationReportsRealShellDirectoriesWithoutChangingProfiles(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(shell.Close)
+			t.Cleanup(func() { closeAndWait(t, shell) })
 			screen := term.New(120, 24, 0)
 			screen.SetPromptToken("pty-test-token")
 			reportedHome := ""
@@ -737,7 +750,7 @@ func TestIntegrationBashStartupMatchesALoginShell(t *testing.T) {
 				if err != nil {
 					t.Fatalf("start %s: %v", name, err)
 				}
-				t.Cleanup(shell.Close)
+				t.Cleanup(func() { closeAndWait(t, shell) })
 				var output strings.Builder
 				deadline := time.Now().Add(8 * time.Second)
 				quiet := time.Now().Add(500 * time.Millisecond)
@@ -836,7 +849,7 @@ func TestIntegrationZshHistorySurvivesSessions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(shell.Close)
+				t.Cleanup(func() { closeAndWait(t, shell) })
 				screen := term.New(120, 24, 0)
 				screen.SetPromptToken("history-token")
 				ready, output := 0, ""
@@ -1026,7 +1039,7 @@ func checkCommandStartReports(t *testing.T, program string, forceTrap bool, setu
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("debug-trap-token")
 	ready, starts, output := 0, 0, ""
@@ -1155,7 +1168,7 @@ func checkExportedPromptCommand(t *testing.T, profile string, childHook bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("leak-token")
 	ready, lastExit, output := 0, -1, ""
@@ -1246,7 +1259,7 @@ func TestIntegrationReadonlyPromptCommandStillReportsFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("readonly-token")
 	var folders []string
@@ -1386,7 +1399,7 @@ precmd_functions+=(_p9k_precmd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(shell.Close)
+		t.Cleanup(func() { closeAndWait(t, shell) })
 		screen := term.New(120, 24, 100)
 		screen.SetPromptToken("p10k-local-token")
 		ready, output := 0, ""
@@ -1531,7 +1544,7 @@ setopt NO_UNSET
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(shell.Close)
+		t.Cleanup(func() { closeAndWait(t, shell) })
 		screen := term.New(120, 24, 0)
 		screen.SetPromptToken("azhw-token")
 		ready, output := 0, ""
@@ -1582,7 +1595,7 @@ setopt NO_UNSET
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(shell.Close)
+		t.Cleanup(func() { closeAndWait(t, shell) })
 		screen := term.New(120, 24, 0)
 		screen.SetPromptToken("plain-token")
 		ready, output := 0, ""
