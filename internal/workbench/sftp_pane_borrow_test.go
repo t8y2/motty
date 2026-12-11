@@ -354,9 +354,15 @@ func TestClosingAWindowDropsBorrowedPaneState(t *testing.T) {
 }
 
 func TestOwnWorkspaceDoesNotFallBackToTheActiveWorkspace(t *testing.T) {
-	state, _, _, _, _, _ := paneBorrowFixture(t)
+	state, w, _, _, _, _ := paneBorrowFixture(t)
 	if got := state.sftpOwnWorkspace(nil); got != 0 {
 		t.Fatalf("a window without a source owns workspace %d", got)
+	}
+	active := state.deck.ActiveWorkspace()
+	w.ownWorkspace = 0
+	w.right.remoteTab = 0
+	if active != 0 && w.paneTabActive(false, active) {
+		t.Fatalf("a standalone window highlighted workspace %d", active)
 	}
 }
 
