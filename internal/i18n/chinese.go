@@ -401,7 +401,7 @@ var ChineseMessages = Messages{
 	SettingsOutputAlertsDescription:        "通过标签标题提示未查看的输出：蓝色表示输出中，绿色表示输出结束或静默，黄色表示命令报告失败。",
 	SettingsTabOrientation:                 "标签方向",
 	SettingsHorizontalTabWidth:             "水平标签页最大宽度",
-	SettingsHorizontalTabWidthDescription:  "水平标签页默认最大宽度为 170px；更改此选项后会根据标签页名称调整宽度，超出最大宽度时，可通过鼠标悬停显示完整名称。",
+	SettingsHorizontalTabWidthDescription:  "水平标签页按名称自适应宽度，不超过此最大值；超出时可通过鼠标悬停显示完整名称。",
 	SettingsTabDoubleClick:                 "双击标签页",
 	SettingsTabDoubleClickNone:             "不做任何操作",
 	SettingsTabsHorizontal:                 "水平",
