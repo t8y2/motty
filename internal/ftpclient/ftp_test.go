@@ -56,6 +56,8 @@ type fakeServer struct {
 	dropDataAfterBytes int
 	// deny maps a path to a reply code (e.g. 553 permission denied) for SIZE/LIST/MLSD.
 	deny map[string]int
+	// sizeReply maps a path to a SIZE reply code (e.g. 502 not implemented).
+	sizeReply map[string]int
 
 	data chan net.Conn
 }
@@ -182,9 +184,17 @@ func (server *fakeServer) handle(conn net.Conn) {
 			if server.deny != nil {
 				deny = server.deny[name]
 			}
+			sizeReply := 0
+			if server.sizeReply != nil {
+				sizeReply = server.sizeReply[name]
+			}
 			server.mu.Unlock()
 			if deny != 0 {
 				say(fmt.Sprintf("%d permission denied", deny))
+				continue
+			}
+			if sizeReply != 0 {
+				say(fmt.Sprintf("%d SIZE not supported", sizeReply))
 				continue
 			}
 			if ok {
@@ -260,8 +270,8 @@ func (server *fakeServer) handle(conn net.Conn) {
 				server.drainData()
 				continue
 			}
-			if command == "RETR" && !server.known(name) {
-				say("550 nothing to read")
+			if (command == "RETR" || command == "LIST" || command == "MLSD") && !server.known(name) {
+				say("550 no such file")
 				server.drainData()
 				continue
 			}
@@ -364,10 +374,17 @@ func (server *fakeServer) known(name string) bool {
 }
 
 // listing renders one directory as MLSD facts, or as the ls-style text a server
-// without MLSD gives.
+// without MLSD gives. If the target is a file, it returns that file's own entry.
 func (server *fakeServer) listing(directory string, facts bool) string {
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	if body, ok := server.files[directory]; ok && !server.dirs[directory] {
+		base := path.Base(directory)
+		if facts {
+			return fmt.Sprintf("type=file;size=%d;modify=20240203040506; %s\r\n", len(body), base)
+		}
+		return fmt.Sprintf("-rw-r--r-- 1 user group %d Feb 03 04:05 %s\r\n", len(body), base)
+	}
 	var names []string
 	for name := range server.files {
 		if path.Dir(name) == directory {
@@ -542,7 +559,10 @@ func TestClientListsReadsWritesAndEdits(t *testing.T) {
 		t.Fatalf("CWD left %q, %v", name, err)
 	}
 	deep, err := client.ReadDir("deep.txt")
-	if err == nil && len(deep) != 0 {
+	if err == nil && len(deep) > 1 {
+		t.Fatalf("a file listed as a directory: %+v", deep)
+	}
+	if err == nil && len(deep) == 1 && deep[0].Name != "deep.txt" {
 		t.Fatalf("a file listed as a directory: %+v", deep)
 	}
 	if err := client.Remove("/notes.txt"); err != nil {
@@ -712,6 +732,35 @@ func TestReadDirFiltersMLSDMarkers(t *testing.T) {
 		if e.Name == "." || e.Name == ".." {
 			t.Fatalf("marker leaked into ReadDir: %+v", e)
 		}
+	}
+}
+
+func TestStatEmptyDirLIST(t *testing.T) {
+	server := newFakeServer(t)
+	server.noMLSD = true
+	server.dirs["/empty"] = true
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("Stat(/empty) = %+v", entry)
+	}
+}
+
+func TestStatFileSizeUnsupportedLIST(t *testing.T) {
+	server := newFakeServer(t)
+	server.noMLSD = true
+	server.files["/notes.txt"] = "hello ftp"
+	server.sizeReply = map[string]int{"/notes.txt": 502}
+	client := server.dial(t, Config{})
+	entry, err := client.Stat("/notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.IsDir || entry.Name != "notes.txt" {
+		t.Fatalf("Stat(/notes.txt) = %+v", entry)
 	}
 }
 
