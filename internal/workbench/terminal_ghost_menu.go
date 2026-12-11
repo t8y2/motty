@@ -7,7 +7,6 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
-	"github.com/vivaui/viva/ui"
 )
 
 // The menu of the accept-suggestion badge: the three keys Warp offers and a way
@@ -137,7 +136,7 @@ func acceptSuggestionPreset(chord keymap.Chord) bool {
 // too close to the top. The anchor is the badge's rectangle from the frame the
 // menu opened in; the terminal stops painting the suggestion once the menu has
 // the keyboard, so it is not read back from later frames.
-func (state *State) declareGhostMenu(c ui.C) {
+func (state *State) declareGhostMenu() {
 	if !state.ghostMenu.open {
 		return
 	}
@@ -175,5 +174,5 @@ func (state *State) declareGhostMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitGhostMenuTurnOff, Label: m.AcceptHintTurnOff})
-	state.declareAnchoredMenu(c, &state.ghostMenu.open, pill, &rows, state.chooseGhostMenu)
+	state.declareAnchoredMenu(&state.ghostMenu.open, pill, &rows, state.chooseGhostMenu)
 }

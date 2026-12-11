@@ -125,16 +125,16 @@ func (d *fileDocument) paintNoteWindow(c *gfx.Canvas, size gfx.Size) {
 
 // declareNoteWindow declares the note window's share of the page: the tabs it
 // shares with files and the room the note takes.
-func (d *fileDocument) declareNoteWindow(c ui.C) {
+func (d *fileDocument) declareNoteWindow() {
 	s := d.owner
 	theme := s.Theme()
-	ui.Column(c).Fill().Children(func() {
-		declareWindowTitlebar(c, s.pal, d.name, d.source)
-		ui.Column(c).Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
-			s.fileWindows.declareTabsSection(c, c.Bounds().Width)
-			ui.Divider(c).Background(theme.Border)
-			d.ui.contentBox = ui.Slot(c).Grow(1).Children(func() {
-				d.declareNoteWindowContent(c, s, &d.note.content)
+	ui.Column().Fill().Children(func() {
+		declareWindowTitlebar(s.pal, d.name, d.source)
+		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
+			s.fileWindows.declareTabsSection(ui.PageBounds().Width)
+			ui.Divider().Background(theme.Border)
+			d.ui.contentBox = ui.Slot().Grow(1).Children(func() {
+				d.declareNoteWindowContent(s, &d.note.content)
 			})
 		})
 	})
@@ -142,33 +142,33 @@ func (d *fileDocument) declareNoteWindow(c ui.C) {
 
 // declareNoteWindowContent declares the note itself in its window's share of
 // the page: the formatting bar, the document and the footer that names it.
-func (d *fileDocument) declareNoteWindowContent(c ui.C, s *State, n *notesUI) {
+func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI) {
 	s.withNoteView(n, func() {
 		if d.note.missing {
-			ui.Text(c, s.noteText("Note deleted", "笔记已删除")).FontSize(14).Color(s.pal.muted)
+			ui.Text(s.noteText("Note deleted", "笔记已删除")).FontSize(14).Color(s.pal.muted)
 			return
 		}
-		page := s.ensureNotePage(n, noteSurfaceWindow)
-		page.c = c
+		s.ensureNotePage(n, noteSurfaceWindow)
+
 		n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
-		width := c.Bounds().Width - 24
-		ui.Column(c).Fill().Children(func() {
-			s.declareNoteWindowBody(c, n, width)
+		width := ui.PageBounds().Width - 24
+		ui.Column().Fill().Children(func() {
+			s.declareNoteWindowBody(n, width)
 		})
-		s.declareNoteOverlays(c, n)
-		s.declareNoteExit(c)
+		s.declareNoteOverlays(n)
+		s.declareNoteExit()
 		if !n.view.focus.IsZero() {
-			c.Canvas().RequestFocus(n.view.focus)
+			ui.Canvas().RequestFocus(n.view.focus)
 			n.view.focus = gfx.ID{}
 		}
-		s.autosaveNotes(c.Canvas())
+		s.autosaveNotes(ui.Canvas())
 	})
 }
 
 // declareNoteWindowBody declares the note in its window: the formatting bar at
 // the top, the document, and the footer that carries the title, the actions and
 // the mode switch.
-func (s *State) declareNoteWindowBody(c ui.C, n *notesUI, width float32) {
+func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	v := &n.view
 	mode := v.mode
 	if mode == noteSplit && width < 640 {
@@ -178,39 +178,39 @@ func (s *State) declareNoteWindowBody(c ui.C, n *notesUI, width float32) {
 		v.splitScroll.active = false
 	}
 	if n.editing.findOpen && mode != notePreview {
-		s.declareNoteFindBar(c, n)
+		s.declareNoteFindBar(n)
 	}
 	if mode != notePreview {
-		s.declareNoteFormatting(c, n, width, true)
+		s.declareNoteFormatting(n, width, true)
 	}
 	if message := n.error; message != "" || n.problem != "" {
 		if n.problem != "" {
 			message = n.problem
 		}
-		ui.Text(c, message).FontSize(12).Color(s.pal.danger)
+		ui.Text(message).FontSize(12).Color(s.pal.danger)
 	}
-	s.declareNoteLinkNotice(c, n, width, 0, 0)
-	body := ui.Row(c).Grow(1).FillWidth().MarginSides(8, 0, 8, 0)
+	s.declareNoteLinkNotice(n, width, 0, 0)
+	body := ui.Row().Grow(1).FillWidth().MarginSides(8, 0, 8, 0)
 	body.Children(func() {
 		switch mode {
 		case noteSource:
-			ui.Slot(c).Grow(1).FillHeight().Draw(n.page.drawSource)
+			ui.Slot().Grow(1).FillHeight().Draw(n.page.drawSource)
 		case notePreview:
-			s.declareNotePreview(c, n, width, true)
+			s.declareNotePreview(n, width, true)
 		default:
 			pane := (width - 16) / 2
-			ui.Column(c).Grow(1).Basis(0).FillHeight().Children(func() {
-				ui.Slot(c).Grow(1).FillWidth().Draw(n.page.drawSource)
+			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
+				ui.Slot().Grow(1).FillWidth().Draw(n.page.drawSource)
 			})
-			ui.Slot(c).Width(16)
-			ui.Column(c).Grow(1).Basis(0).FillHeight().Children(func() {
-				s.declareNotePreview(c, n, pane, true)
+			ui.Slot().Width(16)
+			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
+				s.declareNotePreview(n, pane, true)
 			})
 		}
 	})
-	ui.Divider(c).Height(1).FillWidth().Background(s.Theme().Border)
-	footer := ui.Column(c).FillWidth().MarginSides(11, 0, 0, 0)
-	footer.Children(func() { s.declareNoteEditorHeader(c, n, width, true) })
+	ui.Divider().Height(1).FillWidth().Background(s.Theme().Border)
+	footer := ui.Column().FillWidth().MarginSides(11, 0, 0, 0)
+	footer.Children(func() { s.declareNoteEditorHeader(n, width, true) })
 }
 
 func (d *fileDocument) clickNoteWindow(id gfx.ID) {

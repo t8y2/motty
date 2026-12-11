@@ -47,7 +47,7 @@ type hostGroupActions struct {
 	// page declares the move/rename dialog's body, with view kept so a paint
 	// makes no new method value; slot is where the field is laid out.
 	page *ui.Page
-	view func(ui.C)
+	view func()
 	slot ui.Box
 	// input is the dialog's text field over the group editor, when the operation names a group.
 	input dialogField
@@ -180,7 +180,7 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 	}
 }
 
-func (state *State) declareHostGroupActions(c ui.C) {
+func (state *State) declareHostGroupActions() {
 	a := &state.groupActions
 	if !a.open {
 		return
@@ -214,7 +214,7 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitGroupDown, Label: m.MoveDown, Icon: lucideIcons[iconChevronDown], Disabled: state.hostGroupOrderNeighbor(a.path, 1) < 0})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitGroupDelete, Label: m.Delete, Icon: lucideIcons[iconTrash], Disabled: a.path == "", Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
+	state.declareRowsMenu(&a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
 }
 
 func (state *State) hostGroupRowEvents(canvas *gfx.Canvas, id gfx.ID, index int, bounds gfx.Rect) {

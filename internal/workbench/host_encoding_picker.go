@@ -51,13 +51,13 @@ func (state *State) hostShowsEncoding() bool {
 // declareHostEncodingPicker declares the remote encoding as a page combobox:
 // the fixed set filters as the user types and never creates an encoding. A
 // choice writes what Host stores.
-func (state *State) declareHostEncodingPicker(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostEncodingPicker(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	form.encodingChoice = pickerEncodingValue(editor.encoding)
 	label := state.messages.FieldEncoding
 	parent.Children(func() {
-		ui.FormField(c, &form.encodingField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.encodingBox = ui.Combobox(c, &form.encodingChoice, charset.Encodings, state.hostEncodingLabel, label).
+		ui.FormField(&form.encodingField, label).FillWidth().Height(rowHeight).Children(func() {
+			form.encodingBox = ui.Combobox(&form.encodingChoice, charset.Encodings, state.hostEncodingLabel, label).
 				Placeholder(state.messages.FieldEncodingPlaceholder).Empty(state.messages.HostEncodingsEmpty).
 				Clearable().Hit(hitDialogEncoding, label)
 			if form.encodingBox.Changed() {

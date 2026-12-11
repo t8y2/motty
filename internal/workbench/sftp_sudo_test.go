@@ -300,7 +300,7 @@ func TestDocumentKeepsUnsavedEditsWhenSwitchingToPrivilegedSFTP(t *testing.T) {
 		state, session, fake, remote := openTestSFTP(t)
 		privileged := &sudoSFTPTestConn{fakeConn: fake, remote: remote}
 		session.conn = privileged
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		var document *fileDocument
 		deadline := time.Now().Add(5 * time.Second)

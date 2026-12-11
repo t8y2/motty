@@ -378,14 +378,14 @@ func ownerPropertyValue(name string, id uint32) string {
 
 // declareFileProperties declares the properties dialog of the main window's
 // docked file panel.
-func (state *State) declareFileProperties(c ui.C) {
-	state.declareSFTPFileProperties(c, dialogViewport(c), &state.fileProperties)
+func (state *State) declareFileProperties() {
+	state.declareSFTPFileProperties(dialogViewport(), &state.fileProperties)
 }
 
 // declareSFTPFileProperties declares a file listing's properties dialog in the
 // page of the window that owns it. viewport is the room the owning surface
 // gives the dialog, as the paint path measured it.
-func (state *State) declareSFTPFileProperties(c ui.C, viewport gfx.Rect, properties *sftpFileProperties) {
+func (state *State) declareSFTPFileProperties(viewport gfx.Rect, properties *sftpFileProperties) {
 	if properties == nil || !properties.open {
 		return
 	}
@@ -393,30 +393,30 @@ func (state *State) declareSFTPFileProperties(c ui.C, viewport gfx.Rect, propert
 	rows := state.sftpFilePropertiesRows(properties)
 	contentWidth := min(float32(640), viewport.Width-32)
 	name := state.sftpPropertiesName(properties)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, contentWidth, name,
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, contentWidth, name,
 		float32(len(rows))*filePropertiesRowHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.PropertiesTitle, Description: name,
 		Width: contentWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitFilePropertiesDismiss, CloseID: hitFilePropertiesClose, InitialFocusID: hitFilePropertiesClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadSides(2, 4, 0, 4).Children(func() {
+		ui.Column().Fill().PadSides(2, 4, 0, 4).Children(func() {
 			for index, row := range rows {
 				if index > 0 {
-					ui.Slot(c).Height(1).Background(state.pal.line)
+					ui.Slot().Height(1).Background(state.pal.line)
 				}
-				ui.Row(c).Height(filePropertiesRowHeight-1).PadSides(10, 8, 10, 8).Gap(16).Items(ui.Center).Children(func() {
-					ui.Text(c, row.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).
+				ui.Row().Height(filePropertiesRowHeight-1).PadSides(10, 8, 10, 8).Gap(16).Items(ui.Center).Children(func() {
+					ui.Text(row.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).
 						LineHeight(20).Width(92).Shrink(0).Ellipsis()
-					ui.Text(c, row.value).FontSize(metrics.FontSizeM).Color(state.pal.text).
+					ui.Text(row.value).FontSize(metrics.FontSizeM).Color(state.pal.text).
 						LineHeight(20).Grow(1).Ellipsis()
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c, components.ButtonAction{ID: hitFilePropertiesClose, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary})
+		state.dialogActionFooter(components.ButtonAction{ID: hitFilePropertiesClose, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary})
 	})
 }
 

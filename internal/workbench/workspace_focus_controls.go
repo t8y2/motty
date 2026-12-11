@@ -2,11 +2,10 @@ package workbench
 
 import (
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
 
-func (state *State) declarePaneMaximizeButton(c ui.C, id layoutcore.PaneID) {
+func (state *State) declarePaneMaximizeButton(id layoutcore.PaneID) {
 	workspace := state.deck.ActiveWorkspace()
 	if layout, ok := state.deck.Layout(workspace); !ok || layout.Len() < 2 {
 		return
@@ -25,14 +24,14 @@ func (state *State) declarePaneMaximizeButton(c ui.C, id layoutcore.PaneID) {
 	if state.deck.PaneMaximized(workspace) {
 		mark, hint = iconPaneRestore, labels[4]
 	}
-	state.declareIconButtonWithOptions(c, hitPaneMaximizeList.At(int(id)), mark, hint, false, iconButtonQuiet, 14, gfx.HitOptions{}).
+	state.declareIconButtonWithOptions(hitPaneMaximizeList.At(int(id)), mark, hint, false, iconButtonQuiet, 14, gfx.HitOptions{}).
 		Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 }
 
-func (state *State) declareSessionMaximizeButton(c ui.C, session *Session) {
+func (state *State) declareSessionMaximizeButton(session *Session) {
 	_, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 	if ok {
-		state.declarePaneMaximizeButton(c, pane)
+		state.declarePaneMaximizeButton(pane)
 	}
 }
 

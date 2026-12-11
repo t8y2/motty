@@ -40,7 +40,7 @@ func TestDocumentRemoteSaveDirectAndSaveCloseUseOneConfirmation(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, remote := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		waitDocument := func(done func(*fileDocument) bool) *fileDocument {
 			t.Helper()
@@ -505,7 +505,7 @@ func TestDocumentComparisonReadsLatestRevisionAndProtectsAgainstLaterChanges(t *
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, remote := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		waitDocument := func(done func(*fileDocument) bool) *fileDocument {
 			t.Helper()

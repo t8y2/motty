@@ -75,22 +75,22 @@ func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 		formField{label: m.Tools.LoginCommandField, placeholder: m.Tools.LoginCommandPlaceholder})
 }
 
-func (state *State) declareHostBatchEditFields(c ui.C) {
+func (state *State) declareHostBatchEditFields() {
 	form := &state.form
 	batch := form.batch
 	m := state.messages
 	for row := 0; row < form.count; row += 2 {
-		ui.Row(c).FillWidth().Height(batchEditFieldHeight(c.Theme())).Gap(12).Children(func() {
+		ui.Row().FillWidth().Height(batchEditFieldHeight(ui.PageTheme())).Gap(12).Children(func() {
 			for i := row; i < min(row+2, form.count); i++ {
 				field := &form.fields[i]
 				selected := form.selectedFields[i]
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Checkbox(c, state.pageFlag(selected), field.label).
+				ui.Column().Grow(1).MinWidth(0).Gap(4).Children(func() {
+					ui.Checkbox(state.pageFlag(selected), field.label).
 						Hit(hitFormFieldCheck.At(i), field.label)
 					switch i {
 					case batchTags:
 						query := strings.TrimSpace(batch.tags.Query.String())
-						batch.tagPicker.View(c, multiselect.Spec{
+						batch.tagPicker.View(multiselect.Spec{
 							Label: field.label, Placeholder: m.FieldTagsPlaceholder,
 							EmptyLabel: m.HostTagsEmpty, CreatePrefix: m.HostTagsCreatePrefix,
 							Invalid: query != "" && !validHostTag(query),
@@ -98,10 +98,10 @@ func (state *State) declareHostBatchEditFields(c ui.C) {
 						}).FillWidth().Disabled(!selected)
 						return
 					case batchCredential:
-						state.declareBatchCredentialSelect(c, batch, !selected)
+						state.declareBatchCredentialSelect(batch, !selected)
 						return
 					case batchKey:
-						state.declareBatchKeySelect(c, batch, !selected)
+						state.declareBatchKeySelect(batch, !selected)
 						return
 					}
 					if !field.pageBound {
@@ -109,11 +109,11 @@ func (state *State) declareHostBatchEditFields(c ui.C) {
 						field.pageBound = true
 					}
 					field.pageField.Disabled = !selected
-					ui.TextField(c, &field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i))).FillWidth()
+					ui.TextField(&field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i))).FillWidth()
 				})
 			}
 			if row+1 == form.count {
-				ui.Spacer(c).Grow(1)
+				ui.Spacer().Grow(1)
 			}
 		})
 	}
@@ -122,14 +122,14 @@ func (state *State) declareHostBatchEditFields(c ui.C) {
 // declareBatchCredentialSelect offers the identities as the password source of
 // the checked hosts. Its first choice is the password each host keeps alone,
 // which is also how a shared password is removed from hosts that have one.
-func (state *State) declareBatchCredentialSelect(c ui.C, batch *hostBatchEditState, disabled bool) {
+func (state *State) declareBatchCredentialSelect(batch *hostBatchEditState, disabled bool) {
 	m := state.messages.Credentials
 	choices := make([]string, 0, len(state.credentials)+1)
 	choices = append(choices, "")
 	for _, entry := range state.credentials {
 		choices = append(choices, entry.ID)
 	}
-	ui.Select(c, &batch.credential, choices, func(id string) string {
+	ui.Select(&batch.credential, choices, func(id string) string {
 		if id == "" {
 			return m.SourceOwn
 		}
@@ -143,7 +143,7 @@ func (state *State) declareBatchCredentialSelect(c ui.C, batch *hostBatchEditSta
 // declareBatchKeySelect offers the imported keys as the private key of the
 // checked hosts. The choice is the key's fingerprint, as it is in the host form;
 // the empty first choice asks the user to choose instead of silently taking one.
-func (state *State) declareBatchKeySelect(c ui.C, batch *hostBatchEditState, disabled bool) {
+func (state *State) declareBatchKeySelect(batch *hostBatchEditState, disabled bool) {
 	m := state.messages
 	choices := make([]string, 0, len(state.identities)+1)
 	choices = append(choices, "")
@@ -152,7 +152,7 @@ func (state *State) declareBatchKeySelect(c ui.C, batch *hostBatchEditState, dis
 			choices = append(choices, identity.Fingerprint)
 		}
 	}
-	ui.Select(c, &batch.identity, choices, func(fingerprint string) string {
+	ui.Select(&batch.identity, choices, func(fingerprint string) string {
 		if fingerprint == "" {
 			return m.HostsPanel.ChooseKey
 		}

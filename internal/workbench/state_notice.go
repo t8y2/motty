@@ -76,23 +76,23 @@ func (state *State) buildStateNotice() {
 	notice.body = fmt.Sprintf(messages.StateUnreadableBodyFmt, notice.file)
 }
 
-func (state *State) declareStateNoticeDialog(c ui.C) {
+func (state *State) declareStateNoticeDialog() {
 	state.buildStateNotice() // in the current language: it can change while the dialog is up
 	// The body is as tall as its text, so a short message leaves no gap above the button.
 	const contentWidth float32 = 560
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	bodyWidth := contentWidth - 2*(metrics.PadSurface+metrics.GapItem)
 	lines := min(wrappedLines(canvas, state.stateNotice.body, metrics.FontSizeM, bodyWidth), stateNoticeLines)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", float32(lines)*stateNoticeLine)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, "", float32(lines)*stateNoticeLine)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.stateNotice.title, Width: contentWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitStateNoticeDismiss, CloseID: hitStateNoticeClose, InitialFocusID: hitStateNoticeOK,
 	})
 	// The dialog's own description is a single line; this text is longer.
 	dialog.Body(func() {
-		ui.Column(c).Fill().Children(func() {
-			ui.Paragraph(c, state.stateNotice.body, lines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(stateNoticeLine)
+		ui.Column().Fill().Children(func() {
+			ui.Paragraph(state.stateNotice.body, lines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(stateNoticeLine)
 		})
 	})
 	dialog.Footer(func() {
@@ -104,7 +104,7 @@ func (state *State) declareStateNoticeDialog(c ui.C) {
 			})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
-		state.dialogActionFooter(c, actions...)
+		state.dialogActionFooter(actions...)
 	})
 }
 

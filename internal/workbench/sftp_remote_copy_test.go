@@ -179,7 +179,7 @@ func TestSFTPRemoteCopyDragBetweenWindows(t *testing.T) {
 	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openSFTPWindow(mustSession(t, state, firstID))
 		state.openSFTPWindow(second)
 		return nil

@@ -131,34 +131,34 @@ func (state *State) loadAppIcons(view *sftpView, previous, rows []sftpRow) {
 // its kind. A resolved symbolic link also gets a small arrow over its icon, the
 // way a file manager marks a shortcut, so the row says both what the target is
 // and that the row is a link.
-func (state *State) declareSFTPRowIcon(c ui.C, row *sftpRow, tint gfx.Color) {
+func (state *State) declareSFTPRowIcon(row *sftpRow, tint gfx.Color) {
 	if !row.showsShortcut() {
-		declareSFTPRowGlyph(c, row, tint)
+		declareSFTPRowGlyph(row, tint)
 		return
 	}
-	ui.Stack(c).Size(sftpColumnIconWidth, sftpColumnIconWidth).Children(func() {
-		declareSFTPRowGlyph(c, row, tint)
+	ui.Stack().Size(sftpColumnIconWidth, sftpColumnIconWidth).Children(func() {
+		declareSFTPRowGlyph(row, tint)
 		// The arrow sits on an inverted chip, the way the system marks a
 		// shortcut: a light square on a dark theme, a dark one on a light
 		// theme, so it stays readable over either kind of target icon.
 		fill, ink := state.pal.text, state.pal.workspace
-		ui.Row(c).Size(sftpShortcutSize, sftpShortcutSize).Absolute().Left(0).Bottom(0).Center().
+		ui.Row().Size(sftpShortcutSize, sftpShortcutSize).Absolute().Left(0).Bottom(0).Center().
 			Radius(2).Background(fill).Children(func() {
-			ui.Icon(c, icons.Shortcut).Size(sftpShortcutGlyph, sftpShortcutGlyph).Color(ink)
+			ui.Icon(icons.Shortcut).Size(sftpShortcutGlyph, sftpShortcutGlyph).Color(ink)
 		})
 	})
 }
 
 // declareSFTPRowGlyph declares the icon itself: the system's image for a bundle
 // or file type once it has arrived, otherwise the glyph of its kind.
-func declareSFTPRowGlyph(c ui.C, row *sftpRow, tint gfx.Color) {
+func declareSFTPRowGlyph(row *sftpRow, tint gfx.Color) {
 	switch {
 	case row.appIcon.ready():
-		ui.Image(c, row.appIcon.bitmap)
+		ui.Image(row.appIcon.bitmap)
 	case row.typeIcon.ready():
-		ui.Image(c, row.typeIcon.bitmap)
+		ui.Image(row.typeIcon.bitmap)
 	case row.icon != nil:
-		ui.Icon(c, *row.icon).Color(tint)
+		ui.Icon(*row.icon).Color(tint)
 	}
 }
 

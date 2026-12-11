@@ -31,32 +31,32 @@ type findBarSlots struct {
 // across the row, with the magnifier inside its start and the match count, the
 // option toggles, the history, settings, previous, next and close buttons inside
 // its end.
-func (state *State) declareFindBar(c ui.C, session *Session) (slots findBarSlots) {
+func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
 	find := &session.term.find
 	disabled := len(find.matches) == 0
 	// The last pixel row is the bar's divider, which would cover the
 	// field's bottom border.
-	ui.Row(c).Fill().PadSides(0, 0, 1, 0).Children(func() {
-		ui.Stack(c).Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
-			slots.field = ui.Slot(c).Fill().Draw(session.term.findDraw)
-			ui.Row(c).Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
-				slots.count = ui.Slot(c).Size(terminalFindCountWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
-				state.declareFindToggle(c, hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
-				state.declareFindToggle(c, hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
-				state.declareFindToggle(c, hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
-				slots.history = state.declareFindButton(c, hitTerminalFindHistory, icons.History, state.messages.TerminalFindHistory, len(state.terminalFindHistory) == 0).MarginSides(0, 2, 0, 0)
-				slots.settings = state.declareFindButton(c, hitTerminalFindSettings, icons.Settings, state.messages.FindSettings.Title, false).MarginSides(0, 2, 0, 0)
-				state.declareFindButton(c, hitTerminalFindPrevious, icons.ArrowUp, state.messages.TerminalFindPrevious, disabled).MarginSides(0, 2, 0, 0)
-				state.declareFindButton(c, hitTerminalFindNext, icons.ArrowDown, state.messages.TerminalFindNext, disabled).MarginSides(0, 2, 0, 0)
-				state.declareFindButton(c, hitTerminalFindClose, icons.X, state.messages.TerminalFindClose, false)
+	ui.Row().Fill().PadSides(0, 0, 1, 0).Children(func() {
+		ui.Stack().Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
+			slots.field = ui.Slot().Fill().Draw(session.term.findDraw)
+			ui.Row().Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
+				slots.count = ui.Slot().Size(terminalFindCountWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
+				slots.history = state.declareFindButton(hitTerminalFindHistory, icons.History, state.messages.TerminalFindHistory, len(state.terminalFindHistory) == 0).MarginSides(0, 2, 0, 0)
+				slots.settings = state.declareFindButton(hitTerminalFindSettings, icons.Settings, state.messages.FindSettings.Title, false).MarginSides(0, 2, 0, 0)
+				state.declareFindButton(hitTerminalFindPrevious, icons.ArrowUp, state.messages.TerminalFindPrevious, disabled).MarginSides(0, 2, 0, 0)
+				state.declareFindButton(hitTerminalFindNext, icons.ArrowDown, state.messages.TerminalFindNext, disabled).MarginSides(0, 2, 0, 0)
+				state.declareFindButton(hitTerminalFindClose, icons.X, state.messages.TerminalFindClose, false)
 			})
 		})
 		if state.deck.PaneMaximized(state.deck.ActiveWorkspace()) {
-			state.declareSessionMaximizeButton(c, session)
+			state.declareSessionMaximizeButton(session)
 		}
 	})
-	state.declareFindSettingsPopover(c, slots.settings)
-	state.declareFindHistoryMenu(c, slots.history)
+	state.declareFindSettingsPopover(slots.settings)
+	state.declareFindHistoryMenu(slots.history)
 	return slots
 }
 
@@ -93,9 +93,9 @@ func (state *State) paintFindBarSlots(canvas *gfx.Canvas, session *Session, slot
 
 // declareFindButton declares one of the bar's icon buttons: quiet until the
 // pointer is over it, dimmed when there is nothing to go to.
-func (state *State) declareFindButton(c ui.C, id gfx.ID, icon gfx.Icon, label string, disabled bool) ui.Box {
+func (state *State) declareFindButton(id gfx.ID, icon gfx.Icon, label string, disabled bool) ui.Box {
 	foreground := state.pal.muted
-	button := ui.Row(c).Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
+	button := ui.Row().Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, SkipFocus: true})
 	if disabled {
 		foreground.Alpha *= 0.45
@@ -103,7 +103,7 @@ func (state *State) declareFindButton(c ui.C, id gfx.ID, icon gfx.Icon, label st
 		button.Hover(ui.Look{}.Background(state.pal.surfaceHot))
 	}
 	return button.Children(func() {
-		icon := ui.Icon(c, icon).Size(14, 14).Color(foreground)
+		icon := ui.Icon(icon).Size(14, 14).Color(foreground)
 		if !disabled {
 			icon.StateFrom(button).Hover(ui.Look{}.Color(state.pal.text))
 		}
@@ -113,20 +113,20 @@ func (state *State) declareFindButton(c ui.C, id gfx.ID, icon gfx.Icon, label st
 // declareFindToggle declares one option toggle of the bar: a short caption that
 // reads as pressed when the option is on, as a code editor's find bar shows
 // "Aa", "W" and ".*".
-func (state *State) declareFindToggle(c ui.C, id gfx.ID, caption, label string, active bool) ui.Box {
+func (state *State) declareFindToggle(id gfx.ID, caption, label string, active bool) ui.Box {
 	fill := gfx.Color{}
 	foreground := state.pal.muted
 	if active {
 		fill = state.pal.accent
 		foreground = state.pal.onAccent
 	}
-	toggle := ui.Row(c).Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
+	toggle := ui.Row().Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
 		Background(fill).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Checked: active, Selected: active, SkipFocus: true})
 	if !active {
 		toggle = toggle.Hover(ui.Look{}.Background(state.pal.surfaceHot))
 	}
 	return toggle.Children(func() {
-		captionText := ui.Text(c, caption).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Mono().Color(foreground)
+		captionText := ui.Text(caption).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Mono().Color(foreground)
 		if !active {
 			captionText.StateFrom(toggle).Hover(ui.Look{}.Color(state.pal.text))
 		}
@@ -136,12 +136,12 @@ func (state *State) declareFindToggle(c ui.C, id gfx.ID, caption, label string, 
 // declareFindHistoryMenu declares the drop-down of remembered queries under the
 // history button. Choosing one puts it in the field and searches it, as typing
 // it would.
-func (state *State) declareFindHistoryMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareFindHistoryMenu(anchor ui.Box) {
 	if !state.findHistoryOpen {
 		return
 	}
 	m := state.messages
-	ui.Menu(c, anchor, &state.findHistoryOpen, func(menu *ui.MenuItems) {
+	ui.Menu(anchor, &state.findHistoryOpen, func(menu *ui.MenuItems) {
 		history := state.terminalFindHistory
 		if len(history) == 0 {
 			menu.Label(m.TerminalFindHistoryEmpty)
@@ -150,7 +150,7 @@ func (state *State) declareFindHistoryMenu(c ui.C, anchor ui.Box) {
 		for _, entry := range history {
 			query := entry
 			if menu.Item(query).Clicked() {
-				c.After(func() { state.applyFindHistory(query) })
+				ui.After(func() { state.applyFindHistory(query) })
 			}
 		}
 	})

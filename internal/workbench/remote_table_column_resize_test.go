@@ -181,7 +181,7 @@ func TestRemoteNativeWindowColumnResizeEveryTab(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })

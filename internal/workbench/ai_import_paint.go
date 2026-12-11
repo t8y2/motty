@@ -59,18 +59,18 @@ type aiImportPages struct {
 // declareAIImport declares the open provider-import step in the window page:
 // its body is declared there, its buttons are page controls and its list is
 // the page's scroll area.
-func (state *State) declareAIImport(c ui.C) {
+func (state *State) declareAIImport() {
 	switch state.ai.cfg.importStep {
 	case aiImportSources:
-		state.declareAIImportSources(c)
+		state.declareAIImportSources()
 	case aiImportPreview:
-		state.declareAIImportPreview(c)
+		state.declareAIImportPreview()
 	case aiImportDone:
-		state.declareAIImportResult(c)
+		state.declareAIImportResult()
 	}
 }
 
-func (state *State) declareAIImportSources(c ui.C) {
+func (state *State) declareAIImportSources() {
 	cfg, m := &state.ai.cfg, state.messages.AISettings
 	// Open on the first source that can be read, so Enter reaches the common
 	// next step; Choose file stays the fallback when nothing was detected.
@@ -90,15 +90,15 @@ func (state *State) declareAIImportSources(c ui.C) {
 		bodyHeight += aiImportErrorHeight
 	}
 	const width float32 = 620
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportSourcesTitle, Description: m.ImportSourcesDesc, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose,
 	})
-	dialog.Body(func() { state.declareAIImportSourcesBody(c, initial, bodyHeight) })
+	dialog.Body(func() { state.declareAIImportSourcesBody(initial, bodyHeight) })
 	dialog.Footer(func() {
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.aiDialogClick(hitAISetImportClose) })
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.aiDialogClick(hitAISetImportClose) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -106,7 +106,7 @@ func (state *State) declareAIImportSources(c ui.C) {
 	}
 }
 
-func (state *State) declareAIImportPreview(c ui.C) {
+func (state *State) declareAIImportPreview() {
 	cfg, m := &state.ai.cfg, state.messages.AISettings
 	total := len(cfg.importCandidates)
 	importable := aiImportImportableCount(cfg.importCandidates)
@@ -138,26 +138,26 @@ func (state *State) declareAIImportPreview(c ui.C) {
 	pages := &state.ai.panel.importPages
 	pages.listHeight = listHeight
 	const width float32 = 760
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportPreviewTitle, Description: m.ImportPreviewDesc, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose,
 	})
-	dialog.Body(func() { state.declareAIImportPreviewBody(c, bodyHeight) })
+	dialog.Body(func() { state.declareAIImportPreviewBody(bodyHeight) })
 	dialog.Footer(func() {
-		back := ui.Button(c, m.ImportBack).Secondary().Shrink(0)
+		back := ui.Button(m.ImportBack).Secondary().Shrink(0)
 		if initial == hitAISetImportBack {
 			back = back.AutoFocus()
 		}
 		if back.Clicked() {
-			c.After(func() { state.aiDialogClick(hitAISetImportBack) })
+			ui.After(func() { state.aiDialogClick(hitAISetImportBack) })
 		}
-		apply := ui.Button(c, m.ImportApply).Shrink(0).Disabled(selected == 0)
+		apply := ui.Button(m.ImportApply).Shrink(0).Disabled(selected == 0)
 		if initial == hitAISetImportApply {
 			apply = apply.AutoFocus()
 		}
 		if apply.Clicked() {
-			c.After(func() { state.aiDialogClick(hitAISetImportApply) })
+			ui.After(func() { state.aiDialogClick(hitAISetImportApply) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -165,7 +165,7 @@ func (state *State) declareAIImportPreview(c ui.C) {
 	}
 }
 
-func (state *State) declareAIImportResult(c ui.C) {
+func (state *State) declareAIImportResult() {
 	cfg, m := &state.ai.cfg, state.messages.AISettings
 	result := cfg.importResult
 	bodyHeight := aiImportResultBannerHeight + 8
@@ -186,15 +186,15 @@ func (state *State) declareAIImportResult(c ui.C) {
 		bodyHeight += float32(extra)*aiImportResultLine + float32(extra)*aiImportResultGap
 	}
 	const width float32 = 520
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportDoneTitle, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose,
 	})
-	dialog.Body(func() { state.declareAIImportResultBody(c, bodyHeight) })
+	dialog.Body(func() { state.declareAIImportResultBody(bodyHeight) })
 	dialog.Footer(func() {
-		if ui.Button(c, m.ImportClose).Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.aiDialogClick(hitAISetImportClose) })
+		if ui.Button(m.ImportClose).Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.aiDialogClick(hitAISetImportClose) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -204,62 +204,62 @@ func (state *State) declareAIImportResult(c ui.C) {
 
 // declareAIImportSourcesBody declares the step that names the sources found on
 // this computer. Its Preview buttons are page controls, so a press reads here.
-func (state *State) declareAIImportSourcesBody(c ui.C, initial gfx.ID, height float32) {
+func (state *State) declareAIImportSourcesBody(initial gfx.ID, height float32) {
 	cfg, m, pal := &state.ai.cfg, state.messages.AISettings, state.pal
-	ui.Column(c).Height(height).PadSides(2, 4, 0, 4).Children(func() {
+	ui.Column().Height(height).PadSides(2, 4, 0, 4).Children(func() {
 		for index, source := range cfg.importSources {
-			ui.Row(c).Height(aiImportSourceRowHeight).Gap(12).Items(ui.Center).Children(func() {
-				ui.Row(c).Size(32, 32).Shrink(0).Background(pal.accentSoft).Radius(radius.control).Center().Children(func() {
-					ui.Icon(c, aiImportToolIcon(source.Tool)).Size(17, 17).Color(pal.accent)
+			ui.Row().Height(aiImportSourceRowHeight).Gap(12).Items(ui.Center).Children(func() {
+				ui.Row().Size(32, 32).Shrink(0).Background(pal.accentSoft).Radius(radius.control).Center().Children(func() {
+					ui.Icon(aiImportToolIcon(source.Tool)).Size(17, 17).Color(pal.accent)
 				})
-				ui.Column(c).Grow(1).Shrink(1).Children(func() {
-					ui.Text(c, aiImportToolName(source.Tool)).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+				ui.Column().Grow(1).Shrink(1).Children(func() {
+					ui.Text(aiImportToolName(source.Tool)).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 						Color(pal.text).LineHeight(20)
-					ui.Text(c, state.aiImportSourceStatus(source)).FontSize(metrics.FontSizeS).
+					ui.Text(state.aiImportSourceStatus(source)).FontSize(metrics.FontSizeS).
 						Color(state.aiImportSourceStatusColor(source)).LineHeight(17).Ellipsis()
 				})
 				id := hitAISetImportSource.At(index)
-				button := ui.Button(c, m.ImportPreview).Small().Outline().Shrink(0).Disabled(!source.Available())
+				button := ui.Button(m.ImportPreview).Small().Outline().Shrink(0).Disabled(!source.Available())
 				if id == initial {
 					button = button.AutoFocus()
 				}
 				if button.Clicked() {
-					c.After(func() { state.aiDialogClick(id) })
+					ui.After(func() { state.aiDialogClick(id) })
 				}
 			})
 		}
 		if len(cfg.importSources) == 0 {
-			ui.Row(c).Height(40).Children(func() {
-				ui.Text(c, m.ImportNoSources).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
+			ui.Row().Height(40).Children(func() {
+				ui.Text(m.ImportNoSources).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
 			})
 		}
 
-		ui.Divider(c).Background(pal.line).MarginSides(6, 0, 6, 0)
-		ui.Row(c).Height(aiImportFallbackRowHeight).Gap(12).Items(ui.Center).Children(func() {
+		ui.Divider().Background(pal.line).MarginSides(6, 0, 6, 0)
+		ui.Row().Height(aiImportFallbackRowHeight).Gap(12).Items(ui.Center).Children(func() {
 			// The empty tile keeps the fallback's text on the same column as
 			// the source names above it.
-			ui.Row(c).Size(32, 32).Shrink(0).Center().Children(func() {
-				ui.Icon(c, icons.File).Size(16, 16).Color(pal.muted)
+			ui.Row().Size(32, 32).Shrink(0).Center().Children(func() {
+				ui.Icon(icons.File).Size(16, 16).Color(pal.muted)
 			})
-			ui.Column(c).Grow(1).Shrink(1).Children(func() {
-				ui.Text(c, m.ImportChooseFromFile).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(19)
-				ui.Text(c, m.ImportChooseFileHint).FontSize(metrics.FontSizeS).Color(pal.muted).
+			ui.Column().Grow(1).Shrink(1).Children(func() {
+				ui.Text(m.ImportChooseFromFile).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(19)
+				ui.Text(m.ImportChooseFileHint).FontSize(metrics.FontSizeS).Color(pal.muted).
 					LineHeight(16).Ellipsis()
 			})
-			choose := ui.Button(c, m.ImportChooseFile).Small().Outline().Shrink(0)
+			choose := ui.Button(m.ImportChooseFile).Small().Outline().Shrink(0)
 			if initial == hitAISetImportChoose {
 				choose = choose.AutoFocus()
 			}
 			if choose.Clicked() {
-				c.After(func() { state.aiDialogClick(hitAISetImportChoose) })
+				ui.After(func() { state.aiDialogClick(hitAISetImportChoose) })
 			}
 		})
 
 		if cfg.importErr != "" {
-			ui.Row(c).Height(22).Gap(8).Items(ui.Center).Children(func() {
-				ui.Icon(c, icons.CircleAlert).Size(14, 14).Color(pal.danger).Shrink(0)
-				ui.TextSelectionArea(c, &cfg.importErrSelection).Grow(1).Children(func() {
-					ui.Text(c, cfg.importErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+			ui.Row().Height(22).Gap(8).Items(ui.Center).Children(func() {
+				ui.Icon(icons.CircleAlert).Size(14, 14).Color(pal.danger).Shrink(0)
+				ui.TextSelectionArea(&cfg.importErrSelection).Grow(1).Children(func() {
+					ui.Text(cfg.importErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(pal.danger).LineHeight(17).Ellipsis()
 				})
 			})
@@ -270,45 +270,45 @@ func (state *State) declareAIImportSourcesBody(c ui.C, initial gfx.ID, height fl
 // declareAIImportPreviewBody declares the count above the candidate list, the
 // list itself, and any read error. The list is a scroll area of this page, so
 // the wheel it takes and the offset it keeps belong to the dialog step.
-func (state *State) declareAIImportPreviewBody(c ui.C, height float32) {
+func (state *State) declareAIImportPreviewBody(height float32) {
 	cfg, m, pal := &state.ai.cfg, state.messages.AISettings, state.pal
 	pages := &state.ai.panel.importPages
 	total := len(cfg.importCandidates)
 	importable := aiImportImportableCount(cfg.importCandidates)
 	selected := state.aiImportSelectedCount()
 	pages.list, pages.listSet = ui.Box{}, false
-	ui.Column(c).Height(height).PadSides(2, 4, 0, 4).Children(func() {
+	ui.Column().Height(height).PadSides(2, 4, 0, 4).Children(func() {
 		// Only a full selection earns the check. A partial one keeps the dot,
 		// so the icon never claims more than the count says.
 		summaryIcon, summaryColor := icons.CircleDot, pal.muted
 		if importable > 0 && selected == importable {
 			summaryIcon, summaryColor = icons.CircleCheck, pal.success
 		}
-		ui.Row(c).Height(aiImportSummaryHeight).MarginSides(0, aiImportRowReserve, 0, 10).
+		ui.Row().Height(aiImportSummaryHeight).MarginSides(0, aiImportRowReserve, 0, 10).
 			PadSides(0, 10, 0, 10).Gap(8).Items(ui.Center).Children(func() {
-			ui.Icon(c, summaryIcon).Size(14, 14).Color(summaryColor).Shrink(0)
+			ui.Icon(summaryIcon).Size(14, 14).Color(summaryColor).Shrink(0)
 			textColor := pal.muted
 			if selected > 0 {
 				textColor = pal.text
 			}
-			ui.Text(c, fmt.Sprintf(m.ImportSelectedFmt, selected, importable)).FontSize(metrics.FontSizeS).
+			ui.Text(fmt.Sprintf(m.ImportSelectedFmt, selected, importable)).FontSize(metrics.FontSizeS).
 				Color(textColor).LineHeight(17)
 		})
 
 		if total == 0 {
-			ui.Row(c).Height(40).Gap(8).Items(ui.Center).Children(func() {
-				ui.Icon(c, icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
-				ui.Text(c, m.ImportNoCandidates).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			ui.Row().Height(40).Gap(8).Items(ui.Center).Children(func() {
+				ui.Icon(icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
+				ui.Text(m.ImportNoCandidates).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 			})
 		} else {
-			state.declareAIImportList(c)
+			state.declareAIImportList()
 		}
 
 		if cfg.importErr != "" {
-			ui.Row(c).Height(22).Gap(8).Items(ui.Center).Children(func() {
-				ui.Icon(c, icons.CircleAlert).Size(14, 14).Color(pal.danger).Shrink(0)
-				ui.TextSelectionArea(c, &cfg.importErrSelection).Grow(1).Children(func() {
-					ui.Text(c, cfg.importErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+			ui.Row().Height(22).Gap(8).Items(ui.Center).Children(func() {
+				ui.Icon(icons.CircleAlert).Size(14, 14).Color(pal.danger).Shrink(0)
+				ui.TextSelectionArea(&cfg.importErrSelection).Grow(1).Children(func() {
+					ui.Text(cfg.importErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(pal.danger).LineHeight(17).Ellipsis()
 				})
 			})
@@ -319,28 +319,28 @@ func (state *State) declareAIImportPreviewBody(c ui.C, height float32) {
 // declareAIImportList declares the scrollable candidates: the importable rows
 // first, then one heading and the entries that cannot be written. It is the
 // page's scroll area, so the offset lives in the page's own view.
-func (state *State) declareAIImportList(c ui.C) {
+func (state *State) declareAIImportList() {
 	cfg, m, pal := &state.ai.cfg, state.messages.AISettings, state.pal
 	pages := &state.ai.panel.importPages
 	importable := aiImportImportableCount(cfg.importCandidates)
 	unavailable := len(cfg.importCandidates) - importable
-	list := ui.Scroll(c).Height(pages.listHeight).FillWidth().Shrink(0).Gap(aiImportRowGap)
+	list := ui.Scroll().Height(pages.listHeight).FillWidth().Shrink(0).Gap(aiImportRowGap)
 	list.HitWith(hitAISetImportList, m.ImportPreviewTitle, gfx.HitOptions{Role: gfx.RoleGroup})
 	list.Children(func() {
 		for index, candidate := range cfg.importCandidates {
 			if candidate.Importable() {
-				state.aiImportCandidateRow(c, index, candidate, cfg.importSelected[index])
+				state.aiImportCandidateRow(index, candidate, cfg.importSelected[index])
 				continue
 			}
 			if index == importable {
-				ui.Row(c).Height(aiImportGroupHeight).MarginSides(4, aiImportRowReserve, 0, 2).
+				ui.Row().Height(aiImportGroupHeight).MarginSides(4, aiImportRowReserve, 0, 2).
 					Gap(8).Items(ui.Center).Children(func() {
-					ui.Icon(c, icons.CircleAlert).Size(13, 13).Color(pal.warning).Shrink(0)
-					ui.Text(c, fmt.Sprintf(m.ImportUnavailableFmt, unavailable)).FontSize(metrics.FontSizeS).
+					ui.Icon(icons.CircleAlert).Size(13, 13).Color(pal.warning).Shrink(0)
+					ui.Text(fmt.Sprintf(m.ImportUnavailableFmt, unavailable)).FontSize(metrics.FontSizeS).
 						Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(16)
 				})
 			}
-			state.aiImportUnavailableRow(c, candidate)
+			state.aiImportUnavailableRow(candidate)
 		}
 	})
 	// The list's only sign that there is more below; it is painted over the
@@ -362,23 +362,23 @@ func (state *State) aiImportListScroll() *ui.ScrollState {
 // aiImportCandidateRow declares one selectable provider. A ticked row carries a
 // quiet surface tint, so the selection is legible at a glance without turning
 // the checkbox into the only mark of state.
-func (state *State) aiImportCandidateRow(c ui.C, index int, candidate aiproviderimport.Candidate, checked bool) {
+func (state *State) aiImportCandidateRow(index int, candidate aiproviderimport.Candidate, checked bool) {
 	background := gfx.Color{}
 	if checked {
 		background = state.pal.surfaceSoft
 	}
-	ui.Row(c).Height(aiImportRowHeight).MarginSides(0, aiImportRowReserve, 0, 0).
+	ui.Row().Height(aiImportRowHeight).MarginSides(0, aiImportRowReserve, 0, 0).
 		PadSides(0, 10, 0, 10).Gap(10).Items(ui.Center).Background(background).
 		Radius(radius.control).Children(func() {
 		// The checkbox keeps the identity the central click dispatcher toggles:
 		// the page owns the box and its hit, and the choice stays in the import
 		// state.
-		ui.Checkbox(c, state.pageFlag(checked), "").Hit(hitAISetImportRow.At(index), candidate.Name).Shrink(0)
-		ui.Icon(c, aiImportKindIcon(candidate.Kind)).Size(18, 18).Color(state.pal.muted).Shrink(0)
-		ui.Column(c).Grow(1).Shrink(1).Children(func() {
-			ui.Text(c, candidate.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+		ui.Checkbox(state.pageFlag(checked), "").Hit(hitAISetImportRow.At(index), candidate.Name).Shrink(0)
+		ui.Icon(aiImportKindIcon(candidate.Kind)).Size(18, 18).Color(state.pal.muted).Shrink(0)
+		ui.Column().Grow(1).Shrink(1).Children(func() {
+			ui.Text(candidate.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 				Color(state.pal.text).LineHeight(20).Ellipsis()
-			ui.Text(c, state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
+			ui.Text(state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
 				Color(state.pal.muted).LineHeight(16).Ellipsis()
 		})
 	})
@@ -387,18 +387,18 @@ func (state *State) aiImportCandidateRow(c ui.C, index int, candidate aiprovider
 // aiImportUnavailableRow declares an entry that cannot be written. It has no
 // checkbox: the row is information, not a disabled control, and the reason sits
 // on its second line.
-func (state *State) aiImportUnavailableRow(c ui.C, candidate aiproviderimport.Candidate) {
-	ui.Row(c).Height(aiImportUnavailableRowHeight).MarginSides(0, aiImportRowReserve, 0, 0).
+func (state *State) aiImportUnavailableRow(candidate aiproviderimport.Candidate) {
+	ui.Row().Height(aiImportUnavailableRowHeight).MarginSides(0, aiImportRowReserve, 0, 0).
 		PadSides(0, 10, 0, 10).Gap(10).Items(ui.Center).Children(func() {
-		ui.Slot(c).Size(16, 16)
-		ui.Icon(c, icons.CircleAlert).Size(16, 16).Color(state.pal.warning).Shrink(0)
+		ui.Slot().Size(16, 16)
+		ui.Icon(icons.CircleAlert).Size(16, 16).Color(state.pal.warning).Shrink(0)
 		// The reason rows skip the checkbox and the kind tile. The left margin
 		// puts their names on the same column as the importable rows, so the
 		// block still reads as one list.
-		ui.Column(c).Grow(1).Shrink(1).MarginSides(0, 0, 0, 26).Children(func() {
-			ui.Text(c, candidate.Name).FontSize(metrics.FontSizeM).Color(state.pal.muted).
+		ui.Column().Grow(1).Shrink(1).MarginSides(0, 0, 0, 26).Children(func() {
+			ui.Text(candidate.Name).FontSize(metrics.FontSizeM).Color(state.pal.muted).
 				LineHeight(19).Ellipsis()
-			ui.Text(c, state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
+			ui.Text(state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
 				Color(state.pal.muted).LineHeight(16).Ellipsis()
 		})
 	})
@@ -429,7 +429,7 @@ func (state *State) paintAIImportScrollbar(canvas *gfx.Canvas, bounds gfx.Rect) 
 
 // declareAIImportResultBody declares the outcome of the import: what changed,
 // and the notes that need attention under it.
-func (state *State) declareAIImportResultBody(c ui.C, height float32) {
+func (state *State) declareAIImportResultBody(height float32) {
 	result, m, pal := state.ai.cfg.importResult, state.messages.AISettings, state.pal
 
 	icon, color := icons.CircleCheck, pal.success
@@ -439,28 +439,28 @@ func (state *State) declareAIImportResultBody(c ui.C, height float32) {
 		icon, color = icons.CircleDot, pal.muted
 	}
 
-	ui.Column(c).Height(height).PadSides(2, 4, 0, 4).Gap(aiImportResultGap).Children(func() {
-		ui.Row(c).Height(aiImportResultBannerHeight).PadSides(10, 12, 10, 12).
+	ui.Column().Height(height).PadSides(2, 4, 0, 4).Gap(aiImportResultGap).Children(func() {
+		ui.Row().Height(aiImportResultBannerHeight).PadSides(10, 12, 10, 12).
 			Background(pal.surfaceSoft).Radius(radius.control).Gap(10).
 			Items(ui.Center).Children(func() {
-			ui.Icon(c, icon).Size(18, 18).Color(color).Shrink(0)
-			ui.Text(c, fmt.Sprintf(m.ImportSummaryFmt, result.Created, result.Updated, result.Skipped)).
+			ui.Icon(icon).Size(18, 18).Color(color).Shrink(0)
+			ui.Text(fmt.Sprintf(m.ImportSummaryFmt, result.Created, result.Updated, result.Skipped)).
 				FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20)
 		})
 		if result.GatewayCreated {
-			state.aiImportResultLineRow(c, icons.Info, pal.muted, m.ImportGatewayImported)
+			state.aiImportResultLineRow(icons.Info, pal.muted, m.ImportGatewayImported)
 		}
 		if result.KeyFailed > 0 {
-			state.aiImportResultLineRow(c, icons.Key, pal.danger,
+			state.aiImportResultLineRow(icons.Key, pal.danger,
 				fmt.Sprintf(m.ImportKeyFailedFmt, result.KeyFailed))
 		}
 		if result.Failed > 0 {
-			state.aiImportResultProblemRow(c, fmt.Sprintf(m.ImportFailedFmt, result.Failed, result.Err))
+			state.aiImportResultProblemRow(fmt.Sprintf(m.ImportFailedFmt, result.Failed, result.Err))
 		} else if result.Err != "" {
-			state.aiImportResultProblemRow(c, result.Err)
+			state.aiImportResultProblemRow(result.Err)
 		}
 		for _, reason := range result.Reasons {
-			state.aiImportResultLineRow(c, icons.CircleDot, pal.muted,
+			state.aiImportResultLineRow(icons.CircleDot, pal.muted,
 				fmt.Sprintf(m.ImportReasonCountFmt, state.aiImportReasonText(reason.Reason), reason.Count))
 		}
 	})
@@ -468,20 +468,20 @@ func (state *State) declareAIImportResultBody(c ui.C, height float32) {
 
 // aiImportResultLineRow is one compact note under the outcome. The icon carries
 // the kind of note so the line does not need a colored label.
-func (state *State) aiImportResultLineRow(c ui.C, icon gfx.Icon, color gfx.Color, text string) {
-	ui.Row(c).Height(aiImportResultLine).Gap(8).Items(ui.Center).Children(func() {
-		ui.Icon(c, icon).Size(14, 14).Color(color).Shrink(0)
-		ui.Text(c, text).FontSize(metrics.FontSizeS).Color(color).LineHeight(18).Ellipsis()
+func (state *State) aiImportResultLineRow(icon gfx.Icon, color gfx.Color, text string) {
+	ui.Row().Height(aiImportResultLine).Gap(8).Items(ui.Center).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(color).Shrink(0)
+		ui.Text(text).FontSize(metrics.FontSizeS).Color(color).LineHeight(18).Ellipsis()
 	})
 }
 
 // aiImportResultProblemRow wraps a save failure instead of clipping it: the
 // reason is what the user needs to act on.
-func (state *State) aiImportResultProblemRow(c ui.C, text string) {
-	ui.Row(c).Height(2 * aiImportResultLine).Gap(8).Items(ui.Start).Children(func() {
-		ui.Icon(c, icons.CircleAlert).Size(14, 14).Color(state.pal.danger).Shrink(0).MarginSides(3, 0, 0, 0)
-		ui.Column(c).Grow(1).Shrink(1).Children(func() {
-			ui.Paragraph(c, text, 2).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(18)
+func (state *State) aiImportResultProblemRow(text string) {
+	ui.Row().Height(2 * aiImportResultLine).Gap(8).Items(ui.Start).Children(func() {
+		ui.Icon(icons.CircleAlert).Size(14, 14).Color(state.pal.danger).Shrink(0).MarginSides(3, 0, 0, 0)
+		ui.Column().Grow(1).Shrink(1).Children(func() {
+			ui.Paragraph(text, 2).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(18)
 		})
 	})
 }

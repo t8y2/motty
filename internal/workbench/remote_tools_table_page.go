@@ -52,7 +52,7 @@ func (state *State) ensureRemoteTableHooks() {
 
 // prepareRemoteTable fits the current tab's columns and headings for a table
 // width, so the header paint and the row cells use the same sizes.
-func (state *State) prepareRemoteTable(c ui.C, tab remoteTab, width float32) {
+func (state *State) prepareRemoteTable(tab remoteTab, width float32) {
 	actionsWidth := float32(0)
 	if state.remoteWindow != nil {
 		actionsWidth = remoteTableActionsWidth(tab)
@@ -95,7 +95,7 @@ func (state *State) prepareRemoteTable(c ui.C, tab remoteTab, width float32) {
 			view.tableColumns[index] = components.TableColumn{}
 		}
 	}
-	components.FitSortableTableHeadings(c.Canvas(), theme, view.tableColumns[:len(headings)], view.tableHeaderCells[:len(headings)])
+	components.FitSortableTableHeadings(ui.Canvas(), theme, view.tableColumns[:len(headings)], view.tableHeaderCells[:len(headings)])
 	chosen := state.remoteChosenWidths(tab)
 	if chosen.chosen {
 		for index := 0; index+1 < view.tableCount; index++ {
@@ -108,10 +108,10 @@ func (state *State) prepareRemoteTable(c ui.C, tab remoteTab, width float32) {
 // declareRemoteToolsTable declares the current tab's sortable header and page
 // list. fallbackWidth is the room the table has before the page has laid it
 // out: the first paint has no bounds to measure yet.
-func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth float32) {
+func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32) {
 	state.ensureRemoteTableHooks()
 	view, theme := &state.remote, state.Theme()
-	state.prepareRemoteTable(c, tab, fallbackWidth)
+	state.prepareRemoteTable(tab, fallbackWidth)
 	headerHeight := components.TableHeaderHeight(theme)
 	if state.remoteWindow != nil {
 		headerHeight = remoteHeaderHeightRich
@@ -124,54 +124,54 @@ func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth
 	placeholder := state.remoteTablePlaceholder(tab)
 	showHeader := !state.remoteTableHeaderHidden(tab)
 	rp := state.remoteColors()
-	outer := ui.Column(c).Grow(1).Shrink(1).MinHeight(headerHeight + view.tableRowHeight).Background(rp.recessed)
+	outer := ui.Column().Grow(1).Shrink(1).MinHeight(headerHeight + view.tableRowHeight).Background(rp.recessed)
 	if state.remoteWindow == nil {
 		outer = outer.MarginSides(remoteToolsTableMargin, 0, 0, 0).Radius(radius.control)
 	} else {
 		outer = outer.MarginSides(8, 12, 8, 12).Radius(radius.control)
 	}
 	outer.Children(func() {
-		ui.Column(c).Fill().PadSides(1, 1, 0, 1).Children(func() {
+		ui.Column().Fill().PadSides(1, 1, 0, 1).Children(func() {
 			if showHeader {
-				ui.Row(c).Height(headerHeight).Shrink(0).FillWidth().Background(rp.shell).Items(ui.Center).Children(func() {
-					ui.Row(c).Width(remoteTableCheckWidth).Height(headerHeight).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
+				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Background(rp.shell).Items(ui.Center).Children(func() {
+					ui.Row().Width(remoteTableCheckWidth).Height(headerHeight).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 						allChecked, partial, total := state.selectAllState()
-						box := ui.Checkbox(c, state.pageFlag(allChecked), "").Hit(hitRemoteSelectAll, state.messages.Tools.RemoteSelectAll).
+						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(hitRemoteSelectAll, state.messages.Tools.RemoteSelectAll).
 							Mixed(partial).Shrink(0)
 						if total == 0 || view.loading {
 							box.Disabled(true)
 						}
-						if c.Canvas().Clicked(hitRemoteSelectAll) {
-							c.After(state.toggleRemoteSelectAll)
+						if ui.Canvas().Clicked(hitRemoteSelectAll) {
+							ui.After(state.toggleRemoteSelectAll)
 						}
 					})
-					ui.Stack(c).Height(headerHeight).Grow(1).Shrink(1).Children(func() {
-						control := ui.Control(c, label, &view.columnResize.handlers).Fill().Draw(view.headerDraw)
+					ui.Stack().Height(headerHeight).Grow(1).Shrink(1).Children(func() {
+						control := ui.Control(label, &view.columnResize.handlers).Fill().Draw(view.headerDraw)
 						control.HitWith(control.N().ID, label, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-						ui.Row(c).Fill().Children(func() {
-							state.declareRemoteTableHeaderHits(c)
+						ui.Row().Fill().Children(func() {
+							state.declareRemoteTableHeaderHits()
 						})
-						ui.Slot(c).Fill().Draw(view.columnResize.draw)
+						ui.Slot().Fill().Draw(view.columnResize.draw)
 					})
 					if actionsWidth > 0 {
 						actLabel := "Actions"
 						if state.isRemoteChinese() {
 							actLabel = "快捷操作"
 						}
-						ui.Row(c).Width(actionsWidth).Height(headerHeight).Shrink(0).PadSides(0, 12, 0, 4).
+						ui.Row().Width(actionsWidth).Height(headerHeight).Shrink(0).PadSides(0, 12, 0, 4).
 							Justify(ui.End).Items(ui.Center).Children(func() {
-							ui.Text(c, actLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).Shrink(0)
+							ui.Text(actLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).Shrink(0)
 						})
 					}
 				})
-				ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+				ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 			}
 			if placeholder {
-				state.declareRemoteTablePlaceholder(c, tab)
+				state.declareRemoteTablePlaceholder(tab)
 				return
 			}
 			state.syncRemoteTableChoice(tab)
-			list := ui.List(c, &view.lists[tab], len(view.rows), view.rowDecl).
+			list := ui.List(&view.lists[tab], len(view.rows), view.rowDecl).
 				Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(6).Label(label)
 			if scroll := list.ScrollState(); scroll != nil {
 				if view.resetScroll {
@@ -180,9 +180,9 @@ func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth
 				}
 				view.tableScroll = scroll
 			}
-			state.takeRemoteTableChoice(c, tab)
+			state.takeRemoteTableChoice(tab)
 		})
-		ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(view.borderDraw)
+		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(view.borderDraw)
 	})
 }
 
@@ -213,7 +213,7 @@ func (state *State) remoteTableHeaderHidden(tab remoteTab) bool {
 
 // declareRemoteTableHeaderHits declares one hit per sortable column over the
 // painted header row, keeping the columns' explicit widths.
-func (state *State) declareRemoteTableHeaderHits(c ui.C) {
+func (state *State) declareRemoteTableHeaderHits() {
 	view, headerHeight := &state.remote, components.TableHeaderHeight(state.Theme())
 	for index := 0; index < view.tableCount; index++ {
 		cell := view.tableHeaderCells[index]
@@ -222,15 +222,15 @@ func (state *State) declareRemoteTableHeaderHits(c ui.C) {
 			Role: gfx.RoleButton, Disabled: cell.Disabled,
 			FocusableWhenDisabled: cell.FocusableWhenDisabled, Description: cell.Description,
 		}
-		hit := ui.Slot(c).Height(headerHeight).Shrink(0).HitWith(cell.ID, cell.Label, options)
+		hit := ui.Slot().Height(headerHeight).Shrink(0).HitWith(cell.ID, cell.Label, options)
 		if column.Width > 0 {
 			hit.Width(column.Width)
 		} else {
 			hit.Grow(1)
 		}
-		if c.Canvas().Clicked(cell.ID) {
+		if ui.Canvas().Clicked(cell.ID) {
 			id := cell.ID
-			c.After(func() { state.clickRemoteTableSort(id) })
+			ui.After(func() { state.clickRemoteTableSort(id) })
 		}
 	}
 }
@@ -251,7 +251,7 @@ func (state *State) syncRemoteTableChoice(tab remoteTab) {
 
 // takeRemoteTableChoice turns the list's click, Enter or double click into the
 // page's selection, and opens details on Enter (processes) or a double click.
-func (state *State) takeRemoteTableChoice(c ui.C, tab remoteTab) {
+func (state *State) takeRemoteTableChoice(tab remoteTab) {
 	view := &state.remote
 	list := &view.lists[tab]
 	opened := -1
@@ -269,7 +269,7 @@ func (state *State) takeRemoteTableChoice(c ui.C, tab remoteTab) {
 	record := view.rows[opened]
 	view.selected = record.key
 	open := tab == remoteProcesses || record.kind == remoteRowComposeProject || record.kind == remoteRowGroupHeader
-	if info, clicked := c.Canvas().ClickInfo(); clicked {
+	if info, clicked := ui.Canvas().ClickInfo(); clicked {
 		open = info.Clicks >= 2
 	}
 	if !open {
@@ -277,7 +277,7 @@ func (state *State) takeRemoteTableChoice(c ui.C, tab remoteTab) {
 	}
 	key := record.key
 	rowKind := record.kind
-	c.After(func() {
+	ui.After(func() {
 		if rowKind == remoteRowComposeProject || rowKind == remoteRowGroupHeader {
 			state.toggleRemoteRowExpand(key, rowKind)
 			return
@@ -358,16 +358,16 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		element = element.Hover(ui.Look{}.Background(rp.rowHover))
 	}
 	element.Children(func() {
-		ui.Row(row.C).Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
+		ui.Row().Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
 				checkID := hitRemoteRowCheck.At(row.Index)
-				box := ui.Checkbox(row.C, state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
+				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
 				if view.loading {
 					box.Disabled(true)
 				}
-				if row.C.Canvas().Clicked(checkID) {
+				if ui.Canvas().Clicked(checkID) {
 					k, rk := record.key, record.kind
-					row.C.After(func() { state.toggleRemoteRowCheck(k, rk) })
+					ui.After(func() { state.toggleRemoteRowCheck(k, rk) })
 				}
 			}
 		})
@@ -378,41 +378,41 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 				chevron = lucideIcons[iconChevronDown]
 				expandTip = state.messages.Tools.RemoteComposeCollapseAll
 			}
-			toggle := ui.Button(row.C, record.cells[0]).Icon(chevron).IconOnly().Ghost().Size(22, 22).Shrink(0).
+			toggle := ui.Button(record.cells[0]).Icon(chevron).IconOnly().Ghost().Size(22, 22).Shrink(0).
 				Tooltip(expandTip).Hit(hitRemoteRowExpand.At(row.Index), record.cells[0])
 			if toggle.Clicked() {
 				k, rk := record.key, record.kind
-				row.C.After(func() { state.toggleRemoteRowExpand(k, rk) })
+				ui.After(func() { state.toggleRemoteRowExpand(k, rk) })
 			}
 		}
 		// The row is bound to its own cells: the list does not paint a row that
 		// cannot show (an overscan row above the view), so a draw cannot tell
 		// which row it is by the order the draws come in.
-		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(state.remoteRowCellsDraw(row.Index))
+		ui.Slot().Height(height).Grow(1).Shrink(1).Draw(state.remoteRowCellsDraw(row.Index))
 		if state.remoteWindow != nil {
-			state.declareRemoteRowQuickActions(row.C, record, height, view.paintTab, state.remoteWindow.actRow)
+			state.declareRemoteRowQuickActions(record, height, view.paintTab, state.remoteWindow.actRow)
 		}
 		if row.Index+1 < len(view.rows) {
-			ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
+			ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
 		}
 	})
-	if state.remoteWindow != nil && view.paintTab == remoteProcesses && row.C.Canvas().Clicked(row.ID) {
+	if state.remoteWindow != nil && view.paintTab == remoteProcesses && ui.Canvas().Clicked(row.ID) {
 		k := record.key
-		row.C.After(func() {
+		ui.After(func() {
 			state.remote.selected = k
 			if process, found := state.remoteProcessByKey(k); found {
 				state.openRemoteProcessDetails(process)
 			}
 		})
 	}
-	if event, ok := row.C.Canvas().PointerOn(row.ID); ok &&
+	if event, ok := ui.Canvas().PointerOn(row.ID); ok &&
 		event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary {
 		view.selected = record.key
 		view.menuRow, view.rowMenuOpen = row.Index, true
 		view.rowMenuAt = gfx.Point{X: event.X, Y: event.Y}
 	}
 	if view.rowMenuOpen && view.menuRow == row.Index {
-		ui.ContextMenuAt(row.C, row.Element, &view.rowMenuOpen, view.rowMenuAt, view.rowMenu)
+		ui.ContextMenuAt(row.Element, &view.rowMenuOpen, view.rowMenuAt, view.rowMenu)
 	}
 }
 
@@ -503,7 +503,7 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 
 // declareRemoteTablePlaceholder declares the empty, loading or Docker-missing
 // state in the page instead of a list.
-func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
+func (state *State) declareRemoteTablePlaceholder(tab remoteTab) {
 	view, m, pal := &state.remote, state.messages.Tools, state.pal
 	theme := state.Theme()
 	if tab != remoteProcesses {
@@ -512,12 +512,12 @@ func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
 			// foreground, the large medium title, and the body-size muted
 			// description in a 384px column.
 			titleSize := theme.Metrics.FontSizeM + 5
-			ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
-				ui.Icon(c, icons.LinuxDocker).Size(32, 32).Color(theme.Foreground).
+			ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
+				ui.Icon(icons.LinuxDocker).Size(32, 32).Color(theme.Foreground).
 					MarginBottom(theme.Metrics.GapItem * 2)
-				ui.Text(c, m.RemoteDockerMissing).Height(titleSize + 10).LineHeight(titleSize + 10).FontSize(titleSize).
+				ui.Text(m.RemoteDockerMissing).Height(titleSize + 10).LineHeight(titleSize + 10).FontSize(titleSize).
 					Weight(gfx.WeightMedium).Color(theme.Foreground)
-				ui.Paragraph(c, m.RemoteDockerMissingHint, 6).FontSize(theme.Metrics.FontSizeM).
+				ui.Paragraph(m.RemoteDockerMissingHint, 6).FontSize(theme.Metrics.FontSizeM).
 					LineHeight(theme.Metrics.FontSizeM * 1.625).MaxWidth(384).
 					Color(theme.MutedForeground).TextCenter().MarginTop(theme.Metrics.GapItem)
 			})
@@ -525,10 +525,10 @@ func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
 		}
 		if view.loading && len(view.rows) == 0 {
 			// The spinner sat 24 above the center and the label started at it.
-			ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
-				ui.Spinner(c).Size(16, 16)
-				ui.Slot(c).Height(theme.Metrics.GapItem * 2).Shrink(0)
-				ui.Text(c, m.RemoteLoading).Height(24).LineHeight(24).FontSize(theme.Metrics.FontSizeM).Color(pal.muted)
+			ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
+				ui.Spinner().Size(16, 16)
+				ui.Slot().Height(theme.Metrics.GapItem * 2).Shrink(0)
+				ui.Text(m.RemoteLoading).Height(24).LineHeight(24).FontSize(theme.Metrics.FontSizeM).Color(pal.muted)
 			})
 			return
 		}
@@ -546,15 +546,15 @@ func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
 	// The message may be a server's whole error (a Docker daemon that is not
 	// running names its socket and the system's reason), so it wraps in the
 	// empty state's column instead of running past the table on one line.
-	ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
-		ui.Wrap(c, message).FontSize(theme.Metrics.FontSizeM).LineHeight(theme.Metrics.FontSizeM * 1.625).
+	ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
+		ui.Wrap(message).FontSize(theme.Metrics.FontSizeM).LineHeight(theme.Metrics.FontSizeM * 1.625).
 			MaxWidth(384).Color(color).TextCenter()
 		if session, ok := state.remoteSession(); ok && !view.loading && view.failed && view.needsPrivilege &&
 			!session.sudoCommands && !session.isLocal() && commandSystem(session) != sshconn.SystemWindows {
 			// The engine is there but its socket refuses this user: the same
 			// switch as the toolbar's lock, offered where the refusal shows.
-			if ui.Button(c, state.messages.SudoCommandsEnable).Variant(components.ButtonOutline).MarginTop(theme.Metrics.GapItem * 2).Clicked() {
-				c.After(func() { state.toggleSudoCommands(session, true) })
+			if ui.Button(state.messages.SudoCommandsEnable).Variant(components.ButtonOutline).MarginTop(theme.Metrics.GapItem * 2).Clicked() {
+				ui.After(func() { state.toggleSudoCommands(session, true) })
 			}
 		}
 	})

@@ -181,7 +181,7 @@ const workspaceSaveBodyHeight = 92
 // page: the name field and its buttons are page controls, so the page reads
 // their clicks, the field serves the platform editor and the close/backdrop
 // report the dismissal.
-func (state *State) declareWorkspaceSave(c ui.C) {
+func (state *State) declareWorkspaceSave() {
 	if state.modal != modalWorkspaceSave {
 		return
 	}
@@ -193,24 +193,24 @@ func (state *State) declareWorkspaceSave(c ui.C) {
 			len(state.deck.Panes(save.workspace, nil)))
 	}
 	const width float32 = 500
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.WorkspaceSaveTitle, Description: description,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitWorkspaceSaveDismiss, CloseID: hitWorkspaceSaveClose,
 		InitialFocusID: hitWorkspaceSaveName,
 	})
 	dialog.Body(func() {
-		theme, metrics := c.Theme(), c.Theme().Metrics
+		theme, metrics := ui.PageTheme(), ui.PageTheme().Metrics
 		gap := metrics.GapItem / 2
-		ui.Column(c).Height(workspaceSaveBodyHeight).Children(func() {
-			ui.Column(c).Height(62).Children(func() {
-				ui.Text(c, messages.WorkspaceDraftName).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+		ui.Column().Height(workspaceSaveBodyHeight).Children(func() {
+			ui.Column().Height(62).Children(func() {
+				ui.Text(messages.WorkspaceDraftName).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 					Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis()
-				ui.TextField(c, &save.nameField, messages.WorkspaceDraftName, messages.WorkspaceDraftNamePlaceholder, ui.WithID(hitWorkspaceSaveName)).
+				ui.TextField(&save.nameField, messages.WorkspaceDraftName, messages.WorkspaceDraftNamePlaceholder, ui.WithID(hitWorkspaceSaveName)).
 					Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
 				if save.error != "" {
-					ui.TextSelectionArea(c, &save.errorSelection).Children(func() {
-						ui.Text(c, save.error).FontSize(metrics.FontSizeM).Color(theme.Danger).
+					ui.TextSelectionArea(&save.errorSelection).Children(func() {
+						ui.Text(save.error).FontSize(metrics.FontSizeM).Color(theme.Danger).
 							LineHeight(metrics.FontSizeM+7).MarginSides(gap, 0, 0, 0)
 					})
 				}
@@ -218,11 +218,11 @@ func (state *State) declareWorkspaceSave(c ui.C) {
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveCancel) })
+		if ui.Button(messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveCancel) })
 		}
-		if ui.Button(c, messages.WorkspaceDraftSave).Shrink(0).Clicked() {
-			c.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveSubmit) })
+		if ui.Button(messages.WorkspaceDraftSave).Shrink(0).Clicked() {
+			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveSubmit) })
 		}
 	})
 	if dialog.Dismissed() {

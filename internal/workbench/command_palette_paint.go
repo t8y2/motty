@@ -31,7 +31,7 @@ const (
 // Dialog, with the search field, the sort switch and the list as page elements.
 // The palette keeps its own keyboard and pointer gestures for the rows it names
 // by hand, while the page routes the controls it declares.
-func (state *State) declareCommandPalette(c ui.C) {
+func (state *State) declareCommandPalette() {
 	if state.modal != modalCommandPalette {
 		return
 	}
@@ -47,9 +47,9 @@ func (state *State) declareCommandPalette(c ui.C) {
 		palette.searchField.Bind(&palette.search)
 		palette.searchBound = true
 	}
-	palette.ctx = c
+
 	if palette.body == nil {
-		palette.body = func() { state.declareCommandPaletteBody(palette.ctx) }
+		palette.body = func() { state.declareCommandPaletteBody() }
 		palette.listOver = state.paintCommandPaletteListOver
 		palette.chromeOver = state.paintCommandPaletteChrome
 	}
@@ -58,9 +58,9 @@ func (state *State) declareCommandPalette(c ui.C) {
 	// body is: the same padding, gaps and title height components.Dialog uses,
 	// so the sort switch keeps the place it had when the palette opened the
 	// dialog by hand.
-	metricsNow := c.Theme().Metrics
+	metricsNow := ui.PageTheme().Metrics
 	padding := metricsNow.PadSurface + metricsNow.GapItem
-	contentWidth := max(min(float32(commandPaletteWidth), c.Bounds().Width-32), 0)
+	contentWidth := max(min(float32(commandPaletteWidth), ui.PageBounds().Width-32), 0)
 	headerHeight := metricsNow.FontSizeM + 2 + 1
 	palette.bodyWidth = max(contentWidth-2*padding, 0)
 	palette.sortLeft = contentWidth - metricsNow.PadSurface - metricsNow.ControlHeight - commandPaletteSortWidth - commandPaletteSortGap - padding
@@ -68,11 +68,11 @@ func (state *State) declareCommandPalette(c ui.C) {
 	palette.sortHeight = metricsNow.ControlHeight
 	// The palette is a dialog's peer: on its own layer it paints over a terminal's
 	// native view and over the page behind it.
-	ui.PopupLayer(c, dialogLayer)
+	ui.PopupLayer(dialogLayer)
 	// The palette's Dialog is declared in the workbench page: the page names its
 	// controls, and the explicit layer keeps its paint above the assistant
 	// drawer's.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: commandPaletteWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitCommandPaletteDismiss, CloseID: hitCommandPaletteClose,
 		InitialFocusID: hitCommandPaletteSearch,
@@ -106,17 +106,17 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 // declareCommandPaletteBody declares the dialog body: the sort switch in the
 // title row, the search field, the list's window (or the empty notice), and, for
 // the snippet picker, the form that sends a typed command.
-func (state *State) declareCommandPaletteBody(c ui.C) {
+func (state *State) declareCommandPaletteBody() {
 	palette := &state.commandPalette
 	sending := palette.snippets
 	palette.sendInputBox = ui.Box{}
-	column := ui.Column(c).Fill()
+	column := ui.Column().Fill()
 	if sending {
 		column = column.DrawOver(palette.chromeOver)
 	}
 	column.Children(func() {
 		if palette.connect {
-			state.declareConnectSort(c)
+			state.declareConnectSort()
 		}
 		// The sort switch's change rebuilds the list as it is declared, so the
 		// count is read after it, not before.
@@ -124,24 +124,24 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 		if state.commandBarSwitchShown() {
 			// Above the search field, outside the list: this checkbox is a
 			// control of the dialog, never a result of the search below it.
-			state.declareCommandPaletteBarToggle(c)
-			ui.Spacer(c).Height(6).Shrink(0)
+			state.declareCommandPaletteBarToggle()
+			ui.Spacer().Height(6).Shrink(0)
 			if state.commands.shown {
-				state.declareCommandPalettePlacement(c)
-				ui.Spacer(c).Height(6).Shrink(0)
+				state.declareCommandPalettePlacement()
+				ui.Spacer().Height(6).Shrink(0)
 			}
 		}
-		ui.TextField(c, &palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+		ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
 			Height(36).FillWidth().Shrink(0).NavigationKeys()
 		if count == 0 {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil
-			ui.Text(c, palette.emptyText).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(24).TextCenter().MarginSides(36, 0, 0, 0)
+			ui.Text(palette.emptyText).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(24).TextCenter().MarginSides(36, 0, 0, 0)
 		} else {
 			// The list is the page's scroll area: the rows are page controls, and
 			// the bar beside them is the page's. The choice the keyboard made is
 			// applied before the rows are declared.
-			list := ui.Scroll(c).Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
+			list := ui.Scroll().Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
 				Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).
 				PadSides(0, commandPaletteBarGap+commandPaletteBarWidth, 0, 0).
 				AlwaysScrollbars().ScrollbarSize(commandPaletteBarWidth)
@@ -155,16 +155,16 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 			list.Children(func() {
 				first := max(0, int(scroll/commandPaletteRowStep))
 				last := min(count, first+commandPaletteVisibleRows+1)
-				inner := ui.Column(c).FillWidth().Gap(4)
+				inner := ui.Column().FillWidth().Gap(4)
 				inner.Children(func() {
 					if first > 0 {
-						ui.Spacer(c).Height(float32(first)*commandPaletteRowStep - 4)
+						ui.Spacer().Height(float32(first)*commandPaletteRowStep - 4)
 					}
 					for visible := first; visible < last; visible++ {
-						state.declareCommandPaletteRow(c, palette.entries[palette.visible[visible]], visible)
+						state.declareCommandPaletteRow(palette.entries[palette.visible[visible]], visible)
 					}
 					if last < count {
-						ui.Spacer(c).Height(float32(count-last)*commandPaletteRowStep - 4)
+						ui.Spacer().Height(float32(count-last)*commandPaletteRowStep - 4)
 					}
 				})
 			})
@@ -173,23 +173,23 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 			return
 		}
 		// The send form sits under the list, whatever its length.
-		ui.Spacer(c).Grow(1)
-		ui.Row(c).Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-			palette.sendInputBox = ui.Slot(c).Height(36).Grow(1)
-			ui.Button(c, state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
+		ui.Spacer().Grow(1)
+		ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
+			palette.sendInputBox = ui.Slot().Height(36).Grow(1)
+			ui.Button(state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
 				Size(84, 36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
 		})
-		ui.Row(c).Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
-			ui.Row(c).Size(270, 32).Shrink(0).Children(func() {
-				if ui.Choice(c, &state.snippetSend.target, sendTargetChoices[:], state.sendTargetLabel).Fill().Changed() {
+		ui.Row().Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
+			ui.Row().Size(270, 32).Shrink(0).Children(func() {
+				if ui.Choice(&state.snippetSend.target, sendTargetChoices[:], state.sendTargetLabel).Fill().Changed() {
 					state.applySendTarget()
 				}
 			})
 			if state.snippetSend.target == sendChosen {
-				ui.Text(c, fmt.Sprintf(state.messages.Tools.SendChosenFmt, len(state.snippetSend.chosen))).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(20).Shrink(0)
+				ui.Text(fmt.Sprintf(state.messages.Tools.SendChosenFmt, len(state.snippetSend.chosen))).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(20).Shrink(0)
 			}
-			ui.Spacer(c).Grow(1)
-			state.declareDialogCheck(c, hitSendRun, state.messages.Tools.SendRun, state.snippetSend.runs(), 0, 0)
+			ui.Spacer().Grow(1)
+			state.declareDialogCheck(hitSendRun, state.messages.Tools.SendRun, state.snippetSend.runs(), 0, 0)
 		})
 	})
 }
@@ -200,15 +200,15 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 // plain checkbox in the dialog's muted text, with only a hover wash — so the
 // commands below keep the attention. The hidden state lives in the tooltip,
 // where it is available without taking space in the row.
-func (state *State) declareCommandPaletteBarToggle(c ui.C) {
+func (state *State) declareCommandPaletteBarToggle() {
 	pal := state.pal
 	checked := state.commands.shown
 	label := state.messages.Tools.CommandsBarShow
 	hovered := false
-	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == hitCommandsBarToggle {
+	if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == hitCommandsBarToggle {
 		hovered = true
 	}
-	row := ui.Row(c).Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Radius(radius.item)
+	row := ui.Row().Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Radius(radius.item)
 	if hovered {
 		row.Background(withAlpha(pal.surfaceHot, 0.7))
 	}
@@ -225,12 +225,12 @@ func (state *State) declareCommandPaletteBarToggle(c ui.C) {
 		if checked {
 			fill, boxBorder = pal.accent, pal.accent
 		}
-		ui.Stack(c).Size(side, side).Shrink(0).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
+		ui.Stack().Size(side, side).Shrink(0).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
 			if checked {
-				ui.Icon(c, lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
+				ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
 			}
 		})
-		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightRegular).Color(pal.muted).Ellipsis().Grow(1)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightRegular).Color(pal.muted).Ellipsis().Grow(1)
 	})
 }
 
@@ -238,36 +238,36 @@ func (state *State) declareCommandPaletteBarToggle(c ui.C) {
 // checkbox: the bottom strip or the sidebar beside the panes. It appears only
 // while the bar is shown, so a hidden bar keeps the dialog's height for the
 // list; the saved dock is there again when the bar comes back.
-func (state *State) declareCommandPalettePlacement(c ui.C) {
+func (state *State) declareCommandPalettePlacement() {
 	pal := state.pal
 	previous := state.commands.placement
-	ui.Row(c).Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, state.messages.Tools.CommandsPlacement).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
-		ui.Spacer(c).Grow(1)
-		choice := ui.Choice(c, &state.commands.placement, commandsPlacementChoices[:], state.commandsPlacementLabel).
+	ui.Row().Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+		ui.Text(state.messages.Tools.CommandsPlacement).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+		ui.Spacer().Grow(1)
+		choice := ui.Choice(&state.commands.placement, commandsPlacementChoices[:], state.commandsPlacementLabel).
 			Width(140).Height(26).Shrink(0)
 		if choice.Changed() {
-			c.After(func() { state.commandsPlacementChanged(previous) })
+			ui.After(func() { state.commandsPlacementChanged(previous) })
 		}
 	})
 }
 
 // declareCommandPaletteRow declares one choice of the list.
-func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, visible int) {
+func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible int) {
 	palette := &state.commandPalette
 	width := palette.bodyWidth
 	if entry.folds() {
-		state.declareFoldRow(c, entry, visible)
+		state.declareFoldRow(entry, visible)
 		return
 	}
 	if entry.header {
-		ui.Row(c).Height(30).PadX(10).Gap(6).Items(ui.Center).Shrink(0).
+		ui.Row().Height(30).PadX(10).Gap(6).Items(ui.Center).Shrink(0).
 			HitOutset(2, 0, 2, 0).
 			HitWith(hitCommandPaletteHeaders.At(visible), entry.label, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
 			Children(func() {
-				ui.Text(c, entry.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(state.pal.faint).LineHeight(20).Ellipsis().Shrink(1)
+				ui.Text(entry.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(state.pal.faint).LineHeight(20).Ellipsis().Shrink(1)
 				if entry.detail != "" {
-					ui.Text(c, entry.detail).FontSize(metrics.FontSizeS).Color(state.pal.faint).LineHeight(20).Shrink(0)
+					ui.Text(entry.detail).FontSize(metrics.FontSizeS).Color(state.pal.faint).LineHeight(20).Shrink(0)
 				}
 			})
 		return
@@ -282,7 +282,7 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 	if palette.query == "" && entry.depth > 0 {
 		padLeft += float32(min(int(entry.depth), 8)) * 14
 	}
-	row := ui.Row(c).Height(30).PadSides(0, 10, 0, padLeft).Gap(12).Items(ui.Center).Shrink(0)
+	row := ui.Row().Height(30).PadSides(0, 10, 0, padLeft).Gap(12).Items(ui.Center).Shrink(0)
 	if selected {
 		row.Background(state.pal.accent).Radius(radius.item)
 	}
@@ -293,21 +293,21 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: entry.recencyHint, Selected: entry.checked}).Children(func() {
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
-			tick := ui.Stack(c).Size(14, 14).Shrink(0)
+			tick := ui.Stack().Size(14, 14).Shrink(0)
 			if entry.checked {
-				tick.Children(func() { ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(color) })
+				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
 		}
 		if entry.recency == "" {
-			ui.Text(c, entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
+			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
 		} else {
-			ui.Row(c).Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)
-				ui.Text(c, entry.recency).FontSize(metrics.FontSizeS).Color(withAlpha(color, 0.65)).Shrink(0)
+			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)
+				ui.Text(entry.recency).FontSize(metrics.FontSizeS).Color(withAlpha(color, 0.65)).Shrink(0)
 			})
 		}
 		if entry.detail != "" {
-			ui.Text(c, entry.detail).FontSize(metrics.FontSizeS).Color(detailColor).Ellipsis().MaxWidth(width * 0.45).Shrink(0)
+			ui.Text(entry.detail).FontSize(metrics.FontSizeS).Color(detailColor).Ellipsis().MaxWidth(width * 0.45).Shrink(0)
 		}
 		// The Local Terminal row keeps one plain choice and opens the shell list
 		// from its arrow without leaving this dialog.
@@ -318,13 +318,13 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 				glyph = iconChevronDown
 			}
 			var arrowWash gfx.Color
-			if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == hitConnectPickShellPicker {
+			if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == hitConnectPickShellPicker {
 				arrowWash = state.pal.line
 			}
-			ui.Stack(c).Size(24, 24).Shrink(0).HitWith(hitConnectPickShellPicker, state.messages.LocalShellChoose, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, SkipFocus: true, Hint: state.messages.LocalShellChoose, Expanded: expanded}).Children(func() {
-				ui.Row(c).Fill().Radius(radius.item).Background(arrowWash)
-				ui.Row(c).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Icon(c, lucideIcons[glyph]).Size(14, 14).Color(state.pal.muted).Shrink(0)
+			ui.Stack().Size(24, 24).Shrink(0).HitWith(hitConnectPickShellPicker, state.messages.LocalShellChoose, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, SkipFocus: true, Hint: state.messages.LocalShellChoose, Expanded: expanded}).Children(func() {
+				ui.Row().Fill().Radius(radius.item).Background(arrowWash)
+				ui.Row().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Icon(lucideIcons[glyph]).Size(14, 14).Color(state.pal.muted).Shrink(0)
 				})
 			})
 		}
@@ -332,8 +332,8 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
 		if shield := connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
-			canvas := c.Canvas()
-			slot := ui.Stack(c).Size(24, 24).Shrink(0)
+			canvas := ui.Canvas()
+			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {
 				var wash gfx.Color
 				if canvas != nil && canvas.Hovered() == shield {
@@ -347,9 +347,9 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 					ink = state.pal.onAccent
 				}
 				slot.HitWith(shield, state.messages.LocalShellElevated, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, SkipFocus: true, Hint: state.messages.LocalShellElevated}).Children(func() {
-					ui.Row(c).Fill().Radius(radius.item).Background(wash)
-					ui.Row(c).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, lucideIcons[iconShield]).Size(14, 14).Color(ink).Shrink(0)
+					ui.Row().Fill().Radius(radius.item).Background(wash)
+					ui.Row().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Icon(lucideIcons[iconShield]).Size(14, 14).Color(ink).Shrink(0)
 					})
 				})
 			}
@@ -358,13 +358,13 @@ func (state *State) declareCommandPaletteRow(c ui.C, entry commandPaletteEntry, 
 		// opens the host's dialog instead of connecting.
 		if edit := connectPickEdit(entry.target); palette.connect && !edit.IsZero() {
 			var editWash gfx.Color
-			if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == edit {
+			if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == edit {
 				editWash = state.pal.line
 			}
-			ui.Stack(c).Size(24, 24).Shrink(0).HitWith(edit, state.messages.EditHost, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: state.messages.EditHost}).Children(func() {
-				ui.Row(c).Fill().Radius(radius.item).Background(editWash)
-				ui.Row(c).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Icon(c, lucideIcons[iconPencil]).Size(14, 14).Color(state.pal.muted).Shrink(0)
+			ui.Stack().Size(24, 24).Shrink(0).HitWith(edit, state.messages.EditHost, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: state.messages.EditHost}).Children(func() {
+				ui.Row().Fill().Radius(radius.item).Background(editWash)
+				ui.Row().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Icon(lucideIcons[iconPencil]).Size(14, 14).Color(state.pal.muted).Shrink(0)
 				})
 			})
 		}
@@ -407,11 +407,11 @@ func (state *State) commandPaletteHeight() float32 {
 
 // declareFoldRow is the heading of a group the list can open and close: a choice
 // like the rows under it, with a chevron for the way it will go.
-func (state *State) declareFoldRow(c ui.C, entry commandPaletteEntry, visible int) {
+func (state *State) declareFoldRow(entry commandPaletteEntry, visible int) {
 	selected := state.commandPalette.selected == visible
 	color, detailColor := state.pal.muted, state.pal.faint
 	padLeft := float32(10 + min(int(entry.depth), 8)*14)
-	row := ui.Row(c).Height(30).PadSides(0, 10, 0, padLeft).Gap(8).Items(ui.Center).Shrink(0)
+	row := ui.Row().Height(30).PadSides(0, 10, 0, padLeft).Gap(8).Items(ui.Center).Shrink(0)
 	if selected {
 		color, detailColor = state.pal.onAccent, state.pal.onAccent
 		row.Background(state.pal.accent).Radius(radius.item)
@@ -421,10 +421,10 @@ func (state *State) declareFoldRow(c ui.C, entry commandPaletteEntry, visible in
 		glyph = iconChevronDown
 	}
 	row.HitOutset(2, 0, 2, 0).HitWith(hitCommandPaletteItems.At(visible), entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Expanded: entry.expanded}).Children(func() {
-		ui.Icon(c, lucideIcons[glyph]).Size(14, 14).Color(color).Shrink(0)
-		ui.Text(c, entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(color).Ellipsis().Grow(1)
+		ui.Icon(lucideIcons[glyph]).Size(14, 14).Color(color).Shrink(0)
+		ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(color).Ellipsis().Grow(1)
 		if entry.detail != "" {
-			ui.Text(c, entry.detail).FontSize(metrics.FontSizeS).Color(detailColor).Shrink(0)
+			ui.Text(entry.detail).FontSize(metrics.FontSizeS).Color(detailColor).Shrink(0)
 		}
 	})
 }

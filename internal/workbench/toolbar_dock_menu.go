@@ -23,16 +23,16 @@ var (
 	hitToolbarDockMore        = tree.ID(toolbarDockHits, "more")
 )
 
-func (state *State) declareToolbarDockMenu(c ui.C) {
+func (state *State) declareToolbarDockMenu() {
 	dock, m := &state.toolbarDock, state.messages.Toolbars
 	if !dock.menu || state.modal != modalNone {
-		state.finishSchemePreview(c)
+		state.finishSchemePreview()
 		return
 	}
 	if dock.menuTool == hitTheme && !dock.overflow {
 		state.beginSchemePreview()
 	} else {
-		state.finishSchemePreview(c)
+		state.finishSchemePreview()
 	}
 	var rows menuRows
 	sftp := !dock.overflow && sftpToolbarMenuSource(dock.menuTool)
@@ -70,7 +70,7 @@ func (state *State) declareToolbarDockMenu(c ui.C) {
 			}
 			rows.addSubmenu(components.ContextMenuItem{
 				Label: tools.SchemeGroup, Description: current, Icon: lucideIcons[iconTerminal],
-			}, func(menu *ui.MenuItems) { state.declareToolbarSchemeMenu(c, menu) })
+			}, func(menu *ui.MenuItems) { state.declareToolbarSchemeMenu(menu) })
 			rows.separate()
 		}
 		rows.add(components.ContextMenuItem{ID: hitToolbarDockTopLeft, Label: m.MoveTopLeft, Icon: lucideIcons[iconRows2]})
@@ -87,8 +87,8 @@ func (state *State) declareToolbarDockMenu(c ui.C) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitToolbarDockCustomize, Label: m.Customize, Icon: lucideIcons[iconSliders]})
 	rows.add(components.ContextMenuItem{ID: hitToolbarDockReset, Label: m.ResetLayout, Icon: lucideIcons[iconRefresh]})
-	state.declareRowsMenu(c, &dock.menu, dock.menuAt, hitToolbarDockDismiss, &rows, state.chooseToolbarDockMenu)
-	state.followSchemePreview(c)
+	state.declareRowsMenu(&dock.menu, dock.menuAt, hitToolbarDockDismiss, &rows, state.chooseToolbarDockMenu)
+	state.followSchemePreview()
 }
 
 // clickToolbarDockMenu opens the overflow menu from the More button.

@@ -167,7 +167,7 @@ func (state *State) prepareToolbarDockTop() {
 // bar lays the strip out with its own row, so no Frame of its own is needed;
 // paintToolbarDockTop paints the buttons into their cells once the page is laid
 // out.
-func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZone) {
+func (state *State) declareToolbarDockTop(probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
 	group := &dock.topRight
 	marginLeft, marginRight := float32(10), float32(0)
@@ -180,22 +180,22 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZo
 	group.slots = group.slots[:0]
 	if zone == toolbarDockTopLeft && len(tools) == 0 {
 		// Anchor an empty drop target before the tabs without taking their room.
-		group.area = ui.Slot(c).Size(0, barButtonSize).Shrink(0)
+		group.area = ui.Slot().Size(0, barButtonSize).Shrink(0)
 		return
 	}
 	if probe {
 		// The measuring pass only needs the same room; it paints nothing.
-		area := ui.Row(c).Shrink(0).MinWidth(barButtonSize).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
+		area := ui.Row().Shrink(0).MinWidth(barButtonSize).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
 		area.Children(func() {
 			for _, tool := range tools {
 				slotWidth := barButtonSize
 				if tool.id == hitToolbarLatency {
-					slotWidth = state.toolbarTopLatencyWidth(c.Canvas(), barButtonSize)
+					slotWidth = state.toolbarTopLatencyWidth(ui.Canvas(), barButtonSize)
 				}
-				ui.Slot(c).Size(slotWidth, barButtonSize).Shrink(0)
+				ui.Slot().Size(slotWidth, barButtonSize).Shrink(0)
 			}
 			if overflow {
-				ui.Slot(c).Size(barButtonSize, barButtonSize).Shrink(0)
+				ui.Slot().Size(barButtonSize, barButtonSize).Shrink(0)
 			}
 		})
 		return
@@ -207,7 +207,7 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZo
 		}
 		slotWidth := barButtonSize
 		if tool.id == hitToolbarLatency {
-			slotWidth = state.toolbarTopLatencyWidth(c.Canvas(), barButtonSize)
+			slotWidth = state.toolbarTopLatencyWidth(ui.Canvas(), barButtonSize)
 		}
 		width += slotWidth
 	}
@@ -220,20 +220,20 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZo
 	if width <= 0 {
 		width = barButtonSize
 	}
-	area := ui.Row(c).Shrink(0).Width(width).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
+	area := ui.Row().Shrink(0).Width(width).Height(barButtonSize).MarginSides(0, marginRight, 0, marginLeft).Gap(2)
 	group.area = area
 	area.Children(func() {
 		for _, tool := range tools {
 			var box ui.Box
 			if tool.id == hitToolbarLatency {
-				slotWidth := state.toolbarTopLatencyWidth(c.Canvas(), barButtonSize)
-				box = ui.Slot(c).Size(slotWidth, barButtonSize).Shrink(0)
+				slotWidth := state.toolbarTopLatencyWidth(ui.Canvas(), barButtonSize)
+				box = ui.Slot().Size(slotWidth, barButtonSize).Shrink(0)
 			} else {
 				// Titlebar window actions must leave typing focused on the terminal.
 				entry, _ := toolbarDockIdentity(tool.id)
 				options := tool.dockHitOptions()
 				options.SkipFocus = entry.Group == toolbarWindow
-				box = state.declareIconButtonWithOptions(c, tool.id, tool.icon, tool.hint, tool.disabled, tool.style, 16,
+				box = state.declareIconButtonWithOptions(tool.id, tool.icon, tool.hint, tool.disabled, tool.style, 16,
 					options).Size(barButtonSize, barButtonSize).Shrink(0)
 			}
 			group.slots = append(group.slots, toolbarDockSlot{tool, box})
@@ -245,7 +245,7 @@ func (state *State) declareToolbarDockTop(c ui.C, probe bool, zone toolbarDockZo
 			}
 		}
 		if overflow {
-			box := state.barButton(c, false, hitToolbarDockMore, iconEllipsis, state.messages.Toolbars.More)
+			box := state.barButton(false, hitToolbarDockMore, iconEllipsis, state.messages.Toolbars.More)
 			group.slots = append(group.slots, toolbarDockSlot{barTool{id: hitToolbarDockMore}, box})
 		}
 	})
@@ -553,7 +553,7 @@ func (state *State) toolbarDockBottomBounds(size gfx.Size, emptyTarget bool) gfx
 // declareToolbarDockBottom declares the bottom strip in the workbench page as
 // the two viewports the left and right groups scroll in. Their widths were
 // measured here, before the page is laid out, since they decide the split.
-func (state *State) declareToolbarDockBottom(c ui.C) {
+func (state *State) declareToolbarDockBottom() {
 	dock := &state.toolbarDock
 	left := state.toolbarDockTools(toolbarDockBottom, &dock.bottomLeftBuffer)
 	right := state.toolbarDockTools(toolbarDockBottomRight, &dock.bottomRightBuffer)
@@ -573,11 +573,11 @@ func (state *State) declareToolbarDockBottom(c ui.C) {
 	leftWidth := min(leftExtent, max(available/2, available-rightExtent))
 	rightWidth := min(rightExtent, max(available-leftWidth, 0))
 	dock.bottomLeftWidth, dock.bottomRightWidth = leftWidth, rightWidth
-	c.Part(toolbarDockBottomPart)
-	ui.Row(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Pad(4).Children(func() {
-		dock.bottomLeft = ui.Slot(c).Width(dock.bottomLeftWidth).Shrink(0)
-		ui.Spacer(c)
-		dock.bottomRight = ui.Slot(c).Width(dock.bottomRightWidth).Shrink(0)
+	ui.Part(toolbarDockBottomPart)
+	ui.Row().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Pad(4).Children(func() {
+		dock.bottomLeft = ui.Slot().Width(dock.bottomLeftWidth).Shrink(0)
+		ui.Spacer()
+		dock.bottomRight = ui.Slot().Width(dock.bottomRightWidth).Shrink(0)
 	})
 }
 
@@ -658,17 +658,17 @@ func (state *State) toolbarDockSideReserve() float32 {
 // declareToolbarDockSides declares each physical side rail in the workbench
 // page. Each rail's upper and lower groups scroll in viewports of their own;
 // their heights were measured here, since they decide the split.
-func (state *State) declareToolbarDockSides(c ui.C) {
+func (state *State) declareToolbarDockSides() {
 	session, _ := state.toolbarRailSession()
 	for _, left := range []bool{false, true} {
-		state.declareToolbarDockSide(c, left, session != nil)
+		state.declareToolbarDockSide(left, session != nil)
 	}
 }
 
 // declareToolbarDockSide declares one side rail: its upper and lower groups
 // scroll in viewports of their own. A side the shell holds no room for declares
 // nothing and leaves no boxes behind.
-func (state *State) declareToolbarDockSide(c ui.C, left, terminalVisible bool) {
+func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
 	dock := &state.toolbarDock
 	side := toolbarDockSideAt(left)
 	scratch := &dock.sideScratch[side]
@@ -693,10 +693,10 @@ func (state *State) declareToolbarDockSide(c ui.C, left, terminalVisible bool) {
 		bottomHeight = 0
 	}
 	scratch.topHeight, scratch.bottomHeight = max(viewport.Height-bottomHeight, 0), bottomHeight
-	c.Part(toolbarDockSideParts[side])
-	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Pad(4).Children(func() {
-		scratch.top = ui.Slot(c).Height(scratch.topHeight).Shrink(0)
-		scratch.bottom = ui.Slot(c).Height(scratch.bottomHeight).Shrink(0)
+	ui.Part(toolbarDockSideParts[side])
+	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Pad(4).Children(func() {
+		scratch.top = ui.Slot().Height(scratch.topHeight).Shrink(0)
+		scratch.bottom = ui.Slot().Height(scratch.bottomHeight).Shrink(0)
 	})
 }
 
@@ -1052,7 +1052,7 @@ func (state *State) toolbarDockKey(event gfx.KeyEvent) gfx.EventResult {
 // chrome, below every menu, dialog and popover. A dialog or menu opening over
 // the drag cancels it (see State.reconcileDragHosts and the paint guard in
 // Paint), so no ghost outlives the drag.
-func (state *State) declareToolbarDockDragOverlay(c ui.C) {
+func (state *State) declareToolbarDockDragOverlay() {
 	if !state.toolbarDock.drag.active {
 		return
 	}
@@ -1060,8 +1060,8 @@ func (state *State) declareToolbarDockDragOverlay(c ui.C) {
 	if chrome.toolbarDockDragDraw == nil {
 		chrome.toolbarDockDragDraw = state.drawToolbarDockDrag
 	}
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
-		ui.Slot(c).Absolute().Inset(0).Draw(chrome.toolbarDockDragDraw)
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
+		ui.Slot().Absolute().Inset(0).Draw(chrome.toolbarDockDragDraw)
 	})
 }
 

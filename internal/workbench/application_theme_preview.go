@@ -8,13 +8,13 @@ import (
 )
 
 func (state *State) paintApplicationOpacity(page *settingsPage) {
-	c, slider := page.c, &state.applicationThemeUI.opacity
+	slider := &state.applicationThemeUI.opacity
 	label := state.messages.Themes.InterfaceBackgroundOpacity
 	description := state.messages.Themes.InterfaceOpacityDescription
 	page.lineFor(hitApplicationOpacity, label, description, 182, func() {
-		ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()
-			control := ui.Slider(c, slider).Range(0, 100).Step(1).Label(label).Hit(hitApplicationOpacity, label).Grow(1).Shrink(1)
+			control := ui.Slider(slider).Range(0, 100).Step(1).Label(label).Hit(hitApplicationOpacity, label).Grow(1).Shrink(1)
 			slider.ID = hitApplicationOpacity
 			changed := control.Changed()
 			opacity := int(slider.Value)
@@ -27,7 +27,7 @@ func (state *State) paintApplicationOpacity(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(c, strconv.Itoa(opacity)+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(opacity) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 }

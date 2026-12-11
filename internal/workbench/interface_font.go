@@ -198,11 +198,11 @@ func (state *State) openInterfaceFontPicker() {
 // highlighted family set in itself. The Default row has no family to set it in,
 // so its sample is drawn in the interface font as it is, proportional like the
 // rest of the window.
-func (state *State) declareInterfaceFontSample(c ui.C, entry fontEntry) {
+func (state *State) declareInterfaceFontSample(entry fontEntry) {
 	pal := state.pal
-	ui.Column(c).Height(56).Shrink(0).PadSides(7, 11, 0, 11).Background(pal.terminal).Border(1, pal.line).Radius(radius.control).MarginSides(8, 0, 0, 0).Children(func() {
-		first := ui.Text(c, interfaceFontSample).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(20).Height(20)
-		second := ui.Text(c, interfaceFontSample2).FontSize(metrics.FontSizeM).Color(pal.muted).LineHeight(20).Height(20)
+	ui.Column().Height(56).Shrink(0).PadSides(7, 11, 0, 11).Background(pal.terminal).Border(1, pal.line).Radius(radius.control).MarginSides(8, 0, 0, 0).Children(func() {
+		first := ui.Text(interfaceFontSample).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(20).Height(20)
+		second := ui.Text(interfaceFontSample2).FontSize(metrics.FontSizeM).Color(pal.muted).LineHeight(20).Height(20)
 		if entry.family != "" {
 			face := gfx.MonoFamily(entry.family)
 			first.MonoFace(face)

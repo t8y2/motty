@@ -207,41 +207,41 @@ type workspaceLibrarySectionUI struct {
 
 // declareWorkspaceLibrary declares the workspace library in the workbench page:
 // its header with the create button, its rows or empty state, and its divider.
-func (state *State) declareWorkspaceLibrary(c ui.C) {
+func (state *State) declareWorkspaceLibrary() {
 	m, pal := state.messages, state.pal
 	bounds := state.catalogSectionBounds()
-	newWidth, newIcon := toolbarButtonLayout(c.Canvas(), m.WorkspaceNew, iconPlus, iconPlus, bounds.Width < 520)
+	newWidth, newIcon := toolbarButtonLayout(ui.Canvas(), m.WorkspaceNew, iconPlus, iconPlus, bounds.Width < 520)
 	view := &state.sectionBodies.workspaceLibrary
 	*view = workspaceLibrarySectionUI{newWidth: newWidth, newIcon: newIcon, condensed: bounds.Width < 520}
 	padding := float32(22)
 	if bounds.Width < 340 {
 		padding = 12
 	}
-	body := ui.Column(c).Fill().PadSides(18, padding, 0, padding)
+	body := ui.Column().Fill().PadSides(18, padding, 0, padding)
 	body.Children(func() {
 		if bounds.Width < 520 {
-			ui.Text(c, m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-			ui.Row(c).Gap(8).MarginSides(12, 0, 20, 0).Children(func() {
-				view.create = state.declareButtonSized(c, hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
+			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
+			ui.Row().Gap(8).MarginSides(12, 0, 20, 0).Children(func() {
+				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
 			})
 		} else {
-			ui.Row(c).MinHeight(74).Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Gap(6).Children(func() {
-					ui.Text(c, m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-					ui.Paragraph(c, m.WorkspaceLibraryDescription, 2).FontSize(12).LineHeight(19).Color(pal.muted)
+			ui.Row().MinHeight(74).Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Start).Children(func() {
+				ui.Column().Grow(1).Gap(6).Children(func() {
+					ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
+					ui.Paragraph(m.WorkspaceLibraryDescription, 2).FontSize(12).LineHeight(19).Color(pal.muted)
 				})
-				view.create = state.declareButtonSized(c, hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
+				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
 			})
 		}
 		if len(state.templates) == 0 {
-			view.empty = state.reserveEmptyPage(c, bounds, m.WorkspaceLibraryEmpty, m.WorkspaceLibraryEmptySub, m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
+			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, m.WorkspaceLibraryEmptySub, m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
 			if view.emptyDraw == nil {
 				view.emptyDraw = func(d *ui.DrawContext) { state.drawReservedEmptyPage(d.Canvas, view.empty, iconColumns2) }
 			}
 		} else {
-			state.declareWorkspaceLibraryList(c, view, bounds, padding)
+			state.declareWorkspaceLibraryList(view, bounds, padding)
 		}
-		ui.Divider(c).Background(pal.line)
+		ui.Divider().Background(pal.line)
 	})
 	if len(state.templates) == 0 {
 		body.Clip().DrawOver(view.emptyDraw)
@@ -251,26 +251,26 @@ func (state *State) declareWorkspaceLibrary(c ui.C) {
 // declareWorkspaceLibraryList declares the template rows in a page scroll area:
 // the rows and their cards are painted into a slot, while their open buttons and
 // the inline command editor are page controls over them.
-func (state *State) declareWorkspaceLibraryList(c ui.C, view *workspaceLibrarySectionUI, bounds gfx.Rect, padding float32) {
+func (state *State) declareWorkspaceLibraryList(view *workspaceLibrarySectionUI, bounds gfx.Rect, padding float32) {
 	contentWidth := max(0, bounds.Width-2*padding-workspaceLibraryScrollbarReserve)
 	rows, contentHeight := state.workspaceLibraryRowLayout(contentWidth, state.expandedWorkspaceTemplateIndex())
 	view.contentWidth, view.contentHeight = contentWidth, contentHeight
-	scroll := ui.Scroll(c).Grow(1).MarginSides(0, 0, 14, 0)
+	scroll := ui.Scroll().Grow(1).MarginSides(0, 0, 14, 0)
 	view.scroll = scroll
 	area := scroll.ScrollState()
 	if state.workspaceLibraryScroll != state.workspaceLibraryScrollSynced {
 		area.ScrollTo(state.workspaceLibraryScroll)
 		state.workspaceLibraryScrollSynced = state.workspaceLibraryScroll
-		c.Canvas().RequestFrame()
+		ui.Canvas().RequestFrame()
 	}
 	scroll.Children(func() {
-		content := ui.Stack(c).FillWidth().Height(contentHeight)
+		content := ui.Stack().FillWidth().Height(contentHeight)
 		content.Children(func() {
-			ui.Slot(c).Absolute().Inset(0).Draw(func(d *ui.DrawContext) {
+			ui.Slot().Absolute().Inset(0).Draw(func(d *ui.DrawContext) {
 				state.drawWorkspaceLibraryRows(d.Canvas, d.Rect, contentWidth, contentHeight)
 			})
-			state.declareWorkspaceLibraryRowActions(c, contentWidth, rows)
-			state.declareWorkspaceInlineEditor(c, contentWidth, rows)
+			state.declareWorkspaceLibraryRowActions(contentWidth, rows)
+			state.declareWorkspaceInlineEditor(contentWidth, rows)
 		})
 	})
 	scroll.DrawOver(func(d *ui.DrawContext) {
@@ -302,13 +302,13 @@ func workspaceLibraryRowButtons(bounds gfx.Rect, openWidth float32) (open, more 
 
 // declareWorkspaceLibraryRowActions declares the Enter button of every template
 // row; the more button stays painted with the rest of the row.
-func (state *State) declareWorkspaceLibraryRowActions(c ui.C, contentWidth float32, rows []workspaceLibraryRow) {
+func (state *State) declareWorkspaceLibraryRowActions(contentWidth float32, rows []workspaceLibraryRow) {
 	m := state.messages
 	for _, row := range rows {
 		bounds := gfx.Rect{Width: contentWidth, Height: row.bounds.Height, Y: row.bounds.Y}
 		compact := bounds.Width < 340
-		openBounds, _ := workspaceLibraryRowButtons(bounds, workspaceLibraryOpenWidth(c.Canvas(), m.WorkspaceEnter, compact))
-		button := ui.Button(c, m.WorkspaceEnter).Small().Outline().Icon(lucideIcons[iconPlay]).
+		openBounds, _ := workspaceLibraryRowButtons(bounds, workspaceLibraryOpenWidth(ui.Canvas(), m.WorkspaceEnter, compact))
+		button := ui.Button(m.WorkspaceEnter).Small().Outline().Icon(lucideIcons[iconPlay]).
 			Hit(hitWorkspaceTemplateOpen.At(row.index), m.WorkspaceEnter).
 			Absolute().Left(openBounds.X).Top(openBounds.Y)
 		if compact {
@@ -321,7 +321,7 @@ func (state *State) declareWorkspaceLibraryRowActions(c ui.C, contentWidth float
 
 // declareWorkspaceInlineEditor declares the command editor of the template card
 // it was opened on, over the cards in the scroll content.
-func (state *State) declareWorkspaceInlineEditor(c ui.C, contentWidth float32, rows []workspaceLibraryRow) {
+func (state *State) declareWorkspaceInlineEditor(contentWidth float32, rows []workspaceLibraryRow) {
 	edit, m := &state.workspaceCommandEdit, state.messages
 	if edit.template == "" {
 		return
@@ -346,12 +346,12 @@ func (state *State) declareWorkspaceInlineEditor(c ui.C, contentWidth float32, r
 	editor := gfx.Rect{X: box.X + 10, Y: box.Y + 88, Width: max(0, box.Width-20), Height: 52}
 	edit.field.Invalid = edit.error != ""
 	buttons := min(float32(116), editor.Width*.45)
-	ui.Row(c).Absolute().Left(editor.X).Top(editor.Y).Width(editor.Width).Height(52).Gap(8).Items(ui.Start).Children(func() {
-		ui.TextField(c, &edit.field, m.WorkspaceCommandField, "", ui.WithID(hitWorkspaceInlineField)).Height(32).Grow(1)
-		ui.Row(c).Width(buttons).Height(26).Shrink(0).MarginTop(3).Gap(8).Items(ui.Center).Justify(ui.End).Children(func() {
-			ui.Button(c, m.WorkspaceCommandSave).XSmall().Outline().Shrink(0).
+	ui.Row().Absolute().Left(editor.X).Top(editor.Y).Width(editor.Width).Height(52).Gap(8).Items(ui.Start).Children(func() {
+		ui.TextField(&edit.field, m.WorkspaceCommandField, "", ui.WithID(hitWorkspaceInlineField)).Height(32).Grow(1)
+		ui.Row().Width(buttons).Height(26).Shrink(0).MarginTop(3).Gap(8).Items(ui.Center).Justify(ui.End).Children(func() {
+			ui.Button(m.WorkspaceCommandSave).XSmall().Outline().Shrink(0).
 				Hit(hitWorkspaceInlineSave, m.WorkspaceCommandSave)
-			ui.Button(c, m.Cancel).XSmall().Secondary().Shrink(0).
+			ui.Button(m.Cancel).XSmall().Secondary().Shrink(0).
 				Hit(hitWorkspaceInlineCancel, m.Cancel)
 		})
 	})

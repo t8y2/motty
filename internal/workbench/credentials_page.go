@@ -96,7 +96,7 @@ func (source *credentialTableSource) refresh() {
 // declareKeychainTabs declares the strip that switches the Keychain page between
 // its SSH keys and its identities. It is the page's title: each tab names what
 // it shows.
-func (state *State) declareKeychainTabs(c ui.C) {
+func (state *State) declareKeychainTabs() {
 	if state.keychainTabLabel == nil {
 		// Kept so a paint builds no closure for the strip.
 		state.keychainTabLabel = func(tab uint8) string {
@@ -107,7 +107,7 @@ func (state *State) declareKeychainTabs(c ui.C) {
 		}
 	}
 	state.keychainChoice = state.keychainTab
-	ui.Tabs(c, &state.keychainChoice, keychainTabs[:], state.keychainTabLabel).Size(min(float32(260), state.catalogSectionBounds().Width*0.45), 34)
+	ui.Tabs(&state.keychainChoice, keychainTabs[:], state.keychainTabLabel).Size(min(float32(260), state.catalogSectionBounds().Width*0.45), 34)
 	if state.keychainChoice != state.keychainTab {
 		state.keychainTab = state.keychainChoice
 		state.keysMenu, state.keysMore, state.keysRowMenu = false, false, false
@@ -120,8 +120,8 @@ func (state *State) selectedCredentialIndex() int {
 
 // declareCredentialsWorkspace declares the Keychain page's identities tab: its
 // header, its table or empty state, and its footer.
-func (state *State) declareCredentialsWorkspace(c ui.C) {
-	canvas := c.Canvas()
+func (state *State) declareCredentialsWorkspace() {
+	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	m := messages.Credentials
 	bounds := state.catalogSectionBounds()
@@ -151,28 +151,28 @@ func (state *State) declareCredentialsWorkspace(c ui.C) {
 		}
 	}
 	view.draw = draw
-	body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Column(c).Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				state.declareKeychainTabs(c)
-				ui.Paragraph(c, m.Description, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+		ui.Row().Children(func() {
+			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+				state.declareKeychainTabs()
+				ui.Paragraph(m.Description, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
 			})
-			state.declareButtonSized(c, hitCredentialEdit, m.Edit, editIcon, false, false, selected >= 0, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			state.declareButtonSized(c, hitCredentialDelete, m.Delete, removeIcon, false, false, selected >= 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			state.declareButtonSized(c, hitCredentialAdd, m.Add, addIcon, true, false, len(state.credentials) < maxCredentials, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
+			state.declareButtonSized(hitCredentialEdit, m.Edit, editIcon, false, false, selected >= 0, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			state.declareButtonSized(hitCredentialDelete, m.Delete, removeIcon, false, false, selected >= 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			state.declareButtonSized(hitCredentialAdd, m.Add, addIcon, true, false, len(state.credentials) < maxCredentials, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
 		})
 		state.credentialRows.state = state
 		state.credentialRows.refresh()
 		if len(state.credentials) == 0 {
-			view.empty = state.reserveEmptyPage(c, bounds, m.Empty, "", m.Add, hitCredentialAdd, iconKey, true)
+			view.empty = state.reserveEmptyPage(bounds, m.Empty, "", m.Add, hitCredentialAdd, iconKey, true)
 		} else {
 			state.credentialColumns = [...]components.TableColumn{
 				{Title: messages.KeyColumnName, Width: 240},
 				{Title: m.User, Width: 200},
 				{Title: m.ColumnUsage},
 			}
-			ui.Table(c, &state.credentialsTable, ui.TableSpec{
+			ui.Table(&state.credentialsTable, ui.TableSpec{
 				Rows: hitCredentialRowList, Columns: state.credentialColumns[:], FitHeadings: true, Source: &state.credentialRows,
 			}).Grow(1).Shrink(1)
 			// A click or an arrow key chose a row: the buttons follow it. Otherwise
@@ -185,9 +185,9 @@ func (state *State) declareCredentialsWorkspace(c ui.C) {
 				state.credentialsTable.Select(state.selectedCredentialIndex())
 			}
 		}
-		ui.Divider(c).Background(pal.line)
-		ui.Row(c).Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
-			ui.Text(c, state.credentialRows.count).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(22).Shrink(0)
+		ui.Divider().Background(pal.line)
+		ui.Row().Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
+			ui.Text(state.credentialRows.count).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(22).Shrink(0)
 		})
 	})
 	body.Clip().DrawOver(view.draw)

@@ -169,7 +169,7 @@ func (state *State) paintFindPreview(canvas *gfx.Canvas, bounds gfx.Rect) {
 // declareFindColor declares one of the two color preferences: the hex it holds,
 // and the page picker over it. The trigger keeps the 34px slot the hand-painted
 // one had, and the panel keeps the preferences panel's words.
-func (state *State) declareFindColor(c ui.C, foreground bool) ui.Box {
+func (state *State) declareFindColor(foreground bool) ui.Box {
 	v, m := &state.findSettingsUI, state.messages
 	label, value := m.FindSettings.Foreground, state.terminalFindPrefs.Foreground
 	picker, target := &v.foregroundPicker, &v.foreground
@@ -199,10 +199,10 @@ func (state *State) declareFindColor(c ui.C, foreground bool) ui.Box {
 	}
 	var buf [9]byte
 	hex := string(components.ColorPickerValue{}.WithColor(shown).AppendHex(buf[:0], false))
-	row := ui.Row(c).Grow(1).Gap(8).Items(ui.Center)
+	row := ui.Row().Grow(1).Gap(8).Items(ui.Center)
 	row.Children(func() {
-		ui.Text(c, hex).FontSize(metrics.FontSizeS).Mono().Color(state.pal.muted).Grow(1).Ellipsis()
-		ui.ColorPicker(c, picker, target, label, ui.WithID(pickerID)).
+		ui.Text(hex).FontSize(metrics.FontSizeS).Mono().Color(state.pal.muted).Grow(1).Ellipsis()
+		ui.ColorPicker(picker, target, label, ui.WithID(pickerID)).
 			PanelLabels(components.ColorPickerLabels{
 				Color: label, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue,
 				Hex: m.FieldColorCustom, Clear: m.FindSettings.Reset, Cancel: m.Cancel, Apply: m.ColorPickerApply,
@@ -237,30 +237,30 @@ func (state *State) applyFindColor(foreground bool, color gfx.Color) gfx.Color {
 // declareFindPreference declares one of the find preference controls in a row of
 // the page: the two colors are page pickers, and the opacity and the origin are
 // page controls.
-func (state *State) declareFindPreference(c ui.C, which findPreference) ui.Box {
+func (state *State) declareFindPreference(which findPreference) ui.Box {
 	v, m := &state.findSettingsUI, state.messages.FindSettings
 	switch which {
 	case findPreferenceForeground:
-		return state.declareFindColor(c, true)
+		return state.declareFindColor(true)
 	case findPreferenceBackground:
-		return state.declareFindColor(c, false)
+		return state.declareFindColor(false)
 	case findPreferenceOpacity:
 		if value := float32(state.terminalFindPrefs.Opacity); v.opacity.Value != value {
 			v.opacity.Value = value
 		}
 		percent := strconv.Itoa(state.terminalFindPrefs.Opacity) + "%"
-		row := ui.Row(c).Grow(1).Gap(8).Items(ui.Center)
+		row := ui.Row().Grow(1).Gap(8).Items(ui.Center)
 		row.Children(func() {
-			slider := ui.Slider(c, &v.opacity).Range(0, 100).Step(1).Label(m.Opacity).Hit(hitFindSettingsOpacity, m.Opacity).Grow(1).Shrink(1)
+			slider := ui.Slider(&v.opacity).Range(0, 100).Step(1).Label(m.Opacity).Hit(hitFindSettingsOpacity, m.Opacity).Grow(1).Shrink(1)
 			if slider.Changed() {
 				opacity := int(v.opacity.Value)
-				c.After(func() {
+				ui.After(func() {
 					p := state.terminalFindPrefs
 					p.Opacity = opacity
 					state.setFindPreferences(p)
 				})
 			}
-			ui.Text(c, percent).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(percent).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 		return row
 	case findPreferenceOrigin:
@@ -268,10 +268,10 @@ func (state *State) declareFindPreference(c ui.C, which findPreference) ui.Box {
 			v.originChoice = state.terminalFindPrefs.Origin
 		}
 		origins := terminalFindOrigins[:]
-		selector := ui.Select(c, &v.originChoice, origins, state.findOriginLabel).Label(m.Origin).Grow(1)
+		selector := ui.Select(&v.originChoice, origins, state.findOriginLabel).Label(m.Origin).Grow(1)
 		if selector.Changed() {
 			origin := v.originChoice
-			c.After(func() {
+			ui.After(func() {
 				p := state.terminalFindPrefs
 				p.Origin = origin
 				state.setFindPreferences(p)
@@ -279,13 +279,13 @@ func (state *State) declareFindPreference(c ui.C, which findPreference) ui.Box {
 		}
 		return selector
 	}
-	return state.declareFindPreview(c)
+	return state.declareFindPreview()
 }
 
 // declareFindPreview declares the strip that shows the highlight colors, the
 // opacity included, as they would read in the terminal.
-func (state *State) declareFindPreview(c ui.C) ui.Box {
-	preview := ui.Slot(c).Grow(1).Height(34)
+func (state *State) declareFindPreview() ui.Box {
+	preview := ui.Slot().Grow(1).Height(34)
 	preview.Draw(func(d *ui.DrawContext) { state.paintFindPreview(d.Canvas, d.Rect) })
 	return preview
 }
@@ -306,12 +306,12 @@ func (state *State) settleFindPreferences(canvas *gfx.Canvas) {
 // declareFindSettingsPopover declares the preferences popover of the find bar in
 // the page, hanging off the settings button. The settings page's copy of these
 // controls is declared in its own rows.
-func (state *State) declareFindSettingsPopover(c ui.C, anchor ui.Box) {
+func (state *State) declareFindSettingsPopover(anchor ui.Box) {
 	v, m := &state.findSettingsUI, state.messages.FindSettings
 	if !v.open || !state.findSettingsOnBar() {
 		return
 	}
-	dismissed := ui.Popover(c, anchor, &v.open, ui.PopoverSpec{
+	dismissed := ui.Popover(anchor, &v.open, ui.PopoverSpec{
 		Scope: hitFindSettingsDismiss, DismissID: hitFindSettingsDismiss,
 		Align: ui.End, Offset: 6, Width: 370, Title: m.Title,
 		ConsumeOutsidePress: true,
@@ -323,18 +323,18 @@ func (state *State) declareFindSettingsPopover(c ui.C, anchor ui.Box) {
 			{findPreferenceForeground, m.Foreground}, {findPreferenceBackground, m.Background},
 			{findPreferenceOpacity, m.Opacity}, {findPreferenceOrigin, m.Origin},
 		} {
-			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, setting.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.text).Width(144).Shrink(0).Ellipsis()
-				state.declareFindPreference(c, setting.which)
+			ui.Row().Height(32).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+				ui.Text(setting.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.text).Width(144).Shrink(0).Ellipsis()
+				state.declareFindPreference(setting.which)
 			})
 		}
-		state.declareFindPreview(c).FillWidth().Height(32)
-		ui.Button(c, m.Reset).Outline().Hit(hitFindSettingsReset, m.Reset).FillWidth().Shrink(0)
+		state.declareFindPreview().FillWidth().Height(32)
+		ui.Button(m.Reset).Outline().Hit(hitFindSettingsReset, m.Reset).FillWidth().Shrink(0)
 	})
 	if dismissed {
 		// The page closed the panel; the keyboard goes back to the find field,
 		// as it does when the application's own dismiss handler closes it.
-		c.After(func() {
+		ui.After(func() {
 			v.focus = hitTerminalFindField
 			if session, ok := state.activeTerminalFind(); ok {
 				v.focus = state.paneIdentity(session, hitTerminalFindField)
@@ -366,7 +366,7 @@ func (state *State) clickFindPreferences(id gfx.ID) bool {
 func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 	m := state.messages.FindSettings
 	page.group(m.Title, func() {
-		c := page.c
+
 		for _, setting := range [...]struct {
 			which findPreference
 			label string
@@ -379,10 +379,10 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
 		} {
 			page.lineFor(setting.id, setting.label, "", setting.width, func() {
-				state.declareFindPreference(c, setting.which)
+				state.declareFindPreference(setting.which)
 			})
 		}
-		page.lineWith(m.Preview, "", 192, func() { state.declareFindPreview(c) })
+		page.lineWith(m.Preview, "", 192, func() { state.declareFindPreview() })
 		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonOutline})
 	})
 }

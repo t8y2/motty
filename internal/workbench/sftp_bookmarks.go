@@ -334,7 +334,7 @@ func (w *sftpWindow) openProfileDraft() {
 // page that hosts the window: the standalone window's page, or the workbench
 // page's file tab. Its fields and buttons keep the application's identities and
 // are painted into the slots the dialog leaves.
-func (w *sftpWindow) declareBookmarkDialog(c ui.C, viewport gfx.Rect) {
+func (w *sftpWindow) declareBookmarkDialog(viewport gfx.Rect) {
 	b, theme, m := &w.bookmark, w.owner.Theme(), w.owner.messages.SFTPWindow
 	bodyHeight := min(float32(400), max(float32(292), viewport.Height-208))
 	if b.errorText != "" {
@@ -353,19 +353,19 @@ func (w *sftpWindow) declareBookmarkDialog(c ui.C, viewport gfx.Rect) {
 	// The surface is as tall as the body the editor asks for; the dialog layout
 	// adds the header and footer around it.
 	b.viewport = viewport
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.BookmarkTitle, Description: m.BookmarkDescription, Width: 760,
-		Height: dialogContentHeight(c.Canvas(), theme, viewport, 760, m.BookmarkDescription, bodyHeight),
+		Height: dialogContentHeight(ui.Canvas(), theme, viewport, 760, m.BookmarkDescription, bodyHeight),
 		Layer:  dialogLayer, Scope: hitSFTPBookmarkScope, CloseID: hitSFTPBookmarkCancel, InitialFocusID: focus,
 	})
 	dialog.Body(func() {
-		w.declareBookmarkBody(c)
+		w.declareBookmarkBody()
 	})
 	dialog.Footer(func() {
-		row := ui.Row(c).Fill().Gap((*c.Theme()).Metrics.GapItem).Justify(ui.End).Items(ui.Center)
+		row := ui.Row().Fill().Gap((*ui.PageTheme()).Metrics.GapItem).Justify(ui.End).Items(ui.Center)
 		row.Children(func() {
-			ui.Button(c, w.owner.messages.Cancel).Secondary().Hit(hitSFTPBookmarkCancel, w.owner.messages.Cancel).Shrink(0)
-			ui.Button(c, m.ProfileOpen).Hit(hitSFTPProfileOpen, m.ProfileOpen).Shrink(0)
+			ui.Button(w.owner.messages.Cancel).Secondary().Hit(hitSFTPBookmarkCancel, w.owner.messages.Cancel).Shrink(0)
+			ui.Button(m.ProfileOpen).Hit(hitSFTPProfileOpen, m.ProfileOpen).Shrink(0)
 		})
 	})
 }
@@ -373,46 +373,46 @@ func (w *sftpWindow) declareBookmarkDialog(c ui.C, viewport gfx.Rect) {
 // declareBookmarkBody declares the editor's fields, the actions beside them, the
 // scope choice and the profile list. They are page controls now: the window's
 // click handler keeps their identities, and the page owns their keys and wheel.
-func (w *sftpWindow) declareBookmarkBody(c ui.C) {
-	b, theme, m := &w.bookmark, *c.Theme(), w.owner.messages.SFTPWindow
-	canvas := c.Canvas()
-	column := ui.Column(c).Fill().Gap(8)
+func (w *sftpWindow) declareBookmarkBody() {
+	b, theme, m := &w.bookmark, *ui.PageTheme(), w.owner.messages.SFTPWindow
+	canvas := ui.Canvas()
+	column := ui.Column().Fill().Gap(8)
 	column.Children(func() {
-		ui.Row(c).Height(56).Gap(8).Items(ui.End).Children(func() {
-			w.declareBookmarkField(c, 1).Grow(1)
-			w.owner.declareIconButton(c, hitSFTPBookmarkBrowse, iconFolderOpen, m.BookmarkChooseLocal, false, iconButtonQuiet).Size(32, 32)
+		ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
+			w.declareBookmarkField(1).Grow(1)
+			w.owner.declareIconButton(hitSFTPBookmarkBrowse, iconFolderOpen, m.BookmarkChooseLocal, false, iconButtonQuiet).Size(32, 32)
 		})
-		w.declareBookmarkField(c, 2)
-		ui.Row(c).Height(56).Gap(8).Items(ui.End).Children(func() {
-			w.declareBookmarkField(c, 0).Grow(1)
+		w.declareBookmarkField(2)
+		ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
+			w.declareBookmarkField(0).Grow(1)
 			scopeWidth := max(canvas.TextWidth(m.ProfileSite, theme.Metrics.FontSizeM), canvas.TextWidth(m.ProfileShared, theme.Metrics.FontSizeM)) + 36
 			value := m.ProfileSite
 			if b.shared {
 				value = m.ProfileShared
 			}
 			b.scopeRow.For = hitSFTPProfileScope
-			scopeField := ui.FormField(c, &b.scopeRow, m.ProfileScope).
+			scopeField := ui.FormField(&b.scopeRow, m.ProfileScope).
 				Width(max(132, scopeWidth)).Height(56).Shrink(0)
 			scopeField.Children(func() {
-				trigger := ui.Button(c, value).Small().Outline().Hit(hitSFTPProfileScope, value).Height(32)
-				w.declareBookmarkScopeMenu(c, trigger)
+				trigger := ui.Button(value).Small().Outline().Hit(hitSFTPProfileScope, value).Height(32)
+				w.declareBookmarkScopeMenu(trigger)
 			})
 			room := func(label string) float32 { return max(56, canvas.TextWidth(label, theme.Metrics.FontSizeM)+24) }
-			bookmarkButtonRoom(c, room(m.ProfileNew), func() { ui.Button(c, m.ProfileNew).Small().Outline().Hit(hitSFTPProfileNew, m.ProfileNew).FillWidth() })
-			bookmarkButtonRoom(c, room(m.BookmarkSave), func() {
-				ui.Button(c, m.BookmarkSave).Small().ButtonRecipe(darkButtonRecipe).Hit(hitSFTPBookmarkSave, m.BookmarkSave).FillWidth()
+			bookmarkButtonRoom(room(m.ProfileNew), func() { ui.Button(m.ProfileNew).Small().Outline().Hit(hitSFTPProfileNew, m.ProfileNew).FillWidth() })
+			bookmarkButtonRoom(room(m.BookmarkSave), func() {
+				ui.Button(m.BookmarkSave).Small().ButtonRecipe(darkButtonRecipe).Hit(hitSFTPBookmarkSave, m.BookmarkSave).FillWidth()
 			})
-			bookmarkButtonRoom(c, room(m.ProfileDelete), func() {
-				ui.Button(c, m.ProfileDelete).Small().Destructive().Disabled(!b.editing).Hit(hitSFTPProfileDelete, m.ProfileDelete).FillWidth()
+			bookmarkButtonRoom(room(m.ProfileDelete), func() {
+				ui.Button(m.ProfileDelete).Small().Destructive().Disabled(!b.editing).Hit(hitSFTPProfileDelete, m.ProfileDelete).FillWidth()
 			})
 		})
-		ui.Row(c).Height(32).Items(ui.Center).Children(func() {
-			ui.Checkbox(c, w.owner.pageFlag(b.sync), m.ProfileSync).Hit(hitSFTPBookmarkSync, m.ProfileSync).Grow(1)
+		ui.Row().Height(32).Items(ui.Center).Children(func() {
+			ui.Checkbox(w.owner.pageFlag(b.sync), m.ProfileSync).Hit(hitSFTPBookmarkSync, m.ProfileSync).Grow(1)
 		})
-		w.declareBookmarkProfileList(c)
+		w.declareBookmarkProfileList()
 		if b.errorText != "" {
-			ui.TextSelectionArea(c, &b.errorTextSelection).Children(func() {
-				ui.Text(c, b.errorText).FontSize(theme.Metrics.FontSizeS).Color(w.owner.pal.danger).Ellipsis().Height(24).LineHeight(24)
+			ui.TextSelectionArea(&b.errorTextSelection).Children(func() {
+				ui.Text(b.errorText).FontSize(theme.Metrics.FontSizeS).Color(w.owner.pal.danger).Ellipsis().Height(24).LineHeight(24)
 			})
 		}
 	})
@@ -420,29 +420,29 @@ func (w *sftpWindow) declareBookmarkBody(c ui.C) {
 
 // declareBookmarkScopeMenu declares the scope choice's popup under its trigger:
 // this connection's profiles, or the shared ones.
-func (w *sftpWindow) declareBookmarkScopeMenu(c ui.C, trigger ui.Box) {
+func (w *sftpWindow) declareBookmarkScopeMenu(trigger ui.Box) {
 	b, m := &w.bookmark, w.owner.messages.SFTPWindow
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitSFTPProfileSite, Label: m.ProfileSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: w.session.host.CatalogID == ""})
 	rows.add(components.ContextMenuItem{ID: hitSFTPProfileShared, Label: m.ProfileShared, Kind: components.ContextMenuRadio, Selected: b.shared})
-	ui.Menu(c, trigger, &b.scopeOpen, func(menu *ui.MenuItems) {
-		rows.declare(c, menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
+	ui.Menu(trigger, &b.scopeOpen, func(menu *ui.MenuItems) {
+		rows.declare(menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
 	})
 }
 
 // declareBookmarkProfileList declares the saved profiles as a page scroll area:
 // one row each, named by the identity the editor's handler knows. Scrolling,
 // the wheel and the scrollbar are the page's.
-func (w *sftpWindow) declareBookmarkProfileList(c ui.C) {
-	b, theme, m := &w.bookmark, *c.Theme(), w.owner.messages.SFTPWindow
+func (w *sftpWindow) declareBookmarkProfileList() {
+	b, theme, m := &w.bookmark, *ui.PageTheme(), w.owner.messages.SFTPWindow
 	profiles := w.visibleProfiles()
 	// The archive list keeps the border and the two-pixel inset the editor was
 	// painted with, so the list does not sit bare inside the dialog. The border
 	// eats one pixel of the inset on each side.
-	frame := ui.Column(c).Grow(1).Pad(1).Background(theme.Background).
+	frame := ui.Column().Grow(1).Pad(1).Background(theme.Background).
 		Radius(theme.Metrics.RadiusItem()).Border(1, theme.Border.Mix(theme.MutedForeground, .25))
 	frame.Children(func() {
-		area := ui.Scroll(c).Grow(1).AlwaysScrollbars().ScrollbarIDs(hitSFTPProfileBar, gfx.ID{}).ScrollbarLabels(m.BookmarkTitle, "")
+		area := ui.Scroll().Grow(1).AlwaysScrollbars().ScrollbarIDs(hitSFTPProfileBar, gfx.ID{}).ScrollbarLabels(m.BookmarkTitle, "")
 		b.scroll = area.ScrollState()
 		if len(profiles) == 0 {
 			if b.emptyDraw == nil {
@@ -471,23 +471,24 @@ func (w *sftpWindow) declareBookmarkProfileList(c ui.C) {
 				selected := b.editing && b.original == profile
 				// The row is inset four pixels from the list's left and keeps the
 				// scrollbar's room on the right, as the painted row did.
-				row := ui.Row(c.KeyInt(index)).Height(52).MarginSides(0, 14, 0, 4).PadX(8).Gap(8).Items(ui.Center).
+				ui.KeyInt(index)
+				row := ui.Row().Height(52).MarginSides(0, 14, 0, 4).PadX(8).Gap(8).Items(ui.Center).
 					HitWith(hitSFTPProfileItems.At(index), name, gfx.HitOptions{Role: gfx.RoleOption, Selected: selected}).
 					Hover(ui.Look{}.Background(theme.Accent))
 				if selected {
 					row = row.Background(theme.Accent)
 				}
 				row.Children(func() {
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Text(c, name).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-						ui.Text(c, description).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis()
+					ui.Column().Grow(1).Gap(2).Children(func() {
+						ui.Text(name).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
+						ui.Text(description).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis()
 					})
 					badge := m.ProfileSite
 					background, foreground, border := theme.Background, theme.Foreground, theme.Border
 					if profile.shared {
 						badge, background, foreground = m.ProfileShared, theme.Secondary, theme.SecondaryForeground
 					}
-					ui.Text(c, badge).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).
+					ui.Text(badge).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(foreground).Background(background).Border(1, border).Radius(999).
 						PadSides(6, 6, 2, 2).Shrink(0)
 				})
@@ -499,7 +500,7 @@ func (w *sftpWindow) declareBookmarkProfileList(c ui.C) {
 // declareBookmarkField declares text field i of the editor (name, local directory, remote
 // directory): a labelled row around a page text bound to the editor, whose title is the
 // field's label.
-func (w *sftpWindow) declareBookmarkField(c ui.C, i int) ui.Box {
+func (w *sftpWindow) declareBookmarkField(i int) ui.Box {
 	b, m := &w.bookmark, w.owner.messages.SFTPWindow
 	label := [3]string{m.BookmarkName, m.BookmarkLocal, m.BookmarkRemote}[i]
 	id := hitSFTPBookmarkFields.At(i)
@@ -508,8 +509,8 @@ func (w *sftpWindow) declareBookmarkField(c ui.C, i int) ui.Box {
 		b.fieldBound[i] = true
 	}
 	b.fieldRows[i].For = id
-	field := ui.FormField(c, &b.fieldRows[i], label).FillWidth().Height(56)
-	field.Children(func() { ui.TextField(c, &b.fieldTexts[i], label, "", ui.WithID(id)) })
+	field := ui.FormField(&b.fieldRows[i], label).FillWidth().Height(56)
+	field.Children(func() { ui.TextField(&b.fieldTexts[i], label, "", ui.WithID(id)) })
 	return field
 }
 
@@ -522,8 +523,8 @@ func darkButtonRecipe(theme gfx.Theme, variant components.ButtonVariant, state g
 
 // bookmarkButtonRoom declares a button in the room the editor's rows give it: width wide and 32 tall,
 // the button at its own height from the top, as the buttons were painted in their slots.
-func bookmarkButtonRoom(c ui.C, width float32, button func()) {
-	ui.Column(c).Size(width, 32).Shrink(0).Children(button)
+func bookmarkButtonRoom(width float32, button func()) {
+	ui.Column().Size(width, 32).Shrink(0).Children(button)
 }
 
 // bookmarkPage is the page that declares the bookmark dialog: the window's own,

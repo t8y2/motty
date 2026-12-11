@@ -158,7 +158,6 @@ type snippetsUI struct {
 	treeCollapsedGroups map[string]bool
 	treeFolderTokens    map[string]int
 	selectedFolder      string
-	treeC               ui.C
 	treeNode            func(int) ui.TreeNode
 	treeLabel           func(int) string
 	treeContent         func(int)
@@ -542,24 +541,23 @@ func (state *State) sendSnippetOn(canvas *gfx.Canvas, id gfx.ID, index int) {
 }
 
 // declareSnippetDeleteDialog asks before the page deletes a snippet.
-func (state *State) declareSnippetDeleteDialog(c ui.C) {
+func (state *State) declareSnippetDeleteDialog() {
 	m, form := state.messages.Tools, &state.snippets
 	name := ""
 	if form.deleting > 0 && form.deleting <= len(form.list) {
 		name = form.list[form.deleting-1].Name
 	}
 	description := fmt.Sprintf(m.SnippetDeleteBodyFmt, name)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SnippetDeleteTitle, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSnippetDeleteDismiss, CloseID: hitSnippetDeleteClose,
 		InitialFocusID: hitSnippetDeleteCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSnippetDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSnippetDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDestructive},
 		)
 	})

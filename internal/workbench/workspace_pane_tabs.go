@@ -24,7 +24,7 @@ func (state *State) workspaceTabbed(workspaceID layoutcore.WorkspaceID) bool {
 // workspace shows. The panes keep running, and keep their size, while another
 // is in front. The strip is a page Tabs: a click or the arrow keys move its
 // choice, and the paint that found a new choice makes that pane active.
-func (state *State) declareWorkspacePaneTabs(c ui.C, frame gfx.Rect) {
+func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	workspaceID := state.deck.ActiveWorkspace()
 	if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) || state.activeSection != sectionTerminal {
 		return
@@ -50,21 +50,21 @@ func (state *State) declareWorkspacePaneTabs(c ui.C, frame gfx.Rect) {
 	width := float32(len(labels)) * workspacePaneTabWidth
 	width = min(width, max(frame.Width-20, 0))
 	pal := state.pal
-	strip := ui.Stack(c).Absolute().
+	strip := ui.Stack().Absolute().
 		Left(frame.X).Top(frame.Y - workspacePaneTabsHeight).Width(frame.Width).Height(workspacePaneTabsHeight).
 		Background(pal.workspace)
 	strip.Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, pal.line)
 	})
 	strip.Children(func() {
-		ui.Row(c).Fill().PadSides(3, 10, 4, 10).Items(ui.Start).Children(func() {
-			ui.Tabs(c, &state.workspacePaneTabChoice, state.workspacePaneTabIndices, state.workspacePaneTabLabel).
+		ui.Row().Fill().PadSides(3, 10, 4, 10).Items(ui.Start).Children(func() {
+			ui.Tabs(&state.workspacePaneTabChoice, state.workspacePaneTabIndices, state.workspacePaneTabLabel).
 				Line().Width(width)
 		})
 	})
 	if choice := state.workspacePaneTabChoice; choice != active && choice >= 0 && choice < len(state.panes) {
 		pane := state.panes[choice].ID
-		c.After(func() { state.activatePane(workspaceID, pane) })
+		ui.After(func() { state.activatePane(workspaceID, pane) })
 	}
 }
 

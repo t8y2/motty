@@ -270,7 +270,7 @@ func (state *State) clickDevelopmentImport(id gfx.ID) {
 // declareDevelopmentImport declares the development-profile import in the
 // window page: the explanation, the password choice and the error are page
 // controls, and the dialog's two actions are page buttons.
-func (state *State) declareDevelopmentImport(c ui.C) {
+func (state *State) declareDevelopmentImport() {
 	if state.modal != modalDevelopmentImport {
 		return
 	}
@@ -282,7 +282,7 @@ func (state *State) declareDevelopmentImport(c ui.C) {
 	}
 	const width float32 = 600
 	bodyWidth := width - 2*(metrics.PadSurface+metrics.GapItem)
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	lines := wrappedLines(canvas, body, metrics.FontSizeM, bodyWidth)
 	errorText := ""
 	errorLines := 0
@@ -291,29 +291,29 @@ func (state *State) declareDevelopmentImport(c ui.C) {
 		errorLines = wrappedLines(canvas, errorText, metrics.FontSizeM, bodyWidth)
 	}
 	bodyHeight := float32(lines+errorLines)*stateNoticeLine + 40
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.DevelopmentImportTitle, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitDevelopmentClose, CloseID: hitDevelopmentClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).Children(func() {
-			ui.Paragraph(c, body, lines).FontSize(metrics.FontSizeM).LineHeight(stateNoticeLine)
-			ui.Checkbox(c, &view.passwords, m.DevelopmentImportPasswords).Color(state.pal.text)
+		ui.Column().Height(bodyHeight).Children(func() {
+			ui.Paragraph(body, lines).FontSize(metrics.FontSizeM).LineHeight(stateNoticeLine)
+			ui.Checkbox(&view.passwords, m.DevelopmentImportPasswords).Color(state.pal.text)
 			if errorLines != 0 {
-				ui.TextSelectionArea(c, &view.errSelection).Children(func() {
-					ui.Paragraph(c, errorText, errorLines).FontSize(metrics.FontSizeM).LineHeight(stateNoticeLine)
+				ui.TextSelectionArea(&view.errSelection).Children(func() {
+					ui.Paragraph(errorText, errorLines).FontSize(metrics.FontSizeM).LineHeight(stateNoticeLine)
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
 		// The primary action takes the keyboard as the dialog opens, as it did.
-		if ui.Button(c, skip).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickDevelopmentImport(hitDevelopmentEmpty) })
+		if ui.Button(skip).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentEmpty) })
 		}
-		if ui.Button(c, m.DevelopmentImportAction).Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.clickDevelopmentImport(hitDevelopmentImport) })
+		if ui.Button(m.DevelopmentImportAction).Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentImport) })
 		}
 	})
 	if dialog.Dismissed() {

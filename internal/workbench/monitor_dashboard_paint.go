@@ -167,13 +167,13 @@ func dashboardNetworkAxis(dst []byte, v float32) []byte {
 
 // declareDashboardEmpty declares the dashboard's first-run state in the
 // workbench page: with no panel there is nothing else to paint there.
-func (s *State) declareDashboardEmpty(c ui.C) ui.Box {
+func (s *State) declareDashboardEmpty() ui.Box {
 	if s.activeSection != sectionDashboard || s.dashboardPanel() != nil {
 		return ui.Box{}
 	}
 	m := s.messages.Dashboard
 	width, height := s.hostsWorkspaceSize()
-	return s.declareEmptyPageRegion(c, gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
+	return s.declareEmptyPageRegion(gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
 }
 
 // dashboardBar paints one bounded metric as a progress bar, in the metric's

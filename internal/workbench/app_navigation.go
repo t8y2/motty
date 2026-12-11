@@ -66,7 +66,7 @@ func (state *State) toggleAppNavigation() {
 	state.appNavigation.temporarilyToggled = !state.appNavigation.temporarilyToggled
 }
 
-func (state *State) declareAppNavigationMenu(c ui.C) {
+func (state *State) declareAppNavigationMenu() {
 	nav := &state.appNavigation
 	if !nav.menu {
 		return
@@ -75,19 +75,19 @@ func (state *State) declareAppNavigationMenu(c ui.C) {
 		nav.menu = false
 		return
 	}
-	ui.PopupLayer(c, dialogLayer)
-	ui.MenuAt(c, &nav.menu, nav.anchor, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.MenuAt(&nav.menu, nav.anchor, func(menu *ui.MenuItems) {
 		for _, page := range state.navPages() {
 			if !state.hiddenNav.has(page.page) && menu.Item(state.navPageLabel(page.page)).Clicked() {
-				c.After(func() { state.click(page.id, true) })
+				ui.After(func() { state.click(page.id, true) })
 			}
 		}
 		menu.Separator()
 		if state.appLockEnabled() && menu.Item(state.messages.AppLock.Lock).Clicked() {
-			c.After(func() { state.click(hitAppLock, true) })
+			ui.After(func() { state.click(hitAppLock, true) })
 		}
 		if menu.Item(state.messages.NavSettings).Clicked() {
-			c.After(func() { state.click(hitSettings, true) })
+			ui.After(func() { state.click(hitSettings, true) })
 		}
 	})
 }

@@ -108,18 +108,17 @@ func (state *State) CancelKeepWindowsOnExit() bool {
 
 // declareQuitKeepWindowsDialog declares the question as a dialog of the
 // workbench page.
-func (state *State) declareQuitKeepWindowsDialog(c ui.C) {
+func (state *State) declareQuitKeepWindowsDialog() {
 	messages := state.messages.Tools
 	description := messages.QuitKeepWindowsDescription
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.QuitKeepWindowsTitle, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitQuitKeepWindowsDismiss, CloseID: hitQuitKeepWindowsClose, InitialFocusID: hitQuitKeepWindowsKeep,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitQuitKeepWindowsCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitQuitKeepWindowsCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitQuitKeepWindowsDiscard, Label: messages.QuitKeepWindowsDiscard, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitQuitKeepWindowsKeep, Label: messages.QuitKeepWindowsKeep, Variant: components.ButtonDefault},
 		)

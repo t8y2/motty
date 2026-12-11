@@ -58,7 +58,7 @@ func (state *State) compactWorkspacePaneTools(tools []barTool, session uint32, w
 }
 
 // declareWorkspacePaneTools declares the compact pane-tools menu under its button.
-func (state *State) declareWorkspacePaneTools(c ui.C) {
+func (state *State) declareWorkspacePaneTools() {
 	menu := &state.workspacePaneTools
 	if state.workspaceHeaderMenu != workspaceHeaderMenuTools {
 		return
@@ -73,7 +73,7 @@ func (state *State) declareWorkspacePaneTools(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitWorkspacePaneToolList.At(index), Label: tool.hint, Icon: lucideIcons[tool.icon], Disabled: tool.disabled})
 	}
 	open := true
-	state.declareMenuAt(c, &open, menu.anchor, false, &rows, func(id gfx.ID) {
+	state.declareMenuAt(&open, menu.anchor, false, &rows, func(id gfx.ID) {
 		if index, ok := id.In(hitWorkspacePaneToolList); ok {
 			state.runWorkspacePaneTool(index)
 		}
@@ -81,7 +81,7 @@ func (state *State) declareWorkspacePaneTools(c ui.C) {
 	if !open {
 		state.workspaceHeaderMenu = workspaceHeaderMenuNone
 		// The keyboard goes back to the terminal the menu acted on.
-		c.Canvas().RequestFocus(state.activeTerminalFocusHit())
+		ui.Canvas().RequestFocus(state.activeTerminalFocusHit())
 	}
 }
 

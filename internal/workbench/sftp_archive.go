@@ -119,7 +119,7 @@ func (pack *sftpCompression) blocksMove(local bool, from string, entries []sftpc
 	return false
 }
 
-func (state *State) declareSFTPCompression(c ui.C, view *sftpView) {
+func (state *State) declareSFTPCompression(view *sftpView) {
 	pack := view.compression
 	if pack == nil {
 		return
@@ -131,14 +131,14 @@ func (state *State) declareSFTPCompression(c ui.C, view *sftpView) {
 	} else {
 		progress = fmt.Sprintf(m.ConnElapsedFmt, clockText(int64(time.Since(pack.started)/time.Second)))
 	}
-	ui.Spinner(c).Size(16, 16).Shrink(0)
-	ui.Text(c, fmt.Sprintf(m.Tools.CompressRunningFmt, pack.source)).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
-	ui.Text(c, progress).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Shrink(0)
-	if ui.Button(c, m.Cancel).XSmall().Ghost().Shrink(0).Hit(hitSFTPCompressionCancel, m.Cancel).Disabled(pack.canceling).Clicked() {
+	ui.Spinner().Size(16, 16).Shrink(0)
+	ui.Text(fmt.Sprintf(m.Tools.CompressRunningFmt, pack.source)).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
+	ui.Text(progress).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Shrink(0)
+	if ui.Button(m.Cancel).XSmall().Ghost().Shrink(0).Hit(hitSFTPCompressionCancel, m.Cancel).Disabled(pack.canceling).Clicked() {
 		pack.canceling = true
 		view.cancelExtract()
 	}
-	c.Canvas().RequestFrameIn(time.Second / 4)
+	ui.Canvas().RequestFrameIn(time.Second / 4)
 }
 
 func (state *State) pumpSFTPArchive(session *Session, view *sftpView) {

@@ -83,7 +83,7 @@ func (state *State) workspaceTemplateMenuAnchor(index int) gfx.Point {
 	return gfx.Point{X: bounds.X + bounds.Width, Y: bounds.Y + bounds.Height}
 }
 
-func (state *State) declareWorkspaceTemplateMenu(c ui.C) {
+func (state *State) declareWorkspaceTemplateMenu() {
 	menu := &state.workspaceTemplateMenu
 	if !menu.open {
 		if menu.shown {
@@ -113,7 +113,7 @@ func (state *State) declareWorkspaceTemplateMenu(c ui.C) {
 		ID: hitWorkspaceTemplateMenuDelete, Label: state.messages.WorkspaceTemplateDelete,
 		Icon: lucideIcons[iconTrash], Variant: components.ContextMenuItemDestructive,
 	})
-	state.declareRowsMenu(c, &menu.open, menu.at, hitWorkspaceTemplateMenuDismiss, &rows, state.chooseWorkspaceTemplateMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitWorkspaceTemplateMenuDismiss, &rows, state.chooseWorkspaceTemplateMenu)
 }
 
 // chooseWorkspaceTemplateMenu runs a choice of the menu, which closed with it.
@@ -144,7 +144,7 @@ func (state *State) openWorkspaceTemplateDelete(templateID string) {
 	state.workspaceTemplateFocusPending = gfx.ID{}
 }
 
-func (state *State) declareWorkspaceTemplateDeleteDialog(c ui.C) {
+func (state *State) declareWorkspaceTemplateDeleteDialog() {
 	target := &state.workspaceTemplateDelete
 	m := state.messages
 	body := float32(0)
@@ -152,9 +152,9 @@ func (state *State) declareWorkspaceTemplateDeleteDialog(c ui.C) {
 		body = 20
 	}
 	description := fmt.Sprintf(m.WorkspaceTemplateDeleteDescriptionFmt, target.name)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, body)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, description, body)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.WorkspaceTemplateDeleteTitle, Description: description,
 		Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitWorkspaceTemplateDeleteClose, CloseID: hitWorkspaceTemplateDeleteClose,
@@ -164,16 +164,15 @@ func (state *State) declareWorkspaceTemplateDeleteDialog(c ui.C) {
 		if target.error == "" {
 			return
 		}
-		ui.Column(c).Fill().Children(func() {
-			ui.TextSelectionArea(c, &target.errorSelection).Children(func() {
-				ui.Text(c, target.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+		ui.Column().Fill().Children(func() {
+			ui.TextSelectionArea(&target.errorSelection).Children(func() {
+				ui.Text(target.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 					Color(state.pal.danger).LineHeight(20)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitWorkspaceTemplateDeleteCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitWorkspaceTemplateDeleteCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitWorkspaceTemplateDeleteSubmit, Label: m.WorkspaceTemplateDeleteConfirm, Variant: components.ButtonDestructive},
 		)
 	})

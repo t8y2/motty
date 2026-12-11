@@ -124,28 +124,28 @@ func (d *fileDocument) prepareMarkdown() {
 // declareMarkdownContent lays out the part of the document area the chosen
 // mode uses. The source editor paints itself after the page is laid out;
 // markdown.View paints during page drawing.
-func (d *fileDocument) declareMarkdownContent(c ui.C, mode fileMarkdownMode) {
+func (d *fileDocument) declareMarkdownContent(mode fileMarkdownMode) {
 	d.ui.sourceBox, d.ui.markdownBox = ui.Box{}, ui.Box{}
 	d.prepareMarkdown()
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	switch mode {
 	case fileMarkdownPreview:
-		d.ui.markdownBox = markdownview.View(c, m.MarkdownPreview, &d.markdown.view).
+		d.ui.markdownBox = markdownview.View(m.MarkdownPreview, &d.markdown.view).
 			FillWidth().FillHeight().Pad(12)
 	case fileMarkdownSplit:
-		ui.Row(c).FillWidth().FillHeight().Gap(1).Children(func() {
-			d.ui.sourceBox = ui.Slot(c).Grow(1).Basis(0).FillHeight()
-			ui.Slot(c).Width(1).FillHeight().Background(theme.Border)
-			d.ui.markdownBox = markdownview.View(c, m.MarkdownPreview, &d.markdown.view).
+		ui.Row().FillWidth().FillHeight().Gap(1).Children(func() {
+			d.ui.sourceBox = ui.Slot().Grow(1).Basis(0).FillHeight()
+			ui.Slot().Width(1).FillHeight().Background(theme.Border)
+			d.ui.markdownBox = markdownview.View(m.MarkdownPreview, &d.markdown.view).
 				Grow(1).Basis(0).FillHeight().Pad(12)
 		})
 	default:
-		d.ui.sourceBox = ui.Slot(c).FillWidth().FillHeight()
+		d.ui.sourceBox = ui.Slot().FillWidth().FillHeight()
 	}
 }
 
 // declareMarkdownModeSwitch declares the Markdown view choices in the footer.
-func (d *fileDocument) declareMarkdownModeSwitch(c ui.C) {
+func (d *fileDocument) declareMarkdownModeSwitch() {
 	if !d.hasMarkdownView() {
 		return
 	}
@@ -167,7 +167,7 @@ func (d *fileDocument) declareMarkdownModeSwitch(c ui.C) {
 			group.Selected(i)
 		}
 	}
-	group.View(c, m.ViewMode).Size(96, 28).Shrink(0)
+	group.View(m.ViewMode).Size(96, 28).Shrink(0)
 }
 
 // clickMarkdown handles the view choices before the ordinary code-editor

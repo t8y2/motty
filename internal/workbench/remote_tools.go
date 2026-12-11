@@ -472,7 +472,6 @@ type remoteToolsView struct {
 	// ctx is the page declaration being used while the tools dialog declares
 	// itself. The stored body, footer and menu functions read it, because a
 	// closure cannot capture a paint's C beyond that paint.
-	ctx ui.C
 	// tablePressRow is the row a press took, so a release opens the process
 	// details only when it is the same row.
 	tablePressRow                         int

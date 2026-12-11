@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/sshconn"
 )
 
@@ -306,7 +307,7 @@ func TestCancellingAnIdentityMadeFromTheHostFormReturnsWithoutOne(t *testing.T) 
 
 // drawDialogPage draws a dialog declaration in a page of its own, as the
 // window's page declares it, for tests of the page's event pass.
-func drawDialogPage(t *testing.T, state *State, view func(ui.C)) (*ui.Page, *gfx.Canvas) {
+func drawDialogPage(t *testing.T, state *State, view func()) (*ui.Page, *gfx.Canvas) {
 	t.Helper()
 	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: shellPageRoot, Theme: &state.theme, View: view})
 	state.chrome.windowPage = page
@@ -350,7 +351,7 @@ func pageHitByLabel(t *testing.T, canvas *gfx.Canvas, label string) gfx.Hit {
 
 // clickPageHit delivers an event pass on a page hit, repaints the page and runs
 // the window's click dispatch for the target, as state.Paint's AfterPaint does.
-func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas, view func(ui.C), hit gfx.Hit) {
+func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas, view func(), hit gfx.Hit) {
 	t.Helper()
 	canvas.Reset()
 	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
@@ -365,9 +366,9 @@ func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas,
 func TestCredentialDialogPageServesItsFieldsAndSaves(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openCredentialDialog("")
-	view := func(c ui.C) { state.declareCredentialDialog(c) }
+	view := func() { state.declareCredentialDialog() }
 	page, canvas := drawDialogPage(t, state, view)
-	config := ui.Configure(page, app.Config{})
+	config := desktop.Configure(page, app.Config{})
 	name := config.TextInput(app.TextInputContext{ID: hitCredentialName})
 	if name == nil || name.Editor != &state.credentialForm.name {
 		t.Fatalf("the page does not serve the name field: %+v", name)

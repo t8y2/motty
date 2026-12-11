@@ -114,7 +114,7 @@ func (state *State) sessionLinkKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 
 // declareSessionLinkDialog declares the question before a tab's connection is
 // ended or made again.
-func (state *State) declareSessionLinkDialog(c ui.C) {
+func (state *State) declareSessionLinkDialog() {
 	messages := state.messages
 	title, description, confirm := messages.ReconnectTitleFmt, messages.ReconnectDescription, messages.ReconnectConfirm
 	if state.sessionLink.disconnect {
@@ -128,14 +128,13 @@ func (state *State) declareSessionLinkDialog(c ui.C) {
 		name = session.Title
 	}
 	title = fmt.Sprintf(title, name)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSessionLinkDismiss, CloseID: hitSessionLinkClose, InitialFocusID: hitSessionLinkCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDestructive},
 		)
 	})

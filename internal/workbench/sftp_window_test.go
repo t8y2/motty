@@ -89,7 +89,7 @@ func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*Stat
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
 		return nil
@@ -126,7 +126,7 @@ func TestDetachedWindowTransferWakesTheMainWindow(t *testing.T) {
 	var mainWakes atomic.Int32
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.options.Invalidate = func() { mainWakes.Add(1) }
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
@@ -1174,7 +1174,7 @@ func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
 		t.Helper()
 		var w *sftpWindow
 		if err := app.RunApplication(func(application *app.Application) error {
-			state.options.OpenContentWindow = application.OpenContentWindow
+			useTestApplication(state, application)
 			state.openSFTPWindow(session)
 			w = state.sftpWindows[session.ID]
 			return nil

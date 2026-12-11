@@ -302,7 +302,7 @@ func TestDocumentWindowSaveStaysOnCapturedConnectionAfterTabSwitch(t *testing.T)
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, remote := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		until := func(done func() bool) {
 			t.Helper()
@@ -378,7 +378,7 @@ func TestDocumentWindowSharesTabsAndPreservesEachDocument(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, _ := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		until := func(done func() bool) {
 			t.Helper()
 			deadline := time.Now().Add(3 * time.Second)
@@ -716,7 +716,7 @@ func TestSharedWindowAsyncReloadFailureCancelsWindowClose(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, _ := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {

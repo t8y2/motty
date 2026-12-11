@@ -238,7 +238,7 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 	err := app.RunApplication(func(application *app.Application) error {
 		locked := false
 		var hotkeys *globalToggle
-		hotkeys = newGlobalToggle(application.Post, func() {
+		hotkeys = newGlobalToggle(deliver(application), func() {
 			hotkeys.ShowHidden()
 		})
 		defer hotkeys.Close()

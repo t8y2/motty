@@ -75,7 +75,7 @@ type menuEntry struct {
 	// content, when set, makes the entry a row painted by hand, height tall;
 	// pageContent makes it a row whose controls the page declares.
 	content     func(*gfx.Canvas, gfx.Rect, gfx.Theme)
-	pageContent func(ui.C, gfx.Rect)
+	pageContent func(gfx.Rect)
 	// submenu, when set, makes the entry open a menu of its own. Choosing a row
 	// of that menu is the body's concern; this row has no action of its own.
 	submenu func(*ui.MenuItems)
@@ -146,7 +146,7 @@ func (rows *menuRows) addContent(height float32, paint func(*gfx.Canvas, gfx.Rec
 }
 
 // addPageContent adds a row height tall whose controls the page declares in it.
-func (rows *menuRows) addPageContent(height float32, declare func(ui.C, gfx.Rect)) {
+func (rows *menuRows) addPageContent(height float32, declare func(gfx.Rect)) {
 	if rows.count < len(rows.entries) {
 		rows.entries[rows.count] = menuEntry{pageContent: declare, height: height}
 		rows.count++
@@ -200,7 +200,7 @@ func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item compone
 // declare declares the rows as the items of a page menu. A row that is chosen runs
 // choose with its identity once the paint that delivered the choice is over: the
 // application's handlers are keyed by the identities the rows were given.
-func (rows *menuRows) declare(c ui.C, menu *ui.MenuItems, choose func(gfx.ID)) {
+func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 	menu.RowHeight(contextMenuRow)
 	for _, entry := range rows.entries[:rows.count] {
 		if entry.separator {
@@ -254,7 +254,7 @@ func (rows *menuRows) declare(c ui.C, menu *ui.MenuItems, choose func(gfx.ID)) {
 		}
 		if chosen {
 			id := row.ID
-			c.After(func() { choose(id) })
+			ui.After(func() { choose(id) })
 		}
 	}
 }
@@ -262,28 +262,28 @@ func (rows *menuRows) declare(c ui.C, menu *ui.MenuItems, choose func(gfx.ID)) {
 // declareRowsMenu declares an open context menu at a point of the window, over the
 // dialogs. The menu is named by dismiss: the identity its press-away used to have,
 // kept as the target of the page's menu.
-func (state *State) declareRowsMenu(c ui.C, open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID)) {
-	ui.PopupLayer(c, dialogLayer)
-	anchor := ui.Slot(c).Absolute().Left(at.X).Top(at.Y).Size(0, 0).HitWith(target, "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
-	ui.ContextMenuAt(c, anchor, open, at, func(menu *ui.MenuItems) { rows.declare(c, menu, choose) })
+func (state *State) declareRowsMenu(open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID)) {
+	ui.PopupLayer(dialogLayer)
+	anchor := ui.Slot().Absolute().Left(at.X).Top(at.Y).Size(0, 0).HitWith(target, "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
+	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(menu, choose) })
 }
 
 // declareAnchoredMenu declares an open menu over (or under) a rectangle of the window,
 // such as a badge the terminal painted: the menu opens above it unless there is no
 // room.
-func (state *State) declareAnchoredMenu(c ui.C, open *bool, anchor gfx.Rect, rows *menuRows, choose func(gfx.ID)) {
-	state.declareMenuAt(c, open, anchor, true, rows, choose)
+func (state *State) declareAnchoredMenu(open *bool, anchor gfx.Rect, rows *menuRows, choose func(gfx.ID)) {
+	state.declareMenuAt(open, anchor, true, rows, choose)
 }
 
 // declareMenuAt is declareAnchoredMenu with the side chosen: above the rectangle, or
 // below it.
-func (state *State) declareMenuAt(c ui.C, open *bool, anchor gfx.Rect, above bool, rows *menuRows, choose func(gfx.ID)) {
-	ui.PopupLayer(c, dialogLayer)
-	ui.MenuAt(c, open, anchor, func(menu *ui.MenuItems) {
+func (state *State) declareMenuAt(open *bool, anchor gfx.Rect, above bool, rows *menuRows, choose func(gfx.ID)) {
+	ui.PopupLayer(dialogLayer)
+	ui.MenuAt(open, anchor, func(menu *ui.MenuItems) {
 		if above {
 			menu.Above()
 		}
-		rows.declare(c, menu, choose)
+		rows.declare(menu, choose)
 	})
 }
 
@@ -292,9 +292,9 @@ func (state *State) declareMenuAt(c ui.C, open *bool, anchor gfx.Rect, above boo
 // control's rect only after it has laid the page out, so a rect captured while
 // the page is being declared is empty. The control's Box resolves to the
 // rectangle it ends up at, and is also the menu's keyboard trigger.
-func (state *State) declareMenuOn(c ui.C, open *bool, anchor ui.Box, rows *menuRows, choose func(gfx.ID)) {
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, open, func(menu *ui.MenuItems) {
-		rows.declare(c, menu, choose)
+func (state *State) declareMenuOn(open *bool, anchor ui.Box, rows *menuRows, choose func(gfx.ID)) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, open, func(menu *ui.MenuItems) {
+		rows.declare(menu, choose)
 	})
 }

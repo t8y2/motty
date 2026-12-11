@@ -632,11 +632,11 @@ func (state *State) settingsSearchKey(event gfx.KeyEvent) (gfx.EventResult, bool
 func (state *State) paintSettingsSearchResults(page *settingsPage) {
 	view := &state.settings
 	if view.count == 0 {
-		ui.Paragraph(page.c, view.empty, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).
+		ui.Paragraph(view.empty, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).
 			LineHeight(18).MarginSides(14, 14, 10, 12)
 		return
 	}
-	ui.Column(page.c).Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
+	ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
 		for index := 0; index < view.count; index++ {
 			page.searchResultRow(index, hitSettingsResultList.At(index), view.results[index], view.selected == index)
 		}
@@ -646,7 +646,7 @@ func (state *State) paintSettingsSearchResults(page *settingsPage) {
 // searchResultRow is one match of the list: its category's icon, its name and,
 // under it, the category the page will show.
 func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEntry, selected bool) {
-	c, pal := page.c, page.state.pal
+	pal := page.state.pal
 	hovered := page.canvas().Hovered() == id
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
@@ -655,7 +655,7 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	row := ui.Row(c).Height(settingsNavResultHeight).Shrink(0).MarginX(12).
+	row := ui.Row().Height(settingsNavResultHeight).Shrink(0).MarginX(12).
 		PadSides(0, 10, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	category := page.state.settingsCategoryName(entry.category)
 	page.hitOn(row, id, entry.label, gfx.HitOptions{
@@ -663,10 +663,10 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 		Description: category, PosInSet: int32(index + 1), SetSize: int32(page.state.settings.count),
 	})
 	row.Children(func() {
-		ui.Icon(c, lucideIcons[entry.category.icon()]).Color(foreground).Shrink(0)
-		ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
-			ui.Text(c, entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(21).Ellipsis()
-			ui.Text(c, category).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+		ui.Icon(lucideIcons[entry.category.icon()]).Color(foreground).Shrink(0)
+		ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(21).Ellipsis()
+			ui.Text(category).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
 		})
 	})
 }

@@ -236,7 +236,7 @@ func (w *sftpWindow) headerMenuAvailable() bool {
 // backdrop covers the window bar too. The menu hangs off the More button's own
 // box: the page places it from the rectangle the control is laid out at, not the
 // one the declaration can read before layout.
-func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
+func (w *sftpWindow) declareHeaderMenus(anchors *[2]ui.Box) {
 	for side := range 2 {
 		folder := w.folder(side == 0)
 		if !folder.headerMenuOpen {
@@ -247,7 +247,7 @@ func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
 			continue
 		}
 		rows := w.headerMenuRows(side, w.ui.panes[side].bounds.Width)
-		w.owner.declareMenuOn(c, &folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
+		w.owner.declareMenuOn(&folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
 			// The menu's rows are the pane's own controls. The filter, its
 			// history and the editor answer to the dispatcher above; the folder
 			// size, New file, New folder, New link, Upload and Download are the

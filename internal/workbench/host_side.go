@@ -147,7 +147,6 @@ type hostCatalogSide struct {
 	canDrop func(int, int, ui.TreeDrop) bool
 
 	// c is the declaration being used while the Tree asks content for its rows.
-	c ui.C
 	// area is the Tree, scroll its scroll state as of the last paint, and
 	// bounds the room it occupies in the window.
 	area   ui.Box
@@ -235,10 +234,7 @@ func (state *State) hostSideLabel(i int) string {
 
 func (state *State) hostSideDeclareRow(i int) {
 	side := &state.hostSide
-	c := side.c
-	if c == nil {
-		return
-	}
+
 	row, ok := state.hostSideEntry(i)
 	if !ok {
 		return
@@ -254,7 +250,7 @@ func (state *State) hostSideDeclareRow(i int) {
 		textColor.Alpha *= 0.5
 		countColor.Alpha *= 0.5
 	}
-	line := ui.Row(c).Fill().Height(hostSideRowHeight).Gap(6).Items(ui.Center)
+	line := ui.Row().Fill().Height(hostSideRowHeight).Gap(6).Items(ui.Center)
 	if row.Kind == hostSideRowAll {
 		// The all-hosts row has no chevron or folder, so it keeps their gutter;
 		// its name lines up with the groups below it.
@@ -271,13 +267,13 @@ func (state *State) hostSideDeclareRow(i int) {
 			if state.hostSearchGroups.expanded(g) {
 				folder = lucideIcons[iconFolderSolidOpen]
 			}
-			ui.Icon(c, folder).Size(16, 16).Shrink(0)
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
-			ui.Text(c, g.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
+			ui.Icon(folder).Size(16, 16).Shrink(0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
+			ui.Text(g.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
 			return
 		}
-		ui.Text(c, state.messages.HostFilterAll).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
-		ui.Text(c, state.hostTotalDigits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
+		ui.Text(state.messages.HostFilterAll).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
+		ui.Text(state.hostTotalDigits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
 	})
 }
 
@@ -333,12 +329,12 @@ func (state *State) hostSideCanDrop(from, to int, where ui.TreeDrop) bool {
 // choosing the all-hosts row clears the filter, choosing a group narrows the
 // list beside it to that group's contents, and a dragged group moves where it
 // was dropped. A group's chevron opens or closes its subgroups in the tree.
-func (state *State) hostSideChanges(c ui.C) {
+func (state *State) hostSideChanges() {
 	side := &state.hostSide
 	if i, ok := side.tree.Toggled(); ok {
 		if row, found := state.hostSideEntry(i); found && row.Kind == hostSideRowGroup {
 			group := row.GroupIndex
-			c.After(func() { state.toggleHostGroup(group) })
+			ui.After(func() { state.toggleHostGroup(group) })
 		}
 	}
 	if i, ok := side.tree.Chosen(); ok {
@@ -346,11 +342,11 @@ func (state *State) hostSideChanges(c ui.C) {
 			switch row.Kind {
 			case hostSideRowAll:
 				if state.hostFilterOn {
-					c.After(func() { state.setHostFilter(false, "") })
+					ui.After(func() { state.setHostFilter(false, "") })
 				}
 			case hostSideRowGroup:
 				name := state.hostGroups[row.GroupIndex].Name
-				c.After(func() { state.setHostFilter(true, name) })
+				ui.After(func() { state.setHostFilter(true, name) })
 			}
 		}
 	}
@@ -366,7 +362,7 @@ func (state *State) hostSideChanges(c ui.C) {
 		}
 		switch move.Where {
 		case ui.TreeDropInside:
-			c.After(func() {
+			ui.After(func() {
 				if state.activeSection != sectionHosts || state.modal != modalNone {
 					return
 				}
@@ -376,7 +372,7 @@ func (state *State) hostSideChanges(c ui.C) {
 			})
 		case ui.TreeDropBefore, ui.TreeDropAfter:
 			after := move.Where == ui.TreeDropAfter
-			c.After(func() {
+			ui.After(func() {
 				if state.activeSection != sectionHosts || state.modal != modalNone {
 					return
 				}
@@ -392,56 +388,55 @@ func (state *State) hostSideChanges(c ui.C) {
 // declareHostsSide declares the group tree and its header inside the hosts
 // page. The tree's rows are the page's, so its keys, wheel and ownership are
 // the page's.
-func (state *State) declareHostsSide(c ui.C, layout hostsLayout) {
+func (state *State) declareHostsSide(layout hostsLayout) {
 	side := state.hostSideFns()
 	side.visible = layout.sideVisible
 	side.visibleWidth = layout.side.Width
 	m, pal := state.messages, state.pal
-	ui.Row(c).Absolute().Left(layout.sideHeader.X).Top(layout.sideHeader.Y).
+	ui.Row().Absolute().Left(layout.sideHeader.X).Top(layout.sideHeader.Y).
 		Width(layout.sideHeader.Width).Height(layout.sideHeader.Height).PadSides(0, 4, 0, 8).Gap(6).Items(ui.Center).Children(func() {
-		ui.Text(c, m.HostCatalog.Groups).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis().Shrink(1)
-		ui.Spacer(c)
+		ui.Text(m.HostCatalog.Groups).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis().Shrink(1)
+		ui.Spacer()
 		expand, collapse := state.hostGroupsExpansionActions()
-		state.declareIconButton(c, hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
-		state.declareIconButton(c, hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
+		state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
+		state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
 	})
-	side.c = c
+
 	side.tree.RowHeight = hostSideRowHeight
 	if state.hostSort.enabled {
 		side.tree.CanDrop = nil
 	} else {
 		side.tree.CanDrop = side.canDrop
 	}
-	area := ui.Tree(c, &side.tree, len(state.hostSideRows), side.label, side.content).
+	area := ui.Tree(&side.tree, len(state.hostSideRows), side.label, side.content).
 		Absolute().Left(layout.sideTree.X).Top(layout.sideTree.Y).
 		Width(layout.sideTree.Width).Height(layout.sideTree.Height).
 		Scrollbars().ScrollbarSize(hostListBarWidth)
-	side.c = nil
 	side.area = area
 	side.scroll = area.ScrollState()
-	state.hostSideChanges(c)
+	state.hostSideChanges()
 }
 
 // declareHostsSplit declares the divider between the group tree and the list as
 // a page Splitter. Its one-pixel line sits where the old handle did, its
 // pointer strip is the usual eight pixels, and its least widths are the old
 // LimitsPx: hostSideMinWidth of tree and hostListMinWidth of list.
-func (state *State) declareHostsSplit(c ui.C, layout hostsLayout) {
+func (state *State) declareHostsSplit(layout hostsLayout) {
 	side := &state.hostSide
 	// The Splitter's position is the width the panes were laid out with, so a
 	// drag starts from where the divider is drawn, not from a stale width.
 	side.split.Pos = layout.side.Width
 	side.width = layout.side.Width
 	span := layout.side.Width + 1 + hostSidePaneGap + layout.main.Width
-	ui.Row(c).Absolute().Left(layout.side.X).Top(layout.side.Y).
+	ui.Row().Absolute().Left(layout.side.X).Top(layout.side.Y).
 		Width(span).Height(layout.side.Height).Children(func() {
-		ui.Slot(c).Width(layout.side.Width).Height(layout.side.Height).Shrink(0)
+		ui.Slot().Width(layout.side.Width).Height(layout.side.Height).Shrink(0)
 		// The old handle's FractionForKey moved it 5% of the room per arrow.
 		side.split.StepFraction = .05
-		ui.Splitter(c, &side.split).SplitterThickness(1).Mins(hostSideMinWidth, hostListMinWidth).
+		ui.Splitter(&side.split).SplitterThickness(1).Mins(hostSideMinWidth, hostListMinWidth).
 			HitWith(hitHostSideWidth, state.messages.HostCatalog.ResizeGroups,
 				gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal})
-		ui.Slot(c).Grow(1).Height(layout.side.Height).MarginLeft(hostSidePaneGap).Shrink(0)
+		ui.Slot().Grow(1).Height(layout.side.Height).MarginLeft(hostSidePaneGap).Shrink(0)
 	})
 }
 

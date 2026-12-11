@@ -91,7 +91,6 @@ type autofillPick struct {
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open offer allocates no closures.
 	open       bool
-	c          ui.C
 	body       func()
 	draw       func(*ui.DrawContext)
 	slotHeight float32
@@ -371,7 +370,7 @@ const (
 // declareAutofillPick declares the offer as a page Popover over the grid,
 // anchored to the cursor cell and flipped above it when the terminal has no room
 // below. The rows stay hand-painted in the popover's body slot.
-func (state *State) declareAutofillPick(c ui.C, session *Session, bounds gfx.Rect, geometry terminalGeometry) {
+func (state *State) declareAutofillPick(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	pick := &state.autofillRules.pick
 	if len(pick.candidates) == 0 || pick.sessionID != session.ID || session.ID != state.activeSessionID ||
 		state.modal != modalNone || state.activeSection != sectionTerminal {
@@ -402,14 +401,14 @@ func (state *State) declareAutofillPick(c ui.C, session *Session, bounds gfx.Rec
 	padding := state.Theme().Metrics.PadSurface
 	pick.pickTop, pick.visible = top, visible
 	pick.slotHeight = height - 2*(border+padding)
-	pick.c = c
+
 	if pick.body == nil {
 		pick.body = state.declareAutofillPickBody
 	}
 	if pick.draw == nil {
 		pick.draw = state.drawAutofillPickBody
 	}
-	anchor := ui.Slot(c).Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
+	anchor := ui.Slot().Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
 		Size(anchorRect.Width, anchorRect.Height)
 	pick.open = true
 	spec := ui.PopoverSpec{
@@ -418,10 +417,10 @@ func (state *State) declareAutofillPick(c ui.C, session *Session, bounds gfx.Rec
 		Side:             components.PopoverBottom,
 		Align:            ui.Start,
 		Offset:           2,
-		Width:            state.passwordPickWidth(c.Canvas(), pick.candidates),
+		Width:            state.passwordPickWidth(ui.Canvas(), pick.candidates),
 		KeepOpenOnAnchor: true,
 	}
-	if ui.Popover(c, anchor, &pick.open, spec, pick.body) {
+	if ui.Popover(anchor, &pick.open, spec, pick.body) {
 		pick.open = false
 	}
 }
@@ -429,7 +428,7 @@ func (state *State) declareAutofillPick(c ui.C, session *Session, bounds gfx.Rec
 // declareAutofillPickBody declares the one slot that paints the offer.
 func (state *State) declareAutofillPickBody() {
 	pick := &state.autofillRules.pick
-	ui.Slot(pick.c).FillWidth().Height(pick.slotHeight).Draw(pick.draw)
+	ui.Slot().FillWidth().Height(pick.slotHeight).Draw(pick.draw)
 }
 
 // drawAutofillPickBody paints the rows into the surface rectangle the old

@@ -23,9 +23,9 @@ type knownHostsSectionUI struct {
 // declareKnownHostsWorkspace declares the known-hosts page in the workbench
 // page: its header, its search row, its table or empty state, and its footer.
 // The table's rows are a page list; its empty state is painted by the hook.
-func (state *State) declareKnownHostsWorkspace(c ui.C) {
+func (state *State) declareKnownHostsWorkspace() {
 	state.syncKnownHostsVisible()
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	view, messages, pal := &state.knownHosts, state.messages, state.pal
 	bounds := state.catalogSectionBounds()
 	// The search box keeps the least width it works at and the buttons keep their
@@ -71,26 +71,26 @@ func (state *State) declareKnownHostsWorkspace(c ui.C) {
 		draw = func(d *ui.DrawContext) { state.paintKnownHostsWorkspace(d.Canvas) }
 	}
 	layout.draw = draw
-	body := ui.Column(c).Fill().PadSides(12, knownHostsSidePad, 0, knownHostsSidePad)
+	body := ui.Column().Fill().PadSides(12, knownHostsSidePad, 0, knownHostsSidePad)
 	body.Children(func() {
-		ui.Column(c).MarginSides(4, 0, 12, 0).Gap(3).Children(func() {
-			ui.Text(c, messages.KnownHostsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-			ui.Paragraph(c, messages.KnownHostsDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted)
+		ui.Column().MarginSides(4, 0, 12, 0).Gap(3).Children(func() {
+			ui.Text(messages.KnownHostsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
+			ui.Paragraph(messages.KnownHostsDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
-		ui.Row(c).Height(40).Gap(gap).Items(ui.Center).Children(func() {
+		ui.Row().Height(40).Gap(gap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
 				view.searchField.Bind(&view.search)
 				view.searchBound = true
 			}
-			ui.TextField(c, &view.searchField, messages.NavSearch, messages.KnownHostsSearchPlaceholder, ui.WithID(hitKnownHostsSearch)).
+			ui.TextField(&view.searchField, messages.NavSearch, messages.KnownHostsSearchPlaceholder, ui.WithID(hitKnownHostsSearch)).
 				Icon(lucideIcons[iconSearch]).Grow(1).MaxWidth(470).MinWidth(searchLeast).Height(40)
-			ui.Spacer(c)
-			layout.refresh = state.declareButtonSized(c, hitKnownHostsRefresh, messages.KnownHostsRefresh, refreshIcon, false, false, true, toolbarFont, condensed).Size(refreshWidth, toolbarHeight)
-			layout.retrust = state.declareButtonSized(c, hitKnownHostsRetrust, messages.KnownHostsRetrust, retrustIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(retrustWidth, toolbarHeight)
-			layout.remove = state.declareButtonSized(c, hitKnownHostsDelete, messages.KnownHostsDelete, deleteIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(deleteWidth, toolbarHeight)
+			ui.Spacer()
+			layout.refresh = state.declareButtonSized(hitKnownHostsRefresh, messages.KnownHostsRefresh, refreshIcon, false, false, true, toolbarFont, condensed).Size(refreshWidth, toolbarHeight)
+			layout.retrust = state.declareButtonSized(hitKnownHostsRetrust, messages.KnownHostsRetrust, retrustIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(retrustWidth, toolbarHeight)
+			layout.remove = state.declareButtonSized(hitKnownHostsDelete, messages.KnownHostsDelete, deleteIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(deleteWidth, toolbarHeight)
 		})
 		if empty {
-			layout.emptySlot = state.reserveEmptyPageWithColor(c, bounds, emptyTitle, emptyDescription, "", emptyDescriptionColor, gfx.ID{}, 0, false)
+			layout.emptySlot = state.reserveEmptyPageWithColor(bounds, emptyTitle, emptyDescription, "", emptyDescriptionColor, gfx.ID{}, 0, false)
 		} else {
 			view.columns = [knownHostsColumns]components.TableColumn{
 				{Width: 42}, {Width: 46, Alignment: components.TableAlignRight}, {Width: 230},
@@ -105,53 +105,53 @@ func (state *State) declareKnownHostsWorkspace(c ui.C) {
 			theme := state.Theme()
 			headerHeight := components.TableHeaderHeight(theme)
 			headerPad := theme.Metrics.GapItem
-			ui.Column(c).Grow(1).Shrink(1).MarginSides(14, 0, 0, 0).Children(func() {
-				ui.Row(c).Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
-					ui.Slot(c).Width(view.columns[0].Width).Height(headerHeight).Shrink(0)
+			ui.Column().Grow(1).Shrink(1).MarginSides(14, 0, 0, 0).Children(func() {
+				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
+					ui.Slot().Width(view.columns[0].Width).Height(headerHeight).Shrink(0)
 					for column := 1; column < knownHostsColumns; column++ {
 						width := view.columns[column].Width
 						if width <= 0 {
 							break
 						}
-						cell := ui.Text(c, view.headings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0)
+						cell := ui.Text(view.headings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0)
 						if view.columns[column].Alignment == components.TableAlignRight {
 							cell = cell.TextEnd()
 						}
 						cell.Ellipsis()
 					}
-					ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+					ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 				})
 				start, end := state.knownHostsPageRange()
-				ui.List(c, &view.list, end-start, view.rowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
+				ui.List(&view.list, end-start, view.rowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
 					Scrollbars().Label(messages.KnownHostsTitle)
 			})
 		}
-		ui.Divider(c).Background(pal.line)
+		ui.Divider().Background(pal.line)
 		// The footer's columns narrow with the card so the status, page-size switcher and pagination keep their room.
 		countWidth := min(136, (bounds.Width-2*knownHostsSidePad)*0.22)
 		selectionWidth := min(116, (bounds.Width-2*knownHostsSidePad)*0.18)
-		ui.Row(c).Height(49).Gap(10).Items(ui.Center).Children(func() {
-			ui.Text(c, view.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Width(countWidth).Ellipsis()
-			ui.Text(c, view.selectionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Width(selectionWidth).Ellipsis()
-			ui.Text(c, view.status).FontSize(metrics.FontSizeS).Color(statusColor).Grow(1).Ellipsis()
+		ui.Row().Height(49).Gap(10).Items(ui.Center).Children(func() {
+			ui.Text(view.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Width(countWidth).Ellipsis()
+			ui.Text(view.selectionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Width(selectionWidth).Ellipsis()
+			ui.Text(view.status).FontSize(metrics.FontSizeS).Color(statusColor).Grow(1).Ellipsis()
 			if len(view.rows) > 0 {
-				ui.Row(c).Height(30).Gap(6).Items(ui.Center).Shrink(0).Children(func() {
-					ui.Text(c, messages.KnownHostsPerPage).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+				ui.Row().Height(30).Gap(6).Items(ui.Center).Shrink(0).Children(func() {
+					ui.Text(messages.KnownHostsPerPage).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
 					view.pageSizeChoice = view.pageSize
-					if ui.Choice(c, &view.pageSizeChoice, knownHostsPageSizes[:], knownHostsPageSizeLabel).Height(30).Shrink(0).Changed() {
+					if ui.Choice(&view.pageSizeChoice, knownHostsPageSizes[:], knownHostsPageSizeLabel).Height(30).Shrink(0).Changed() {
 						state.setKnownHostsPageSize(view.pageSizeChoice)
 					}
 				})
 			}
 			if paginated {
 				pages := (len(view.visible) + pageSize - 1) / pageSize
-				ui.Text(c, view.pageText).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+				ui.Text(view.pageText).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
 				view.paginationItems = [3]ui.PaginationItem{
 					{ID: hitKnownHostsPrevious, Label: messages.KnownHostsPrevious, Kind: ui.PaginationPrevious, Disabled: view.page == 0},
 					{Label: view.pageNumberText, Kind: ui.PaginationPage, Current: true},
 					{ID: hitKnownHostsNext, Label: messages.KnownHostsNext, Kind: ui.PaginationNext, Disabled: view.page+1 >= pages},
 				}
-				ui.Pagination(c, view.paginationItems[:]).Height(30).Shrink(0)
+				ui.Pagination(view.paginationItems[:]).Height(30).Shrink(0)
 			}
 		})
 	})
@@ -183,7 +183,7 @@ func (state *State) declareKnownHostRow(row ui.ListRow) {
 	record := &view.rows[index]
 	height := components.TableRowHeight(theme)
 	pad := theme.Metrics.GapItem
-	c := row.C
+
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	if record.selected {
 		element = element.Background(theme.Muted)
@@ -194,21 +194,21 @@ func (state *State) declareKnownHostRow(row ui.ListRow) {
 			Pressed(ui.Look{}.Background(theme.Muted))
 	}
 	element.Children(func() {
-		ui.Row(c).Width(view.columns[0].Width).Height(height).Shrink(0).Items(ui.Center).Children(func() {
-			ui.Checkbox(c, state.pageFlag(record.selected), "").Hit(hitKnownHostCheckList.At(index), record.selectLabel)
+		ui.Row().Width(view.columns[0].Width).Height(height).Shrink(0).Items(ui.Center).Children(func() {
+			ui.Checkbox(state.pageFlag(record.selected), "").Hit(hitKnownHostCheckList.At(index), record.selectLabel)
 		})
 		for column := 1; column < knownHostsColumns; column++ {
 			width := view.columns[column].Width
 			if width <= 0 {
 				break
 			}
-			cell := ui.Text(c, record.cells[column]).PadX(pad).Width(width).Shrink(0)
+			cell := ui.Text(record.cells[column]).PadX(pad).Width(width).Shrink(0)
 			if view.columns[column].Alignment == components.TableAlignRight {
 				cell = cell.TextEnd()
 			}
 			cell.Ellipsis()
 		}
-		ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitKnownHostRowList.At(index), record.rowLabel)
 }
@@ -230,7 +230,7 @@ func (state *State) fitKnownHostsColumns(width float32) {
 	}
 }
 
-func (state *State) declareKnownHostsDialog(c ui.C) {
+func (state *State) declareKnownHostsDialog() {
 	view, messages := &state.knownHosts, state.messages
 	if view.action == knownHostsActionNone {
 		return
@@ -243,27 +243,26 @@ func (state *State) declareKnownHostsDialog(c ui.C) {
 	if view.dialogError != "" {
 		body = 72
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 570, view.dialogDescription, body)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 570, view.dialogDescription, body)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: view.dialogDescription,
 		Width: 570, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitKnownHostsDialogDismiss, CloseID: hitKnownHostsDialogClose,
 		InitialFocusID: hitKnownHostsDialogCancel,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Gap(8).Children(func() {
-			ui.Text(c, messages.KnownHostsVerifyWarning).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(24)
+		ui.Column().Fill().Gap(8).Children(func() {
+			ui.Text(messages.KnownHostsVerifyWarning).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(24)
 			if view.dialogError != "" {
-				ui.TextSelectionArea(c, &view.dialogErrorSelection).Children(func() {
-					ui.Text(c, view.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(38)
+				ui.TextSelectionArea(&view.dialogErrorSelection).Children(func() {
+					ui.Text(view.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(38)
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitKnownHostsDialogCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitKnownHostsDialogCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitKnownHostsDialogConfirm, Label: confirm, Variant: components.ButtonDestructive},
 		)
 	})

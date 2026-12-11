@@ -220,15 +220,15 @@ func (state *State) agentAuditLines() []string {
 }
 
 func (state *State) paintAIAgents(page *settingsPage) {
-	c, pal, m := page.c, state.pal, state.messages.AISettings
+	pal, m := state.pal, state.messages.AISettings
 	entries := state.ai.agentAudit
 	activity := m.AgentActivityNone
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
 	page.group(m.AgentsTitle, func() {
-		ui.Column(c).Pad(18).Children(func() {
-			ui.Wrap(c, m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
+		ui.Column().Pad(18).Children(func() {
+			ui.Wrap(m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
 		})
 		mode := state.ai.settings.agentMode
 		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &mode, aiAgentModeChoices[:], state.aiAgentModeLabel,
@@ -256,9 +256,9 @@ func (state *State) paintAIAgents(page *settingsPage) {
 			return
 		}
 		page.separator()
-		ui.Column(c).Pad(18).Gap(4).Children(func() {
+		ui.Column().Pad(18).Gap(4).Children(func() {
 			for _, line := range state.agentAuditLines() {
-				ui.Wrap(c, line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
+				ui.Wrap(line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
 			}
 		})
 	})
@@ -389,7 +389,7 @@ func executableOf() (string, error) { return os.Executable() }
 // within. The rows are offered under any access level so the setting can be
 // found, but the service uses them only under full access.
 func (state *State) paintAgentTransferRoots(page *settingsPage) {
-	c, pal, m := page.c, state.pal, state.messages.AISettings
+	pal, m := state.pal, state.messages.AISettings
 	roots := state.ai.agentTransferRoots
 	description := m.AgentTransferDesc
 	if len(roots) == 0 {
@@ -400,8 +400,8 @@ func (state *State) paintAgentTransferRoots(page *settingsPage) {
 	})
 	for index, root := range roots[:min(len(roots), maxAgentTransferRoots)] {
 		page.separator()
-		ui.Row(c).FillWidth().PadSides(8, 18, 8, 18).Gap(12).Items(ui.Center).Children(func() {
-			ui.Wrap(c, root).FontSize(metrics.FontSizeS).LineHeight(16).Color(pal.text).Grow(1)
+		ui.Row().FillWidth().PadSides(8, 18, 8, 18).Gap(12).Items(ui.Center).Children(func() {
+			ui.Wrap(root).FontSize(metrics.FontSizeS).LineHeight(16).Color(pal.text).Grow(1)
 			page.button(hitAISetAgentTransferRemove[index], m.AgentTransferRemove, aiButtonOutline, false).Shrink(0)
 		})
 	}
