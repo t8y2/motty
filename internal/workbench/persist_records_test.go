@@ -31,10 +31,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 
 		// Which host an update is downloaded from depends on the network this
 		// computer is on, like its proxy: another device picks its own.
-		"update_source":    true,
-		"ssh_browser":      true,
+		"update_source":        true,
+		"ssh_browser":          true,
 		"connection_debug_log": true,
-		"sftp_panel_width": true, "monitor_panel_width": true,
+		"sftp_panel_width":     true, "monitor_panel_width": true,
 		// The edge each side panel docks to and its height at the bottom are
 		// this window's layout, like the panel widths.
 		"panel_docks": true,
