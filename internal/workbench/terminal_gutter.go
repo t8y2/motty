@@ -172,6 +172,44 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 	return true
 }
 
+// toggleTerminalGutterNumbers shows or hides the line numbers in the strip,
+// leaving the timestamps as they were.
+func (state *State) toggleTerminalGutterNumbers() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterTime
+	case state.terminalGutter.numbers():
+		gutter = gutterOff
+	case state.terminalGutter.times():
+		gutter = gutterBoth
+	default:
+		gutter = gutterNumbers
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
+// toggleTerminalGutterTime shows or hides the timestamps in the strip, leaving
+// the line numbers as they were.
+func (state *State) toggleTerminalGutterTime() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterNumbers
+	case state.terminalGutter.times():
+		gutter = gutterOff
+	case state.terminalGutter.numbers():
+		gutter = gutterBoth
+	default:
+		gutter = gutterTime
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
 // applyTerminalGutter applies the strip the page's choice already wrote to the
 // terminals that are open and refits them to its width.
 func (state *State) applyTerminalGutter() {

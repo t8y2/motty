@@ -3130,6 +3130,8 @@ var traditionalTools = ToolsMessages{
 	RepofileErrFields:               "請填寫存取權杖、倉庫和備份密碼。",
 	RepofileErrRepository:           "倉庫請按 owner/name 填寫。",
 	MenuSaveOutput:                  "將輸出儲存為文字",
+	MenuGutterNumbers:               "顯示行號",
+	MenuGutterTime:                  "顯示時間",
 	MenuEncoding:                    "終端機編碼",
 	EncodingTipFmt:                  "終端機編碼（%s）",
 	StatusEncodingFmt:               "終端機編碼已切換為 %s",

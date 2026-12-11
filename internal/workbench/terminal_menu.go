@@ -29,6 +29,9 @@ var (
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	// hits of the gutter the terminal paints beside its columns.
+	hitTerminalMenuGutterNumbers = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
+	hitTerminalMenuGutterTime    = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
 )
 
 // maxMenuActions bounds what the menu offers for the text under the pointer.
@@ -324,6 +327,10 @@ func (state *State) declareTerminalMenu(c ui.C) {
 		logLabel = messages.MenuOutputLogStop
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	// The gutter beside the columns is one window-wide choice, so its two halves
+	// are checkboxes that keep whatever the other half asks for.
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
 	if state.sessionSupportsEncoding(session) {
 		rows.addSubmenu(components.ContextMenuItem{
 			Label: state.encodingToolHint(session),
@@ -446,6 +453,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.saveTerminalOutput(session)
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
+	case hitTerminalMenuGutterNumbers:
+		state.toggleTerminalGutterNumbers()
+	case hitTerminalMenuGutterTime:
+		state.toggleTerminalGutterTime()
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:

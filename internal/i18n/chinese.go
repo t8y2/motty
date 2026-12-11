@@ -3130,6 +3130,8 @@ var chineseTools = ToolsMessages{
 	RepofileErrFields:               "请填写访问令牌、仓库和备份密码。",
 	RepofileErrRepository:           "仓库请按 owner/name 填写。",
 	MenuSaveOutput:                  "将输出保存为文本",
+	MenuGutterNumbers:               "显示行号",
+	MenuGutterTime:                  "显示时间",
 	MenuEncoding:                    "终端编码",
 	EncodingTipFmt:                  "终端编码（%s）",
 	StatusEncodingFmt:               "终端编码已切换为 %s",

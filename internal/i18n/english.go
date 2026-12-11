@@ -3130,6 +3130,8 @@ var englishTools = ToolsMessages{
 	RepofileErrFields:               "Enter the access token, the repository and the backup password.",
 	RepofileErrRepository:           "Enter the repository as owner/name.",
 	MenuSaveOutput:                  "Save output as text",
+	MenuGutterNumbers:               "Show line numbers",
+	MenuGutterTime:                  "Show timestamps",
 	MenuEncoding:                    "Character encoding",
 	EncodingTipFmt:                  "Character encoding (%s)",
 	StatusEncodingFmt:               "Terminal encoding set to %s",
