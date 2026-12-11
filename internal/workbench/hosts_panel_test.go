@@ -478,6 +478,153 @@ func TestHostsPanelStateIsSaved(t *testing.T) {
 	}
 }
 
+// The mode switch grows each host row to a second line that spells the
+// connection, and takes it back, so a row reads as the session it opens.
+func TestHostsPanelDetailedModeRevealsTheConnection(t *testing.T) {
+	state := hostsPanelFixture(t)
+	row, ok := hostsPanelRowOf(state, "alpha")
+	if !ok {
+		t.Fatalf("alpha is not listed: %+v", state.hostsPanel.rows)
+	}
+	if got := state.hostsPanelNode(row).Height; got != hostsPanelHostRow {
+		t.Fatalf("a compact host row is %v high, want %v", got, hostsPanelHostRow)
+	}
+	state.Click(hitHostsPanelDetailed)
+	if !state.hostsPanel.detailed {
+		t.Fatal("the mode switch did not turn the details on")
+	}
+	state.Paint(&gfx.Canvas{}, panelWide)
+	if got := state.hostsPanelNode(row).Height; got != hostsPanelHostRowDetailed {
+		t.Fatalf("a detailed host row is %v high, want %v", got, hostsPanelHostRowDetailed)
+	}
+	if label := state.hostsPanelLabel(row); !strings.Contains(label, "ops@alpha.invalid:22") {
+		t.Fatalf("the row reads %q, want it to carry the connection", label)
+	}
+	if line := state.hostsPanelDetailLine(state.hosts[0]); line != "SSH ops@alpha.invalid:22" {
+		t.Fatalf("the connection line is %q", line)
+	}
+	state.Click(hitHostsPanelDetailed)
+	state.Paint(&gfx.Canvas{}, panelWide)
+	if got := state.hostsPanelNode(row).Height; got != hostsPanelHostRow {
+		t.Fatalf("switching back left the row %v high, want %v", got, hostsPanelHostRow)
+	}
+}
+
+// The two modes share one geometry: the name keeps its place a padding below
+// the row's top, and the connection fills the line under it, so the pair is
+// centered in the row with the same padding below as above.
+func TestHostsPanelRowsKeepOneGeometryInBothModes(t *testing.T) {
+	state := hostsPanelFixture(t)
+	row, ok := hostsPanelRowOf(state, "alpha")
+	if !ok {
+		t.Fatalf("alpha is not listed: %+v", state.hostsPanel.rows)
+	}
+	measure := func(mode string) (rowRect, nameRect, detailRect gfx.Rect, hasDetail bool) {
+		t.Helper()
+		canvas, _ := paintAt(state, panelWide)
+		for _, hit := range canvas.Hits() {
+			if hit.ID == state.hostsPanel.tree.RowID(row) {
+				rowRect = hit.Bounds
+			}
+		}
+		if rowRect.Height == 0 {
+			t.Fatalf("%s mode: host alpha has no row", mode)
+		}
+		for _, text := range canvas.Texts() {
+			switch text.Value {
+			case "alpha":
+				nameRect = text.Bounds
+			case "SSH ops@alpha.invalid:22":
+				detailRect, hasDetail = text.Bounds, true
+			}
+		}
+		if nameRect.Height == 0 {
+			t.Fatalf("%s mode: alpha's name is not painted", mode)
+		}
+		return rowRect, nameRect, detailRect, hasDetail
+	}
+
+	compact, name, _, hasDetail := measure("compact")
+	if hasDetail {
+		t.Fatal("the compact list painted a connection line")
+	}
+	if compact.Height != hostsPanelHostRow || name.Height != hostsPanelNameLine {
+		t.Fatalf("compact row %v with a %v name, want %v and %v", compact.Height, name.Height, hostsPanelHostRow, hostsPanelNameLine)
+	}
+	if top, bottom := name.Y-compact.Y, compact.Y+compact.Height-(name.Y+name.Height); top != hostsPanelRowPad || bottom != hostsPanelRowPad {
+		t.Fatalf("compact name is padded %v above and %v below, want %v and %v", top, bottom, hostsPanelRowPad, hostsPanelRowPad)
+	}
+	offset := name.Y - compact.Y
+
+	state.Click(hitHostsPanelDetailed)
+	detailed, name, detail, hasDetail := measure("detailed")
+	if !hasDetail {
+		t.Fatal("the detailed mode painted no connection line")
+	}
+	if detailed.Height != hostsPanelHostRowDetailed || detail.Height != hostsPanelDetailLine {
+		t.Fatalf("detailed row %v with a %v connection, want %v and %v", detailed.Height, detail.Height, hostsPanelHostRowDetailed, hostsPanelDetailLine)
+	}
+	if detail.Y != name.Y+hostsPanelNameLine {
+		t.Fatalf("the connection starts at %v, want %v under the name", detail.Y, name.Y+hostsPanelNameLine)
+	}
+	top, bottom := name.Y-detailed.Y, detailed.Y+detailed.Height-(detail.Y+detail.Height)
+	if top != hostsPanelRowPad || bottom != hostsPanelRowPad {
+		t.Fatalf("the two lines are padded %v above and %v below, want %v and %v", top, bottom, hostsPanelRowPad, hostsPanelRowPad)
+	}
+	if name.Y-detailed.Y != offset {
+		t.Fatalf("the name sits %v into the row when detailed, %v when compact", name.Y-detailed.Y, offset)
+	}
+}
+
+// The mode is this window's preference: it is written with the panel's layout
+// and read back on the next start.
+func TestHostsPanelDetailedModeSurvivesRestart(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.Click(hitHostsPanelDetailed)
+	saved := state.snapshot()
+	if !saved.HostsPanelDetailed {
+		t.Fatal("the details mode was not saved")
+	}
+	restored, _ := panelState(t, nil)
+	restored.restore(saved)
+	if !restored.hostsPanel.detailed {
+		t.Fatal("the details mode was not restored")
+	}
+}
+
+// The connection line is a second copy of the account and the address, so it
+// answers to the privacy switch: what is masked elsewhere is masked here, and
+// the row read aloud leaves it out rather than spelling it.
+func TestHostsPanelDetailedModeMasksPrivacyFields(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.detailed = true
+	state.hostPrivacy.enabled = true
+	state.hostPrivacy.maskName = false
+	host := state.hosts[0]
+	line := func() string { return state.hostsPanelDetailLine(host) }
+	state.hostPrivacy.maskUser, state.hostPrivacy.maskAddress = true, true
+	if got := line(); strings.Contains(got, "ops") || strings.Contains(got, "alpha.invalid") {
+		t.Fatalf("both fields hidden still showed %q", got)
+	}
+	state.hostPrivacy.maskUser, state.hostPrivacy.maskAddress = false, true
+	if got := line(); strings.Contains(got, "alpha.invalid") || !strings.Contains(got, "ops@") {
+		t.Fatalf("the hidden address showed as %q", got)
+	}
+	state.hostPrivacy.maskUser, state.hostPrivacy.maskAddress = true, false
+	if got := line(); strings.Contains(got, "ops") || !strings.Contains(got, "alpha.invalid:22") {
+		t.Fatalf("the hidden account showed as %q", got)
+	}
+	state.hostPrivacy.maskUser, state.hostPrivacy.maskAddress = false, false
+	state.hostPrivacy.maskName = true
+	row, ok := hostsPanelRowOf(state, "alpha")
+	if !ok {
+		t.Fatal("alpha is not listed")
+	}
+	if label := state.hostsPanelLabel(row); strings.Contains(label, "alpha.invalid") || strings.Contains(label, "ops") {
+		t.Fatalf("the row reads %q with the name hidden", label)
+	}
+}
+
 // The panel offers expand-all and collapse-all beside its search box. Each acts
 // on every group through the state the hosts page shares, and offers itself only
 // while it would change something: a search holds the groups open on its own.

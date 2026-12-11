@@ -1,9 +1,12 @@
 package workbench
 
 import (
+	"fmt"
+	"strings"
+	"time"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"strings"
 )
 
 // hostsPanelHits is the place of the controls the session manager declares.
@@ -19,6 +22,12 @@ var (
 	hitHostsPanelDivider  = tree.ID(hostsPanelHits, "divider")
 	hitHostsPanelExpand   = tree.ID(hostsPanelHits, "expand-all")
 	hitHostsPanelCollapse = tree.ID(hostsPanelHits, "collapse-all")
+	// hitHostsPanelDetailed is the switch between the compact list and the two
+	// line rows that spell each host's connection.
+	hitHostsPanelDetailed = tree.ID(hostsPanelHits, "detailed")
+	// hitHostsPanelRows is not a control: it is the identity one animated scalar
+	// is kept under, so every host row grows together instead of per row.
+	hitHostsPanelRows = tree.ID(hostsPanelHits, "rows")
 )
 
 // The session manager is the saved hosts and their groups as a tree beside the
@@ -39,10 +48,26 @@ const (
 	hostsPanelSearch   = float32(36)
 	hostsPanelGroupRow = float32(30)
 	hostsPanelHostRow  = float32(32)
-	hostsPanelIndent   = float32(20)
-	hostsPanelBadge    = float32(16)
-	hostsPanelLight    = float32(10)
+	// hostsPanelHostRowDetailed is what a host row grows to while the panel shows
+	// the connection under the name: a padding, the name's line, the connection's
+	// line and the padding again.
+	hostsPanelHostRowDetailed = float32(48)
+	hostsPanelNameLine        = float32(20)
+	hostsPanelDetailLine      = float32(16)
+	hostsPanelRowPad          = float32(6)
+	hostsPanelIndent          = float32(20)
+	hostsPanelBadge           = float32(16)
+	hostsPanelLight           = float32(10)
+	// hostsPanelLightInset keeps the connection light off the row's right edge,
+	// where the tree's scrollbar is drawn over the rows.
+	hostsPanelLightInset = float32(6)
+	// hostsPanelHiddenValue stands in for a field the privacy switch hides.
+	hostsPanelHiddenValue = "••••••"
 )
+
+// hostsPanelRowMotion is how a host row grows into its second line and back: the
+// spring the tabs and the list rows glide with, fast and without a bounce.
+var hostsPanelRowMotion = gfx.SpringMotion(220*time.Millisecond, 0)
 
 // hostsPanel is the session manager's state. The rows are the group hierarchy
 // the hosts page lists, filtered by the panel's own search box and not by the
@@ -51,6 +76,12 @@ type hostsPanel struct {
 	open     bool
 	width    float32
 	resizing bool
+	// detailed shows each host as two lines: its name, and the connection under
+	// it. It is a preference of this window, saved with the panel's width.
+	detailed bool
+	// hostRow and hostReveal are this paint's host row height and how far its
+	// second line shows, both from the one scalar the mode's transition drives.
+	hostRow, hostReveal float32
 	// selected is the host row last chosen; it is the panel's own, as the hosts
 	// page keeps its selection for its own list.
 	selected                      uint32
@@ -123,11 +154,56 @@ func (state *State) refitForHostsPanel() {
 }
 
 func (state *State) clickHostsPanel(id gfx.ID) bool {
-	if id != hitHostsPanel {
-		return false
+	switch id {
+	case hitHostsPanel:
+		state.toggleHostsPanel()
+		return true
+	case hitHostsPanelDetailed:
+		state.toggleHostsPanelDetailed()
+		return true
 	}
-	state.toggleHostsPanel()
-	return true
+	return false
+}
+
+// toggleHostsPanelDetailed turns the connection line under each host's name on
+// or off. The rows keep their order and the list keeps its place: the growth is
+// the Tree's, which pins the row at the top of the viewport as heights change.
+func (state *State) toggleHostsPanelDetailed() {
+	state.hostsPanel.detailed = !state.hostsPanel.detailed
+	state.save()
+}
+
+// hostsPanelRowMetrics is the host row's height this paint and how much of its
+// second line shows. One scalar drives both, so every row grows on the same
+// frame and the list never reflows row by row.
+func (state *State) hostsPanelRowMetrics() (height, reveal float32) {
+	panel := &state.hostsPanel
+	target := hostsPanelHostRow
+	if panel.detailed {
+		target = hostsPanelHostRowDetailed
+	}
+	if panel.c == nil || panel.c.Canvas() == nil {
+		// A preview or a test has no frame clock: the mode shows where it is.
+		reveal = 0
+		if panel.detailed {
+			reveal = 1
+		}
+		return target, reveal
+	}
+	height = panel.c.Canvas().Animate(hitHostsPanelRows, 0, target, hostsPanelRowMotion)
+	return height, min(max((height-hostsPanelHostRow)/(hostsPanelHostRowDetailed-hostsPanelHostRow), 0), 1)
+}
+
+// hostsPanelRowHeight is the height a host row takes when the paint has not
+// measured one yet.
+func (state *State) hostsPanelRowHeight() float32 {
+	if state.hostsPanel.hostRow > 0 {
+		return state.hostsPanel.hostRow
+	}
+	if state.hostsPanel.detailed {
+		return hostsPanelHostRowDetailed
+	}
+	return hostsPanelHostRow
 }
 
 // hostsPanelFns makes the functions the Tree keeps: a method value made in a
@@ -265,14 +341,14 @@ func (state *State) hostsPanelKey(i int) int {
 func (state *State) hostsPanelNode(i int) ui.TreeNode {
 	entry, ok := state.hostsPanelEntry(i)
 	if !ok {
-		return ui.TreeNode{Height: hostsPanelHostRow}
+		return ui.TreeNode{Height: state.hostsPanelRowHeight()}
 	}
 	panel := &state.hostsPanel
 	if entry.Kind == hostTreeGroup {
 		group := state.hostGroups[entry.GroupIndex]
 		return ui.TreeNode{Depth: int(entry.Depth), Branch: true, Expanded: panel.groups.expanded(group), Height: hostsPanelGroupRow}
 	}
-	return ui.TreeNode{Depth: int(entry.Depth), Height: hostsPanelHostRow, Selected: panel.highlights(state.hosts[entry.HostIndex].ID)}
+	return ui.TreeNode{Depth: int(entry.Depth), Height: state.hostsPanelRowHeight(), Selected: panel.highlights(state.hosts[entry.HostIndex].ID)}
 }
 
 func (state *State) hostsPanelLabel(i int) string {
@@ -283,7 +359,55 @@ func (state *State) hostsPanelLabel(i int) string {
 	case entry.Kind == hostTreeGroup:
 		return state.hostGroupLabel(state.hostGroups[entry.GroupIndex])
 	}
-	return state.hostPrivacySemanticLabel(state.hosts[entry.HostIndex])
+	host := state.hosts[entry.HostIndex]
+	label := state.hostPrivacySemanticLabel(host)
+	if !state.hostsPanel.detailed || state.hostPrivacy.nameHidden() {
+		return label
+	}
+	// What the second line shows is also what assistive technology reads, so a
+	// row read aloud has the connection without a second look.
+	return label + ", " + state.hostsPanelDetailLine(host)
+}
+
+// hostsPanelDetailLine is a host's connection as the row's second line spells
+// it: the protocol and where it goes, with the parts the privacy switch hides
+// replaced rather than shown.
+func (state *State) hostsPanelDetailLine(host Host) string {
+	if state.hostPrivacy.nameHidden() {
+		return hostsPanelHiddenValue
+	}
+	return state.hostProtocolChoiceLabel(host.Protocol) + " " + state.hostsPanelPrivacyAddress(host)
+}
+
+// hostsPanelPrivacyAddress is sessionAddress with the account and the address
+// masked where the privacy switch hides them: the connection line must not
+// spell out what the rest of the window blurs.
+func (state *State) hostsPanelPrivacyAddress(host Host) string {
+	hidden := hostsPanelHiddenValue
+	userHidden, addressHidden := state.hostPrivacy.userHidden(), state.hostPrivacy.addressHidden()
+	switch {
+	case host.isWSL():
+		return host.wslTarget(state.messages.WSL.DefaultDistribution)
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB:
+		if addressHidden {
+			return hidden
+		}
+		return host.Address
+	case host.Protocol == protocolTelnet || host.isDesktop():
+		address := host.Address
+		if addressHidden {
+			address = hidden
+		}
+		return fmt.Sprintf("%s:%d", address, host.Port)
+	}
+	user, address := state.login(host), host.Address
+	if userHidden {
+		user = hidden
+	}
+	if addressHidden {
+		address = hidden
+	}
+	return fmt.Sprintf("%s@%s:%d", user, address, host.Port)
 }
 
 // hostsPanelDeclareRow declares what is in row i after the Tree's chevron: a
@@ -316,10 +440,20 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	}
 	host := state.hosts[entry.HostIndex]
 	d := panel.drawer(state, i)
-	ui.Row(c).Fill().Gap(8).Items(ui.Center).PadSides(0, 0, 0, 4).Draw(d.fn).Children(func() {
+	// The two lines take the heights the row was measured for, so the block sits
+	// centered in the row however the fonts measure their own glyphs: the name
+	// stays at the padding in both modes, the connection fills what is left.
+	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
+	ui.Row(c).Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, 4).Draw(d.fn).Children(func() {
 		ui.Slot(c).Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
-		ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Ellipsis().Shrink(1)
-		ui.Spacer(c)
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+				Color(pal.text).Height(hostsPanelNameLine).LineHeight(hostsPanelNameLine).Ellipsis()
+			if detail > 0.01 {
+				ui.Text(c, state.hostsPanelDetailLine(host)).FontSize(metrics.FontSizeS).
+					Color(withAlpha(pal.muted, detail)).Height(hostsPanelDetailLine).LineHeight(hostsPanelDetailLine).Ellipsis()
+			}
+		})
 		ui.Slot(c).Size(hostsPanelLight, hostsPanelLight).Shrink(0)
 	})
 }
@@ -349,10 +483,19 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 	}
 	room := d.Rect
 	pal := state.pal
-	badge := gfx.Rect{X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2, Width: hostsPanelBadge, Height: hostsPanelBadge}
+	// The badge and the light are both centered in the row, so a row that grows
+	// to show the connection keeps them on its middle line rather than on one of
+	// the two lines of text.
+	badge := gfx.Rect{
+		X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2,
+		Width: hostsPanelBadge, Height: hostsPanelBadge,
+	}
 	state.paintHostCatalogIcon(d.Canvas, host, badge, pal.workspace)
 	if kind, color := state.hostLight(host); kind != lightIdle {
-		paintLight(d.Canvas, room.X+room.Width-hostsPanelLight/2, room.Y+room.Height/2, kind, color, pal.workspace)
+		// The light keeps clear of the edge, where a scrolling tree draws its bar
+		// over the row.
+		x := room.X + room.Width - hostsPanelLight/2 - hostsPanelLightInset
+		paintLight(d.Canvas, x, room.Y+room.Height/2, kind, color, pal.workspace)
 	}
 }
 
@@ -397,6 +540,14 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 			// identity, the way the page's toolbar buttons are: a second
 			// handler here would open the dialog twice for one press.
 			ui.Button(c, m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
+			// The mode switch sits between the group action and the catalog's own:
+			// its glyph shows a row turning into a two-part panel when the list is
+			// compact, and back into a plain list when it is not.
+			detailIcon, detailHint, detailStyle := iconPanelsTopLeft, m.HostsPanel.ShowDetails, iconButtonQuiet
+			if state.hostsPanel.detailed {
+				detailIcon, detailHint, detailStyle = iconListTree, m.HostsPanel.ShowCompact, iconButtonActive
+			}
+			state.declareIconButton(c, hitHostsPanelDetailed, detailIcon, detailHint, false, detailStyle).Size(28, 28)
 			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
 				c.After(state.manageHostsFromPanel)
 			}
@@ -475,7 +626,10 @@ func (state *State) declareHostsPanelBody(c ui.C, panel *hostsPanel) {
 	}
 	panel.next = 0
 	panel.c = c
-	panel.tree.RowHeight = hostsPanelHostRow
+	// The row height is read before the rows are declared: the mode's transition
+	// gives it, and every host row takes it for this paint.
+	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
+	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
 	ui.Tree(c, &panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
 	panel.c = nil

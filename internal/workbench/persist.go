@@ -297,6 +297,7 @@ type savedState struct {
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
 	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
+	HostsPanelDetailed     bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
 	MuxKind                uint8            `json:"mux_kind,omitempty"`
@@ -968,6 +969,7 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
@@ -1357,6 +1359,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.hostSide.open = saved.HostTreeOpen
 	state.hostsPanel.open, state.hostsPanel.stale = saved.HostsPanelOpen, true
+	state.hostsPanel.detailed = saved.HostsPanelDetailed
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
