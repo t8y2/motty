@@ -494,15 +494,25 @@ func (client *Client) Stat(name string) (Entry, error) {
 	// reading of the name is a listing of it: a file lists itself, a directory
 	// lists what it holds.
 	lines, listErr := client.listTextLocked("LIST " + name)
-	if listErr == nil && len(lines) > 0 {
+	if listErr == nil {
+		if len(lines) == 0 {
+			// Empty successful LIST means an existing empty directory.
+			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
+		}
 		if len(lines) > 1 {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
 		if listed, ok := parseListLine(lines[0]); ok {
 			if listed.Name == base {
-				// SIZE already failed; a same-named single entry can also be a child
-				// inside a directory (same-name child). Prefer the directory reading.
 				if listed.IsDir {
+					listed.Name = base
+					return listed, nil
+				}
+				// SIZE failed. Could be a file on a server without SIZE, or a dir
+				// containing a same-named child. Prefer dir unless SIZE is clearly
+				// unsupported (not a per-path failure).
+				var fe *ftpError
+				if errors.As(sizeErr, &fe) && (fe.code == 502 || fe.code == 500 || fe.code == 504) {
 					listed.Name = base
 					return listed, nil
 				}
@@ -512,11 +522,13 @@ func (client *Client) Stat(name string) (Entry, error) {
 			// directory's contents (the entry is a child), so the target is a dir.
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
+		// Unparseable single line but LIST succeeded: target exists.
+		return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 	}
-	if isNotFoundFTP(sizeErr) && (listErr == nil || isNotFoundFTP(listErr)) {
+	if isNotFoundFTP(sizeErr) && isNotFoundFTP(listErr) {
 		return Entry{}, os.ErrNotExist
 	}
-	if listErr != nil && !isNotFoundFTP(listErr) {
+	if !isNotFoundFTP(listErr) {
 		return Entry{}, listErr
 	}
 	return Entry{}, sizeErr
@@ -684,6 +696,9 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 		if err := secure.Handshake(); err != nil {
 			_ = data.Close()
 			client.clearData(data)
+			// ponytail: server already sent 150; drain its abort reply so control stays in sync.
+			// Upgrade path: make the drain bounded if a server stalls here.
+			_, _, _ = client.replyLockedAfterTransfer()
 			return nil, fmt.Errorf("ftp: data connection: %w", err)
 		}
 		client.dataMu.Lock()
@@ -692,6 +707,8 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 		client.dataMu.Unlock()
 		if closed {
 			_ = secure.Close()
+			client.clearData(secure)
+			_, _, _ = client.replyLockedAfterTransfer()
 			return nil, net.ErrClosed
 		}
 		data = secure
