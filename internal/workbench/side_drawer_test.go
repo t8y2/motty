@@ -7,6 +7,8 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/ai/llm"
+	"motty/internal/ai/tools"
 	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
@@ -402,5 +404,81 @@ func TestSideDrawerSettingsDialogMatchesToolbarDialog(t *testing.T) {
 	handle, ok := hitByIDSnapshot(drawerHits, hitSideDrawerHandles.At(0))
 	if !ok || handle.Bounds.Width != 28 {
 		t.Fatalf("side drawer row has no 28px drag handle: %v %v", handle.Bounds, ok)
+	}
+}
+
+func TestSideDrawerAssistantLongConversationStaysBoundedAndStable(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabAssistant)
+
+	// Populate a tall conversation (user + tool cards + long markdown answer)
+	// that exceeds the drawer height, reproducing the AI nav-lane oscillation.
+	state.ai.items = []aiItem{
+		{kind: aiUser, text: "Check what kind of VPS this host is"},
+		{kind: aiReasoning, text: "Inspecting OS release, hardware vendor, and virtualization info."},
+		{
+			kind:   aiTool,
+			status: aiToolDone,
+			call: llm.ToolCall{
+				Name:      tools.NameTerminalExec,
+				Arguments: `{"command":"uname -a; echo ---; cat /etc/os-release 2>/dev/null | head -n 8; echo ---; hostname; echo ---; nproc; free -h 2>/dev/null | head -n 3; echo ---; df -h / 2>/dev/null"}`,
+			},
+			result: "Linux debian 7.3.4+deb13-amd64 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux",
+		},
+		{kind: aiReasoning, text: "Checking systemd-detect-virt and DMI vendor files."},
+		{
+			kind:   aiTool,
+			status: aiToolDone,
+			call: llm.ToolCall{
+				Name:      tools.NameTerminalExec,
+				Arguments: `{"command":"systemd-detect-virt 2>/dev/null; echo ---; lscpu 2>/dev/null | grep -Ei 'model name|hypervisor|vendor|bogomips|flags' | head -n 5; echo ---; cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/bios_vendor 2>/dev/null"}`,
+			},
+			result: "none",
+		},
+		{
+			kind:   aiTool,
+			status: aiToolDone,
+			call: llm.ToolCall{
+				Name:      tools.NameTerminalExec,
+				Arguments: `{"command":"cat /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name 2>/dev/null; echo ---; uptime; echo ---; ip -br addr 2>/dev/null"}`,
+			},
+			result: "viewsonic",
+		},
+		{
+			kind: aiAssistant,
+			text: strings.Repeat("This is a bare-metal physical machine rather than a virtual private server.\n\n", 18),
+		},
+	}
+
+	for _, size := range []gfx.Size{{Width: 1400, Height: 760}, {Width: 760, Height: 640}} {
+		state.Resize(size)
+
+		// Allow two initial frames for the navigation lane to settle.
+		paintAt(state, size)
+		paintAt(state, size)
+
+		bodyRect := state.sideDrawer.bodyRect
+		panel := &state.ai.panel
+		if panel.composer.Height <= 0 || panel.composer.Bottom() > bodyRect.Bottom()+1 {
+			t.Fatalf("size %+v: composer escaped drawer body: composer=%+v body=%+v", size, panel.composer, bodyRect)
+		}
+		if panel.list.Height <= 0 || panel.list.Bottom() > panel.composer.Y+1 {
+			t.Fatalf("size %+v: message list overlapped or escaped composer: list=%+v composer=%+v body=%+v", size, panel.list, panel.composer, bodyRect)
+		}
+		if panel.maxScroll <= 0 {
+			t.Fatalf("size %+v: expected scrollable overflow for long conversation, maxScroll=%v list=%+v", size, panel.maxScroll, panel.list)
+		}
+
+		settledLane := panel.navLane
+		settledRowWidth := panel.rowWidth
+		for frame := range 6 {
+			paintAt(state, size)
+			if panel.navLane != settledLane || panel.rowWidth != settledRowWidth {
+				t.Fatalf("size %+v frame %d oscillated: lane=%v (want %v) rowWidth=%v (want %v) list=%+v",
+					size, frame, panel.navLane, settledLane, panel.rowWidth, settledRowWidth, panel.list)
+			}
+		}
 	}
 }

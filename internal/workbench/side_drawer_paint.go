@@ -247,7 +247,10 @@ func (state *State) declareSideDrawerBody(c ui.C, tab sideDrawerTab, bodyRect gf
 	if bodyRect.Width <= 0 || bodyRect.Height <= 0 {
 		return
 	}
-	ui.Column(c).Grow(1).FillWidth().Clip().Children(func() {
+	// Fill() sets Size[AxisY]=dimFill (flexBasis=0, grow=1) so tall scrollable
+	// tools such as AI Assistant stay strictly bounded to bodyRect.Height rather
+	// than expanding to their content's preferred height and oscillating.
+	ui.Column(c).Fill().Clip().Children(func() {
 		switch tab {
 		case drawerTabMonitor:
 			state.declareSideDrawerMonitor(c, bodyRect)
