@@ -210,8 +210,8 @@ type desktopCommandCtrlKey struct {
 	win   string
 }
 
-// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing
-// chord reaches the remote as.
+// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing,
+// find and file chord reaches the remote as.
 func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
 	m := state.messages
 	return []desktopCommandCtrlKey{
@@ -220,7 +220,12 @@ func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
 		{m.ShortcutsDesktopCommandCtrlPaste, "Command+V", "Ctrl+V"},
 		{m.ShortcutsDesktopCommandCtrlSelectAll, "Command+A", "Ctrl+A"},
 		{m.ShortcutsDesktopCommandCtrlUndo, "Command+Z", "Ctrl+Z"},
+		{m.ShortcutsDesktopCommandCtrlRedo, "Command+Shift+Z", "Ctrl+Shift+Z"},
+		{m.ShortcutsDesktopCommandCtrlRedo, "Command+Y", "Ctrl+Y"},
 		{m.ShortcutsDesktopCommandCtrlFind, "Command+F", "Ctrl+F"},
+		{m.ShortcutsDesktopCommandCtrlSave, "Command+S", "Ctrl+S"},
+		{m.ShortcutsDesktopCommandCtrlOpen, "Command+O", "Ctrl+O"},
+		{m.ShortcutsDesktopCommandCtrlNew, "Command+N", "Ctrl+N"},
 	}
 }
 
