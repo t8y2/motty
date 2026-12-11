@@ -212,12 +212,18 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 	switch protocol {
 	case fileZillaFTP, fileZillaFTPS:
 		enc := strings.ToLower(strings.TrimSpace(site.Encryption))
-		// ponytail: explicit/implicit FTP-over-TLS must not silently downgrade to cleartext.
+		tlsFlag := strings.TrimSpace(site.TLS)
+		// ponytail: implicit FTPS has no AUTH TLS command; importing it as explicit
+		// FTPS cannot connect. enc "3" = FileZilla "Require implicit FTP over TLS".
 		// Upgrade path: support implicit FTPS as its own transport.
-		secure := protocol == fileZillaFTPS || strings.TrimSpace(site.TLS) == "1" ||
-			enc == "2" || enc == "3" ||
-			(strings.Contains(enc, "require") && strings.Contains(enc, "tls")) ||
-			(strings.Contains(enc, "implicit") && strings.Contains(enc, "tls"))
+		implicit := strings.Contains(enc, "implicit") || enc == "3"
+		if implicit {
+			result.warn("%s: %s uses implicit FTPS, which is not supported; skipped", source, host)
+			result.Skipped++
+			return
+		}
+		secure := protocol == fileZillaFTPS || tlsFlag == "1" ||
+			enc == "2" || (strings.Contains(enc, "require") && strings.Contains(enc, "tls"))
 		result.add(Entry{Protocol: FTP, Secure: secure, Name: name, Group: group,
 			Host: host, Port: port, User: user, Password: password, Source: source})
 	case fileZillaSFTP:

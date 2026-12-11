@@ -64,7 +64,11 @@ func (state *State) newFTPConn(host Host, notify func()) *ftpConn {
 		answers: make(chan []string, 1),
 		status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting,
 			Endpoint: sshconn.Endpoint{Host: host.Address, Port: host.Port, User: state.login(host)}}}
-	conn.password = state.credentialPassword(host)
+	// ponytail: URL/link password first; avoids burning one server auth allowance. Upgrade path: unify with vault autofill.
+	conn.password = host.linkPassword
+	if conn.password == "" {
+		conn.password = state.credentialPassword(host)
+	}
 	go conn.run()
 	return conn
 }

@@ -269,7 +269,7 @@ func TestParseFileZillaFollowsANameWhenTheSiteHasOne(t *testing.T) {
 
 func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	// FileZilla 3.x exports "Encryption" (Require explicit/implicit FTP over TLS).
-	// These must import as Secure so the client never falls back to cleartext.
+	// Explicit required must import as Secure; implicit FTPS is not supported and must be skipped (not mis-imported as explicit).
 	const content = `<?xml version="1.0" encoding="UTF-8"?>
 <FileZilla3 version="3.66.4">
 	<Servers>
@@ -307,8 +307,8 @@ func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Entries) != 4 {
-		t.Fatalf("entries = %+v", result.Entries)
+	if len(result.Entries) != 3 {
+		t.Fatalf("entries = %+v warnings=%v", result.Entries, result.Warnings)
 	}
 	got := map[string]bool{}
 	for _, e := range result.Entries {
@@ -317,13 +317,16 @@ func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	if !got["explicit.example.com"] {
 		t.Fatal("Require explicit FTP over TLS was imported as insecure")
 	}
-	if !got["implicit.example.com"] {
-		t.Fatal("Require implicit FTP over TLS was imported as insecure")
+	if _, ok := got["implicit.example.com"]; ok {
+		t.Fatal("implicit FTPS was imported as explicit FTPS")
 	}
 	if got["optional.example.com"] {
 		t.Fatal("optional TLS was imported as required-secure")
 	}
 	if got["plain.example.com"] {
 		t.Fatal("plain FTP was imported as secure")
+	}
+	if result.Skipped != 1 || len(result.Warnings) != 1 {
+		t.Fatalf("expected implicit FTPS skipped+warned, skipped=%d warnings=%v", result.Skipped, result.Warnings)
 	}
 }

@@ -93,8 +93,9 @@ type Client struct {
 	config  Config
 	timeout time.Duration
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx      context.Context
+	cancel   context.CancelFunc
+	dialCtx  context.Context // ponytail: preserve caller-cancel semantics during dial only. Upgrade path: plumb ctx per command.
 
 	mu     sync.Mutex // one command, and one transfer, at a time
 	conn   net.Conn
@@ -126,7 +127,7 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		return nil, errors.New("ftp: no address")
 	}
 	life, cancel := context.WithCancel(context.Background())
-	client := &Client{config: config, timeout: config.Timeout, feat: map[string]bool{}, ctx: life, cancel: cancel}
+	client := &Client{config: config, timeout: config.Timeout, feat: map[string]bool{}, ctx: life, cancel: cancel, dialCtx: ctx}
 	if client.timeout <= 0 {
 		client.timeout = defaultTimeout
 	}
@@ -136,11 +137,24 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		return nil, err
 	}
 	client.conn, client.br = conn, bufio.NewReader(conn)
+	dialDone := make(chan struct{})
+	go func() { // ponytail: unblock reads on cancellation during dial. Upgrade path: plumb ctx through command lock.
+		select {
+		case <-ctx.Done():
+			_ = conn.SetDeadline(time.Now())
+		case <-life.Done():
+		case <-dialDone:
+		}
+	}()
+	client.dialCtx = ctx
 	if err := client.login(ctx); err != nil {
+		close(dialDone)
 		cancel()
 		_ = conn.Close()
 		return nil, err
 	}
+	close(dialDone)
+	client.dialCtx = nil
 	return client, nil
 }
 
@@ -170,6 +184,9 @@ func (client *Client) dialLocked(address string) (net.Conn, error) {
 func (client *Client) login(ctx context.Context) error {
 	// The greeting's code decides. A multiline banner (Pure-FTPd's, for one) has
 	// its codes stripped from the joined text, so the text alone cannot say 2xx.
+	if err := client.conn.SetDeadline(time.Now().Add(client.timeout)); err != nil {
+		return err
+	}
 	if greet, banner, err := client.replyLocked(); err != nil {
 		return err
 	} else if greet/100 != 2 {
@@ -355,6 +372,14 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 
 // replyLocked reads one reply, which a server may spread over several lines.
 func (client *Client) replyLocked() (int, string, error) {
+	if err := client.ctx.Err(); err != nil {
+		return 0, "", err
+	}
+	if client.dialCtx != nil {
+		if err := client.dialCtx.Err(); err != nil {
+			return 0, "", err
+		}
+	}
 	first, err := client.readLine()
 	if err != nil {
 		return 0, "", err
@@ -368,10 +393,15 @@ func (client *Client) replyLocked() (int, string, error) {
 	}
 	// A multiline reply ends at the line that repeats the code and a space.
 	lines := []string{strings.TrimSpace(first[4:])}
+	total := len(first) + 2
 	for len(lines) < 1000 {
 		line, err := client.readLine()
 		if err != nil {
 			return code, strings.Join(lines, "\n"), err
+		}
+		total += len(line) + 2 // CRLF
+		if total > maxReplyLine { // ponytail: cap total multiline reply size. Upgrade path: Config limit.
+			return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 		}
 		if strings.HasPrefix(line, fmt.Sprintf("%d ", code)) {
 			return code, strings.Join(lines, "\n"), nil
@@ -381,12 +411,35 @@ func (client *Client) replyLocked() (int, string, error) {
 	return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 }
 
+const maxReplyLine = 64 * 1024
+
 func (client *Client) readLine() (string, error) {
-	line, err := client.br.ReadString('\n')
-	if err != nil {
-		return "", err
+	// ponytail: one bounded line; no-deadline + no-newline = hang/allocation. Upgrade path: expose limit in Config.
+	var line []byte
+	for {
+		b, err := client.br.ReadByte()
+		if err != nil {
+			if cerr := client.ctx.Err(); cerr != nil {
+				return "", cerr
+			}
+			if client.dialCtx != nil {
+				if cerr := client.dialCtx.Err(); cerr != nil {
+					return "", cerr
+				}
+			}
+			if len(line) > 0 {
+				return "", err
+			}
+			return "", err
+		}
+		line = append(line, b)
+		if len(line) > maxReplyLine {
+			return "", errors.New("ftp: reply line too long")
+		}
+		if b == '\n' {
+			return strings.TrimRight(string(line), "\r\n"), nil
+		}
 	}
-	return strings.TrimRight(line, "\r\n"), nil
 }
 
 // expect runs one command and turns any other code into an error.
