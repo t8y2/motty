@@ -170,6 +170,8 @@ var TraditionalMessages = Messages{
 		SaveDirect:            "直接儲存",
 		SaveConfirmFinalTitle: "確認儲存？", SaveConfirmFinalDescription: "伺服器檔案將被右側所示的本機編輯版本取代。",
 		CloseTabFmt: "關閉 %s", TabsScrollbar: "檔案分頁",
+		ViewMode: "檢視模式", Source: "原始碼", Split: "分割畫面", Preview: "預覽",
+		MarkdownPreview: "Markdown 預覽", ScrollMarkdown: "捲動 Markdown 預覽",
 	},
 
 	TerminalInput: TerminalInputMessages{
