@@ -323,6 +323,12 @@ func (state *State) activateTab(index int) bool {
 }
 
 func (state *State) syncActiveSession() {
+	previous := state.activeSessionID
+	defer func() {
+		if previous != state.activeSessionID && !state.ai.targetSet {
+			state.aiInvalidateSuggestions()
+		}
+	}()
 	workspaceID := state.deck.ActiveWorkspace()
 	if state.noteSidebarWorkspace != workspaceID {
 		if v := state.noteSidebars[state.noteSidebarWorkspace]; v != nil {
@@ -339,7 +345,6 @@ func (state *State) syncActiveSession() {
 		state.activeSessionID = 0
 		return
 	}
-	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
 	state.ensureContextSFTP()
 	if previous != state.activeSessionID {
