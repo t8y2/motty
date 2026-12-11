@@ -131,10 +131,10 @@ func selectedDetails(script string, darwin bool, m Metrics) string {
 		}
 	} else {
 		if m&CPU == 0 {
-			script = replaceSection(script, "[ -r /proc/stat ]", "df -Pk", "printf 'info\\t1\\t0\\t0\\t0\\t0\\t-\\n'\n")
+			script = replaceSection(script, "[ -r /proc/stat ]", "df_cmd=", "printf 'info\\t1\\t0\\t0\\t0\\t0\\t-\\n'\n")
 		}
 		if m&Disks == 0 {
-			script = replaceSection(script, "df -Pk", "awk 'NR>2", "")
+			script = replaceSection(script, "df_cmd=", "awk 'NR>2", "")
 		}
 		if m&NetworkIO == 0 {
 			start := strings.Index(script, "awk 'NR>2")
