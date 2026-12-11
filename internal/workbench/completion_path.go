@@ -239,7 +239,7 @@ func (state *State) completionPathTarget(session *Session, ctx pathcomp.Context)
 	if !path.IsAbs(dir) || len(dir) > pathcomp.MaxLineBytes || pathHasControl(dir) {
 		return completionPathTarget{}, false
 	}
-	return completionPathTarget{dir: dir, base: ctx.Base, display: ctx.Dir, key: ctx.Command + "\x00" + ctx.Dir}, true
+	return completionPathTarget{dir: dir, base: ctx.Base, display: ctx.Dir, key: ctx.Command + "\x00" + ctx.Dir + "\x00" + dir}, true
 }
 
 func pathHasControl(value string) bool {
