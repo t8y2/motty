@@ -294,6 +294,11 @@ type Config struct {
 	// KnownHostsPath is the app-owned file that remembers trusted keys. It is
 	// created on first use.
 	KnownHostsPath string
+	// TrustTunnelHostKey accepts and saves the host key a server presents
+	// without asking, for a one-shot bastion tunnel on this computer whose
+	// ephemeral endpoint has no stable identity to compare against. It is set
+	// only by the .xsh open path (see ADR 0041) and never for a saved host.
+	TrustTunnelHostKey bool
 	// IdentityFiles lists private keys to try. Nil means ~/.ssh/id_ed25519,
 	// id_ecdsa, and id_rsa when they exist; an empty slice disables defaults.
 	IdentityFiles []string
