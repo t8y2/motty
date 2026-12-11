@@ -849,13 +849,24 @@ func (t *Terminal) pushScreenToHistory() {
 	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
+		t.shiftSavedHistory()
 		lines[y] = t.recycle(l)
 	}
 	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
 		extra = min(extra, t.histMax)
 		for range extra {
 			t.pushHistory(t.allocLine())
+			t.shiftSavedHistory()
 		}
+	}
+}
+
+// shiftSavedHistory keeps a saved cursor whose row already moved into
+// scrollback (negative y) pointing at that same history row after another line
+// is pushed into history by output or a screen clear.
+func (t *Terminal) shiftSavedHistory() {
+	if t.main.saved.valid && t.main.saved.y < 0 {
+		t.main.saved.y = max(t.main.saved.y-1, -t.histCount)
 	}
 }
 
@@ -1059,6 +1070,7 @@ func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
 			l := lines[top]
 			if toHistory {
 				t.pushHistory(l)
+				t.shiftSavedHistory()
 			}
 			copy(lines[top:bottom], lines[top+1:bottom+1])
 			lines[bottom] = t.recycle(l)
@@ -1148,11 +1160,12 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 			*cursorY -= drop
 		}
 		if s.saved.valid && cursorY != &s.saved.y {
-			minY := 0
+			s.saved.y -= drop
 			if useHistory {
-				minY = -t.histCount
+				s.saved.y = max(s.saved.y, -t.histCount)
+			} else {
+				s.saved.y = max(s.saved.y, 0)
 			}
-			s.saved.y = clampInt(s.saved.y-drop, minY, rows-1)
 		}
 	case rows > len(s.lines):
 		// New rows go below the screen, which is what a shrink that dropped
@@ -1184,11 +1197,12 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 			*cursorY += pulled
 		}
 		if s.saved.valid && cursorY != &s.saved.y {
-			minY := 0
+			s.saved.y += pulled
 			if useHistory {
-				minY = -t.histCount
+				s.saved.y = max(s.saved.y, -t.histCount)
+			} else {
+				s.saved.y = max(s.saved.y, 0)
 			}
-			s.saved.y = clampInt(s.saved.y+pulled, minY, rows-1)
 		}
 	}
 }

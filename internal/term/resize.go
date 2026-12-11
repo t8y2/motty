@@ -78,14 +78,21 @@ func (t *Terminal) reflowMain() {
 		}
 	}
 	if s.saved.valid {
-		// A saved cursor may sit in history (negative y after a vertical shrink)
-		// or past a shrunken screen; clamp its buffer index into the retained
-		// main buffer so it follows its row through the reflow.
-		saved = &anchors[2]
-		*saved = reflowAnchor{
-			index:  clampInt(t.histCount+s.saved.y, 0, total-1),
-			col:    min(s.saved.x, t.cols-1),
-			cursor: true,
+		if s.saved.y < len(s.lines) {
+			// A saved cursor may sit in history (negative y after a vertical shrink)
+			// or on screen; clamp its buffer index into the retained main buffer so
+			// it follows its row through the reflow.
+			saved = &anchors[2]
+			*saved = reflowAnchor{
+				index:  clampInt(t.histCount+s.saved.y, 0, total-1),
+				col:    min(s.saved.x, t.cols-1),
+				cursor: true,
+			}
+		} else {
+			// A saved cursor below the shrunken screen has no retained row to
+			// follow; keep its row past the bottom so growing back restores it
+			// below existing output rather than clamping onto rows-1.
+			s.saved.x = min(s.saved.x, t.cols-1)
 		}
 	}
 
@@ -168,7 +175,7 @@ func (t *Terminal) reflowMain() {
 		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, rows-1), cursor.col
 	}
 	if saved != nil {
-		s.saved.y, s.saved.x = clampInt(saved.index-start, -t.histCount, rows-1), saved.col
+		s.saved.y, s.saved.x = max(saved.index-start, -t.histCount), saved.col
 	}
 	if prompt {
 		row := clampInt(prefix-start, 0, rows-1)

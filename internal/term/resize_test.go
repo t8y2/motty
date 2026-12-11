@@ -378,6 +378,51 @@ func TestResizeShrinkGrowRoundTripPreservesSavedCursorAboveActive(t *testing.T) 
 	expectCursor(t, terminal, 4, 0)
 }
 
+func TestResizeShrinkGrowRoundTripPreservesSavedCursorBelowActive(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\r\nrow2\r\nrow3\r\nrow4")
+	// Save cursor on bottom row 4, then move active cursor up to row 1.
+	feed(terminal, "\x1b[5;1H\x1b7\x1b[2;1H")
+
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+
+	// Restoring must return to row 4 instead of landing on row 2 and overwriting it.
+	feed(terminal, "\x1b8NEW")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 3, 4)
+	if got := terminal.RowText(2); got != "row2" {
+		t.Fatalf("row 2 = %q, want %q", got, "row2")
+	}
+	if got := terminal.RowText(4); got != "NEW" {
+		t.Fatalf("row 4 = %q, want %q", got, "NEW")
+	}
+}
+
+func TestResizeShrinkScrollGrowPreservesSavedCursorInHistory(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\x1b7\r\nrow2\r\nrow3\r\nrow4")
+	// Shrink pushes row0 and row1 into scrollback (saved row1 is at -1).
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+
+	// Normal output scrolling pushes row2 into scrollback too (saved row1 is now at -2).
+	feed(terminal, "\r\nrow5")
+	checkInvariants(t, terminal)
+
+	// Growing back pulls row1 and row2 onto rows 0 and 1; restoring must land on row1.
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 4, 0)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row1" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row1")
+	}
+}
+
 func TestResizeUnderAlt47And1047IgnoresUnrelatedOldSavedCursor(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
