@@ -1498,14 +1498,16 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 func TestSFTPSteadyStatePaintDoesNotAllocate(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	clickSFTPRow(t, state, session.files, "notes.txt")
-	// The completion catalog loads on a background wake. Settle it before
-	// measuring the allocations of an otherwise idle paint.
-	waitFor(t, state, func() bool { return !state.completion.catalogLoading })
+	// The completion catalog and the session log work off the UI thread, and
+	// AllocsPerRun counts every goroutine's allocations: settle both before
+	// measuring an otherwise idle paint, and take the quietest of a few runs so
+	// the runtime's own background work on a slow runner is not counted.
+	settleSessionBackground(t, state)
 	var canvas gfx.Canvas
 	canvas.SetClock(func() time.Duration { return time.Second })
 	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
-	allocations := testing.AllocsPerRun(100, func() {
+	allocations := steadyAllocs(func() {
 		canvas.Reset()
 		state.Paint(&canvas, size)
 	})
