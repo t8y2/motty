@@ -3845,7 +3845,7 @@ var traditionalCompletion = CompletionMessages{
 	ModeList:              "自動清單",
 	ModeInline:            "行內建議",
 	KeysGroup:             "指令自動完成按鍵",
-	KeysAccept:            "接受整條內聯建議",
+	KeysAccept:            "接受補全建議",
 	KeysAcceptWord:        "接受下一個詞",
 	KeysSelect:            "選擇自動完成候選",
 	KeysCycle:             "切換並填入補全",

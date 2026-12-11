@@ -3845,7 +3845,7 @@ var englishCompletion = CompletionMessages{
 	ModeList:              "List",
 	ModeInline:            "Inline",
 	KeysGroup:             "Command completion keys",
-	KeysAccept:            "Accept inline suggestion",
+	KeysAccept:            "Accept completion suggestion",
 	KeysAcceptWord:        "Accept next word",
 	KeysSelect:            "Select completion",
 	KeysCycle:             "Cycle completions",

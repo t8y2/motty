@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
@@ -1122,6 +1123,13 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
+	// The accept-suggestion key takes the highlighted row, or the first row when
+	// none is highlighted, so the one "accept completion" key works in the list
+	// mode just as it does for the inline suggestion. The list's own keys keep
+	// their meaning even when one of them is bound as the accept key.
+	if state.acceptListSuggestion(event, session) {
+		return handled, true
+	}
 	if len(list.candidates) == 0 {
 		// A loading row has nothing to choose. Enter still runs the line; the
 		// other keys leave the terminal alone.
@@ -1252,6 +1260,43 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptListSuggestion takes the highlighted candidate when the user presses the
+// accept-suggestion key (Right by default), or the list's first candidate when
+// none is highlighted, so the one "accept completion" key works in the list
+// mode as it does for the inline suggestion. A candidate that is not on the
+// first row is taken after the arrows or Tab have moved the selection to it.
+// The keys the list itself defines — Enter, Tab, the arrows, PageUp/PageDown,
+// Home/End and Escape — keep their meaning even when the user binds one of them
+// as the accept key, because those are the list's own controls.
+func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) bool {
+	if event.Release || event.Repeat {
+		return false
+	}
+	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
+	if !accept.Valid() {
+		return false
+	}
+	chord, ok := keymap.FromEvent(event)
+	if !ok || chord != accept {
+		return false
+	}
+	switch event.Key {
+	case gfx.KeyEnter, gfx.KeyTab, gfx.KeyUp, gfx.KeyDown,
+		gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyEscape:
+		return false
+	}
+	list := &state.completion.list
+	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 || list.selected >= len(list.candidates) {
+		list.selected = 0
+	}
+	session.term.noteAcceptedKey(event)
+	state.acceptCompletion(session)
+	return true
 }
 
 func (list *completionPopup) clamp() {

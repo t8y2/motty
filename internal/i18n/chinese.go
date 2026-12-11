@@ -3845,7 +3845,7 @@ var chineseCompletion = CompletionMessages{
 	ModeList:              "自动列表",
 	ModeInline:            "行内建议",
 	KeysGroup:             "命令补全按键",
-	KeysAccept:            "接受整条内联建议",
+	KeysAccept:            "接受补全建议",
 	KeysAcceptWord:        "接受下一个词",
 	KeysSelect:            "选择补全候选",
 	KeysCycle:             "切换并填入补全",
