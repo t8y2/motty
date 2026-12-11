@@ -58,25 +58,32 @@ func (t *Terminal) reflowMain() {
 	if prompt {
 		limit = split
 	}
-	if !t.mainNeedsReflow(limit) && (t.onAlt || t.cx < t.cols) && (!s.saved.valid || s.saved.x < t.cols) {
+	if !t.mainNeedsReflow(limit) && (!t.onAlt && t.cx < t.cols || t.onAlt && t.altMainX < t.cols) && (!s.saved.valid || s.saved.x < t.cols) {
 		return
 	}
 	rows := len(s.lines)
 	anchors := [3]reflowAnchor{{index: t.histCount}, {moved: true}, {moved: true}}
 	top := &anchors[0]
 	var cursor, saved *reflowAnchor
+	cursor = &anchors[1]
+	followY := t.cy
 	if !t.onAlt {
-		cursor = &anchors[1]
 		*cursor = reflowAnchor{index: t.histCount + t.cy, col: t.cx, cursor: true}
+	} else {
+		followY = clampInt(t.altMainY, 0, len(s.lines)-1)
+		*cursor = reflowAnchor{
+			index:  t.histCount + followY,
+			col:    min(t.altMainX, t.cols-1),
+			cursor: true,
+		}
 	}
 	if s.saved.valid {
-		// A saved cursor keeps the row it was set on and is clamped when it is
-		// restored, so a screen that has since shrunk can leave its row past
-		// the buffer. The anchor below is a buffer index, so clamp it the way
-		// restoreCursor will.
+		// A saved cursor may sit in history (negative y after a vertical shrink)
+		// or past a shrunken screen; clamp its buffer index into the retained
+		// main buffer so it follows its row through the reflow.
 		saved = &anchors[2]
 		*saved = reflowAnchor{
-			index:  t.histCount + min(s.saved.y, len(s.lines)-1),
+			index:  clampInt(t.histCount+s.saved.y, 0, total-1),
 			col:    min(s.saved.x, t.cols-1),
 			cursor: true,
 		}
@@ -126,12 +133,10 @@ func (t *Terminal) reflowMain() {
 
 	// The screen keeps its top line, unless that would push the cursor off the
 	// bottom or the cursor was on the bottom row, which stays where it is. Under
-	// the alternate screen the cursor to come back to is the saved one.
+	// the alternate screen the cursor to follow is the main cursor captured at
+	// enterAlt.
 	start := top.index
-	follow, followY := cursor, t.cy
-	if follow == nil {
-		follow, followY = saved, min(s.saved.y, len(s.lines)-1)
-	}
+	follow := cursor
 	if follow != nil && follow.moved && (followY == rows-1 || follow.index-start >= rows) {
 		start = follow.index - (rows - 1)
 	}
@@ -157,11 +162,13 @@ func (t *Terminal) reflowMain() {
 	t.refillHistory(r.lines[:start])
 	clear(r.lines)
 
-	if cursor != nil {
+	if !t.onAlt {
 		t.cy, t.cx = clampInt(cursor.index-start, 0, rows-1), cursor.col
+	} else {
+		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, rows-1), cursor.col
 	}
 	if saved != nil {
-		s.saved.y, s.saved.x = clampInt(saved.index-start, 0, rows-1), saved.col
+		s.saved.y, s.saved.x = clampInt(saved.index-start, -t.histCount, rows-1), saved.col
 	}
 	if prompt {
 		row := clampInt(prefix-start, 0, rows-1)

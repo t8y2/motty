@@ -157,9 +157,10 @@ type Terminal struct {
 	cols, rows     int
 	wordSeparators string
 
-	main, alt screen
-	scr       *screen // the active one
-	onAlt     bool
+	main, alt          screen
+	scr                *screen // the active one
+	onAlt              bool
+	altMainX, altMainY int // main-screen cursor captured when enterAlt switched to alt
 
 	// History is a ring of lines that scrolled off the top of the main
 	// screen, oldest first from histHead. len(hist) is the ring's capacity
@@ -497,6 +498,9 @@ func (t *Terminal) SetScrollbackLimit(limit int) {
 	t.histBytes = t.historyBytes()
 	t.view = min(t.view, count)
 	t.trimHistory()
+	if t.main.saved.valid && t.main.saved.y < -t.histCount {
+		t.main.saved.y = -t.histCount
+	}
 	t.version++
 }
 
@@ -614,6 +618,9 @@ func (t *Terminal) dropOldest() {
 	}
 	t.noteDropped(l)
 	t.logicalNumbers.dropOldest()
+	if t.main.saved.valid && t.main.saved.y < -t.histCount {
+		t.main.saved.y = -t.histCount
+	}
 }
 
 // historyBudget is the byte budget of the history: an explicit one if histBudget
@@ -680,6 +687,7 @@ func (t *Terminal) Reset() {
 	}
 	t.alt.saved, t.main.saved = savedCursor{}, savedCursor{}
 	t.onAlt, t.scr = false, &t.main
+	t.altMainX, t.altMainY = 0, 0
 	t.pen = pen{}
 	for _, s := range []*screen{&t.main, &t.alt} {
 		for i, l := range s.lines {
@@ -1009,6 +1017,9 @@ func (t *Terminal) clearHistory() {
 	t.logicalNumbers.valid = false
 	clear(t.hist)
 	t.hist, t.histHead, t.histCount, t.histBytes, t.view = nil, 0, 0, 0, 0
+	if t.main.saved.valid && t.main.saved.y < 0 {
+		t.main.saved.y = 0
+	}
 }
 
 // index moves the cursor down one line, scrolling at the bottom margin.
@@ -1083,16 +1094,11 @@ func (t *Terminal) Resize(cols, rows int) {
 
 	cursor := &t.cy
 	if t.onAlt {
-		// While the alternate screen owns the live cursor, the main screen's
-		// saved cursor (from ?1049h / ?1048h) is where leaving the alternate
-		// screen will return. Anchoring the main-screen row resize to it keeps
-		// the lines above it in scrollback instead of discarding the bottom
-		// rows and landing the restored cursor on earlier output (#2693).
-		var mainCursor *int
-		if t.main.saved.valid {
-			mainCursor = &t.main.saved.y
-		}
-		t.resizeLines(&t.main, rows, mainCursor, true)
+		// While the alternate screen owns the live cursor, anchor main-screen
+		// row resizes to the main cursor captured when enterAlt ran rather than
+		// an unrelated older saved cursor left behind before ?47h / ?1047h
+		// (#2693).
+		t.resizeLines(&t.main, rows, &t.altMainY, true)
 		t.resizeLines(&t.alt, rows, cursor, false)
 	} else {
 		t.resizeLines(&t.main, rows, cursor, true)
@@ -1142,7 +1148,11 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 			*cursorY -= drop
 		}
 		if s.saved.valid && cursorY != &s.saved.y {
-			s.saved.y = clampInt(s.saved.y-drop, 0, rows-1)
+			minY := 0
+			if useHistory {
+				minY = -t.histCount
+			}
+			s.saved.y = clampInt(s.saved.y-drop, minY, rows-1)
 		}
 	case rows > len(s.lines):
 		// New rows go below the screen, which is what a shrink that dropped
@@ -1174,7 +1184,11 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 			*cursorY += pulled
 		}
 		if s.saved.valid && cursorY != &s.saved.y {
-			s.saved.y = clampInt(s.saved.y+pulled, 0, rows-1)
+			minY := 0
+			if useHistory {
+				minY = -t.histCount
+			}
+			s.saved.y = clampInt(s.saved.y+pulled, minY, rows-1)
 		}
 	}
 }

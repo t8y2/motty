@@ -354,6 +354,71 @@ func TestResizeAdjustsMainSavedCursorWithHistoryShifts(t *testing.T) {
 	}
 }
 
+func TestResizeShrinkGrowRoundTripPreservesSavedCursorAboveActive(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\x1b7\r\nrow2\r\nrow3\r\nrow4")
+	// Saved cursor is on row 1 ("row1"), active cursor is lower on row 4 ("row4").
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	// Row 1 moved into scrollback; growing back pulls it back to row 1.
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	expectCursor(t, terminal, 4, 1)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row1" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row1")
+	}
+
+	// Restoring while the saved row is still in scrollback clamps safely to row 0.
+	feed(terminal, "\x1b[5;1H")
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 4, 0)
+}
+
+func TestResizeUnderAlt47And1047IgnoresUnrelatedOldSavedCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		enter      string
+		leave      string
+		scrollback int
+	}{
+		{name: "47_with_history", enter: "\x1b[?47h", leave: "\x1b[?47l", scrollback: 2},
+		{name: "47_zero_history", enter: "\x1b[?47h", leave: "\x1b[?47l", scrollback: 0},
+		{name: "1047_with_history", enter: "\x1b[?1047h", leave: "\x1b[?1047l", scrollback: 2},
+		{name: "1047_zero_history", enter: "\x1b[?1047h", leave: "\x1b[?1047l", scrollback: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal := New(20, 5, tc.scrollback)
+			// Fill history if enabled so any spurious push would evict older output.
+			if tc.scrollback > 0 {
+				feed(terminal, "hist0\r\nhist1\r\n\r\n\r\n\r\n\r\n")
+				if terminal.Scrollback() != tc.scrollback {
+					t.Fatalf("initial scrollback = %d, want %d", terminal.Scrollback(), tc.scrollback)
+				}
+			}
+			beforeScrolled := terminal.scrolled
+			// Save an unrelated cursor on the bottom row, then clear screen and
+			// write two rows at the top leaving the bottom rows empty.
+			feed(terminal, "\x1b[5;1H\x1b7")
+			feed(terminal, "\x1b[H\x1b[0Jtop0\r\ntop1")
+			feed(terminal, tc.enter+"\x1b[Halt")
+
+			terminal.Resize(20, 3)
+			checkInvariants(t, terminal)
+			if terminal.scrolled != beforeScrolled {
+				t.Fatalf("unrelated saved cursor pushed %d rows into history", terminal.scrolled-beforeScrolled)
+			}
+
+			feed(terminal, tc.leave)
+			checkInvariants(t, terminal)
+			expectText(t, terminal, "top0\ntop1")
+		})
+	}
+}
+
 // The same clamp for a DECSC saved cursor on the main screen.
 func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 	terminal := New(20, 40, 20)
