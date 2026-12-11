@@ -434,12 +434,35 @@ func TestPaintingAnUnchangedTerminalFindAllocatesNothing(t *testing.T) {
 	}
 	paint()
 	paint()
-	if allocations := testing.AllocsPerRun(50, paint); allocations != 0 {
+	settleSessionBackground(t, state)
+	paint()
+	if allocations := steadyAllocs(paint); allocations != 0 {
 		t.Fatalf("painting unchanged find allocates %v times", allocations)
 	}
 	if _, scheduled := canvas.NextFrame(); scheduled {
 		t.Fatal("an idle find bar scheduled another frame")
 	}
+}
+
+// settleSessionBackground waits for the work a new session starts off the UI
+// thread: the built-in completion catalog decodes and the session log writes
+// its records. AllocsPerRun counts the allocations of every goroutine, and both
+// allocate thousands of times, so a paint measured while they still run counts
+// theirs; on a slow runner they outlast the few frames such a test paints first.
+func settleSessionBackground(t *testing.T, state *State) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for state.completion.catalogLoading {
+		if time.Now().After(deadline) {
+			t.Fatal("the completion catalog did not load")
+		}
+		time.Sleep(time.Millisecond)
+		state.Wake()
+	}
+	if state.sessionLogs.queue != nil {
+		settleSessionLogs(t, state)
+	}
+	state.Wake()
 }
 
 func BenchmarkPaintTerminalFindUnchanged(b *testing.B) {
