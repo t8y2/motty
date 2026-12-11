@@ -55,6 +55,9 @@ var (
 	ErrAuthFailed       = errors.New("sshconn: authentication failed")
 	ErrDisconnected     = errors.New("sshconn: disconnected")
 	ErrKeepAliveTimeout = errors.New("sshconn: keepalive timed out")
+	// ErrHandshakeTimeout is a server that accepted the TCP connection but did
+	// not finish its version and key exchange within the dial timeout.
+	ErrHandshakeTimeout = errors.New("sshconn: handshake timed out")
 	// ErrTooManyAuthAttempts is the authentication failure of a server that
 	// ended the connection because the client offered too many keys. It is also
 	// ErrAuthFailed, so callers that only distinguish refused credentials keep
@@ -402,6 +405,12 @@ type Conn struct {
 	// proxyJumpClient is the innermost authenticated jump, retained so a
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
+	// route is every jump client of this connection, outermost first, so a
+	// handshake that runs out of time can end the path its channel runs on.
+	route []interface{ Close() error }
+	// handshakeDeadline bounds the handshake in progress, which the waits for
+	// the user pause; nil between handshakes.
+	handshakeDeadline *handshakeDeadline
 	// attempts counts password prompts across authentication methods.
 	attempts int
 	// exchange counts authentication exchanges. It advances for a new password
@@ -759,6 +768,9 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	}
 	conn.mu.Unlock()
 	conn.notify()
+	// The user's time is not the network's: the handshake's bound waits.
+	resume := conn.pauseHandshake()
+	defer resume()
 
 	select {
 	case response := <-open.reply:
@@ -868,6 +880,9 @@ func (conn *Conn) connect() error {
 		return err
 	}
 
+	conn.mu.Lock()
+	conn.route = nil
+	conn.mu.Unlock()
 	var previous *ssh.Client
 	var previousEndpoint Endpoint
 	for index, configured := range conn.config.ProxyJumps {
@@ -885,6 +900,9 @@ func (conn *Conn) connect() error {
 			return fmt.Errorf("proxy jump %d %s: %w", index+1, jump.address(), err)
 		}
 		conn.addCloser(jumpClient)
+		conn.mu.Lock()
+		conn.route = append(conn.route, jumpClient)
+		conn.mu.Unlock()
 		previous = jumpClient
 		previousEndpoint = jump
 	}
@@ -1081,6 +1099,28 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		capture = &fileAuthCapture{}
 	}
 	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
+	// The dial timeout bounds the TCP connect only. A path that accepted the
+	// connect and then went dark (a VPN still coming back after the machine
+	// woke) would leave the handshake waiting forever, and the tab stuck
+	// connecting with nothing to reconnect. The same bound covers the network
+	// waits of the handshake until authentication starts, each time from the
+	// server's last bytes; the host-key question pauses it (pauseHandshake),
+	// as the user must not be timed out.
+	handshakeSocket := socket
+	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
+		conn.abandonHandshake(handshakeSocket)
+	})
+	socket = &boundSocket{Conn: socket, deadline: deadline}
+	conn.mu.Lock()
+	conn.handshakeDeadline = deadline
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.handshakeDeadline == deadline {
+			conn.handshakeDeadline = nil
+		}
+		conn.mu.Unlock()
+	}()
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
@@ -1100,28 +1140,49 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil || capture != nil {
-		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-			if len(authCtx.PartialSuccessMethods) > 0 {
-				capture.markPartialSuccess()
-			}
-			if authentication.RequirePublicKey {
-				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
-					return method, err
-				}
-			}
-			return interactive.next(authCtx)
+	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
+	// The callback runs once the server has answered the "none" request, before
+	// every method after it. The bound has ended before then, when the "none"
+	// request was sent (boundSocket.Write); stop here only learns whether it
+	// ran out first. (nil, nil) keeps x/crypto's own choice from Auth.
+	clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+		if deadline.stop() {
+			return nil, ErrHandshakeTimeout
 		}
+		if !chooses {
+			return nil, nil
+		}
+		if len(authCtx.PartialSuccessMethods) > 0 {
+			capture.markPartialSuccess()
+		}
+		if authentication.RequirePublicKey {
+			if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+				return method, err
+			}
+		}
+		return interactive.next(authCtx)
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
-	// blocked on the network or on a prompt.
-	stop := context.AfterFunc(conn.ctx, func() { socket.Close() })
+	// blocked on the network or on a prompt. Through a jump host that socket
+	// is a channel on a path that may be stalled, so the route goes first.
+	stop := context.AfterFunc(conn.ctx, func() { conn.abandonHandshake(handshakeSocket) })
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
+	// A bound that expired just as the "none" request went out has already
+	// closed the route, even if the server then let "none" in: the client
+	// would be dead on arrival.
+	timedOut := deadline.stop()
+	if err == nil && timedOut {
+		sshConn.Close()
+		err = ErrHandshakeTimeout
+	}
 	if err != nil {
 		socket.Close()
+		if timedOut {
+			return nil, "", fmt.Errorf("%w: no SSH answer from %s within %s", ErrHandshakeTimeout, address, conn.config.DialTimeout)
+		}
 		return nil, "", conn.explain(err)
 	}
 	if capture != nil {
