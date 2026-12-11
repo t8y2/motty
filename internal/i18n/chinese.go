@@ -2263,7 +2263,7 @@ var chineseTools = ToolsMessages{
 	SnippetShortcutNone:       "设置快捷键",
 	SnippetShortcutRecording:  "请按下按键…",
 	SnippetShortcutClear:      "清除",
-	SnippetShortcutInvalid:    "请使用带 Control、Alt 或 Command 的字母、数字或标点；单独的字符会顶替终端输入。",
+	SnippetShortcutInvalid:    "请使用带 Control、Alt 或 Command 的字母、数字或标点，或 F1～F12；单独的字符会顶替终端输入。",
 	SnippetShortcutWarn:       "终端也会读到这个按键。终端页面显示时，快捷命令会截走它，终端程序收不到。",
 	SnippetErrorName:          "请给快捷命令起个名字。",
 	SnippetErrorCommand:       "请输入要发送的命令。",

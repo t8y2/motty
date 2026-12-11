@@ -250,13 +250,20 @@ func labelFor(action shortcutAction, chord keymap.Chord) string {
 	return chordLabel(chord)
 }
 
-// validForSnippet is Valid with one more rule: a snippet shortcut needs a
+// validForSnippet is Valid with one more rule: a character shortcut needs a
 // modifier, because a bare character would replace typing in the terminal.
-// Control, Alt and Command all qualify. Which of those keys a shell also reads
-// is the user's call: the editor warns when the chord is one the terminal would
-// otherwise receive, rather than refusing it.
+// Control, Alt and Command all qualify. A function key is allowed on its own or
+// with a modifier, since it carries no text. Which of those keys a shell also
+// reads is the user's call: the editor warns when the chord is one the terminal
+// would otherwise receive, rather than refusing it.
 func validForSnippet(chord keymap.Chord) bool {
-	return chord.Valid() && chord.Key == gfx.KeyUnknown &&
+	if !chord.Valid() {
+		return false
+	}
+	if chord.Key >= gfx.KeyF1 && chord.Key <= gfx.KeyF12 {
+		return true
+	}
+	return chord.Key == gfx.KeyUnknown &&
 		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) != 0
 }
 
@@ -928,6 +935,18 @@ func (state *State) keyShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		return state.captureShortcut(event, chord), true
+	}
+	// The snippet editor records a named key here because only printable keys
+	// reach Shortcut: a function key arrives as a named key through OnKey, so
+	// this is where its press is taken and, on release, swallowed.
+	if state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.capturing {
+		if event.Key == gfx.KeyEscape && event.Modifiers == 0 {
+			return gfx.EventResult{}, false
+		}
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
+		return state.captureInlineSnippetShortcut(event, chord, ok), true
 	}
 	if state.tabDrag.active {
 		return gfx.EventResult{}, false
