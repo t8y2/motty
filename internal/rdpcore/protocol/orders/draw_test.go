@@ -403,20 +403,18 @@ func TestRenderFastGlyphInline(t *testing.T) {
 		X: 0, Y: 8,
 	}
 
-	// Build varData: glyph index 42, then inline glyph 4x4 pixels
-	var varData [20]byte
-	varData[0] = 42                                       // glyph index
-	binary.LittleEndian.PutUint16(varData[1:], uint16(0)) // x offset
-	binary.LittleEndian.PutUint16(varData[3:], uint16(0)) // y offset
-	binary.LittleEndian.PutUint16(varData[5:], 4)         // cx
-	binary.LittleEndian.PutUint16(varData[7:], 4)         // cy
-	// 4px wide = 1 byte/row, 4 rows = 4 bytes of bitmap
-	varData[9] = 0xF0  // row 0: 4 pixels set
-	varData[10] = 0xF0 // row 1
-	varData[11] = 0xF0 // row 2
-	varData[12] = 0xF0 // row 3
-	s.VarLen = 13
-	copy(s.VarBytes[:], varData[:13])
+	// GLYPH_DATA_V2: glyph index 42, then x=0, y=0, cx=4, cy=4. The FastGlyph
+	// order encodes these with "2-byte" variable fields, so a small value takes
+	// a single byte each. The remaining bytes are the 4x4 1bpp bitmap.
+	s.VarLen = 9
+	copy(s.VarBytes[:], []byte{
+		42,                     // glyph index
+		0x00,                   // x = 0 (signed, one byte)
+		0x00,                   // y = 0 (signed, one byte)
+		0x04,                   // cx = 4 (unsigned, one byte)
+		0x04,                   // cy = 4 (unsigned, one byte)
+		0xF0, 0xF0, 0xF0, 0xF0, // 4 rows, 1 byte each
+	})
 
 	pixels, x, y, w, h, _ := RenderFastGlyph(nil, s, &cache, 24, nil)
 	if pixels == nil {
@@ -426,12 +424,49 @@ func TestRenderFastGlyphInline(t *testing.T) {
 		t.Errorf("rect = (%d,%d,%d,%d), want (0,0,8,8)", x, y, w, h)
 	}
 
-	// Verify glyph was cached
 	g := cache.Get(0, 42)
 	if g == nil {
 		t.Fatal("glyph not cached")
 	}
 	if g.CX != 4 || g.CY != 4 {
 		t.Errorf("cached glyph size = (%d,%d), want (4,4)", g.CX, g.CY)
+	}
+	if len(g.Data) != 4 || g.Data[0] != 0xF0 {
+		t.Errorf("cached glyph data = %v, want four 0xF0 bytes", g.Data)
+	}
+}
+
+func TestParseGlyphDataV2TwoByteFields(t *testing.T) {
+	// x=0 (one byte), y=-10 (signed: 0x40|10 = 0x4A), cx=200 (two bytes
+	// 0x80,0xC8), cy=1 (one byte), then the 25-byte bitmap for a 200x1 cell.
+	data := []byte{
+		0x00,       // x = 0
+		0x4A,       // y = -10
+		0x80, 0xC8, // cx = 200
+		0x01, // cy = 1
+	}
+	data = append(data, make([]byte, (200+7)/8)...)
+
+	g, ok := parseGlyphDataV2(data)
+	if !ok {
+		t.Fatal("parseGlyphDataV2 rejected a valid two-byte cx")
+	}
+	if g.X != 0 || g.Y != -10 {
+		t.Errorf("origin = (%d,%d), want (0,-10)", g.X, g.Y)
+	}
+	if g.CX != 200 || g.CY != 1 {
+		t.Errorf("cell = (%d,%d), want (200,1)", g.CX, g.CY)
+	}
+	if len(g.Data) != 25 {
+		t.Errorf("bitmap length = %d, want 25", len(g.Data))
+	}
+}
+
+func TestParseGlyphDataV2RejectsShortBitmap(t *testing.T) {
+	// cx=4, cy=4 needs 4 bitmap bytes; providing three must be rejected rather
+	// than caching a truncated glyph.
+	data := []byte{0x00, 0x00, 0x04, 0x04, 0xF0, 0xF0, 0xF0}
+	if _, ok := parseGlyphDataV2(data); ok {
+		t.Fatal("parseGlyphDataV2 accepted a truncated bitmap")
 	}
 }

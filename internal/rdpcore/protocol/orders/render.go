@@ -375,21 +375,12 @@ func RenderFastGlyphFB(fb []byte, fbW, fbH int, s *FastIndexState, cache *GlyphC
 
 	glyphIdx := varData[0]
 
-	// If inline glyph data present (varLen > 1), cache it
+	// If inline glyph data present (varLen > 1), cache it. The FastGlyph order
+	// carries GLYPH_DATA_V2 (variable x/y/cx/cy), not the fixed 16-bit
+	// GLYPH_DATA of Cache Glyph Rev 1.
 	if len(varData) > 1 {
-		gd := varData[1:]
-		if len(gd) >= 8 {
-			g := CachedGlyph{
-				X:  int16(binary.LittleEndian.Uint16(gd[0:])),
-				Y:  int16(binary.LittleEndian.Uint16(gd[2:])),
-				CX: binary.LittleEndian.Uint16(gd[4:]),
-				CY: binary.LittleEndian.Uint16(gd[6:]),
-			}
-			bitmapLen := int((g.CX+7)/8) * int(g.CY)
-			if len(gd) >= 8+bitmapLen {
-				g.Data = gd[8 : 8+bitmapLen]
-				cache.Set(cacheID, glyphIdx, &g)
-			}
+		if g, ok := parseGlyphDataV2(varData[1:]); ok {
+			cache.Set(cacheID, glyphIdx, &g)
 		}
 	}
 
