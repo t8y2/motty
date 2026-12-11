@@ -989,10 +989,17 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 // server (the letter arrives alone), so the mask is a whole press and release
 // of its own, and the chord is sent once Meta is gone. Meta is dropped from
 // view.held, so the later physical release is ignored.
+//
+// Shift comes from a key the user holds, which the remote already has down, and
+// it is left there for the physical release to lift. Tapping it would lift it
+// on the remote while it is still held here, and a Shift+click or Shift+arrow
+// before the key goes up would arrive without its Shift. It is tapped only
+// where the remote does not have it, as when Shift went down before the
+// desktop took the keyboard.
 func (view *desktopView) remoteControlChord(r rune, shift bool) {
 	letter := desktop.KeyEvent{Rune: r}
 	mods := []desktop.Key{desktop.KeyControl}
-	if shift {
+	if shift && !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyShift}, -1) {
 		mods = append(mods, desktop.KeyShift)
 	}
 	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {

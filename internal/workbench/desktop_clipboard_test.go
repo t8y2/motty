@@ -719,7 +719,9 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 
 // Command+Shift+Z is the Mac's redo, and reaches an RDP desktop as its
 // Ctrl+Shift+Z. Whichever of Command and Shift went down first, what arrives is
-// the same: the mask of the Meta release, then the chord with Shift held.
+// the same: the mask of the Meta release, then the chord over the Shift the
+// user's own key keeps down there. Shift is not tapped with the chord: the key
+// is still held here, and its release is what lifts it there.
 func TestMacOSCommandShiftZInRDPTranslateToControlShiftZ(t *testing.T) {
 	savedPrimary := primaryModifier
 	primaryModifier = gfx.ModifierMeta
@@ -730,10 +732,8 @@ func TestMacOSCommandShiftZInRDPTranslateToControlShiftZ(t *testing.T) {
 		{Key: desktop.KeyMeta, Down: false},
 		{Key: desktop.KeyControl, Down: false},
 		{Key: desktop.KeyControl, Down: true},
-		{Key: desktop.KeyShift, Down: true},
 		{Rune: 'z', Down: true},
 		{Rune: 'z', Down: false},
-		{Key: desktop.KeyShift, Down: false},
 		{Key: desktop.KeyControl, Down: false},
 	}
 	for _, tc := range []struct {
@@ -787,6 +787,26 @@ func TestMacOSCommandShiftZInRDPTranslateToControlShiftZ(t *testing.T) {
 				t.Fatalf("after Shift and Command go up keys = %+v, want %+v", remote.keys, want)
 			}
 		})
+	}
+
+	// A Shift the remote does not hold, as one that went down before the
+	// desktop took the keyboard, is tapped with the chord.
+	aloneRemote := newFileDesktop()
+	aloneState, _ := fileDesktopState(t, aloneRemote, true, Options{})
+	alonePress := gfx.KeyEvent{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Text: "z", Target: aloneState.activeTerminalFocusHit()}
+	if res := aloneState.Shortcut(alonePress); !res.Handled {
+		t.Fatalf("Command+Shift+Z without Shift held on the remote not handled: %+v", res)
+	}
+	wantTap := []desktop.KeyEvent{
+		{Key: desktop.KeyControl, Down: true},
+		{Key: desktop.KeyShift, Down: true},
+		{Rune: 'z', Down: true},
+		{Rune: 'z', Down: false},
+		{Key: desktop.KeyShift, Down: false},
+		{Key: desktop.KeyControl, Down: false},
+	}
+	if !slices.Equal(aloneRemote.keys, wantTap) {
+		t.Fatalf("Command+Shift+Z without Shift held on the remote = %+v, want %+v", aloneRemote.keys, wantTap)
 	}
 
 	// Shift is kept for Z alone. Command+Shift+N, a new folder on Windows, is
