@@ -286,7 +286,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 			fake.mu.Lock()
 			fake.runCommand = server.run
 			fake.mu.Unlock()
-			host := &sftpNativeHost{scale: scale}
+			host := &queuedSFTPHost{sftpNativeHost: &sftpNativeHost{scale: scale}}
 			app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
 			t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 			// The window's work comes back through the application's delivery,
@@ -295,9 +295,18 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 				useTestApplication(state, application)
 				state.Click(hitContainerToolsOpen)
 				w, view := state.remoteWindows[0], host.windows[0].view
+				// The refresh posts its results from its own goroutine; they are
+				// applied here, as the application's loop applies them, not on
+				// that goroutine while this one reads the window.
+				pump := func() {
+					host.drain()
+					if err := view.Driver().Pump(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				deadline := time.Now().Add(3 * time.Second)
 				for w.ui.remote.loading && time.Now().Before(deadline) {
-					view.Driver().Pump()
+					pump()
 					time.Sleep(time.Millisecond)
 				}
 				if w.ui.remote.loading {
@@ -310,7 +319,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 							t.Fatal(err)
 						}
 						w.window.Invalidate()
-						view.Driver().Pump()
+						pump()
 						var canvas gfx.Canvas
 						canvas.SetPixelScale(float32(scale))
 						w.paint(&canvas, size)
@@ -380,13 +389,13 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 					t.Helper()
 					deadline := time.Now().Add(3 * time.Second)
 					for w.ui.remote.loading && time.Now().Before(deadline) {
-						view.Driver().Pump()
+						pump()
 						time.Sleep(time.Millisecond)
 					}
 					if w.ui.remote.loading {
 						t.Fatal("refresh did not settle")
 					}
-					view.Driver().Pump()
+					pump()
 				}
 				selectRemoteToolsWindowRow(w, 0)
 				selected := w.ui.remote.selected
@@ -429,7 +438,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 				if err := view.Driver().Advance(5 * time.Second); err != nil {
 					t.Fatal(err)
 				}
-				view.Driver().Pump()
+				pump()
 				settle()
 				if server.ranPart("docker ps") != before+1 {
 					t.Fatal("timer animation frames did not trigger exactly one refresh")
@@ -441,7 +450,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 					state.setLanguage(i18n.Chinese)
 					view.Resize(1100, 780)
 					w.window.Invalidate()
-					view.Driver().Pump()
+					pump()
 					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-tools-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
 						t.Fatal(err)
 					}
@@ -464,7 +473,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 					}
 					state.setAppearance(appearanceLight)
 					w.window.Invalidate()
-					view.Driver().Pump()
+					pump()
 					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-docker-empty-light-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
 						t.Fatal(err)
 					}

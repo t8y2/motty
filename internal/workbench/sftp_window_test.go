@@ -1031,6 +1031,39 @@ func (h *sftpNativeHost) Post(fn func()) {
 	}
 }
 
+// queuedSFTPHost is an sftpNativeHost whose posted work waits for the test's
+// goroutine to drain it, as the application's loop runs it on the UI thread.
+// A test whose state posts its updates through the application's delivery
+// needs it: run at once, the work lands on the goroutine that posted it while
+// the test reads the same state.
+type queuedSFTPHost struct {
+	*sftpNativeHost
+	mu     sync.Mutex
+	posted []func()
+}
+
+func (h *queuedSFTPHost) Post(fn func()) {
+	if fn != nil {
+		h.mu.Lock()
+		h.posted = append(h.posted, fn)
+		h.mu.Unlock()
+	}
+}
+
+func (h *queuedSFTPHost) drain() {
+	for {
+		h.mu.Lock()
+		if len(h.posted) == 0 {
+			h.mu.Unlock()
+			return
+		}
+		fn := h.posted[0]
+		h.posted = h.posted[1:]
+		h.mu.Unlock()
+		fn()
+	}
+}
+
 // snapshotMenuHit is the painted row of an open page menu named label.
 func snapshotMenuHit(view *headless.Session, label string) (gfx.Hit, bool) {
 	if label == "" {
