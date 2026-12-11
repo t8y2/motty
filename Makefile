@@ -38,7 +38,7 @@ RACE_PACKAGES = \
 	./internal/x11fwd
 
 # How CI divides the list above. The workbench suite is half of the runtime and
-# is sliced by test name into four shards; the heaviest remaining packages get a
+# is sliced by test name into five shards; the heaviest remaining packages get a
 # job of their own.
 RACE_WORKBENCH = ./internal/workbench
 RACE_HEAVY = \
