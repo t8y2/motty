@@ -490,55 +490,53 @@ func (state *State) snippetGroupCount(name string) int {
 
 // declareSnippetGroupsDialog lists the groups with the two things a page cannot
 // do from the tree alone: edit one (its name and color), and delete one.
-func (state *State) declareSnippetGroupsDialog(c ui.C) {
+func (state *State) declareSnippetGroupsDialog() {
 	manager, form, m := &state.snippetGroups, &state.snippets, state.messages.Tools
 	count := len(form.groups)
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	body := float32(max(1, min(count, 7))) * 56
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 560, m.SnippetGroupsDescription, body)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, m.SnippetGroupsDescription, body)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SnippetGroupsManage, Description: m.SnippetGroupsDescription,
 		Width: 560, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitSnippetGroupsClose, InitialFocusID: hitSnippetGroupsDone,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Children(func() {
-			list := ui.Scroll(c).FillWidth().Grow(1).Basis(0).PadSides(0, 12, 0, 0).
+		ui.Column().Fill().Children(func() {
+			list := ui.Scroll().FillWidth().Grow(1).Basis(0).PadSides(0, 12, 0, 0).
 				AlwaysScrollbars().ScrollbarSize(10).Label(m.SnippetGroupsTitle)
 			list.Children(func() {
 				if count == 0 {
-					ui.Text(c, m.SnippetGroupEmpty).FontSize(metrics.FontSizeM).Color(state.pal.muted).Margin(16)
+					ui.Text(m.SnippetGroupEmpty).FontSize(metrics.FontSizeM).Color(state.pal.muted).Margin(16)
 					return
 				}
 				for index := range count {
-					state.declareSnippetGroupManagerRow(c, index)
+					state.declareSnippetGroupManagerRow(index)
 				}
 			})
 			list.DrawOver(func(d *ui.DrawContext) { manager.bounds = d.Rect })
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSnippetGroupsDone, Label: m.SnippetGroupsClose, Variant: components.ButtonSecondary},
-		)
+		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetGroupsDone, Label: m.SnippetGroupsClose, Variant: components.ButtonSecondary})
 	})
 }
 
 // declareSnippetGroupManagerRow is one group in the manager: its name, how many
 // commands it holds, and the two actions.
-func (state *State) declareSnippetGroupManagerRow(c ui.C, index int) {
+func (state *State) declareSnippetGroupManagerRow(index int) {
 	form, m := &state.snippets, state.messages.Tools
 	group := form.groups[index]
 	padLeft := float32(10 + min(int(snippetGroupDepth(group)), 6)*16)
-	ui.Row(c).FillWidth().Height(56).Shrink(0).Items(ui.Center).Gap(12).PadSides(0, 14, 0, padLeft).Children(func() {
-		ui.Icon(c, lucideIcons[iconFolderOpen]).Size(16, 16).Color(state.snippetGroupInk(group)).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-			ui.Text(c, group).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).MaxLines(1).Ellipsis()
-			ui.Text(c, fmt.Sprintf(m.SnippetGroupCountFmt, state.snippetGroupCount(group))).
+	ui.Row().FillWidth().Height(56).Shrink(0).Items(ui.Center).Gap(12).PadSides(0, 14, 0, padLeft).Children(func() {
+		ui.Icon(lucideIcons[iconFolderOpen]).Size(16, 16).Color(state.snippetGroupInk(group)).Shrink(0)
+		ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
+			ui.Text(group).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).MaxLines(1).Ellipsis()
+			ui.Text(fmt.Sprintf(m.SnippetGroupCountFmt, state.snippetGroupCount(group))).
 				FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
 		})
-		state.declareIconButton(c, hitSnippetGroupRenameList.At(index), iconPencil, m.SnippetGroupEdit+": "+group, false, iconButtonQuiet).Size(32, 32)
-		state.declareIconButton(c, hitSnippetGroupDeleteList.At(index), iconTrash, m.SnippetGroupDelete+": "+group, false, iconButtonQuiet).Size(32, 32)
+		state.declareIconButton(hitSnippetGroupRenameList.At(index), iconPencil, m.SnippetGroupEdit+": "+group, false, iconButtonQuiet).Size(32, 32)
+		state.declareIconButton(hitSnippetGroupDeleteList.At(index), iconTrash, m.SnippetGroupDelete+": "+group, false, iconButtonQuiet).Size(32, 32)
 	})
 }
 
@@ -546,21 +544,21 @@ func (state *State) declareSnippetGroupManagerRow(c ui.C, index int) {
 // palette's swatches and the picker that stages a custom color. It is the row
 // the connection editor has, over the same palette, so a group is colored the
 // way a host is.
-func (state *State) declareSnippetGroupColor(c ui.C) {
+func (state *State) declareSnippetGroupColor() {
 	form, m := &state.snippetGroups, state.messages
 	labels := [...]string{m.ColorGreen, m.ColorYellow, m.ColorOrange, m.ColorRed, m.ColorBlue, m.ColorPurple}
 	palette := hostColors[1:]
-	ui.FormField(c, &form.colorField, m.FieldColor).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-		ui.Row(c).Fill().Items(ui.Center).Gap(3).Children(func() {
+	ui.FormField(&form.colorField, m.FieldColor).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+		ui.Row().Fill().Items(ui.Center).Gap(3).Children(func() {
 			for index, color := range palette {
-				swatch := ui.ColorSwatch(c, hostAccent(color), strings.EqualFold(form.color, color), labels[index]).
+				swatch := ui.ColorSwatch(hostAccent(color), strings.EqualFold(form.color, color), labels[index]).
 					Hit(hitSnippetGroupColors.At(index), labels[index]).Size(32, 32)
 				if swatch.Clicked() {
 					form.color = color
 					form.colorValue = hostAccent(color)
 				}
 			}
-			ui.ColorPicker(c, &form.colorPicker, &form.colorValue, m.FieldColor).RoundTrigger().TriggerIcon(&icons.Pipette).
+			ui.ColorPicker(&form.colorPicker, &form.colorValue, m.FieldColor).RoundTrigger().TriggerIcon(&icons.Pipette).
 				NoColor(hostAccent(form.color).Alpha == 0).
 				PanelLabels(components.ColorPickerLabels{
 					Color: m.ColorPickerChoose, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue,
@@ -597,7 +595,7 @@ func (state *State) snippetGroupBreadcrumb(path string) string {
 // above the Group name input; editing shows the read-only parent breadcrumb
 // when inside a parent group, edits only the leaf group name, and sets the color
 // its folder is painted with.
-func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
+func (state *State) declareSnippetGroupRenameDialog() {
 	manager, form, m, pal := &state.snippetGroups, &state.snippets, state.messages.Tools, state.pal
 	title, saveLabel := m.SnippetGroupEditTitle, state.messages.HostGroupActions.Save
 	if manager.creating {
@@ -610,59 +608,59 @@ func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
 	}
 	showParentSelect := manager.creating
 	showParentReadOnly := !manager.creating && manager.parent != ""
-	colorHeight := dialogRowHeight(c.Theme()) + 10
+	colorHeight := dialogRowHeight(ui.PageTheme()) + 10
 	var bodyHeight float32 = 90 + colorHeight
 	if showParentSelect {
 		bodyHeight = 166 + colorHeight
 	} else if showParentReadOnly {
 		bodyHeight = 162 + colorHeight
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, "", bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitSnippetGroupRenameClose, InitialFocusID: hitSnippetGroupRenameField,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Gap(10).Children(func() {
+		ui.Column().Fill().Gap(10).Children(func() {
 			if showParentSelect {
 				choices := manager.parentChoices[:0]
 				choices = append(choices, "")
 				choices = append(choices, form.groups...)
 				manager.parentChoices = choices
-				ui.FormField(c, &manager.parentField, m.SnippetGroupParentField).FillWidth().Height(66).Children(func() {
-					ui.Select(c, &manager.parent, manager.parentChoices, state.snippetGroupBreadcrumb).
+				ui.FormField(&manager.parentField, m.SnippetGroupParentField).FillWidth().Height(66).Children(func() {
+					ui.Select(&manager.parent, manager.parentChoices, state.snippetGroupBreadcrumb).
 						Label(m.SnippetGroupParentField).FillWidth().Height(36)
 				})
 			} else if showParentReadOnly {
 				segments := strings.Split(manager.parent, "/")
-				ui.Column(c).FillWidth().Height(62).Gap(6).Children(func() {
-					ui.Text(c, m.SnippetGroupParentField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
-					ui.Row(c).FillWidth().Height(34).PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).
+				ui.Column().FillWidth().Height(62).Gap(6).Children(func() {
+					ui.Text(m.SnippetGroupParentField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+					ui.Row().FillWidth().Height(34).PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).
 						Background(pal.surfaceSoft).Border(1, pal.line).Radius(radius.control).Children(func() {
-						ui.Icon(c, icons.FolderSolid).Size(14, 14).Color(pal.muted).Shrink(0)
+						ui.Icon(icons.FolderSolid).Size(14, 14).Color(pal.muted).Shrink(0)
 						for idx, seg := range segments {
 							if idx > 0 {
-								ui.Icon(c, lucideIcons[iconChevronRight]).Size(12, 12).Color(pal.faint).Shrink(0)
+								ui.Icon(lucideIcons[iconChevronRight]).Size(12, 12).Color(pal.faint).Shrink(0)
 							}
-							ui.Text(c, seg).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis()
+							ui.Text(seg).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis()
 						}
 					})
 				})
 			}
-			manager.field.declare(c, state, &manager.editor, dialogFieldSpec{
+			manager.field.declare(state, &manager.editor, dialogFieldSpec{
 				ID: hitSnippetGroupRenameField, Label: m.SnippetGroupRenameField,
 				Placeholder: m.SnippetGroupNameHint, Error: manager.error, Height: 90,
 			})
-			state.declareSnippetGroupColor(c)
+			state.declareSnippetGroupColor()
 		})
 	})
 	dialog.Footer(func() {
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameCancel) })
 		}
-		if dialogButton(c, saveLabel, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameSubmit) })
+		if dialogButton(saveLabel, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameSubmit) })
 		}
 	})
 }
@@ -670,32 +668,31 @@ func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
 // declareSnippetGroupDeleteDialog asks before deleting a group, letting the
 // user choose whether to keep its commands ungrouped (default) or delete them
 // together with the group.
-func (state *State) declareSnippetGroupDeleteDialog(c ui.C) {
+func (state *State) declareSnippetGroupDeleteDialog() {
 	manager, m := &state.snippetGroups, state.messages.Tools
 	count := state.snippetGroupCount(manager.target)
 	description := fmt.Sprintf(m.SnippetGroupDeleteBodyFmt, manager.target, count)
 	if manager.deleteSnippets {
 		description = fmt.Sprintf(m.SnippetGroupPurgeBodyFmt, manager.target, count)
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, groupDeleteChoiceRows)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, groupDeleteChoiceRows)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SnippetGroupDeleteTitle, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSnippetGroupDeleteDismiss, CloseID: hitSnippetGroupDeleteClose,
 		InitialFocusID: hitSnippetGroupDeleteKeep,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Children(func() {
-			ui.RadioGroup(c).Fill().Children(func() {
-				ui.Radio(c, &manager.deleteSnippets, false, m.SnippetGroupDeleteKeep, ui.WithID(hitSnippetGroupDeleteKeep)).Grow(1)
-				ui.Radio(c, &manager.deleteSnippets, true, m.SnippetGroupDeletePurge, ui.WithID(hitSnippetGroupDeletePurge)).Grow(1)
+		ui.Column().Fill().Children(func() {
+			ui.RadioGroup().Fill().Children(func() {
+				ui.Radio(&manager.deleteSnippets, false, m.SnippetGroupDeleteKeep, ui.WithID(hitSnippetGroupDeleteKeep)).Grow(1)
+				ui.Radio(&manager.deleteSnippets, true, m.SnippetGroupDeletePurge, ui.WithID(hitSnippetGroupDeletePurge)).Grow(1)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSnippetGroupDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetGroupDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSnippetGroupDeleteConfirm, Label: m.SnippetGroupDeleteConfirm, Variant: components.ButtonDestructive},
 		)
 	})
@@ -757,12 +754,12 @@ func (state *State) snippetMoveGroupLabel(path string) string {
 
 // declareSnippetMoveGroupDialog lets the user move a snippet to another group
 // or to root (ungrouped) using a native Select control with keyboard navigation.
-func (state *State) declareSnippetMoveGroupDialog(c ui.C) {
+func (state *State) declareSnippetMoveGroupDialog() {
 	form, m := &state.snippets, state.messages.Tools
 	modal := &form.moveModal
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", 76)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, "", 76)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SnippetMoveGroupTitle,
 		Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSnippetMoveGroupDismiss, CloseID: hitSnippetMoveGroupClose,
@@ -773,16 +770,15 @@ func (state *State) declareSnippetMoveGroupDialog(c ui.C) {
 		choices = append(choices, "")
 		choices = append(choices, form.groups...)
 		modal.choices = choices
-		ui.Column(c).Fill().Children(func() {
-			ui.FormField(c, &modal.targetField, m.SnippetMoveGroupField).FillWidth().Height(66).Children(func() {
-				ui.Select(c, &modal.targetGroup, modal.choices, state.snippetMoveGroupLabel).
+		ui.Column().Fill().Children(func() {
+			ui.FormField(&modal.targetField, m.SnippetMoveGroupField).FillWidth().Height(66).Children(func() {
+				ui.Select(&modal.targetGroup, modal.choices, state.snippetMoveGroupLabel).
 					Label(m.SnippetMoveGroupField).FillWidth().Height(36)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSnippetMoveGroupCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetMoveGroupCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSnippetMoveGroupConfirm, Label: m.SnippetMoveGroupConfirm, Variant: components.ButtonDefault},
 		)
 	})

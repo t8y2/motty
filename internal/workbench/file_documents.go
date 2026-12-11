@@ -16,6 +16,7 @@ import (
 	"github.com/vivaui/viva/document"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/filecontent"
 	"motty/internal/sftpclient"
 )
@@ -790,7 +791,7 @@ func (d *fileDocument) comparisonConfig() app.Config {
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
 	}
-	config := ui.Configure(d.comparisonPage(), base)
+	config := desktop.Configure(d.comparisonPage(), base)
 	config.Paint = base.Paint
 	return config
 }
@@ -1143,7 +1144,7 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
 	base := app.Config{Title: d.name + " — " + d.source, Icon: AppIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
-	config := ui.Configure(d.windowPage(), base)
+	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config
 }

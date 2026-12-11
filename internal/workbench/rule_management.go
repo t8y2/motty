@@ -121,7 +121,7 @@ func (state *State) clickRuleManager(id gfx.ID) {
 	}
 }
 
-func (state *State) declareRuleManager(c ui.C) {
+func (state *State) declareRuleManager() {
 	manager, m := &state.ruleManager, state.messages.RuleManagement
 	count := state.ruleManagerCount()
 	highlights := manager.kind == ruleDeleteHighlight
@@ -139,47 +139,47 @@ func (state *State) declareRuleManager(c ui.C) {
 		rows.Reorder = state.moveHighlightRules
 		rows.Handle = hitRuleManagerHandles
 	}
-	viewport := dialogViewport(c)
-	height := min(float32(640), dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 760, "", 44+float32(max(1, min(count, 7)))*68))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := min(float32(640), dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 760, "", 44+float32(max(1, min(count, 7)))*68))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 760, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitRuleManagerClose, InitialFocusID: hitRuleManagerClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Gap(12).Children(func() {
-			ui.Row(c).FillWidth().Height(32).Items(ui.Center).Gap(12).Children(func() {
+		ui.Column().Fill().Gap(12).Children(func() {
+			ui.Row().FillWidth().Height(32).Items(ui.Center).Gap(12).Children(func() {
 				selectable := state.ruleSelectableCount()
 				all := selectable > 0 && len(manager.selected) == selectable
 				label := m.SelectAll
 				if all {
 					label = m.ClearSelection
 				}
-				side := components.CheckboxExtent(*c.Theme())
-				checkbox := ui.Slot(c).Size(22, 24).Shrink(0)
+				side := components.CheckboxExtent(*ui.PageTheme())
+				checkbox := ui.Slot().Size(22, 24).Shrink(0)
 				if highlights {
 					checkbox.MarginLeft(42) // over the rows' checkboxes, past their handles
 				}
 				checkbox.Children(func() {
 					// The page control binds a copy: the dialog's dispatcher owns the
 					// real selection, as the component did.
-					box := ui.Checkbox(c, &all, "").Absolute().Left(0).Top(0).Size(side, side).Hit(hitRuleManagerAll, label)
+					box := ui.Checkbox(&all, "").Absolute().Left(0).Top(0).Size(side, side).Hit(hitRuleManagerAll, label)
 					if selectable == 0 {
 						box.Disabled(true)
 					}
 				})
-				ui.Text(c, fmt.Sprintf(m.CountFmt, count)).FontSize(metrics.FontSizeM).Color(state.pal.text)
-				ui.Spacer(c).Grow(1)
-				ui.Text(c, fmt.Sprintf(m.SelectedFmt, len(manager.selected))).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+				ui.Text(fmt.Sprintf(m.CountFmt, count)).FontSize(metrics.FontSizeM).Color(state.pal.text)
+				ui.Spacer().Grow(1)
+				ui.Text(fmt.Sprintf(m.SelectedFmt, len(manager.selected))).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 			})
 			if count == 0 {
-				ui.Text(c, m.Empty).FontSize(metrics.FontSizeM).Color(state.pal.muted).Margin(16)
+				ui.Text(m.Empty).FontSize(metrics.FontSizeM).Color(state.pal.muted).Margin(16)
 				return
 			}
 			// The list draws its own drag over its rows, so where it lies (for the
 			// wheel) is read from the area around it.
-			area := ui.Column(c).FillWidth().Grow(1).Basis(0)
+			area := ui.Column().FillWidth().Grow(1).Basis(0)
 			area.Children(func() {
-				list := ui.List(c, rows, count, state.declareRuleManagerRow).Fill().PadSides(0, 14, 0, 0).
+				list := ui.List(rows, count, state.declareRuleManagerRow).Fill().PadSides(0, 14, 0, 0).
 					AlwaysScrollbars().ScrollbarSize(10).Label(title)
 				manager.list = list.ScrollState()
 			})
@@ -196,7 +196,7 @@ func (state *State) declareRuleManager(c ui.C) {
 		actions = append(actions,
 			components.ButtonAction{ID: hitRuleManagerAdd, Label: add, Variant: components.ButtonOutline, Disabled: full},
 			components.ButtonAction{ID: hitRuleManagerClose, Label: m.Close, Variant: components.ButtonSecondary})
-		state.dialogActionFooter(c, actions...)
+		state.dialogActionFooter(actions...)
 	})
 }
 
@@ -235,7 +235,7 @@ func (state *State) highlightRuleDetail(rule highlightRule) string {
 }
 
 func (state *State) declareRuleManagerRow(row ui.ListRow) {
-	c, index := row.C, row.Index
+	index := row.Index
 	manager, m := &state.ruleManager, state.messages.Autofill
 	name, detail := state.ruleManagerRowName(index), ""
 	on := true
@@ -262,28 +262,28 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 	}
 	element.Children(func() {
 		if manager.kind == ruleDeleteHighlight {
-			reorderHandle(c, hitRuleManagerHandles.At(index), fmt.Sprintf(state.messages.Tools.HighlightHandleFmt, name), false, 40)
+			reorderHandle(hitRuleManagerHandles.At(index), fmt.Sprintf(state.messages.Tools.HighlightHandleFmt, name), false, 40)
 		}
-		selectBox := ui.Slot(c).Size(22, 24).Shrink(0)
+		selectBox := ui.Slot().Size(22, 24).Shrink(0)
 		if state.ruleSelectable(index) {
 			selectBox.Children(func() {
 				selected := manager.selected[index]
-				side := components.CheckboxExtent(*c.Theme())
-				ui.Checkbox(c, &selected, "").Absolute().Left(0).Top(0).Size(side, side).Hit(hitRuleManagerSelect.At(index), name)
+				side := components.CheckboxExtent(*ui.PageTheme())
+				ui.Checkbox(&selected, "").Absolute().Left(0).Top(0).Size(side, side).Hit(hitRuleManagerSelect.At(index), name)
 			})
 		}
 		if manager.kind == ruleDeleteHighlight {
-			ui.Slot(c).Size(10, 24).Shrink(0).Background(state.ruleColor(state.highlighting.rules[index].Color)).Radius(cornerPx(2))
+			ui.Slot().Size(10, 24).Shrink(0).Background(state.ruleColor(state.highlighting.rules[index].Color)).Radius(cornerPx(2))
 		}
 		textColor := state.pal.text
 		if !on {
 			textColor = state.pal.muted
 		}
-		ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-			ui.Text(c, name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(textColor).MaxLines(1)
-			ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
+		ui.Column().Grow(1).Basis(0).Gap(4).Children(func() {
+			ui.Text(name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(textColor).MaxLines(1)
+			ui.Text(detail).FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
 		})
-		toggle := ui.Slot(c).Size(52, 32).Shrink(0)
+		toggle := ui.Slot().Size(52, 32).Shrink(0)
 		toggle.Children(func() {
 			id, label := hitAutofillToggleList.At(index), m.TurnOn
 			if on {
@@ -296,10 +296,10 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 					label = fmt.Sprintf(state.messages.Tools.HighlightTurnOffFmt, name)
 				}
 			}
-			width, height := components.SwitchExtent(*c.Theme(), false)
-			ui.Switch(c, state.pageFlag(on), "").Absolute().Left(10).Top(7).Size(width, height).Hit(id, label)
+			width, height := components.SwitchExtent(*ui.PageTheme(), false)
+			ui.Switch(state.pageFlag(on), "").Absolute().Left(10).Top(7).Size(width, height).Hit(id, label)
 		})
-		state.declareIconButton(c, hitRuleManagerEdit.At(index), iconPencil, m.Edit+": "+name, false, iconButtonQuiet).Size(32, 32)
+		state.declareIconButton(hitRuleManagerEdit.At(index), iconPencil, m.Edit+": "+name, false, iconButtonQuiet).Size(32, 32)
 	})
 }
 

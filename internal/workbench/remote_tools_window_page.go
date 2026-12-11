@@ -69,88 +69,88 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 // declareWindow is the window's page: its 1:1 prototype titlebar, primary tab
 // bar, secondary search/filter strip, rich table, context-aware footer/batch
 // bar, and modal overlays.
-func (w *remoteToolsWindow) declareWindow(c ui.C) {
+func (w *remoteToolsWindow) declareWindow() {
 	m, pal := w.ui.messages.Tools, w.ui.pal
-	bounds := c.Bounds()
+	bounds := ui.PageBounds()
 	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
-	ui.Column(c).Fill().Background(pal.workspace).Children(func() {
-		w.declarePrototypeTitlebar(c)
-		tab := w.declarePrototypePrimaryToolbar(c)
-		w.declarePrototypeSecondaryBar(c, tab)
-		w.declareTable(c, tab)
-		w.declarePrototypeFooterBar(c, tab)
+	ui.Column().Fill().Background(pal.workspace).Children(func() {
+		w.declarePrototypeTitlebar()
+		tab := w.declarePrototypePrimaryToolbar()
+		w.declarePrototypeSecondaryBar(tab)
+		w.declareTable(tab)
+		w.declarePrototypeFooterBar(tab)
 		// Dialogs are overlays of this page: they take no room in the column.
-		w.declareProcessDetails(c, m)
-		w.declareContainerDetails(c, m)
-		w.ui.declareRemoteDiskUsageDialog(c)
-		w.ui.declareRemoteComposeConfigDialog(c)
-		w.ui.declareRemoteImageHistoryDialog(c)
-		w.declareFormDialog(c)
-		w.declareSudoDialog(c)
+		w.declareProcessDetails(m)
+		w.declareContainerDetails(m)
+		w.ui.declareRemoteDiskUsageDialog()
+		w.ui.declareRemoteComposeConfigDialog()
+		w.ui.declareRemoteImageHistoryDialog()
+		w.declareFormDialog()
+		w.declareSudoDialog()
 	})
 }
 
-func (w *remoteToolsWindow) declareTitlebar(c ui.C) {
-	declareWindowTitlebar(c, w.ui.pal, w.windowTitle(), w.session.Title+" · "+w.session.Address)
+func (w *remoteToolsWindow) declareTitlebar() {
+	declareWindowTitlebar(w.ui.pal, w.windowTitle(), w.session.Title+" · "+w.session.Address)
 }
 
 // declareToolbar declares the mode's primary navigation (pure container tabs in
 // Containers mode; host/container process scope switch in Processes mode),
 // alongside disk cleanup, refresh, auto-refresh, and sudo.
-func (w *remoteToolsWindow) declareToolbar(c ui.C) remoteTab {
+func (w *remoteToolsWindow) declareToolbar() remoteTab {
 	view := &w.ui.remote
 	m := w.ui.messages.Tools
 	tab := view.tab
-	ui.Column(c).Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(remoteToolsToolbarGap) }).Children(func() {
-		ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Gap(8).Children(func() {
+	ui.Column().Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(remoteToolsToolbarGap) }).Children(func() {
+		ui.Row().Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Gap(8).Children(func() {
 			if w.mode == remoteModeProcesses {
 				if view.hasContainerEngine {
-					if ui.Choice(c, &view.processScope, remoteProcessScopeChoices[:], w.ui.remoteProcessScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
+					if ui.Choice(&view.processScope, remoteProcessScopeChoices[:], w.ui.remoteProcessScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
 						view.resetScroll = true
 						w.ui.rebuildRemoteRows()
 					}
 				} else {
-					ui.Text(c, m.RemoteProcessesTitle).FontSize(w.ui.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(w.ui.pal.text)
+					ui.Text(m.RemoteProcessesTitle).FontSize(w.ui.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(w.ui.pal.text)
 				}
 			} else {
-				if ui.Choice(c, &view.tab, containerTabChoices[:], w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+				if ui.Choice(&view.tab, containerTabChoices[:], w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
 					w.ui.applyRemoteTab()
 				}
 			}
 		})
-		ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-			ui.Spacer(c)
+		ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+			ui.Spacer()
 			if w.mode == remoteModeContainers {
-				if ui.Button(c, m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
+				if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 					Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
-					c.After(func() { w.act(hitRemoteDiskUsage) })
+					ui.After(func() { w.act(hitRemoteDiskUsage) })
 				}
 			}
-			w.declareRefreshControls(c)
-			w.declareSudo(c)
+			w.declareRefreshControls()
+			w.declareSudo()
 		})
 	})
 	return tab
 }
 
-func (w *remoteToolsWindow) declareFilterBar(c ui.C, tab remoteTab) {
-	w.ui.declareRemoteFilterBar(c, tab, w.act)
+func (w *remoteToolsWindow) declareFilterBar(tab remoteTab) {
+	w.ui.declareRemoteFilterBar(tab, w.act)
 }
 
-func (w *remoteToolsWindow) declareRefreshControls(c ui.C) {
-	ui.Control(c, w.ui.messages.Tools.RemoteRefresh, &w.refreshHandlers).
+func (w *remoteToolsWindow) declareRefreshControls() {
+	ui.Control(w.ui.messages.Tools.RemoteRefresh, &w.refreshHandlers).
 		Size(36, 30).Shrink(0).Tooltip(w.ui.messages.Tools.RemoteRefresh).Draw(w.refreshDraw)
 	autoLabel := w.ui.remoteAutoAccessibleLabel()
-	auto := ui.Control(c, autoLabel, &w.autoHandlers).
+	auto := ui.Control(autoLabel, &w.autoHandlers).
 		Size(130, 30).Shrink(0).MarginLeft(4).Draw(w.autoDraw)
 	if !w.ui.remote.auto.open {
 		auto.Tooltip(autoLabel)
 	}
-	ui.Menu(c, auto, &w.ui.remote.auto.open, w.ui.declareRemoteAutoMenu)
+	ui.Menu(auto, &w.ui.remote.auto.open, w.ui.declareRemoteAutoMenu)
 }
 
-func (w *remoteToolsWindow) declareSudo(c ui.C) {
+func (w *remoteToolsWindow) declareSudo() {
 	session := &w.session
 	if commandSystem(session) == sshconn.SystemWindows || session.isLocal() {
 		return
@@ -159,8 +159,8 @@ func (w *remoteToolsWindow) declareSudo(c ui.C) {
 	if session.sudoCommands {
 		label = w.ui.messages.SudoCommandsDisable
 	}
-	if ui.Button(c, label).Icon(lucideIcons[iconLock]).IconOnly().Ghost().Shrink(0).Clicked() {
-		c.After(func() { w.act(hitRemoteSudo) })
+	if ui.Button(label).Icon(lucideIcons[iconLock]).IconOnly().Ghost().Shrink(0).Clicked() {
+		ui.After(func() { w.act(hitRemoteSudo) })
 	}
 }
 
@@ -168,25 +168,25 @@ func (w *remoteToolsWindow) declareSudo(c ui.C) {
 // row of sortable cells and the rows are a page List: the list takes the row
 // selection, the wheel and the row's context menu, and paints only the rows on
 // screen.
-func (w *remoteToolsWindow) declareTable(c ui.C, tab remoteTab) {
-	w.menuCtx = c
-	w.ui.declareRemoteToolsTable(c, tab, max(w.ui.viewport.Width-26, 1))
+func (w *remoteToolsWindow) declareTable(tab remoteTab) {
+
+	w.ui.declareRemoteToolsTable(tab, max(w.ui.viewport.Width-26, 1))
 }
 
 // declareActions declares the footer's action buttons, wrapped into as many rows
 // as their labels need.
-func (w *remoteToolsWindow) declareActions(c ui.C) {
+func (w *remoteToolsWindow) declareActions() {
 	actions, count := w.ui.remoteToolActions()
-	ui.CustomLayout(c, &w.footerFlow).FillWidth().MarginTop(remoteToolsFooterMargin).Children(func() {
+	ui.CustomLayout(&w.footerFlow).FillWidth().MarginTop(remoteToolsFooterMargin).Children(func() {
 		for i := 0; i < count; i++ {
 			action := actions[i]
-			button := ui.Button(c, action.Label).Small().Shrink(0)
+			button := ui.Button(action.Label).Small().Shrink(0)
 			button = button.Variant(remoteToolsVariant(action.Variant))
 			if action.Disabled {
 				button = button.Disabled(true)
 			}
 			if button.Clicked() {
-				c.After(func() { w.act(action.ID) })
+				ui.After(func() { w.act(action.ID) })
 			}
 		}
 	})
@@ -265,84 +265,70 @@ func (f *remoteToolsButtonFlow) lineAt(i int) int {
 // declareProcessMenu declares the process context menu: the row the table's
 // control last selected, and the same actions the process buttons offer.
 func (w *remoteToolsWindow) declareProcessMenu(menu *ui.MenuItems) {
-	after := func(fn func()) {
-		if w.menuCtx != nil {
-			w.menuCtx.After(fn)
-			return
-		}
-		fn()
-	}
-	w.ui.declareRemoteProcessMenuItems(menu, after, w.actRow)
+	w.ui.declareRemoteProcessMenuItems(menu, ui.After, w.actRow)
 }
 
 func (w *remoteToolsWindow) declareContainerMenu(menu *ui.MenuItems) {
-	after := func(fn func()) {
-		if w.menuCtx != nil {
-			w.menuCtx.After(fn)
-			return
-		}
-		fn()
-	}
-	w.ui.declareRemoteContainerMenuItems(menu, after, w.actRow)
+	w.ui.declareRemoteContainerMenuItems(menu, ui.After, w.actRow)
 }
 
 // declareProcessDetails declares the open process details as a dialog of the
 // window's page.
-func (w *remoteToolsWindow) declareProcessDetails(c ui.C, m i18n.ToolsMessages) {
-	w.ui.declareRemoteProcessDetailsDialog(c, w.act)
+func (w *remoteToolsWindow) declareProcessDetails(m i18n.ToolsMessages) {
+	w.ui.declareRemoteProcessDetailsDialog(w.act)
 }
 
 // declareContainerDetails declares the open container details as a dialog of
 // the window's page.
-func (w *remoteToolsWindow) declareContainerDetails(c ui.C, m i18n.ToolsMessages) {
-	w.ui.declareRemoteContainerDetailsDialog(c)
+func (w *remoteToolsWindow) declareContainerDetails(m i18n.ToolsMessages) {
+	w.ui.declareRemoteContainerDetailsDialog()
 }
 
 // declareFormDialog declares the open form dialog. Its fields and buttons are
 // page controls; the editors they bind are the form's, which its action reads.
-func (w *remoteToolsWindow) declareFormDialog(c ui.C) {
+func (w *remoteToolsWindow) declareFormDialog() {
 	if w.ui.modal != modalForm {
 		return
 	}
 	form := &w.ui.form
-	bodyHeight := form.bodyHeight(c.Theme()) + w.ui.formProblemHeight(c.Canvas(), form.formProblem())
+	bodyHeight := form.bodyHeight(ui.PageTheme()) + w.ui.formProblemHeight(ui.Canvas(), form.formProblem())
 	initial := hitFormSubmit
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth,
 		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
-			w.ui.declareFormFields(c)
+		ui.Column().Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
+			w.ui.declareFormFields()
 			if form.dialogError != "" {
-				ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-					ui.Paragraph(c, form.dialogError, 0).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
+				ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+					ui.Paragraph(form.dialogError, 0).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(w.ui.pal.danger).LineHeight(formProblemLine).MarginSides(formProblemGap, 0, 0, 0)
 				})
 			} else if form.testNote != "" {
-				ui.Paragraph(c, form.testNote, 0).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
+				ui.Paragraph(form.testNote, 0).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
 					Color(w.ui.pal.success).LineHeight(formProblemLine).MarginSides(formProblemGap, 0, 0, 0)
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, w.ui.messages.Cancel).Secondary().Small().Shrink(0).Clicked() {
-			c.After(func() { w.ui.clickForm(hitFormCancel) })
+		if ui.Button(w.ui.messages.Cancel).Secondary().Small().Shrink(0).Clicked() {
+			ui.After(func() { w.ui.clickForm(hitFormCancel) })
 		}
 		if form.test != nil {
-			if ui.Button(c, w.ui.messages.Tools.SyncTest).Outline().Small().Shrink(0).
+			if ui.Button(w.ui.messages.Tools.SyncTest).Outline().Small().Shrink(0).
 				Disabled(form.testRunning).Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					if message := w.ui.startFormTest(); message != "" {
 						w.ui.form.dialogError = message
 					}
 				})
 			}
 		}
-		submit := ui.Button(c, form.submit).Small().Shrink(0)
+		submit := ui.Button(form.submit).Small().Shrink(0)
 		if form.danger {
 			submit = submit.Destructive()
 		}
@@ -350,19 +336,19 @@ func (w *remoteToolsWindow) declareFormDialog(c ui.C) {
 			submit = submit.AutoFocus()
 		}
 		if submit.Clicked() {
-			c.After(w.ui.submitForm)
+			ui.After(w.ui.submitForm)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(func() { w.ui.clickForm(hitFormCancel) })
+		ui.After(func() { w.ui.clickForm(hitFormCancel) })
 	}
 }
 
 // declareSudoDialog declares the open sudo password dialog. Its field and
 // buttons are page controls; the editor they bind is the one submit reads.
-func (w *remoteToolsWindow) declareSudoDialog(c ui.C) {
+func (w *remoteToolsWindow) declareSudoDialog() {
 	if w.ui.modal != modalSudoSFTP {
 		return
 	}
-	w.ui.declareStyledSudoDialog(c, &w.ui.sudoSFTP)
+	w.ui.declareStyledSudoDialog(&w.ui.sudoSFTP)
 }

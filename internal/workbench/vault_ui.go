@@ -470,28 +470,28 @@ func (state *State) submitVaultUnlock() {
 
 // declareVaultUnlockDialog declares the unlock dialog as a dialog of the
 // workbench page.
-func (state *State) declareVaultUnlockDialog(c ui.C) {
+func (state *State) declareVaultUnlockDialog() {
 	m := state.messages
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, m.VaultConvertDescription, withError(dialogRowHeight(c.Theme())+4, state.secrets.dialogError))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, m.VaultConvertDescription, withError(dialogRowHeight(ui.PageTheme())+4, state.secrets.dialogError))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.VaultUnlockTitle, Description: m.VaultConvertDescription, Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitVaultUnlockDismiss, CloseID: hitVaultUnlockClose, InitialFocusID: hitVaultUnlockField,
 	})
-	dialog.Body(func() { state.declareVaultUnlockBody(c) })
+	dialog.Body(func() { state.declareVaultUnlockBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, m.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
+		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
 		}
-		if dialogButton(c, m.VaultUnlockButton, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
+		if dialogButton(m.VaultUnlockButton, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
 		}
 	})
 }
 
 // declareVaultUnlockBody lays out the unlock dialog: the master password field,
 // painted by paintSecretInput into the slot it reserves, and the error under it.
-func (state *State) declareVaultUnlockBody(c ui.C) {
+func (state *State) declareVaultUnlockBody() {
 	secrets := &state.secrets
 	m := state.messages
 	if !secrets.unlockBound {
@@ -500,9 +500,9 @@ func (state *State) declareVaultUnlockBody(c ui.C) {
 	}
 	secrets.unlockText.Secure = !secrets.unlockShown
 	secrets.unlockText.Invalid = secrets.dialogError != ""
-	ui.Column(c).Fill().PadSides(2, 4, 0, 4).Gap(12).Children(func() {
-		ui.FormField(c, &secrets.unlockForm, m.VaultUnlockLabel).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			box := ui.TextField(c, &secrets.unlockText, m.VaultUnlockLabel, "", ui.WithID(hitVaultUnlockField))
+	ui.Column().Fill().PadSides(2, 4, 0, 4).Gap(12).Children(func() {
+		ui.FormField(&secrets.unlockForm, m.VaultUnlockLabel).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			box := ui.TextField(&secrets.unlockText, m.VaultUnlockLabel, "", ui.WithID(hitVaultUnlockField))
 			icon, label := lucideIcons[iconEye], m.ShowSecret
 			if secrets.unlockShown {
 				icon, label = lucideIcons[iconEyeOff], m.HideSecret
@@ -512,7 +512,7 @@ func (state *State) declareVaultUnlockBody(c ui.C) {
 				secrets.unlockShown = !secrets.unlockShown
 			}
 		})
-		state.problemLineC(c, secrets.dialogError)
+		state.problemLineC(secrets.dialogError)
 	})
 }
 
@@ -569,7 +569,7 @@ func (state *State) clickVaultForget(id gfx.ID) {
 
 // declareVaultForgetDialog declares the forget dialog as a dialog of the
 // workbench page.
-func (state *State) declareVaultForgetDialog(c ui.C) {
+func (state *State) declareVaultForgetDialog() {
 	m := state.messages
 	// The text is wrapped to the body's width: 540 less the dialog's padding.
 	description := m.VaultForgetDescription
@@ -577,19 +577,18 @@ func (state *State) declareVaultForgetDialog(c ui.C) {
 		description += " " + fmt.Sprintf(m.VaultForgetKeysFmt, stored)
 	}
 	var wrapped [5]string
-	lines := c.Canvas().WrapLines(wrapped[:0], description, metrics.FontSizeM, gfx.WeightRegular, 500, len(wrapped))
+	lines := ui.Canvas().WrapLines(wrapped[:0], description, metrics.FontSizeM, gfx.WeightRegular, 500, len(wrapped))
 	state.secrets.forgetText, state.secrets.forgetLines = description, len(wrapped)
 	bodyHeight := float32(len(lines))*21 - 1
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 540, "", bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 540, "", bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.VaultForgetTitle, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitVaultForgetDismiss, CloseID: hitVaultForgetClose, InitialFocusID: hitVaultForgetCancel,
 	})
-	dialog.Body(func() { state.declareVaultForgetBody(c) })
+	dialog.Body(func() { state.declareVaultForgetBody() })
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDestructive},
 		)
 	})
@@ -597,9 +596,9 @@ func (state *State) declareVaultForgetDialog(c ui.C) {
 
 // declareVaultForgetBody lays out the forget dialog's explanation, wrapped to
 // the lines the dialog's height was worked out from.
-func (state *State) declareVaultForgetBody(c ui.C) {
+func (state *State) declareVaultForgetBody() {
 	secrets := &state.secrets
-	ui.Paragraph(c, secrets.forgetText, secrets.forgetLines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(21)
+	ui.Paragraph(secrets.forgetText, secrets.forgetLines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(21)
 }
 
 // clickVaultSettings handles the buttons of the Saved passwords group. It
@@ -678,21 +677,21 @@ func (state *State) secretFieldBody(problem string) float32 {
 // its help icon takes. The checkbox keeps its application identity, so the
 // window's dispatcher still handles its click; the help icon is the one part the
 // page leaves to the window.
-func (state *State) declareSaveBox(c ui.C, id gfx.ID, label, hint string, hintID gfx.ID) {
+func (state *State) declareSaveBox(id gfx.ID, label, hint string, hintID gfx.ID) {
 	s := &state.secrets
 	s.saveBoxHint, s.saveBoxHintID = hint, hintID
-	row := ui.Row(c).Fill().PadX(0).Gap(2).Items(ui.Center)
+	row := ui.Row().Fill().PadX(0).Gap(2).Items(ui.Center)
 	row.Children(func() {
 		// The checkbox is its hit extent; the square is centered in it. Pull it
 		// left so the box starts where the password field border does.
-		ui.Checkbox(c, state.pageFlag(s.save), "").Hit(id, label).MarginSides(0, 0, 0, -8)
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 0, -6)
+		ui.Checkbox(state.pageFlag(s.save), "").Hit(id, label).MarginSides(0, 0, 0, -8)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 0, -6)
 		if hint != "" {
-			s.saveBoxHelp = ui.Slot(c).Size(16, 16).MarginSides(0, 6, 0, 0).Shrink(0)
+			s.saveBoxHelp = ui.Slot().Size(16, 16).MarginSides(0, 6, 0, 0).Shrink(0)
 		}
 		// Keep the help icon beside the label; the rest of the row stays empty
 		// instead of pushing it to the far edge.
-		ui.Spacer(c).Grow(1)
+		ui.Spacer().Grow(1)
 	})
 	if s.saveBoxDraw == nil {
 		s.saveBoxDraw = state.paintSaveBoxHelp
@@ -716,9 +715,9 @@ func (state *State) paintSaveBoxHelp(d *ui.DrawContext) {
 
 // problemLineC declares the one-line error under a dialog's fields, when
 // there is one.
-func (state *State) problemLineC(c ui.C, problem string) {
+func (state *State) problemLineC(problem string) {
 	if problem != "" {
-		ui.Text(c, problem).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18)
+		ui.Text(problem).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18)
 	}
 }
 

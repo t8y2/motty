@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 var (
@@ -52,9 +51,9 @@ func (state *State) openSnippetBarMenuOn(canvas *gfx.Canvas, id gfx.ID, index in
 	canvas.Consume()
 }
 
-func (state *State) declareSnippetMenu(c ui.C) {
-	state.declareSnippetFolderMenu(c)
-	state.declareSnippetBlankMenu(c)
+func (state *State) declareSnippetMenu() {
+	state.declareSnippetFolderMenu()
+	state.declareSnippetBlankMenu()
 	menu := &state.snippetMenu
 	if !menu.open {
 		return
@@ -83,7 +82,7 @@ func (state *State) declareSnippetMenu(c ui.C) {
 	} else {
 		state.snippetActionRows(&rows, !menu.fromBar)
 	}
-	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetMenuDismiss, &rows, state.chooseSnippetMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitSnippetMenuDismiss, &rows, state.chooseSnippetMenu)
 }
 
 // snippetActionRows is what a snippet row's menu offers. Moving reorders by the

@@ -185,10 +185,10 @@ func (edit *numberStepperEdit) bind(digits int) {
 
 // declare paints the number between a stepper's − and + buttons, showing the
 // stored value unless an edit is open.
-func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width float32, value, digits int) ui.Box {
+func (edit *numberStepperEdit) declare(id gfx.ID, label string, width float32, value, digits int) ui.Box {
 	edit.bind(digits)
 	focused := false
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		focused = canvas.Focused() == id
 	}
 	if focused {
@@ -202,7 +202,7 @@ func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width fl
 			edit.input.Insert(stored)
 		}
 	}
-	return ui.TextField(c, &edit.field, label, "", ui.WithID(id)).Size(width, 32)
+	return ui.TextField(&edit.field, label, "", ui.WithID(id)).Size(width, 32)
 }
 
 // The scrollback setting is a count of lines a terminal keeps above its screen.

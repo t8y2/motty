@@ -30,9 +30,9 @@ func TestSettingsControlStaysInsideANarrowCard(t *testing.T) {
 		bounds := gfx.Rect{X: 100, Y: 50, Width: width, Height: 400}
 		var control ui.Box
 		pageView := ui.NewPage(ui.PageConfig{})
-		pageView.Draw(&canvas, bounds, func(c ui.C) {
-			page := settingsPage{state: state, c: c, width: width, rowHeight: settingsRowHeight}
-			ui.Column(c).Fill().Children(func() {
+		pageView.Draw(&canvas, bounds, func() {
+			page := settingsPage{state: state, width: width, rowHeight: settingsRowHeight}
+			ui.Column().Fill().Children(func() {
 				page.group("", func() {
 					control = page.line("A setting", "What it does, in a sentence that wraps when there is room for it.", 300)
 				})

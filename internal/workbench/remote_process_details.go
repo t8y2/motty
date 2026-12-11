@@ -228,7 +228,7 @@ func (state *State) remoteProcessActionsBlocked(process remotetools.Process) boo
 // dialog of the page. Its body stays a painted slot: the environment table's
 // text selection is the application's. act runs an action after the detail
 // dialog has closed, as the tools window and the workbench modal each do.
-func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) {
+func (state *State) declareRemoteProcessDetailsDialog(act func(gfx.ID)) {
 	details := &state.remote.processDetails
 	if !details.open {
 		return
@@ -239,24 +239,24 @@ func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) 
 	if description == "" {
 		description = fmt.Sprintf("PID %d", process.PID)
 	}
-	viewport := c.Bounds()
+	viewport := ui.PageBounds()
 	contentWidth := min(float32(740), max(viewport.Width-48, 380))
 	bodyHeight := min(float32(430), max(viewport.Height-170, 260))
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), contentWidth, description, bodyHeight) - smallDialogFooterAdjust(*c.Theme())
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, description, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteProcessDetailsTitle, Description: description, Width: contentWidth,
 		Height: height, Layer: dialogLayer + 2, Scope: dialogScope,
 		DismissID: hitRemoteProcessDetailsDismiss, CloseID: hitRemoteProcessDetailsClose,
 	})
 	dialog.Body(func() {
-		state.declareRemoteProcessDetailsBody(c, contentWidth-24, process, details.collectedAt)
+		state.declareRemoteProcessDetailsBody(contentWidth-24, process, details.collectedAt)
 	})
 	blocked := state.remoteProcessActionsBlocked(process)
 	dialog.Footer(func() {
 		action := func(id gfx.ID, label string, variant components.ButtonVariant) {
-			button := dialogButton(c, label, variant, blocked).Small().Shrink(0)
+			button := dialogButton(label, variant, blocked).Small().Shrink(0)
 			if button.Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					state.closeRemoteProcessDetails()
 					act(id)
 				})
@@ -267,13 +267,13 @@ func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) 
 		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonOutline)
 		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonOutline)
 		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonOutline)
-		ui.Spacer(c)
-		if dialogButton(c, m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.closeRemoteProcessDetails() })
+		ui.Spacer()
+		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.closeRemoteProcessDetails() })
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(func() { state.closeRemoteProcessDetails() })
+		ui.After(func() { state.closeRemoteProcessDetails() })
 	}
 }
 

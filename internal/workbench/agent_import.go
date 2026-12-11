@@ -114,26 +114,26 @@ func (state *State) importAgentClipboard() {
 	state.modal = modalNone
 }
 
-func (state *State) declareImportAgent(c ui.C) {
+func (state *State) declareImportAgent() {
 	if state.modal != modalImportAgent {
 		return
 	}
 	m := state.messages.Tools
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportAgent, Description: m.ImportAgentBody,
 		Width: 480, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitImportAgentDismiss, CloseID: hitImportAgentClose,
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, m.ImportAgentFile).Link().Shrink(0).Clicked() {
-			c.After(func() { state.clickImportAgent(hitImportAgentFile) })
+		if ui.Button(m.ImportAgentFile).Link().Shrink(0).Clicked() {
+			ui.After(func() { state.clickImportAgent(hitImportAgentFile) })
 		}
-		ui.Spacer(c).Grow(1)
-		if ui.Button(c, m.ImportAgentCopy).Secondary().Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.clickImportAgent(hitImportAgentCopy) })
+		ui.Spacer().Grow(1)
+		if ui.Button(m.ImportAgentCopy).Secondary().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickImportAgent(hitImportAgentCopy) })
 		}
-		if ui.Button(c, m.ImportAgentPaste).Shrink(0).Clicked() {
-			c.After(func() { state.clickImportAgent(hitImportAgentPaste) })
+		if ui.Button(m.ImportAgentPaste).Shrink(0).Clicked() {
+			ui.After(func() { state.clickImportAgent(hitImportAgentPaste) })
 		}
 	})
 	if dialog.Dismissed() {

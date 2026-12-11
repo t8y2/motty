@@ -314,7 +314,7 @@ func (state *State) submitProxyBatchAssociate() {
 }
 
 // declareProxyBatchDialog 声明批量关联模态弹窗
-func (state *State) declareProxyBatchDialog(c ui.C) {
+func (state *State) declareProxyBatchDialog() {
 	if state.modal != modalProxyBatchAssociate {
 		return
 	}
@@ -324,7 +324,7 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 	const width float32 = 640
 	const height float32 = 580
 
-	d := ui.Dialog(c, ui.DialogSpec{
+	d := ui.Dialog(ui.DialogSpec{
 		Title: messages.ProxyBatchAssociateTitle,
 		Width: width, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
@@ -332,13 +332,13 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 	})
 
 	d.Body(func() {
-		ui.Column(c).Fill().PadSides(4, 10, 4, 10).Children(func() {
+		ui.Column().Fill().PadSides(4, 10, 4, 10).Children(func() {
 			// 1. 选择跳板主机选择器（整宽布局，与下方搜索和列表完美对齐）
-			ui.Column(c).FillWidth().Gap(6).MarginSides(0, 0, 10, 0).Children(func() {
-				ui.Text(c, messages.ProxyFieldJump).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Column().FillWidth().Gap(6).MarginSides(0, 0, 10, 0).Children(func() {
+				ui.Text(messages.ProxyFieldJump).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
 				before := dialog.jumpID
 				jumpChoices := state.proxyBatchJumpChoices()
-				ui.Combobox(c, &dialog.jumpID, jumpChoices, state.hostPickerName, messages.ProxyFieldJump).
+				ui.Combobox(&dialog.jumpID, jumpChoices, state.hostPickerName, messages.ProxyFieldJump).
 					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(jumpChoices[i]) }).
 					FillWidth().Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches)
 				if dialog.jumpID != before {
@@ -347,16 +347,16 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			})
 
 			// 2. 搜索框与全选/清空行
-			ui.Row(c).Height(36).Items(ui.Center).Gap(8).MarginSides(0, 0, 8, 0).Children(func() {
+			ui.Row().Height(36).Items(ui.Center).Gap(8).MarginSides(0, 0, 8, 0).Children(func() {
 				if !dialog.searchBound {
 					dialog.search.Bind(&dialog.query)
 					dialog.searchBound = true
 				}
-				ui.TextField(c, &dialog.search, "", messages.ProxyBatchSelectPlaceholder, ui.WithID(hitProxyBatchSearch)).Grow(1)
-				if dialogButton(c, messages.ProxyBatchCheckAll, components.ButtonSecondary, false).Clicked() {
+				ui.TextField(&dialog.search, "", messages.ProxyBatchSelectPlaceholder, ui.WithID(hitProxyBatchSearch)).Grow(1)
+				if dialogButton(messages.ProxyBatchCheckAll, components.ButtonSecondary, false).Clicked() {
 					state.batchCheckAllEligible()
 				}
-				if dialogButton(c, messages.ProxyBatchUncheckAll, components.ButtonSecondary, false).Clicked() {
+				if dialogButton(messages.ProxyBatchUncheckAll, components.ButtonSecondary, false).Clicked() {
 					state.batchClearAll()
 				}
 			})
@@ -380,7 +380,7 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 				dialog.list.NoTypeahead = true
 			}
 
-			list := ui.List(c, &dialog.list, len(candidates), state.declareProxyBatchCandidateRow).
+			list := ui.List(&dialog.list, len(candidates), state.declareProxyBatchCandidateRow).
 				Grow(1).Basis(0).MinHeight(0).FillWidth().
 				Border(1, pal.line).Radius(radius.control).Background(pal.surface).Clip().
 				AlwaysScrollbars().ScrollbarSize(catalogBarGutter).
@@ -390,17 +390,17 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			})
 
 			// 4. 覆盖已有路由开关
-			ui.Row(c).Height(32).Items(ui.Center).Gap(6).MarginSides(6, 0, 4, 0).
+			ui.Row().Height(32).Items(ui.Center).Gap(6).MarginSides(6, 0, 4, 0).
 				HitWith(hitProxyBatchOverwrite, messages.ProxyBatchOverwrite, gfx.HitOptions{Role: gfx.RoleCheckbox, Selected: dialog.overwrite}).
 				Children(func() {
-					ui.Checkbox(c, state.pageFlag(dialog.overwrite), "").Hit(hitProxyBatchOverwrite, messages.ProxyBatchOverwrite).Shrink(0)
-					ui.Text(c, messages.ProxyBatchOverwrite).FontSize(metrics.FontSizeS).Color(pal.text)
+					ui.Checkbox(state.pageFlag(dialog.overwrite), "").Hit(hitProxyBatchOverwrite, messages.ProxyBatchOverwrite).Shrink(0)
+					ui.Text(messages.ProxyBatchOverwrite).FontSize(metrics.FontSizeS).Color(pal.text)
 				})
 
 			// 错误信息提示
 			if dialog.error != "" {
-				ui.TextSelectionArea(c, &dialog.errorSelection).Children(func() {
-					ui.Text(c, dialog.error).FontSize(metrics.FontSizeS).Color(pal.danger).MarginSides(2, 0, 0, 0)
+				ui.TextSelectionArea(&dialog.errorSelection).Children(func() {
+					ui.Text(dialog.error).FontSize(metrics.FontSizeS).Color(pal.danger).MarginSides(2, 0, 0, 0)
 				})
 			}
 		})
@@ -415,11 +415,11 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 		}
 		submitLabel := fmt.Sprintf("%s (%d)", messages.ProxyCreate, selCount)
 
-		if dialogButton(c, messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.closeProxyBatchAssociate() })
+		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.closeProxyBatchAssociate() })
 		}
-		if dialogButton(c, submitLabel, components.ButtonDefault, selCount == 0).Clicked() {
-			c.After(func() { state.submitProxyBatchAssociate() })
+		if dialogButton(submitLabel, components.ButtonDefault, selCount == 0).Clicked() {
+			ui.After(func() { state.submitProxyBatchAssociate() })
 		}
 	})
 }
@@ -449,33 +449,33 @@ func (state *State) declareProxyBatchCandidateRow(row ui.ListRow) {
 
 	el.Children(func() {
 		// 勾选框
-		box := ui.Checkbox(row.C, state.pageFlag(isSelected), "").Hit(rowHit, cand.Host.Label).Shrink(0)
+		box := ui.Checkbox(state.pageFlag(isSelected), "").Hit(rowHit, cand.Host.Label).Shrink(0)
 		if disabled {
 			box.Disabled(true)
 		}
 
 		// 主机名、分组与地址
-		ui.Text(row.C, cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
+		ui.Text(cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
 		detail := cand.Host.Address
 		if group := strings.TrimSpace(cand.Host.Group); group != "" {
 			detail = group + " · " + detail
 		}
-		ui.Text(row.C, detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
+		ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
 
 		// 胶囊徽章（Badge / Pill 风格）
 		if cand.Cycle {
 			// 成环不可选胶囊
-			ui.Row(row.C).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
+			ui.Row().Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
 				Background(pal.surfaceSoft).Border(1, pal.danger).Radius(999).Children(func() {
-				ui.Icon(row.C, lucideIcons[iconAlert]).Size(11, 11).Color(pal.danger).Shrink(0)
-				ui.Text(row.C, state.messages.ErrProxyCycle).FontSize(metrics.FontSizeS).Color(pal.danger)
+				ui.Icon(lucideIcons[iconAlert]).Size(11, 11).Color(pal.danger).Shrink(0)
+				ui.Text(state.messages.ErrProxyCycle).FontSize(metrics.FontSizeS).Color(pal.danger)
 			})
 		} else if cand.HasRoute {
 			// 已走跳板胶囊
-			ui.Row(row.C).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
+			ui.Row().Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
 				Background(pal.surfaceSoft).Border(1, pal.line).Radius(999).Children(func() {
-				ui.Icon(row.C, lucideIcons[iconGlobe]).Size(11, 11).Color(pal.muted).Shrink(0)
-				ui.Text(row.C, cand.ExistingJump).FontSize(metrics.FontSizeS).Color(pal.muted)
+				ui.Icon(lucideIcons[iconGlobe]).Size(11, 11).Color(pal.muted).Shrink(0)
+				ui.Text(cand.ExistingJump).FontSize(metrics.FontSizeS).Color(pal.muted)
 			})
 		}
 	})

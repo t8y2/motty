@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
 
@@ -161,7 +160,7 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 	return session, session.files, true
 }
 
-func (state *State) declareSFTPMenu(c ui.C) {
+func (state *State) declareSFTPMenu() {
 	if !state.sftpMenu.open {
 		return
 	}
@@ -171,7 +170,7 @@ func (state *State) declareSFTPMenu(c ui.C) {
 		return
 	}
 	rows := state.sftpMenuRows(session, view)
-	state.declareRowsMenu(c, &state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
+	state.declareRowsMenu(&state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
 }
 
 func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {

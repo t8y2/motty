@@ -99,17 +99,17 @@ func (view *sftpView) reconcileSFTPRename(canvas *gfx.Canvas, blocked bool) {
 	}
 }
 
-func (state *State) declareSFTPRename(c ui.C, view *sftpView, row gfx.ID, entry sftpclient.Entry, local bool) bool {
+func (state *State) declareSFTPRename(view *sftpView, row gfx.ID, entry sftpclient.Entry, local bool) bool {
 	edit := view.rename
 	if edit == nil || edit.original != entry.Name || edit.local != local {
 		return false
 	}
 	edit.row = row
-	ui.Slot(c).Grow(1).Height(26).Draw(func(d *ui.DrawContext) {
+	ui.Slot().Grow(1).Height(26).Draw(func(d *ui.DrawContext) {
 		edit.paint(d, state.messages.SFTPNewName)
 	})
 	if edit.focus {
-		c.Canvas().RequestFocusOnce(hitSFTPInlineRename)
+		ui.Canvas().RequestFocusOnce(hitSFTPInlineRename)
 		edit.focus = false
 	}
 	return true

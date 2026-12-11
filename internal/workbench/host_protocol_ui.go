@@ -249,7 +249,7 @@ func (state *State) hostLoginPolicyChoiceLabel(policy loginFailurePolicy) string
 // page at the slot the body reserved for it. It writes editor.connection; a
 // change maps that to the protocol and terminal transport the form then shows,
 // and applyProtocol is what follows a real protocol change.
-func (state *State) declareHostProtocolChoice(c ui.C) ui.Box {
+func (state *State) declareHostProtocolChoice() ui.Box {
 	editor := &state.editor
 	editor.connectionBefore = editor.connectionType()
 	editor.connection = editor.connectionBefore
@@ -257,11 +257,11 @@ func (state *State) declareHostProtocolChoice(c ui.C) ui.Box {
 	if runtime.GOOS != "windows" && editor.protocol != protocolWSL {
 		choices = choices[:len(choices)-1]
 	}
-	choice := ui.Choice(c, &editor.connection, choices, state.hostConnectionChoiceLabel).Fill()
+	choice := ui.Choice(&editor.connection, choices, state.hostConnectionChoiceLabel).Fill()
 	if choice.Changed() {
 		editor.applyConnection(editor.connectionBefore)
 		if editor.protocol == protocolWSL {
-			c.After(state.listWSLDistros)
+			ui.After(state.listWSLDistros)
 		}
 		state.dialogError = ""
 	}
@@ -271,8 +271,8 @@ func (state *State) declareHostProtocolChoice(c ui.C) ui.Box {
 // declareHostFlowChoice declares the serial flow-control choice in the form's
 // page. The click that already wrote editor.flow only has the form's error to
 // clear.
-func (state *State) declareHostFlowChoice(c ui.C) ui.Box {
-	choice := hostFormChoice(c, state.messages.Tools.FieldFlow, hostFormRowHeight, &state.editor.flow, hostFlowChoices[:], state.hostFlowChoiceLabel)
+func (state *State) declareHostFlowChoice() ui.Box {
+	choice := hostFormChoice(state.messages.Tools.FieldFlow, hostFormRowHeight, &state.editor.flow, hostFlowChoices[:], state.hostFlowChoiceLabel)
 	if choice.Changed() {
 		state.dialogError = ""
 	}
@@ -281,8 +281,8 @@ func (state *State) declareHostFlowChoice(c ui.C) ui.Box {
 
 // declareHostBackspaceChoice declares the Backspace key choice of a serial or
 // Telnet host in the form's page, like the flow control.
-func (state *State) declareHostBackspaceChoice(c ui.C) ui.Box {
-	choice := hostFormChoice(c, state.messages.Tools.FieldBackspace, hostFormRowHeight, &state.editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
+func (state *State) declareHostBackspaceChoice() ui.Box {
+	choice := hostFormChoice(state.messages.Tools.FieldBackspace, hostFormRowHeight, &state.editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
 	if choice.Changed() {
 		state.dialogError = ""
 	}
@@ -290,8 +290,8 @@ func (state *State) declareHostBackspaceChoice(c ui.C) ui.Box {
 }
 
 // declareHostAlgoChoice declares the SSH algorithm choice in the form's page.
-func (state *State) declareHostAlgoChoice(c ui.C) ui.Box {
-	choice := hostFormChoice(c, state.messages.Tools.AlgoField, hostFormRowHeight, &state.editor.algoMode, hostAlgoChoices[:], state.hostAlgoChoiceLabel)
+func (state *State) declareHostAlgoChoice() ui.Box {
+	choice := hostFormChoice(state.messages.Tools.AlgoField, hostFormRowHeight, &state.editor.algoMode, hostAlgoChoices[:], state.hostAlgoChoiceLabel)
 	if choice.Changed() {
 		state.dialogError = ""
 	}
@@ -303,7 +303,7 @@ func (state *State) declareHostAlgoChoice(c ui.C) ui.Box {
 // fields are page controls; the roles a protocol does not use alias one it does,
 // so the event pass of a protocol change can still paint the protocol now in
 // effect.
-func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 	editor := &state.editor
 	form := &editor.form
 	slots := &editor.form.body.endpointSlots
@@ -320,121 +320,121 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 	parent.Children(func() {
 		switch editor.protocol {
 		case protocolWSL:
-			state.declareWSLEndpoint(c, slots, rowHeight)
+			state.declareWSLEndpoint(slots, rowHeight)
 		case protocolSerial:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.FieldDevice, tools.FieldDevicePlaceholder, false, rowHeight)
-				slots.picker = ui.Slot(c).WidthPercent(30)
-				state.declareHostPortsSelect(c, slots.picker, rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.FieldDevice, tools.FieldDevicePlaceholder, false, rowHeight)
+				slots.picker = ui.Slot().WidthPercent(30)
+				state.declareHostPortsSelect(slots.picker, rowHeight)
 			})
 			// The common rate list sits beside the line field: the field still
 			// takes any rate and frame, and the list writes the rate it names.
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.second = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.second, &form.fieldPort, hitDialogPort, &editor.port, tools.FieldLine, tools.FieldLinePlaceholder, false, rowHeight)
-				state.declareHostBaudSelect(c, ui.Slot(c).Width(hostBaudWidth).Shrink(0), rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldPort, hitDialogPort, &editor.port, tools.FieldLine, tools.FieldLinePlaceholder, false, rowHeight)
+				state.declareHostBaudSelect(ui.Slot().Width(hostBaudWidth).Shrink(0), rowHeight)
 			})
 			// The flow control is a three-way choice: it takes the row under
 			// the line settings rather than sharing one with them, where its
 			// labels would be cut.
-			slots.third = ui.Slot(c).Height(rowHeight)
+			slots.third = ui.Slot().Height(rowHeight)
 		case protocolTelnet:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
-				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
 		case protocolADB:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
-				ui.Button(c, detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
+				ui.Button(detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
 					Size(92, 30).Self(ui.Center).Disabled(editor.adbScanning)
 			})
-			slots.second = ui.Slot(c).Grow(1)
-			state.declareHostADBDevicesSelect(c, slots.second, rowHeight)
-			row := ui.Row(c).Height(rowHeight).Items(ui.Center).Children(func() {
-				ui.Checkbox(c, state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
+			slots.second = ui.Slot().Grow(1)
+			state.declareHostADBDevicesSelect(slots.second, rowHeight)
+			row := ui.Row().Height(rowHeight).Items(ui.Center).Children(func() {
+				ui.Checkbox(state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
 					Hit(hitDialogADBAutoMirror, tools.ADBMirrorAuto).Grow(1)
 			})
 			state.noteCheck(hitDialogADBAutoMirror, row)
 		case protocolVNC:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
-				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.second = ui.Slot(c).Grow(1)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
 				label := state.messages.Desktop.FieldVNCUser
 				hint := state.hostUserHint(state.messages.Desktop.VNCUserHint)
 				if editor.viaSSH {
 					label = state.messages.Desktop.FieldSSHUser
 					hint = state.hostUserHint(state.hostSystemUserHint())
 				}
-				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, label, hint, false, rowHeight)
-				slots.password = ui.Slot(c).Grow(1)
-				state.declareHostPasswordField(c, slots.password, m.FieldVNCPassword)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, label, hint, false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldVNCPassword)
 			})
 		case protocolSSH:
-			ui.Row(c).Height(addressRowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
-				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
+			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.second = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostSSHUserHint(), false, rowHeight)
-				slots.authentication = ui.Slot(c).Grow(1)
-				state.declareHostAuthenticationChoice(c, slots.authentication, rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostSSHUserHint(), false, rowHeight)
+				slots.authentication = ui.Slot().Grow(1)
+				state.declareHostAuthenticationChoice(slots.authentication, rowHeight)
 				if editor.auth == authPrivateKey {
-					slots.identity = ui.Slot(c).Grow(1)
+					slots.identity = ui.Slot().Grow(1)
 				} else if editor.auth.usesPassword() {
-					slots.password = ui.Slot(c).Grow(1)
-					state.declareHostPasswordField(c, slots.password, m.FieldPassword)
+					slots.password = ui.Slot().Grow(1)
+					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
 			if editor.auth.usesPassword() {
-				state.declarePasswordTOTP(c)
+				state.declarePasswordTOTP()
 			}
 			if state.hostAsksKeyPassphrase() {
-				slots.passphrase = ui.Slot(c).Height(rowHeight)
-				state.declareHostTextField(c, slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
+				slots.passphrase = ui.Slot().Height(rowHeight)
+				state.declareHostTextField(slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
 			}
 			if editor.etTerminal() {
-				slots.etPort = ui.Slot(c).Height(rowHeight)
-				state.declareHostTextField(c, slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
+				slots.etPort = ui.Slot().Height(rowHeight)
+				state.declareHostTextField(slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
 			}
 		case protocolRDP:
-			ui.Row(c).Height(addressRowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
-				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
+			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.second = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, state.messages.Desktop.FieldRDPUser, state.hostUserHint(state.messages.Desktop.RDPUserHint), false, rowHeight)
-				slots.password = ui.Slot(c).Grow(1)
-				state.declareHostPasswordField(c, slots.password, m.FieldPassword)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, state.messages.Desktop.FieldRDPUser, state.hostUserHint(state.messages.Desktop.RDPUserHint), false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
-			state.declarePasswordTOTP(c)
+			state.declarePasswordTOTP()
 		default:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
-				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.second = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(state.hostSystemUserHint()), false, rowHeight)
-				slots.password = ui.Slot(c).Grow(1)
-				state.declareHostPasswordField(c, slots.password, m.FieldPassword)
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(state.hostSystemUserHint()), false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
 		}
 	})
@@ -462,16 +462,16 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 
 // declareHostTextField declares one labelled text field of the endpoint block in
 // the page and remembers it for the form's tab ring.
-func (state *State) declareHostTextField(c ui.C, parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
+func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
 	parent.Children(func() {
-		field.declare(c, state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height})
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height})
 	})
 	state.editor.form.body.addField(id, field)
 }
 
-func (state *State) declareHostTextAreaField(c ui.C, parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
+func (state *State) declareHostTextAreaField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
 	parent.Children(func() {
-		field.declare(c, state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Multiline: true, Height: height})
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Multiline: true, Height: height})
 	})
 	state.editor.form.body.addField(id, field)
 }
@@ -479,7 +479,7 @@ func (state *State) declareHostTextAreaField(c ui.C, parent ui.Box, field *dialo
 // declareHostAuthenticationChoice declares the authentication policy as a page
 // select over the protocols' fixed choices. A change closes the pickers over the
 // field and refills the secrets the new policy needs.
-func (state *State) declareHostAuthenticationChoice(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight float32) {
 	editor := &state.editor
 	form := &editor.form
 	var choices [authCount]hostAuth
@@ -492,12 +492,12 @@ func (state *State) declareHostAuthenticationChoice(c ui.C, parent ui.Box, rowHe
 	}
 	label := state.messages.FieldAuthentication
 	parent.Children(func() {
-		ui.FormField(c, &form.authField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.authBox = ui.Select(c, &editor.auth, choices[:count], state.authLabel).Label(label)
+		ui.FormField(&form.authField, label).FillWidth().Height(rowHeight).Children(func() {
+			form.authBox = ui.Select(&editor.auth, choices[:count], state.authLabel).Label(label)
 			if form.authBox.Changed() {
 				editor.identityOpen, editor.credentialOpen = false, false
 				state.dialogError = ""
-				c.After(func() { state.prefillKeyPassphrase() })
+				ui.After(func() { state.prefillKeyPassphrase() })
 			}
 		})
 	})
@@ -544,14 +544,14 @@ func baudChoices(choices []string, current string) []string {
 // declareHostBaudSelect declares the common baud rates as a page select beside
 // the serial line field. A choice rewrites the rate in the line and keeps the
 // frame it names.
-func (state *State) declareHostBaudSelect(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostBaudSelect(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	form.baudChoice = serialLineBaud(editor.value(fieldPort))
 	form.baudChoices = baudChoices(form.baudChoices[:0], form.baudChoice)
 	label := state.messages.Tools.FieldBaudRates
 	parent.Children(func() {
-		ui.FormField(c, &form.baudField, "").FillWidth().Height(rowHeight).Children(func() {
-			form.baudBox = ui.Select(c, &form.baudChoice, form.baudChoices, nil).
+		ui.FormField(&form.baudField, "").FillWidth().Height(rowHeight).Children(func() {
+			form.baudBox = ui.Select(&form.baudChoice, form.baudChoices, nil).
 				Label(label).Placeholder("…")
 			if form.baudBox.Changed() {
 				editor.chooseBaud(form.baudChoice)
@@ -563,12 +563,12 @@ func (state *State) declareHostBaudSelect(c ui.C, parent ui.Box, rowHeight float
 
 // declareHostPortsSelect declares the detected serial ports as a page select
 // under the form's board. A choice writes the device into the device field.
-func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostPortsSelect(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	// A serial device can be plugged in while the form is open: the old picker
 	// looked the machine's ports up each time it was opened, and the page select
 	// reads them again on the press that opens it.
-	if canvas := c.Canvas(); canvas != nil && canvas.Clicked(hitDialogPortsTrigger) {
+	if canvas := ui.Canvas(); canvas != nil && canvas.Clicked(hitDialogPortsTrigger) {
 		editor.ports = serialPorts()
 	}
 	form.portChoices = form.portChoices[:0]
@@ -579,8 +579,8 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 	form.portChoice = editor.value(fieldAddress)
 	label := state.messages.Tools.PortsPicker
 	parent.Children(func() {
-		ui.FormField(c, &form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.portsBox = ui.Select(c, &form.portChoice, form.portChoices, editor.portLabel).
+		ui.FormField(&form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
+			form.portsBox = ui.Select(&form.portChoice, form.portChoices, editor.portLabel).
 				Label(label).Placeholder("…").Small()
 			if form.portsBox.Changed() {
 				editor.address = text.Editor{}
@@ -605,7 +605,7 @@ func (editor *hostEditor) portLabel(device string) string {
 
 // declareHostADBDevicesSelect declares the devices found by the last explicit
 // detection. Choosing one writes its exact serial into the editable field.
-func (state *State) declareHostADBDevicesSelect(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	form.adbChoices = form.adbChoices[:0]
 	form.adbChoice = ""
@@ -622,8 +622,8 @@ func (state *State) declareHostADBDevicesSelect(c ui.C, parent ui.Box, rowHeight
 		placeholder = state.messages.Tools.ADBDetecting
 	}
 	parent.Children(func() {
-		ui.FormField(c, &form.adbField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.adbBox = ui.Select(c, &form.adbChoice, form.adbChoices, func(choice string) string { return choice }).
+		ui.FormField(&form.adbField, label).FillWidth().Height(rowHeight).Children(func() {
+			form.adbBox = ui.Select(&form.adbChoice, form.adbChoices, func(choice string) string { return choice }).
 				Label(label).Placeholder(placeholder).Small().Disabled(len(form.adbChoices) == 0)
 			if form.adbBox.Changed() {
 				if index := slices.Index(form.adbChoices, form.adbChoice); index >= 0 && index < len(editor.adbDevices) {
@@ -638,14 +638,14 @@ func (state *State) declareHostADBDevicesSelect(c ui.C, parent ui.Box, rowHeight
 
 // declareHostPasswordField declares the password row's title as a page form
 // field and keeps the slot its hand-painted addons and text go in.
-func (state *State) declareHostPasswordField(c ui.C, parent ui.Box, title string) {
+func (state *State) declareHostPasswordField(parent ui.Box, title string) {
 	form := &state.editor.form
 	parent.Children(func() {
 		// The title labels the hand-painted control: a press on it focuses and
 		// clicks the field, as BeginField's For did.
 		form.passwordField.For = hitDialogPassword
-		ui.FormField(c, &form.passwordField, title).FillWidth().Height(float32(hostFormRowHeight)).Children(func() {
-			form.passwordControl = ui.Slot(c).Fill()
+		ui.FormField(&form.passwordField, title).FillWidth().Height(float32(hostFormRowHeight)).Children(func() {
+			form.passwordControl = ui.Slot().Fill()
 		})
 	})
 }
@@ -1026,28 +1026,28 @@ func (state *State) hostEndpointHeight() float32 {
 	return height
 }
 
-func (state *State) declarePasswordTOTP(c ui.C) {
+func (state *State) declarePasswordTOTP() {
 	label := state.messages.Tools.AppendTOTP
-	row := ui.Row(c).Height(dialogCheckHeight).Items(ui.Center).MarginSides(passwordTOTPAbove, 0, passwordTOTPBelow, 2).Children(func() {
-		ui.Checkbox(c, state.pageFlag(state.editor.appendTOTP), label).
+	row := ui.Row().Height(dialogCheckHeight).Items(ui.Center).MarginSides(passwordTOTPAbove, 0, passwordTOTPBelow, 2).Children(func() {
+		ui.Checkbox(state.pageFlag(state.editor.appendTOTP), label).
 			Height(dialogCheckHeight).Hit(hitDialogAppendTOTP, label).HitExact().Grow(1)
 	})
 	state.noteCheck(hitDialogAppendTOTP, row)
 	if state.editor.appendTOTP {
-		state.declareHostOTPRows(c)
+		state.declareHostOTPRows()
 	}
 }
 
 // declareHostSectionHeader declares the row that opens or closes an SSH host's
 // less-used settings, and the chevron it paints, in the form's page.
-func (state *State) declareHostSectionHeader(c ui.C, id gfx.ID, label string, open bool) (header, icon ui.Box) {
+func (state *State) declareHostSectionHeader(id gfx.ID, label string, open bool) (header, icon ui.Box) {
 	pal := state.pal
-	header = ui.Row(c).FillWidth().MarginTop(advancedHeaderGap).Height(32).PadSides(0, 0, 0, 2).Gap(8).Items(ui.Center).
+	header = ui.Row().FillWidth().MarginTop(advancedHeaderGap).Height(32).PadSides(0, 0, 0, 2).Gap(8).Items(ui.Center).
 		Radius(radius.control).Hover(ui.Look{}.Background(pal.surfaceSoft)).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: open})
 	header.Children(func() {
-		icon = ui.Slot(c).Size(16, 16)
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(20)
+		icon = ui.Slot().Size(16, 16)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(20)
 	})
 	return header, icon
 }
@@ -1115,86 +1115,86 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 
 // declareHostAlgoRows lays out the SSH algorithm choice, the custom list, the
 // login command, the one-time code row and the session and agent switches.
-func (state *State) declareHostAlgoRows(c ui.C) {
+func (state *State) declareHostAlgoRows() {
 	m, editor, pal := state.messages.Tools, &state.editor, state.pal
 	form := &editor.form
 	b := &editor.form.algoBody
 	*b = hostAlgoRowsBody{}
 	customMode := editor.form.algoLayout == algoCustom
 	rowHeight := float32(hostFormRowHeight)
-	ui.Column(c).FillWidth().Children(func() {
-		b.algo = ui.Slot(c).Height(rowHeight)
+	ui.Column().FillWidth().Children(func() {
+		b.algo = ui.Slot().Height(rowHeight)
 		if customMode {
-			b.custom = ui.Slot(c).Height(rowHeight)
-			state.declareHostTextField(c, b.custom, &form.fieldAlgoCustom, hitDialogAlgorithms, &editor.algorithms, m.AlgoCustomField, m.AlgoCustomPlaceholder, false, rowHeight)
-			state.declareHostAlgorithmPicker(c)
+			b.custom = ui.Slot().Height(rowHeight)
+			state.declareHostTextField(b.custom, &form.fieldAlgoCustom, hitDialogAlgorithms, &editor.algorithms, m.AlgoCustomField, m.AlgoCustomPlaceholder, false, rowHeight)
+			state.declareHostAlgorithmPicker()
 		}
-		b.login = ui.Slot(c).Height(loginCommandAreaHeight)
-		state.declareHostTextAreaField(c, b.login, &form.fieldLoginCommand, hitDialogLoginCommand, &editor.loginCommand, m.LoginCommandField, m.LoginCommandPlaceholder, loginCommandAreaHeight)
+		b.login = ui.Slot().Height(loginCommandAreaHeight)
+		state.declareHostTextAreaField(b.login, &form.fieldLoginCommand, hitDialogLoginCommand, &editor.loginCommand, m.LoginCommandField, m.LoginCommandPlaceholder, loginCommandAreaHeight)
 		if form.loginPromptLayout {
-			b.loginPrompt = ui.Slot(c).Height(rowHeight)
-			state.declareHostTextField(c, b.loginPrompt, &form.fieldLoginPrompt, hitDialogLoginPrompt, &editor.loginPrompt, m.LoginPromptField, m.LoginPromptPlaceholder, false, rowHeight)
+			b.loginPrompt = ui.Slot().Height(rowHeight)
+			state.declareHostTextField(b.loginPrompt, &form.fieldLoginPrompt, hitDialogLoginPrompt, &editor.loginPrompt, m.LoginPromptField, m.LoginPromptPlaceholder, false, rowHeight)
 		}
-		b.loginPolicy = hostFormChoice(c, m.LoginCommandPolicyField, rowHeight, &editor.loginFailurePolicy, hostLoginPolicyChoices[:], state.hostLoginPolicyChoiceLabel)
+		b.loginPolicy = hostFormChoice(m.LoginCommandPolicyField, rowHeight, &editor.loginFailurePolicy, hostLoginPolicyChoices[:], state.hostLoginPolicyChoiceLabel)
 		if b.loginPolicy.Changed() {
 			state.dialogError = ""
 		}
 		if form.loginPasswordLayout {
-			b.loginPassword = ui.Slot(c).Height(rowHeight)
-			state.declareHostTextField(c, b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
+			b.loginPassword = ui.Slot().Height(rowHeight)
+			state.declareHostTextField(b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
 		}
 		if !state.hasPasswordTOTPControl() || !editor.appendTOTP {
-			state.declareHostOTPRows(c)
+			state.declareHostOTPRows()
 		}
 		heading := func(title string) {
-			ui.Column(c).Height(groupHeadingHeight).Children(func() {
-				ui.Column(c).Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(pal.line, 0.7))
-				ui.Text(c, title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).MarginSides(8, 0, 0, 2)
+			ui.Column().Height(groupHeadingHeight).Children(func() {
+				ui.Column().Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(pal.line, 0.7))
+				ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).MarginSides(8, 0, 0, 2)
 			})
 		}
 		heading(m.AdvancedSession)
 		if !editor.bootTerminal() {
-			slot := ui.Slot(c).Height(loginCommandAreaHeight)
-			state.declareHostTextAreaField(c, slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
-			ui.Row(c).FillWidth().Height(rowHeight).Gap(metrics.GapItem).Children(func() {
-				ui.Column(c).Basis(0).Grow(1).Children(func() {
-					b.backspace = state.declareHostBackspaceChoice(c)
+			slot := ui.Slot().Height(loginCommandAreaHeight)
+			state.declareHostTextAreaField(slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
+			ui.Row().FillWidth().Height(rowHeight).Gap(metrics.GapItem).Children(func() {
+				ui.Column().Basis(0).Grow(1).Children(func() {
+					b.backspace = state.declareHostBackspaceChoice()
 				})
-				ui.Column(c).Basis(0).Grow(1).Children(func() {
-					state.declareHostEnterKey(c)
+				ui.Column().Basis(0).Grow(1).Children(func() {
+					state.declareHostEnterKey()
 				})
 			})
 		} else {
-			state.declareHostEnterKey(c)
+			state.declareHostEnterKey()
 		}
-		state.declareDialogCheck(c, hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
-		state.declareDialogCheck(c, hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
-		state.declareDialogCheck(c, hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
-		state.declareDialogCheck(c, hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
+		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
+		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
+		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
+		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.
 		if editor.deviceConsole {
-			state.declareDialogCheckDisabled(c, hitDialogInteractiveOnly, m.InteractiveOnly, true, 12, 0)
+			state.declareDialogCheckDisabled(hitDialogInteractiveOnly, m.InteractiveOnly, true, 12, 0)
 		} else {
-			state.declareDialogCheck(c, hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
+			state.declareDialogCheck(hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
 		}
-		state.declareDialogCheck(c, hitDialogDeviceConsole, m.DeviceConsole, editor.deviceConsole, 12, 0)
+		state.declareDialogCheck(hitDialogDeviceConsole, m.DeviceConsole, editor.deviceConsole, 12, 0)
 		if editor.auth == authAutomatic {
-			_, b.identitiesOnlyHelp = state.declareDialogCheckHelp(c, hitDialogIdentitiesOnly, m.IdentitiesOnly, editor.identitiesOnly, 12, 0)
+			_, b.identitiesOnlyHelp = state.declareDialogCheckHelp(hitDialogIdentitiesOnly, m.IdentitiesOnly, editor.identitiesOnly, 12, 0)
 		}
 		heading(m.AdvancedAgents)
-		_, b.agentHelp = state.declareDialogCheckHelp(c, hitDialogAgentAccess, m.AgentAccess, editor.agentAccess, 4, 0)
-		state.declareHostIdleKeepAliveRows(c)
+		_, b.agentHelp = state.declareDialogCheckHelp(hitDialogAgentAccess, m.AgentAccess, editor.agentAccess, 4, 0)
+		state.declareHostIdleKeepAliveRows()
 	})
 }
 
-func (state *State) declareHostOTPRows(c ui.C) {
+func (state *State) declareHostOTPRows() {
 	m, editor := state.messages.Tools, &state.editor
 	form := &editor.form
 	b := &form.otpBody
 	*b = hostOTPRowsBody{}
-	ui.Row(c).Height(otpFieldHeight).Gap(8).Children(func() {
-		field := ui.Slot(c).Grow(1)
+	ui.Row().Height(otpFieldHeight).Gap(8).Children(func() {
+		field := ui.Slot().Grow(1)
 		placeholder := m.OTPPlaceholder
 		if editor.otpSaved {
 			placeholder = m.OTPSavedPlaceholder
@@ -1202,17 +1202,17 @@ func (state *State) declareHostOTPRows(c ui.C) {
 				placeholder = m.OTPRemovingPlaceholder
 			}
 		}
-		state.declareHostTextField(c, field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
+		state.declareHostTextField(field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
 	})
-	ui.Row(c).Height(otpButtonsRow).Gap(8).Children(func() {
-		b.scan = ui.Button(c, m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
-		b.paste = ui.Button(c, m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
+	ui.Row().Height(otpButtonsRow).Gap(8).Children(func() {
+		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
+		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
 		if editor.otpSaved {
 			label := m.OTPRemove
 			if editor.otpRemove {
 				label = m.OTPKeep
 			}
-			b.remove = ui.Button(c, label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
+			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
 		}
 	})
 }
@@ -1233,9 +1233,9 @@ func enterKeyLabel(crlf bool) string {
 	return "CR"
 }
 
-func (state *State) declareHostEnterKey(c ui.C) {
+func (state *State) declareHostEnterKey() {
 	editor := &state.editor
-	editor.form.body.enterKey = hostFormChoice(c, state.messages.Tools.FieldEnterKey, hostFormRowHeight, &editor.enterCRLF, hostEnterChoices[:], enterKeyLabel)
+	editor.form.body.enterKey = hostFormChoice(state.messages.Tools.FieldEnterKey, hostFormRowHeight, &editor.enterCRLF, hostEnterChoices[:], enterKeyLabel)
 }
 
 // vncRowsHeight is the room of the three switches every remote desktop host has.
@@ -1286,7 +1286,7 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 // around it and, for RDP, asking Windows for its console (administrative)
 // session, playing remote sound, choosing Standard RDP Security and allowing
 // the legacy TLS suites.
-func (state *State) declareHostVNCRows(c ui.C) {
+func (state *State) declareHostVNCRows() {
 	editor, m := &state.editor, state.messages.Desktop
 	b := &editor.form.vncBody
 	*b = hostVNCRowsBody{}
@@ -1294,28 +1294,28 @@ func (state *State) declareHostVNCRows(c ui.C) {
 	if routed {
 		viaLabel = m.ViaSSHRouted
 	}
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Fill().Children(func() {
 		if routed {
-			state.declareDialogCheckDisabled(c, hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
+			state.declareDialogCheckDisabled(hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
 		} else {
-			state.declareDialogCheck(c, hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
+			state.declareDialogCheck(hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
 		}
-		state.declareDialogCheck(c, hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
-		state.declareDialogCheck(c, hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
+		state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
 		if editor.protocol == protocolRDP {
-			state.declareDialogCheck(c, hitDialogConsole, m.ConsoleSession, editor.console, 12, 0)
-			state.declareDialogCheck(c, hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
-			_, b.h264Help = state.declareDialogCheckHelp(c, hitDialogH264, m.H264, !editor.noH264, 12, 0)
-			state.declareDialogCheck(c, hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
-			state.declareDialogCheck(c, hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
-			_, b.tlsOnlyHelp = state.declareDialogCheckHelp(c, hitDialogTLSOnly, m.TLSOnly, editor.tlsOnly, 12, 0)
-			_, b.rawNTLMHelp = state.declareDialogCheckHelp(c, hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
-			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
-			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
-			state.declareDialogCheck(c, hitDialogStandardFallback, m.StandardFallback, editor.standardFallback, 12, 0)
-			state.declareDialogCheck(c, hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
+			state.declareDialogCheck(hitDialogConsole, m.ConsoleSession, editor.console, 12, 0)
+			state.declareDialogCheck(hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
+			_, b.h264Help = state.declareDialogCheckHelp(hitDialogH264, m.H264, !editor.noH264, 12, 0)
+			state.declareDialogCheck(hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
+			state.declareDialogCheck(hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
+			_, b.tlsOnlyHelp = state.declareDialogCheckHelp(hitDialogTLSOnly, m.TLSOnly, editor.tlsOnly, 12, 0)
+			_, b.rawNTLMHelp = state.declareDialogCheckHelp(hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
+			_, b.legacyTLSHelp = state.declareDialogCheckHelp(hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
+			_, b.standardSecurityHelp = state.declareDialogCheckHelp(hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
+			state.declareDialogCheck(hitDialogStandardFallback, m.StandardFallback, editor.standardFallback, 12, 0)
+			state.declareDialogCheck(hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
 		}
-		ui.Slot(c).Height(16)
-		state.declareDesktopQualityRows(c)
+		ui.Slot().Height(16)
+		state.declareDesktopQualityRows()
 	})
 }

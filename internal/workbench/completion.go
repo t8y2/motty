@@ -241,7 +241,6 @@ type completionPopup struct {
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
 	open        bool
-	c           ui.C
 	body        func()
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
@@ -1706,7 +1705,7 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 // declareCompletionList declares the open list as a page Popover over the grid,
 // anchored to the cursor cell and flipped above it when the terminal has no room
 // below. The rows themselves stay hand-painted in the popover's body slot.
-func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.Rect, geometry terminalGeometry) {
+func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	list := &state.completion.list
 	if !list.active || list.sessionID != session.ID || state.modal != modalNone {
 		list.open = false
@@ -1726,20 +1725,20 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(c.Canvas())
+	width := state.completionWidth(ui.Canvas())
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
 	list.visibleRows = visible
 	list.slotHeight = float32(max(visible, 1))*completionRowHeight + 4 - 2
-	list.c = c
+
 	if list.body == nil {
 		list.body = state.declareCompletionListBody
 	}
 	if list.draw == nil {
 		list.draw = state.drawCompletionListBody
 	}
-	anchor := ui.Slot(c).Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
+	anchor := ui.Slot().Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
 		Size(anchorRect.Width, anchorRect.Height)
 	list.open = true
 	spec := ui.PopoverSpec{
@@ -1755,7 +1754,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 		// play its entrance.
 		Instant: true,
 	}
-	if ui.Popover(c, anchor, &list.open, spec, list.body) {
+	if ui.Popover(anchor, &list.open, spec, list.body) {
 		list.open = false
 	}
 }
@@ -1763,7 +1762,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 // declareCompletionListBody declares the one slot that paints the list's rows.
 func (state *State) declareCompletionListBody() {
 	list := &state.completion.list
-	ui.Slot(list.c).FillWidth().Height(list.slotHeight).Draw(list.draw)
+	ui.Slot().FillWidth().Height(list.slotHeight).Draw(list.draw)
 }
 
 // drawCompletionListBody paints the rows into the old popover's body box. The

@@ -172,7 +172,7 @@ func (state *State) snippetIconArt(icon snippetIcon) gfx.Icon {
 
 // declareSnippetIconPicker declares the snippet's icon as a select over the
 // fixed choices, each option painted with the glyph it stands for.
-func (state *State) declareSnippetIconPicker(c ui.C, entry *snippet) {
+func (state *State) declareSnippetIconPicker(entry *snippet) {
 	inline, m := &state.snippets.inline, state.messages
 	choices := snippetIconChoices()
 	inline.iconChoice = entry.Icon
@@ -180,8 +180,8 @@ func (state *State) declareSnippetIconPicker(c ui.C, entry *snippet) {
 	for _, choice := range choices {
 		inline.iconIcons = append(inline.iconIcons, state.snippetIconArt(choice))
 	}
-	ui.FormField(c, &inline.iconForm, m.FieldIcon).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-		selectBox := ui.Select(c, &inline.iconChoice, choices, state.snippetIconLabel).Label(m.FieldIcon).Icons(inline.iconIcons)
+	ui.FormField(&inline.iconForm, m.FieldIcon).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+		selectBox := ui.Select(&inline.iconChoice, choices, state.snippetIconLabel).Label(m.FieldIcon).Icons(inline.iconIcons)
 		if selectBox.Changed() {
 			state.setInlineSnippetIcon(inline.iconChoice)
 		}

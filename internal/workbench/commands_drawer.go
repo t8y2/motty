@@ -1016,7 +1016,7 @@ func commandsMenuHeading(label string) components.DropdownMenuItem {
 // declareCommandsMenus declares the bar's open dropdown as a page menu. The
 // bar itself is still painted by the window; the menu is an overlay of the
 // page, so its rows keep the page's own hit, focus and keyboard behaviour.
-func (state *State) declareCommandsMenus(c ui.C) {
+func (state *State) declareCommandsMenus() {
 	if state.commands.placement == commandsPlacementBottom {
 		bar := state.commandsBarRect()
 		if bar.Width <= 0 {
@@ -1027,10 +1027,10 @@ func (state *State) declareCommandsMenus(c ui.C) {
 		filterButton := gfx.Rect{X: bar.X + commandsDrawerPadding, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
 		sortButton := gfx.Rect{X: filterButton.X + filterButton.Width + commandsLeadGap, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
 		if state.commands.filterOpen {
-			state.declareCommandsFilterMenu(c, bar, filterButton)
+			state.declareCommandsFilterMenu(bar, filterButton)
 		}
 		if state.commands.sortOpen {
-			state.declareCommandsSortMenu(c, bar, sortButton)
+			state.declareCommandsSortMenu(bar, sortButton)
 		}
 		return
 	}
@@ -1040,16 +1040,16 @@ func (state *State) declareCommandsMenus(c ui.C) {
 	}
 	filterButton, sortButton, _, _, _ := commandsSidebarHeaderButtons(bar)
 	if state.commands.filterOpen {
-		state.declareCommandsFilterMenu(c, bar, filterButton)
+		state.declareCommandsFilterMenu(bar, filterButton)
 	}
 	if state.commands.sortOpen {
-		state.declareCommandsSortMenu(c, bar, sortButton)
+		state.declareCommandsSortMenu(bar, sortButton)
 	}
 }
 
 // declareCommandsMenu places a menu beside the sidebar header or above the
 // bottom bar, depending on where the bar is docked, and declares its rows.
-func (state *State) declareCommandsMenu(c ui.C, bar, trigger gfx.Rect, open *bool, width float32, rows func(*ui.MenuItems)) {
+func (state *State) declareCommandsMenu(bar, trigger gfx.Rect, open *bool, width float32, rows func(*ui.MenuItems)) {
 	if state.commands.placement == commandsPlacementSide {
 		var x float32
 		if state.commands.sidebarLeft {
@@ -1060,7 +1060,7 @@ func (state *State) declareCommandsMenu(c ui.C, bar, trigger gfx.Rect, open *boo
 			x = bar.X - width - 6
 		}
 		anchor := gfx.Rect{X: x, Y: bar.Y + commandsHeaderHeight}
-		ui.MenuAt(c, open, anchor, func(menu *ui.MenuItems) {
+		ui.MenuAt(open, anchor, func(menu *ui.MenuItems) {
 			menu.WidthRange(width, width)
 			rows(menu)
 		})
@@ -1073,8 +1073,8 @@ func (state *State) declareCommandsMenu(c ui.C, bar, trigger gfx.Rect, open *boo
 	if x+width > viewport.Width-12 {
 		x = max(12, viewport.Width-12-width)
 	}
-	anchor := ui.Slot(c).Absolute().Left(x).Top(bar.Y-2).Size(0, 0)
-	ui.Menu(c, anchor, open, func(menu *ui.MenuItems) {
+	anchor := ui.Slot().Absolute().Left(x).Top(bar.Y-2).Size(0, 0)
+	ui.Menu(anchor, open, func(menu *ui.MenuItems) {
 		menu.WidthRange(width, width)
 		rows(menu)
 	})
@@ -1085,7 +1085,7 @@ func (state *State) declareCommandsMenu(c ui.C, bar, trigger gfx.Rect, open *boo
 // are states, not one-shot choices, so the application reopens the menu after a
 // row is chosen: the page closes a menu on any choice, while the canvas menu kept
 // this one open for the next toggle.
-func (state *State) declareCommandsFilterMenu(c ui.C, bar, trigger gfx.Rect) {
+func (state *State) declareCommandsFilterMenu(bar, trigger gfx.Rect) {
 	m := state.messages.Tools
 	groups, hasUngrouped := state.commandGroups()
 	choices := make([]components.DropdownMenuItem, 0, len(groups)+1)
@@ -1116,16 +1116,16 @@ func (state *State) declareCommandsFilterMenu(c ui.C, bar, trigger gfx.Rect) {
 	items = append(items, commandsMenuHeading(m.CommandsFilter))
 	items = append(items, choices...)
 	items = append(items, actions...)
-	width := state.commandsMenuWidth(c.Canvas(), items, 190)
+	width := state.commandsMenuWidth(ui.Canvas(), items, 190)
 	choose := func(id gfx.ID) {
-		c.After(func() {
+		ui.After(func() {
 			state.clickCommandsDrawer(id)
 			if state.commands.shown {
 				state.commands.filterOpen = true
 			}
 		})
 	}
-	state.declareCommandsMenu(c, bar, trigger, &state.commands.filterOpen, width, func(menu *ui.MenuItems) {
+	state.declareCommandsMenu(bar, trigger, &state.commands.filterOpen, width, func(menu *ui.MenuItems) {
 		menu.Item(m.CommandsFilter).Disabled(true)
 		for _, choice := range choices {
 			item := menu.Item(choice.Label).Checked(choice.Checked)
@@ -1148,7 +1148,7 @@ func (state *State) declareCommandsFilterMenu(c ui.C, bar, trigger gfx.Rect) {
 // declareCommandsSortMenu declares the order dropdown: a heading and one radio
 // item per order. Picking an order closes it, since the bar behind already shows
 // the result.
-func (state *State) declareCommandsSortMenu(c ui.C, bar, trigger gfx.Rect) {
+func (state *State) declareCommandsSortMenu(bar, trigger gfx.Rect) {
 	items := []components.DropdownMenuItem{commandsMenuHeading(state.messages.Tools.CommandsSortRow)}
 	for i, order := range settingsCommandsSortChoices {
 		current := state.commands.sort == order
@@ -1157,14 +1157,14 @@ func (state *State) declareCommandsSortMenu(c ui.C, bar, trigger gfx.Rect) {
 			Kind: components.DropdownMenuRadio, Checked: current, Selected: current,
 		})
 	}
-	width := state.commandsMenuWidth(c.Canvas(), items, 180)
-	state.declareCommandsMenu(c, bar, trigger, &state.commands.sortOpen, width, func(menu *ui.MenuItems) {
+	width := state.commandsMenuWidth(ui.Canvas(), items, 180)
+	state.declareCommandsMenu(bar, trigger, &state.commands.sortOpen, width, func(menu *ui.MenuItems) {
 		menu.Item(state.messages.Tools.CommandsSortRow).Disabled(true)
 		for i, order := range settingsCommandsSortChoices {
 			item := menu.Item(state.settingsCommandsSortLabel(order)).Chosen(state.commands.sort == order)
 			if item.Clicked() {
 				id := hitCommandsSortChoice.At(i)
-				c.After(func() { state.clickCommandsDrawer(id) })
+				ui.After(func() { state.clickCommandsDrawer(id) })
 			}
 		}
 	})

@@ -288,7 +288,7 @@ func (state *State) localStartupCommandKey(event gfx.KeyEvent) (gfx.EventResult,
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) declareLocalStartupCommandDialog(c ui.C) {
+func (state *State) declareLocalStartupCommandDialog() {
 	messages := state.messages
 	dialog := &state.localStartupDialog
 	description := dialog.shell.Name
@@ -300,9 +300,9 @@ func (state *State) declareLocalStartupCommandDialog(c ui.C) {
 		rows, focus = 2, hitLocalStartupArgsField
 	}
 	// No scrim dismiss: a press beside the form must not discard its input.
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, withError(rows*dialogRowHeight(c.Theme()), state.dialogError))
-	box := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, withError(rows*dialogRowHeight(ui.PageTheme()), state.dialogError))
+	box := ui.Dialog(ui.DialogSpec{
 		Title: messages.SettingsLocalStartupCommands, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitLocalStartupClose, InitialFocusID: focus,
@@ -317,20 +317,19 @@ func (state *State) declareLocalStartupCommandDialog(c ui.C) {
 			argsError, commandError = state.dialogError, ""
 		}
 		if dialog.takesArguments() {
-			dialog.args.declare(c, state, &dialog.argsEditor, dialogFieldSpec{
+			dialog.args.declare(state, &dialog.argsEditor, dialogFieldSpec{
 				ID: hitLocalStartupArgsField, Label: messages.SettingsLocalStartupArgs,
 				Placeholder: startupArgsExample(dialog.shell.Path), Error: argsError,
-				Height: withError(dialogRowHeight(c.Theme()), argsError),
+				Height: withError(dialogRowHeight(ui.PageTheme()), argsError),
 			})
 		}
 		dialog.form.For, dialog.form.Error, dialog.form.Invalid = hitLocalStartupField, commandError, commandError != ""
-		ui.FormField(c, &dialog.form, messages.SettingsLocalStartupCommand).FillWidth().Height(withError(dialogRowHeight(c.Theme()), commandError)).Children(func() {
-			ui.TextField(c, &dialog.input, messages.SettingsLocalStartupCommand, startupCommandExample(dialog.shell.Path), ui.WithID(hitLocalStartupField))
+		ui.FormField(&dialog.form, messages.SettingsLocalStartupCommand).FillWidth().Height(withError(dialogRowHeight(ui.PageTheme()), commandError)).Children(func() {
+			ui.TextField(&dialog.input, messages.SettingsLocalStartupCommand, startupCommandExample(dialog.shell.Path), ui.WithID(hitLocalStartupField))
 		})
 	})
 	box.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitLocalStartupCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitLocalStartupCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitLocalStartupSubmit, Label: messages.SettingsLocalStartupSave, Variant: components.ButtonDefault},
 		)
 	})
