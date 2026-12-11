@@ -688,25 +688,39 @@ func parseXshell(path string, readLoginPassword bool) (Result, error) {
 	return result, nil
 }
 
+// xshellDefaultRDPPort is the port an RDP session uses when the .xsh names
+// none, matching the Remote Desktop Manager import.
+const xshellDefaultRDPPort = 3389
+
 func parseXshellSession(result *Result, text, name, group, source string, readLoginPassword bool) error {
 	file := parseINI(text)
 	connection, ok := file.section("CONNECTION")
 	if !ok || connection.values["host"] == "" && connection.values["protocol"] == "" {
 		return errors.New("not an Xshell session: it has no [CONNECTION] section")
 	}
-	telnet := false
+	port, _ := strconv.Atoi(connection.values["port"])
 	switch protocol := strings.ToUpper(connection.values["protocol"]); protocol {
 	case "", "SSH", "SSH2":
 		// SSH2 is the name some clients write for the same protocol.
 	case "TELNET":
-		telnet = true
+		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Source: source})
+		return nil
+	case "RDP":
+		// Xshell saves RDP sessions the same way it saves terminal ones; the
+		// account it signs in as, if any, sits in the shared authentication
+		// section. A saved port is kept, and a missing one falls back to RDP's
+		// default port as the Remote Desktop Manager import does.
+		user := ""
+		if auth, ok := file.section("CONNECTION:AUTHENTICATION"); ok {
+			user = auth.values["username"]
+		}
+		if port == 0 {
+			port = xshellDefaultRDPPort
+		}
+		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Source: source})
+		return nil
 	default:
 		result.Skipped++
-		return nil
-	}
-	port, _ := strconv.Atoi(connection.values["port"])
-	if telnet {
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Source: source})
 		return nil
 	}
 	user, password := "", ""
