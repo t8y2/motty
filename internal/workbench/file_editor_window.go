@@ -85,6 +85,10 @@ func (m *fileWindowManager) activate(key string) {
 	if previous := m.activeDocument(); previous != nil && previous != d && previous.note != nil {
 		previous.note.content.view.previewSelect.EndDrag()
 		previous.note.content.view.pointerValid = false
+	} else if previous := m.activeDocument(); previous != nil && previous != d {
+		previous.markdown.selection.EndDrag()
+		previous.markdown.scrollDragging = false
+		previous.markdown.scrollHovered = false
 	}
 	m.active = key
 	if d.window != nil {

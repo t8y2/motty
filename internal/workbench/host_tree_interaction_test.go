@@ -6,6 +6,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/ui"
 )
 
 // A click on a host row of the list view selects it, and a click on a group row
@@ -340,75 +341,89 @@ func TestHostsPageBlankPressOffersTopLevelActions(t *testing.T) {
 	}
 }
 
-// The group tree is the whole catalog, not just its folders: hosts sit under
-// their groups as rows and choosing one selects it.
-func TestHostTreePaneShowsAndSelectsHosts(t *testing.T) {
+// The group tree is the page's navigator: it lists the folders only, and
+// choosing one narrows the list beside it to what the folder holds.
+func TestHostTreePaneListsGroupsAndNarrowsTheList(t *testing.T) {
 	state := nestedHostGroupState(t)
 	state.hostSide.open = true
-	state.setHostFilter(true, "Team")
 	size := gfx.Size{Width: 1400, Height: 900}
-	_, texts := paintAt(state, size)
+	paintAt(state, size)
 	if !state.hostSide.visible {
 		t.Fatal("the tree pane is not shown")
 	}
-	hostRow, groupRow := -1, -1
+	for _, row := range state.hostSideRows {
+		if row.Kind != hostSideRowAll && row.Kind != hostSideRowGroup {
+			t.Fatalf("the tree shows a row that is not a group or All: %+v", row)
+		}
+	}
+	teamRow := -1
 	for i, row := range state.hostSideRows {
-		if row.Kind == hostSideRowHost && hostRow < 0 {
-			hostRow = i
-		}
 		if row.Kind == hostSideRowGroup && state.hostGroups[row.GroupIndex].Name == "Team" {
-			groupRow = i
+			teamRow = i
 		}
 	}
-	if hostRow < 0 || groupRow < 0 {
-		t.Fatalf("rows = %+v, want a host under Team", state.hostSideRows)
+	if teamRow < 0 {
+		t.Fatalf("Team is not a row of the tree: %+v", state.hostSideRows)
 	}
-	if state.hostSideRows[hostRow].Depth <= state.hostSideRows[groupRow].Depth {
-		t.Fatalf("the host row is not under its group: %+v", state.hostSideRows)
+	clickRow(state, size, state.hostSide.tree.RowID(teamRow))
+	if !state.hostFilterOn || state.hostFilter != "Team" {
+		t.Fatalf("choosing Team filtered to %q (on %v), want Team", state.hostFilter, state.hostFilterOn)
 	}
-	host := state.hosts[state.hostSideRows[hostRow].HostIndex]
-	if !contains(texts, host.Label) {
-		t.Fatalf("the tree does not paint %q: %v", host.Label, texts)
+	for _, row := range state.hostTreeRows {
+		switch row.Kind {
+		case hostTreeGroup:
+			if name := state.hostGroups[row.GroupIndex].Name; !hostGroupWithin(name, "Team") {
+				t.Fatalf("the list shows group %q outside Team", name)
+			}
+		case hostTreeHost:
+			if name := state.hosts[row.HostIndex].Group; !hostGroupWithin(name, "Team") {
+				t.Fatalf("the list shows host %q outside Team", name)
+			}
+		}
 	}
-	clickRow(state, size, state.hostSide.tree.RowID(hostRow))
-	if state.selectedHostID != host.ID {
-		t.Fatalf("choosing the host selected %d, want %d", state.selectedHostID, host.ID)
+	// The all-hosts row brings the whole catalog back.
+	clickRow(state, size, state.hostSide.tree.RowID(0))
+	if state.hostFilterOn {
+		t.Fatalf("choosing All left the filter on %q", state.hostFilter)
 	}
 }
 
-// A host dragged onto a group row in the tree moves into that group.
-func TestHostTreePaneDragsAHostIntoAGroup(t *testing.T) {
+// A group dragged onto another group in the tree moves under it, moving its
+// whole subtree; the tree's drop accepts only folder-into-folder.
+func TestHostTreePaneDragsAGroupIntoAnother(t *testing.T) {
 	state := nestedHostGroupState(t)
 	state.hostSide.open = true
-	state.setHostFilter(true, "Team")
 	size := gfx.Size{Width: 1400, Height: 900}
+	rowOf := func(name string) int {
+		for i, row := range state.hostSideRows {
+			if row.Kind == hostSideRowGroup && state.hostGroups[row.GroupIndex].Name == name {
+				return i
+			}
+		}
+		return -1
+	}
+	sourceRow, targetRow := rowOf("Team/Prod"), rowOf("Team2")
+	if sourceRow < 0 || targetRow < 0 {
+		t.Fatalf("rows = %+v, want Team/Prod and Team2", state.hostSideRows)
+	}
 	canvas, _ := paintAt(state, size)
-	hostRow, groupRow := -1, -1
-	for i, row := range state.hostSideRows {
-		if row.Kind == hostSideRowHost && hostRow < 0 {
-			hostRow = i
-		}
-		if row.Kind == hostSideRowGroup && state.hostGroups[row.GroupIndex].Name == "Team/Prod" {
-			groupRow = i
-		}
-	}
-	if hostRow < 0 || groupRow < 0 {
-		t.Fatalf("rows = %+v, want a host under the tree", state.hostSideRows)
-	}
-	host := state.hosts[state.hostSideRows[hostRow].HostIndex]
-	from, ok := hitByID(canvas, state.hostSide.tree.RowID(hostRow))
+	from, ok := hitByID(canvas, state.hostSide.tree.RowID(sourceRow))
 	if !ok {
-		t.Fatal("the host row is not painted")
+		t.Fatal("the source group row is not painted")
 	}
-	to, ok := hitByID(canvas, state.hostSide.tree.RowID(groupRow))
+	to, ok := hitByID(canvas, state.hostSide.tree.RowID(targetRow))
 	if !ok {
-		t.Fatal("the group row is not painted")
+		t.Fatal("the target group row is not painted")
+	}
+	if !state.hostSideCanDrop(sourceRow, targetRow, ui.TreeDropInside) {
+		t.Fatal("the tree refuses a folder-into-folder drop")
+	}
+	if state.hostSideCanDrop(0, targetRow, ui.TreeDropInside) {
+		t.Fatal("the tree accepts a drop from the all-hosts row")
 	}
 	canvas = dragHostGroup(state, size, from, to)
 	releaseHostGroup(state, size, canvas, from, to)
-	for _, moved := range state.hosts {
-		if moved.ID == host.ID && moved.Group != "Team/Prod" {
-			t.Fatalf("the dragged host is in %q, want Team/Prod", moved.Group)
-		}
+	if state.hosts[0].Group != "Team2/Prod/EU" {
+		t.Fatalf("the dragged subtree is in %q, want Team2/Prod/EU", state.hosts[0].Group)
 	}
 }

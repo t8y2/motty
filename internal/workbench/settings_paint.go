@@ -667,6 +667,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
 				func() { state.applyReconnectPolicy(); state.save() }, nil)
+			page.toggleRow(messages.SettingsSSHDebugLog, messages.SettingsSSHDebugLogDescription, state.sshDebugLogEnabled(), hitSettingsSSHDebugToggle)
 			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
 				func() { state.save() }, nil)
 			page.toggleRow(messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)

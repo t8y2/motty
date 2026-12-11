@@ -170,6 +170,8 @@ var EnglishMessages = Messages{
 		SaveDirect:            "Save directly",
 		SaveConfirmFinalTitle: "Save these changes?", SaveConfirmFinalDescription: "The server file will be replaced with the local edits shown in the right pane.",
 		CloseTabFmt: "Close %s", TabsScrollbar: "File tabs",
+		ViewMode: "View mode", Source: "Source", Split: "Split", Preview: "Preview",
+		MarkdownPreview: "Markdown preview", ScrollMarkdown: "Scroll Markdown preview",
 	},
 
 	TerminalInput: TerminalInputMessages{
@@ -506,6 +508,8 @@ var EnglishMessages = Messages{
 	SettingsConnectionReconnectOff:         "Off",
 	SettingsConnectionReconnectThree:       "3 tries",
 	SettingsConnectionReconnectForever:     "Forever",
+	SettingsSSHDebugLog:                    "Detailed SSH log",
+	SettingsSSHDebugLogDescription:         "Records redacted SSH connection stages in the recent log, which diagnostics export can save. This is a stage summary, not a raw ssh -vvv packet trace. Off by default.",
 	SettingsCloseOnEnd:                     "When a session ends",
 	SettingsCloseOnEndKeep:                 "Keep the tab",
 	SettingsCloseOnEndClean:                "Close on clean exit",
@@ -3150,6 +3154,8 @@ var englishTools = ToolsMessages{
 	RemoteTabVolumes:                "Volumes",
 	RemoteTabNetworks:               "Networks",
 	RemoteTabCompose:                "Compose",
+	RemoteDockerContext:             "Container context",
+	RemoteDockerContextFmt:          "Container context: %s",
 	RemoteColConfig:                 "Config files",
 	RemoteEmptyCompose:              "There are no compose projects.",
 	RemoteConfirmDownTitle:          "Take this project down?",

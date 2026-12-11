@@ -170,6 +170,8 @@ var TraditionalMessages = Messages{
 		SaveDirect:            "直接儲存",
 		SaveConfirmFinalTitle: "確認儲存？", SaveConfirmFinalDescription: "伺服器檔案將被右側所示的本機編輯版本取代。",
 		CloseTabFmt: "關閉 %s", TabsScrollbar: "檔案分頁",
+		ViewMode: "檢視模式", Source: "原始碼", Split: "分割畫面", Preview: "預覽",
+		MarkdownPreview: "Markdown 預覽", ScrollMarkdown: "捲動 Markdown 預覽",
 	},
 
 	TerminalInput: TerminalInputMessages{
@@ -506,6 +508,8 @@ var TraditionalMessages = Messages{
 	SettingsConnectionReconnectOff:         "關閉",
 	SettingsConnectionReconnectThree:       "重試 3 次",
 	SettingsConnectionReconnectForever:     "持續重試",
+	SettingsSSHDebugLog:                    "詳細 SSH 記錄",
+	SettingsSSHDebugLogDescription:         "將去識別化的 SSH 連線階段寫入最近記錄，可透過診斷匯出儲存。這是階段摘要，不是原始 ssh -vvv 封包追蹤。預設關閉。",
 	SettingsCloseOnEnd:                     "工作階段結束時",
 	SettingsCloseOnEndKeep:                 "保留分頁",
 	SettingsCloseOnEndClean:                "正常退出時關閉",
@@ -3150,6 +3154,8 @@ var traditionalTools = ToolsMessages{
 	RemoteTabVolumes:                "卷",
 	RemoteTabNetworks:               "網路",
 	RemoteTabCompose:                "Compose",
+	RemoteDockerContext:             "容器上下文",
+	RemoteDockerContextFmt:          "容器上下文：%s",
 	RemoteColConfig:                 "設定檔",
 	RemoteEmptyCompose:              "沒有 Compose 專案。",
 	RemoteConfirmDownTitle:          "停用並移除此專案？",

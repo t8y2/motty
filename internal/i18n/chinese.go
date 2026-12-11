@@ -170,6 +170,8 @@ var ChineseMessages = Messages{
 		SaveDirect:            "直接保存",
 		SaveConfirmFinalTitle: "确认保存？", SaveConfirmFinalDescription: "服务器文件将被右侧所示的本地编辑版本替换。",
 		CloseTabFmt: "关闭 %s", TabsScrollbar: "文件页签",
+		ViewMode: "查看模式", Source: "源码", Split: "分屏", Preview: "预览",
+		MarkdownPreview: "Markdown 预览", ScrollMarkdown: "滚动 Markdown 预览",
 	},
 
 	TerminalInput: TerminalInputMessages{
@@ -506,6 +508,8 @@ var ChineseMessages = Messages{
 	SettingsConnectionReconnectOff:         "关闭",
 	SettingsConnectionReconnectThree:       "重试 3 次",
 	SettingsConnectionReconnectForever:     "持续重试",
+	SettingsSSHDebugLog:                    "详细 SSH 日志",
+	SettingsSSHDebugLogDescription:         "把脱敏后的 SSH 连接阶段写入最近日志，可通过诊断导出保存。这是阶段摘要，不是原始 ssh -vvv 数据包追踪。默认关闭。",
 	SettingsCloseOnEnd:                     "会话结束时",
 	SettingsCloseOnEndKeep:                 "保留标签页",
 	SettingsCloseOnEndClean:                "正常退出时关闭",
@@ -3150,6 +3154,8 @@ var chineseTools = ToolsMessages{
 	RemoteTabVolumes:                "卷",
 	RemoteTabNetworks:               "网络",
 	RemoteTabCompose:                "Compose",
+	RemoteDockerContext:             "容器上下文",
+	RemoteDockerContextFmt:          "容器上下文：%s",
 	RemoteColConfig:                 "配置文件",
 	RemoteEmptyCompose:              "没有 Compose 项目。",
 	RemoteConfirmDownTitle:          "停用并移除此项目？",
