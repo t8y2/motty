@@ -787,3 +787,31 @@ func TestDocumentWindowEncodingSelectPicksFromThePage(t *testing.T) {
 		t.Fatalf("an encoding change over unsaved edits was accepted: %q", d.format.Encoding)
 	}
 }
+
+func TestDocumentComparisonTimerPostsWithoutARedrawCallback(t *testing.T) {
+	d := documentFixture(t)
+	d.owner.options.Invalidate = nil
+	d.local = false
+	d.comparison.active = true
+	d.comparison.baseline = "base\n"
+	d.original = "base\n"
+	d.editor = text.Editor{}
+	d.editor.Insert("edit\n")
+	d.scheduleDiff()
+	defer d.stopComparison()
+	// The debounce timer fires on its own goroutine. Before the fix its post
+	// called the missing callback and took the whole test binary down.
+	deadline := time.Now().Add(fileDiffDebounce + waitBudget())
+	for {
+		d.owner.fileWindows.mu.Lock()
+		posted := len(d.owner.fileWindows.events) > 0
+		d.owner.fileWindows.mu.Unlock()
+		if posted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the comparison timer posted nothing")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
