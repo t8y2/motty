@@ -541,6 +541,10 @@ type Messages struct {
 	ShortcutsDesktopCommandCtrlSelectAll string
 	ShortcutsDesktopCommandCtrlUndo      string
 	ShortcutsDesktopCommandCtrlFind      string
+	ShortcutsDesktopCommandCtrlRedo      string
+	ShortcutsDesktopCommandCtrlSave      string
+	ShortcutsDesktopCommandCtrlOpen      string
+	ShortcutsDesktopCommandCtrlNew       string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string

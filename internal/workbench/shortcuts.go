@@ -1008,7 +1008,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutFind:
 		if hasSession && session.desk != nil {
 			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
-				session.desk.remoteControlChord('f')
+				session.desk.remoteControlChord('f', false)
 			}
 			break
 		}

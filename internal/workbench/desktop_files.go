@@ -194,7 +194,7 @@ func (state *State) pressPasteWhenOffered(view *desktopView) bool {
 
 // pasteChord presses Ctrl+V on the remote side and lets go of it.
 func (view *desktopView) pasteChord() {
-	view.remoteControlChord('v')
+	view.remoteControlChord('v', false)
 }
 
 // offerDesktopFiles makes the list of files and gives it to the remote on a
