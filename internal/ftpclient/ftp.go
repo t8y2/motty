@@ -93,6 +93,9 @@ type Client struct {
 	config  Config
 	timeout time.Duration
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu     sync.Mutex // one command, and one transfer, at a time
 	conn   net.Conn
 	br     *bufio.Reader
@@ -122,16 +125,19 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	if config.Address == "" {
 		return nil, errors.New("ftp: no address")
 	}
-	client := &Client{config: config, timeout: config.Timeout, feat: map[string]bool{}}
+	life, cancel := context.WithCancel(context.Background())
+	client := &Client{config: config, timeout: config.Timeout, feat: map[string]bool{}, ctx: life, cancel: cancel}
 	if client.timeout <= 0 {
 		client.timeout = defaultTimeout
 	}
 	conn, err := dial(ctx, config, client.timeout)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	client.conn, client.br = conn, bufio.NewReader(conn)
 	if err := client.login(ctx); err != nil {
+		cancel()
 		_ = conn.Close()
 		return nil, err
 	}
@@ -149,11 +155,15 @@ func dial(ctx context.Context, config Config, timeout time.Duration) (net.Conn, 
 // dialLocked opens a data connection: the proxy's route when the account has
 // one, so a server behind a gateway is reached the same way twice.
 func (client *Client) dialLocked(address string) (net.Conn, error) {
+	ctx := client.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if client.config.Dialer != nil {
-		return client.config.Dialer(context.Background(), address)
+		return client.config.Dialer(ctx, address)
 	}
 	dialer := net.Dialer{Timeout: client.timeout}
-	return dialer.Dial("tcp", address)
+	return dialer.DialContext(ctx, "tcp", address)
 }
 
 // login walks the server from its greeting to a usable account.
@@ -288,6 +298,9 @@ func (client *Client) Close() error {
 func (client *Client) closeLocked() error {
 	if client.closed.Swap(true) {
 		return nil
+	}
+	if client.cancel != nil {
+		client.cancel()
 	}
 	// Best-effort QUIT when idle (lock free). Do not wait: a stuck transfer holds
 	// the lock and closing the conns below unblocks it.
@@ -471,7 +484,8 @@ func (client *Client) Stat(name string) (Entry, error) {
 		}
 	}
 	entry := Entry{Name: base}
-	if size, err := client.sizeLocked(name); err == nil {
+	size, sizeErr := client.sizeLocked(name)
+	if sizeErr == nil {
 		entry.Size = size
 		entry.ModTime, _ = client.modTimeLocked(name)
 		return entry, nil
@@ -479,7 +493,8 @@ func (client *Client) Stat(name string) (Entry, error) {
 	// A directory answers neither SIZE nor MDTM on many servers, so the last
 	// reading of the name is a listing of it: a file lists itself, a directory
 	// lists what it holds.
-	if lines, err := client.listTextLocked("LIST " + name); err == nil && len(lines) > 0 {
+	lines, listErr := client.listTextLocked("LIST " + name)
+	if listErr == nil && len(lines) > 0 {
 		if len(lines) > 1 {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
@@ -498,13 +513,22 @@ func (client *Client) Stat(name string) (Entry, error) {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
 	}
-	return Entry{}, os.ErrNotExist
+	if isNotFoundFTP(sizeErr) && (listErr == nil || isNotFoundFTP(listErr)) {
+		return Entry{}, os.ErrNotExist
+	}
+	if listErr != nil && !isNotFoundFTP(listErr) {
+		return Entry{}, listErr
+	}
+	return Entry{}, sizeErr
 }
 
 func (client *Client) sizeLocked(name string) (int64, error) {
 	code, text, err := client.commandLocked("SIZE " + name)
-	if err != nil || code != 213 {
-		return 0, fmt.Errorf("ftp: %s", text)
+	if err != nil {
+		return 0, err
+	}
+	if code != 213 {
+		return 0, &ftpError{code: code, text: text}
 	}
 	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
 }
@@ -650,7 +674,7 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 	if code/100 != 1 && code != 226 && code != 250 {
 		_ = data.Close()
 		client.clearData(data)
-		return nil, fmt.Errorf("ftp: %s: %s", line, text)
+		return nil, &ftpError{code: code, text: line + ": " + text}
 	}
 	// RFC 4217 12.7: for passive transfers the TLS handshake on the data
 	// connection happens after the command/reply, not before sending the command,
@@ -890,6 +914,35 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 	return client.replyLocked()
 }
 
+
+// ftpError is a server reply that refused a command.
+type ftpError struct {
+	code int
+	text string
+}
+
+func (e *ftpError) Error() string { return "ftp: " + e.text }
+
+func isNotFoundFTP(err error) bool {
+	var fe *ftpError
+	if !errors.As(err, &fe) {
+		return false
+	}
+	// ponytail: 550 is ambiguous (missing vs permission); only treat explicit not-found as missing.
+	// Upgrade path: map server-specific codes/messages if a real server needs it.
+	switch fe.code {
+	case 450, 550, 551:
+	default:
+		return false
+	}
+	t := strings.ToLower(fe.text)
+	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "no file", "not exist"} {
+		if strings.Contains(t, p) {
+			return true
+		}
+	}
+	return false
+}
 // passiveAddress reads the address and port out of a PASV reply. An empty
 // address means the server named none the client can use.
 func passiveAddress(text string) (string, int, bool) {

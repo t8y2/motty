@@ -265,3 +265,65 @@ func TestParseFileZillaFollowsANameWhenTheSiteHasOne(t *testing.T) {
 		}
 	}
 }
+
+
+func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
+	// FileZilla 3.x exports "Encryption" (Require explicit/implicit FTP over TLS).
+	// These must import as Secure so the client never falls back to cleartext.
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4">
+	<Servers>
+		<Server>
+			<Host>explicit.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>u</User>
+			<Encryption>Require explicit FTP over TLS</Encryption>
+		</Server>
+		<Server>
+			<Host>implicit.example.com</Host>
+			<Port>990</Port>
+			<Protocol>0</Protocol>
+			<User>u</User>
+			<Encryption>Require implicit FTP over TLS</Encryption>
+		</Server>
+		<Server>
+			<Host>optional.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>u</User>
+			<Encryption>Use explicit FTP over TLS if available</Encryption>
+		</Server>
+		<Server>
+			<Host>plain.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>u</User>
+			<Encryption>Use plain FTP</Encryption>
+		</Server>
+	</Servers>
+</FileZilla3>`
+	result, err := ParseFileZilla(writeFileZilla(t, "sitemanager.xml", content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 4 {
+		t.Fatalf("entries = %+v", result.Entries)
+	}
+	got := map[string]bool{}
+	for _, e := range result.Entries {
+		got[e.Host] = e.Secure
+	}
+	if !got["explicit.example.com"] {
+		t.Fatal("Require explicit FTP over TLS was imported as insecure")
+	}
+	if !got["implicit.example.com"] {
+		t.Fatal("Require implicit FTP over TLS was imported as insecure")
+	}
+	if got["optional.example.com"] {
+		t.Fatal("optional TLS was imported as required-secure")
+	}
+	if got["plain.example.com"] {
+		t.Fatal("plain FTP was imported as secure")
+	}
+}
