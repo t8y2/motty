@@ -6,6 +6,8 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	layoutcore "motty/internal/workspace"
 )
 
 var sftpWindowHits = tree.Feature("sftp-window")
@@ -32,6 +34,9 @@ var (
 	sftpWindowMore               = [2]gfx.ID{tree.ID(sftpWindowLocal, "more"), tree.ID(sftpWindowRemote, "more")}
 	sftpWindowFilterToggle       = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-toggle"), tree.ID(sftpWindowRemote, "filter-toggle")}
 	hitSFTPWindowSudoMode        = tree.ID(sftpWindowRemote, "sudo-mode")
+	hitSFTPWindowNewTab          = [2]gfx.ID{tree.ID(sftpWindowLocal, "new-tab"), tree.ID(sftpWindowRemote, "new-tab")}
+	hitSFTPWindowLocalTab        = [2]gfx.ID{tree.ID(sftpWindowLocal, "local-tab"), tree.ID(sftpWindowRemote, "local-tab")}
+	sftpWindowWorkspaceTabs      = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("workspace-tabs")), tree.Sub(sftpWindowRemote, tree.Name("workspace-tabs"))}
 	hitSFTPWindowHeaderDismiss   = tree.ID(sftpWindowHits, "header-dismiss")
 	sftpWindowPath               = [2]gfx.ID{tree.ID(sftpWindowLocal, "path"), tree.ID(sftpWindowRemote, "path")}
 	sftpWindowPathEdit           = [2]gfx.ID{tree.ID(sftpWindowLocal, "path-edit"), tree.ID(sftpWindowRemote, "path-edit")}
@@ -118,6 +123,10 @@ type sftpWindowUI struct {
 	profileQuickOpen  bool
 	profileQuickFocus bool
 	profileQuickBox   ui.Box
+	tabStrip          [2]ui.Box
+	workspaceTabs     [2][]barTab
+	tabScroll         [2]tabStrip
+	tabViewport       [2]ui.Box
 }
 
 // sftpWindowScratch is the room one pane's declaration leaves for what is
@@ -193,6 +202,7 @@ func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 		w.paintConnectingDetails(canvas)
 		return
 	}
+	w.paintWindowTabStrip(canvas)
 	firstLocal := w.owner.sftpWindowOrder == sftpLocalLeft
 	if s := &w.ui.panes[sideIndex(firstLocal)]; s.list.Valid() {
 		w.paintPaneDetails(canvas, s, firstLocal)
@@ -397,7 +407,8 @@ func (w *sftpWindow) declarePaneSide(c ui.C, bounds gfx.Rect, local bool, part b
 	}
 	ui.Column(c.KeyInt(side)).Width(bounds.Width).Height(bounds.Height).Shrink(0).
 		Children(func() {
-			s.bounds = bounds
+			content := w.declareSideTabStrip(c, local, bounds)
+			s.bounds = content
 			w.declarePane(c, s)
 		})
 }
@@ -575,6 +586,165 @@ func (w *sftpWindow) declareSudoToggle(c ui.C) ui.Box {
 		ui.Text(c, label).FontSize(theme.Metrics.FontSizeS).Color(theme.Foreground).Ellipsis()
 	})
 	return toggle
+}
+
+// sftpWindowTabStripHeight is the row above the two panes that holds the local
+// tab chips and the new-tab button. The window and the main-window tab both lay
+// it out, so they share the room it takes from the body.
+const sftpWindowTabStripHeight = float32(32)
+
+// declareSideTabStrip lays a pane's reserved 本机 chip, the synced workspace
+// chips and the new-tab button above that pane. It returns the rectangle left
+// for the pane's own content.
+func (w *sftpWindow) declareSideTabStrip(c ui.C, local bool, bounds gfx.Rect) gfx.Rect {
+	state := w.owner
+	side := sideIndex(local)
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	if local && w.left.view == nil {
+		w.syncLocalWorkspaceTabs(state.workspaceTabs)
+	}
+	w.syncPaneWorkspaceTabs(local, state.workspaceTabs)
+	w.ui.workspaceTabs[side] = w.ui.workspaceTabs[side][:0]
+	canvas := c.Canvas()
+	widths := make([]float32, len(state.workspaceTabs))
+	content, activeIndex := float32(0), -1
+	for index, workspace := range state.workspaceTabs {
+		widths[index] = horizontalTabContentWidth(canvas, state.tabLabel(workspace), "", workspace.Locked, true, barTabMax)
+		content += widths[index] + barGap
+		if w.paneTabActive(local, workspace.ID) {
+			activeIndex = index
+		}
+	}
+	localWidth := horizontalTabContentWidth(canvas, state.messages.SFTPWindow.Local, "", false, true, barTabMax)
+	inner := max(bounds.Width-2*sftpWindowPad, 0)
+	available := max(inner-localWidth-28-2*barGap, 1)
+	scroll := w.ui.tabScroll[side].layoutIndex(gfx.Rect{Width: available}, content, len(state.workspaceTabs), activeIndex, barTabMax, barTabMax, widths)
+	strip := ui.Row(c).Height(sftpWindowTabStripHeight).PadX(sftpWindowPad).Items(ui.Center).Gap(barGap)
+	w.ui.tabStrip[side] = strip
+	strip.Children(func() {
+		w.declareTabChip(c, local, layoutcore.WorkspaceInfo{}, true, 0, 0)
+		viewport := ui.Row(c).Grow(1).Basis(0).Shrink(1).Clip().Items(ui.Center)
+		w.ui.tabViewport[side] = viewport
+		viewport.Children(func() {
+			for index, workspace := range state.workspaceTabs {
+				left := float32(0)
+				if index == 0 {
+					left = -scroll
+				}
+				w.declareTabChip(c, local, workspace, false, left, barGap)
+			}
+		})
+		w.owner.declareIconButton(c, hitSFTPWindowNewTab[side], iconPlus, state.messages.LabelNewTab, false, iconButtonQuiet).Size(28, 28)
+	})
+	return gfx.Rect{
+		X:      bounds.X,
+		Y:      bounds.Y + sftpWindowTabStripHeight + sftpWindowGap,
+		Width:  bounds.Width,
+		Height: max(bounds.Height-sftpWindowTabStripHeight-sftpWindowGap, 0),
+	}
+}
+
+// paneTabActive reports whether a pane's strip shows a workspace chip as chosen.
+func (w *sftpWindow) paneTabActive(local bool, id layoutcore.WorkspaceID) bool {
+	pane := w.paneState(local)
+	if pane.view != nil {
+		return pane.remoteTab == id
+	}
+	return !local && pane.own && w.ownWorkspace != 0 && w.ownWorkspace == id
+}
+
+// declareTabChip declares one chip in a pane's strip. reserved is the 本机 chip:
+// it has no host badge or status light and selects that pane's local state.
+func (w *sftpWindow) declareTabChip(c ui.C, local bool, workspace layoutcore.WorkspaceInfo, reserved bool, left, right float32) {
+	state := w.owner
+	side := sideIndex(local)
+	var (
+		id     gfx.ID
+		label  string
+		active bool
+	)
+	if reserved {
+		id, label, active = hitSFTPWindowLocalTab[side], state.messages.SFTPWindow.Local, !w.paneRemote(local)
+	} else {
+		id = sftpWindowWorkspaceTabs[side].At(int(workspace.ID))
+		label = state.tabLabel(workspace)
+		active = w.paneTabActive(local, workspace.ID)
+	}
+	disabled := reserved && w.paneTabDisabled(local)
+	hovered := c.Canvas().Hovered() == id && !disabled
+	foreground, fill := state.pal.muted, state.pal.tab
+	switch {
+	case disabled:
+		foreground = state.pal.faint
+	case active:
+		fill, foreground = state.pal.tabActive, state.pal.text
+	case hovered:
+		fill, foreground = state.pal.tabHover, state.pal.text
+	}
+	color := ""
+	if !reserved {
+		color = state.tabColor(workspace)
+	}
+	base := fill
+	fill = tabFill(state.pal, fill, color, active)
+	edge := tabBorderColor(state.pal, color, active)
+	entry := barTab{
+		workspace: workspace, id: id, label: label, foreground: foreground,
+		base: base, tint: color, background: fill,
+	}
+	width := horizontalTabContentWidth(c.Canvas(), label, "", workspace.Locked, true, barTabMax)
+	hint := label
+	if !reserved {
+		hint = state.workspaceTabHint(workspace, label)
+	}
+	entry.box = ui.Row(c).Size(width, barTabHeight).Shrink(0).
+		MarginSides(0, right, 0, left).
+		PadSides(0, 8, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill)
+	if !disabled {
+		entry.box = entry.box.HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: hint})
+	}
+	entry.box.Children(func() {
+		if !reserved {
+			entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
+		}
+		entry.title = ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis().Grow(1).Basis(0)
+		if workspace.Locked {
+			ui.Icon(c, lucideIcons[iconLock]).Size(13, 13).Shrink(0).MarginSides(0, 0, 0, 5).Color(foreground)
+		}
+		if !reserved {
+			entry.light = ui.Slot(c).Size(9, 20).MarginSides(0, 0, 0, 7)
+		}
+	})
+	w.ui.workspaceTabs[side] = append(w.ui.workspaceTabs[side], entry)
+}
+
+// paintWindowTabStrip fills the badge and light slots the page left empty. It
+// clips to the scrolling viewport so off-screen chips stay hidden.
+func (w *sftpWindow) paintWindowTabStrip(canvas *gfx.Canvas) {
+	for side := range w.ui.tabStrip {
+		strip := &w.ui.tabStrip[side]
+		if !strip.Valid() {
+			continue
+		}
+		clip := w.ui.tabViewport[side].Rect()
+		if clip.Width <= 0 || clip.Height <= 0 {
+			clip = strip.Rect()
+		}
+		w.ui.tabScroll[side].area = clip
+		canvas.Clip(clip)
+		for index := range w.ui.workspaceTabs[side] {
+			tab := &w.ui.workspaceTabs[side][index]
+			session := w.owner.tabSession(tab.workspace)
+			if session == nil {
+				continue
+			}
+			w.owner.paintTabBadge(canvas, session, tab.badge.Rect(), tab.background)
+			kind, dot := w.owner.sessionLight(session)
+			light := tab.light.Rect()
+			paintLight(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background)
+		}
+		canvas.Unclip()
+	}
 }
 
 // declarePane declares one side of the window: its title and actions, the path,

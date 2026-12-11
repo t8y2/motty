@@ -1049,6 +1049,7 @@ func (state *State) paintSFTPTab(canvas *gfx.Canvas, bounds gfx.Rect) {
 // paintTabDetails paints the window's own parts of the tab after the page.
 func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 	state := w.owner
+	w.paintWindowTabStrip(canvas)
 	firstLocal := state.sftpWindowOrder == sftpLocalLeft
 	if s := &w.ui.panes[sideIndex(firstLocal)]; s.list.Valid() {
 		w.paintPaneDetails(canvas, s, firstLocal)
