@@ -493,7 +493,7 @@ type Worker struct {
 	idsTried     bool
 	dropTimes    bool // the zero value keeps times
 	handles      *handleBudget
-	largeUploads chan struct{}
+	largeUploads *largeUploadBudget
 	// filenames is the encoding the server's file names are in, set by
 	// SetFilenameEncoding; nil or "" means UTF-8.
 	filenames atomic.Pointer[string]
@@ -518,7 +518,7 @@ func NewWorker(open func() (Remote, error), notify func()) *Worker {
 		finalizeTimeout: uploadFinalizeTimeout,
 		commitGrace:     uploadCommitGrace,
 		handles:         newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles),
-		largeUploads:    make(chan struct{}, uploadLargeFilesLimit),
+		largeUploads:    newLargeUploadBudget(uploadLargeFilesLimit),
 	}
 	liveWorkers.Acquire()
 	go worker.run()
@@ -1018,7 +1018,7 @@ func (worker *Worker) isOverlapped(id uint64) bool {
 func (worker *Worker) otherExecutingLocked(id uint64) bool {
 	for index := range worker.transfers {
 		record := &worker.transfers[index]
-		if record.executing && record.snapshot.ID != id {
+		if record.executing && !record.paused && record.snapshot.ID != id {
 			return true
 		}
 	}
@@ -1141,6 +1141,8 @@ func (worker *Worker) Pause(id uint64) bool {
 	record.paused = true
 	record.snapshot.State = TransferPaused
 	record.snapshot.BytesPerSecond, record.rate = 0, 0
+	worker.wakeLocked()
+	worker.wakeSerialLocked()
 	worker.mu.Unlock()
 	worker.changed()
 	return true
@@ -1237,9 +1239,21 @@ func (worker *Worker) stopped(generation, id uint64) bool {
 	return false
 }
 
+// pauseLease temporarily yields shared concurrency budgets while a transfer is
+// paused in holdWhilePausedWithLease and restores them when it resumes.
+type pauseLease struct {
+	yield     func()
+	reacquire func() bool
+}
+
 // holdWhilePaused blocks a transfer's copy loop while it is paused. It reports
 // false when the transfer was stopped instead.
 func (worker *Worker) holdWhilePaused(generation, id uint64) bool {
+	return worker.holdWhilePausedWithLease(generation, id, nil)
+}
+
+func (worker *Worker) holdWhilePausedWithLease(generation, id uint64, lease *pauseLease) bool {
+	yielded := false
 	for {
 		worker.mu.Lock()
 		record := worker.transferLocked(id)
@@ -1247,7 +1261,18 @@ func (worker *Worker) holdWhilePaused(generation, id uint64) bool {
 		wait := worker.resume
 		worker.mu.Unlock()
 		if !paused {
+			if yielded && lease != nil {
+				if lease.reacquire != nil && !lease.reacquire() {
+					return false
+				}
+				yielded = false
+				continue
+			}
 			return !worker.stopped(generation, id)
+		}
+		if !yielded && lease != nil && lease.yield != nil {
+			lease.yield()
+			yielded = true
 		}
 		select {
 		case <-wait:
@@ -2372,12 +2397,79 @@ const (
 type handleBudget struct {
 	mu               sync.Mutex
 	inFlight         int
+	paused           int
 	limit            int
 	maxLimit         int
 	successes        int
 	recoveryInterval int
 	throttled        bool
 	changed          chan struct{}
+}
+
+type handleLease struct {
+	budget          *handleBudget
+	activeAtAcquire int
+
+	mu       sync.Mutex
+	released bool
+	yielded  bool
+}
+
+func (l *handleLease) yield() {
+	if l == nil || l.budget == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.released || l.yielded {
+		l.mu.Unlock()
+		return
+	}
+	l.yielded = true
+	l.mu.Unlock()
+
+	b := l.budget
+	b.mu.Lock()
+	b.paused++
+	b.notifyLocked()
+	b.mu.Unlock()
+}
+
+func (l *handleLease) reacquire() bool {
+	if l == nil || l.budget == nil {
+		return true
+	}
+	l.mu.Lock()
+	if l.released || !l.yielded {
+		l.mu.Unlock()
+		return true
+	}
+	l.yielded = false
+	l.mu.Unlock()
+
+	b := l.budget
+	b.mu.Lock()
+	if b.paused > 0 {
+		b.paused--
+	}
+	b.mu.Unlock()
+	return true
+}
+
+func (l *handleLease) release(success bool) {
+	if l == nil || l.budget == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.released {
+		l.mu.Unlock()
+		return
+	}
+	l.released = true
+	wasYielded := l.yielded
+	l.yielded = false
+	l.mu.Unlock()
+
+	l.budget.release(success, l.activeAtAcquire, wasYielded)
 }
 
 func newHandleBudget(initialLimit, maxLimit int) *handleBudget {
@@ -2413,26 +2505,37 @@ func (b *handleBudget) currentLimit() int {
 }
 
 func (b *handleBudget) acquire(worker *Worker, stop <-chan struct{}, generation, transferID uint64) (release func(success bool), active int, ok bool) {
+	lease, active, ok := b.acquireLease(worker, stop, generation, transferID)
+	if !ok {
+		return nil, 0, false
+	}
+	return lease.release, active, true
+}
+
+func (b *handleBudget) acquireLease(worker *Worker, stop <-chan struct{}, generation, transferID uint64) (lease *handleLease, active int, ok bool) {
 	if b == nil {
+		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
+			return nil, 0, false
+		}
 		if worker.stopped(generation, transferID) {
 			return nil, 0, false
 		}
-		return func(bool) {}, 1, true
+		return &handleLease{}, 1, true
 	}
 	for {
+		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
+			return nil, 0, false
+		}
 		wake := worker.wakeChannel()
 		if worker.stopped(generation, transferID) {
 			return nil, 0, false
 		}
 		b.mu.Lock()
-		if b.inFlight < b.limit {
+		if b.inFlight-b.paused < b.limit {
 			b.inFlight++
-			active := b.inFlight
+			active := b.inFlight - b.paused
 			b.mu.Unlock()
-			var once sync.Once
-			return func(success bool) {
-				once.Do(func() { b.release(success, active) })
-			}, active, true
+			return &handleLease{budget: b, activeAtAcquire: active}, active, true
 		}
 		wait := b.changed
 		b.mu.Unlock()
@@ -2447,10 +2550,13 @@ func (b *handleBudget) acquire(worker *Worker, stop <-chan struct{}, generation,
 	}
 }
 
-func (b *handleBudget) release(success bool, activeAtAcquire int) {
+func (b *handleBudget) release(success bool, activeAtAcquire int, wasYielded bool) {
 	b.mu.Lock()
 	if b.inFlight > 0 {
 		b.inFlight--
+	}
+	if wasYielded && b.paused > 0 {
+		b.paused--
 	}
 	if success && b.limit < b.maxLimit {
 		if !b.throttled {
@@ -2521,6 +2627,9 @@ func (g *adaptiveGate) notifyLocked() {
 
 func (g *adaptiveGate) acquire(worker *Worker, stop <-chan struct{}, generation, transferID uint64) (func(ok bool), bool) {
 	for {
+		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
+			return nil, false
+		}
 		wake := worker.wakeChannel()
 		if worker.stopped(generation, transferID) {
 			return nil, false
@@ -2632,25 +2741,25 @@ func isHandleLimitError(err error) bool {
 	return false
 }
 
-func (worker *Worker) openRemoteTransferFile(client transferRemote, remotePath string, flags int, stop <-chan struct{}, generation, transferID uint64, onBackoff func()) (TransferFile, func(bool), error) {
+func (worker *Worker) openRemoteTransferFile(client transferRemote, remotePath string, flags int, stop <-chan struct{}, generation, transferID uint64, onBackoff func()) (TransferFile, *handleLease, error) {
 	for attempt := 0; ; attempt++ {
-		release, active, ok := worker.handles.acquire(worker, stop, generation, transferID)
+		lease, active, ok := worker.handles.acquireLease(worker, stop, generation, transferID)
 		if !ok {
 			return nil, nil, ErrCanceled
 		}
 		file, err := client.OpenTransferFile(remotePath, flags)
 		if err == nil {
-			return file, release, nil
+			return file, lease, nil
 		}
 		if attempt < maxHandleOpenRetries && active > 1 && isHandleLimitError(err) {
 			worker.handles.backoff(active - 1)
-			release(false)
+			lease.release(false)
 			if onBackoff != nil {
 				onBackoff()
 			}
 			continue
 		}
-		release(false)
+		lease.release(false)
 		return nil, nil, err
 	}
 }
@@ -2990,29 +3099,183 @@ func (worker *Worker) putPlannedLinks(client transferRemote, next request, gener
 	return err
 }
 
-func (worker *Worker) acquireSlot(sem chan struct{}, stop <-chan struct{}, generation, transferID uint64) (func(), bool) {
-	if sem == nil {
-		return func() {}, !worker.stopped(generation, transferID)
+// largeUploadBudget bounds simultaneous large-file uploads across all transfers
+// on one Worker, distributes freed slots fairly across active transfers (least
+// active slots first), and yields slots while a transfer is paused so paused
+// transfers never starve running ones.
+type largeUploadBudget struct {
+	mu          sync.Mutex
+	limit       int
+	inFlight    int
+	perTransfer map[uint64]int
+	waiters     map[uint64]int
+	changed     chan struct{}
+}
+
+func newLargeUploadBudget(limit int) *largeUploadBudget {
+	return &largeUploadBudget{
+		limit:       max(limit, 1),
+		perTransfer: make(map[uint64]int),
+		waiters:     make(map[uint64]int),
+		changed:     make(chan struct{}),
+	}
+}
+
+func (b *largeUploadBudget) notifyLocked() {
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+func (b *largeUploadBudget) inUse() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.inFlight
+}
+
+func (b *largeUploadBudget) mayAcquireLocked(transferID uint64) bool {
+	mine := b.perTransfer[transferID]
+	for otherID, count := range b.waiters {
+		if count > 0 && otherID != transferID && b.perTransfer[otherID] < mine {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *largeUploadBudget) removeWaiter(transferID uint64) {
+	b.mu.Lock()
+	if b.waiters[transferID] > 1 {
+		b.waiters[transferID]--
+	} else {
+		delete(b.waiters, transferID)
+		if b.inFlight < b.limit {
+			b.notifyLocked()
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *largeUploadBudget) release(transferID uint64) {
+	b.mu.Lock()
+	if b.inFlight > 0 {
+		b.inFlight--
+	}
+	if b.perTransfer[transferID] > 1 {
+		b.perTransfer[transferID]--
+	} else {
+		delete(b.perTransfer, transferID)
+	}
+	b.notifyLocked()
+	b.mu.Unlock()
+}
+
+func (b *largeUploadBudget) acquireSlot(worker *Worker, stop <-chan struct{}, generation, transferID uint64) bool {
+	if b == nil {
+		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
+			return false
+		}
+		return !worker.stopped(generation, transferID)
 	}
 	for {
+		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
+			return false
+		}
 		wake := worker.wakeChannel()
 		if worker.stopped(generation, transferID) {
-			return nil, false
+			return false
 		}
 		select {
-		case sem <- struct{}{}:
-			if worker.stopped(generation, transferID) {
-				<-sem
-				return nil, false
-			}
-			return sync.OnceFunc(func() { <-sem }), true
+		case <-stop:
+			return false
+		default:
+		}
+		b.mu.Lock()
+		if b.inFlight < b.limit && b.mayAcquireLocked(transferID) {
+			b.inFlight++
+			b.perTransfer[transferID]++
+			b.mu.Unlock()
+			return true
+		}
+		b.waiters[transferID]++
+		wait := b.changed
+		b.mu.Unlock()
+		select {
+		case <-wait:
 		case <-wake:
 		case <-stop:
-			return nil, false
+			b.removeWaiter(transferID)
+			return false
 		case <-worker.done:
-			return nil, false
+			b.removeWaiter(transferID)
+			return false
 		}
+		b.removeWaiter(transferID)
 	}
+}
+
+type largeUploadLease struct {
+	budget     *largeUploadBudget
+	worker     *Worker
+	stop       <-chan struct{}
+	generation uint64
+	transferID uint64
+
+	mu   sync.Mutex
+	held bool
+}
+
+func (b *largeUploadBudget) acquire(worker *Worker, stop <-chan struct{}, generation, transferID uint64) (*largeUploadLease, bool) {
+	if !b.acquireSlot(worker, stop, generation, transferID) {
+		return nil, false
+	}
+	return &largeUploadLease{
+		budget:     b,
+		worker:     worker,
+		stop:       stop,
+		generation: generation,
+		transferID: transferID,
+		held:       true,
+	}, true
+}
+
+func (l *largeUploadLease) release() {
+	if l == nil || l.budget == nil {
+		return
+	}
+	l.mu.Lock()
+	if !l.held {
+		l.mu.Unlock()
+		return
+	}
+	l.held = false
+	l.mu.Unlock()
+	l.budget.release(l.transferID)
+}
+
+func (l *largeUploadLease) yield() {
+	l.release()
+}
+
+func (l *largeUploadLease) reacquire() bool {
+	if l == nil || l.budget == nil {
+		return true
+	}
+	l.mu.Lock()
+	if l.held {
+		l.mu.Unlock()
+		return true
+	}
+	l.mu.Unlock()
+	if !l.budget.acquireSlot(l.worker, l.stop, l.generation, l.transferID) {
+		return false
+	}
+	l.mu.Lock()
+	l.held = true
+	l.mu.Unlock()
+	return true
 }
 
 // uploadPlanned uploads a directory's files with adaptive concurrency. If a
@@ -3031,16 +3294,25 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		if worker.stopped(generation, next.id) {
 			return false, ErrCanceled
 		}
-		var releaseLarge func()
+		var largeLease *largeUploadLease
 		if task.info.Size() > uploadChunkSize {
 			var ok bool
-			releaseLarge, ok = worker.acquireSlot(worker.largeUploads, stop, generation, next.id)
+			largeLease, ok = worker.largeUploads.acquire(worker, stop, generation, next.id)
 			if !ok {
 				return false, ErrCanceled
 			}
 		}
+		var startLease *pauseLease
+		if largeLease != nil {
+			startLease = &pauseLease{yield: largeLease.yield, reacquire: largeLease.reacquire}
+		}
+		if next.id != 0 && !worker.holdWhilePausedWithLease(generation, next.id, startLease) {
+			largeLease.release()
+			return false, ErrCanceled
+		}
 		opts := uploadStreamOptions{
-			stop: stop,
+			stop:       stop,
+			largeLease: largeLease,
 		}
 		if !retrying {
 			if gate != nil {
@@ -3057,9 +3329,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		worker.changed()
 		_, resumed, err := worker.uploadFileWithOptions(client, task.local, task.remote, task.info, next.policy, generation, next.id, 0, progress, opts)
 		err = worker.finishTransferFile(generation, next.id, details, index, err)
-		if releaseLarge != nil {
-			releaseLarge()
-		}
+		largeLease.release()
 		if err != nil {
 			return false, err
 		}
@@ -3292,8 +3562,9 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	stop      <-chan struct{}
-	onBackoff func()
+	stop       <-chan struct{}
+	onBackoff  func()
+	largeLease *largeUploadLease
 	// sourceModeKnown says the source's permission bits are real Unix bits and
 	// may be applied to a newly created destination file. A remote source is
 	// always known; a local Windows source is not.
@@ -3385,11 +3656,11 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	} else if trusted <= 0 || trusted > partialInfo.Size() {
 		flags = os.O_RDWR | os.O_CREATE
 	}
-	destination, releaseHandle, err := worker.openRemoteTransferFile(client, partial, flags, opts.stop, generation, transferID, opts.onBackoff)
+	destination, handleSlot, err := worker.openRemoteTransferFile(client, partial, flags, opts.stop, generation, transferID, opts.onBackoff)
 	if err != nil {
 		return 0, 0, nameFailedRequest("open", err)
 	}
-	defer func() { releaseHandle(false) }()
+	defer func() { handleSlot.release(false) }()
 	closed := false
 	// A partial file is only worth keeping for a resume. One the user gave up
 	// on, and that they did not ask to continue, is removed; one a failure or a
@@ -3413,7 +3684,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 		cleanup := func() error {
 			closeErr := destination.Close()
-			releaseHandle(closeErr == nil)
+			handleSlot.release(closeErr == nil)
 			if discard {
 				worker.removeRemotePartial(client, generation, partial)
 			}
@@ -3472,7 +3743,17 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 	}
 	sink.addResumed(resumed)
-	newBytes, err := worker.uploadCopyTo(destination, source, generation, transferID, resumed, sink)
+	lease := &pauseLease{
+		yield: func() {
+			handleSlot.yield()
+			opts.largeLease.yield()
+		},
+		reacquire: func() bool {
+			handleSlot.reacquire()
+			return opts.largeLease.reacquire()
+		},
+	}
+	newBytes, err := worker.uploadCopyToWithLease(destination, source, generation, transferID, resumed, sink, lease)
 	written = resumed + newBytes
 	if err != nil {
 		err = nameFailedRequest("write", err)
@@ -3505,7 +3786,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		return written, resumed, err
 	}
 	closed = true
-	releaseHandle(true)
+	handleSlot.release(true)
 	// The bytes are already on the server. Carrying the final permissions and
 	// modification time over is best-effort, and sending both SETSTAT packets
 	// together overlaps their network round trip into one flight unless serial
@@ -4347,13 +4628,13 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 	if partialExists && (partialInfo.IsDir() || partialInfo.Mode()&os.ModeSymlink != 0) {
 		return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, partial)
 	}
-	source, releaseHandle, err := worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
+	source, handleSlot, err := worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer func() {
 		closeErr := source.Close()
-		releaseHandle(closeErr == nil)
+		handleSlot.release(closeErr == nil)
 		err = errors.Join(err, closeErr)
 	}()
 	flags := os.O_RDWR | os.O_CREATE
@@ -4384,7 +4665,11 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		}
 	}
 	worker.setProgress(transferID, filesDone, bytesBefore+resumed, resumed)
-	newBytes, err := worker.downloadCopy(destination, source, generation, transferID, filesDone, bytesBefore, resumed)
+	lease := &pauseLease{
+		yield:     handleSlot.yield,
+		reacquire: handleSlot.reacquire,
+	}
+	newBytes, err := worker.downloadCopyWithLease(destination, source, generation, transferID, filesDone, bytesBefore, resumed, lease)
 	written = resumed + newBytes
 	if err != nil {
 		return written, resumed, err
@@ -4468,6 +4753,7 @@ type uploadPipeline struct {
 	generation  uint64
 	transferID  uint64
 	resumed     int64
+	lease       *pauseLease
 
 	tasks chan uploadChunk
 	acks  chan uploadChunk
@@ -4531,7 +4817,7 @@ func (pipeline *uploadPipeline) read() {
 		}
 		worker := pipeline.worker
 		if pipeline.transferID != 0 {
-			if !worker.holdWhilePaused(pipeline.generation, pipeline.transferID) {
+			if !worker.holdWhilePausedWithLease(pipeline.generation, pipeline.transferID, pipeline.lease) {
 				pipeline.readErr = ErrCanceled
 				pipeline.halt()
 				return
@@ -4712,16 +4998,16 @@ func (pipeline *uploadPipeline) run(sink progressSink) (int64, error) {
 func (worker *Worker) uploadPipelined(destination io.WriterAt, source io.Reader, generation, transferID uint64, filesDone int, bytesBefore, resumed int64) (int64, error) {
 	sink := newFileSink(worker, transferID, filesDone, bytesBefore)
 	sink.addResumed(resumed)
-	return worker.uploadPipelinedTo(destination, source, generation, transferID, resumed, sink)
+	return worker.uploadPipelinedTo(destination, source, generation, transferID, resumed, sink, nil)
 }
 
 // uploadPipelinedTo is uploadPipelined for a copy whose progress another file
 // may be reporting at the same time: the sink counts the bytes this file moves
 // as increments, so several files can share one transfer's counters.
-func (worker *Worker) uploadPipelinedTo(destination io.WriterAt, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink) (int64, error) {
+func (worker *Worker) uploadPipelinedTo(destination io.WriterAt, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
 	pipeline := &uploadPipeline{
 		worker: worker, destination: destination, source: source,
-		generation: generation, transferID: transferID, resumed: resumed,
+		generation: generation, transferID: transferID, resumed: resumed, lease: lease,
 		tasks:      make(chan uploadChunk, uploadWindow),
 		acks:       make(chan uploadChunk, uploadWindow),
 		free:       make(chan *[uploadChunkSize]byte, uploadWindow),
@@ -4746,6 +5032,7 @@ type orderedUploadReader struct {
 	generation uint64
 	transferID uint64
 	sink       progressSink
+	lease      *pauseLease
 	stop       <-chan struct{}
 
 	readMu     sync.Mutex
@@ -4756,7 +5043,7 @@ type orderedUploadReader struct {
 
 func (r *orderedUploadReader) Read(p []byte) (int, error) {
 	if r.transferID != 0 {
-		if !r.worker.holdWhilePaused(r.generation, r.transferID) {
+		if !r.worker.holdWhilePausedWithLease(r.generation, r.transferID, r.lease) {
 			return 0, ErrCanceled
 		}
 	} else if r.worker.canceled(r.generation) {
@@ -4792,7 +5079,7 @@ var smallUploadProbePool = sync.Pool{New: func() any { return new([uploadChunkSi
 // that fit in a single SFTP packet (<= 32 KiB) write directly without spinning
 // up ReadFromWithConcurrency's 64 worker goroutines, and empty files skip the
 // write round trip altogether.
-func (worker *Worker) uploadOrderedTo(destination concurrentReaderFrom, seeker io.Seeker, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink) (int64, error) {
+func (worker *Worker) uploadOrderedTo(destination concurrentReaderFrom, seeker io.Seeker, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
 	stop := make(chan struct{})
 	var stopOnce sync.Once
 	halt := func() { stopOnce.Do(func() { close(stop) }) }
@@ -4802,6 +5089,7 @@ func (worker *Worker) uploadOrderedTo(destination concurrentReaderFrom, seeker i
 		generation: generation,
 		transferID: transferID,
 		sink:       sink,
+		lease:      lease,
 		stop:       stop,
 		lastNotify: worker.clock(),
 	}
@@ -4918,39 +5206,51 @@ func (worker *Worker) uploadCopy(destination io.Writer, source io.Reader, genera
 }
 
 func (worker *Worker) uploadCopyTo(destination io.Writer, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink) (int64, error) {
+	return worker.uploadCopyToWithLease(destination, source, generation, transferID, resumed, sink, nil)
+}
+
+func (worker *Worker) uploadCopyToWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
 	if ordered, ok := destination.(concurrentReaderFrom); ok {
 		seeker, _ := destination.(io.Seeker)
-		return worker.uploadOrderedTo(ordered, seeker, source, generation, transferID, resumed, sink)
+		return worker.uploadOrderedTo(ordered, seeker, source, generation, transferID, resumed, sink, lease)
 	}
 	if writerAt, ok := destination.(io.WriterAt); ok {
-		return worker.uploadPipelinedTo(writerAt, source, generation, transferID, resumed, sink)
+		return worker.uploadPipelinedTo(writerAt, source, generation, transferID, resumed, sink, lease)
 	}
-	return worker.copyTo(destination, source, generation, transferID, sink)
+	return worker.copyToWithLease(destination, source, generation, transferID, sink, lease)
 }
 
 // downloadCopy keeps pipelined reads when the source supports WriteTo. Fallback
 // is only safe before the destination was tried; a local write failure must not
 // be hidden by retrying from the source's already advanced offset.
 func (worker *Worker) downloadCopy(destination io.Writer, source io.Reader, generation, transferID uint64, filesDone int, bytesBefore, resumed int64) (int64, error) {
+	return worker.downloadCopyWithLease(destination, source, generation, transferID, filesDone, bytesBefore, resumed, nil)
+}
+
+func (worker *Worker) downloadCopyWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, filesDone int, bytesBefore, resumed int64, lease *pauseLease) (int64, error) {
 	sink := newFileSink(worker, transferID, filesDone, bytesBefore)
 	sink.addResumed(resumed)
-	return worker.downloadCopyTo(destination, source, generation, transferID, sink)
+	return worker.downloadCopyToWithLease(destination, source, generation, transferID, sink, lease)
 }
 
 func (worker *Worker) downloadCopyTo(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink) (int64, error) {
+	return worker.downloadCopyToWithLease(destination, source, generation, transferID, sink, nil)
+}
+
+func (worker *Worker) downloadCopyToWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink, lease *pauseLease) (int64, error) {
 	writerTo, ok := source.(io.WriterTo)
 	if !ok {
-		return worker.copyTo(destination, source, generation, transferID, sink)
+		return worker.copyToWithLease(destination, source, generation, transferID, sink, lease)
 	}
 	progress := &copyProgress{
-		worker: worker, destination: destination, generation: generation, transferID: transferID, sink: sink,
+		worker: worker, destination: destination, generation: generation, transferID: transferID, sink: sink, lease: lease,
 	}
 	_, err := writerTo.WriteTo(progress)
 	if err != nil && !progress.started {
 		// A server that refuses a stat on an open file still reads fine one
 		// request at a time; WriteTo gave up before moving any byte, so the
 		// source is still where it started.
-		return worker.copyTo(destination, source, generation, transferID, sink)
+		return worker.copyToWithLease(destination, source, generation, transferID, sink, lease)
 	}
 	return progress.written, err
 }
@@ -5009,13 +5309,14 @@ type copyProgress struct {
 	generation  uint64
 	transferID  uint64
 	sink        progressSink
+	lease       *pauseLease
 	written     int64
 	started     bool
 }
 
 func (progress *copyProgress) Write(chunk []byte) (int, error) {
 	if progress.transferID != 0 {
-		if !progress.worker.holdWhilePaused(progress.generation, progress.transferID) {
+		if !progress.worker.holdWhilePausedWithLease(progress.generation, progress.transferID, progress.lease) {
 			return 0, ErrCanceled
 		}
 	} else if progress.worker.canceled(progress.generation) {
@@ -5040,13 +5341,17 @@ func (worker *Worker) copy(destination io.Writer, source io.Reader, generation, 
 }
 
 func (worker *Worker) copyTo(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink) (int64, error) {
+	return worker.copyToWithLease(destination, source, generation, transferID, sink, nil)
+}
+
+func (worker *Worker) copyToWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink, lease *pauseLease) (int64, error) {
 	pair := bufferPool.Get().(*[2][32 * 1024]byte)
 	defer bufferPool.Put(pair)
 	buffer := pair[0][:]
 	var written int64
 	for {
 		if transferID != 0 {
-			if !worker.holdWhilePaused(generation, transferID) {
+			if !worker.holdWhilePausedWithLease(generation, transferID, lease) {
 				return written, ErrCanceled
 			}
 		} else if worker.canceled(generation) {
