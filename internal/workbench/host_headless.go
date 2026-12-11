@@ -629,9 +629,10 @@ func endpointIdentity(host savedHost) string {
 	return fmt.Sprintf("%s\x00%s\x00%d", protocolDisplayName(host.Protocol), strings.ToLower(strings.TrimSpace(host.Address)), effectiveSavedPort(host))
 }
 
-// rejectDuplicateHost refuses a create, or an update, that would repeat another
-// host's name in its group or its destination. skip is the index of the host
-// being updated, or -1 for a create.
+// rejectDuplicateHost refuses a create or update that repeats another host's
+// name in its group or a non-SSH destination. SSH profiles may share a
+// destination, for example when logging into a bastion with separate accounts.
+// skip is the index of the host being updated, or -1 for a create.
 func rejectDuplicateHost(hosts []savedHost, candidate savedHost, skip int) *hostEditOutcome {
 	for index, host := range hosts {
 		if index == skip {
@@ -641,7 +642,7 @@ func rejectDuplicateHost(hosts []savedHost, candidate savedHost, skip int) *host
 			outcome := hostEditFailure("conflict", "a host named %q already exists in group %q (id %s)", candidate.Label, normalizeHostGroupPath(candidate.Group), host.ID)
 			return &outcome
 		}
-		if endpointIdentity(host) == endpointIdentity(candidate) {
+		if !hostIsSSH(candidate) && endpointIdentity(host) == endpointIdentity(candidate) {
 			outcome := hostEditFailure("conflict", "a host at %s port %d already exists (id %s)", candidate.Address, effectiveSavedPort(candidate), host.ID)
 			return &outcome
 		}
