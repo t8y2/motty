@@ -270,6 +270,10 @@ func TestMCPHTTPUpdatesHostAndOpensFreshTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("terminal_open", closed, true)
+	call("terminal_open", open, true, false)
+	if len(state.sessions) != 1 {
+		t.Fatal("declined terminal open created a session")
+	}
 	call("host_update", edit, true, false)
 	if state.hosts[0].User != original.User {
 		t.Fatal("denied edit changed the catalog")
@@ -297,5 +301,18 @@ func TestMCPHTTPUpdatesHostAndOpensFreshTerminal(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(opened), &result); err != nil || result.ID == "" || !strings.Contains(sessions, result.ID) {
 		t.Fatalf("terminal_open did not return a usable session handle: %s", opened)
+	}
+	if err := hub.setLevel(gate.ModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
+	call("host_update", fmt.Sprintf(`{"host_id":%q,"username":"not-authorized"}`, other.CatalogID), true)
+	call("terminal_open", closed, true)
+	edit = fmt.Sprintf(`{"host_id":%q,"username":"full-access-user"}`, original.CatalogID)
+	call("host_update", edit, false)
+	call("terminal_open", open, false)
+	if len(state.ai.approvals) != 0 || len(world.configs) != 3 || len(state.sessions) != 3 ||
+		state.hosts[0].User != "full-access-user" || world.configs[2].User != "full-access-user" ||
+		!world.configs[2].PrimaryShell || state.hosts[1].User != other.User {
+		t.Fatal("full access did not update and open only the authorized host without approval")
 	}
 }

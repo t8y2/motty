@@ -23,12 +23,12 @@ func desktopHostTools() []tools.Spec {
 	return []tools.Spec{
 		{
 			Name: mcpHostUpdate, Kind: tools.HostWrite,
-			Description: "Update the display label or SSH login name of an already authorized saved host. Pass host_id from list_hosts. The desktop approves and saves the change, then refreshes its host list. No existing SSH connection is reauthenticated.",
+			Description: "Update the display label or SSH login name of an already authorized saved host. Pass host_id from list_hosts. Follows the HTTP MCP access level. On success, the saved change is immediately reflected in the host list. No existing SSH connection is reauthenticated.",
 			Schema:      json.RawMessage(`{"type":"object","properties":{"host_id":{"type":"string","minLength":1,"maxLength":256},"label":{"type":"string","minLength":1,"maxLength":256},"username":{"type":"string","minLength":1,"maxLength":256}},"required":["host_id"],"anyOf":[{"required":["label"]},{"required":["username"]}],"additionalProperties":false}`),
 		},
 		{
 			Name: mcpTerminalOpen, Kind: tools.Exec,
-			Description: "Open a new interactive SSH terminal in the desktop for an authorized host_id from list_hosts. Requires desktop approval. The returned session_id is a terminal handle; wait for ready in list_sessions before running commands. A normal desktop authentication prompt may need attention.",
+			Description: "Open a new interactive SSH terminal in the desktop for an authorized host_id from list_hosts. Follows the HTTP MCP access level. The returned session_id is a terminal handle; wait for ready in list_sessions before running commands. A normal desktop authentication prompt may need attention.",
 			Schema:      json.RawMessage(`{"type":"object","properties":{"host_id":{"type":"string","minLength":1,"maxLength":256}},"required":["host_id"],"additionalProperties":false}`),
 		},
 	}
@@ -92,7 +92,8 @@ func desktopHostFailure(err error) gate.Result {
 // windowless backends new capabilities, and checks consent against the same
 // host before and after the question in the desktop.
 func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byte) gate.Result {
-	if hub.gate().Mode == gate.ModeObserve {
+	access := hub.gate()
+	if access.Mode == gate.ModeObserve {
 		return gate.Result{Text: "this connection is read-only", IsError: true, Denied: true}
 	}
 	a, err := decodeDesktopHostArgs(name, raw)
@@ -118,19 +119,19 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 			summary += "\nReplace the SSH login name (value hidden)"
 		}
 	}
-	if window.show != nil {
-		state.aiPost(func(*State) { window.show() })
+	// Keep any approval in the same window whose authorized host we resolved.
+	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
+		if window.show != nil {
+			state.aiPost(func(*State) { window.show() })
+		}
+		return state.aiApprover(ctx, request)
 	}
-	approved, _, err := state.aiApprover(ctx, gate.Request{
+	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: kind, SessionLabel: host.Label,
 		Summary:    fmt.Sprintf("%s\nHost: %s (%s:%d)", summary, host.Label, host.Address, host.Port),
 		Assessment: risk.Assessment{Level: risk.Medium},
-	})
-	if err != nil {
-		return desktopHostFailure(err)
-	}
-	if !approved {
-		return gate.Result{Text: "the desktop did not approve this action", IsError: true, Denied: true}
+	}); denied != nil {
+		return *denied
 	}
 	result, err := aiCall(state, ctx, func() (any, error) {
 		current, err := state.desktopMCPHost(a.ID)
@@ -138,7 +139,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 			return nil, err
 		}
 		if !reflect.DeepEqual(host, current) {
-			return nil, errors.New("host changed while approval was pending; list hosts and try again")
+			return nil, errors.New("host changed during this request; list hosts and try again")
 		}
 		if name == mcpHostUpdate {
 			return state.desktopMCPUpdateHost(current, a)
