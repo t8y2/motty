@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -53,6 +54,8 @@ type fakeServer struct {
 	hangTransfer bool
 	// dropDataAfterBytes writes this many bytes then closes data (RETR) without 226, to simulate interrupt.
 	dropDataAfterBytes int
+	// deny maps a path to a reply code (e.g. 553 permission denied) for SIZE/LIST/MLSD.
+	deny map[string]int
 
 	data chan net.Conn
 }
@@ -175,7 +178,15 @@ func (server *fakeServer) handle(conn net.Conn) {
 		case "SIZE":
 			server.mu.Lock()
 			body, ok := server.files[name]
+			deny := 0
+			if server.deny != nil {
+				deny = server.deny[name]
+			}
 			server.mu.Unlock()
+			if deny != 0 {
+				say(fmt.Sprintf("%d permission denied", deny))
+				continue
+			}
 			if ok {
 				say("213 " + strconv.Itoa(len(body)))
 				continue
@@ -238,6 +249,17 @@ func (server *fakeServer) handle(conn net.Conn) {
 		case "EPSV":
 			say("229 Entering Extended Passive Mode (|||50153|)")
 		case "LIST", "MLSD", "RETR", "STOR", "APPE":
+			server.mu.Lock()
+			deny := 0
+			if server.deny != nil {
+				deny = server.deny[name]
+			}
+			server.mu.Unlock()
+			if deny != 0 && (command == "LIST" || command == "MLSD") {
+				say(fmt.Sprintf("%d permission denied", deny))
+				server.drainData()
+				continue
+			}
 			if command == "RETR" && !server.known(name) {
 				say("550 nothing to read")
 				server.drainData()
@@ -1142,4 +1164,74 @@ func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	if err := r.Close(); err == nil {
 		t.Fatalf("expected Close to report error on interrupted transfer")
 	}
+}
+
+
+func TestStatPermissionErrorIsNotNotExist(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+	// Inject a permission-denied response for SIZE/LIST on a specific path.
+	server.mu.Lock()
+	server.deny = map[string]int{"/secret.txt": 553}
+	server.mu.Unlock()
+	_, err := client.Stat("/secret.txt")
+	if err == nil {
+		t.Fatal("permission error was reported as success")
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("permission error was collapsed to not-exist: %v", err)
+	}
+}
+
+func TestStatNetworkErrorIsNotNotExist(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+	// Break the control connection so the next command fails with a network error.
+	client.conn.Close()
+	_, err := client.Stat("/notes.txt")
+	if err == nil {
+		t.Fatal("network error was reported as success")
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("network error was collapsed to not-exist: %v", err)
+	}
+}
+
+func TestDialDataUsesClientContext(t *testing.T) {
+	// A hanging data dial must unblock when the client is closed.
+	blocked := make(chan struct{})
+	released := make(chan struct{})
+	d := func(ctx context.Context, address string) (net.Conn, error) {
+		if address == fakeAddress {
+			c1, c2 := net.Pipe()
+			go func() {
+				// Minimal greeting so Dial gets past login would be complex;
+				// instead we test dialLocked directly via a constructed client.
+				_ = c2
+			}()
+			return c1, nil
+		}
+		close(blocked)
+		<-ctx.Done()
+		close(released)
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Client{config: Config{Dialer: d, Address: fakeAddress}, timeout: 5 * time.Second, feat: map[string]bool{}, ctx: ctx, cancel: cancel}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.dialLocked("ftp.test:9999")
+		done <- err
+	}()
+	<-blocked
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("blocked dial returned nil")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dialLocked did not unblock on context cancel")
+	}
+	<-released
 }
