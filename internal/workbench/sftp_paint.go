@@ -238,7 +238,9 @@ func (state *State) declareSFTPPanel(c ui.C) {
 				if session.hasServer() {
 					headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
 				}
-				headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+				if !state.sideDrawerHosting(drawerTabFiles) {
+					headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+				}
 			})
 		})
 		ui.Row(c).FillWidth().Height(sftpButton).Shrink(0).Gap(gap).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {

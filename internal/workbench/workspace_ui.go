@@ -440,6 +440,9 @@ func contextPanelView(session *Session) contextPanelMode {
 // page-declared controls are named under contextPanelScope, which event routing
 // reads to tell the panel's hits from the window's.
 func (state *State) declareContextPanel(c ui.C) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return
+	}
 	state.contextRect = gfx.Rect{}
 	state.contextPanelScope = 0
 	state.contextPanelMode = contextPanelNone
@@ -552,7 +555,7 @@ func (state *State) declareContextPanelBody(c ui.C, rect gfx.Rect, origin gfx.Po
 // it paints in the page's order and with the panel's clip.
 func (state *State) drawContextPanelBody(d *ui.DrawContext) {
 	state.paintContextPanelBody(d.Canvas)
-	if !state.contextPanelDocked {
+	if !state.contextPanelDocked || state.sideDrawerHosting(drawerTabFiles) {
 		return
 	}
 	state.paintPanelOuterEdge(d.Canvas, sidePanelFiles, state.contextRect)
@@ -663,7 +666,9 @@ func (state *State) declareEmptyContextSFTP(c ui.C) {
 			s.header = ui.Row(c).FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Gap(8).Items(ui.Center)
 			s.header.Children(func() {
 				ui.Text(c, messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
-				s.closeButton = state.declareIconButton(c, hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
+				if !state.sideDrawerHosting(drawerTabFiles) {
+					s.closeButton = state.declareIconButton(c, hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
+				}
 			})
 			if session != nil {
 				// Whose files these would be: the session the panel follows.

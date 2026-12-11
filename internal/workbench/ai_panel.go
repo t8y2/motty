@@ -508,12 +508,18 @@ type aiPanel struct {
 
 // The panel stays available on every page, independently of terminal tabs.
 func (state *State) aiPanelVisible() bool {
+	if state.sideDrawerActive() {
+		return state.sideDrawerHosting(drawerTabAssistant)
+	}
 	return state.ai.open
 }
 
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	if state.sideDrawerActive() {
+		return state.sideDrawerHostingFor(workspace, drawerTabAssistant) && state.workspaceDockPlan(workspace, size).docked(sidePanelDrawer)
+	}
 	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
@@ -616,6 +622,14 @@ func (state *State) aiPanelSync() {
 
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
+	if state.sideDrawerActive() {
+		if open {
+			state.openSideDrawer(drawerTabAssistant)
+		} else if state.sideDrawerHosting(drawerTabAssistant) {
+			state.closeSideDrawer()
+		}
+		return
+	}
 	ai := &state.ai
 	if ai.open == open {
 		return
@@ -671,6 +685,10 @@ func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
 func (state *State) toggleAIPanel() {
 	if state.elevated {
 		return // no agent belongs in an administrator's shell
+	}
+	if state.sideDrawerActive() {
+		state.toggleSideDrawerTab(drawerTabAssistant)
+		return
 	}
 	if state.aiPanelVisible() {
 		state.setAIPanelOpen(false)

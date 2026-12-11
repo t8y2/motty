@@ -536,6 +536,9 @@ func (view *sftpView) resetSharedFiles() {
 // filesPanelShown reports whether the file panel is open in the active
 // workspace.
 func (state *State) filesPanelShown() bool {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return state.sideDrawerHostingFor(state.deck.ActiveWorkspace(), drawerTabFiles)
+	}
 	context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 	return context.Open && context.Kind == layoutcore.ContextSFTP
 }
@@ -544,6 +547,10 @@ func (state *State) filesPanelShown() bool {
 // view is already there, so callers that merely need the panel open can call it
 // without toggling the panel shut.
 func (state *State) showFilesPanel(session *Session) {
+	if state.sideDrawerActive() {
+		state.openSideDrawer(drawerTabFiles)
+		return
+	}
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
 	context.Kind = layoutcore.ContextSFTP
@@ -559,6 +566,10 @@ func (state *State) showFilesPanel(session *Session) {
 
 // hideFilesPanel closes the file panel and lets an idle connection go.
 func (state *State) hideFilesPanel(session *Session) {
+	if state.sideDrawerHosting(drawerTabFiles) {
+		state.closeSideDrawer()
+		return
+	}
 	workspace := state.deck.ActiveWorkspace()
 	state.releaseIdleSFTP(session)
 	context, _ := state.deck.Context(workspace)

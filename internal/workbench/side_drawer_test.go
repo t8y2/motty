@@ -1,0 +1,379 @@
+package workbench
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
+	"motty/internal/sshconn"
+)
+
+func TestSideDrawerDefaultsAndDisabledPreservesIndependentPanels(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	if state.sideDrawer.enabled {
+		t.Fatal("unified side drawer should default to off")
+	}
+	if state.panelEdge(sidePanelDrawer) != components.DockRight {
+		t.Fatalf("default drawer edge = %v, want DockRight", state.panelEdge(sidePanelDrawer))
+	}
+	if state.sideDrawer.defaultTab != drawerTabMonitor {
+		t.Fatalf("default drawer tab = %v, want drawerTabMonitor", state.sideDrawer.defaultTab)
+	}
+	entries := state.sideDrawerEntries()
+	if len(entries) != int(drawerTabCount) {
+		t.Fatalf("default entries = %d, want %d", len(entries), drawerTabCount)
+	}
+	wantOrder := []string{"monitor", "files", "commands", "assistant", "notes"}
+	for i, want := range wantOrder {
+		if entries[i].Key != want || !entries[i].Enabled {
+			t.Fatalf("entry %d = %+v, want key=%q enabled=true", i, entries[i], want)
+		}
+	}
+}
+
+func TestSideDrawerToggleAndSwitchAcrossAllTools(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.setLanguage(i18n.Chinese)
+	state.snippets.list = []snippet{{Name: "Check disk", Command: "df -h", Run: true}}
+	state.setSideDrawerEnabled(true)
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+
+	// Opening via the monitor toolbar button opens the unified drawer on Monitor.
+	state.Click(hitRemoteStats)
+	if !state.sideDrawerOpen() || !state.sideDrawerHosting(drawerTabMonitor) {
+		t.Fatalf("expected unified drawer open on monitor: open=%v tab=%v", state.sideDrawerOpen(), state.sideDrawerTabFor(state.deck.ActiveWorkspace()))
+	}
+	if !state.monitorShown(state.deck.ActiveWorkspace()) || state.filesPanelShown() || state.aiPanelVisible() || state.notesPanelOpen() {
+		t.Fatal("only monitor should report visible while monitor tab is active")
+	}
+	canvas, _ := paintAt(state, size)
+	if _, ok := hitByID(canvas, hitSideDrawerClose); !ok {
+		t.Fatal("drawer header close button was not painted")
+	}
+	if _, ok := hitByID(canvas, hitMonitorClose); ok {
+		t.Fatal("duplicate monitor close button should be hidden inside unified drawer")
+	}
+	for _, tab := range sideDrawerTabChoices {
+		if _, ok := hitByID(canvas, hitSideDrawerTab.At(int(tab))); !ok {
+			t.Fatalf("drawer tab %q was not painted in header", tab.key())
+		}
+	}
+
+	// Switch to Files via the drawer header tab.
+	state.Click(hitSideDrawerTab.At(int(drawerTabFiles)))
+	if !state.sideDrawerHosting(drawerTabFiles) || !state.filesPanelShown() || state.monitorShown(state.deck.ActiveWorkspace()) {
+		t.Fatal("switching to Files tab failed")
+	}
+	canvas, _ = paintAt(state, size)
+	if _, ok := hitByID(canvas, hitSFTPClose); ok {
+		t.Fatal("duplicate SFTP close button should be hidden inside unified drawer")
+	}
+
+	// Switch to Scripts / Commands via the drawer header tab.
+	state.Click(hitSideDrawerTab.At(int(drawerTabCommands)))
+	if !state.sideDrawerHosting(drawerTabCommands) {
+		t.Fatal("switching to Commands tab failed")
+	}
+	canvas, _ = paintAt(state, size)
+	if _, ok := hitByID(canvas, hitCommandsTag.At(0)); !ok {
+		t.Fatal("embedded scripts tab did not paint snippet chip")
+	}
+	if _, ok := hitByID(canvas, hitCommandsAdd); !ok {
+		t.Fatal("embedded scripts tab did not paint add button")
+	}
+
+	// Switch to AI Assistant via the drawer header tab.
+	state.Click(hitSideDrawerTab.At(int(drawerTabAssistant)))
+	if !state.sideDrawerHosting(drawerTabAssistant) || !state.aiPanelVisible() {
+		t.Fatal("switching to AI assistant tab failed")
+	}
+	canvas, _ = paintAt(state, size)
+	if _, ok := hitByID(canvas, hitAIClose); ok {
+		t.Fatal("duplicate AI close button should be hidden inside unified drawer")
+	}
+
+	// Switch to Notes via the drawer header tab.
+	state.Click(hitSideDrawerTab.At(int(drawerTabNotes)))
+	if !state.sideDrawerHosting(drawerTabNotes) || !state.notesPanelOpen() {
+		t.Fatal("switching to Notes tab failed")
+	}
+	canvas, _ = paintAt(state, size)
+	if _, ok := hitByID(canvas, hitNoteSideClose); ok {
+		t.Fatal("duplicate notes close button should be hidden inside unified drawer")
+	}
+
+	// Clicking the active tool's toolbar button again closes the unified drawer.
+	state.Click(hitNotesPanel)
+	if state.sideDrawerOpen() {
+		t.Fatal("clicking the active tool toggle should close the unified drawer")
+	}
+}
+
+func TestSideDrawerCommandsEmbeddedRunsSnippet(t *testing.T) {
+	state, shell := panelState(t, nil)
+	state.snippets.list = []snippet{{Name: "List", Command: "ls -la", Run: true}}
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabCommands)
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	canvas, _ := paintAt(state, size)
+	chip, ok := hitByID(canvas, hitCommandsTag.At(0))
+	if !ok {
+		t.Fatal("command chip was not painted inside unified drawer")
+	}
+	state.Click(chip.ID)
+	if !strings.Contains(shell.typed(), "ls -la") {
+		t.Fatalf("clicking embedded command chip wrote %q, want ls -la", shell.typed())
+	}
+}
+
+func TestSideDrawerDockEdgesResizeAndPersistence(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabMonitor)
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	canvas, _ := paintAt(state, size)
+
+	// Right-clicking the drawer header opens the dock edge menu and moves it to bottom.
+	handle, ok := hitByID(canvas, panelDockHandles[sidePanelDrawer])
+	if !ok {
+		t.Fatal("unified drawer header dock handle was not painted")
+	}
+	res := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: handle.ID, X: handle.Bounds.X + 120, Y: handle.Bounds.Y + 10, Viewport: size,
+	})
+	if !res.Handled || !state.panelDockMenu.open || state.panelDockMenu.panel != sidePanelDrawer {
+		t.Fatalf("secondary press on drawer header did not open dock menu: %+v %+v", res, state.panelDockMenu)
+	}
+	state.choosePanelDockMenu(hitPanelDockBottom)
+	if state.panelEdge(sidePanelDrawer) != components.DockBottom {
+		t.Fatal("choosing bottom did not move unified drawer to DockBottom")
+	}
+	paintAt(state, size)
+	if state.sideDrawer.rect.Bottom() < size.Height-1 || state.sideDrawer.rect.Width < size.Width/2 {
+		t.Fatalf("bottom-docked drawer rect = %+v, want along bottom", state.sideDrawer.rect)
+	}
+
+	// Move to Left and resize width via setPanelExtent; verify persistence across restart.
+	state.setPanelEdge(sidePanelDrawer, components.DockLeft)
+	paintAt(state, size)
+	if !state.setPanelExtent(sidePanelDrawer, 440, size) {
+		t.Fatal("setPanelExtent did not update unified drawer width")
+	}
+	state.save()
+
+	restarted := newTestState(t, state.options)
+	if !restarted.sideDrawer.enabled {
+		t.Fatal("side_drawer_enabled was not persisted")
+	}
+	if restarted.panelEdge(sidePanelDrawer) != components.DockLeft {
+		t.Fatalf("restored drawer edge = %v, want DockLeft", restarted.panelEdge(sidePanelDrawer))
+	}
+	if restarted.sideDrawer.width != 440 {
+		t.Fatalf("restored drawer width = %v, want 440", restarted.sideDrawer.width)
+	}
+}
+
+func TestSideDrawerTabOverflowKeepsActiveVisible(t *testing.T) {
+	all := []sideDrawerTab{drawerTabMonitor, drawerTabFiles, drawerTabCommands, drawerTabAssistant, drawerTabNotes}
+	shown, overflow := fitSideDrawerTabs(all, drawerTabNotes, 220)
+	if len(overflow) == 0 {
+		t.Fatal("expected overflow at narrow drawer width")
+	}
+	if !slices.Contains(shown, drawerTabNotes) {
+		t.Fatalf("active tab %v must stay visible: shown=%v overflow=%v", drawerTabNotes, shown, overflow)
+	}
+	if len(shown)+len(overflow) != len(all) {
+		t.Fatalf("tab partition lost items: shown=%v overflow=%v", shown, overflow)
+	}
+}
+
+func TestSideDrawerAutoOpenRemoteAndLocal(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+
+	state.setSideDrawerEnabled(true)
+	state.sideDrawer.autoOpenRemote = true
+	state.sideDrawer.autoOpenLocal = false
+	state.sideDrawer.defaultTab = drawerTabCommands
+
+	fake := connect(t, state, world)
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+
+	ws := state.deck.ActiveWorkspace()
+	if !state.sideDrawerOpenFor(ws) || state.sideDrawerTabFor(ws) != drawerTabCommands {
+		t.Fatalf("remote session did not auto-open drawer on scripts: open=%v tab=%v",
+			state.sideDrawerOpenFor(ws), state.sideDrawerTabFor(ws))
+	}
+}
+
+func TestSideDrawerSettingsCustomizationSearchAndReset(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setLanguage(i18n.Chinese)
+
+	// Settings Search finds the Side drawer group and rows.
+	searchSettings(t, state, "抽屉")
+	if !state.settingsSearching() || state.settings.count == 0 {
+		t.Fatal("searching for 抽屉 found no Side drawer settings")
+	}
+	foundEnable := false
+	for i := range state.settings.count {
+		if state.settings.results[i].label == state.messages.SideDrawer.Enable && state.settings.results[i].category == settingsTerminal {
+			foundEnable = true
+			break
+		}
+	}
+	if !foundEnable {
+		t.Fatal("searching for 抽屉 did not return the Unified side drawer row under Terminal settings")
+	}
+
+	// Toggle unified side drawer and auto-open switches from Terminal settings.
+	state.clearSettingsSearch()
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1200, Height: 900}
+	paintAt(state, size)
+	state.Click(hitSettingsSideDrawerEnabled)
+	state.Click(hitSettingsSideDrawerAutoOpen)
+	state.Click(hitSettingsSideDrawerLocalAutoOpen)
+	if !state.sideDrawer.enabled || !state.sideDrawer.autoOpenRemote || !state.sideDrawer.autoOpenLocal {
+		t.Fatal("side drawer settings switches did not toggle state")
+	}
+
+	// Open tab customization modal, reorder, disable tabs, guard last enabled tab, and reset.
+	state.Click(hitSideDrawerSettingsOpen)
+	if state.modal != modalSideDrawerSettings {
+		t.Fatalf("modal = %v, want modalSideDrawerSettings", state.modal)
+	}
+	canvas, _ := paintAt(state, size)
+	rows := dialogRowHits(canvas.Hits())
+	if len(rows) != int(drawerTabCount) {
+		t.Fatalf("customization dialog painted %d rows, want %d", len(rows), drawerTabCount)
+	}
+	state.moveSideDrawerEntry(0, 3)
+	if state.sideDrawerEntries()[0].Key != "files" {
+		t.Fatalf("first tab after reorder = %q, want files", state.sideDrawerEntries()[0].Key)
+	}
+
+	// Disable four tabs; attempting to disable the fifth must be ignored.
+	for _, tab := range []sideDrawerTab{drawerTabFiles, drawerTabCommands, drawerTabAssistant, drawerTabNotes} {
+		state.Click(hitSideDrawerToggles.At(int(tab)))
+	}
+	enabled, _ := state.sideDrawerTabCounts()
+	if enabled != 1 {
+		t.Fatalf("enabled count = %d, want 1", enabled)
+	}
+	state.Click(hitSideDrawerToggles.At(int(drawerTabMonitor)))
+	if enabled, _ = state.sideDrawerTabCounts(); enabled != 1 {
+		t.Fatal("last enabled drawer tab must not be disabled")
+	}
+
+	// Persist and reload from disk.
+	state.Click(hitSideDrawerSettingsClose)
+	reloaded := newTestState(t, state.options)
+	if !reloaded.sideDrawer.enabled || !reloaded.sideDrawer.autoOpenRemote || !reloaded.sideDrawer.autoOpenLocal {
+		t.Fatal("reloaded state lost side drawer toggles")
+	}
+	if got, _ := reloaded.sideDrawerTabCounts(); got != 1 {
+		t.Fatalf("reloaded enabled tab count = %d, want 1", got)
+	}
+
+	// Restore Terminal defaults resets all side drawer preferences and dock edge.
+	state.setPanelEdge(sidePanelDrawer, components.DockLeft)
+	state.restoreSettingsDefaults(settingsTerminal)
+	if state.sideDrawer.enabled || state.sideDrawer.autoOpenRemote || state.sideDrawer.autoOpenLocal {
+		t.Fatal("restoreSettingsDefaults(settingsTerminal) did not reset side drawer booleans")
+	}
+	if state.panelEdge(sidePanelDrawer) != components.DockRight {
+		t.Fatalf("restoreSettingsDefaults(settingsTerminal) left drawer edge at %v, want DockRight", state.panelEdge(sidePanelDrawer))
+	}
+	if got, total := state.sideDrawerTabCounts(); got != total {
+		t.Fatalf("restoreSettingsDefaults(settingsTerminal) left %d/%d tabs enabled", got, total)
+	}
+}
+
+func TestSideDrawerNarrowOverlayAndHeaderMenus(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setLanguage(i18n.Chinese)
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabMonitor)
+
+	// Narrow window (< contextDrawerAt) switches cleanly to overlay drawer mode.
+	narrow := gfx.Size{Width: 760, Height: 640}
+	state.Resize(narrow)
+	canvas, _ := paintAt(state, narrow)
+	if state.sideDrawer.docked {
+		t.Fatal("narrow window should render unified drawer as overlay, not docked")
+	}
+	if state.sideDrawer.rect.Width <= 0 || state.sideDrawer.rect.Height <= 0 {
+		t.Fatalf("overlay drawer had empty bounds: %+v", state.sideDrawer.rect)
+	}
+	if _, ok := hitByID(canvas, hitSideDrawerDock); !ok {
+		t.Fatal("header dock-position button missing in overlay drawer")
+	}
+	// Clicking the header dock button toggles the dock menu open.
+	state.Click(hitSideDrawerDock)
+	if !state.sideDrawer.dockMenuOpen {
+		t.Fatal("clicking hitSideDrawerDock did not open dock-position menu")
+	}
+	paintAt(state, narrow)
+
+	// Clicking close dismisses the overlay drawer.
+	state.Click(hitSideDrawerClose)
+	if state.sideDrawerOpen() {
+		t.Fatal("clicking hitSideDrawerClose did not close overlay drawer")
+	}
+}
+
+func TestSideDrawerSettingsDialogMatchesToolbarDialog(t *testing.T) {
+	size := gfx.Size{Width: 1200, Height: 900}
+	paint := func(state *State) []gfx.Hit {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return canvas.Hits()
+	}
+
+	drawer := newTestState(t, testOptions(t))
+	drawer.setLanguage(i18n.Chinese)
+	drawer.Click(hitSettings)
+	drawer.selectSettingsCategory(settingsTerminal)
+	drawer.Click(hitSideDrawerSettingsOpen)
+	drawerHits := paint(drawer)
+	drawerRows := dialogRowHits(drawerHits)
+	if len(drawerRows) != int(drawerTabCount) {
+		t.Fatalf("side drawer dialog painted %d rows, want %d", len(drawerRows), drawerTabCount)
+	}
+
+	toolbar := newTestState(t, testOptions(t))
+	toolbar.setLanguage(i18n.Chinese)
+	openGeneralSettings(toolbar)
+	toolbar.openToolbarSettings(toolbarWindow)
+	toolbarHits := paint(toolbar)
+	toolbarRows := dialogRowHits(toolbarHits)
+	if len(toolbarRows) == 0 {
+		t.Fatal("toolbar dialog painted no rows")
+	}
+
+	if drawerRows[0].Bounds.X != toolbarRows[0].Bounds.X || drawerRows[0].Bounds.Width != toolbarRows[0].Bounds.Width {
+		t.Fatalf("side drawer row %v does not match toolbar row column %v", drawerRows[0].Bounds, toolbarRows[0].Bounds)
+	}
+	if drawerRows[0].Bounds.Height != toolbarEntryHeight {
+		t.Fatalf("side drawer row height = %g, want %g", drawerRows[0].Bounds.Height, toolbarEntryHeight)
+	}
+	handle, ok := hitByIDSnapshot(drawerHits, hitSideDrawerHandles.At(0))
+	if !ok || handle.Bounds.Width != 28 {
+		t.Fatalf("side drawer row has no 28px drag handle: %v %v", handle.Bounds, ok)
+	}
+}

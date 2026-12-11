@@ -306,6 +306,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
 	row(settingsTerminal, tools.BgVisibility, "")
+	if !state.terminalOnly {
+		sd := m.SideDrawer
+		group(settingsTerminal, sd.Group, sd.Group, sd.EnableDesc)
+		rowSearch(settingsTerminal, sd.Enable, sd.EnableDesc, "drawer side panel monitor files scripts ai notes 抽屉 侧边面板 监控 文件 脚本 助手")
+		row(settingsTerminal, sd.DockPosition, sd.DockPositionDesc)
+		row(settingsTerminal, sd.TabsRow, sd.TabsHint)
+		row(settingsTerminal, sd.AutoOpenRemote, sd.AutoOpenRemoteDesc)
+		row(settingsTerminal, sd.AutoOpenLocal, sd.AutoOpenLocalDesc)
+		row(settingsTerminal, sd.DefaultTab, sd.DefaultTabDesc)
+	}
 
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)

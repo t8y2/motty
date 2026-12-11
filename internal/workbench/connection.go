@@ -794,6 +794,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalSideDrawerSettings
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1893,6 +1894,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalSideDrawerSettings {
+		state.sideDrawerEditor = sideDrawerSettingsUI{}
 	}
 	if state.modal == modalSFTPColumns {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}

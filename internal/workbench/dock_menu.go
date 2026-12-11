@@ -27,6 +27,7 @@ var panelDockHandles = [sidePanelCount]gfx.ID{
 	sidePanelNotes:     tree.ID(panelDockHits, "handle-notes"),
 	sidePanelAssistant: tree.ID(panelDockHits, "handle-assistant"),
 	sidePanelMux:       tree.ID(panelDockHits, "handle-mux"),
+	sidePanelDrawer:    tree.ID(panelDockHits, "handle-drawer"),
 }
 
 // panelDockMenu is the menu a secondary press on a panel header opens.

@@ -68,6 +68,11 @@ var (
 		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
 		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
 		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
+		"side_drawer_enabled", "side_drawer_auto_open", "side_drawer_local_auto_open", "side_drawer_default_tab", "side_drawer_tabs",
+	}, extra: func(saved, pristine *savedState) {
+		if saved.PanelDocks != nil {
+			saved.PanelDocks.Drawer = savedPanelDock{}
+		}
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",

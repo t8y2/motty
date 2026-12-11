@@ -51,6 +51,9 @@ func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
 // declareIndependentMonitor declares the monitor panel in the workbench page:
 // a drawer at narrow widths, otherwise a fixed region beside the panes.
 func (state *State) declareIndependentMonitor(c ui.C) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return
+	}
 	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
 		return
 	}
@@ -146,8 +149,10 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 				state.declareIconButton(c, hitMonitorPause, pause, hint, false, iconButtonQuiet).Size(24, 24).MarginLeft(4)
 				ui.Spacer(c)
 			}
-			state.declareIconButton(c, hitMonitorClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).
-				Size(24, 24).MarginLeft(6)
+			if !state.sideDrawerHosting(drawerTabMonitor) {
+				state.declareIconButton(c, hitMonitorClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).
+					Size(24, 24).MarginLeft(6)
+			}
 		})
 		if session == nil || session.stats == nil {
 			ui.Column(c).Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
