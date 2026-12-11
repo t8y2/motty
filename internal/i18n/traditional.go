@@ -1788,7 +1788,9 @@ var traditionalAIPanel = AIPanelMessages{
 	AnswerTruncated:     "回答達到了模型的輸出上限，末尾被截斷。",
 
 	MenuAskSelection:  "就所選內容詢問助手",
+	MenuAskMessage:    "就這條訊息詢問助手",
 	MenuExplainOutput: "解釋最近的輸出",
+	MenuCopyMessage:   "複製整則訊息",
 	PromptSelectionFn: "關於終端機中的這一段：",
 	PromptExplain:     "請解釋這個終端機最近的輸出，並指出其中的問題。",
 }

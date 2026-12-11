@@ -201,7 +201,9 @@ type AIPanelMessages struct {
 	AnswerTruncated string
 
 	MenuAskSelection  string
+	MenuAskMessage    string
 	MenuExplainOutput string
+	MenuCopyMessage   string
 	PromptSelectionFn string // introduces a quoted selection
 	PromptExplain     string
 }
