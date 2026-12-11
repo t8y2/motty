@@ -183,6 +183,7 @@ type aiState struct {
 	panelWidth     float32
 	composerHeight float32
 	items          []aiItem
+	itemsRevision  uint64 // changes whenever conversation row structure changes
 	history        []llm.Message
 	conv           int64
 	// session names the conversation to providers that route on it; it is
@@ -255,6 +256,18 @@ type aiState struct {
 	reasoningCachedDisabled bool
 	reasoningCachedLevels   []string
 	reasoningCachedOK       bool
+}
+
+// appendItem adds a conversation row and invalidates derived row indexes.
+func (ai *aiState) appendItem(item aiItem) {
+	ai.items = append(ai.items, item)
+	ai.itemsRevision++
+}
+
+// replaceItems replaces the conversation rows and invalidates derived indexes.
+func (ai *aiState) replaceItems(items []aiItem) {
+	ai.items = items
+	ai.itemsRevision++
 }
 
 func (state *State) initAI() {
@@ -740,7 +753,7 @@ func (state *State) aiApproveEscalation() {
 		}
 	}
 	if question == "" {
-		ai.items = append(ai.items, aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
+		ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
 		state.aiFinishPendingRun(aiRunCompleted)
 		return
 	}
@@ -770,7 +783,7 @@ func (state *State) aiAnswerAfterDecline() {
 		}
 	}
 	if question == "" {
-		ai.items = append(ai.items, aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
+		ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
 		state.aiFinishPendingRun(aiRunCompleted)
 		return
 	}
@@ -1168,7 +1181,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 		// buffer the previous item's text still points into.
 		run.text = &strings.Builder{}
 		run.text.WriteString(delta)
-		ai.items = append(ai.items, aiItem{kind: kind, text: run.text.String()})
+		ai.appendItem(aiItem{kind: kind, text: run.text.String()})
 		run.open = len(ai.items) - 1
 	}
 	switch event.Kind {
@@ -1196,7 +1209,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 				item.risk = risk.Classify(args.Command).Level
 			}
 		}
-		ai.items = append(ai.items, item)
+		ai.appendItem(item)
 	case agent.EventToolDone:
 		if run.stats.phase != aiRunStopping {
 			run.stats.phase = aiRunWaitingModel
@@ -1242,12 +1255,12 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 	case agent.EventDone:
 		if llm.StopsAtLimit(event.StopReason) {
 			// Half an answer must not look like the whole of it.
-			ai.items = append(ai.items, aiItem{kind: aiNotice, text: state.messages.AIPanel.AnswerTruncated})
+			ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.AnswerTruncated})
 		}
 	case agent.EventSteer:
 		state.aiDeliverSteer(run)
 	case agent.EventError:
-		ai.items = append(ai.items, aiItem{kind: aiNotice, text: errorText(event.Text)})
+		ai.appendItem(aiItem{kind: aiNotice, text: errorText(event.Text)})
 	}
 }
 
@@ -1348,7 +1361,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	ai.approvals = kept
 	if err != nil && !errors.Is(err, context.Canceled) {
 		if n := len(ai.items); n == 0 || ai.items[n-1].kind != aiNotice {
-			ai.items = append(ai.items, aiItem{kind: aiNotice, text: state.aiCLIError(err.Error())})
+			ai.appendItem(aiItem{kind: aiNotice, text: state.aiCLIError(err.Error())})
 		}
 	}
 	ai.history = append(ai.history, messages...)
@@ -1492,7 +1505,8 @@ func (state *State) aiNewConversation() {
 // page takes its files, target and model into the conversation it starts.
 func (state *State) aiResetConversation() {
 	ai := &state.ai
-	ai.items, ai.history, ai.conv, ai.session, ai.notice = nil, nil, 0, "", ""
+	ai.replaceItems(nil)
+	ai.history, ai.conv, ai.session, ai.notice = nil, 0, "", ""
 	ai.requestNoteReferences = nil
 	ai.approvals = nil
 	ai.autoUpTo = nil // a new conversation starts from the setting
@@ -1514,7 +1528,8 @@ func (state *State) aiOpenConversation(id int64) {
 		ai.notice = err.Error()
 		return
 	}
-	ai.items, ai.history, ai.conv, ai.session = nil, nil, id, ""
+	ai.replaceItems(nil)
+	ai.history, ai.conv, ai.session = nil, id, ""
 	ai.noteMentions, ai.requestNoteReferences = nil, nil
 	state.aiClearAttachments()
 	// Persisted terminal IDs are not identities across application restarts.
@@ -1548,10 +1563,10 @@ func (state *State) aiOpenConversation(id int64) {
 			}
 		case llm.RoleAssistant:
 			if message.Text != "" {
-				ai.items = append(ai.items, aiItem{kind: aiAssistant, text: message.Text})
+				ai.appendItem(aiItem{kind: aiAssistant, text: message.Text})
 			}
 			for _, call := range message.ToolCalls {
-				ai.items = append(ai.items, aiItem{kind: aiTool, call: call, status: aiToolDone, targetLabel: metadata.CallTargets[call.ID]})
+				ai.appendItem(aiItem{kind: aiTool, call: call, status: aiToolDone, targetLabel: metadata.CallTargets[call.ID]})
 			}
 		case llm.RoleTool:
 			for index := len(ai.items) - 1; index >= 0; index-- {
