@@ -280,6 +280,37 @@ func TestPathCompletionInsertsOnlyTheUnfinishedSuffix(t *testing.T) {
 	}
 }
 
+func TestPathCompletionInsideALiteralTildeDirectory(t *testing.T) {
+	w, remote := newPathWorld(t)
+	remote.entries["/home/test/~drafts"] = []os.FileInfo{
+		workbenchFileInfo{name: "guide.md", mode: 0o644},
+	}
+	w.type_(`cat \~drafts/gu`)
+	waitCompletionList(t, w)
+	if texts := listTexts(w); len(texts) != 1 || texts[0] != "~drafts/guide.md" {
+		t.Fatalf("candidates = %v, want the file from the literal directory", texts)
+	}
+}
+
+func TestPathCompletionDismissalDistinguishesHomeFromLiteralTilde(t *testing.T) {
+	w, remote := newPathWorld(t)
+	w.session.term.reportedHome = "/home/test/docs"
+	remote.entries["/home/test/~"] = []os.FileInfo{
+		workbenchFileInfo{name: "guest.md", mode: 0o644},
+	}
+	w.type_("cat ~/gu")
+	waitCompletionList(t, w)
+	if texts := listTexts(w); len(texts) != 1 || texts[0] != "~/guide.md" {
+		t.Fatalf("candidates = %v, want the file from the home directory", texts)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: terminalHit(w.state, 0)})
+	w.type_("\x7f\x7f\x7f\x7f" + `\~/gu`)
+	waitCompletionList(t, w)
+	if texts := listTexts(w); len(texts) != 1 || texts[0] != "~/guest.md" {
+		t.Fatalf("candidates = %v, want the file from the literal directory", texts)
+	}
+}
+
 func TestPathCompletionEnterRunsWhatWasTyped(t *testing.T) {
 	w, _ := newPathWorld(t)
 	w.type_("cd ")

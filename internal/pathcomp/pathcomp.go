@@ -105,7 +105,7 @@ var pathCommands = map[string]pathCommand{
 // expansions, globs, redirections, operators, control characters. Those lines
 // are left alone rather than guessed at.
 func Parse(line string) (Context, bool) {
-	tokens, word, ok := splitWords(line)
+	tokens, word, bareTilde, ok := splitWords(line)
 	if !ok {
 		return Context{}, false
 	}
@@ -119,16 +119,15 @@ func Parse(line string) (Context, bool) {
 		}
 		return ctx, true
 	}
-	if strings.HasPrefix(word, "~") && word != "~" && !strings.HasPrefix(word, "~/") {
+	if bareTilde && word != "~" && !strings.HasPrefix(word, "~/") {
 		// "~name" is another account's home, which the session cannot expand.
 		return Context{}, false
 	}
-	ctx := Context{Command: commandName(tokens[0]), Word: word, Argument: true, ArgumentIndex: len(tokens)}
-	if word == "~" {
-		ctx.Dir, ctx.Base, ctx.Home = "~/", "", true
+	ctx := Context{Command: commandName(tokens[0]), Word: word, Home: bareTilde, Argument: true, ArgumentIndex: len(tokens)}
+	if bareTilde && word == "~" {
+		ctx.Dir = "~/"
 	} else {
 		ctx.Dir, ctx.Base = splitWord(word)
-		ctx.Home = strings.HasPrefix(word, "~")
 	}
 	if ctx.Home {
 		ctx.Query = strings.TrimPrefix(ctx.Dir, "~/")
@@ -138,7 +137,7 @@ func Parse(line string) (Context, bool) {
 	if strings.HasPrefix(word, "-") {
 		return ctx, true // an option, never a path
 	}
-	pathWord := strings.Contains(word, "/") || strings.HasPrefix(word, "~")
+	pathWord := strings.Contains(word, "/") || bareTilde
 	command, known := pathCommands[ctx.Command]
 	positional := positionalIndex(tokens)
 	if !pathWord && (!known || positional < command.skip) {
@@ -155,18 +154,18 @@ func Parse(line string) (Context, bool) {
 // current word. An unescaped trailing space leaves the current word empty. The
 // line is refused when it contains anything a simple bare-word tokenizer
 // cannot vouch for.
-func splitWords(line string) ([]string, string, bool) {
+func splitWords(line string) (tokens []string, current string, bareTilde, ok bool) {
 	if line == "" || len(line) > MaxLineBytes || line[0] == ' ' || strings.Contains(line, "  ") {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	var (
-		tokens  []string
-		word    strings.Builder
-		escaped bool
+		word      strings.Builder
+		wordStart int
+		escaped   bool
 	)
-	for _, r := range line {
+	for index, r := range line {
 		if unrepresentable(r) {
-			return nil, "", false
+			return nil, "", false, false
 		}
 		if escaped {
 			word.WriteRune(r)
@@ -179,22 +178,23 @@ func splitWords(line string) ([]string, string, bool) {
 		case r == ' ':
 			tokens = append(tokens, word.String())
 			word.Reset()
+			wordStart = index + 1
 		case wordRune(r):
 			word.WriteRune(r)
 		default:
-			return nil, "", false
+			return nil, "", false, false
 		}
 	}
 	if escaped {
-		return nil, "", false // a trailing backslash would escape the suffix
+		return nil, "", false, false // a trailing backslash would escape the suffix
 	}
 	if word.Len() > 0 {
-		return tokens, word.String(), true
+		return tokens, word.String(), line[wordStart] == '~', true
 	}
 	if len(tokens) == 0 {
-		return nil, "", false
+		return nil, "", false, false
 	}
-	return tokens, "", true
+	return tokens, "", false, true
 }
 
 // wordRune is the bare alphabet a path word may be typed with. Backslash
