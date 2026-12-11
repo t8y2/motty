@@ -107,9 +107,13 @@ type savedState struct {
 	// nothing gets the default interval.
 	ConnectionKeepAliveOff bool   `json:"connection_keepalive_off,omitempty"`
 	ConnectionReconnect    string `json:"connection_reconnect,omitempty"`
-	CloseOnEnd             string `json:"close_on_end,omitempty"`
-	RestoreConnect         string `json:"restore_connect,omitempty"`
-	ShareConnections       string `json:"share_connections,omitempty"`
+	// ConnectionDebugLog enables the redacted SSH connection trace written to
+	// the diagnostics log. It is device-local and off by default: a detailed
+	// trace can be large and is only wanted while investigating a failure.
+	ConnectionDebugLog bool   `json:"connection_debug_log,omitempty"`
+	CloseOnEnd         string `json:"close_on_end,omitempty"`
+	RestoreConnect     string `json:"restore_connect,omitempty"`
+	ShareConnections   string `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -700,6 +704,7 @@ func (state *State) snapshot() savedState {
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
+		ConnectionDebugLog:         state.sshDebugLogEnabled(),
 		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
@@ -1446,6 +1451,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.sshUsernameField.SetText(username)
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
+	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)

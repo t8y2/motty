@@ -268,6 +268,7 @@ var (
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
+	hitSettingsSSHDebugToggle           = tree.ID(settingsHits, "settings-ssh-debug")
 	hitSettingsVaultForget              = tree.ID(settingsHits, "settings-vault-forget")
 	hitSettingsVaultConvert             = tree.ID(settingsHits, "settings-vault-convert")
 )
@@ -945,12 +946,17 @@ type State struct {
 	// asks for through ConPTY does not cover spaces and backspaced cells.
 	terminalCursorProgram bool
 	connectionReconnect   reconnectPolicy
-	defaultSSHPort        int
-	sshPortEdit           numberStepperEdit
-	defaultSSHUsername    string
-	sshUsernameField      ui.Field
-	closeOnEnd            closeOnEndPolicy
-	restoreConnect        restoreConnectPolicy
+	sshDebugLog           atomic.Bool
+	// sshDebugLogProcess is shared by every window of the process, so a
+	// connection's runtime check always reads the same switch even when the
+	// window that opened it reloaded or closed.
+	sshDebugLogProcess *atomic.Bool
+	defaultSSHPort     int
+	sshPortEdit        numberStepperEdit
+	defaultSSHUsername string
+	sshUsernameField   ui.Field
+	closeOnEnd         closeOnEndPolicy
+	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
@@ -1571,6 +1577,9 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	if options.Group != nil {
+		state.sshDebugLogProcess = &options.Group.sshDebugLog
+	}
 	state.localShellMenu.defaultWSLDistro = localshell.DefaultWSLDistro()
 	state.localShellMenu.discover = options.InstalledShells
 	state.fonts.symbol = state.options.TerminalSymbolFont
@@ -1640,6 +1649,10 @@ func (state *State) loadApplicationProfile() {
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
+	// The detailed SSH log is a process-wide runtime switch: a second window
+	// opened while it is on must still restore its own page to the default off
+	// state, not capture the shared value as that window's default.
+	state.pristine.ConnectionDebugLog = false
 	state.configDefaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase

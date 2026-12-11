@@ -71,6 +71,12 @@ type sharer interface {
 	Share(notify func()) (Connection, error)
 }
 
+// debugTracer is a Connection that keeps the redacted SSH stages for its own
+// exported connection log. It is optional so stand-ins need not implement it.
+type debugTracer interface {
+	DebugTrace() []string
+}
+
 // realConn adapts *sshconn.Conn, whose OpenShell returns the concrete shell
 // type, to Connection.
 type realConn struct{ *sshconn.Conn }
@@ -1019,10 +1025,35 @@ func (state *State) connectionEnv(notify func()) connectEnv {
 		ProxyCommandUnconfirmed: errors.New(state.messages.Tools.ProxyCommandUnconfirmed),
 		ProxyProfileUnconfirmed: errors.New(state.messages.ProxyProfiles.CommandUnconfirmed),
 	}
+	// The hook and the runtime check are installed for every connection. The
+	// check reads the current switch, so a connection opened before the switch
+	// was turned on can start tracing, and one opened while it was on stops
+	// tracing as soon as it is turned off.
+	env.SSHDebugLog = state.writeSSHDebugLog
+	env.SSHDebugEnabled = state.sshDebugLogEnabled
 	if state.secrets.vault != nil {
 		env.Passwords = state.secrets.vault
 	}
 	return env
+}
+
+// writeSSHDebugLog records one redacted connection trace line. The text comes
+// only from sshconn's stage snapshots; the diagnostics report applies the
+// usual host, account and credential redaction when it exports the log.
+func (state *State) writeSSHDebugLog(format string, args ...any) {
+	if state.options.Log == nil {
+		return
+	}
+	fmt.Fprintf(state.options.Log, "ssh debug: "+format+"\n", args...)
+}
+
+// sshDebugLogEnabled reads the current switch, so turning detailed logging off
+// also stops connections that were already open when it was turned on.
+func (state *State) sshDebugLogEnabled() bool {
+	if state.sshDebugLogProcess != nil {
+		return state.sshDebugLogProcess.Load()
+	}
+	return state.sshDebugLog.Load()
 }
 
 // shareFrom opens a session on the connection the pane a split repeats already

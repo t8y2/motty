@@ -318,6 +318,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
+	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"

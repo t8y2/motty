@@ -421,6 +421,8 @@ type Messages struct {
 	SettingsConnectionReconnectOff         string
 	SettingsConnectionReconnectThree       string
 	SettingsConnectionReconnectForever     string
+	SettingsSSHDebugLog                    string
+	SettingsSSHDebugLogDescription         string
 	SettingsCloseOnEnd                     string
 	SettingsCloseOnEndKeep                 string
 	SettingsCloseOnEndClean                string
