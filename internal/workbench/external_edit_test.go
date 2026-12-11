@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +140,11 @@ func TestEditingInTheSystemEditorSendsEverySaveBack(t *testing.T) {
 	waitFor(t, state, func() bool {
 		return remoteText(remote, "/home/test/notes.txt") == "edited elsewhere\n中文\n" && !state.edits.list[0].saving
 	})
+	// The save reads the folder again; the message must outlast that reading,
+	// not only the moment before it lands.
+	waitFor(t, state, func() bool {
+		return len(session.files.prefetching) == 0 && sftpRowSize(session.files, "notes.txt") == int64(len("edited elsewhere\n中文\n"))
+	})
 	if session.files.status != fmt.Sprintf(state.messages.Tools.ExtEditSentFmt, "notes.txt") {
 		t.Fatalf("status %q", session.files.status)
 	}
@@ -157,6 +163,61 @@ func TestEditingInTheSystemEditorSendsEverySaveBack(t *testing.T) {
 	waitFor(t, state, func() bool { return remoteText(remote, "/home/test/notes.txt") == "second save\n" })
 	if state.modal != modalNone {
 		t.Fatalf("modal %d", state.modal)
+	}
+}
+
+// sftpRowSize is the size the list shows for name, or -1 when it shows no such row.
+func sftpRowSize(view *sftpView, name string) int64 {
+	for _, row := range view.rows {
+		if row.entry.Name == name {
+			return row.entry.Size
+		}
+	}
+	return -1
+}
+
+func TestTheSentMessageOutlastsTheListingInFlightAndTheReadAfterIt(t *testing.T) {
+	state, session, remote, _ := externalEditSetup(t)
+	edit := startExternalEditOf(t, state, session, "notes.txt")
+	view := session.files
+	const sent = "sent while the folder was being listed\n"
+	// The listing below reads the folder as it was before the save; the read
+	// the save asks for afterwards sees the new size.
+	var reads atomic.Int32
+	remote.mu.Lock()
+	remote.onRead = func(dir string) {
+		if dir != "/home/test" || reads.Add(1) != 2 {
+			return
+		}
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		entries := remote.entries[dir]
+		for index, entry := range entries {
+			if entry.Name() == "notes.txt" {
+				info := entry.(workbenchFileInfo)
+				info.size = int64(len(sent))
+				entries[index] = info
+			}
+		}
+		remote.files["/home/test/notes.txt"] = []byte(sent)
+	}
+	remote.mu.Unlock()
+	state.listSFTP(view, "/home/test")
+	if !view.busy || view.navigation.path != "/home/test" {
+		t.Fatalf("listing did not start: busy=%t navigation=%q", view.busy, view.navigation.path)
+	}
+	// The send's answer arrives while that listing is in flight.
+	edit.saving, edit.sending = true, edit.seenSum
+	state.externalEditResult(session, view, sftpclient.Result{Operation: sftpclient.OperationSaveText, Path: "/home/test/notes.txt"})
+	want := fmt.Sprintf(state.messages.Tools.ExtEditSentFmt, "notes.txt")
+	if view.status != want || view.refreshAfterListing != "/home/test" {
+		t.Fatalf("status %q, refresh after listing %q", view.status, view.refreshAfterListing)
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && view.refreshAfterListing == "" && len(view.prefetching) == 0 && sftpRowSize(view, "notes.txt") == int64(len(sent))
+	})
+	if view.status != want {
+		t.Fatalf("status %q after the folder was read again", view.status)
 	}
 }
 
