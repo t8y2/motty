@@ -88,6 +88,13 @@ var (
 	broadcastAllChord = defaultBroadcastAllChord
 	selectAllChord    = defaultSelectAllChord
 	assistantChord    = defaultAssistantChord
+	// terminalPastesOnCtrlV reports whether Control+V in a focused terminal pastes
+	// the clipboard instead of reaching the foreground program. It follows each
+	// platform's terminal: Windows Terminal pastes on Control+V, while GNOME
+	// Terminal and the macOS terminals send Control+V to the program and paste on
+	// Control+Shift+V (or Shift+Insert). A seam so tests pin both behaviours on one
+	// machine.
+	terminalPastesOnCtrlV = defaultTerminalPastesOnCtrlV
 )
 
 func defaultShortcuts() shortcutMap {
@@ -618,12 +625,14 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return gfx.EventResult{}
 	}
 	if session := state.runningTerminalSession(event.Target); session != nil {
-		// Ctrl+V belongs to the foreground program: it is vim's blockwise visual
-		// mode and the shell's quoted-insert, so decline both the press and the
-		// release and let terminalKey encode 0x16 (or the negotiated kitty chord)
-		// instead of pasting the clipboard. Paste keeps its own chord here,
-		// Ctrl+Shift+V, the way Ctrl+Shift+C keeps Copy in the terminal.
-		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste {
+		// Where the platform's terminals give Control+V to the program (Linux, and
+		// macOS, whose paste is Command+V), it is vim's blockwise visual mode and
+		// the shell's quoted-insert: decline both the press and the release and let
+		// terminalKey encode 0x16 (or the negotiated kitty chord) instead of pasting
+		// the clipboard. Windows Terminal pastes on Control+V, so there Control+V
+		// pastes here too (terminalPastesOnCtrlV). Either way Paste keeps its own
+		// terminal chord, Control+Shift+V, the way Ctrl+Shift+C keeps Copy here.
+		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste && !terminalPastesOnCtrlV() {
 			return gfx.EventResult{}
 		}
 		if chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && chord.Char == 'v' {
@@ -809,6 +818,19 @@ func (state *State) runningTerminalSession(target gfx.ID) *Session {
 		return session
 	}
 	return nil
+}
+
+// terminalPasteChord is the chord the terminal's own Paste command shows: the
+// binding that actually pastes here. A paste chord of Control+V is a lie where
+// Control+V goes to the foreground program (Linux; macOS pastes on Command+V),
+// so there the menu shows the terminal's own Control+Shift+V instead. Windows
+// pastes on Control+V, so it shows that.
+func (state *State) terminalPasteChord() keymap.Chord {
+	paste := state.shortcuts.chords.Chord(shortcutPaste)
+	if !terminalPastesOnCtrlV() && paste.Modifiers == gfx.ModifierControl && paste.Char == 'v' {
+		return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'v'}
+	}
+	return paste
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose

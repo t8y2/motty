@@ -12,17 +12,32 @@ import (
 	"github.com/vivaui/viva/keymap"
 )
 
-// TestControlVReachesTheTerminalProgram proves a running terminal hands Ctrl+V
-// to the foreground program instead of pasting the clipboard: the shell gets
+// TestControlVFollowsThePlatformsTerminal proves Control+V in a focused terminal
+// does what this platform's terminal does with it. Where Control+V reaches the
+// foreground program (Linux, and macOS where paste is Command+V), the shell gets
 // 0x16, which vim reads as blockwise visual mode and readline as quoted-insert.
-// Paste keeps its Ctrl+Shift+V chord (and Shift+Insert) so nothing is lost.
-func TestControlVReachesTheTerminalProgram(t *testing.T) {
-	for _, kitty := range []bool{false, true} {
-		t.Run(fmt.Sprintf("kitty=%v", kitty), func(t *testing.T) {
+// Windows Terminal pastes on Control+V, so there the terminal pastes too. Paste
+// keeps its own Control+Shift+V chord everywhere, so nothing is lost.
+func TestControlVFollowsThePlatformsTerminal(t *testing.T) {
+	cases := []struct {
+		name   string
+		pastes bool
+		kitty  bool
+	}{
+		{name: "program", pastes: false},
+		{name: "program/kitty", pastes: false, kitty: true},
+		{name: "paste", pastes: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := terminalPastesOnCtrlV
+			terminalPastesOnCtrlV = func() bool { return tc.pastes }
+			t.Cleanup(func() { terminalPastesOnCtrlV = saved })
+
 			state, _, _, shell := liveSession(t)
 			// Run the same contract on macOS, where Paste is Command+V by default.
 			state.shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'v'})
-			if kitty {
+			if tc.kitty {
 				shell.say("\x1b[=1u")
 				state.Wake()
 			}
@@ -39,13 +54,17 @@ func TestControlVReachesTheTerminalProgram(t *testing.T) {
 			if err := window.ClickLabel(fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)); err != nil {
 				t.Fatal(err)
 			}
+			want := "\x16"
+			switch {
+			case tc.pastes:
+				state.options.ClipboardText = func() (string, error) { return "echo hi", nil }
+				want = "echo hi"
+			case tc.kitty:
+				want = "\x1b[118;5u"
+			}
 			shell.input = nil
 			if err := window.Keys("ctrl+v"); err != nil {
 				t.Fatal(err)
-			}
-			want := "\x16"
-			if kitty {
-				want = "\x1b[118;5u"
 			}
 			if got := string(shell.input); got != want {
 				t.Fatalf("Ctrl+V sent %q, want %q", got, want)
@@ -57,8 +76,31 @@ func TestControlVReachesTheTerminalProgram(t *testing.T) {
 	}
 }
 
+// TestTerminalPasteChordOnlyShowsAChordThatPastes guards the terminal's own menu:
+// the Paste row must name a chord that pastes here. Where Control+V goes to the
+// program the menu cannot keep advertising it, so it shows Control+Shift+V.
+func TestTerminalPasteChordOnlyShowsAChordThatPastes(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'v'})
+	saved := terminalPastesOnCtrlV
+	t.Cleanup(func() { terminalPastesOnCtrlV = saved })
+
+	ctrlV := keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'v'}
+	ctrlShiftV := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'v'}
+
+	terminalPastesOnCtrlV = func() bool { return true }
+	if got := state.terminalPasteChord(); got != ctrlV {
+		t.Fatalf("Windows terminal paste chord = %v, want %v (Ctrl+V pastes there)", got, ctrlV)
+	}
+
+	terminalPastesOnCtrlV = func() bool { return false }
+	if got := state.terminalPasteChord(); got != ctrlShiftV {
+		t.Fatalf("Linux terminal paste chord = %v, want %v (Ctrl+V goes to the program)", got, ctrlShiftV)
+	}
+}
+
 // TestControlShiftVPastesIntoTheTerminal keeps Paste reachable in a running
-// terminal now that Ctrl+V is the program's key.
+// terminal on every platform.
 func TestControlShiftVPastesIntoTheTerminal(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	window, err := headless.Open(app.Config{
