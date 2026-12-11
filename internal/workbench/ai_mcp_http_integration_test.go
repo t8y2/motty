@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/ai/gate"
 	"motty/internal/sshconn"
 )
 
@@ -163,7 +164,7 @@ type mcpHTTPTestResult struct {
 	} `json:"content"`
 }
 
-func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args string) mcpHTTPTestResult {
+func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args string, answer ...bool) mcpHTTPTestResult {
 	t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
 	type reply struct {
@@ -220,8 +221,81 @@ func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args stri
 			return response.result
 		case <-ticker.C:
 			state.Wake()
+			if len(answer) > 0 && len(state.ai.approvals) > 0 {
+				state.aiAnswerApproval(answer[0])
+				answer = answer[1:]
+			}
 		case <-deadline.C:
 			t.Fatal("HTTP MCP call did not finish")
 		}
+	}
+}
+
+func TestMCPHTTPUpdatesHostAndOpensFreshTerminal(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	state := newTestState(t, options)
+	original := state.hosts[0]
+	other := state.hosts[1]
+	state.agentHosts = map[string]bool{original.CatalogID: true}
+	old := state.newHostSession(original)
+	oldID := old.ID
+	state.startupReuse = true
+
+	hub := NewAIHub(options.AIStorePath)
+	t.Cleanup(hub.Close)
+	hub.Add(state, nil)
+	const token = "fixture-token-for-desktop-tests"
+	if err := hub.start(token, gate.ModeObserve, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	edit := fmt.Sprintf(`{"host_id":%q,"label":"Fresh test","username":"b64>>synthetic"}`, original.CatalogID)
+	open := fmt.Sprintf(`{"host_id":%q}`, original.CatalogID)
+	closed := fmt.Sprintf(`{"host_id":%q}`, other.CatalogID)
+	call := func(name, args string, wantError bool, answer ...bool) string {
+		t.Helper()
+		result := mcpHTTPToolCall(t, state, hub.Address(), token, name, args, answer...)
+		if result.IsError != wantError {
+			t.Fatalf("%s: error=%v, response: %s", name, result.IsError, result.Content[0].Text)
+		}
+		if strings.Contains(result.Content[0].Text, "synthetic") {
+			t.Fatal("an MCP response exposed the login ticket")
+		}
+		return result.Content[0].Text
+	}
+	call("host_update", edit, true)
+	call("terminal_open", open, true)
+	if err := hub.setLevel(gate.ModeAsk); err != nil {
+		t.Fatal(err)
+	}
+	call("terminal_open", closed, true)
+	call("host_update", edit, true, false)
+	if state.hosts[0].User != original.User {
+		t.Fatal("denied edit changed the catalog")
+	}
+	call("host_update", edit, false, true)
+	if state.hosts[0].User != "b64>>synthetic" || state.hosts[0].Label != "Fresh test" {
+		t.Fatal("edit did not update the live catalog")
+	}
+	saved, _, err := loadState(options.StatePath)
+	if err != nil || saved.Hosts[0].User != "b64>>synthetic" {
+		t.Fatal("edit did not persist the new login")
+	}
+	call("list_hosts", `{}`, false)
+	opened := call("terminal_open", open, false, true)
+	if len(world.configs) != 2 || world.configs[0].User != original.User ||
+		world.configs[1].User != "b64>>synthetic" || !world.configs[1].PrimaryShell {
+		t.Fatal("new tab did not make a fresh interactive connection with the new login")
+	}
+	if len(state.sessions) != 2 || state.sessions[0].ID != oldID || state.sessions[1].ID == oldID {
+		t.Fatal("new tab reused or replaced the existing session")
+	}
+	sessions := call("list_sessions", `{}`, false)
+	var result struct {
+		ID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(opened), &result); err != nil || result.ID == "" || !strings.Contains(sessions, result.ID) {
+		t.Fatalf("terminal_open did not return a usable session handle: %s", opened)
 	}
 }
