@@ -104,7 +104,9 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 				d.owner.setLanguage(language)
 				d.cacheKey = "long-path"
 				d.name = strings.Repeat("配置", 40) + ".yaml"
-				d.location = "/etc/" + strings.Repeat("很长的目录/", 80) + d.name
+				// The fixture is a local document, so its path is in this
+				// system's form, as a file opened from this computer has.
+				d.location = filepath.FromSlash("/etc/" + strings.Repeat("很长的目录/", 80) + d.name)
 				d.format.Encoding = "Windows-1252" // widest selector value, independent of buffer content
 				windows := &d.owner.fileWindows
 				windows.documents = map[string]*fileDocument{d.cacheKey: d}
