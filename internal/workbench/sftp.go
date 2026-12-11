@@ -289,6 +289,7 @@ type sftpView struct {
 	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
+	marquee               sftpMarquee
 	deferredPanelListings [2]func()
 	transfers             []sftpclient.TransferSnapshot
 	refreshAfterTransfers bool

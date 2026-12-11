@@ -3612,6 +3612,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return state.desktopPointer(session, event)
 		}
 	}
+	if result, handled := state.sftpMarqueePointer(event); handled {
+		return result
+	}
 	if result, handled := state.sftpMenuPointer(event); handled {
 		return result
 	}

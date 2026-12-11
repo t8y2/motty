@@ -614,6 +614,9 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 		}
 		state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
 	}
+	if view.marquee.folder == folder {
+		view.marquee.paintBand(canvas, body, pal.accent)
+	}
 }
 
 // afterSFTPListChoice reports a choice the List delivered: the count, and the
