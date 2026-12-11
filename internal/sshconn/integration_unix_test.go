@@ -238,6 +238,41 @@ func TestPtyDirectoryIntegrationShapesLine(t *testing.T) {
 	}
 }
 
+// The pty-only hook is a Bash/Zsh script. A Windows host's pty runs PowerShell
+// or cmd.exe, neither of which can parse it: typing it there prints the raw
+// script and a parse error and leaves the prompt broken (issue #2882). The pty
+// fallback is therefore never offered to a Windows host, which runs
+// unintegrated when its shell probe cannot answer. A recognized Unix server
+// still gets the hook, so a bastion that permits only the interactive shell
+// keeps its folder following (issue #2752).
+func TestPtyShellIntegrationDeclinesAWindowsHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, banner string
+		wantLine     bool
+	}{
+		{"Win32-OpenSSH", "SSH-2.0-OpenSSH_for_Windows_9.6", false},
+		{"a Unix OpenSSH server", "SSH-2.0-OpenSSH_9.6", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(server *testServer) {
+				server.password = "secret"
+				server.version = tc.banner
+			})
+			h := connect(t, server)
+			if system := h.conn.Status().System; tc.wantLine && system == SystemWindows {
+				t.Fatalf("the Unix server was classified as Windows: %v", system)
+			}
+			line, ok := h.conn.PtyShellIntegration("win-token", "/C:/Users/me")
+			if tc.wantLine && (!ok || line == "") {
+				t.Fatalf("a Unix host was refused the pty hook: (%q, %v)", line, ok)
+			}
+			if !tc.wantLine && (ok || line != "") {
+				t.Fatalf("a Windows host was offered the POSIX pty hook: %q", line)
+			}
+		})
+	}
+}
+
 // integrationPTYServer serves real shells on a pty the way sshd does, with
 // the integration file delivered over a command session (ADR 0025), for the
 // first-prompt-erase tests. Several shells can run over it one after another.
