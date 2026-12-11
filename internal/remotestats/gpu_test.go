@@ -329,9 +329,33 @@ func TestAJetsonWithoutNvidiaSMIIsNamedByItsBoard(t *testing.T) {
 	}
 }
 
-func TestATegraRowDoesNotOverwriteADiscreteGPU(t *testing.T) {
-	gpus := parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA A100, 12, 100, 200, 40, 50, 300, 0\ngop-gpu-tegra 990 - -")
-	if len(gpus) != 2 || gpus[0].UtilPercent != 12 || gpus[1].UtilPercent != 99 {
+func TestATegraRowFillsOnlyTheIntegratedGPU(t *testing.T) {
+	// A discrete card listed first, its figures N/A, then the integrated GPU:
+	// the row belongs to the integrated one only.
+	gpus := parseAll(t, gpuNvidiaPrefix+`0, GPU-1, NVIDIA RTX A2000, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+`+gpuNvidiaPrefix+`1, GPU-2, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+gop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit`)
+	if len(gpus) != 2 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if g := gpus[0]; g.UtilPercent >= 0 || g.TemperatureC >= 0 || g.PowerWatts >= 0 {
+		t.Fatalf("the discrete card took the integrated GPU's figures: %+v", g)
+	}
+	if g := gpus[1]; g.UtilPercent != 43.7 || g.TemperatureC != 44.875 || g.PowerWatts != 2.912 {
+		t.Fatalf("integrated GPU = %+v", g)
+	}
+	// A discrete card the driver reports in full keeps its own figures.
+	gpus = parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA A100, 12, 100, 200, 40, 50, 300, 0\n"+gpuNvidiaPrefix+"1, GPU-2, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\ngop-gpu-tegra 990 - -")
+	if len(gpus) != 2 || gpus[0].UtilPercent != 12 || gpus[0].TemperatureC != 40 || gpus[1].UtilPercent != 99 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+}
+
+func TestATegraRowIsNotGuessedOntoAnUnknownGPU(t *testing.T) {
+	// nvidia-smi lists only a card that is not named as the integrated GPU:
+	// the row is neither merged into it nor added as another GPU.
+	gpus := parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA RTX A2000, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\ngop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit")
+	if len(gpus) != 1 || gpus[0].UtilPercent >= 0 || gpus[0].TemperatureC >= 0 || gpus[0].PowerWatts >= 0 {
 		t.Fatalf("parsed %+v", gpus)
 	}
 	for _, row := range []string{"gop-gpu-tegra", "gop-gpu-tegra - 1 2", "gop-gpu-tegra x 1 2 board"} {
@@ -341,25 +365,27 @@ func TestATegraRowDoesNotOverwriteADiscreteGPU(t *testing.T) {
 	}
 }
 
-func TestAnArmSoCGPUIsReadFromDevfreq(t *testing.T) {
-	// An RK3588 under the vendor's mali driver, then a board under panfrost,
-	// which has no gpuinfo, and one whose thermal zone is missing.
-	gpus := parseAll(t, `gop-gpu-devfreq fb000000.gpu 37 46230 Mali-G610 4 cores r0p0 0xA867
-gop-gpu-devfreq ff9a0000.gpu 120 -
-gop-gpu-devfreq 13000000.gpu 5 - Mali-G57 MC3`)
+func TestAnArmMaliGPUIsFoundByItsDriver(t *testing.T) {
+	// An RK3588 under the vendor's mali driver; a board under mainline
+	// panthor, whose devfreq offers no load and which has no gpuinfo; and one
+	// whose thermal zone is missing.
+	gpus := parseAll(t, `gop-gpu-mali fb000000.gpu mali 37 46230 Mali-G610 4 cores r0p0 0xA867
+gop-gpu-mali fb000000.gpu panthor - 45000
+gop-gpu-mali 13000000.gpu mali 120 - Mali-G57 MC3`)
 	if len(gpus) != 3 {
 		t.Fatalf("parsed %+v", gpus)
 	}
 	if g := gpus[0]; g.Vendor != "Arm" || g.Index != 0 || g.Name != "Mali-G610 (4 cores)" || g.UtilPercent != 37 || g.TemperatureC != 46.23 || g.PowerWatts >= 0 || g.MemoryKnown {
-		t.Fatalf("RK3588 GPU = %+v", g)
+		t.Fatalf("vendor driver GPU = %+v", g)
 	}
-	if g := gpus[1]; g.Index != 1 || g.Name != "GPU ff9a0000.gpu" || g.UtilPercent != 100 || g.TemperatureC >= 0 {
-		t.Fatalf("panfrost GPU = %+v", g)
+	// The mainline GPU is listed though its load is unknown.
+	if g := gpus[1]; g.Vendor != "Arm" || g.Index != 1 || g.Name != "Arm Mali GPU (panthor)" || g.UtilPercent >= 0 || g.TemperatureC != 45 {
+		t.Fatalf("panthor GPU = %+v", g)
 	}
-	if g := gpus[2]; g.Index != 2 || g.Vendor != "Arm" || g.Name != "Mali-G57 MC3" {
+	if g := gpus[2]; g.Index != 2 || g.Name != "Mali-G57 MC3" || g.UtilPercent != 100 || g.TemperatureC >= 0 {
 		t.Fatalf("GPU without the core count = %+v", g)
 	}
-	for _, row := range []string{"gop-gpu-devfreq", "gop-gpu-devfreq fb000000.gpu", "gop-gpu-devfreq fb000000.gpu - 1", "gop-gpu-devfreq fb000000.gpu x 1 Mali"} {
+	for _, row := range []string{"gop-gpu-mali", "gop-gpu-mali fb000000.gpu mali", "gop-gpu-mali fb000000.gpu mali 1", "gop-gpu-mali fb000000.gpu mali x 1 Mali"} {
 		if gpus := parseAll(t, row); len(gpus) != 0 {
 			t.Fatalf("%q parsed to %+v", row, gpus)
 		}
