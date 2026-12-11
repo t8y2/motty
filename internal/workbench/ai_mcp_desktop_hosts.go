@@ -12,6 +12,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/configstore"
 )
 
 const (
@@ -189,6 +190,11 @@ func (state *State) desktopMCPUpdateHost(previous Host, a desktopHostArgs) (map[
 		updated.User = *a.Username
 	}
 	if err := state.saveEditedHost(updated, previous, true); err != nil {
+		if errors.Is(err, configstore.ErrConflict) {
+			_ = state.refreshShared()
+			state.invalidateWindow()
+			return nil, errors.New("host update conflict; list hosts again before retrying")
+		}
 		// Storage errors can include record data; don't return them to MCP.
 		return nil, errors.New("could not save the host; check the desktop")
 	}

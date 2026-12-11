@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/text"
+
 	"motty/internal/ai/gate"
 	"motty/internal/sshconn"
 )
@@ -315,4 +317,111 @@ func TestMCPHTTPUpdatesHostAndOpensFreshTerminal(t *testing.T) {
 		!world.configs[2].PrimaryShell || state.hosts[1].User != other.User {
 		t.Fatal("full access did not update and open only the authorized host without approval")
 	}
+}
+
+func TestMCPHTTPHostUpdateConcurrentEdits(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(t *testing.T, mcp, editor *State, call func(user, label string) mcpHTTPTestResult)
+	}{
+		{"stale dialog after refresh", testMCPHostUpdateStaleDialog},
+		{"competing storage write", testMCPHostUpdateStorageConflict},
+		{"same value in stale window", testMCPHostUpdateStaleNoOp},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := windowsOnOneStorePaths(t)
+			mcp, world := openWindowIn(t, path, 1)
+			// The hub selects this window, not the editor.
+			conn := connect(t, mcp, world)
+			conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			mcp.Wake()
+			conn.shell(t).say("\x1b[0m")
+			mcp.Wake()
+			editor, _ := openWindowIn(t, path, 2)
+			mcp.setAgentAccess(mcp.hosts[0], true)
+			hub := NewAIHub(filepath.Join(filepath.Dir(path), "ai.db"))
+			t.Cleanup(hub.Close)
+			hub.Add(mcp, nil)
+			hub.Add(editor, nil)
+			const token = "fixture-token-for-concurrent-host-edit"
+			if err := hub.start(token, gate.ModeAllowAll, 0, 0); err != nil {
+				t.Fatal(err)
+			}
+			id := mcp.hosts[0].CatalogID
+			test.run(t, mcp, editor, func(user, label string) mcpHTTPTestResult {
+				t.Helper()
+				args := fmt.Sprintf(`{"host_id":%q,"label":%q,"username":%q}`, id, label, user)
+				return mcpHTTPToolCall(t, mcp, hub.Address(), token, "host_update", args)
+			})
+		})
+	}
+}
+
+func testMCPHostUpdateStaleDialog(t *testing.T, mcp, editor *State, call func(string, string) mcpHTTPTestResult) {
+	editor.openEditHostID(editor.hosts[0].ID)
+	*editor.editor.field(fieldLabel) = text.Editor{}
+	editor.editor.label.Insert("Desktop draft")
+	if r := call("mcp-login", "MCP label"); r.IsError {
+		t.Fatalf("initial MCP update failed: %s", r.Content[0].Text)
+	}
+	// Let the catalog reload as it would after another window saves. The open
+	// editor still holds its original form values.
+	if err := editor.refreshShared(); err != nil {
+		t.Fatal(err)
+	}
+	if editor.hosts[0].User != "mcp-login" || editor.editor.value(fieldUser) == "mcp-login" {
+		t.Fatal("test did not leave a stale form over a refreshed catalog")
+	}
+	editor.submitHostDialog()
+	if editor.dialogError == "" || editor.modal != modalNewHost || editor.editor.value(fieldLabel) != "Desktop draft" {
+		t.Fatalf("stale form was not rejected and preserved: modal=%v error=%q", editor.modal, editor.dialogError)
+	}
+	assertMCPHostStored(t, mcp, "mcp-login", "MCP label")
+}
+
+func testMCPHostUpdateStorageConflict(t *testing.T, mcp, editor *State, call func(string, string) mcpHTTPTestResult) {
+	saveCompetingHostEdit(t, editor)
+	if r := call("mcp-login", "MCP label"); !r.IsError || !strings.Contains(r.Content[0].Text, "conflict") {
+		t.Fatalf("MCP did not report the storage conflict: %+v", r)
+	}
+	assertMCPHostStored(t, mcp, "other-login", "Other label")
+	if mcp.hosts[0].User != "other-login" || mcp.hosts[0].Label != "Other label" {
+		t.Fatal("MCP did not reload the committed host on conflict")
+	}
+}
+
+func testMCPHostUpdateStaleNoOp(t *testing.T, mcp, editor *State, call func(string, string) mcpHTTPTestResult) {
+	before := mcp.hosts[0]
+	saveCompetingHostEdit(t, editor)
+	// A request that looks like a no-op in the stale window must not claim its
+	// values are saved when the store holds a different host.
+	if r := call(before.User, before.Label); !r.IsError || !strings.Contains(r.Content[0].Text, "conflict") {
+		t.Fatalf("MCP reported success from a stale snapshot: %+v", r)
+	}
+	assertMCPHostStored(t, mcp, "other-login", "Other label")
+}
+
+func saveCompetingHostEdit(t *testing.T, editor *State) {
+	t.Helper()
+	editor.hosts[0].User, editor.hosts[0].Label = "other-login", "Other label"
+	if err := editor.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertMCPHostStored(t *testing.T, state *State, user, label string) {
+	t.Helper()
+	saved, _, err := loadState(state.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range saved.Hosts {
+		if host.ID == state.hosts[0].CatalogID {
+			if host.User != user || host.Label != label {
+				t.Fatalf("saved host has (%q, %q), want (%q, %q)", host.User, host.Label, user, label)
+			}
+			return
+		}
+	}
+	t.Fatal("saved host not found")
 }
