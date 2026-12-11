@@ -133,7 +133,10 @@ func TestHeadlessHostCreatePersistsFieldsWithoutSecrets(t *testing.T) {
 
 func TestHeadlessHostCreateRefusesDuplicates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.db")
-	catalogSeed(t, path, savedState{Hosts: []savedHost{{ID: "host_a", Label: "Alpha", Address: "10.0.0.1", User: "ops", Port: 22}}})
+	catalogSeed(t, path, savedState{Hosts: []savedHost{{
+		ID: "host_a", Label: "Alpha", Address: "10.0.0.1", User: "ops", Port: 3389,
+		savedTransport: savedTransport{Protocol: "rdp"},
+	}}})
 	hosts := newHeadlessHosts(path)
 	defer hosts.Close()
 
@@ -141,12 +144,55 @@ func TestHeadlessHostCreateRefusesDuplicates(t *testing.T) {
 	if status := editStatus(t, out, err); status != "conflict" {
 		t.Fatalf("same name in same group: status = %s (%s)", status, out)
 	}
-	out, err = hosts.Edit(tools.HostEditArgs{Action: "create", Label: strptr("Other"), Address: strptr("10.0.0.1"), Port: intptr(22)}, nil)
+	out, err = hosts.Edit(tools.HostEditArgs{Action: "create", Protocol: strptr("rdp"), Label: strptr("Other"), Address: strptr("10.0.0.1"), Port: intptr(3389)}, nil)
 	if status := editStatus(t, out, err); status != "conflict" {
-		t.Fatalf("same endpoint: status = %s (%s)", status, out)
+		t.Fatalf("same RDP endpoint: status = %s (%s)", status, out)
 	}
 	if saved := catalogReload(t, path); len(saved.Hosts) != 1 {
 		t.Fatalf("a refused create still wrote: %+v", saved.Hosts)
+	}
+}
+
+func TestHeadlessSSHHostsCanShareEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	catalogSeed(t, path, savedState{Hosts: []savedHost{{
+		ID: "host_a", Label: "Development", Address: "bastion.example.invalid", User: "dev", Port: 22, Group: "Bastions",
+	}}})
+	hosts := newHeadlessHosts(path)
+	defer hosts.Close()
+
+	out, err := hosts.Edit(tools.HostEditArgs{
+		Action: "create", Protocol: strptr("ssh"), Label: strptr("Production"),
+		Address: strptr("bastion.example.invalid"), Port: intptr(22), User: strptr("prod"), Group: strptr("Bastions"),
+	}, nil)
+	if status := editStatus(t, out, err); status != "saved" {
+		t.Fatalf("create at shared SSH endpoint: status = %s (%s)", status, out)
+	}
+
+	saved := catalogReload(t, path)
+	if len(saved.Hosts) != 2 {
+		t.Fatalf("want two saved hosts, got %+v", saved.Hosts)
+	}
+	if production := saved.Hosts[1]; production.Label != "Production" || production.User != "prod" {
+		t.Fatalf("production profile = %+v", production)
+	}
+
+	out, err = hosts.Edit(tools.HostEditArgs{
+		Action: "update", HostID: "host_a", User: strptr("prod"),
+	}, nil)
+	if status := editStatus(t, out, err); status != "saved" {
+		t.Fatalf("update at shared SSH endpoint: status = %s (%s)", status, out)
+	}
+	saved = catalogReload(t, path)
+	if len(saved.Hosts) != 2 {
+		t.Fatalf("update should retain both profiles, got %+v", saved.Hosts)
+	}
+	dev := mustHost(t, saved, "host_a")
+	if dev.User != "prod" || dev.Label != "Development" || dev.Address != "bastion.example.invalid" || dev.Port != 22 {
+		t.Fatalf("updated development profile = %+v", dev)
+	}
+	if production := mustHost(t, saved, saved.Hosts[1].ID); production.Label != "Production" || production.User != "prod" {
+		t.Fatalf("production profile changed: %+v", production)
 	}
 }
 
