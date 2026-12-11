@@ -514,6 +514,92 @@ func TestADeferredFindAsksForTheFrameThatCatchesUp(t *testing.T) {
 	}
 }
 
+func TestTerminalFindOptionTogglesRefineTheMatches(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("Cat concat cats cat.\r\n")
+	state.Wake()
+	_, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "cat")
+	if len(find.matches) != 4 {
+		t.Fatalf("literal matches = %d, want 4", len(find.matches))
+	}
+	if !state.clickTerminalFind(hitTerminalFindCase) || !find.options.MatchCase {
+		t.Fatal("the case toggle did not turn match-case on")
+	}
+	if len(find.matches) != 3 {
+		t.Fatalf("match-case matches = %d, want 3", len(find.matches))
+	}
+	state.clickTerminalFind(hitTerminalFindCase)
+	if find.options.MatchCase || len(find.matches) != 4 {
+		t.Fatalf("turning case off = %d matches, MatchCase=%t", len(find.matches), find.options.MatchCase)
+	}
+	if !state.clickTerminalFind(hitTerminalFindWord) || !find.options.WholeWord {
+		t.Fatal("the whole-word toggle did not turn on")
+	}
+	if len(find.matches) != 2 {
+		t.Fatalf("whole-word matches = %d, want 2", len(find.matches))
+	}
+}
+
+func TestTerminalFindRegexpToggleReadsTheQueryAsAnExpression(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("Cat concat cats cat.\r\n")
+	state.Wake()
+	session, find := openFindForTest(t, state)
+	find.setQuery(`\bcat\b`)
+	find.refresh(session.term.screen, state.messages, true)
+	if len(find.matches) != 0 {
+		t.Fatalf("literal backslash query matched %d, want 0", len(find.matches))
+	}
+	if !state.clickTerminalFind(hitTerminalFindRegexp) || !find.options.Regexp {
+		t.Fatal("the regexp toggle did not turn on")
+	}
+	find.setQuery(`\bcat\b`)
+	find.refresh(session.term.screen, state.messages, true)
+	if len(find.matches) != 2 {
+		t.Fatalf("regexp matches = %d, want 2", len(find.matches))
+	}
+	find.setQuery(`(`)
+	find.refresh(session.term.screen, state.messages, true)
+	if !find.invalid || find.count != state.messages.TerminalFindInvalidRegex {
+		t.Fatalf("invalid regexp: invalid=%t count=%q", find.invalid, find.count)
+	}
+}
+
+func TestTerminalFindHistoryRemembersAndReplaysQueries(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	_, find := openFindForTest(t, state)
+	find.setQuery("needle")
+	state.Key(gfx.KeyEvent{Target: hitTerminalFindField, Key: gfx.KeyEscape})
+	if len(state.terminalFindHistory) != 1 || state.terminalFindHistory[0] != "needle" {
+		t.Fatalf("history = %v, want [needle]", state.terminalFindHistory)
+	}
+	openFindForTest(t, state)
+	state.terminalFindHistory = []string{"alpha", "needle", "beta"}
+	find.setQuery("")
+	state.applyFindHistory("beta")
+	if find.editor.String() != "beta" || find.query != "beta" {
+		t.Fatalf("applied history query = %q / %q", find.editor.String(), find.query)
+	}
+	if selected := find.editor.Selection(); selected.Start != 0 || selected.End != find.editor.RuneCount() {
+		t.Fatalf("replayed query selection = %+v, want all", selected)
+	}
+}
+
+func TestCleanFindHistoryBoundsAndDeduplicates(t *testing.T) {
+	saved := []string{"a", "", "a", "b"}
+	if got := cleanFindHistory(saved); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("cleanFindHistory(%v) = %v", saved, got)
+	}
+	many := make([]string, terminalFindHistoryMax+5)
+	for index := range many {
+		many[index] = strings.Repeat("q", index+1)
+	}
+	if got := cleanFindHistory(many); len(got) != terminalFindHistoryMax {
+		t.Fatalf("bounded history has %d, want %d", len(got), terminalFindHistoryMax)
+	}
+}
+
 func TestFindEscapeRepeatIsNotLeakedWithDefaultKeyboard(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session, find := openFindForTest(t, state)

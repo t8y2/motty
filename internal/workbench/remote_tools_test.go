@@ -27,8 +27,8 @@ var processGuardMarker = regexp.MustCompile(`motty-guard-[0-9a-f]{32}:`)
 var processGuardAction = regexp.MustCompile(`\n(kill -(TERM|KILL|HUP) ([0-9]+)|renice (-?[0-9]+) -p ([0-9]+)) 2>&1\n`)
 var processEnvironmentPID = regexp.MustCompile(`(?m)^pid=([0-9]+)$`)
 
-const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago
-cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago
+const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|0
+cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago|0
 `
 
 const containerFixture = `a1b2c3d4e5f6|old-job|alpine:3.19|exited|Exited (0) 3 days ago
@@ -1076,12 +1076,12 @@ func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
 // again. Refresh and auto refresh are the ways to read it again.
 func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
 	state, server, _ := openRemoteContainersDialog(t)
-	containers := server.ranPart("docker ps")
+	containers := server.ranPart("{{.Names}}")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	images := server.ranPart("docker images")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("docker ps") != containers {
+	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("{{.Names}}") != containers {
 		t.Fatalf("containers were read again: loading=%v rows=%d commands=%q", state.remote.loading, len(state.remote.rows), server.commands)
 	}
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)

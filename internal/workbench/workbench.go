@@ -568,6 +568,8 @@ type State struct {
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
+	// primaryOwner is used when this window is not part of a shared group.
+	primaryOwner terminalPrimaryOwner
 	// pumpWindow is when the parse window every session of one Wake shares runs
 	// out, and pumpOpen that a Wake has opened it; see pumpBudget. A Wake that
 	// pumps several panes parses under one budget, not one per pane.
@@ -926,6 +928,10 @@ type State struct {
 	workspaceMaxPanes  int
 	terminalFindPrefs  terminalFindPreferences
 	findSettingsUI     terminalFindSettingsUI
+	// terminalFindHistory is the recent find queries offered by the bar's
+	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
+	terminalFindHistory []string
+	findHistoryOpen     bool
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
@@ -1180,8 +1186,9 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies sectionBodies
-	terminalPad   terminalPad
+	sectionBodies      sectionBodies
+	terminalPad        terminalPad
+	terminalBottomRows int
 	// terminalGutter is the per-line number/time strip; wallClock overrides the
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
@@ -1446,6 +1453,7 @@ func (state *State) Close() {
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
 	state.closeLocalProxySessions()
+	state.releaseTerminalPrimaryOwner()
 	if state.options.Group != nil {
 		state.options.Group.leave(state)
 	}
@@ -2772,6 +2780,9 @@ func (state *State) closeSession(id uint32) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	if session.term != nil {
+		state.releaseTerminalPrimary(session.term)
+	}
 	session.closeSSHBrowser()
 	session.stopRemoteLogs()
 	state.leaveLocalProxy(session)
