@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 func (state *State) isRemoteChinese() bool {
@@ -900,7 +901,22 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar(c ui.C) remoteTab {
 	declareControls := func() {
 		ui.Row(c).Height(34).Grow(1).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer(c)
-			// Global controls right side (1:1 prototype): Disk & Prune, Refresh, Auto-refresh, Sudo.
+			// Global controls right side (1:1 prototype): Context, Disk & Prune, Refresh, Auto-refresh, Sudo.
+			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
+				activeCtx := w.ui.activeDockerContext()
+				ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
+				ctxBtn := ui.ButtonBase(c, ctxTip).Height(30).PadX(9).Gap(5).Radius(7).Outline().Shrink(0).
+					Disabled(view.loading).Tooltip(ctxTip).Hit(hitRemoteDockerContext, ctxTip)
+				ctxBtn.Children(func() {
+					ui.Icon(c, lucideIcons[iconHosts]).Size(13, 13).Color(rp.muted).Shrink(0)
+					ui.Text(c, activeCtx).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
+					ui.Icon(c, lucideIcons[iconChevronDown]).Size(12, 12).Color(rp.muted).Shrink(0)
+				})
+				if ctxBtn.Clicked() {
+					view.dockerContextMenuOpen = !view.dockerContextMenuOpen
+				}
+				ui.Menu(c, ctxBtn, &view.dockerContextMenuOpen, w.ui.declareRemoteDockerContextMenu)
+			}
 			if w.mode == remoteModeContainers {
 				diskDisabled := view.noDocker && view.collectedAt.IsZero()
 				diskBtn := ui.ButtonBase(c, m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).

@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+
 	"motty/internal/sshconn"
 
 	"github.com/vivaui/viva/components"
@@ -128,6 +130,16 @@ func (state *State) declareRemoteToolsBody(c ui.C) {
 			})
 			ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 				ui.Spacer(c)
+				if view.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
+					activeCtx := state.activeDockerContext()
+					ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
+					ctxBtn := ui.Button(c, activeCtx).Icon(lucideIcons[iconHosts]).Outline().Small().Shrink(0).
+						Disabled(view.loading).Tooltip(ctxTip).Hit(hitRemoteDockerContext, ctxTip)
+					if ctxBtn.Clicked() {
+						view.dockerContextMenuOpen = !view.dockerContextMenuOpen
+					}
+					ui.Menu(c, ctxBtn, &view.dockerContextMenuOpen, state.declareRemoteDockerContextMenu)
+				}
 				if view.mode == remoteModeContainers {
 					if ui.Button(c, m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 						Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {

@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"strings"
 
+	"motty/internal/i18n"
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/i18n"
-	"motty/internal/remotetools"
 )
 
 var (
@@ -280,7 +281,7 @@ func (state *State) loadRemoteContainerProcesses() {
 	request := details.processesRequest
 	details.processesLoading, details.processesFailed = true, false
 	details.processesStatus = state.messages.Tools.RemoteContainerProcessesLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.processesCancel = cancel
 	go func() {
@@ -334,7 +335,7 @@ func (state *State) loadRemoteContainerEnvironment() {
 	details.environmentRequest++
 	request := details.environmentRequest
 	details.loading, details.failed, details.status = true, false, ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.environmentCancel = cancel
 	go func() {
@@ -402,7 +403,7 @@ func (state *State) loadRemoteContainerInspect() {
 	request := details.inspectRequest
 	details.inspectLoading, details.inspectFailed = true, false
 	details.inspectStatus = ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.inspectCancel = cancel
 	go func() {

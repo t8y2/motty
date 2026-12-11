@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 const processFixture = `    1 root      0.1  0.2    10-02:03:04 /sbin/init
@@ -60,6 +61,8 @@ type remoteServer struct {
 	environmentFailure   string
 	processCommand       string
 	commandFailure       string
+	contexts             string
+	onRun                func(command string) ([]byte, error, bool)
 }
 
 // unwrapRemoteShell strips the POSIX `exec /bin/sh -c '...'` wrapper that
@@ -78,6 +81,14 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	defer server.mu.Unlock()
 	command = unwrapRemoteShell(command)
 	server.commands = append(server.commands, command)
+	if server.onRun != nil {
+		if out, err, handled := server.onRun(command); handled {
+			return out, err
+		}
+	}
+	if strings.Contains(command, "docker context ls") && server.contexts != "" {
+		return []byte(server.contexts), nil
+	}
 	switch {
 	case strings.HasPrefix(command, "# motty-process-ports\n"):
 		return []byte("2211 443\n2211 80\n2211 443\n0 22\n1 0\n3000 443\n"), nil
