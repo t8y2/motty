@@ -64,7 +64,7 @@ func tabOrientationFromString(value string) tabOrientation {
 }
 
 const (
-	horizontalTabWidthDefault = int(barTabMax)
+	horizontalTabWidthDefault = 240
 	horizontalTabWidthMin     = 100
 	horizontalTabWidthMax     = 500
 	horizontalTabWidthStep    = 10
