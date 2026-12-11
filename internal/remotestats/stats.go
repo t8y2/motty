@@ -105,6 +105,39 @@ gpu_probe() {
 			printf 'gop-gpu-nvidia-proc %s\n' "$row"
 		done
 	fi
+	# A Jetson's integrated GPU: its nvidia-smi names the GPU and reports every
+	# figure as N/A (older JetPack has no nvidia-smi at all), so its load,
+	# temperature and power are read from the kernel.
+	for jd in /sys/devices/platform/gpu.0 /sys/devices/gpu.0; do
+		[ -r "$jd/load" ] || continue
+		gpu_read "$jd/load"
+		jl=$v
+		jt=-
+		for jz in /sys/class/thermal/thermal_zone*; do
+			jn=
+			[ -r "$jz/type" ] && read -r jn <"$jz/type" 2>/dev/null
+			[ "$jn" = gpu-thermal ] || continue
+			gpu_read "$jz/temp"
+			jt=$v
+			break
+		done
+		jp=-
+		for jlabel in /sys/class/hwmon/hwmon*/in*_label; do
+			jn=
+			[ -r "$jlabel" ] && read -r jn <"$jlabel" 2>/dev/null
+			case $jn in VDD_GPU | VDD_GPU_SOC) ;; *) continue ;; esac
+			ji=${jlabel%_label}
+			gpu_read "${ji}_input"
+			jv=$v
+			gpu_read "${ji%/in*}/curr${ji##*/in}_input"
+			if [ "$jv" != - ] && [ "$v" != - ]; then jp=$((jv * v / 1000)); fi
+			break
+		done
+		jm=
+		[ -r /proc/device-tree/model ] && jm=$(tr -d '\000\n\r' </proc/device-tree/model 2>/dev/null | cut -c1-120)
+		printf 'gop-gpu-tegra %s %s %s %s\n' "$jl" "$jt" "$jp" "$jm"
+		break
+	done
 	amd=
 	if command -v rocm-smi >/dev/null 2>&1; then
 		amd=$($gpu_timeout rocm-smi --showuse --showmemuse --showtemp --showmeminfo vram --showproductname --json 2>/dev/null | tr -d '\n\r' | cut -c1-15000)

@@ -62,6 +62,7 @@ const (
 	gpuRocmPrefix          = "gop-gpu-rocm "
 	gpuSysfsPrefix         = "gop-gpu-sysfs "
 	gpuDarwinPrefix        = "gop-gpu-darwin "
+	gpuTegraPrefix         = "gop-gpu-tegra "
 )
 
 func isGPULine(line []byte) bool { return bytes.HasPrefix(line, []byte("gop-gpu-")) }
@@ -88,6 +89,8 @@ func parseGPULine(gpus []GPU, line []byte) []GPU {
 		if gpu, ok := parseSysfs(text[len(gpuSysfsPrefix):]); ok {
 			found = append(found, gpu)
 		}
+	case strings.HasPrefix(text, gpuTegraPrefix):
+		return mergeTegra(gpus, text[len(gpuTegraPrefix):])
 	case strings.HasPrefix(text, gpuDarwinPrefix):
 		if gpu, ok := parseDarwinGPU(text[len(gpuDarwinPrefix):]); ok {
 			found = append(found, gpu)
@@ -373,4 +376,57 @@ func parseSysfs(row string) (GPU, bool) {
 		MemoryTotalBytes: bytesOf(figure(fields[3]), 1),
 		TemperatureC:     temperature, PowerWatts: -1, PowerLimitWatts: -1, FanPercent: -1,
 	}, true
+}
+
+// mergeTegra reads the "load temperature power model" row the probe prints
+// for a Jetson's integrated GPU: the load in tenths of a percent, the
+// temperature in millidegrees, the GPU rail's power in milliwatts, "-" for a
+// figure the kernel does not offer, then the board's name. nvidia-smi names
+// that GPU but reports none of its figures, so the row fills them in on the
+// NVIDIA GPU it listed; without nvidia-smi the row is the GPU.
+func mergeTegra(gpus []GPU, row string) []GPU {
+	fields := strings.SplitN(strings.TrimSpace(row), " ", 4)
+	if len(fields) < 3 {
+		return gpus
+	}
+	util, temperature, power := figure(fields[0]), figure(fields[1]), figure(fields[2])
+	if util < 0 {
+		return gpus
+	}
+	util /= 10
+	if temperature >= 0 {
+		temperature /= 1000
+	}
+	if power >= 0 {
+		power /= 1000
+	}
+	for index := range gpus {
+		gpu := &gpus[index]
+		if gpu.Vendor != "NVIDIA" || gpu.UtilPercent >= 0 {
+			continue
+		}
+		gpu.UtilPercent = percent(util)
+		if gpu.TemperatureC < 0 {
+			gpu.TemperatureC = temperature
+		}
+		if gpu.PowerWatts < 0 {
+			gpu.PowerWatts = power
+		}
+		return gpus
+	}
+	if len(gpus) >= MaxGPUs {
+		return gpus
+	}
+	name := ""
+	if len(fields) == 4 {
+		name = detailText(fields[3], 128)
+	}
+	if name == "" {
+		name = "NVIDIA Tegra GPU"
+	}
+	return append(gpus, GPU{
+		Vendor: "NVIDIA", Name: name,
+		UtilPercent: percent(util), TemperatureC: temperature, PowerWatts: power,
+		PowerLimitWatts: -1, FanPercent: -1,
+	})
 }

@@ -297,3 +297,46 @@ func TestProbePrintsWhatTheInstalledToolsReport(t *testing.T) {
 		t.Fatalf("probe output %q parsed to %+v", lines, gpus)
 	}
 }
+
+// jetsonOrin is what the probe prints on a Jetson AGX Orin (JetPack 6): its
+// nvidia-smi names the integrated GPU and reports every figure as N/A.
+const jetsonOrin = `gop-gpu-nvidia 0, GPU-6f1c2a40-0000-4000-8000-0000000000a1, Orin (nvgpu), [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]
+gop-gpu-nvidia-proc GPU-6f1c2a40-0000-4000-8000-0000000000a1, [N/A], [N/A], [N/A]
+gop-gpu-tegra 437 44875 2912 NVIDIA Jetson AGX Orin Developer Kit`
+
+func TestAJetsonGPUTakesItsFiguresFromTheKernel(t *testing.T) {
+	gpus := parseAll(t, jetsonOrin)
+	if len(gpus) != 1 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	gpu := gpus[0]
+	if gpu.Name != "Orin (nvgpu)" || gpu.UUID != "GPU-6f1c2a40-0000-4000-8000-0000000000a1" || gpu.UtilPercent != 43.7 || gpu.TemperatureC != 44.875 || gpu.PowerWatts != 2.912 {
+		t.Fatalf("Jetson GPU = %+v", gpu)
+	}
+	// The memory is the system's; nothing reports a share of it as the GPU's.
+	if gpu.MemoryKnown || gpu.MemoryTotalBytes != 0 || gpu.PowerLimitWatts >= 0 || gpu.FanPercent >= 0 {
+		t.Fatalf("Jetson GPU reports figures it does not have: %+v", gpu)
+	}
+}
+
+func TestAJetsonWithoutNvidiaSMIIsNamedByItsBoard(t *testing.T) {
+	gpus := parseAll(t, "gop-gpu-tegra 1000 - - NVIDIA Jetson Xavier NX Developer Kit")
+	if len(gpus) != 1 || gpus[0].Vendor != "NVIDIA" || gpus[0].Name != "NVIDIA Jetson Xavier NX Developer Kit" || gpus[0].UtilPercent != 100 || gpus[0].TemperatureC >= 0 || gpus[0].PowerWatts >= 0 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	if gpus := parseAll(t, "gop-gpu-tegra 0 - -"); len(gpus) != 1 || gpus[0].Name != "NVIDIA Tegra GPU" {
+		t.Fatalf("a board without a name parsed to %+v", gpus)
+	}
+}
+
+func TestATegraRowDoesNotOverwriteADiscreteGPU(t *testing.T) {
+	gpus := parseAll(t, gpuNvidiaPrefix+"0, GPU-1, NVIDIA A100, 12, 100, 200, 40, 50, 300, 0\ngop-gpu-tegra 990 - -")
+	if len(gpus) != 2 || gpus[0].UtilPercent != 12 || gpus[1].UtilPercent != 99 {
+		t.Fatalf("parsed %+v", gpus)
+	}
+	for _, row := range []string{"gop-gpu-tegra", "gop-gpu-tegra - 1 2", "gop-gpu-tegra x 1 2 board"} {
+		if gpus := parseAll(t, row); len(gpus) != 0 {
+			t.Fatalf("%q parsed to %+v", row, gpus)
+		}
+	}
+}
