@@ -41,6 +41,30 @@ func (conn *Conn) agentLink() (agent.ExtendedAgent, error) {
 	return client, nil
 }
 
+// AgentForwardAvailable reports whether this connection can actually forward
+// the local ssh-agent. The server-run copy authenticates to the destination
+// with the user's agent, so its route may only be chosen when the agent can be
+// dialed; without one the copy belongs on the relayed path, not on a direct
+// attempt that would fail with "connect to the ssh-agent". The probe is bounded
+// by agentProbeTimeout so a missing agent fails at once and a busy one is
+// reported unavailable rather than stalling the caller.
+func (conn *Conn) AgentForwardAvailable() bool {
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
+	}
+	address := agentAddress(owner.config.AgentAddress)
+	if address == "" {
+		return false
+	}
+	probe, err := dialAgentTimeout(address, agentProbeTimeout)
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return true
+}
+
 // forwardAgent serves the "auth-agent@openssh.com" channels of the
 // connection's client from the local ssh-agent, registering the channel
 // handler once per client. All tabs sharing the client share the handler.
