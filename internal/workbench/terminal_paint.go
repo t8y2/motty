@@ -499,7 +499,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
-	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
+	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -509,12 +509,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if t.sync != nil && t.clock != nil {
 		canvas.RequestFrameIn(t.syncRemaining())
 	}
-	// caretX is where the next character goes: past the text typed ahead of the
-	// echo, so every cursor shape keeps showing an insertion point while the
-	// server catches up. It is the emulator's own column once nothing is pending.
+	// caretX is where the next character goes: at the predicted cursor while
+	// local edits or cursor moves are ahead of the server, or the emulator's
+	// own column once nothing is pending.
 	caretX := cursor.X
 	if predicting {
-		caretX += predictionCells
+		caretX = predCaretX
 	}
 	// The cursor blinks while the terminal has the keyboard and something is
 	// happening; it is solid from the moment it moves or the pane is entered.
@@ -586,7 +586,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block {
 			cursorCol = caretX
 		}
-		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {
