@@ -46,11 +46,12 @@ const (
 	// muxLoginWait is how long a list waits for its host to accept the shell
 	// before its own time limit starts.
 	muxLoginWait = time.Minute
-	// muxAttachPoll is how often the list is read while a tab attaches, and
-	// muxAttachReads how many times at most: about fifteen seconds for the
-	// tab's shell to start and its program to attach.
-	muxAttachPoll  = time.Second
-	muxAttachReads = 15
+	// muxAttachPoll is how long after a tab's shell opens the list is first
+	// read to see the tab attach. Each reading that does not show it doubles
+	// the wait, up to muxAttachPollMax: an attach that takes a while is still
+	// seen, at the cost of a reading every half minute.
+	muxAttachPoll    = time.Second
+	muxAttachPollMax = 30 * time.Second
 )
 
 // muxPanel is the panel's window state. The sessions it lists are kept per host
@@ -69,9 +70,9 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
-	// attachPoll, when set, replaces muxAttachPoll: a test does not wait
-	// seconds for an attach.
-	attachPoll time.Duration
+	// attachPoll and attachPollMax, when set, replace muxAttachPoll and
+	// muxAttachPollMax: a test does not wait seconds for an attach.
+	attachPoll, attachPollMax time.Duration
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -460,33 +461,55 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 	if created == nil || created == session {
 		return
 	}
-	state.watchMuxAttach(created.ID, muxKeyOf(created), kind, name, muxAttachReads)
+	state.watchMuxAttach(created.ID, muxKeyOf(created), kind, name, cmp.Or(state.mux.attachPoll, muxAttachPoll))
 }
 
 // watchMuxAttach reads the list again, a while after a tab opened to attach to
-// a session and then at intervals, until the list shows the session as the
-// attach leaves it (muxAttachSettled), the tab can no longer list, or it has
-// read the list reads times. Only the list says the tab's client has attached: the
-// tab's first output may come from the shell's startup files before the attach
-// ran, and an attach that succeeds need not print anything more. The readings
-// are taken one after another, never two at once.
-func (state *State) watchMuxAttach(tabID uint32, host muxHostKey, kind muxsession.Kind, name string, reads int) {
-	wait := cmp.Or(state.mux.attachPoll, muxAttachPoll)
+// a session and then at growing intervals, until the list shows the session as
+// the attach leaves it (muxAttachSettled), the tab ends, or nothing is on show.
+// Only the list says the tab's client has attached: the tab's first output may
+// come from the shell's startup files before the attach ran, and an attach
+// that succeeds need not print anything more.
+//
+// Every reading is a session of its own on the tab's connection, and a server
+// bounds how many one connection may carry (OpenSSH's MaxSessions). So no
+// reading is taken until the tab's shell is open: one taken while it opens
+// could use the last session the shell needs. Once the shell holds its
+// session, a reading the server refuses means the connection has none to
+// spare: the watch ends, and the list is read when it is next on show,
+// rather than asking again and again for a session the shell is holding. The
+// readings are taken one after another, never two at once.
+func (state *State) watchMuxAttach(tabID uint32, host muxHostKey, kind muxsession.Kind, name string, wait time.Duration) {
 	time.AfterFunc(wait, func() {
 		state.aiPost(func(state *State) {
 			tab, ok := state.sessionByIDPointer(tabID)
-			if !ok || !muxOffered(tab) || !state.mux.open {
+			if !ok || !muxOffered(tab) || !state.mux.open || tab.term == nil || tab.term.ended {
 				// The tab ended, or nothing is on show: the list is read when
 				// its host is next on show.
 				state.mux.view(host).kinds[kind].stale = true
 				state.syncMux()
 				return
 			}
+			if tab.term.shell == nil {
+				// The shell is still opening, or opening again over a
+				// connection of its own after the shared one was full.
+				state.watchMuxAttach(tabID, host, kind, name, wait)
+				return
+			}
+			var serial uint32
 			state.readMux(tab, kind, func(state *State, reading muxReading) {
-				if reads > 1 && !muxAttachSettled(kind, reading, name) {
-					state.watchMuxAttach(tabID, host, kind, name, reads-1)
+				if sshconn.IsSessionRefused(reading.err) {
+					if data := &state.mux.view(host).kinds[kind]; data.serial == serial {
+						// Not the list's fault: what is on show still stands.
+						data.err, data.stale = "", true
+					}
+					return
+				}
+				if !muxAttachSettled(kind, reading, name) {
+					state.watchMuxAttach(tabID, host, kind, name, min(2*wait, cmp.Or(state.mux.attachPollMax, muxAttachPollMax)))
 				}
 			})
+			serial = state.mux.view(host).kinds[kind].serial
 		})
 	})
 }

@@ -704,6 +704,15 @@ func IsChannelRefused(err error) bool {
 	return errors.As(err, &refused) && refused.Reason == ssh.Prohibited
 }
 
+// IsSessionRefused reports whether err is the server declining to open a
+// session channel for a command: one that runs no commands, or a connection
+// already carrying as many sessions as the server allows, which OpenSSH
+// (MaxSessions) answers with "open failed".
+func IsSessionRefused(err error) bool {
+	var refused *ssh.OpenChannelError
+	return errors.Is(err, ErrCommandRefused) || errors.As(err, &refused)
+}
+
 // IsRemoteForwardRefused reports whether err is the server declining a
 // tcpip-forward request, such as when AllowTcpForwarding is disabled or
 // PermitListen forbids the requested listener. The vendored ssh package reports

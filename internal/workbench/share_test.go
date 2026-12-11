@@ -26,7 +26,7 @@ func (l *lender) Share(func()) (Connection, error) {
 	if !connected || l.world.refuse {
 		return nil, sshconn.ErrNotShareable
 	}
-	child := &fakeConn{greeting: l.world.greeting}
+	child := &fakeConn{greeting: l.world.greeting, shellHold: l.world.shellHold}
 	l.fakeConn.mu.Lock()
 	generation, fingerprint := l.fakeConn.status.ConnectionGeneration, l.fakeConn.status.HostKey.Fingerprint
 	l.fakeConn.mu.Unlock()
@@ -58,6 +58,9 @@ type sharingWorld struct {
 	slowShells bool
 	// greeting is what the shells of lent connections print as they open.
 	greeting string
+	// shellHold, when set, holds the shell requests of lent connections until
+	// it is closed. With slowShells, the tab is made while its shell opens.
+	shellHold chan struct{}
 }
 
 // newSharingWorld dials connections that can be shared.
