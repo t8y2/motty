@@ -44,14 +44,6 @@ func noteTreeSkip(name string) bool {
 	return strings.HasPrefix(name, ".") || name == "node_modules"
 }
 
-func isMarkdownName(name string) bool {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown":
-		return true
-	}
-	return false
-}
-
 // folderScan is what reading a linked directory found.
 type folderScan struct {
 	// files maps a slash path below the root to what reading it found.

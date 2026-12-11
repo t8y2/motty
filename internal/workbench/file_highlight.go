@@ -7,6 +7,9 @@ import (
 )
 
 func (d *fileDocument) highlight(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
+	if language == "markdown" {
+		return d.owner.highlightNoteMarkdown(language, line, dst)
+	}
 	d.ui.marks = highlightCode(language, line, d.ui.marks[:0])
 	colors := d.codeColors()
 	for _, run := range d.ui.marks {
