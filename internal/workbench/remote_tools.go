@@ -56,6 +56,7 @@ var (
 	hitRemoteClearSelection     = tree.ID(remoteToolsHits, "remote-clear-selection")
 	hitRemoteCreate             = tree.ID(remoteToolsHits, "remote-create")
 	hitRemoteRefresh            = tree.ID(remoteToolsHits, "remote-refresh")
+	hitRemoteDockerContext      = tree.ID(remoteToolsHits, "remote-docker-context")
 	hitRemoteSudo               = tree.ID(remoteToolsHits, "remote-sudo")
 	hitRemoteAutoToggle         = tree.ID(remoteToolsHits, "remote-auto-toggle")
 	hitRemoteClose              = tree.ID(remoteToolsHits, "remote-close")
@@ -378,6 +379,10 @@ type remoteToolsView struct {
 	hasContainerEngine     bool
 	runtime                remotetools.Runtime
 	runtimeKnown           bool
+	dockerContexts         []remotetools.DockerContext
+	dockerContextsLoaded   bool
+	dockerContext          string
+	dockerContextMenuOpen  bool
 	containers             []remotetools.Container
 	containerUsage         map[string]remotetools.ContainerUsage
 	containerUsageError    string
@@ -1062,6 +1067,70 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 	return remotetools.Container{}, false
 }
 
+func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	if state.remote.mode == remoteModeContainers {
+		runner = remotetools.ForContext(runner, state.remote.dockerContext)
+	}
+	return runner
+}
+
+func (state *State) activeDockerContext() string {
+	view := &state.remote
+	if view.dockerContext != "" {
+		return view.dockerContext
+	}
+	for _, ctx := range view.dockerContexts {
+		if ctx.Current {
+			return ctx.Name
+		}
+	}
+	if len(view.dockerContexts) > 0 {
+		return view.dockerContexts[0].Name
+	}
+	return ""
+}
+
+func (state *State) selectDockerContext(name string) {
+	view := &state.remote
+	if !remotetools.ValidContextName(name) || view.dockerContext == name {
+		return
+	}
+	view.dockerContext = name
+	view.dockerContextMenuOpen = false
+	state.closeRemoteContainerDetails()
+	state.closeRemoteDiskUsage()
+	state.closeRemoteComposeConfig()
+	state.closeRemoteImageHistory()
+	view.selected = ""
+	clear(view.checkedKeys)
+	view.rows = nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resources = nil, nil, nil, nil, nil
+	view.containerUsage, view.containerUsageError = nil, ""
+	view.netRate = nil
+	view.processesTruncated, view.commandsTruncated = false, false
+	view.resetScroll = true
+	view.noDocker, view.needsPrivilege, view.commandRefused = false, false, false
+	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
+	view.prevUsage, view.prevUsageAt = nil, time.Time{}
+	for tab := range view.tabCache {
+		if remoteTab(tab) != remoteProcesses {
+			view.tabCache[tab] = remoteTabCache{}
+		}
+	}
+	state.refreshRemoteTools()
+}
+
+func (state *State) declareRemoteDockerContextMenu(menu *ui.MenuItems) {
+	active := state.activeDockerContext()
+	for _, ctx := range state.remote.dockerContexts {
+		item := ctx
+		if menu.Item(item.Name).Chosen(item.Name == active).Clicked() {
+			state.selectDockerContext(item.Name)
+		}
+	}
+}
+
 // refreshRemoteTools reads the current tab again, off the window thread.
 func (state *State) refreshRemoteTools() {
 	view := &state.remote
@@ -1079,8 +1148,13 @@ func (state *State) refreshRemoteTools() {
 	serial, tab, key, sourceID := view.serial, view.tab, view.sort, session.ID
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
+	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	baseRunner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForContext(baseRunner, view.dockerContext)
+	if view.mode != remoteModeContainers {
+		runner = baseRunner
+	}
 	go func() {
 		timeout := remoteTimeout
 		if unprobedGateway && !hadSnapshot {
@@ -1089,19 +1163,22 @@ func (state *State) refreshRemoteTools() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), timeout)
 		defer cancel()
 		var (
-			procs         []remotetools.Process
-			hasEngine     bool
-			runtime       remotetools.Runtime
-			runtimeKnown  bool
-			probeFailed   bool
-			snapshot      remotetools.ProcessSnapshot
-			containers    []remotetools.Container
-			compose       []remotetools.ComposeProject
-			composeGroups []remotetools.ComposeGroup
-			resources     []remotetools.Resource
-			usages        []remotetools.ContainerUsage
-			usageErr      error
-			err           error
+			procs           []remotetools.Process
+			hasEngine       bool
+			runtime         remotetools.Runtime
+			runtimeKnown    bool
+			probeFailed     bool
+			snapshot        remotetools.ProcessSnapshot
+			containers      []remotetools.Container
+			compose         []remotetools.ComposeProject
+			composeGroups   []remotetools.ComposeGroup
+			resources       []remotetools.Resource
+			usages          []remotetools.ContainerUsage
+			contexts        []remotetools.DockerContext
+			contextsChecked bool
+			contextsOK      bool
+			usageErr        error
+			err             error
 		)
 		// A read that runs several container commands resolves the engine once.
 		if tab.bindsEngine() {
@@ -1113,6 +1190,18 @@ func (state *State) refreshRemoteTools() {
 			}
 		}
 		if err == nil {
+			var contextsWG sync.WaitGroup
+			if loadContexts && (!runtimeKnown || runtime != remotetools.RuntimePodman) {
+				contextsWG.Add(1)
+				go func() {
+					defer contextsWG.Done()
+					if list, ctxErr := remotetools.Contexts(ctx, baseRunner); ctxErr == nil {
+						contexts = list
+						contextsOK = true
+					}
+					contextsChecked = true
+				}()
+			}
 			if kind, isResource := tab.kind(); isResource {
 				resources, err = remotetools.Resources(ctx, runner, kind)
 			} else if tab == remoteCompose {
@@ -1179,6 +1268,7 @@ func (state *State) refreshRemoteTools() {
 				}()
 				waiting.Wait()
 			}
+			contextsWG.Wait()
 		}
 		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
 			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
@@ -1192,6 +1282,27 @@ func (state *State) refreshRemoteTools() {
 			view := &state.remote
 			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
 				return
+			}
+			if contextsChecked {
+				view.dockerContextsLoaded = true
+			}
+			if contextsOK {
+				view.dockerContexts = contexts
+				if view.dockerContext != "" {
+					found := false
+					for _, c := range contexts {
+						if c.Name == view.dockerContext {
+							found = true
+							break
+						}
+					}
+					if !found {
+						view.dockerContext = ""
+					}
+				}
+				if view.dockerContext == "" {
+					view.dockerContext = state.activeDockerContext()
+				}
 			}
 			view.loading = false
 			view.commandRefused = errors.Is(err, sshconn.ErrCommandRefused)
@@ -1273,7 +1384,7 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -1540,8 +1651,9 @@ func (state *State) runContainerTerminalAction(
 	}
 	view.serial++
 	serial, sourceID := view.serial, session.ID
+	dockerContext := view.dockerContext
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -1551,6 +1663,9 @@ func (state *State) runContainerTerminalAction(
 		runner, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		if err == nil {
 			command, err = build(ctx, runner, runtime)
+			if err == nil {
+				command = remotetools.CommandWithContext(runtime, command, dockerContext)
+			}
 		}
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote

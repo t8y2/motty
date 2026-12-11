@@ -1049,6 +1049,8 @@ type ToolsMessages struct {
 	RemoteTabVolumes                string
 	RemoteTabNetworks               string
 	RemoteTabCompose                string
+	RemoteDockerContext             string
+	RemoteDockerContextFmt          string
 	RemoteColConfig                 string
 	RemoteEmptyCompose              string
 	RemoteConfirmDownTitle          string

@@ -3154,6 +3154,8 @@ var traditionalTools = ToolsMessages{
 	RemoteTabVolumes:                "卷",
 	RemoteTabNetworks:               "網路",
 	RemoteTabCompose:                "Compose",
+	RemoteDockerContext:             "容器上下文",
+	RemoteDockerContextFmt:          "容器上下文：%s",
 	RemoteColConfig:                 "設定檔",
 	RemoteEmptyCompose:              "沒有 Compose 專案。",
 	RemoteConfirmDownTitle:          "停用並移除此專案？",
