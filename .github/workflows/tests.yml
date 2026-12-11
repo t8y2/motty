@@ -246,7 +246,11 @@ jobs:
         if: matrix.shard == 0
         working-directory: motty
         run: go test ./internal/workbench -run '^Test(IconColor|ChinaRed|LogoColor)' -count=1 -timeout 3m
+      # The shell is bash for its pipefail: a testslice that cannot list the
+      # tests, as when the package does not build, fails the step instead of
+      # handing the loop nothing to run.
       - name: Test the workbench
+        shell: bash
         working-directory: motty
         env:
           SHARD: ${{ matrix.shard }}
