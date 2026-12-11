@@ -80,7 +80,7 @@ func TestSFTPDirectoryTreeRemoteMutationInvalidatesCachedNodesAndOldReads(t *tes
 	if !node.expanded || tree.selectedPath != node.path || tree.nodes[node.path] != node {
 		t.Fatal("cache invalidation discarded expansion, selection or node identity")
 	}
-	if w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
+	if w.acceptDirectoryTreeResult(w.view, sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
 		t.Fatal("a tree read started before the mutation was accepted")
 	}
 }
@@ -144,8 +144,8 @@ func TestSFTPDirectoryTreeNewerListingSupersedesRemoteDisclosure(t *testing.T) {
 	node := &sftpTreeNode{path: "/cached", loading: true, requestID: id}
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.requests = map[uint64]string{id: node.path}
-	w.observeDirectoryTreeListing(false, node.path, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
-	w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
+	w.observeDirectoryTreeListing(w.view, false, node.path, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.acceptDirectoryTreeResult(w.view, sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older disclosure read overwrote the newer main listing")
 	}
@@ -160,9 +160,79 @@ func TestSFTPDirectoryTreeListingKeepsAnotherNodesRead(t *testing.T) {
 	node := &sftpTreeNode{path: "/cached", requestID: id}
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.requests = map[uint64]string{id: "/other"}
-	w.observeDirectoryTreeListing(false, node.path, nil)
+	w.observeDirectoryTreeListing(w.view, false, node.path, nil)
 	if tree.requests[id] != "/other" {
 		t.Fatal("observing a node canceled another node's background read")
+	}
+}
+
+func TestSFTPDirectoryTreeOutOfOrderResultsKeepTheNewest(t *testing.T) {
+	_, w, _, _, _ := dualSFTPFixture(t, 1)
+	tree := &w.directoryTree[1]
+	tree.enabled = true
+	oldID := sftpDirectoryTreeRequestBit | 61
+	newID := sftpDirectoryTreeRequestBit | 62
+	node := &sftpTreeNode{path: "/cached", loading: true, requestID: newID}
+	tree.nodes = map[string]*sftpTreeNode{node.path: node}
+	tree.requests = map[uint64]string{oldID: node.path, newID: node.path}
+
+	w.acceptDirectoryTreeResult(w.view, sftpclient.Result{
+		Operation: sftpclient.OperationList, Path: node.path, ListID: newID,
+		Entries: []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}},
+	})
+	w.acceptDirectoryTreeResult(w.view, sftpclient.Result{
+		Operation: sftpclient.OperationList, Path: node.path, ListID: oldID,
+		Entries: []sftpclient.Entry{{Name: "old", Mode: os.ModeDir}},
+	})
+	if len(node.children) != 1 || node.children[0].name != "new" {
+		t.Fatalf("an older result overwrote the newest tree read: %+v", paneTreeNames(node))
+	}
+}
+
+func paneTreeNames(node *sftpTreeNode) []string {
+	names := make([]string, 0, len(node.children))
+	for _, child := range node.children {
+		names = append(names, child.name)
+	}
+	return names
+}
+
+func TestOwnViewBackgroundListingDoesNotFillABorrowedPaneTree(t *testing.T) {
+	state, w, _, second, _, _ := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	w.showPaneLocal(false)
+	waitPaneSettled(t, w, func() bool { return !w.paneRemote(false) && !w.navigationBusy() })
+
+	tree := &w.directoryTree[1]
+	tree.enabled = true
+	node := &sftpTreeNode{path: "/home/test"}
+	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(false, node.path): node}
+
+	w.observeDirectoryTreeListing(w.view, false, node.path, []sftpclient.Entry{{Name: "ghost", Mode: os.ModeDir}})
+	if len(node.children) != 0 {
+		t.Fatalf("the hidden own view filled the local pane's tree: %v", paneTreeNames(node))
+	}
+}
+
+func TestRightLocalPaneOwnsItsDirectoryTree(t *testing.T) {
+	state, w, _, second, _, _ := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	w.showPaneLocal(false)
+	waitPaneSettled(t, w, func() bool { return !w.paneRemote(false) && !w.navigationBusy() })
+
+	directory := w.view.lfolder.path
+	tree := &w.directoryTree[1]
+	tree.enabled = true
+	node := &sftpTreeNode{path: directory}
+	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, node.path): node}
+
+	w.observeDirectoryTreeListing(w.view, true, directory, []sftpclient.Entry{{Name: "local-only", Mode: os.ModeDir}})
+	if len(node.children) != 1 || node.children[0].name != "local-only" {
+		t.Fatalf("the right local pane did not own its tree: %v", paneTreeNames(node))
 	}
 }
 
@@ -252,7 +322,7 @@ func TestSFTPDirectoryTreeRefreshResolvesLocalAlias(t *testing.T) {
 		directoryTreePathKey(true, aliasRoot): root,
 		directoryTreePathKey(true, canonical): node,
 	}
-	w.observeDirectoryTreeListing(true, filepath.Join(aliasRoot, "canonical"), []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.observeDirectoryTreeListing(w.view, true, filepath.Join(aliasRoot, "canonical"), []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
 	child := tree.nodes[directoryTreePathKey(true, filepath.Join(canonical, "new"))]
 	if child == nil || child.name != "new" {
 		t.Fatalf("refresh through an alias did not record the child under its canonical path: %+v", node.children)
@@ -287,7 +357,7 @@ func TestSFTPDirectoryTreeNewerListingSupersedesLocalDisclosure(t *testing.T) {
 	tree.enabled = true
 	node := &sftpTreeNode{path: directory, loading: true, requestID: 7}
 	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, directory): node}
-	w.observeDirectoryTreeListing(true, directory, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.observeDirectoryTreeListing(w.view, true, directory, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
 	w.applyLocalDirectoryTreeResult(tree, node, tree.generation, 7, directory, nil, false, nil)
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older local disclosure read overwrote the newer main listing")
@@ -399,7 +469,7 @@ func TestSFTPDirectoryTreeRefreshLeavesRoomForNavigation(t *testing.T) {
 		}
 		entries = append(entries, sftpclient.Entry{Name: name, Mode: os.ModeDir})
 	}
-	w.observeDirectoryTreeListing(false, directory, entries)
+	w.observeDirectoryTreeListing(w.view, false, directory, entries)
 	for index := range 40 {
 		location := fmt.Sprintf("%s/branch-%02d", directory, index)
 		node := directoryTreeTestNode(w, false, location)

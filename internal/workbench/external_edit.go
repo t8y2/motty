@@ -63,6 +63,7 @@ func externalEditLimit(binary bool) int {
 // externalEdit is one remote file open in the system's editor.
 type externalEdit struct {
 	origin  *sftpWindow
+	view    *sftpView
 	id      uint32
 	session uint32
 	remote  string
@@ -127,6 +128,7 @@ type externalEdits struct {
 	// keep every later edit of the run waiting for an answer.
 	opening struct {
 		origin  *sftpWindow
+		view    *sftpView
 		active  bool
 		session uint32
 		remote  string
@@ -253,6 +255,7 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 	}
 	opening.binary = false
 	opening.origin = view.detached
+	opening.view = view
 	opening.worker = view.worker
 	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))
 	view.errorText = ""
@@ -493,6 +496,7 @@ func (state *State) openInSystemEditor(session *Session, view *sftpView, remote 
 	state.edits.next++
 	state.edits.list = append(state.edits.list, externalEdit{
 		origin: view.detached,
+		view:   view,
 		id:     state.edits.next, session: session.ID, remote: remote, name: name, dir: dir, local: local,
 		revision: revision, bom: !binary && bytes.HasPrefix(content, externalEditBOM), binary: binary, synced: sha256.Sum256(content),
 		seenSize: info.Size(), seenTime: info.ModTime(), seenSum: sha256.Sum256(content),
@@ -907,6 +911,7 @@ func (state *State) replaceOverConflict(id uint32) string {
 	state.edits.opening.refresh = 0
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
+	state.edits.opening.view = edit.view
 	state.edits.opening.worker = session.files.worker
 	edit.asking, edit.conflicted = true, false
 	if info, err := os.Stat(edit.local); err == nil {
@@ -953,5 +958,29 @@ func (state *State) dropWindowExternalEdits(window *sftpWindow) {
 		state.edits.opening.active, state.edits.opening.worker = false, nil
 		state.edits.opening.remaining = nil
 		state.edits.opening.origin = nil
+		state.edits.opening.view = nil
+	}
+}
+
+// dropViewExternalEdits ends the edits that belong to one pane view.
+func (state *State) dropViewExternalEdits(view *sftpView) {
+	if view == nil {
+		return
+	}
+	kept := state.edits.list[:0]
+	for _, edit := range state.edits.list {
+		if edit.view == view {
+			closeExternalEdit(&edit)
+			_ = os.RemoveAll(edit.dir)
+			continue
+		}
+		kept = append(kept, edit)
+	}
+	clear(state.edits.list[len(kept):])
+	state.edits.list = kept
+	if state.edits.opening.view == view {
+		state.edits.opening.active, state.edits.opening.worker = false, nil
+		state.edits.opening.remaining = nil
+		state.edits.opening.view = nil
 	}
 }

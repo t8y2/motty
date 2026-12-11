@@ -716,7 +716,7 @@ func TestSFTPWindowMultiSelectQueueScrollAndSystemDrop(t *testing.T) {
 	dualWait(t, state, w, view, func() bool {
 		return len(w.view.transfers) == 21 && !sftpTransfersActive(w.view.transfers) && !w.view.busy && !w.view.refreshAfterTransfers
 	})
-	if err := view.Resize(640, 360); err != nil {
+	if err := view.Resize(640, sftpWindowMinHeight); err != nil {
 		t.Fatal(err)
 	}
 	view.Rest()

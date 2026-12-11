@@ -58,7 +58,7 @@ func (w *sftpWindow) queueCount() int {
 		view.queueConflicts = 0
 		for i := range center.entries {
 			e := &center.entries[i]
-			if e.owner == w.view && !e.removed {
+			if (e.owner == w.view || w.left.view != nil && e.owner == w.left.view || w.right.view != nil && e.owner == w.right.view) && !e.removed {
 				view.queueEntries = append(view.queueEntries, i)
 				if e.conflict {
 					view.queueConflicts++
@@ -192,7 +192,7 @@ func (w *sftpWindow) queueDetailsAllowed() bool {
 		(view.queueScroll == nil || !view.queueScroll.Dragging()) &&
 		!view.menuOpen && !w.headerMenuOpen() && !view.profileQuickOpen &&
 		!w.view.bookmarksOpen && !w.bookmark.open && !w.fileProperties.open &&
-		w.view.dialog == sftpDialogNone && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.transferConflictOpen() &&
+		!w.anyDialog() && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.transferConflictOpen() &&
 		!(w.window == nil && (state.transfers.open || !state.transferCenterAvailable()))
 }
 
