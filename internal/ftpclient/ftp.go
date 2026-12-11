@@ -146,7 +146,6 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		case <-dialDone:
 		}
 	}()
-	client.dialCtx = ctx
 	if err := client.login(ctx); err != nil {
 		close(dialDone)
 		cancel()
@@ -426,9 +425,6 @@ func (client *Client) readLine() (string, error) {
 				if cerr := client.dialCtx.Err(); cerr != nil {
 					return "", cerr
 				}
-			}
-			if len(line) > 0 {
-				return "", err
 			}
 			return "", err
 		}
