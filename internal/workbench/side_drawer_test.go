@@ -220,6 +220,33 @@ func TestSideDrawerAutoOpenRemoteAndLocal(t *testing.T) {
 	}
 }
 
+func TestSideDrawerAutoOpenHonorsMonitorDefaultWhileConnecting(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+
+	state.setSideDrawerEnabled(true)
+	state.sideDrawer.autoOpenRemote = true
+	state.sideDrawer.defaultTab = drawerTabMonitor
+
+	// Open a remote session before the SSH handshake finishes (not yet PhaseConnected).
+	fake := connect(t, state, world)
+	ws := state.deck.ActiveWorkspace()
+	if !state.sideDrawerOpenFor(ws) || state.sideDrawerTabFor(ws) != drawerTabMonitor {
+		t.Fatalf("connecting remote session fell back away from monitor: open=%v tab=%v",
+			state.sideDrawerOpenFor(ws), state.sideDrawerTabFor(ws))
+	}
+
+	// Once connected, the monitor tab stays selected without switching to Files.
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if !state.sideDrawerOpenFor(ws) || state.sideDrawerTabFor(ws) != drawerTabMonitor {
+		t.Fatalf("connected remote session switched away from monitor: open=%v tab=%v",
+			state.sideDrawerOpenFor(ws), state.sideDrawerTabFor(ws))
+	}
+}
+
 func TestSideDrawerSettingsCustomizationSearchAndReset(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.setLanguage(i18n.Chinese)

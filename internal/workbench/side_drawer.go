@@ -207,10 +207,6 @@ type sideDrawerState struct {
 	dockMenuAnchor ui.Box
 	overflowTabs   [drawerTabCount]sideDrawerTab
 	overflowCount  int
-
-	// Bindings owned by settings controls so Choice/Select keep stable addresses.
-	edgeChoice       components.DockEdge
-	defaultTabChoice sideDrawerTab
 }
 
 func (state *State) sideDrawerTabLabel(tab sideDrawerTab) string {
@@ -330,7 +326,11 @@ func (state *State) sideDrawerTabAvailable(tab sideDrawerTab, session *Session) 
 	}
 	switch tab {
 	case drawerTabMonitor:
-		return session == nil || state.monitorOffered(session)
+		// Offer the monitor tab as soon as a monitor-capable session is bound
+		// (even while the SSH handshake is still in progress) so auto-open does
+		// not fall back to Files before PhaseConnected; ensureMonitor begins
+		// sampling as soon as the session connects.
+		return session == nil || session.isLocal() || session.hasServer()
 	case drawerTabFiles:
 		return session == nil || session.canBrowseFiles()
 	case drawerTabCommands:

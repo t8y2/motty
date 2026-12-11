@@ -74,19 +74,15 @@ func (state *State) paintSideDrawerSettings(page *settingsPage) {
 	}
 	page.group(m.Group, func() {
 		page.toggleRow(m.Enable, m.EnableDesc, state.sideDrawer.enabled, hitSettingsSideDrawerEnabled)
-		state.sideDrawer.edgeChoice = state.panelEdge(sidePanelDrawer)
-		settingsChoiceRow(page, m.DockPosition, m.DockPositionDesc, &state.sideDrawer.edgeChoice, sideDrawerEdgeChoices[:], state.sideDrawerEdgeLabel,
-			func() { state.setPanelEdge(sidePanelDrawer, state.sideDrawer.edgeChoice) }, nil)
+		edge := state.panelEdge(sidePanelDrawer)
+		settingsChoiceRow(page, m.DockPosition, m.DockPositionDesc, &edge, sideDrawerEdgeChoices[:], state.sideDrawerEdgeLabel,
+			func() { state.setPanelEdge(sidePanelDrawer, edge) }, nil)
 		page.actionRow(m.TabsRow, editor.summary, false,
 			components.ButtonAction{ID: hitSideDrawerSettingsOpen, Label: state.messages.Toolbars.Customize, Variant: components.ButtonOutline})
 		page.toggleRow(m.AutoOpenRemote, m.AutoOpenRemoteDesc, state.sideDrawer.autoOpenRemote, hitSettingsSideDrawerAutoOpen)
 		page.toggleRow(m.AutoOpenLocal, m.AutoOpenLocalDesc, state.sideDrawer.autoOpenLocal, hitSettingsSideDrawerLocalAutoOpen)
-		state.sideDrawer.defaultTabChoice = state.sideDrawer.defaultTab
-		settingsSelectRow(page, m.DefaultTab, m.DefaultTabDesc, &state.sideDrawer.defaultTabChoice, sideDrawerTabChoices[:], state.sideDrawerTabLabel, nil,
-			func() {
-				state.sideDrawer.defaultTab = state.sideDrawer.defaultTabChoice
-				state.save()
-			})
+		settingsSelectRow(page, m.DefaultTab, m.DefaultTabDesc, &state.sideDrawer.defaultTab, sideDrawerTabChoices[:], state.sideDrawerTabLabel, nil,
+			func() { state.save() })
 	})
 }
 
