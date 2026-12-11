@@ -175,3 +175,87 @@ func TestHeadlessTerminalPredictionKeepsCommandAcrossEnter(t *testing.T) {
 		t.Fatalf("headless surface left sealed prediction after newline: %q", view.Texts())
 	}
 }
+
+func TestHeadlessTerminalPredictionBackspaceAndCursorMovement(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	advance := slowLink(state)
+	var input app.TextInput
+	resolveInput := func(context app.TextInputContext) *app.TextInput {
+		if context.Terminal {
+			return state.TerminalInput(context)
+		}
+		input.Editor = state.EditorFor(context.ID)
+		if input.Editor == nil {
+			return nil
+		}
+		return &input
+	}
+	var invalidator app.Invalidator
+	view, err := headless.Open(app.Config{
+		Title: "predictive backspace and cursor", Width: 1400, Height: 900,
+		Paint: state.Paint, TextInput: resolveInput,
+		OnPointer: state.Pointer, OnKey: state.Key,
+		OnShortcut: state.Shortcut, OnResize: state.Resize,
+		Invalidator: &invalidator, OnWake: state.Wake,
+	}, nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+
+	terminalLabel := fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)
+	if err := view.ClickLabel(terminalLabel); err != nil {
+		t.Fatal(err)
+	}
+	shell.say("$ ")
+	invalidator.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	// Prove the row with one slow echo.
+	if err := view.Type("hello"); err != nil {
+		t.Fatal(err)
+	}
+	advance(100 * time.Millisecond)
+	shell.say("hello")
+	invalidator.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Backspace deletes 'o' immediately in the headless view before the server answers.
+	if err := view.Driver().Key(gfx.KeyBackspace, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !containsExact(view.Texts(), "$ hell") {
+		t.Fatalf("headless surface did not predict backspace immediately: %q", view.Texts())
+	}
+
+	// Left arrow + mid-line insert 'p' immediately paints "$ helpl".
+	if err := view.Driver().Key(gfx.KeyLeft, 0); err != nil {
+		t.Fatal(err)
+	}
+	if caretX, ok := state.sessions[0].term.prediction.caretX(state.now()); !ok || caretX != 5 {
+		t.Fatalf("headless predicted caret after left = %d (ok=%v), want 5", caretX, ok)
+	}
+	if err := view.Type("p"); err != nil {
+		t.Fatal(err)
+	}
+	if !containsExact(view.Texts(), "$ helpl") {
+		t.Fatalf("headless surface did not paint mid-line insert after left: %q", view.Texts())
+	}
+
+	// Server catches up; prediction reconciles cleanly.
+	advance(100 * time.Millisecond)
+	shell.say("\b \b\x1b[Dpl\x1b[D")
+	invalidator.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.sessions[0].term.prediction.caretX(state.now()); ok {
+		t.Fatal("headless surface left prediction active after server caught up")
+	}
+	if !containsExact(view.Texts(), "$ helpl") {
+		t.Fatalf("headless surface broke row after reconciliation: %q", view.Texts())
+	}
+}
