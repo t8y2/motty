@@ -611,6 +611,8 @@ func TestDirectExistChecksRunUnderARealShell(t *testing.T) {
 	}
 	absent := filepath.ToSlash(filepath.Join(dir, "gone.txt"))
 	spaced := filepath.ToSlash(filepath.Join(dir, "with space.txt"))
+	dangling := filepath.ToSlash(filepath.Join(dir, "dangling.txt"))
+	hasDangling := runtime.GOOS != "windows" && os.Symlink(filepath.ToSlash(filepath.Join(dir, "missing-target")), dangling) == nil
 	var shells []string
 	if bash, err := exec.LookPath("bash"); err == nil {
 		shells = append(shells, bash)
@@ -621,16 +623,23 @@ func TestDirectExistChecksRunUnderARealShell(t *testing.T) {
 	if len(shells) == 0 {
 		t.Skip("no POSIX shell found")
 	}
-	for _, shell := range shells {
-		for _, check := range []struct {
+	checks := []struct {
+		want  int
+		paths []string
+	}{
+		{want: 0, paths: []string{absent}},
+		{want: 0, paths: []string{spaced, absent}},
+		{want: 1, paths: []string{existing, absent}},
+		{want: 1, paths: []string{absent, existing}},
+	}
+	if hasDangling {
+		checks = append(checks, struct {
 			want  int
 			paths []string
-		}{
-			{want: 0, paths: []string{absent}},
-			{want: 0, paths: []string{spaced, absent}},
-			{want: 1, paths: []string{existing, absent}},
-			{want: 1, paths: []string{absent, existing}},
-		} {
+		}{want: 1, paths: []string{dangling}})
+	}
+	for _, shell := range shells {
+		for _, check := range checks {
 			err := exec.Command(shell, "-c", directExistChecks(check.paths)).Run()
 			code := 0
 			var exit *exec.ExitError
@@ -679,8 +688,9 @@ func TestDirectCopyScriptExecutesUnderRealPOSIXShell(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Local ssh shim: skips options until "--", skips target, then runs the
-	// remote command string via /bin/sh -c with stdin attached.
+	// Local ssh shim: skips options until "--", skips target, then joins the
+	// remaining remote command args with spaces (matching OpenSSH) and runs
+	// them via /bin/sh -c with stdin attached.
 	sshShim := `#!/bin/sh
 while [ $# -gt 0 ]; do
   if [ "$1" = "--" ]; then
@@ -690,7 +700,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 shift
-exec /bin/sh -c "$1"
+exec /bin/sh -c "$*"
 `
 	if err := os.WriteFile(filepath.Join(fakeBin, "ssh"), []byte(sshShim), 0o755); err != nil {
 		t.Fatal(err)
@@ -852,5 +862,172 @@ esac
 		if string(got) != want {
 			t.Fatalf("retry %s = %q, want %q", rel, got, want)
 		}
+	}
+
+	// 5. Source tar failure that still produces a valid archive read by
+	// destination tar must NOT publish any entries and must clean up the
+	// remote staging directory so retry succeeds.
+	dstDir5 := filepath.Join(root, "dst5")
+	srcFailBin := filepath.Join(root, "srcfailbin")
+	for _, dir := range []string{dstDir5, srcFailBin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(srcFailBin, "ssh"), []byte(sshShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tarSrcFailShim := `#!/bin/sh
+case "$*" in
+  *-cf*)
+    ` + shellQuote(realTar) + ` "$@"
+    exit 2
+    ;;
+  *)
+    exec ` + shellQuote(realTar) + ` "$@"
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(srcFailBin, "tar"), []byte(tarSrcFailShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	knownHosts6 := filepath.Join(root, ".motty-known_hosts.srcfail")
+	if err := os.WriteFile(knownHosts6, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script6 := plan.buildScript(dstDir5, knownHosts6, directSourceCaps{ssh: true, tar: true})
+	cmd6 := exec.Command("/bin/sh", "-c", script6)
+	cmd6.Env = append(os.Environ(), "PATH="+srcFailBin+":"+os.Getenv("PATH"))
+	if out6, err6 := cmd6.CombinedOutput(); err6 == nil {
+		t.Fatalf("expected source tar failure to fail, got success: %q", out6)
+	}
+	leftovers5, err := os.ReadDir(dstDir5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers5) != 0 {
+		t.Fatalf("source tar failure published entries or left stage dir: %v", leftovers5)
+	}
+
+	// 6. Publishing never replaces a racing regular file or dangling symlink
+	// and rolls back earlier published entries in the same batch.
+	for _, kind := range []string{"file", "dangling-symlink"} {
+		t.Run("PublishRace_"+kind, func(t *testing.T) {
+			raceDir := filepath.Join(root, "race-"+kind)
+			stageDir := filepath.Join(raceDir, ".motty-direct-stage.test")
+			if err := os.MkdirAll(stageDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(stageDir, "first.txt"), []byte("new1"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(stageDir, "second.txt"), []byte("new2"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Inject a ln shim that creates the racing target right before
+			// linking second.txt (after first.txt has already been published).
+			raceBin := filepath.Join(root, "racebin-"+kind)
+			if err := os.MkdirAll(raceBin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			realLn, err := exec.LookPath("ln")
+			if err != nil {
+				t.Fatal(err)
+			}
+			createRace := `printf 'keep' > ./second.txt`
+			if kind == "dangling-symlink" {
+				createRace = shellQuote(realLn) + ` -s /nonexistent/motty-race ./second.txt`
+			}
+			lnShim := `#!/bin/sh
+if [ "$2" = "./second.txt" ]; then
+  ` + createRace + `
+fi
+exec ` + shellQuote(realLn) + ` "$@"
+`
+			if err := os.WriteFile(filepath.Join(raceBin, "ln"), []byte(lnShim), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pubCmd := directTarPublishCommand(raceDir, []string{"first.txt", "second.txt"})
+			cmd := exec.Command("/bin/sh", "-c", pubCmd, "_", "./.motty-direct-stage.test")
+			cmd.Env = append(os.Environ(), "PATH="+raceBin+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "motty-direct-exists") {
+				t.Fatalf("expected conflict on %s race, got err=%v out=%q", kind, err, out)
+			}
+			// first.txt must have been rolled back and stage dir removed.
+			if _, statErr := os.Lstat(filepath.Join(raceDir, "first.txt")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("first.txt was not rolled back: %v", statErr)
+			}
+			if _, statErr := os.Lstat(stageDir); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("stage dir was not removed: %v", statErr)
+			}
+			// second.txt must remain intact (not overwritten).
+			if kind == "file" {
+				got, readErr := os.ReadFile(filepath.Join(raceDir, "second.txt"))
+				if readErr != nil || string(got) != "keep" {
+					t.Fatalf("racing file was overwritten: %q (err=%v)", got, readErr)
+				}
+			} else {
+				target, readErr := os.Readlink(filepath.Join(raceDir, "second.txt"))
+				if readErr != nil || target != "/nonexistent/motty-race" {
+					t.Fatalf("racing dangling symlink was overwritten: %q (err=%v)", target, readErr)
+				}
+			}
+		})
+	}
+
+	// 7. Cancellation (SIGTERM) between publishes rolls back already-published
+	// entries and removes the staging directory, so retry succeeds cleanly.
+	cancelDir := filepath.Join(root, "cancel-between")
+	cancelStage := filepath.Join(cancelDir, ".motty-direct-stage.cancel")
+	cancelBin := filepath.Join(root, "cancelbin")
+	for _, dir := range []string{cancelStage, cancelBin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cancelStage, "my file.txt"), []byte("hello space"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cancelStage, "-dash.txt"), []byte("leading dash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realLn, err := exec.LookPath("ln")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lnCancelShim := `#!/bin/sh
+if [ "$2" = "./-dash.txt" ]; then
+  kill -TERM "$PPID"
+  exit 143
+fi
+exec ` + shellQuote(realLn) + ` "$@"
+`
+	if err := os.WriteFile(filepath.Join(cancelBin, "ln"), []byte(lnCancelShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cancelPub := directTarPublishCommand(cancelDir, []string{"my file.txt", "-dash.txt"})
+	cancelCmd := exec.Command("/bin/sh", "-c", cancelPub, "_", "./.motty-direct-stage.cancel")
+	cancelCmd.Env = append(os.Environ(), "PATH="+cancelBin+":"+os.Getenv("PATH"))
+	if out, err := cancelCmd.CombinedOutput(); err == nil {
+		t.Fatalf("expected SIGTERM cancellation to fail, got success: %q", out)
+	}
+	leftoversCancel, err := os.ReadDir(cancelDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftoversCancel) != 0 {
+		t.Fatalf("cancel between publishes left entries behind: %v", leftoversCancel)
+	}
+	// Retry into cancelDir must now succeed cleanly.
+	knownHosts7 := filepath.Join(root, ".motty-known_hosts.cancelretry")
+	if err := os.WriteFile(knownHosts7, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script7 := plan.buildScript(cancelDir, knownHosts7, directSourceCaps{ssh: true, tar: true})
+	cmd7 := exec.Command("/bin/sh", "-c", script7)
+	cmd7.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	if out7, err7 := cmd7.CombinedOutput(); err7 != nil {
+		t.Fatalf("retry after cancel between publishes failed: %v\noutput:\n%s", err7, out7)
 	}
 }
