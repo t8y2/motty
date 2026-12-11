@@ -2262,7 +2262,7 @@ var traditionalTools = ToolsMessages{
 	SnippetShortcutNone:       "設定快速鍵",
 	SnippetShortcutRecording:  "請按下按鍵…",
 	SnippetShortcutClear:      "清除",
-	SnippetShortcutInvalid:    "請使用帶 Control、Alt 或 Command 的字母、數字或標點；單獨的字元會頂替終端機輸入。",
+	SnippetShortcutInvalid:    "請使用帶 Control、Alt 或 Command 的字母、數字或標點，或 F1～F12；單獨的字元會頂替終端機輸入。",
 	SnippetShortcutWarn:       "終端機也會讀到這個按鍵。終端機頁面顯示時，快速指令會截走它，終端機程式收不到。",
 	SnippetErrorName:          "請給快速指令起個名字。",
 	SnippetErrorCommand:       "請輸入要傳送的指令。",

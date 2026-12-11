@@ -807,10 +807,10 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		state.snippets.list = append(state.snippets.list, clean)
 	}
 	for _, entry := range saved.SnippetShortcuts {
-		if len(entry.Key) != 1 {
+		chord, ok := keymap.Parse(gfx.Modifiers(entry.Modifiers), entry.Key)
+		if !ok {
 			continue
 		}
-		chord := keymap.Chord{Modifiers: gfx.Modifiers(entry.Modifiers), Char: entry.Key[0]}
 		for index := range state.snippets.list {
 			// The first snippet of that name without a shortcut takes it; a chord
 			// that a built-in action or an earlier snippet has is not given twice.

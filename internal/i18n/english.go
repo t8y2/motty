@@ -2262,7 +2262,7 @@ var englishTools = ToolsMessages{
 	SnippetShortcutNone:       "Set shortcut",
 	SnippetShortcutRecording:  "Press the keys…",
 	SnippetShortcutClear:      "Clear",
-	SnippetShortcutInvalid:    "Press a letter, digit or punctuation with Control, Alt or Command. A bare character would replace typing in the terminal.",
+	SnippetShortcutInvalid:    "Press a letter, digit or punctuation with Control, Alt or Command, or an F1–F12 key. A bare character would replace typing in the terminal.",
 	SnippetShortcutWarn:       "The terminal reads this key too. While a terminal page is showing, the snippet takes it and the shell does not get it.",
 	SnippetErrorName:          "Give the snippet a name.",
 	SnippetErrorCommand:       "Enter the command to send.",
