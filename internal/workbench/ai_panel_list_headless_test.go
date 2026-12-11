@@ -579,7 +579,10 @@ func TestHeadlessQuestionsSitAtTheEndOfTheirRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		panel := &state.ai.panel
-		start, end := panel.list.X+aiPad, panel.list.X+panel.list.Width-aiPad
+		// The List is the message region; its outer wrapper may also
+		// contain the independent navigation rail in a narrow window.
+		content := panel.body.messageContent.Rect()
+		start, end := content.X+aiPad, content.X+content.Width-aiPad
 		for index := range state.ai.items {
 			view := &panel.rows[index]
 			if !view.textSlotSet[aiTextPrimary] {

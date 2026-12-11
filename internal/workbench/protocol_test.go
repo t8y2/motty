@@ -534,16 +534,21 @@ func TestPortsPickerOffersTheDetectedPorts(t *testing.T) {
 	clickHostChoice(t, state, state.messages.Tools.ProtocolSerial)
 	clickPageLabel(t, state, gfx.RoleCombobox, state.messages.Tools.PortsPicker)
 	canvas, _ := paintedTexts(state)
-	found := false
+	// A port with a name the system gives it shows the name beside the device;
+	// one without a name is just the device, as before.
+	offered := map[string]bool{}
 	for _, hit := range canvas.Hits() {
-		if hit.Role == gfx.RoleOption && hit.Label == "/dev/ttyUSB7" {
-			found = true
+		if hit.Role == gfx.RoleOption {
+			offered[hit.Label] = true
 		}
 	}
-	if !found {
-		t.Fatal("the open picker does not offer the detected port")
+	if !offered["/dev/ttyUSB7 · USB serial"] {
+		t.Fatalf("the open picker offers %v, want the port with its device name", offered)
 	}
-	clickPageLabel(t, state, gfx.RoleOption, "/dev/ttyUSB7")
+	if !offered["/dev/ttyS0"] {
+		t.Fatalf("the open picker offers %v, want a nameless port by its device", offered)
+	}
+	clickPageLabel(t, state, gfx.RoleOption, "/dev/ttyUSB7 · USB serial")
 	if got := state.editor.value(fieldAddress); got != "/dev/ttyUSB7" {
 		t.Fatalf("the chosen port is %q, want the device field to hold it", got)
 	}

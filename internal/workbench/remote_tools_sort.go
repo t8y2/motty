@@ -12,7 +12,7 @@ import (
 	"motty/internal/remotetools"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {
@@ -84,9 +84,17 @@ func (state *State) sortRemoteRows() {
 	}
 	numeric := view.tab == remoteProcesses && (column == 0 || column >= 2 && column <= 5) ||
 		view.tab == remoteContainers && (column == 2 || column == 3 || column == 6) ||
-		view.tab == remoteImages && (column == 2 || column == 3)
+		view.tab == remoteImages && (column == 2 || column == 3 || column == 4)
 	for i := range view.rows {
 		row := &view.rows[i]
+		if view.tab == remoteImages && column == 4 {
+			// Usage: used images sort after unused ones.
+			row.orderNumber, row.orderValid, row.orderText = 0, true, ""
+			if row.inUse {
+				row.orderNumber = 1
+			}
+			continue
+		}
 		value := row.cells[column]
 		if row.raw[column] != "" {
 			value = row.raw[column]

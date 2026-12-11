@@ -100,7 +100,7 @@ func aiApprovalDetailsRoom(need, panelHeight, spare float32, expanded bool) floa
 // hang above the chips and the native editor can paint into the box.
 type aiBody struct {
 	close, history, newChat                  ui.Box
-	setup, list                              ui.Box
+	setup, list, messageContent, navigation  ui.Box
 	approvalDetails                          ui.Box
 	box, modelChip, scopeChip, reasoningChip ui.Box
 }

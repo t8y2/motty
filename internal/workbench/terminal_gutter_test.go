@@ -267,10 +267,20 @@ func TestGutterAutoWidthStaysMonotonicAcrossScrollAltScreenAndCursorMove(t *test
 	}
 	session.term.write([]byte("\x1b[?1049h\x1b[40;1H"))
 	state.fitTerminal(session)
-	if afterAlt := state.layoutForSession(session.ID); afterAlt != beforeAlt {
-		t.Fatalf("entering alt screen resized gutter: %+v -> %+v", beforeAlt, afterAlt)
+	// On the alternate screen the strip takes no columns, so the program gets the
+	// whole width. A cursor on the bottom row still does not grow the digit column.
+	altLayout := state.layoutForSession(session.ID)
+	if altLayout.left >= beforeAlt.left || altLayout.cols <= beforeAlt.cols {
+		t.Fatalf("alternate screen did not take the whole width: %+v -> %+v", beforeAlt, altLayout)
+	}
+	if got := session.term.gutterNumberChars(); got != gutterMinNumberChars {
+		t.Fatalf("alt-screen digits = %d, want %d", got, gutterMinNumberChars)
 	}
 	session.term.write([]byte("\x1b[?1049l"))
+	state.fitTerminal(session)
+	if restored := state.layoutForSession(session.ID); restored != beforeAlt {
+		t.Fatalf("leaving the alternate screen did not restore the gutter: %+v -> %+v", beforeAlt, restored)
+	}
 
 	// Now cross the minimum width on the main screen -> grows by one digit.
 	session.term.write([]byte(strings.Repeat("x\r\n", 40)))
@@ -321,6 +331,48 @@ func TestGutterAutoWidthResizesLiveShellOnWake(t *testing.T) {
 	}
 	if got := shell.lastResize(); got[0] != after.cols || got[1] != after.rows {
 		t.Fatalf("shell resize = %v, want [%d %d]", got, after.cols, after.rows)
+	}
+}
+
+// A full-screen program on the alternate screen gets the pane's whole width: the
+// line-number/time strip is not shown there and takes no columns, so tmux, vim
+// and less do not render beside a blank gutter. The refit runs after parsing
+// output like any other auto-width change, and leaving the alternate screen
+// reserves the strip again.
+func TestGutterGivesTheAlternateScreenTheWholeWidth(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.fitTerminal(session)
+	main := state.layoutForSession(session.ID)
+	resizesBefore := shell.resizeCount()
+
+	shell.say("\x1b[?1049h")
+	state.Wake()
+
+	alt := state.layoutForSession(session.ID)
+	if alt.left >= main.left || alt.cols <= main.cols {
+		t.Fatalf("alternate screen did not take the whole width: %+v -> %+v", main, alt)
+	}
+	if got := state.gutterWidthFor(session.term); got != 0 {
+		t.Fatalf("gutter width on the alternate screen = %v, want 0", got)
+	}
+	if cols, _ := session.term.screen.Size(); cols != alt.cols {
+		t.Fatalf("screen cols = %d, want %d", cols, alt.cols)
+	}
+	if shell.resizeCount() <= resizesBefore {
+		t.Fatalf("the full-width size was not told to the shell")
+	}
+	if got := shell.lastResize(); got[0] != alt.cols || got[1] != alt.rows {
+		t.Fatalf("shell resize = %v, want [%d %d]", got, alt.cols, alt.rows)
+	}
+
+	shell.say("\x1b[?1049l")
+	state.Wake()
+	if restored := state.layoutForSession(session.ID); restored != main {
+		t.Fatalf("leaving the alternate screen did not restore the gutter: %+v -> %+v", main, restored)
 	}
 }
 

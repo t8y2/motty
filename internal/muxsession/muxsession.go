@@ -141,10 +141,11 @@ func (kind Kind) ListCommand() string {
 	guard := "command -v " + program + " >/dev/null 2>&1 || { echo " + missingMarker + "; exit 0; }; "
 	switch kind {
 	case Zellij:
-		// Zellij before --no-formatting refuses the flag: list again without it,
-		// unless the first answer already was an empty list.
+		// Zellij before --no-formatting refuses the flag, and then lists nothing:
+		// list again without it. Only that refusal lists again; a Zellij that
+		// listed its sessions and then failed has already printed them.
 		return script(guard + listed("zellij list-sessions --no-formatting") +
-			`case "$s:$e" in 0:*|*"No active zellij sessions"*) ;; *) ` + listed("zellij list-sessions") + `;; esac; ` + trailer)
+			`case "$s:$e" in 0:*) ;; *--no-formatting*) ` + listed("zellij list-sessions") + `;; esac; ` + trailer)
 	case Herdr:
 		return script(guard + listed("herdr session list --json") + trailer)
 	}
@@ -369,6 +370,16 @@ func (kind Kind) CanRename(session Session) bool {
 	return false
 }
 
+// tmuxTarget sets shell variable t to the tmux -t target for session name.
+// tmux 2.1 added the '=' prefix for exact session matching; older versions
+// (such as tmux 1.8 on RHEL/CentOS 7) treat '=' literally and fail with
+// "session not found: =<name>".
+func tmuxTarget(name string) string {
+	return `case "$(tmux -V 2>/dev/null)" in ` +
+		`"tmux 0."*|"tmux 1."*|"tmux 2.0"|"tmux 2.0"[!0-9]*) t=` + quote(name) + ` ;; ` +
+		`*) t=` + quote("="+name) + ` ;; esac; `
+}
+
 // RenameCommand renames session old to name. Callers check CanRename first.
 func (kind Kind) RenameCommand(old, name string) string {
 	switch kind {
@@ -377,7 +388,7 @@ func (kind Kind) RenameCommand(old, name string) string {
 	case Herdr:
 		return ""
 	}
-	return script("tmux rename-session -t " + quote("="+old) + " " + quote(name) + " 2>&1")
+	return script(tmuxTarget(old) + `tmux rename-session -t "$t" ` + quote(name) + ` 2>&1`)
 }
 
 // EndCommand ends the session: the running one is stopped, and one that has
@@ -396,7 +407,7 @@ func (kind Kind) EndCommand(session Session) string {
 		}
 		return script("herdr session stop " + name + " 2>&1")
 	}
-	return script("tmux kill-session -t " + quote("="+session.Name) + " 2>&1")
+	return script(tmuxTarget(session.Name) + `tmux kill-session -t "$t" 2>&1`)
 }
 
 // AttachCommand is the command a terminal runs to open the session, bringing
@@ -408,7 +419,7 @@ func (kind Kind) AttachCommand(name string) string {
 	case Herdr:
 		return script("exec herdr session attach " + quote(name))
 	}
-	return script("exec tmux attach-session -t " + quote("="+name))
+	return script(tmuxTarget(name) + `exec tmux attach-session -t "$t"`)
 }
 
 // NewCommand is the command a terminal runs to create a session and open it.

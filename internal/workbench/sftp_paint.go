@@ -509,7 +509,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	}
 	if view.bookmarksOpen {
 		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(c, s.crumbs)
+		places.declareDirectoryPlaces(c, s.crumbs, ui.Start)
 	}
 }
 
@@ -650,18 +650,28 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 	return
 }
 
+// sftpHeaderText keeps a column's label with its sort arrow appended, so a
+// header painted every frame does not build the string again.
+type sftpHeaderText struct{ label, ascending, descending string }
+
+func (text *sftpHeaderText) sorted(label string, descending bool) string {
+	if text.label != label {
+		*text = sftpHeaderText{label: label, ascending: label + " ↑", descending: label + " ↓"}
+	}
+	if descending {
+		return text.descending
+	}
+	return text.ascending
+}
+
 // declareSFTPColumnHeader declares one column of the list's header: its label,
 // which sorts the list by that column, and the arrow when it does.
 func (state *State) declareSFTPColumnHeader(c ui.C, folder *sftpFolder, column int, label string, width float32) {
 	id := hitSFTPColumnList.At(column)
-	active := folder.sortChosen && folder.sortOrder.column == column
+	active := folder.sortOrder.column == column
 	text := label
 	if active {
-		if folder.sortOrder.descending {
-			text += " ↓"
-		} else {
-			text += " ↑"
-		}
+		text = state.sftpHeaderTexts[column].sorted(label, folder.sortOrder.descending)
 	}
 	box := ui.Row(c).Height(sftpListHeaderHeight).Shrink(0)
 	box = box.Width(width)

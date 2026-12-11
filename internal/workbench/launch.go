@@ -58,15 +58,22 @@ type LoginStart struct {
 	Set     func(bool) error
 }
 
-// launchText turns a command line into the text a connection is parsed from, and
-// says whether it is a link and whether it asked for an interactive-only
-// session. It understands what ssh, PuTTY and bastion launchers type:
+// launchText turns a command line into the text a connection is parsed from, the
+// name a launcher asked the session to show, and whether it is a link and
+// whether it asked for an interactive-only session. It understands what ssh,
+// PuTTY, Xshell and bastion launchers type:
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
 //	xshell -url ssh://user:password@host:22          sftp://user@host:22
 //	--interactive-only ssh://user:password@host:22
-func launchText(args []string) (text string, link, interactiveOnly bool) {
+//
+// and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
+// /TITLEBAR names the session.
+func launchText(args []string) (text, label string, link, interactiveOnly bool) {
+	if words, name, ok := secureCRTWords(args); ok {
+		return strings.Join(words, " "), name, false, false
+	}
 	words := make([]string, 0, len(args))
 	for _, arg := range args {
 		switch arg {
@@ -98,7 +105,107 @@ func launchText(args []string) (text string, link, interactiveOnly bool) {
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
-	return text, link, interactiveOnly
+	return text, "", link, interactiveOnly
+}
+
+// secureCRTWords recognizes a SecureCRT command line and rewrites it into the
+// option words parseTarget reads. SecureCRT spells its switches with a slash,
+// names the protocol and takes the host after /SSH2, and may put the account
+// options before or after the host:
+//
+//	/TITLEBAR "10.0.0.9" /N 10.0.0.9 /T /SSH2 203.0.113.5 /P 2200 /L ops /PASSWORD secret
+//
+// A company gateway (a 4A bastion) launches the client this way, replacing
+// SecureCRT's executable with this program's. The host after /SSH2 is the
+// endpoint actually dialed (the gateway); /N names the tab and /TITLEBAR the
+// window title, and the one the launcher fills in is the server the user meant,
+// so it becomes the session's name.
+//
+// It returns ok=false for a line that is not a SecureCRT SSH launch, so the
+// caller keeps reading the other forms. That includes a protocol Motty cannot
+// open this way (/SSH1, /TELNET, ...) and any switch whose meaning this parser
+// does not know: reading it as something else would connect somewhere the user
+// did not ask for.
+func secureCRTWords(args []string) (words []string, label string, ok bool) {
+	var ssh bool
+	var host, port, login, pass, tab, title string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		value := func() (string, bool) {
+			index++
+			if index >= len(args) {
+				return "", false
+			}
+			return args[index], true
+		}
+		switch {
+		case strings.EqualFold(arg, "/SSH2"):
+			ssh = true
+		case strings.EqualFold(arg, "/SSH1"), strings.EqualFold(arg, "/TELNET"),
+			strings.EqualFold(arg, "/RLOGIN"), strings.EqualFold(arg, "/SERIAL"),
+			strings.EqualFold(arg, "/RAW"), strings.EqualFold(arg, "/LOCAL"):
+			return nil, "", false // a protocol Motty does not open this way
+		case strings.EqualFold(arg, "/N"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			tab = strings.TrimSpace(v)
+		case strings.EqualFold(arg, "/TITLEBAR"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			title = strings.TrimSpace(v)
+		case strings.EqualFold(arg, "/T"):
+			// Open the session in a new tab; every launch here opens one anyway.
+		case strings.EqualFold(arg, "/L"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			login = v
+		case strings.EqualFold(arg, "/P"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			port = v
+		case strings.EqualFold(arg, "/PASSWORD"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			pass = v
+		case strings.HasPrefix(arg, "/"):
+			// A switch this parser does not know; do not guess what it means.
+			return nil, "", false
+		default:
+			if host != "" {
+				return nil, "", false // more than one destination
+			}
+			host = arg
+		}
+	}
+	if !ssh || host == "" {
+		return nil, "", false
+	}
+	words = append(words, "ssh")
+	if port != "" {
+		words = append(words, "-p", port)
+	}
+	if login != "" {
+		words = append(words, "-l", login)
+	}
+	if pass != "" {
+		words = append(words, "-pw", pass)
+	}
+	words = append(words, host)
+	label = tab
+	if label == "" {
+		label = title
+	}
+	return words, label, true
 }
 
 // Launch handles a request from outside to connect, with the arguments of a
@@ -201,7 +308,7 @@ func (state *State) openLaunch(args []string) {
 		}
 		return
 	}
-	text, link, interactiveOnly := launchText(args)
+	text, label, link, interactiveOnly := launchText(args)
 	if len(args) == 0 && state.relaunchAction == relaunchNewWindow && state.options.NewWindow != nil {
 		state.openNewWindow()
 		return
@@ -233,6 +340,12 @@ func (state *State) openLaunch(args []string) {
 		// The launcher knows this endpoint allows one interactive channel, so
 		// the connection must not open a probe channel that would close it.
 		parsed.interactiveOnly = true
+	}
+	if label != "" {
+		// A launcher named the session (SecureCRT's /N or /TITLEBAR): show that
+		// name, which is the server the gateway leads to, not the gateway address
+		// the connection dialed.
+		parsed.label = label
 	}
 	if !link {
 		state.connectParsed(parsed)

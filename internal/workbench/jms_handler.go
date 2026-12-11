@@ -40,17 +40,24 @@ func (state *State) jmsHandlerDescription() string {
 	}
 }
 
-// paintJMSHandlerSetting is the jms:// handler row, among the General rows about
-// how the application takes part in the system.
-func (state *State) paintJMSHandlerSetting(page *settingsPage) {
+// jmsHandlerOffered reports whether General shows the jms:// switch, so the
+// settings search offers it only where the page draws it. A platform that cannot
+// say who handles the scheme gets no switch: it would mislead.
+func (state *State) jmsHandlerOffered() bool {
 	if state.options.DefaultSchemeRoute == nil {
-		return
+		return false
 	}
 	if !state.jmsHandlerQueried {
 		state.refreshJMSHandler()
 	}
-	if state.jmsHandlerFailed {
-		return // the platform cannot say who handles it, so a switch would mislead
+	return !state.jmsHandlerFailed
+}
+
+// paintJMSHandlerSetting is the jms:// handler row, among the General rows about
+// how the application takes part in the system.
+func (state *State) paintJMSHandlerSetting(page *settingsPage) {
+	if !state.jmsHandlerOffered() {
+		return
 	}
 	m := state.messages.Tools
 	page.toggleRow(m.GeneralJMSHandler, state.jmsHandlerDescription(), state.jmsHandlerThisApp, hitSettingsJMSHandlerToggle)

@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/remotetools"
 )
 
 var (
@@ -54,7 +55,7 @@ func (state *State) openRemoteDiskUsage() {
 	d.phraseBound = false
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		rows, err := remotetools.DiskUsage(ctx, runner)
@@ -406,7 +407,7 @@ func (state *State) openRemoteComposeConfig() {
 	d.loading, d.failed, d.status = true, false, m.RemoteComposeConfigLoading
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		content, truncated, err := remotetools.ReadComposeFile(ctx, runner, firstPath)
@@ -696,7 +697,7 @@ func (state *State) openRemoteImageHistory() {
 	d.open, d.image, d.loading, d.failed, d.status = true, label, true, false, m.RemoteImageHistoryLoading
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		layers, err := remotetools.ImageHistory(ctx, runner, res.Key)

@@ -88,6 +88,13 @@ var (
 	broadcastAllChord = defaultBroadcastAllChord
 	selectAllChord    = defaultSelectAllChord
 	assistantChord    = defaultAssistantChord
+	// terminalPastesOnCtrlV reports whether Control+V in a focused terminal pastes
+	// the clipboard instead of reaching the foreground program. It follows each
+	// platform's terminal: Windows Terminal pastes on Control+V, while GNOME
+	// Terminal and the macOS terminals send Control+V to the program and paste on
+	// Control+Shift+V (or Shift+Insert). A seam so tests pin both behaviours on one
+	// machine.
+	terminalPastesOnCtrlV = defaultTerminalPastesOnCtrlV
 )
 
 func defaultShortcuts() shortcutMap {
@@ -243,13 +250,20 @@ func labelFor(action shortcutAction, chord keymap.Chord) string {
 	return chordLabel(chord)
 }
 
-// validForSnippet is Valid with one more rule: a snippet shortcut needs a
+// validForSnippet is Valid with one more rule: a character shortcut needs a
 // modifier, because a bare character would replace typing in the terminal.
-// Control, Alt and Command all qualify. Which of those keys a shell also reads
-// is the user's call: the editor warns when the chord is one the terminal would
-// otherwise receive, rather than refusing it.
+// Control, Alt and Command all qualify. A function key is allowed on its own or
+// with a modifier, since it carries no text. Which of those keys a shell also
+// reads is the user's call: the editor warns when the chord is one the terminal
+// would otherwise receive, rather than refusing it.
 func validForSnippet(chord keymap.Chord) bool {
-	return chord.Valid() && chord.Key == gfx.KeyUnknown &&
+	if !chord.Valid() {
+		return false
+	}
+	if chord.Key >= gfx.KeyF1 && chord.Key <= gfx.KeyF12 {
+		return true
+	}
+	return chord.Key == gfx.KeyUnknown &&
 		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) != 0
 }
 
@@ -617,6 +631,25 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
 		return gfx.EventResult{}
 	}
+	if session := state.runningTerminalSession(event.Target); session != nil {
+		// Where the platform's terminals give Control+V to the program (Linux, and
+		// macOS, whose paste is Command+V), it is vim's blockwise visual mode and
+		// the shell's quoted-insert: decline both the press and the release and let
+		// terminalKey encode 0x16 (or the negotiated kitty chord) instead of pasting
+		// the clipboard. Windows Terminal pastes on Control+V, so there Control+V
+		// pastes here too (terminalPastesOnCtrlV). Either way Paste keeps its own
+		// terminal chord, Control+Shift+V, the way Ctrl+Shift+C keeps Copy here.
+		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste && !terminalPastesOnCtrlV() {
+			return gfx.EventResult{}
+		}
+		if chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && chord.Char == 'v' {
+			if event.Release || event.Repeat {
+				return gfx.EventResult{Handled: true}
+			}
+			state.pasteIntoTerminal(session)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if state.notesOverlayOpen() {
 		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
@@ -771,8 +804,15 @@ func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
 }
 
 func (state *State) runningTerminalInput(target gfx.ID) bool {
+	return state.runningTerminalSession(target) != nil
+}
+
+// runningTerminalSession is the live terminal that owns key input for target, or
+// nil: the session a Control chord would reach when the terminal, and not a
+// dialog or text field, holds the keyboard.
+func (state *State) runningTerminalSession(target gfx.ID) *Session {
 	if state.modal != modalNone || !state.terminalPage() || target.IsZero() {
-		return false
+		return nil
 	}
 	if _, local, embedded := state.decodePaneHit(target); embedded {
 		target = local
@@ -781,7 +821,23 @@ func (state *State) runningTerminalInput(target gfx.ID) bool {
 	if session == nil {
 		session = state.terminalPageSession(target)
 	}
-	return session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended
+	if session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended {
+		return session
+	}
+	return nil
+}
+
+// terminalPasteChord is the chord the terminal's own Paste command shows: the
+// binding that actually pastes here. A paste chord of Control+V is a lie where
+// Control+V goes to the foreground program (Linux; macOS pastes on Command+V),
+// so there the menu shows the terminal's own Control+Shift+V instead. Windows
+// pastes on Control+V, so it shows that.
+func (state *State) terminalPasteChord() keymap.Chord {
+	paste := state.shortcuts.chords.Chord(shortcutPaste)
+	if !terminalPastesOnCtrlV() && paste.Modifiers == gfx.ModifierControl && paste.Char == 'v' {
+		return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'v'}
+	}
+	return paste
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
@@ -880,6 +936,18 @@ func (state *State) keyShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return state.captureShortcut(event, chord), true
 	}
+	// The snippet editor records a named key here because only printable keys
+	// reach Shortcut: a function key arrives as a named key through OnKey, so
+	// this is where its press is taken and, on release, swallowed.
+	if state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.capturing {
+		if event.Key == gfx.KeyEscape && event.Modifiers == 0 {
+			return gfx.EventResult{}, false
+		}
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
+		return state.captureInlineSnippetShortcut(event, chord, ok), true
+	}
 	if state.tabDrag.active {
 		return gfx.EventResult{}, false
 	}
@@ -939,8 +1007,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		state.openNewWindow()
 	case shortcutFind:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
-				session.desk.remoteControlChord('f')
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
+				session.desk.remoteControlChord('f', false)
 			}
 			break
 		}
@@ -949,7 +1017,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
 				session.desk.copyChord()
 			}
 			break
@@ -1122,14 +1190,7 @@ func (state *State) pasteIntoTerminal(session *Session) {
 	}
 	value, err := state.options.ClipboardText()
 	if err == nil && value != "" {
-		state.cancelPasteQueue(session.term)
-		if state.reviewTerminalPaste(session, value) {
-			return
-		}
-		if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
-			return
-		}
-		state.typed(session, encodeTerminalPaste(value, session.term))
+		state.pasteTerminalText(session, value)
 		return
 	}
 	// A clipboard with a picture and no words is not an empty one on a server that
@@ -1148,6 +1209,23 @@ func (state *State) pasteIntoTerminal(session *Session) {
 		return
 	}
 	state.status = fmt.Sprintf(state.messages.StatusClipboardReadFailedFmt, err)
+}
+
+// pasteTerminalText sends text through the same review, multiline guard and
+// bracketed-paste path as clipboard text. PRIMARY has no image or empty-paste
+// fallback: an empty or unavailable selection is simply not pasted.
+func (state *State) pasteTerminalText(session *Session, value string) {
+	if value == "" || session.term == nil || session.term.shell == nil || state.modal != modalNone {
+		return
+	}
+	state.cancelPasteQueue(session.term)
+	if state.reviewTerminalPaste(session, value) {
+		return
+	}
+	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		return
+	}
+	state.typed(session, encodeTerminalPaste(value, session.term))
 }
 
 // clipboardHoldsImage reports whether the system clipboard has a picture, for a

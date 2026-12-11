@@ -2074,7 +2074,7 @@ func (worker *Worker) resolveLinks(job linkJob) {
 	// Resolving a link can reveal that it points at a folder. The listing's
 	// order puts folders first, so the follow-up has to be ordered again now
 	// that those links are known.
-	sortEntries(job.entries)
+	SortEntries(job.entries)
 	worker.publish(Result{
 		ListID:     job.listID,
 		Background: job.background, Operation: OperationList, Path: job.directory,
@@ -2129,24 +2129,48 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 		}
 		entries = append(entries, entry)
 	}
-	sortEntries(entries)
+	SortEntries(entries)
 	return entries
 }
 
-// sortEntries orders a listing the way the file panel shows it: folders first,
-// then by name. A symbolic link counts as a folder once describeLinks found
-// that its target is one, so the follow-up that carries the resolved links is
-// ordered again.
-func sortEntries(entries []Entry) {
-	slices.SortFunc(entries, func(left, right Entry) int {
-		if left.IsDir() != right.IsDir() {
-			if left.IsDir() {
+// SortOrder returns the indices of entries in the order the file panel shows
+// them: folders first, then by name (case-insensitive, with exact name as
+// tie-breaker). A symbolic link counts as a folder once its target is known to
+// be one. Names are folded once rather than in every comparison, which a large
+// folder would pay hundreds of thousands of times.
+func SortOrder(entries []Entry) []int {
+	folded := make([]string, len(entries))
+	order := make([]int, len(entries))
+	for index := range entries {
+		folded[index] = strings.ToLower(entries[index].Name)
+		order[index] = index
+	}
+	slices.SortFunc(order, func(left, right int) int {
+		a, b := entries[left], entries[right]
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(left.Name, right.Name)
+		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Name, b.Name)
 	})
+	return order
+}
+
+// SortEntries orders entries in place by SortOrder.
+func SortEntries(entries []Entry) {
+	if len(entries) < 2 {
+		return
+	}
+	sorted := make([]Entry, len(entries))
+	for index, source := range SortOrder(entries) {
+		sorted[index] = entries[source]
+	}
+	copy(entries, sorted)
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
@@ -5347,9 +5371,7 @@ func commitRemote(client transferRemote, partial, final string, finalExists bool
 // is the cost of a server that cannot replace atomically. atomicErr is the
 // posix-rename refusal that led here, if any, kept for the error report.
 func replaceRemoteAside(client transferRemote, partial, final string, atomicErr error) error {
-	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
-	aside := path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
+	aside := remoteAsideName(final)
 	if err := client.Rename(final, aside); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// The destination went away since it was checked: nothing to keep.
@@ -5367,6 +5389,13 @@ func replaceRemoteAside(client transferRemote, partial, final string, atomicErr 
 	// clutter; the replacement itself succeeded.
 	_ = client.Remove(aside)
 	return nil
+}
+
+// remoteAsideName is a fresh hidden sibling name to move final aside to.
+func remoteAsideName(final string) string {
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	return path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
 }
 
 // supportsPosixRename reports whether the server announced the OpenSSH

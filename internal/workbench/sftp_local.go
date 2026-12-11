@@ -308,25 +308,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		entries = append(entries, entry)
 		hidden = append(hidden, localFileHidden(item.Name(), info))
 	}
-	// Sort indices by a name folded once: lowering both names in every
-	// comparison allocated a string pair per comparison, which a large folder
-	// pays hundreds of thousands of times.
-	folded := make([]string, len(entries))
-	order := make([]int, len(entries))
-	for index := range entries {
-		folded[index] = strings.ToLower(entries[index].Name)
-		order[index] = index
-	}
-	slices.SortFunc(order, func(left, right int) int {
-		a, b := entries[left], entries[right]
-		if a.IsDir() != b.IsDir() {
-			if a.IsDir() {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(folded[left], folded[right])
-	})
+	order := sftpclient.SortOrder(entries)
 	sorted := make([]sftpclient.Entry, len(entries))
 	sortedHidden := make([]bool, len(entries))
 	for index, source := range order {

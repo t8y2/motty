@@ -44,6 +44,28 @@ func TestLargeWindowsHostsHaveABoundedUTF8RecordBudget(t *testing.T) {
 	}
 }
 
+// A logical disk whose performance counters were read carries read/write
+// throughput; one without them keeps HasIO false rather than a fake zero.
+func TestWindowsParsesDiskIOWhenCountersPresent(t *testing.T) {
+	line := `gop-stats-win-v1 {"cpu":10,"total":8589934592,"free":4294967296,"uptime":100,"cores":[],"networkAvailable":true,"net":[],"meta":{"count":2,"kernel":"Windows","disks":[` +
+		`{"path":"C:\\","total":107374182400,"free":53687091200,"read":1048576,"write":2097152,"io":true},` +
+		`{"path":"D:\\","total":1000,"free":500,"read":0,"write":0,"io":false}]}}`
+	r, err := parseWindows([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]Disk, len(r.Details.Disks))
+	for _, d := range r.Details.Disks {
+		got[d.Path] = d
+	}
+	if c := got[`C:\`]; !c.HasIO || c.ReadBytesPerSecond != 1048576 || c.WriteBytesPerSecond != 2097152 {
+		t.Fatalf("C: io=%+v", c)
+	}
+	if d := got[`D:\`]; d.HasIO {
+		t.Fatalf("D: invented IO: %+v", d)
+	}
+}
+
 func TestWindowsReadingsPreserveNativeVolumesAndProcessorGroups(t *testing.T) {
 	r, err := parseWindows([]byte(windowsFixture))
 	if err != nil {

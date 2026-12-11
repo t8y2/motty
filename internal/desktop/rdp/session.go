@@ -37,6 +37,11 @@ var ErrAuthRequired = errors.New("rdp: a password is required")
 // may accept from other failures without importing the client package.
 var ErrTLSFailed = rdpcore.ErrTLSFailed
 
+// ErrStandardSecurityOnly is returned by Open when the server offers only
+// Standard RDP Security and the options do not allow it, so a caller can
+// offer to allow it (Options.AllowStandardSecurity).
+var ErrStandardSecurityOnly = rdpcore.ErrStandardSecurityOnly
+
 // Defaults of the picture a session asks for when the caller gives no size:
 // the client chooses the size when it connects. The workbench gives the size of
 // its pane and follows it through Resize; this is only for a caller that does
@@ -247,6 +252,10 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			return err
 		})
 	}
+	// A server reached by falling back to Standard RDP Security presents its
+	// RSA key where a TLS server presents its certificate: VerifyCertificate
+	// above pins it, and asks for the password after it, the same way.
+	config.StandardSecurityFallback = opts.AllowStandardSecurity && config.Security == rdpcore.SecurityNegotiate
 	// Standard RDP security sends the account in the first client information
 	// PDU, with no certificate to check first and therefore no handshake step
 	// to ask at. Ask before connecting; the switch has already said that this
@@ -366,8 +375,6 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// channel exists. Turning it off also releases a clipboard lock the server
 	// may have taken.
 	client.SetClipboardEnabled(session.clipboardShared())
-	// Standard RDP Security is requested explicitly, so a connected session
-	// that asked for it has only RC4 under an unauthenticated server key.
 	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: config.Security != rdpcore.SecurityStandard}
 	return session, nil
 }
@@ -634,7 +641,16 @@ func (session *Session) onStrided(x, y, width, height int, data []byte, stride i
 	session.markDirty(x, y, width, height)
 }
 
-func (session *Session) Info() desktop.Info { return session.info }
+// Info describes the session. A connection on Standard RDP Security, asked for
+// or fallen back to, has only RC4 under a server key no authority vouches for,
+// and a reconnection may land on either layer, so that is read each time.
+func (session *Session) Info() desktop.Info {
+	info := session.info
+	if info.Encrypted && session.client != nil && session.client.StandardSecurity() {
+		info.Encrypted = false
+	}
+	return info
+}
 func (session *Session) Size() (width, height int) {
 	session.pictureMu.Lock()
 	defer session.pictureMu.Unlock()

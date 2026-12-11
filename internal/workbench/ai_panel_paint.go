@@ -3,6 +3,7 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -496,6 +497,11 @@ func (state *State) aiScrollbarValue(history bool, offset, maximum float32) stri
 // page will declare it.
 func (state *State) aiPanelBeginPaint() {
 	panel := &state.ai.panel
+	if scroll := panel.messageScroll; scroll != nil {
+		// A wheel, drag or jump can change the offset between paints, including
+		// just before a lane change remeasures the list.
+		panel.messageOffset = scroll.Offset
+	}
 	panel.rect, panel.list, panel.listing = gfx.Rect{}, gfx.Rect{}, false
 	panel.scrollbar.geometry = components.MessageScrollerGeometry{}
 	panel.messageScroll, panel.historyScroll = nil, nil
@@ -797,6 +803,7 @@ func (state *State) declareAIPanelBody(c ui.C) {
 				}
 			})
 		} else {
+			panel.navLane, panel.navFullRows = 0, nil
 			panel.body.list = state.declareAIEmpty(c)
 			if len(ai.approvals) > 0 {
 				panel.body.list.Shrink(1)
@@ -988,6 +995,10 @@ func (state *State) paintAIHistoryChrome(d *ui.DrawContext) {
 	canvas, panel := d.Canvas, &state.ai.panel
 	m := state.messages.AIPanel
 	panel.list, panel.listing = d.Rect, true
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	scroll := panel.historyScroll
 	if scroll == nil {
 		return
@@ -1036,7 +1047,8 @@ func (state *State) declareAIMessages(c ui.C) {
 	ai, panel := &state.ai, &state.ai.panel
 	m := state.messages.AIPanel
 	prevRowWidth := panel.rowWidth
-	panel.rowWidth = panel.rect.Width - 2*aiPad
+	lane := panel.navLane
+	panel.rowWidth = max(panel.rect.Width-2*aiPad-lane, 0)
 	panel.statusLabel = ""
 	if canvas := c.Canvas(); canvas != nil {
 		panel.cell, panel.cellHeight = canvas.MonoCellSize(aiSizes.mono, state.terminalFontFace)
@@ -1082,20 +1094,16 @@ func (state *State) declareAIMessages(c ui.C) {
 				anchor, frac = panel.resizeAnchor-1, panel.resizeAnchorFrac
 			} else {
 				first, last := panel.messageList.Visible()
-				if first <= last && first >= 0 {
-					anchor = first
-					for i := first; i <= last && i < count; i++ {
-						if panel.messageList.RowOffset(i)+panel.messageList.RowHeightAt(i) > panel.messageOffset+0.5 {
-							anchor = i
-							break
-						}
-					}
-					if anchor >= 0 && anchor < count {
-						rowTop := panel.messageList.RowOffset(anchor)
-						rowHeight := panel.messageList.RowHeightAt(anchor)
-						if into := panel.messageOffset - rowTop; into > 0 && rowHeight > 0 {
-							frac = min(into/rowHeight, 1)
-						}
+				if first <= last {
+					// The last visible range can still describe an older offset.
+					// Find the anchor in the full list's measured/estimated offsets.
+					anchor = min(sort.Search(count, func(i int) bool {
+						return panel.messageList.RowOffset(i+1) > panel.messageOffset+0.5
+					}), count-1)
+					rowTop := panel.messageList.RowOffset(anchor)
+					rowHeight := panel.messageList.RowHeightAt(anchor)
+					if into := panel.messageOffset - rowTop; into > 0 && rowHeight > 0 {
+						frac = min(into/rowHeight, 1)
 					}
 				}
 			}
@@ -1112,29 +1120,50 @@ func (state *State) declareAIMessages(c ui.C) {
 			}
 		}
 	}
-	list := ui.List(c, &panel.messageList, count, panel.messageRow).Fill().Label(m.ListLabel)
-	scroll := list.ScrollState()
-	switch {
-	case panel.scrollToEnd:
-		scroll.ScrollToEnd()
-		list.Follow(true)
-		panel.scrollToEnd, panel.followSuppressed, panel.restoreMessage = false, false, false
-		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-	case panel.restoreMessage:
-		// The history replaced the conversation and the List lost its state; put
-		// the reader back where they were and hold the follow off until they
-		// reach the end themselves.
-		list.Follow(false)
-		scroll.ScrollTo(panel.restoreOffset)
-		panel.restoreMessage, panel.followSuppressed = false, true
-		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-	case panel.followSuppressed || scroll.Dragging():
-		list.Follow(false)
-	default:
-		list.Follow(true)
+	ui.Row(c).Fill().DrawOver(panel.messageChrome).Children(func() {
+		list := ui.List(c, &panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight().Label(m.ListLabel)
+		panel.body.messageContent = list
+		scroll := list.ScrollState()
+		switch {
+		case panel.scrollToEnd:
+			scroll.ScrollToEnd()
+			list.Follow(true)
+			panel.scrollToEnd, panel.followSuppressed, panel.restoreMessage = false, false, false
+			panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		case panel.restoreMessage:
+			// The history replaced the conversation and the List lost its state; put
+			// the reader back where they were and hold the follow off until they
+			// reach the end themselves.
+			list.Follow(false)
+			scroll.ScrollTo(panel.restoreOffset)
+			panel.restoreMessage, panel.followSuppressed = false, true
+			panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		case panel.followSuppressed || scroll.Dragging():
+			list.Follow(false)
+		default:
+			list.Follow(true)
+		}
+		if lane > 0 {
+			panel.body.navigation = ui.Slot(c).Width(lane).Shrink(0).FillHeight()
+		}
+		panel.messageScroll = scroll
+	})
+}
+
+func (state *State) aiMessageRowLabels(index int, item *aiItem) (string, bool) {
+	m := state.messages.AIPanel
+	title := ""
+	switch item.kind {
+	case aiReasoning:
+		title = m.Thinking
+		if state.aiThinking(index) {
+			title = m.ThinkingNow
+		}
+	case aiTool:
+		title = aiToolTitle(m, item.call.Name)
 	}
-	list.DrawOver(panel.messageChrome)
-	panel.messageScroll = scroll
+	lastAnswer := index == len(state.ai.items)-1 && item.kind == aiAssistant
+	return title, lastAnswer
 }
 
 // declareAIMessageRow declares one message into the room the List gave it. Its
@@ -1146,20 +1175,9 @@ func (state *State) declareAIMessageRow(row ui.ListRow) {
 		return
 	}
 	ai, panel := &state.ai, &state.ai.panel
-	m := state.messages.AIPanel
 	index := row.Index
 	item, view := &ai.items[index], &panel.rows[index]
-	title := ""
-	switch item.kind {
-	case aiReasoning:
-		title = m.Thinking
-		if state.aiThinking(index) {
-			title = m.ThinkingNow
-		}
-	case aiTool:
-		title = aiToolTitle(m, item.call.Name)
-	}
-	lastAnswer := index == len(ai.items)-1 && item.kind == aiAssistant
+	title, lastAnswer := state.aiMessageRowLabels(index, item)
 	if !view.current(item, panel.rowWidth, panel.cell, title) || view.actions != lastAnswer {
 		ends := panel.selectionEnds(index)
 		state.aiBuild(row.C.Canvas(), view, item, panel.rowWidth, panel.cell, panel.cellHeight, title)
@@ -1256,8 +1274,12 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			}
 		}
 	}
+	// This DrawOver hook belongs to the full message-and-navigation wrapper,
+	// not to the List. Restore the List clip for hand-painted bodies and hits;
+	// a tall answer scrolled under the title must not intercept its buttons.
+	content := panel.body.messageContent.Rect()
+	canvas.Clip(content)
 	if !panel.textSelect.Empty() {
-		canvas.Clip(d.Rect)
 		for index := range panel.paintedRows {
 			painted := &panel.paintedRows[index]
 			for part := range aiTextPartCount {
@@ -1269,16 +1291,16 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 				}
 			}
 		}
-		canvas.Unclip()
 	}
 	for index := range panel.paintedRows {
 		painted := &panel.paintedRows[index]
 		switch {
 		case painted.view.kind == aiAssistant:
 			copies := panel.copySlots[painted.copiesStart : painted.copiesStart+painted.copiesLen]
-			state.paintAIAssistant(canvas, painted.body.Rect(), d.Rect, painted.view, painted.index, copies)
+			state.paintAIAssistant(canvas, painted.body.Rect(), content, painted.view, painted.index, copies)
 		}
 	}
+	canvas.Unclip()
 	if scroll != nil {
 		m := state.messages.AIPanel
 		scroller := components.BeginMessageScroller(canvas, state.aiScrollbarTheme(), d.Rect, scroll.Content, scroll.Offset).
@@ -1286,6 +1308,15 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
 		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
+		state.paintAIMessageNavigation(canvas, d.Rect, panel.scrollbar.geometry)
+		// Only the unreserved width can decide whether a lane is needed. The
+		// visible list may wrap more with the lane and is not a valid probe.
+		state.updateAIMessageNavigationLane(canvas, d.Rect)
+	} else {
+		panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+		panel.navHovering, panel.navKeyboardSet = false, false
+		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+		panel.navTouchIndex, panel.navTouchSet = -1, false
 	}
 }
 
