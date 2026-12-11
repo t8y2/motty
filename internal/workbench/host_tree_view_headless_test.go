@@ -12,8 +12,10 @@ import (
 )
 
 // The group tree is a pane beside the host list, so the list and grid layouts
-// keep working while it is open. Its choice is the same filter the chips set,
-// and the open pane, its width and the layout survive a restart.
+// keep working while it is open. Its choice is the same filter the chips set:
+// picking a group narrows the list beside it, the tree lists the folders only,
+// and the choice survives closing the pane so the chip row reflects it. The open
+// pane, its width and the layout survive a restart.
 func TestHostTreePaneSelectsGroupsAndKeepsBothLayouts(t *testing.T) {
 	state := nestedHostGroupState(t)
 	state.setLanguage(i18n.English)
@@ -66,27 +68,28 @@ func TestHostTreePaneSelectsGroupsAndKeepsBothLayouts(t *testing.T) {
 	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterAll); ok {
 		t.Fatal("the tree pane still shows the group chips")
 	}
+	for _, row := range state.hostSideRows {
+		if row.Kind != hostSideRowAll && row.Kind != hostSideRowGroup {
+			t.Fatalf("the tree shows a row that is not a group or All: %+v", row)
+		}
+	}
 
-	group := groupRow("Team")
-	expanded := state.hostGroups[state.hostSideRows[group].GroupIndex].Expanded
-	click(state.hostSide.tree.RowID(group))
+	// Choosing a group narrows the list beside it to that group's contents.
+	click(state.hostSide.tree.RowID(groupRow("Team")))
 	must(view.Rest())
-	if state.hostGroups[state.hostSideRows[group].GroupIndex].Expanded == expanded {
-		t.Fatal("choosing the group did not open or close it")
+	if !state.hostFilterOn || state.hostFilter != "Team" {
+		t.Fatalf("choosing Team filtered to %q (on %v)", state.hostFilter, state.hostFilterOn)
 	}
-	if state.hostFilterOn {
-		t.Fatal("choosing the group also filtered the list")
-	}
-	state.setHostFilter(true, "Team")
-	must(view.Rest())
+	// Choosing the all-hosts row brings the whole catalog back.
 	click(state.hostSide.tree.RowID(0))
 	must(view.Rest())
 	if state.hostFilterOn {
 		t.Fatalf("choosing All left the filter on %q", state.hostFilter)
 	}
+
+	// The grid and the list both keep the tree beside them.
 	click(state.hostSide.tree.RowID(groupRow("Team")))
 	must(view.Rest())
-
 	click(hitHostViewGrid)
 	must(view.Rest())
 	if state.hostView != hostViewGrid || !state.hostSide.visible {
@@ -98,6 +101,7 @@ func TestHostTreePaneSelectsGroupsAndKeepsBothLayouts(t *testing.T) {
 		t.Fatalf("list with the tree: layout %d, tree shown %v", state.hostView, state.hostSide.visible)
 	}
 
+	// Closing the pane returns the chips, which carry the tree's choice.
 	click(hitHostViewTree)
 	must(view.Rest())
 	if state.hostSide.open || state.hostSide.visible {
@@ -106,8 +110,8 @@ func TestHostTreePaneSelectsGroupsAndKeepsBothLayouts(t *testing.T) {
 	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterAll); !ok {
 		t.Fatal("the chips do not return when the tree closes")
 	}
-	if state.hostFilterOn {
-		t.Fatalf("closing the tree left the filter on %q", state.hostFilter)
+	if !state.hostFilterOn || state.hostFilter != "Team" {
+		t.Fatalf("closing the tree lost its choice %q (on %v)", state.hostFilter, state.hostFilterOn)
 	}
 
 	state.hostSide.open, state.hostView, state.hostSide.width = true, hostViewGrid, 300

@@ -160,6 +160,11 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	_, canForward := folder.historyTarget(1)
 	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryBack[side], Label: tools.FilesBack, Shortcut: "Alt+Left", Disabled: !ready || !canBack})
 	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryForward[side], Label: tools.FilesForward, Shortcut: "Alt+Right", Disabled: !ready || !canForward})
+	if paneWidth < sftpPaneNavigationWidth {
+		// The bar leaves out Up and Refresh on a narrow pane: they are here instead.
+		rows.add(components.ContextMenuItem{ID: sftpWindowUp[side], Label: m.SFTPUp, Icon: lucideIcons[iconSFTPUp], Disabled: w.upDisabled(local)})
+		rows.add(components.ContextMenuItem{ID: sftpWindowRefresh[side], Label: m.SFTPRefresh, Icon: lucideIcons[iconRefresh], Disabled: w.refreshDisabled(local)})
+	}
 	if len(folder.history.recent) > 0 {
 		rows.add(components.ContextMenuItem{Label: tools.FilesRecent, Disabled: true})
 		for index, directory := range folder.history.recent {
@@ -180,13 +185,38 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
 	if remote {
 		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
-		narrow := paneWidth < 400
-		if narrow && !local {
-			rows.add(components.ContextMenuItem{ID: hitSFTPWindowUpload, Label: m.SFTPWindow.Upload, Icon: lucideIcons[iconSFTPUpload], Disabled: !w.canTransfer(!remote)})
-			rows.add(components.ContextMenuItem{ID: hitSFTPWindowDownload, Label: m.SFTPWindow.Download, Icon: lucideIcons[iconDownload], Disabled: !w.canTransfer(!remote)})
+		if paneWidth < sftpPaneTransferWidth {
+			// The bar leaves out Upload and Download on a narrow pane: they are here instead.
+			rows.add(components.ContextMenuItem{ID: hitSFTPWindowUpload, Label: m.SFTPWindow.Upload, Icon: lucideIcons[iconSFTPUpload], Disabled: !w.canTransfer(true)})
+			rows.add(components.ContextMenuItem{ID: hitSFTPWindowDownload, Label: m.SFTPWindow.Download, Icon: lucideIcons[iconDownload], Disabled: !w.canTransfer(false)})
 		}
 	}
 	return rows
+}
+
+// sftpPaneNavigationWidth is the pane width from which the bar shows Up and
+// Refresh; a narrower pane offers them in its More menu.
+const sftpPaneNavigationWidth = 340
+
+// sftpPaneTransferWidth is the server pane width from which the bar shows
+// Upload and Download; a narrower pane offers them in its More menu.
+const sftpPaneTransferWidth = 420
+
+// sftpPaneShortDateWidth is the pane width below which the modification time
+// shows as a short date. It is its own breakpoint: it happens to equal
+// sftpPaneTransferWidth, but the date column does not follow the bar.
+const sftpPaneShortDateWidth = 420
+
+// upDisabled reports whether a side cannot go up a folder now.
+func (w *sftpWindow) upDisabled(local bool) bool {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	return w.folder(local).path == "" || remote && (view.busy || !w.paneConnected(local))
+}
+
+// refreshDisabled reports whether a side cannot be read again now.
+func (w *sftpWindow) refreshDisabled(local bool) bool {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	return remote && (view.busy || (!w.paneConnected(local) && !(!local && w.right.view == nil && w.canReconnectOwned())))
 }
 
 // headerMenuAvailable reports whether the window's More menu may open now. A pane

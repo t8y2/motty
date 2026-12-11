@@ -554,7 +554,7 @@ func TestLegacyResourceOptionalFieldsFallBackWithoutChangingKeys(t *testing.T) {
 		name    string
 		subnet  string
 	}{
-		{Images, ".CreatedSince", "d4c45f66efc5|debian:bookworm-slim|74.9MB\n", "debian:bookworm-slim", "debian:bookworm-slim", ""},
+		{Images, ".Containers", "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago\n", "debian:bookworm-slim", "debian:bookworm-slim", ""},
 		{Volumes, ".Scope", "pgdata|local\r\n", "pgdata", "pgdata", ""},
 		{Networks, ".Scope", "4cb549b7e5e0|app_default|bridge\n", "4cb549b7e5e0", "app_default", "172.18.0.0/16"},
 	}
@@ -567,6 +567,9 @@ func TestLegacyResourceOptionalFieldsFallBackWithoutChangingKeys(t *testing.T) {
 			if test.kind == Networks {
 				results = append(results, scriptedResult{output: `[{"Name":"app_default","Id":"4cb549b7e5e0` +
 					strings.Repeat("0", 52) + `","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`})
+			}
+			if test.kind == Images {
+				results = append(results, scriptedResult{output: ""})
 			}
 			runner := &scriptedRunner{results: results}
 			rows, err := Resources(context.Background(), runner, test.kind)
@@ -643,8 +646,10 @@ func TestNetworkRowsCarryEverySubnetTheirEngineReports(t *testing.T) {
 }
 
 func TestLegacyResourceRetriesOnlyTemplateFieldFailures(t *testing.T) {
-	runner := &scriptedRunner{results: []scriptedResult{{output: "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago\n"}}}
-	if rows, err := Resources(context.Background(), runner, Images); err != nil || len(rows) != 1 || len(runner.commands) != 1 {
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|1\n"},
+	}}
+	if rows, err := Resources(context.Background(), runner, Images); err != nil || len(rows) != 1 || !rows[0].InUse || len(runner.commands) != 1 {
 		t.Fatalf("modern resources=%+v commands=%q err=%v", rows, runner.commands, err)
 	}
 	runner = &scriptedRunner{results: []scriptedResult{{output: "permission denied while connecting to the daemon", err: errors.New("exit status 1")}}}
@@ -652,10 +657,11 @@ func TestLegacyResourceRetriesOnlyTemplateFieldFailures(t *testing.T) {
 		t.Fatalf("daemon error=%v commands=%q", err, runner.commands)
 	}
 	runner = &scriptedRunner{results: []scriptedResult{
+		{output: "at <.Containers>: can't evaluate field Containers", err: errors.New("exit status 1")},
 		{output: "at <.CreatedSince>: can't evaluate field CreatedSince", err: errors.New("exit status 1")},
 		{output: "legacy format also failed", err: errors.New("exit status 1")},
 	}}
-	if _, err := Resources(context.Background(), runner, Images); err == nil || len(runner.commands) != 2 {
+	if _, err := Resources(context.Background(), runner, Images); err == nil || len(runner.commands) != 3 {
 		t.Fatalf("failed fallback=%v commands=%q", err, runner.commands)
 	}
 	runner = &scriptedRunner{results: []scriptedResult{{output: "Error response from daemon: No such file or directory", err: errors.New("exit status 1")}}}
@@ -824,5 +830,162 @@ func TestContainerPermissionDeniedIsRecognizedFromTheEnginesWording(t *testing.T
 	other := &Failure{Message: "permission denied: /etc/shadow", Err: errors.New("exit status 1")}
 	if errors.Is(other, ErrContainerPermission) {
 		t.Fatal("an unrelated permission error offered privilege")
+	}
+}
+
+func TestImageInUseFromContainersField(t *testing.T) {
+	// Docker 29+: .Containers is present, zero extra commands needed.
+	listing := "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|1\n" +
+		"aaaaaaaaaaaa|nginx:1.27|47MB|1 week ago|0\n" +
+		"cccccccccccc|<none>:<none>|412MB|9 days ago|2\n"
+	runner := &scriptedRunner{results: []scriptedResult{{output: listing}}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 3 {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	if !images[0].InUse || images[1].InUse || !images[2].InUse {
+		t.Fatalf("InUse = %v %v %v, want true false true", images[0].InUse, images[1].InUse, images[2].InUse)
+	}
+	if len(runner.commands) != 1 {
+		t.Fatalf("expected 1 command (no extra docker ps), got %d: %q", len(runner.commands), runner.commands)
+	}
+}
+
+func TestImageInUseFallbackToReferences(t *testing.T) {
+	// Older Docker: .Containers missing, falls back to 4-field + docker ps.
+	listing := "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago\n" +
+		"aaaaaaaaaaaa|nginx:1.27|47MB|1 week ago\n" +
+		"aaaaaaaaaaaa|nginx:latest|47MB|1 week ago\n" +
+		"cccccccccccc|<none>:<none>|412MB|9 days ago\n"
+	templateErr := "template: :1:5: executing \"\" at <.Containers>: can't evaluate field Containers in type *formatter.imageContext\n"
+	references := "debian:bookworm-slim\nnginx\ncccccccccccc\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: templateErr, err: errors.New("exit status 1")},
+		{output: listing},
+		{output: references},
+	}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 4 {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	// nginx without tag matches :latest; both tags of same ID are in use;
+	// untagged image matched by ID reference.
+	want := []bool{true, true, true, true}
+	for i, img := range images {
+		if img.InUse != want[i] {
+			t.Fatalf("image %d InUse = %v, want %v", i, img.InUse, want[i])
+		}
+	}
+	if len(runner.commands) != 3 {
+		t.Fatalf("expected 3 commands, got %d", len(runner.commands))
+	}
+	if !strings.Contains(runner.commands[2], "docker ps -a") || !strings.Contains(runner.commands[2], "{{.Image}}") {
+		t.Fatalf("reference command = %q", runner.commands[2])
+	}
+}
+
+func TestImageInUseOldestDockerFallback(t *testing.T) {
+	// Very old Docker: both .Containers and .CreatedSince missing.
+	listing := "d4c45f66efc5|debian:bookworm-slim|74.9MB\n"
+	errContainers := "at <.Containers>: can't evaluate field Containers\n"
+	errCreated := "at <.CreatedSince>: can't evaluate field CreatedSince\n"
+	references := "debian:bookworm-slim\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: errContainers, err: errors.New("exit status 1")},
+		{output: errCreated, err: errors.New("exit status 1")},
+		{output: listing},
+		{output: references},
+	}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 1 || !images[0].InUse {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	if len(runner.commands) != 4 {
+		t.Fatalf("expected 4 commands, got %d", len(runner.commands))
+	}
+}
+
+func TestImageInUseDockerPsFailureIsBestEffort(t *testing.T) {
+	listing := "aaaaaaaaaaaa|nginx:latest|47MB|1 week ago\n"
+	templateErr := "at <.Containers>: can't evaluate field Containers\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: templateErr, err: errors.New("exit status 1")},
+		{output: listing},
+		{output: "denied", err: errors.New("exit status 1")},
+	}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 1 {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	// docker ps failed: InUse stays false, listing still works.
+	if images[0].InUse {
+		t.Fatal("InUse should be false when docker ps fails")
+	}
+}
+
+func TestImageInUseNotReadWithoutImages(t *testing.T) {
+	runner := &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 0 || len(runner.commands) != 1 {
+		t.Fatalf("images = %+v, commands = %q, %v", images, runner.commands, err)
+	}
+}
+
+func TestImageInUseDaemonErrorNotRetried(t *testing.T) {
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: "permission denied while connecting to the daemon", err: errors.New("exit status 1")},
+	}}
+	_, err := Resources(context.Background(), runner, Images)
+	if err == nil || len(runner.commands) != 1 {
+		t.Fatalf("daemon error should not retry: err=%v commands=%d", err, len(runner.commands))
+	}
+}
+
+func TestImageInUseUnparseableContainersFallsBackToReferences(t *testing.T) {
+	listing := "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|N/A\n" +
+		"aaaaaaaaaaaa|nginx:latest|47MB|1 week ago|0\n" +
+		"bbbbbbbbbbbb|ghcr.io/org/app:v1|120MB|1 week ago|0\n" +
+		"eeeeeeeeeeee|app:latest|80MB|2 days ago|0\n" +
+		"dddddddddddd|app:v1|80MB|2 days ago|0\n" +
+		"cccccccccccc|<none>:<none>|412MB|9 days ago|0\n"
+	references := "c1|sha256:d4c45f66efc50000000000000000000000000000000000000000000000000000\n" +
+		"c2|docker.io/library/nginx\n" +
+		"c3|ghcr.io/org/app:v1@sha256:1111111111111111111111111111111111111111111111111111111111111111\n" +
+		"c4|app@sha256:2222222222222222222222222222222222222222222222222222222222222222\n"
+	inspectOut := "sha256:dddddddddddd0000000000000000000000000000000000000000000000000000\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: references},
+		{output: inspectOut},
+	}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 6 {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	want := []bool{true, true, true, false, true, false}
+	for i, img := range images {
+		if img.InUse != want[i] {
+			t.Fatalf("image %d (%s) InUse = %v, want %v", i, img.Key, img.InUse, want[i])
+		}
+	}
+	if len(runner.commands) != 3 {
+		t.Fatalf("expected 3 commands, got %d: %q", len(runner.commands), runner.commands)
+	}
+}
+
+func TestImageInUsePreservesKnownCountsWhenDockerPsFails(t *testing.T) {
+	listing := "d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|1\n" +
+		"aaaaaaaaaaaa|nginx:latest|47MB|1 week ago|N/A\n" +
+		"bbbbbbbbbbbb|alpine:3.19|8MB|1 week ago|2\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: "denied", err: errors.New("exit status 1")},
+	}}
+	images, err := Resources(context.Background(), runner, Images)
+	if err != nil || len(images) != 3 {
+		t.Fatalf("images = %+v, %v", images, err)
+	}
+	if !images[0].InUse || images[1].InUse || !images[2].InUse {
+		t.Fatalf("InUse = %v %v %v, want true false true", images[0].InUse, images[1].InUse, images[2].InUse)
 	}
 }

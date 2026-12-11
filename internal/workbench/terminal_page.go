@@ -265,12 +265,7 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	if !ok {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
-	geometry := terminalGeometryForArea(gfx.Rect{
-		X:      bounds.X,
-		Y:      bounds.Y + chrome.top,
-		Width:  bounds.Width,
-		Height: max(bounds.Height-chrome.top, 0),
-	}, state.cellWidth, state.cellHeight, state.paddingFor(t))
+	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
@@ -334,6 +329,9 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 				terminal.AutoFocus()
 			}
 			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
+			if geometry.bottomGap > 0 {
+				ui.Slot(c).Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
+			}
 		})
 	})
 	state.declareCompletionList(c, session, bounds, geometry)

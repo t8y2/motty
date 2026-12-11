@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 const processFixture = `    1 root      0.1  0.2    10-02:03:04 /sbin/init
@@ -27,8 +28,8 @@ var processGuardMarker = regexp.MustCompile(`motty-guard-[0-9a-f]{32}:`)
 var processGuardAction = regexp.MustCompile(`\n(kill -(TERM|KILL|HUP) ([0-9]+)|renice (-?[0-9]+) -p ([0-9]+)) 2>&1\n`)
 var processEnvironmentPID = regexp.MustCompile(`(?m)^pid=([0-9]+)$`)
 
-const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago
-cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago
+const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago|0
+cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago|0
 `
 
 const containerFixture = `a1b2c3d4e5f6|old-job|alpine:3.19|exited|Exited (0) 3 days ago
@@ -60,6 +61,8 @@ type remoteServer struct {
 	environmentFailure   string
 	processCommand       string
 	commandFailure       string
+	contexts             string
+	onRun                func(command string) ([]byte, error, bool)
 }
 
 // unwrapRemoteShell strips the POSIX `exec /bin/sh -c '...'` wrapper that
@@ -78,6 +81,14 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	defer server.mu.Unlock()
 	command = unwrapRemoteShell(command)
 	server.commands = append(server.commands, command)
+	if server.onRun != nil {
+		if out, err, handled := server.onRun(command); handled {
+			return out, err
+		}
+	}
+	if strings.Contains(command, "docker context ls") && server.contexts != "" {
+		return []byte(server.contexts), nil
+	}
 	switch {
 	case strings.HasPrefix(command, "# motty-process-ports\n"):
 		return []byte("2211 443\n2211 80\n2211 443\n0 22\n1 0\n3000 443\n"), nil
@@ -1076,12 +1087,12 @@ func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
 // again. Refresh and auto refresh are the ways to read it again.
 func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
 	state, server, _ := openRemoteContainersDialog(t)
-	containers := server.ranPart("docker ps")
+	containers := server.ranPart("{{.Names}}")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	images := server.ranPart("docker images")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("docker ps") != containers {
+	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("{{.Names}}") != containers {
 		t.Fatalf("containers were read again: loading=%v rows=%d commands=%q", state.remote.loading, len(state.remote.rows), server.commands)
 	}
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)

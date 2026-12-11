@@ -60,7 +60,9 @@ func (state *State) hostGroupMoveBesideAllowed(source, target int) bool {
 		return false
 	}
 	src, tgt := state.hostGroups[source], state.hostGroups[target]
-	if src.Name == "" || tgt.Name == "" || src.Pinned != tgt.Pinned {
+	// The unnamed 「主机」 bucket itself cannot be dragged, but a named group may be
+	// ordered before or after it, so it takes a drop beside it.
+	if src.Name == "" || src.Pinned != tgt.Pinned {
 		return false
 	}
 	parent := hostGroupParent(tgt.Name)
@@ -107,7 +109,7 @@ func (state *State) orderHostGroupBeside(path, target string, after bool) {
 	parent, pinned := hostGroupParent(target), state.hostGroups[targetIndex].Pinned
 	siblings := make([]int, 0, len(state.hostGroups))
 	for index, group := range state.hostGroups {
-		if group.Name != "" && hostGroupParent(group.Name) == parent && group.Pinned == pinned {
+		if hostGroupParent(group.Name) == parent && group.Pinned == pinned {
 			siblings = append(siblings, index)
 		}
 	}
@@ -218,7 +220,7 @@ func (state *State) hostGroupOrderNeighbor(path string, step int) int {
 	group := state.hostGroups[index]
 	for candidate := index + step; candidate >= 0 && candidate < len(state.hostGroups); candidate += step {
 		sibling := state.hostGroups[candidate]
-		if sibling.Name != "" && hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
+		if hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
 			return candidate
 		}
 	}
@@ -235,7 +237,7 @@ func (state *State) reorderHostGroup(path string, step int) {
 	order := 1
 	for at := range state.hostGroups {
 		sibling := &state.hostGroups[at]
-		if sibling.Name != "" && hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
+		if hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
 			sibling.Order = order
 			order++
 		}
@@ -260,9 +262,6 @@ func orderedHostGroupLess(collator *collation.Collator, left, right string, grou
 				rp = rpath[:len(rpath)-len(rrest)-1]
 			}
 			lg, rg := groups[lp], groups[rp]
-			if lp == "" || rp == "" {
-				return lp == ""
-			}
 			if lg.Pinned != rg.Pinned {
 				return lg.Pinned
 			}

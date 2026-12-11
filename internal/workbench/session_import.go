@@ -31,6 +31,7 @@ var (
 	hitImportSessions        = tree.ID(sessionImportHits, "import-sessions")
 	hitImportPuTTY           = tree.ID(sessionImportHits, "import-pu-tty")
 	hitImportXshell          = tree.ID(sessionImportHits, "import-xshell")
+	hitImportXshellFolder    = tree.ID(sessionImportHits, "import-xshell-folder")
 	hitImportMobaXterm       = tree.ID(sessionImportHits, "import-moba-xterm")
 	hitMobaChooseUTF8        = tree.ID(sessionImportHits, "moba-choose-utf8")
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
@@ -115,6 +116,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.PuTTY)
 	case hitImportXshell:
 		state.importSessions(sessionimport.Xshell)
+	case hitImportXshellFolder:
+		state.importXshellSessionsFolder()
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
@@ -149,6 +152,14 @@ func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
 }
 
+// importXshellSessionsFolder asks for the folder that holds an Xshell session
+// tree. Its subfolders become groups, which picking the .xsh files inside would
+// lose; the plain file picker stays available for a single .xsh or .xts export.
+func (state *State) importXshellSessionsFolder() {
+	state.modal = modalNone
+	state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
+}
+
 func (state *State) importSessionsWithOptions(client sessionimport.Client, options sessionimport.ParseOptions) {
 	m := state.messages.Tools
 	state.modal = modalNone
@@ -168,7 +179,7 @@ func (state *State) importSessionsWithOptions(client sessionimport.Client, optio
 		state.showActionFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
-	state.readSessionImport(client, paths, options)
+	state.readSessionImport(client, paths, options, false)
 }
 
 // importClientUsesFolder reports whether a client keeps its sessions in a
@@ -196,10 +207,10 @@ func (state *State) importSessionFolder(client sessionimport.Client, options ses
 		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
-	state.readSessionImport(client, []string{folder}, options)
+	state.readSessionImport(client, []string{folder}, options, true)
 }
 
-func (state *State) readSessionImport(client sessionimport.Client, paths []string, options sessionimport.ParseOptions) {
+func (state *State) readSessionImport(client sessionimport.Client, paths []string, options sessionimport.ParseOptions, folder bool) {
 	m := state.messages.Tools
 	result, err := sessionimport.ParseWithOptions(client, paths, options)
 	if errors.Is(err, sessionimport.ErrAmbiguousMobaEncoding) {
@@ -212,7 +223,7 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 		// Bytes that read as both encodings are only a question for the person
 		// when the imported sessions differ; a bookmark named "Café" is not.
 		if utf8Err == nil && gbErr == nil && slices.Equal(utf8.Entries, gb.Entries) {
-			state.readSessionImport(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaUTF8})
+			state.readSessionImport(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaUTF8}, false)
 			return
 		}
 		prompt := mobaEncodingPrompt{paths: append([]string(nil), paths...)}
@@ -228,7 +239,7 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 	}
 	if err != nil {
 		fallback := fmt.Sprintf(state.messages.ActionFeedback.ImportSessionsFailedFmt, importClientName(client))
-		if importClientUsesFolder(client) {
+		if folder {
 			fallback = fmt.Sprintf(state.messages.ActionFeedback.ImportFolderFailedFmt, importClientName(client))
 		}
 		state.showFileReadFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, fallback)
@@ -357,7 +368,7 @@ func (state *State) clickMobaEncoding(id gfx.ID) {
 		if id == hitMobaChooseGB18030 {
 			encoding = sessionimport.MobaGB18030
 		}
-		state.readSessionImport(sessionimport.MobaXterm, paths, sessionimport.ParseOptions{MobaEncoding: encoding})
+		state.readSessionImport(sessionimport.MobaXterm, paths, sessionimport.ParseOptions{MobaEncoding: encoding}, false)
 	}
 }
 
@@ -376,6 +387,7 @@ func (state *State) declareImportSessions(c ui.C) {
 	}{
 		{hitImportPuTTY, "PuTTY"},
 		{hitImportXshell, "Xshell"},
+		{hitImportXshellFolder, fmt.Sprintf(m.ImportFolderEntryFmt, "Xshell")},
 		{hitImportMobaXterm, "MobaXterm"},
 		{hitImportWindTerm, "WindTerm"},
 		{hitImportElecterm, "Electerm"},
@@ -821,6 +833,7 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 	default:
 		host.Protocol = protocolTelnet
 	}
+	host.applyNewHostDefaults()
 	host.normalizeEndpoint()
 	host.finish()
 	if state.hostIndexSameName(host) >= 0 || planHasSameHost(*plan, host) {

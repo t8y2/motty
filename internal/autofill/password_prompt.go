@@ -8,7 +8,11 @@ import "regexp"
 const (
 	SudoPromptPattern = `(?i)^\[sudo(?::[^\]]*)?\][^\n]*(?:password|密码|密碼)[^\n]*[:：]\s*$`
 	SuPromptPattern   = `(?i)^(?:password|密码|密碼|口令)\s*[:：]\s*$`
-	SSHPromptPattern  = `(?i)^([^\s@]+)@[^\s']+'s password\s*[:：]\s*$`
+	// SSHPromptPattern matches both forms ssh prints before asking for an account
+	// password: the usual "user@host's password:" and the parenthesised
+	// "(user@host) Password:" form seen from OpenSSH 8.6p1 onward. The first
+	// group names the user in the first form, the second group in the second.
+	SSHPromptPattern = `(?i)^(?:([^\s@]+)@[^\s']+'s password|\(([^\s@)]+)@[^\s)@]+\)\s*(?:password|密码|密碼))\s*[:：]\s*$`
 )
 
 var (
@@ -21,7 +25,10 @@ var (
 // su need not be switching to root, and a nested SSH need not use the outer user.
 func PasswordPromptUser(line string) string {
 	if match := sshPromptUser.FindStringSubmatch(line); match != nil {
-		return match[1]
+		if match[1] != "" {
+			return match[1]
+		}
+		return match[2]
 	}
 	if match := sudoPromptUser.FindStringSubmatch(line); match != nil {
 		if match[1] != "" {

@@ -59,7 +59,7 @@ var (
 		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
-		"output_log_timestamp",
+		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
@@ -73,7 +73,7 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
-		"ssh_browser",
+		"ssh_browser", "connection_debug_log",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",

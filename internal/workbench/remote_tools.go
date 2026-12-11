@@ -9,11 +9,12 @@ import (
 	"sync"
 	"time"
 
+	"motty/internal/remotetools"
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/remotetools"
-	"motty/internal/sshconn"
 )
 
 // Remote tools: the server's processes and Docker containers in one dialog.
@@ -55,6 +56,7 @@ var (
 	hitRemoteClearSelection     = tree.ID(remoteToolsHits, "remote-clear-selection")
 	hitRemoteCreate             = tree.ID(remoteToolsHits, "remote-create")
 	hitRemoteRefresh            = tree.ID(remoteToolsHits, "remote-refresh")
+	hitRemoteDockerContext      = tree.ID(remoteToolsHits, "remote-docker-context")
 	hitRemoteSudo               = tree.ID(remoteToolsHits, "remote-sudo")
 	hitRemoteAutoToggle         = tree.ID(remoteToolsHits, "remote-auto-toggle")
 	hitRemoteClose              = tree.ID(remoteToolsHits, "remote-close")
@@ -354,6 +356,7 @@ type remoteRow struct {
 	service       string  // compose service name for child badge
 	shortID       string  // short 8-char container ID for inline display
 	dangling      bool    // untagged <none>:<none> image
+	inUse         bool    // a container uses this image
 	containerName string  // owning container name for process scope badge
 	cpuPercent    float64 // numeric CPU% for warning highlight
 	memberCount   int     // compose group total member count
@@ -376,6 +379,10 @@ type remoteToolsView struct {
 	hasContainerEngine     bool
 	runtime                remotetools.Runtime
 	runtimeKnown           bool
+	dockerContexts         []remotetools.DockerContext
+	dockerContextsLoaded   bool
+	dockerContext          string
+	dockerContextMenuOpen  bool
 	containers             []remotetools.Container
 	containerUsage         map[string]remotetools.ContainerUsage
 	containerUsageError    string
@@ -410,14 +417,17 @@ type remoteToolsView struct {
 	autoHandlers    ui.Handlers
 	// The table is a page List: one ListState per tab keeps each tab's choice
 	// and scroll, and rowDecl declares a visible row. They are made once.
-	lists        [6]ui.ListState
-	rowDecl      func(ui.ListRow)
-	rowMenu      func(*ui.MenuItems)
-	headerDraw   func(*ui.DrawContext)
-	borderDraw   func(*ui.DrawContext)
-	rowCellsDraw func(*ui.DrawContext)
-	rowDrawRows  []int
-	rowDrawCur   int
+	lists      [6]ui.ListState
+	rowDecl    func(ui.ListRow)
+	rowMenu    func(*ui.MenuItems)
+	headerDraw func(*ui.DrawContext)
+	borderDraw func(*ui.DrawContext)
+	// rowDraws holds one cells painter per row index, made the first time the
+	// row shows and kept, so painting an unchanged table allocates nothing.
+	// rebuildRemoteRows keeps as many as the rows it builds, and never fewer
+	// than remoteRowDrawsKept, so their number is bounded by the longest list
+	// that is still showing.
+	rowDraws []func(*ui.DrawContext)
 	// emptyDraw and loadingDraw paint the placeholders the old table control
 	// painted: components.Empty and the centered spinner over its label.
 	emptyDraw   func(*ui.DrawContext)
@@ -997,6 +1007,10 @@ func (state *State) removeSelectedResource() {
 		view.status, view.failed = m.RemoteNeedSelection, true
 		return
 	}
+	if resource.InUse {
+		view.status, view.failed = m.RemoteImageInUseRemove, true
+		return
+	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
 	switch kind {
 	case remotetools.Volumes:
@@ -1053,6 +1067,70 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 	return remotetools.Container{}, false
 }
 
+func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	if state.remote.mode == remoteModeContainers {
+		runner = remotetools.ForContext(runner, state.remote.dockerContext)
+	}
+	return runner
+}
+
+func (state *State) activeDockerContext() string {
+	view := &state.remote
+	if view.dockerContext != "" {
+		return view.dockerContext
+	}
+	for _, ctx := range view.dockerContexts {
+		if ctx.Current {
+			return ctx.Name
+		}
+	}
+	if len(view.dockerContexts) > 0 {
+		return view.dockerContexts[0].Name
+	}
+	return ""
+}
+
+func (state *State) selectDockerContext(name string) {
+	view := &state.remote
+	if !remotetools.ValidContextName(name) || view.dockerContext == name {
+		return
+	}
+	view.dockerContext = name
+	view.dockerContextMenuOpen = false
+	state.closeRemoteContainerDetails()
+	state.closeRemoteDiskUsage()
+	state.closeRemoteComposeConfig()
+	state.closeRemoteImageHistory()
+	view.selected = ""
+	clear(view.checkedKeys)
+	view.rows = nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resources = nil, nil, nil, nil, nil
+	view.containerUsage, view.containerUsageError = nil, ""
+	view.netRate = nil
+	view.processesTruncated, view.commandsTruncated = false, false
+	view.resetScroll = true
+	view.noDocker, view.needsPrivilege, view.commandRefused = false, false, false
+	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
+	view.prevUsage, view.prevUsageAt = nil, time.Time{}
+	for tab := range view.tabCache {
+		if remoteTab(tab) != remoteProcesses {
+			view.tabCache[tab] = remoteTabCache{}
+		}
+	}
+	state.refreshRemoteTools()
+}
+
+func (state *State) declareRemoteDockerContextMenu(menu *ui.MenuItems) {
+	active := state.activeDockerContext()
+	for _, ctx := range state.remote.dockerContexts {
+		item := ctx
+		if menu.Item(item.Name).Chosen(item.Name == active).Clicked() {
+			state.selectDockerContext(item.Name)
+		}
+	}
+}
+
 // refreshRemoteTools reads the current tab again, off the window thread.
 func (state *State) refreshRemoteTools() {
 	view := &state.remote
@@ -1070,8 +1148,13 @@ func (state *State) refreshRemoteTools() {
 	serial, tab, key, sourceID := view.serial, view.tab, view.sort, session.ID
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
+	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	baseRunner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForContext(baseRunner, view.dockerContext)
+	if view.mode != remoteModeContainers {
+		runner = baseRunner
+	}
 	go func() {
 		timeout := remoteTimeout
 		if unprobedGateway && !hadSnapshot {
@@ -1080,19 +1163,22 @@ func (state *State) refreshRemoteTools() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), timeout)
 		defer cancel()
 		var (
-			procs         []remotetools.Process
-			hasEngine     bool
-			runtime       remotetools.Runtime
-			runtimeKnown  bool
-			probeFailed   bool
-			snapshot      remotetools.ProcessSnapshot
-			containers    []remotetools.Container
-			compose       []remotetools.ComposeProject
-			composeGroups []remotetools.ComposeGroup
-			resources     []remotetools.Resource
-			usages        []remotetools.ContainerUsage
-			usageErr      error
-			err           error
+			procs           []remotetools.Process
+			hasEngine       bool
+			runtime         remotetools.Runtime
+			runtimeKnown    bool
+			probeFailed     bool
+			snapshot        remotetools.ProcessSnapshot
+			containers      []remotetools.Container
+			compose         []remotetools.ComposeProject
+			composeGroups   []remotetools.ComposeGroup
+			resources       []remotetools.Resource
+			usages          []remotetools.ContainerUsage
+			contexts        []remotetools.DockerContext
+			contextsChecked bool
+			contextsOK      bool
+			usageErr        error
+			err             error
 		)
 		// A read that runs several container commands resolves the engine once.
 		if tab.bindsEngine() {
@@ -1104,6 +1190,18 @@ func (state *State) refreshRemoteTools() {
 			}
 		}
 		if err == nil {
+			var contextsWG sync.WaitGroup
+			if loadContexts && (!runtimeKnown || runtime != remotetools.RuntimePodman) {
+				contextsWG.Add(1)
+				go func() {
+					defer contextsWG.Done()
+					if list, ctxErr := remotetools.Contexts(ctx, baseRunner); ctxErr == nil {
+						contexts = list
+						contextsOK = true
+					}
+					contextsChecked = true
+				}()
+			}
 			if kind, isResource := tab.kind(); isResource {
 				resources, err = remotetools.Resources(ctx, runner, kind)
 			} else if tab == remoteCompose {
@@ -1170,6 +1268,7 @@ func (state *State) refreshRemoteTools() {
 				}()
 				waiting.Wait()
 			}
+			contextsWG.Wait()
 		}
 		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
 			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
@@ -1183,6 +1282,27 @@ func (state *State) refreshRemoteTools() {
 			view := &state.remote
 			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
 				return
+			}
+			if contextsChecked {
+				view.dockerContextsLoaded = true
+			}
+			if contextsOK {
+				view.dockerContexts = contexts
+				if view.dockerContext != "" {
+					found := false
+					for _, c := range contexts {
+						if c.Name == view.dockerContext {
+							found = true
+							break
+						}
+					}
+					if !found {
+						view.dockerContext = ""
+					}
+				}
+				if view.dockerContext == "" {
+					view.dockerContext = state.activeDockerContext()
+				}
 			}
 			view.loading = false
 			view.commandRefused = errors.Is(err, sshconn.ErrCommandRefused)
@@ -1264,7 +1384,7 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -1531,8 +1651,9 @@ func (state *State) runContainerTerminalAction(
 	}
 	view.serial++
 	serial, sourceID := view.serial, session.ID
+	dockerContext := view.dockerContext
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -1542,6 +1663,9 @@ func (state *State) runContainerTerminalAction(
 		runner, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		if err == nil {
 			command, err = build(ctx, runner, runtime)
+			if err == nil {
+				command = remotetools.CommandWithContext(runtime, command, dockerContext)
+			}
 		}
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
@@ -1569,10 +1693,22 @@ func (state *State) runContainerTerminalAction(
 	}()
 }
 
+// remoteRowDrawsKept is how many row painters stay however few rows show.
+const remoteRowDrawsKept = 1024
+
 func (state *State) rebuildRemoteRows() {
 	view := &state.remote
 	view.rows = view.rows[:0]
 	query := strings.ToLower(strings.TrimSpace(view.searches[view.tab].queryEditor().String()))
+	defer func() {
+		// A long list shown once must not keep a painter per row afterwards.
+		// A short one keeps a floor of them, so a search or a tab switch that
+		// shortens the list for a moment makes few of them again.
+		if keep := max(len(view.rows), remoteRowDrawsKept); len(view.rowDraws) > keep {
+			clear(view.rowDraws[keep:])
+			view.rowDraws = view.rowDraws[:keep]
+		}
+	}()
 	if view.tab == remoteProcesses {
 		for _, process := range view.procs {
 			if view.processScope == processScopeHost && process.ContainerName != "" {
@@ -1696,8 +1832,20 @@ func (state *State) rebuildRemoteRows() {
 			if view.tab == remoteImages && view.imageFilter == imageFilterDangling && !resource.Dangling {
 				continue
 			}
-			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling}
-			copy(row.cells[:], resource.Cells)
+			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling, inUse: resource.InUse}
+			if view.tab == remoteImages {
+				// The usage cell the listing does not carry comes after the
+				// age. Its text is the badge's label, so search and assistive
+				// reading see the state.
+				copy(row.cells[:], resource.Cells)
+				if resource.InUse {
+					row.cells[4] = state.messages.Tools.RemoteColInUse
+				} else {
+					row.cells[4] = state.messages.Tools.RemoteUnused
+				}
+			} else {
+				copy(row.cells[:], resource.Cells)
+			}
 			view.rows = append(view.rows, row)
 		}
 		state.filterRemoteRows()
@@ -1876,7 +2024,13 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 				add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
 				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 			default:
-				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+				removeDisabled := false
+				if view.tab == remoteImages {
+					for _, resource := range state.checkedResources() {
+						removeDisabled = removeDisabled || resource.InUse
+					}
+				}
+				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive, Disabled: removeDisabled})
 			}
 			for i := 1; i < count; i++ {
 				actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
@@ -1922,7 +2076,13 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		} else {
 			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonOutline})
 		}
-		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+		removeDisabled := false
+		if view.tab == remoteImages {
+			if resource, ok := state.selectedResource(); ok {
+				removeDisabled = resource.InUse
+			}
+		}
+		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive, Disabled: removeDisabled})
 	} else if view.tab == remoteContainers {
 		container, selected := state.selectedContainer()
 		add(components.ButtonAction{ID: hitRemoteContainerDetails, Label: m.RemoteContainerDetails, Variant: components.ButtonOutline, Disabled: !selected})

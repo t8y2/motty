@@ -413,3 +413,28 @@ func TestBackslashesKeepWindowsPaths(t *testing.T) {
 		}
 	}
 }
+
+// OpenSSH starts a comment only where a word would start (argv_split), so a #
+// inside a value, such as a user or a Windows path, is part of the value.
+func TestHashInsideAValueIsNotAComment(t *testing.T) {
+	for _, test := range []struct{ line, user, identityFile string }{
+		{line: `User ops#2`, user: "ops#2"},
+		{line: `User "ops"#2`, user: "ops#2"},
+		{line: `User ops\ #2`, user: "ops #2"},
+		{line: `User ops # note`, user: "ops"},
+		{line: "User ops\t#note", user: "ops"},
+		{line: `IdentityFile C:\Users\dev#1\.ssh\id_ed25519`, identityFile: `C:\Users\dev#1\.ssh\id_ed25519`},
+	} {
+		path := filepath.Join(t.TempDir(), "config")
+		if err := os.WriteFile(path, []byte("Host box\n    "+test.line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := ParseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Hosts) != 1 || result.Hosts[0].User != test.user || result.Hosts[0].IdentityFile != test.identityFile {
+			t.Errorf("%s read as %+v, want user %q identity file %q", test.line, result.Hosts, test.user, test.identityFile)
+		}
+	}
+}

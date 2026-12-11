@@ -136,7 +136,6 @@ type sftpFolder struct {
 	// window's. Made when the menu first opens.
 	menuWindow    *sftpWindow
 	sortOrder     sftpWindowSort
-	sortChosen    bool
 	localCoverage localListingCoverage
 	coverageLabel string // bounded scope, formatted when a listing/filter changes
 	coverageText  string // full semantic warning, independent of ordinary feedback
@@ -765,14 +764,9 @@ func (state *State) clickSFTP(id gfx.ID) {
 }
 
 func (state *State) toggleSFTPSidebarSort(folder *sftpFolder, column int) {
-	if folder.sortChosen {
-		folder.sortOrder.toggle(column)
-	} else {
-		folder.sortOrder = sftpWindowSort{column: column}
-		folder.sortChosen = true
-	}
+	folder.sortOrder.toggle(column)
 	folder.sortRows(folder.sortOrder)
-	folder.scrollOffset = float32(folder.first) * sftpRowHeight
+	folder.resetSFTPListToTop()
 }
 
 func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
@@ -1606,15 +1600,7 @@ func seedKnownSFTPLinks(view *sftpView, directory string, entries []sftpclient.E
 		return entries
 	}
 	if dirChanged {
-		slices.SortFunc(seeded, func(left, right sftpclient.Entry) int {
-			if left.IsDir() != right.IsDir() {
-				if left.IsDir() {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(left.Name, right.Name)
-		})
+		sftpclient.SortEntries(seeded)
 	}
 	return seeded
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/buttongroup"
 	"motty/internal/filecontent"
 )
 
@@ -61,10 +62,13 @@ type fileDocumentUI struct {
 	compareView func(ui.C)
 	// contentBox and compare keep the room the page laid out for the editor, the
 	// image and the diff; what those paint by hand goes into them.
-	contentBox ui.Box
-	code       components.CodeEditor
-	diff       components.CodeDiff
-	input      app.TextInput
+	contentBox    ui.Box
+	sourceBox     ui.Box
+	markdownBox   ui.Box
+	markdownModes buttongroup.Group
+	code          components.CodeEditor
+	diff          components.CodeDiff
+	input         app.TextInput
 	// encodingChoice is the encoding select's value, empty for Automatic. It is
 	// copied from the document's format as the page declares the control and
 	// written back by it when the user picks another.
@@ -119,6 +123,13 @@ func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
 		d.ui.imageGeometry = components.PaintImageView(canvas, theme, d.ui.contentBox.Rect(), components.ImageViewOptions{
 			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
 		})
+	} else if d.hasMarkdownView() {
+		mode := d.effectiveMarkdownMode(d.ui.size.Width - 24)
+		if mode != fileMarkdownPreview && d.ui.sourceBox.Valid() {
+			d.ui.editorBounds = d.ui.sourceBox.Rect()
+			d.paintCodeEditor(canvas, theme, d.ui.sourceBox.Rect())
+		}
+		d.finishMarkdownPaint(canvas)
 	} else {
 		d.ui.editorBounds = d.ui.contentBox.Rect()
 		d.paintCodeEditor(canvas, theme, d.ui.contentBox.Rect())
@@ -145,6 +156,8 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 	bounds := c.Bounds()
 	shared := d.owner.fileWindows.painting
 	d.ui.saveMenuTrigger, d.ui.saveMenuDeclared = ui.Box{}, false
+	d.ui.sourceBox, d.ui.markdownBox = ui.Box{}, ui.Box{}
+	contentWidth := max(0, bounds.Width-24)
 	ui.Column(c).Fill().Children(func() {
 		declareWindowTitlebar(c, d.owner.pal, d.name, d.source)
 		ui.Column(c).Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
@@ -158,12 +171,17 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 			}
 			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
 				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
-				d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+				if d.hasMarkdownView() {
+					d.declareMarkdownContent(c, d.effectiveMarkdownMode(contentWidth))
+				} else {
+					d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+				}
 			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(c, bounds)
 				}
+				d.declareMarkdownModeSwitch(c)
 				d.declareFooterProgress(c)
 				status := d.footerStatus()
 				statusColor := theme.MutedForeground
@@ -178,7 +196,8 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 					d.pageButton(c, "zoom-out", hitDocumentZoomOut, "−").Small().Outline()
 					d.pageButton(c, "zoom-in", hitDocumentZoomIn, "+").Small().Outline()
 				}
-				if d.image == nil && d.ready {
+				markdownMode := d.effectiveMarkdownMode(contentWidth)
+				if d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview) {
 					if d.canFormatConfig() {
 						d.pageButton(c, "format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
 					}
@@ -478,6 +497,15 @@ func (d *fileDocument) footerStatus() string {
 	if status == m.Ready {
 		status = ""
 	}
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		if d.dirty() && !d.busy {
+			status = m.Dirty
+		}
+		if status == "" {
+			return m.Preview
+		}
+		return m.Preview + " · " + status
+	}
 	if d.dirty() && !d.busy {
 		status = m.Dirty
 	}
@@ -625,6 +653,9 @@ func (d *fileDocument) click(id gfx.ID) {
 		return
 	}
 	if d.clickCode(id) {
+		return
+	}
+	if d.clickMarkdown(id) {
 		return
 	}
 	switch {
@@ -924,6 +955,9 @@ func (d *fileDocument) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		return d.noteWindowShortcut(event)
 	}
 
+	if result, ok := d.markdownShortcut(event); ok {
+		return result
+	}
 	if result, ok := d.clipboardShortcut(event, false); ok {
 		return result
 	}
@@ -1006,6 +1040,8 @@ func (d *fileDocument) scroll(event gfx.ScrollEvent) gfx.EventResult {
 			d.ui.pan.X = max(-x, min(x, d.ui.pan.X))
 			d.ui.pan.Y = max(-y, min(y, d.ui.pan.Y))
 		}
+	} else if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		return d.markdownScroll(event)
 	} else {
 		return d.ui.code.Scroll(event)
 	}
@@ -1024,6 +1060,12 @@ func (d *fileDocument) pointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 
 	if d.confirm != "" {
+		return gfx.EventResult{}
+	}
+	if result, handled := d.markdownScrollbarPointer(event); handled {
+		return result
+	}
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
 		return gfx.EventResult{}
 	}
 	return d.ui.code.Pointer(event)
@@ -1055,6 +1097,9 @@ func (s *State) codeColors() [components.MarkdownCodeClasses]gfx.Color {
 
 func documentLanguage(name string) string {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+	if ext == "md" || ext == "markdown" {
+		return "markdown"
+	}
 	if strings.EqualFold(name, "Dockerfile") {
 		return "sh"
 	}

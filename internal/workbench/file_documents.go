@@ -108,6 +108,7 @@ type fileDocument struct {
 	origin                  *sftpWindow
 	view                    *sftpView
 	ui                      fileDocumentUI
+	markdown                fileMarkdownState
 	comparison              fileComparison
 }
 
@@ -345,6 +346,7 @@ func (d *fileDocument) fileProblem(err error) string {
 }
 
 func (d *fileDocument) setText(decoded filecontent.Text, err error) {
+	d.resetMarkdown()
 	d.busy = false
 	d.problem = ""
 	d.ready = err == nil
@@ -627,6 +629,9 @@ func (d *fileDocument) dispose() {
 	}
 
 	d.closeCanceled = nil
+	d.markdown.selection.EndDrag()
+	d.markdown.scrollDragging = false
+	d.markdown.scrollHovered = false
 	d.stopComparison()
 	if d.worker != nil {
 		d.worker.Close()

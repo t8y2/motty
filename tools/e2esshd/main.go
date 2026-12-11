@@ -600,7 +600,7 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				log.Printf("sftp subsystem closed")
 				return
 			}
-			server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(sftpRoot))
+			server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(bastionSFTPRoot(sftpRoot, bastion)))
 			if err != nil {
 				sftpSessionDone()
 				return
@@ -678,6 +678,31 @@ func prepareFixture() (fixture, error) {
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(sftpRoot, name), []byte(content), 0o644); err != nil {
 			return fail(err)
+		}
+	}
+	// E2E_BASTION_SFTP=1 gives the bastion's own file system and each asset its
+	// own directory, so a client that opens SFTP behind the user's back on a
+	// second connection lands in the bastion's directory instead of the asset's
+	// (see bastionSFTPRoot).
+	if os.Getenv("E2E_BASTION_SFTP") == "1" {
+		bastionFiles := map[string]string{
+			filepath.Join("bastion", "bastion-only.txt"): "this is the bastion's own file system\n",
+		}
+		for _, asset := range strings.Split(os.Getenv("E2E_BASTION_ASSETS"), ",") {
+			asset = strings.TrimSpace(asset)
+			if asset == "" {
+				continue
+			}
+			bastionFiles[filepath.Join(asset, asset+"-only.txt")] = "this is asset " + asset + "\n"
+		}
+		for name, content := range bastionFiles {
+			target := filepath.Join(sftpRoot, name)
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return fail(err)
+			}
+			if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	// A document window's preview bound only shows on a file larger than it, so

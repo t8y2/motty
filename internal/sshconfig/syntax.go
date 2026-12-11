@@ -71,8 +71,11 @@ func splitFields(line string) ([]string, error) {
 			quote = character
 			started = true
 		case '#':
-			flush()
-			return fields, nil
+			// As in OpenSSH, only a # that starts a word starts a comment.
+			if !started {
+				return fields, nil
+			}
+			current.WriteByte(character)
 		case ' ', '\t', '\r', '\n':
 			flush()
 		default:

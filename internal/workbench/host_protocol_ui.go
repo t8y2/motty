@@ -29,6 +29,7 @@ var (
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
+	hitDialogStandardFallback     = tree.ID(hostProtocolUiHits, "dialog-standard-fallback")
 	hitDialogTLSOnlyHelp          = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
 	hitDialogLegacyTLS            = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
 	hitDialogLegacyTLSHelp        = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
@@ -579,7 +580,7 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 	label := state.messages.Tools.PortsPicker
 	parent.Children(func() {
 		ui.FormField(c, &form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.portsBox = ui.Select(c, &form.portChoice, form.portChoices, func(device string) string { return device }).
+			form.portsBox = ui.Select(c, &form.portChoice, form.portChoices, editor.portLabel).
 				Label(label).Placeholder("…").Small()
 			if form.portsBox.Changed() {
 				editor.address = text.Editor{}
@@ -588,6 +589,18 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 			}
 		})
 	})
+}
+
+// portLabel names a detected port in the picker: its device and, when the
+// system knows one, the device's name, the same pair Port.Label joins. A device
+// that is not in the list (typed by hand) is shown as it was typed.
+func (editor *hostEditor) portLabel(device string) string {
+	for _, port := range editor.ports {
+		if port.Device == device {
+			return port.Label()
+		}
+	}
+	return device
 }
 
 // declareHostADBDevicesSelect declares the devices found by the last explicit
@@ -713,10 +726,18 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
 			editor.tlsOnly = false
+			editor.standardFallback = false
 		}
 	case id == hitDialogTLSOnly:
 		editor.tlsOnly = !editor.tlsOnly
 		if editor.tlsOnly {
+			editor.standardSecurity = false
+			editor.standardFallback = false
+		}
+	case id == hitDialogStandardFallback:
+		editor.standardFallback = !editor.standardFallback
+		if editor.standardFallback {
+			editor.tlsOnly = false
 			editor.standardSecurity = false
 		}
 	case id == hitDialogLegacyTLS:
@@ -1291,6 +1312,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			_, b.rawNTLMHelp = state.declareDialogCheckHelp(c, hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
+			state.declareDialogCheck(c, hitDialogStandardFallback, m.StandardFallback, editor.standardFallback, 12, 0)
 			state.declareDialogCheck(c, hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
 		}
 		ui.Slot(c).Height(16)

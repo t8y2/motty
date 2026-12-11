@@ -103,6 +103,35 @@ func TestNetworkRatesHandleCounterResetAndNewInterfaces(t *testing.T) {
 	}
 }
 
+// A mount whose backing device is matched carries read/write throughput worked
+// out from the device's cumulative sectors; a mount with no counters keeps
+// HasIO false so the row shows nothing rather than a made-up zero.
+func TestDiskRatesReportThroughputAndSkipUnknownDevices(t *testing.T) {
+	line := func(mount, read, write, has string) string {
+		return "info\t1\t0\t0\t0\t100\tk\n" +
+			"disk\t1024000\t1\t1023999\t1%\t0\t" + mount + "\t" + read + "\t" + write + "\t" + has + "\n"
+	}
+	before, err := parseDetails([]byte(line("/data", "1000", "3000", "1") + line("/nofs", "0", "0", "0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := parseDetails([]byte(line("/data", "7000", "5000", "1") + line("/nofs", "0", "0", "0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskRates(&after, before, 2)
+	got := make(map[string]Disk, len(after.Disks))
+	for _, d := range after.Disks {
+		got[d.Path] = d
+	}
+	if data := got["/data"]; !data.HasIO || data.ReadBytesPerSecond != 6000*512/2 || data.WriteBytesPerSecond != 2000*512/2 {
+		t.Fatalf("/data io=%+v", data)
+	}
+	if got["/nofs"].HasIO {
+		t.Fatalf("unknown device invented IO: %+v", got["/nofs"])
+	}
+}
+
 type detailRunFunc func(context.Context, string, int) ([]byte, error)
 
 func (f detailRunFunc) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {

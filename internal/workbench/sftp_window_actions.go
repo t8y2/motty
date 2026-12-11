@@ -25,6 +25,7 @@ type sftpWindowAction struct {
 type sftpWindowSelection struct {
 	valid        bool
 	count, index int
+	hasDirectory bool
 }
 
 func (w *sftpWindow) selection(local bool) sftpWindowSelection {
@@ -37,11 +38,13 @@ func (w *sftpWindow) selection(local bool) sftpWindowSelection {
 	}
 	if !cache.valid {
 		cache.count, cache.index = 0, -1
+		cache.hasDirectory = false
 		rows := w.folder(local).rows
 		for i := range rows {
 			if rows[i].selected {
 				cache.count++
 				cache.index = i
+				cache.hasDirectory = cache.hasDirectory || rows[i].entry.IsDir()
 			}
 		}
 		cache.valid = true
@@ -87,11 +90,11 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		add(hitSFTPDownload, iconDownload, m.SFTPDownload)
 		add(hitSFTPDownloadHere, iconFileDown, m.Tools.DownloadHere)
 	}
+	if count > 0 && !selection.hasDirectory {
+		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
+	}
 	if count == 1 {
 		entry := folder.rows[selected].entry
-		if !entry.IsDir() {
-			add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
-		}
 		add(hitSFTPRename, iconPencil, m.SFTPRename)
 		if sftpOwnershipAvailable(w.paneSession(local), view) {
 			add(hitSFTPChown, iconWrench, m.SFTPOwnership)

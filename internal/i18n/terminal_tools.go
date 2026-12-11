@@ -258,6 +258,7 @@ type ToolsMessages struct {
 	ZoomReset                  string
 	StatusFontSizeFmt          string
 	PaddingRow                 string
+	TerminalBottomRows         string
 	PaddingCompact             string
 	PaddingNormal              string
 	PaddingRoomy               string
@@ -452,6 +453,7 @@ type ToolsMessages struct {
 	ImportPickerFmt              string // the client's name
 	ImportFolderPickerFmt        string // the client's name; it keeps sessions in a folder
 	ImportConfigFolderPickerFmt  string // the client's name; it keeps its data in a folder
+	ImportFolderEntryFmt         string // a client's sessions folder, as the chooser's second entry for it
 	ImportCanceled               string
 	ImportFailedFmt              string
 	ImportSummaryFmt             string // hosts, client, duplicates
@@ -1047,6 +1049,8 @@ type ToolsMessages struct {
 	RemoteTabVolumes                string
 	RemoteTabNetworks               string
 	RemoteTabCompose                string
+	RemoteDockerContext             string
+	RemoteDockerContextFmt          string
 	RemoteColConfig                 string
 	RemoteEmptyCompose              string
 	RemoteConfirmDownTitle          string
@@ -1059,6 +1063,10 @@ type ToolsMessages struct {
 	RemoteReniceHigher              string
 	RemoteReniceDoneFmt             string
 	RemoteColSize                   string
+	RemoteColInUse                  string
+	RemoteColUsage                  string
+	RemoteUnused                    string
+	RemoteImageInUseRemove          string
 	RemoteColCreated                string
 	RemoteColSubnet                 string
 	RemoteColDriver                 string
@@ -1317,6 +1325,7 @@ type ToolsMessages struct {
 	ExtEditConflictTitle              string
 	ExtEditConflictDescriptionFmt     string
 	ExtEditReplace                    string
+	ExtEditReplaceBusy                string
 	HostViewList                      string
 	HostViewGrid                      string
 	HostViewTree                      string

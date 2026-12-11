@@ -165,12 +165,19 @@ func TestHostTestResultIsHiddenOnceTheFormChanges(t *testing.T) {
 		status.Err = sshconn.ErrAuthFailed
 	})
 	state.Wake()
-	if _, texts := paintedTexts(state); !contains(texts, state.messages.ConnAuthFailed) {
+	// The result wraps to the dialog's width, so its lines are read together:
+	// where the line breaks depends on the platform's font.
+	shown := func() bool {
+		_, texts := paintedTexts(state)
+		return strings.Contains(strings.Join(texts, " "), state.messages.ConnAuthFailed)
+	}
+	if !shown() {
+		_, texts := paintedTexts(state)
 		t.Fatalf("the failure was not painted: %q", texts)
 	}
 
 	typeInto(state, hitDialogAddress, "x")
-	if _, texts := paintedTexts(state); contains(texts, state.messages.ConnAuthFailed) {
+	if shown() {
 		t.Fatal("a result for the old address is still shown")
 	}
 }

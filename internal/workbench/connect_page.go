@@ -17,6 +17,10 @@ import (
 // suites for the host and dials again.
 var hitConnLegacyTLS = tree.ID(connHits, "conn-legacy-tls")
 
+// hitConnStandardSecurity is the failure page's action that allows Standard
+// RDP Security for a host whose server offers nothing else, and dials again.
+var hitConnStandardSecurity = tree.ID(connHits, "conn-standard-security")
+
 // A connection goes through four stages. The page shown while it is made keeps
 // one row for each, so the user always sees where it is, what it is waiting
 // for, and, when it fails, which stage that was.
@@ -86,6 +90,37 @@ func (state *State) offersLegacyTLSRetry(session *Session) bool {
 	return session.failed() && session.host.Protocol == protocolRDP &&
 		!session.host.LegacyTLS && !session.host.StandardSecurity &&
 		errors.Is(session.err, rdp.ErrTLSFailed)
+}
+
+// retryWithStandardSecurity lets the failed host fall back to Standard RDP
+// Security and dials it again. The choice is saved with the host, as the
+// Windows client remembers it, but only as a fallback: every connection still
+// asks for TLS and NLA first, so a server that comes to offer them is used
+// with them. A session that fell back shows as not encrypted.
+func (state *State) retryWithStandardSecurity(session *Session) {
+	if !state.offersStandardSecurityRetry(session) {
+		return
+	}
+	if index := state.hostIndex(session.HostID); index >= 0 {
+		previous, updated := state.hosts[index], state.hosts[index]
+		updated.StandardFallback = true
+		state.replaceHost(index, previous, updated)
+		state.save()
+		state.hostDataChanged()
+	} else {
+		session.host.StandardFallback = true
+	}
+	state.reconnect(session)
+}
+
+// offersStandardSecurityRetry reports whether a failed RDP connection failed
+// because the server offers only Standard RDP Security, which the host has not
+// allowed. A host set to TLS only asked for TLS on purpose and is not offered
+// the weaker layer.
+func (state *State) offersStandardSecurityRetry(session *Session) bool {
+	return session.failed() && session.host.Protocol == protocolRDP &&
+		!session.host.StandardSecurity && !session.host.StandardFallback && !session.host.TLSOnly &&
+		errors.Is(session.err, rdp.ErrStandardSecurityOnly)
 }
 
 // stepOf is how row stage looks for a session.
@@ -270,6 +305,8 @@ func (state *State) failureLine(session *Session) string {
 		return m.ConnAgentNoKey
 	case errors.Is(err, sshconn.ErrAuthFailed):
 		return m.ConnAuthFailed
+	case errors.Is(err, rdp.ErrStandardSecurityOnly) && !session.host.TLSOnly:
+		return m.ConnStandardSecurityOnly
 	}
 	// The page and the desktop overlay both say what ended; this is only why,
 	// so it is the error as the system reported it, with no second "failed".
@@ -278,9 +315,10 @@ func (state *State) failureLine(session *Session) string {
 
 // Card metrics, in logical pixels. The width sizes the card for its widest
 // footer: a reconnect's localized countdown beside its four actions, whole in
-// every supported language.
+// every supported language and in the wider interface fonts of Linux as well
+// as macOS'.
 const (
-	cardWidth  = float32(560)
+	cardWidth  = float32(600)
 	cardPad    = float32(28)
 	cardHeader = float32(106)
 	cardFooter = float32(64)
@@ -625,7 +663,10 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 						if session.reconnectPending {
 							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonDefault)
 						} else if failed && state.canReconnect(session) {
-							if state.offersLegacyTLSRetry(session) {
+							if state.offersStandardSecurityRetry(session) {
+								addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonDefault)
+								addButton(hitConnRetry, m.ConnRetry, components.ButtonOutline)
+							} else if state.offersLegacyTLSRetry(session) {
 								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonDefault)
 								addButton(hitConnRetry, m.ConnRetry, components.ButtonOutline)
 							} else {
@@ -957,6 +998,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnLegacyTLS:
 		if state.canReconnect(session) {
 			state.retryWithLegacyTLS(session)
+		}
+	case hitConnStandardSecurity:
+		if state.canReconnect(session) {
+			state.retryWithStandardSecurity(session)
 		}
 	case hitConnForget:
 		state.forgetServerIdentity(session)

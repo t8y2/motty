@@ -65,6 +65,8 @@ type testServer struct {
 	pubKeyAuths []string
 	// interactive, when set, handles keyboard-interactive authentication directly.
 	interactive func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
+	// noneAuth, when set, answers the "none" authentication request.
+	noneAuth func(ssh.ConnMetadata) (*ssh.Permissions, error)
 	// maxAuthTries overrides the server's failed-authentication budget, to
 	// stand in for a server that gives up before every key is offered. Zero
 	// keeps the library's default.
@@ -149,6 +151,9 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 			}
 			return nil, os.ErrPermission
 		}
+	}
+	if server.noneAuth != nil {
+		config.NoClientAuth, config.NoClientAuthCallback = true, server.noneAuth
 	}
 	if server.interactive != nil {
 		config.KeyboardInteractiveCallback = server.interactive

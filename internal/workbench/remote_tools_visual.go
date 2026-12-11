@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 func (state *State) isRemoteChinese() bool {
@@ -399,15 +400,10 @@ func paintRemoteMetricCard(
 	}
 }
 
-// paintRemoteRowCells draws every data column of one visible table row on a
-// single gfx.Canvas pass (0 heap allocations in steady-state paint!).
-func (state *State) paintRemoteRowCells(d *ui.DrawContext) {
+// paintRemoteRowCells draws every data column of table row rowIdx on a single
+// gfx.Canvas pass.
+func (state *State) paintRemoteRowCells(d *ui.DrawContext, rowIdx int) {
 	view := &state.remote
-	if view.rowDrawCur >= len(view.rowDrawRows) {
-		return
-	}
-	rowIdx := view.rowDrawRows[view.rowDrawCur]
-	view.rowDrawCur++
 	if rowIdx < 0 || rowIdx >= len(view.rows) {
 		return
 	}
@@ -668,6 +664,15 @@ func (state *State) paintRemoteSingleCell(
 		case 3: // Created (muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
 			return
+		case 4: // Usage (a badge, so "unused" reads as plainly as "in use")
+			label, fill, fg := m.RemoteUnused, rp.card, rp.muted
+			if record.inUse {
+				label, fill, fg = m.RemoteColInUse, rp.greenSoft, rp.green
+			}
+			paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-20)/2, 20, label,
+				gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
+				fill, gfx.Color{}, gfx.Color{}, false, max(cell.Width-pad*2, 0))
+			return
 		}
 
 	case remoteVolumes, remoteNetworks:
@@ -896,7 +901,22 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar(c ui.C) remoteTab {
 	declareControls := func() {
 		ui.Row(c).Height(34).Grow(1).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer(c)
-			// Global controls right side (1:1 prototype): Disk & Prune, Refresh, Auto-refresh, Sudo.
+			// Global controls right side (1:1 prototype): Context, Disk & Prune, Refresh, Auto-refresh, Sudo.
+			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
+				activeCtx := w.ui.activeDockerContext()
+				ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
+				ctxBtn := ui.ButtonBase(c, ctxTip).Height(30).PadX(9).Gap(5).Radius(7).Outline().Shrink(0).
+					Disabled(view.loading).Tooltip(ctxTip).Hit(hitRemoteDockerContext, ctxTip)
+				ctxBtn.Children(func() {
+					ui.Icon(c, lucideIcons[iconHosts]).Size(13, 13).Color(rp.muted).Shrink(0)
+					ui.Text(c, activeCtx).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
+					ui.Icon(c, lucideIcons[iconChevronDown]).Size(12, 12).Color(rp.muted).Shrink(0)
+				})
+				if ctxBtn.Clicked() {
+					view.dockerContextMenuOpen = !view.dockerContextMenuOpen
+				}
+				ui.Menu(c, ctxBtn, &view.dockerContextMenuOpen, w.ui.declareRemoteDockerContextMenu)
+			}
 			if w.mode == remoteModeContainers {
 				diskDisabled := view.noDocker && view.collectedAt.IsZero()
 				diskBtn := ui.ButtonBase(c, m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).
@@ -1388,7 +1408,11 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 			iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
 			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, disabled)
 			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, disabled)
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			removeLabel := m.RemoteRemove
+			if record.inUse {
+				removeLabel = m.RemoteImageInUseRemove
+			}
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse)
 
 		case remoteVolumes, remoteNetworks:
 			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)

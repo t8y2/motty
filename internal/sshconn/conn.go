@@ -55,6 +55,9 @@ var (
 	ErrAuthFailed       = errors.New("sshconn: authentication failed")
 	ErrDisconnected     = errors.New("sshconn: disconnected")
 	ErrKeepAliveTimeout = errors.New("sshconn: keepalive timed out")
+	// ErrHandshakeTimeout is a server that accepted the TCP connection but did
+	// not finish its version and key exchange within the dial timeout.
+	ErrHandshakeTimeout = errors.New("sshconn: handshake timed out")
 	// ErrTooManyAuthAttempts is the authentication failure of a server that
 	// ended the connection because the client offered too many keys. It is also
 	// ErrAuthFailed, so callers that only distinguish refused credentials keep
@@ -291,6 +294,11 @@ type Config struct {
 	// KnownHostsPath is the app-owned file that remembers trusted keys. It is
 	// created on first use.
 	KnownHostsPath string
+	// TrustTunnelHostKey accepts and saves the host key a server presents
+	// without asking, for a one-shot bastion tunnel on this computer whose
+	// ephemeral endpoint has no stable identity to compare against. It is set
+	// only by the .xsh open path (see ADR 0041) and never for a saved host.
+	TrustTunnelHostKey bool
 	// IdentityFiles lists private keys to try. Nil means ~/.ssh/id_ed25519,
 	// id_ecdsa, and id_rsa when they exist; an empty slice disables defaults.
 	IdentityFiles []string
@@ -375,6 +383,15 @@ type Config struct {
 	// Notify is called from the connection goroutine after every change of
 	// Status. It must be safe to call from any goroutine and must not block.
 	Notify func()
+	// DebugLog receives a redaction-safe trace of connection stages when it is
+	// set. It is called from the connection goroutine and must be safe to call
+	// from any goroutine and must not block. Secrets, terminal content and
+	// server-supplied prompt text are never passed to it.
+	DebugLog func(format string, args ...any)
+	// DebugEnabled is consulted before each trace line. A shared nil hook can
+	// then follow a switch that changes while connections are open. Nil means
+	// DebugLog alone decides.
+	DebugEnabled func() bool
 }
 
 // interactiveOnly reports whether the connection is confined to its interactive
@@ -402,6 +419,12 @@ type Conn struct {
 	// proxyJumpClient is the innermost authenticated jump, retained so a
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
+	// route is every jump client of this connection, outermost first, so a
+	// handshake that runs out of time can end the path its channel runs on.
+	route []interface{ Close() error }
+	// handshakeDeadline bounds the handshake in progress, which the waits for
+	// the user pause; nil between handshakes.
+	handshakeDeadline *handshakeDeadline
 	// attempts counts password prompts across authentication methods.
 	attempts int
 	// exchange counts authentication exchanges. It advances for a new password
@@ -412,7 +435,22 @@ type Conn struct {
 	// can be told from the one before it even when both look the same.
 	prompts    uint64
 	lastMethod string
-	closers    []io.Closer
+	// debugVersion is the status Version the detailed trace last wrote, so a
+	// notify that follows no status change does not repeat a line.
+	debugVersion uint64
+	// debugWritten is the version whose trace was handed to the writer. It is
+	// set under mu, so two status changes cannot be written out of order by
+	// two concurrent notify calls.
+	debugWritten uint64
+	// debugTrace keeps the most recent trace lines for the connection's own
+	// exported log, under mu and bounded like the report's recent log.
+	debugTrace []string
+	// debugMu serializes the snapshot and its write. Status versions increment
+	// under mu, but two notify calls could otherwise capture versions in one
+	// order and call the writer in the other, putting an older round after a
+	// newer one in the log.
+	debugMu sync.Mutex
+	closers []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
 	// afterwards is closed at once instead of waiting for a drain that already
 	// happened.
@@ -759,6 +797,9 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	}
 	conn.mu.Unlock()
 	conn.notify()
+	// The user's time is not the network's: the handshake's bound waits.
+	resume := conn.pauseHandshake()
+	defer resume()
 
 	select {
 	case response := <-open.reply:
@@ -782,10 +823,130 @@ func (conn *Conn) update(change func(*Status)) {
 	conn.notify()
 }
 
+// connectionDebugStatus names one status change without printing credentials,
+// server-supplied prompt text, banners or terminal content.
+func connectionDebugStatus(status Status) string {
+	role := "target"
+	if status.EndpointRole == EndpointProxyJump {
+		role = "jump"
+	}
+	line := fmt.Sprintf("ssh status gen=%d phase=%s role=%s attempt=%d round=%d exchange=%d method=%s server=%s",
+		status.ConnectionGeneration, phaseName(status.Phase), role, status.Attempt, status.Round, status.Exchange, status.Method, status.ServerVersion)
+	if status.AgentErr != nil {
+		line += " agent=unavailable"
+	}
+	if len(status.Skipped) > 0 {
+		// Only the count: a skipped entry names a local key path and its
+		// reason, which the redacted export must not need.
+		line += fmt.Sprintf(" skipped=%d", len(status.Skipped))
+	}
+	if status.Negotiated != (Negotiated{}) {
+		line += " algorithms=" + status.Negotiated.String()
+	}
+	if status.Err != nil {
+		line += " error=" + errorKind(status.Err)
+	}
+	return line
+}
+
+func phaseName(phase Phase) string {
+	switch phase {
+	case PhaseConnecting:
+		return "connecting"
+	case PhaseHostKeyPrompt:
+		return "host-key-prompt"
+	case PhaseAuthenticating:
+		return "authenticating"
+	case PhaseKeyPassphrasePrompt:
+		return "key-passphrase-prompt"
+	case PhasePasswordPrompt:
+		return "password-prompt"
+	case PhaseConnected:
+		return "connected"
+	case PhaseFailed:
+		return "failed"
+	case PhaseClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("phase-%d", phase)
+}
+
+// errorKind is the stable class of a failure. The detailed trace never writes
+// an error's free text: that text can carry a host, an account, a local path or
+// a server-supplied message.
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, ErrCanceled):
+		return "canceled"
+	case errors.Is(err, ErrHostKeyRejected):
+		return "host-key-rejected"
+	case errors.Is(err, ErrHostKeyChanged):
+		return "host-key-changed"
+	case errors.Is(err, ErrAuthFailed):
+		return "auth-failed"
+	case errors.Is(err, ErrDisconnected):
+		return "disconnected"
+	case errors.Is(err, ErrKeepAliveTimeout):
+		return "keepalive-timeout"
+	default:
+		return "other"
+	}
+}
+
 func (conn *Conn) notify() {
+	// The trace is written here, not in update, so every status change is
+	// covered: ask, beginEndpoint, a shared tab ending and a detected system
+	// all move the status without going through update.
+	if debug := conn.config.DebugLog; debug != nil {
+		conn.traceDebug(debug)
+	}
 	if conn.config.Notify != nil {
 		conn.config.Notify()
 	}
+}
+
+// traceDebug takes one status snapshot and writes it, with debugMu held so two
+// notify calls cannot hand their lines to the writer in the opposite order to
+// the versions they describe. The writer is called after conn.mu is released,
+// so it may read the connection again without deadlocking.
+func (conn *Conn) traceDebug(write func(format string, args ...any)) {
+	conn.debugMu.Lock()
+	defer conn.debugMu.Unlock()
+	enabled := conn.config.DebugEnabled == nil || conn.config.DebugEnabled()
+	conn.mu.Lock()
+	version := conn.status.Version
+	changed := version != conn.debugVersion
+	var line string
+	if changed {
+		conn.debugVersion = version
+		if enabled && version != conn.debugWritten {
+			conn.debugWritten = version
+			line = connectionDebugStatus(conn.status)
+			conn.debugTrace = append(conn.debugTrace, line)
+			if len(conn.debugTrace) > maxDebugTraceLines {
+				conn.debugTrace = conn.debugTrace[len(conn.debugTrace)-maxDebugTraceLines:]
+			}
+		}
+	}
+	conn.mu.Unlock()
+	if line != "" {
+		write("%s", line)
+	}
+}
+
+// maxDebugTraceLines bounds what one connection keeps for its own log. The
+// global diagnostic log and a connection's exported log are separate: a
+// session may be saved long after the global log had room for only its latest
+// lines.
+const maxDebugTraceLines = 200
+
+// DebugTrace returns the redacted connection stages kept for this connection,
+// oldest first. It is for an exported connection log; the global diagnostics
+// log holds the same lines as they happen.
+func (conn *Conn) DebugTrace() []string {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return append([]string(nil), conn.debugTrace...)
 }
 
 func (endpoint Endpoint) normalized() Endpoint {
@@ -868,6 +1029,9 @@ func (conn *Conn) connect() error {
 		return err
 	}
 
+	conn.mu.Lock()
+	conn.route = nil
+	conn.mu.Unlock()
 	var previous *ssh.Client
 	var previousEndpoint Endpoint
 	for index, configured := range conn.config.ProxyJumps {
@@ -885,6 +1049,9 @@ func (conn *Conn) connect() error {
 			return fmt.Errorf("proxy jump %d %s: %w", index+1, jump.address(), err)
 		}
 		conn.addCloser(jumpClient)
+		conn.mu.Lock()
+		conn.route = append(conn.route, jumpClient)
+		conn.mu.Unlock()
 		previous = jumpClient
 		previousEndpoint = jump
 	}
@@ -1081,6 +1248,28 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		capture = &fileAuthCapture{}
 	}
 	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
+	// The dial timeout bounds the TCP connect only. A path that accepted the
+	// connect and then went dark (a VPN still coming back after the machine
+	// woke) would leave the handshake waiting forever, and the tab stuck
+	// connecting with nothing to reconnect. The same bound covers the network
+	// waits of the handshake until authentication starts, each time from the
+	// server's last bytes; the host-key question pauses it (pauseHandshake),
+	// as the user must not be timed out.
+	handshakeSocket := socket
+	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
+		conn.abandonHandshake(handshakeSocket)
+	})
+	socket = &boundSocket{Conn: socket, deadline: deadline}
+	conn.mu.Lock()
+	conn.handshakeDeadline = deadline
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.handshakeDeadline == deadline {
+			conn.handshakeDeadline = nil
+		}
+		conn.mu.Unlock()
+	}()
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
@@ -1100,28 +1289,49 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil || capture != nil {
-		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-			if len(authCtx.PartialSuccessMethods) > 0 {
-				capture.markPartialSuccess()
-			}
-			if authentication.RequirePublicKey {
-				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
-					return method, err
-				}
-			}
-			return interactive.next(authCtx)
+	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
+	// The callback runs once the server has answered the "none" request, before
+	// every method after it. The bound has ended before then, when the "none"
+	// request was sent (boundSocket.Write); stop here only learns whether it
+	// ran out first. (nil, nil) keeps x/crypto's own choice from Auth.
+	clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+		if deadline.stop() {
+			return nil, ErrHandshakeTimeout
 		}
+		if !chooses {
+			return nil, nil
+		}
+		if len(authCtx.PartialSuccessMethods) > 0 {
+			capture.markPartialSuccess()
+		}
+		if authentication.RequirePublicKey {
+			if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+				return method, err
+			}
+		}
+		return interactive.next(authCtx)
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
-	// blocked on the network or on a prompt.
-	stop := context.AfterFunc(conn.ctx, func() { socket.Close() })
+	// blocked on the network or on a prompt. Through a jump host that socket
+	// is a channel on a path that may be stalled, so the route goes first.
+	stop := context.AfterFunc(conn.ctx, func() { conn.abandonHandshake(handshakeSocket) })
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
+	// A bound that expired just as the "none" request went out has already
+	// closed the route, even if the server then let "none" in: the client
+	// would be dead on arrival.
+	timedOut := deadline.stop()
+	if err == nil && timedOut {
+		sshConn.Close()
+		err = ErrHandshakeTimeout
+	}
 	if err != nil {
 		socket.Close()
+		if timedOut {
+			return nil, "", fmt.Errorf("%w: no SSH answer from %s within %s", ErrHandshakeTimeout, address, conn.config.DialTimeout)
+		}
 		return nil, "", conn.explain(err)
 	}
 	if capture != nil {

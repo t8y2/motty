@@ -118,6 +118,7 @@ type sftpWindowUI struct {
 	queueDetails      transferDetails
 	sort              [2]sftpWindowSort
 	headerAnchor      [2]ui.Box
+	placesAnchor      [2]ui.Box
 	selection         [2]sftpWindowSelection
 	profileQuickOpen  bool
 	profileQuickFocus bool
@@ -825,13 +826,13 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				treeStyle = iconButtonActive
 			}
 			icon(sftpWindowTreeToggle[sideIndex(local)], iconDirectoryTree, treeHint, treeDisabled, treeStyle)
-			if !local && remote && bounds.Width >= 420 {
+			if !local && remote && bounds.Width >= sftpPaneTransferWidth {
 				icon(hitSFTPWindowUpload, iconSFTPUpload, m.SFTPWindow.Upload, !w.canTransfer(true), iconButtonQuiet)
 				icon(hitSFTPWindowDownload, iconDownload, m.SFTPWindow.Download, !w.canTransfer(false), iconButtonQuiet)
 			}
-			if !remote || bounds.Width >= 340 {
-				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, folder.path == "" || remote && (view.busy || !w.paneConnected(local)), iconButtonQuiet)
-				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, remote && (view.busy || (!w.paneConnected(local) && !(!local && w.canReconnectOwned()))), iconButtonQuiet)
+			if !remote || bounds.Width >= sftpPaneNavigationWidth {
+				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, w.upDisabled(local), iconButtonQuiet)
+				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, w.refreshDisabled(local), iconButtonQuiet)
 			}
 			hiddenStyle := iconButtonQuiet
 			if folder.showHidden {
@@ -1008,7 +1009,10 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 						deleteWaits = remote && view.deletingRemote()
 					}
 					blocked := view.archiveBlocksAction(sftpWindowActionIDs[action.index], protected)
-					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || remote && view.busy || !remote && w.view.localBusy || remote && !w.paneConnected(local) || deleteWaits || blocked, style)
+					if remote && sftpWindowActionIDs[action.index] == hitSFTPEditExternal {
+						blocked = blocked || !w.owner.externalEditReady()
+					}
+					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || remote && view.busy || !remote && view.localBusy || remote && !w.paneConnected(local) || deleteWaits || blocked, style)
 				}
 			})
 			if bounds.Height >= 320 {
@@ -1028,6 +1032,8 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			w.ui.headerAnchor[side] = button.box
 		case hitSFTPProfileQuick:
 			w.ui.profileQuickBox = button.box
+		case hitSFTPBookmarkList, hitSFTPLocalPlaces:
+			w.ui.placesAnchor[side] = button.box
 		}
 	}
 }
@@ -1090,7 +1096,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 			if column.Key == sftpColumnModified {
 				full := w.owner.sftpColumnModifiedText
 				switch {
-				case paneWidth < 420 && len(text) >= 10:
+				case paneWidth < sftpPaneShortDateWidth && len(text) >= 10:
 					text = text[5:10]
 				case full > 0 && columns[column.Key] < full && len(text) > 5:
 					text = text[5:]
@@ -1109,7 +1115,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 // date, so a larger interface text size cannot cut the time off.
 func (w *sftpWindow) dateWidth(width float32) float32 {
 	base, content := float32(118), w.owner.sftpColumnModifiedText
-	if width < 420 {
+	if width < sftpPaneShortDateWidth {
 		base, content = 76, w.owner.sftpColumnShortText
 	}
 	if content > 0 {
@@ -1154,23 +1160,26 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				item.Disabled = item.Disabled || busy || w.owner.revealBusy
 			} else if action != hitSFTPProperties {
 				item.Disabled = busy || view.archiveBlocksAction(action, protected)
+				if action == hitSFTPEditExternal && remote {
+					item.Disabled = item.Disabled || !w.owner.externalEditReady()
+				}
 			}
 		}
 	}
 	return rows
 }
 
-// declarePlacesMenu declares the places menu under the address bar of the side
-// that opened it.
+// declarePlacesMenu declares the places menu under the trigger that opened it,
+// on the side that did.
 func (w *sftpWindow) declarePlacesMenu(c ui.C) {
 	if !w.view.bookmarksOpen {
 		return
 	}
-	s := &w.ui.panes[sideIndex(w.view.places.local)]
-	if !s.address.Valid() {
+	side := sideIndex(w.view.places.local)
+	if !w.ui.placesAnchor[side].Valid() {
 		return
 	}
-	w.placeBrowser().declareDirectoryPlaces(c, s.address)
+	w.placeBrowser().declareDirectoryPlaces(c, w.ui.placesAnchor[side], ui.End)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point
