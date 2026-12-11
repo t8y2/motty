@@ -451,8 +451,13 @@ func (w *sftpWindow) paneViewIdle(local bool) bool {
 	if view == nil || view.dialog != sftpDialogNone || view.rename != nil || view.busy || view.localBusy || view.editPath != "" || view.pathEditing {
 		return false
 	}
-	if len(view.outgoingCopies) > 0 || view.worker != nil && sftpTransfersActive(view.worker.Transfers(nil)) {
-		return false
+	if view.worker == nil {
+		return true
+	}
+	for _, transfer := range view.worker.Transfers(nil) {
+		if transfer.Operation != sftpclient.OperationRemoteCopy && transferActive(transfer) {
+			return false
+		}
 	}
 	return true
 }
@@ -551,6 +556,13 @@ func (w *sftpWindow) releasePaneView(local bool) {
 	w.shownPaths[side] = ""
 	view.sftpFolder.stopSizeCalculation()
 	view.lfolder.stopSizeCalculation()
+	// Ending this view now would cancel a copy still reading from the connection
+	// or writing into the folder. The pane can leave; the release waits for the
+	// copies to settle.
+	if !w.closed && view.copiesInFlight() {
+		w.retiring = append(w.retiring, view)
+		return
+	}
 	w.finishPaneViewRelease(view)
 }
 
@@ -572,6 +584,27 @@ func (w *sftpWindow) finishPaneViewRelease(view *sftpView) {
 	w.owner.cancelRemoteCopiesFrom(view)
 	view.resetSharedFiles()
 	view.detached = nil
+}
+
+// pumpRetiredViews finishes the release of pane views a switch left behind while
+// a server-to-server copy still used them, once the last copy settles.
+func (w *sftpWindow) pumpRetiredViews() {
+	if len(w.retiring) == 0 {
+		return
+	}
+	kept := w.retiring[:0]
+	for _, view := range w.retiring {
+		if view.worker != nil {
+			w.owner.refreshSFTPTransfers(view)
+		}
+		if view.copiesInFlight() {
+			kept = append(kept, view)
+			continue
+		}
+		w.finishPaneViewRelease(view)
+	}
+	clear(w.retiring[len(kept):])
+	w.retiring = kept
 }
 
 func (w *sftpWindow) localWorkspaceStart(workspace layoutcore.WorkspaceInfo) string {

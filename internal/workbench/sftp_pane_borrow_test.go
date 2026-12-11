@@ -74,8 +74,8 @@ func waitPaneSettled(t *testing.T, w *sftpWindow, done func() bool) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("file tab did not settle: left=%+v right=%+v leftPath=%q leftRows=%v rightTransfers=%v",
-		w.left.view != nil, w.right.view != nil, panePathText(w.left.view), paneRowNames(w.left.view), w.view.transfers)
+	t.Fatalf("file tab did not settle: left=%+v right=%+v retiring=%d leftPath=%q leftRows=%v rightTransfers=%v",
+		w.left.view != nil, w.right.view != nil, len(w.retiring), panePathText(w.left.view), paneRowNames(w.left.view), w.view.transfers)
 }
 
 func panePathText(view *sftpView) string {
@@ -366,4 +366,55 @@ func TestOwnWorkspaceDoesNotFallBackToTheActiveWorkspace(t *testing.T) {
 	}
 }
 
+func TestSwitchingTheSourcePaneDoesNotCancelARemoteCopy(t *testing.T) {
+	state, w, firstRemote, second, fake, secondRemote := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	sourceView := w.left.view
 
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: secondRemote, gate: make(chan struct{})}
+	fake.mu.Lock()
+	fake.sftp = gated
+	fake.mu.Unlock()
+
+	entry := sourceView.rows[sftpRowIndex(t, sourceView, "payload.txt")].entry
+	w.drag = sftpWindowDrag{active: true, fromLocal: true, sourceDir: "/home/test",
+		entries: []sftpclient.Entry{entry}}
+	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, local: false, dir: "/home/test"}
+	w.dropFileDrag()
+	w.drag = sftpWindowDrag{}
+	if len(sourceView.outgoingCopies) == 0 {
+		t.Fatal("the drop did not queue a server-to-server copy")
+	}
+
+	w.activateWorkspaceTab(true, 0)
+	if w.left.view != nil {
+		t.Fatal("the source pane did not switch to this computer")
+	}
+	if len(w.retiring) != 1 || w.retiring[0] != sourceView {
+		t.Fatalf("the source view was released instead of retired: retiring=%d", len(w.retiring))
+	}
+	if len(sourceView.outgoingCopies) == 0 {
+		t.Fatal("switching the pane cancelled the copy")
+	}
+
+	close(gated.gate)
+	waitPaneSettled(t, w, func() bool {
+		firstRemote.mu.Lock()
+		body := string(firstRemote.files["/home/test/payload.txt"])
+		firstRemote.mu.Unlock()
+		return len(w.retiring) == 0 && body == "hello"
+	})
+
+	firstRemote.mu.Lock()
+	body := string(firstRemote.files["/home/test/payload.txt"])
+	partial := firstRemote.files["/home/test/.motty.payload.txt.part"]
+	firstRemote.mu.Unlock()
+	if body != "hello" || partial != nil {
+		t.Fatalf("destination file = %q, partial = %q", body, partial)
+	}
+	if sourceView.worker != nil || sourceView.openFiles != nil || sourceView.detached != nil {
+		t.Fatal("the retired view kept its worker after the copy settled")
+	}
+}

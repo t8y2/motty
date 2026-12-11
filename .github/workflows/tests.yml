@@ -183,6 +183,55 @@ jobs:
           MOTTY_TEST_TRANSPARENCY_SSH_PORT=2222 go test -tags vivahead ./internal/workbench \
             -run '^TestHeadlessTransparentTerminal(ClearsPreviousFrames|LoopbackSSH)$' -count=1 -timeout 5m
 
+  # The pane tests that need two real SSH servers: the borrowed panes, the
+  # server-to-server copy, and the link-drop recovery.
+  sftp-pane:
+    name: SFTP panes (Linux, loopback SSH)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+      - name: Test borrowed panes over loopback SSH
+        working-directory: motty
+        shell: bash
+        env:
+          MOTTY_TEST_SFTP_PANE_SSH_PORTS: 2232,2233
+        run: |
+          set -euo pipefail
+          go -C tools/e2esshd build -o "$RUNNER_TEMP/e2esshd-pane" .
+          "$RUNNER_TEMP/e2esshd-pane" 2232 > "$RUNNER_TEMP/pane-2232.log" 2>&1 & a=$!
+          "$RUNNER_TEMP/e2esshd-pane" 2233 > "$RUNNER_TEMP/pane-2233.log" 2>&1 & b=$!
+          trap 'kill "$a" "$b" 2>/dev/null || true' EXIT
+          for port in 2232 2233; do
+            for attempt in $(seq 1 100); do
+              if grep -q "^listening on 127.0.0.1:$port$" "$RUNNER_TEMP/pane-$port.log"; then
+                break
+              fi
+              if [ "$attempt" = 100 ]; then
+                cat "$RUNNER_TEMP/pane-$port.log"
+                exit 1
+              fi
+              sleep 0.1
+            done
+          done
+          go test -tags vivahead ./internal/workbench -count=1 -timeout 10m \
+            -run '^Test(SFTPPaneBorrowHeadlessKeepsRightPaneState|BorrowingAServerLeavesTheOtherPaneAlone|BorrowedPaneSurvivesItsTerminalAndReconnect|SwitchingTheSourcePaneDoesNotCancelARemoteCopy)$'
+          go test -tags vivahead ./internal/workbench -count=1 -timeout 10m -v \
+            -run '^TestSFTPRemotePane(DragOver|LinkDropKeepsFolderOver)LoopbackSSH$'
+
   tests:
     name: Unit and integration tests
     needs: changes

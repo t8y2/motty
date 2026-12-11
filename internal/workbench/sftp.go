@@ -2045,6 +2045,24 @@ type remoteCopyLink struct {
 	id    uint64
 }
 
+// copiesInFlight reports a copy that still needs this view: one reading from
+// its connection, or one writing into it that has not settled. A settled copy
+// keeps only its history label, clearing the source.
+func (view *sftpView) copiesInFlight() bool {
+	if view == nil {
+		return false
+	}
+	if len(view.outgoingCopies) > 0 {
+		return true
+	}
+	for _, origin := range view.remoteCopies {
+		if origin.source != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // safeSFTPName is a name a listing entry may contribute to a source path: one
 // component, never the folder itself or its parent.
 func safeSFTPName(name string) bool {
