@@ -3152,6 +3152,8 @@ var englishTools = ToolsMessages{
 	RemoteTabVolumes:                "Volumes",
 	RemoteTabNetworks:               "Networks",
 	RemoteTabCompose:                "Compose",
+	RemoteDockerContext:             "Container context",
+	RemoteDockerContextFmt:          "Container context: %s",
 	RemoteColConfig:                 "Config files",
 	RemoteEmptyCompose:              "There are no compose projects.",
 	RemoteConfirmDownTitle:          "Take this project down?",
