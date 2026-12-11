@@ -341,7 +341,7 @@ func (w *sftpWindow) declareBookmarkDialog(c ui.C, viewport gfx.Rect) {
 		bodyHeight += 24
 	}
 	focus := hitSFTPBookmarkFields.At(2)
-	if w.activeLocal {
+	if !w.paneRemote(w.activeLocal) {
 		focus = hitSFTPBookmarkFields.At(1)
 	}
 	if b.focusName {

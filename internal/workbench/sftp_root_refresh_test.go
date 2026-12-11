@@ -265,7 +265,7 @@ func TestSFTPDirectoryTreeRefreshKeepsExpandedSymlinkBranch(t *testing.T) {
 	root.requestID = id
 
 	// Initial ReadDir result with LinksPending=true (bin is not yet known to be a dir).
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.acceptDirectoryTreeResult(w.view, sftpclient.Result{
 		Operation:    sftpclient.OperationList,
 		Path:         "/",
 		ListID:       id,
@@ -283,7 +283,7 @@ func TestSFTPDirectoryTreeRefreshKeepsExpandedSymlinkBranch(t *testing.T) {
 	}
 
 	// FollowUp arrives with resolved symlink target.
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.acceptDirectoryTreeResult(w.view, sftpclient.Result{
 		Operation:  sftpclient.OperationList,
 		Path:       "/",
 		ListID:     id,

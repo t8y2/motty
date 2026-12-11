@@ -30,6 +30,12 @@ type sftpWindowSelection struct {
 
 func (w *sftpWindow) selection(local bool) sftpWindowSelection {
 	cache := &w.ui.selection[sideIndex(local)]
+	// A pane can swap folders without a selection change of its own: the left
+	// pane moves between this computer and a server. Drop an index past the
+	// rows it was counted on instead of indexing out of range.
+	if cache.valid && (cache.index >= len(w.folder(local).rows) || cache.index < -1) {
+		cache.valid = false
+	}
 	if !cache.valid {
 		cache.count, cache.index = 0, -1
 		cache.hasDirectory = false
@@ -52,6 +58,7 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 	var actions []sftpWindowAction
 	m := w.owner.messages
 	folder := w.folder(local)
+	remote, view := w.paneRemote(local), w.paneView(local)
 	selection := w.selection(local)
 	count, selected := selection.count, selection.index
 	add := func(id gfx.ID, glyph uint8, label string) {
@@ -60,7 +67,7 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 	if count == 1 {
 		add(hitSFTPOpenEntry, iconFolderOpen, m.SFTPOpen)
 	}
-	if local {
+	if !remote {
 		if count == 1 && folder.rows[selected].entry.Mode.IsRegular() {
 			add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 		}
@@ -79,22 +86,24 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		}
 		return actions
 	}
-	add(hitSFTPDownload, iconDownload, m.SFTPDownload)
-	add(hitSFTPDownloadHere, iconFileDown, m.Tools.DownloadHere)
+	if !w.paneRemote(!local) {
+		add(hitSFTPDownload, iconDownload, m.SFTPDownload)
+		add(hitSFTPDownloadHere, iconFileDown, m.Tools.DownloadHere)
+	}
 	if count > 0 && !selection.hasDirectory {
 		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 	}
 	if count == 1 {
 		entry := folder.rows[selected].entry
 		add(hitSFTPRename, iconPencil, m.SFTPRename)
-		if sftpOwnershipAvailable(&w.session, w.view) {
+		if sftpOwnershipAvailable(w.paneSession(local), view) {
 			add(hitSFTPChown, iconWrench, m.SFTPOwnership)
 		}
-		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.session.host.System != sshconn.SystemWindows {
+		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.paneSession(local).host.System != sshconn.SystemWindows {
 			add(hitSFTPExtract, iconArchive, m.Tools.Extract)
 		}
 	}
-	if count > 0 && w.session.host.System != sshconn.SystemWindows && sftpSelectionCompressible(folder) {
+	if count > 0 && w.paneSession(local).host.System != sshconn.SystemWindows && sftpSelectionCompressible(folder) {
 		add(hitSFTPCompress, iconArchive, m.Tools.Compress)
 	}
 	if count > 0 {
@@ -107,24 +116,25 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 
 func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 	defer w.invalidate()
+	remote, view, session := w.paneRemote(local), w.paneView(local), w.paneSession(local)
 	w.selectionChanged(local)
-	w.activeLocal, w.view.local = local, local
+	w.setActivePane(local)
 	if id == hitSFTPCalculateDirectorySize {
-		w.owner.calculateSFTPDirectorySize(w.view)
+		w.owner.calculateSFTPDirectorySize(view)
 		return
 	}
 	if id == hitSFTPProperties {
 		folder := w.folder(local)
-		properties, ok := captureSFTPProperties(folder, local)
+		properties, ok := captureSFTPProperties(folder, !remote)
 		if !ok {
 			return
 		}
 		w.fileProperties.close()
 		w.fileProperties = properties
-		w.owner.calculateSFTPPropertiesSize(w.view, folder, &w.fileProperties)
+		w.owner.calculateSFTPPropertiesSize(view, folder, &w.fileProperties)
 		return
 	}
-	if w.browse.pending != nil || w.pendingLocal != "" || local && w.view.localBusy || !local && (w.view.busy || !w.connected()) {
+	if w.browse.pending != nil || !remote && w.pendingLocal != "" || remote && (view.busy || !w.paneConnected(local)) {
 		return
 	}
 	w.cancelDrag()
@@ -137,76 +147,76 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			}
 		}
 	case hitSFTPSend:
-		w.queueSelection(true)
+		w.queueSelection(local)
 	case hitSFTPDownloadHere:
-		w.queueSelection(false)
+		w.queueSelection(local)
 	case hitSFTPDownload:
-		if !local {
-			w.owner.downloadSFTP(w.view)
+		if remote && !w.paneRemote(!local) {
+			w.owner.downloadSFTP(view)
 			w.localRefresh = true
 		}
 	case hitSFTPUpload:
-		if !local {
-			w.owner.uploadSFTP(w.view)
+		if remote && view.worker != nil {
+			w.owner.uploadSFTP(view)
 		}
 	case hitSFTPUploadDirectory:
-		if !local {
-			w.owner.uploadSFTPDirectory(w.view)
+		if remote && view.worker != nil {
+			w.owner.uploadSFTPDirectory(view)
 		}
 	case hitSFTPNewFile:
-		w.owner.openSFTPDialog(w.view, sftpDialogCreateFile)
+		w.owner.openSFTPDialog(view, sftpDialogCreateFile)
 	case hitSFTPNewDirectory:
-		w.owner.openSFTPDialog(w.view, sftpDialogCreateDirectory)
+		w.owner.openSFTPDialog(view, sftpDialogCreateDirectory)
 	case hitSFTPNewLink:
-		if !local {
-			w.owner.openSFTPLinkDialog(w.view)
+		if remote {
+			w.owner.openSFTPLinkDialog(view)
 		}
 	case hitSFTPEditExternal:
-		if local {
-			w.owner.openLocalExternal(w.view)
+		if !remote {
+			w.owner.openLocalExternal(view)
 		} else {
-			w.owner.startExternalEdit(&w.session, w.view)
+			w.owner.startExternalEdit(session, view)
 		}
 	case hitSFTPReveal:
-		if local {
-			w.owner.revealLocalSelected(w.view)
+		if !remote {
+			w.owner.revealLocalSelected(view)
 		}
 	case hitSFTPOpenFolder:
-		if local && validLocalDirectory(w.view.lfolder.path) {
-			w.owner.openLocalFolder(w.view.lfolder.path)
+		if !remote && validLocalDirectory(view.lfolder.path) {
+			w.owner.openLocalFolder(view.lfolder.path)
 		}
 	case hitSFTPGoToLink:
-		if !local {
-			for _, row := range w.folder(false).rows {
+		if remote {
+			for _, row := range w.folder(local).rows {
 				if row.selected && sftpLinkJumpable(row.entry) {
-					w.navigate(false, sftpLinkDestination(w.folder(false).path, row.entry))
+					w.navigate(local, sftpLinkDestination(w.folder(local).path, row.entry))
 					break
 				}
 			}
 		}
 	case hitSFTPRename:
-		w.owner.beginSFTPRename(w.view)
+		w.owner.beginSFTPRename(view)
 	case hitSFTPMove:
-		if !local {
-			w.owner.openSFTPDialog(w.view, sftpDialogMove)
+		if remote {
+			w.owner.openSFTPDialog(view, sftpDialogMove)
 		}
 	case hitSFTPChmod:
-		if !local || localChmodEnabled() {
-			w.owner.openSFTPDialog(w.view, sftpDialogChmod)
+		if remote || localChmodEnabled() {
+			w.owner.openSFTPDialog(view, sftpDialogChmod)
 		}
 	case hitSFTPChown:
-		if !local && sftpOwnershipAvailable(&w.session, w.view) {
-			w.owner.openSFTPDialog(w.view, sftpDialogChown)
+		if remote && sftpOwnershipAvailable(session, view) {
+			w.owner.openSFTPDialog(view, sftpDialogChown)
 		}
 	case hitSFTPDelete:
-		w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+		w.owner.openSFTPDialog(view, sftpDialogDelete)
 	case hitSFTPExtract:
-		if !local {
-			w.owner.openSFTPExtractDialog(w.view)
+		if remote {
+			w.owner.openSFTPExtractDialog(view)
 		}
 	case hitSFTPCompress:
-		if !w.view.extracting && !(local && w.view.localBusy) {
-			w.owner.openSFTPCompressDialog(w.view)
+		if !view.extracting && (remote || !view.localBusy) {
+			w.owner.openSFTPCompressDialog(view)
 		}
 	}
 }

@@ -6,18 +6,28 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"motty/internal/i18n"
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/i18n"
-	"motty/internal/sftpclient"
-	"motty/internal/sshconn"
 )
 
-// A transfer window fixes its SSH source at creation, never at the active tab.
-// The terminal entry borrows that connection; the host-menu entry owns its
-// connection or authenticated share. Both own their browser and SFTP worker.
+type sftpPaneTabs struct {
+	view           *sftpView
+	session        Session
+	sourceConn     Connection
+	remoteTab      layoutcore.WorkspaceID
+	own            bool
+	localWorkspace layoutcore.WorkspaceID
+	localTabs      map[layoutcore.WorkspaceID]*sftpLocalTabState
+	remoteTabs     map[layoutcore.WorkspaceID]*sftpRemoteTabState
+}
+
 type sftpWindow struct {
 	owner                   *State
 	session                 Session
@@ -49,6 +59,8 @@ type sftpWindow struct {
 	ownsConnection              bool
 	sourceConn, boundConn       Connection
 	initialLocal, initialRemote string
+	left, right                 sftpPaneTabs
+	ownWorkspace                layoutcore.WorkspaceID
 	browse                      sftpBrowseSync
 	bookmark                    sftpBookmarkEditor
 	fileProperties              sftpFileProperties
@@ -94,6 +106,18 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 	w := &sftpWindow{owner: state, activeLocal: true, phase: source.phase, language: state.language, pal: state.pal, sourceConn: source.conn}
 	order := sftpDefaultOrders[state.sftpDefaultSort]
 	w.ui.sort = [2]sftpWindowSort{order, order}
+	w.ownWorkspace = state.sftpOwnWorkspace(source)
+	w.left = sftpPaneTabs{
+		localWorkspace: state.sftpSourceWorkspace(source),
+		localTabs:      make(map[layoutcore.WorkspaceID]*sftpLocalTabState),
+		remoteTabs:     make(map[layoutcore.WorkspaceID]*sftpRemoteTabState),
+	}
+	w.right = sftpPaneTabs{
+		own:        true,
+		remoteTab:  w.ownWorkspace,
+		localTabs:  make(map[layoutcore.WorkspaceID]*sftpLocalTabState),
+		remoteTabs: make(map[layoutcore.WorkspaceID]*sftpRemoteTabState),
+	}
 	w.directoryTree[0].enabled = state.sftpDirectoryTree
 	w.directoryTree[1].enabled = state.sftpDirectoryTree
 	w.view = &sftpView{detached: w, busy: true, operation: sftpclient.OperationList}
@@ -111,6 +135,13 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 		w.initialRemote = source.files.path
 		if source.files.lfolder.path != "" {
 			w.initialLocal = source.files.lfolder.path
+		}
+	}
+	// The reserved  tab answers the default folder; a workspace tab opens in
+	// the folder its own shell or file panel last showed.
+	if w.left.localWorkspace != 0 && (source.files == nil || source.files.lfolder.path == "") {
+		if workspace, ok := state.workspaceInfo(w.left.localWorkspace); ok {
+			w.initialLocal = w.localWorkspaceStart(workspace)
 		}
 	}
 	// Opened from a terminal, the remote side starts where the shell is, as
@@ -235,6 +266,32 @@ func (w *sftpWindow) wakeEmbedded() {
 }
 
 func (w *sftpWindow) pump() {
+	if w.view.worker == nil && w.left.view == nil && w.right.view == nil {
+		return
+	}
+	w.pumpOwnView()
+	w.pumpPaneView(true)
+	w.pumpPaneView(false)
+	if w.externalConflict != 0 && w.owner.editByID(w.externalConflict) == nil {
+		w.externalConflict = 0
+	}
+	if w.view.dialog != sftpDialogNone || w.left.view != nil && w.left.view.dialog != sftpDialogNone || w.right.view != nil && w.right.view.dialog != sftpDialogNone {
+		w.cancelDrag()
+	}
+	w.view.local = !w.paneRemote(w.activeLocal)
+	if w.localRefresh && w.pendingLocal == "" && !sftpTransfersActive(w.view.transfers) {
+		w.localRefresh = false
+		w.owner.listLocal(w.view, w.view.lfolder.path)
+	}
+	for side, folder := range []*sftpFolder{w.folder(true), w.folder(false)} {
+		if folder.path != w.shownPaths[side] {
+			w.ui.offset[side] = 0
+			w.shownPaths[side] = folder.path
+		}
+	}
+}
+
+func (w *sftpWindow) pumpOwnView() {
 	if w.view.worker == nil {
 		return
 	}
@@ -258,23 +315,115 @@ func (w *sftpWindow) pump() {
 		}
 		w.clearPendingSudoSFTP()
 	}
-	if w.externalConflict != 0 && w.owner.editByID(w.externalConflict) == nil {
-		w.externalConflict = 0
+}
+
+// pumpPaneView keeps a pane's borrowed server alive: it follows the terminal's
+// connection and drains the view's own worker.
+func (w *sftpWindow) pumpPaneView(local bool) {
+	pane := w.paneState(local)
+	if pane.view == nil {
+		return
 	}
-	if w.view.dialog != sftpDialogNone {
-		w.cancelDrag()
+	if _, ok := w.owner.sessionByIDPointer(pane.session.ID); !ok {
+		// The terminal this pane borrowed is gone; the pane returns to its own
+		// side and the window stays open.
+		w.savePaneWorkspace(local)
+		w.releasePaneView(local)
+		if local {
+			w.selectLocalWorkspace(0)
+		} else {
+			w.showRightOwn()
+		}
+		return
 	}
-	w.view.local = w.activeLocal
-	if w.localRefresh && w.pendingLocal == "" && !sftpTransfersActive(w.view.transfers) {
-		w.localRefresh = false
-		w.owner.listLocal(w.view, w.view.lfolder.path)
+	if !w.syncPaneConnection(local) {
+		return
 	}
-	for side, folder := range []*sftpFolder{&w.view.lfolder, &w.view.sftpFolder} {
-		if folder.path != w.shownPaths[side] {
-			w.ui.offset[side] = 0
-			w.shownPaths[side] = folder.path
+	w.owner.pumpSFTPView(&pane.session, pane.view)
+}
+
+// syncPaneConnection points a pane's view at the borrowed session's current
+// connection. It reports whether the view has a worker to pump.
+func (w *sftpWindow) syncPaneConnection(local bool) bool {
+	pane := w.paneState(local)
+	if pane.view == nil {
+		return false
+	}
+	source, ok := w.owner.sessionByIDPointer(pane.session.ID)
+	if !ok || source.conn == nil || source.conn.Status().Phase != sshconn.PhaseConnected {
+		return false
+	}
+	if source.conn != pane.sourceConn || pane.view.worker == nil {
+		pane.session.conn = source.conn
+		pane.session.phase = source.phase
+		pane.session.endpoint = source.endpoint
+		pane.sourceConn = source.conn
+		w.reconnectPaneView(local, source)
+	}
+	return pane.view != nil && pane.view.worker != nil
+}
+
+// reconnectPaneView reopens a pane's worker on a new connection of the terminal
+// it borrows, keeping its folder unless the host changed.
+func (w *sftpWindow) reconnectPaneView(local bool, source *Session) {
+	pane := w.paneState(local)
+	view := pane.view
+	if view == nil || source == nil || source.conn == nil {
+		return
+	}
+	side := sideIndex(local)
+	state := w.owner
+	targetDir := view.sftpFolder.path
+	if view.transferAddress != "" && source.Address != "" && view.transferAddress != source.Address {
+		view.sftpFolder.history = sftpHistory{}
+		view.sftpFolder.path = ""
+		view.sftpFolder.allRows, view.sftpFolder.rows, view.sftpFolder.crumbs = nil, nil, nil
+		targetDir = ""
+		resetDirectoryTree(&w.directoryTree[side])
+	}
+	if targetDir == "" {
+		targetDir = w.remoteWorkspaceStart(source)
+	}
+	view.transferServer, view.transferAddress = source.Title, source.Address
+	view.transferHost = transferHostFor(source)
+	if view.worker != nil {
+		view.worker.Interrupt()
+		view.worker.Close()
+		state.refreshSFTPTransfers(view)
+		state.archiveTransfers(view)
+	}
+	for id := range view.remoteCopies {
+		state.releaseRemoteCopySource(view, id)
+	}
+	view.remoteCopies = nil
+	w.invalidateDirectoryTree(local)
+	view.forgetListings()
+	view.remoteSeq++
+	view.navigation = sftpNavigation{}
+	view.waitingNavigation = sftpNavigation{}
+	view.waiting, view.preparingPath, view.abandonedPath, view.pathRequest = "", "", "", ""
+	view.errorText, view.refreshStatus, view.status, view.sudo, view.busy = "", "", "", false, false
+	view.resetSharedFiles()
+	connection, mode := source.conn, source.host.Transfer
+	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
+	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(source, view))
+	view.adoptSFTPFilenameEncoding(source.host.Encoding)
+	state.configureSFTPWorker(view)
+	for _, document := range state.fileWindows.documents {
+		if document.view == view && !document.local && !document.closed && document.worker != nil {
+			document.worker.Close()
+			document.openRemoteWorker(view.acquireFiles())
 		}
 	}
+	state.listSFTP(view, targetDir)
+	if w.directoryTree[side].enabled {
+		if w.directoryTree[side].rootPath == "" {
+			w.enableDirectoryTree(side, targetDir)
+		} else {
+			w.loadExpandedDirectoryTree(local)
+		}
+	}
+	w.invalidate()
 }
 
 func (view *sftpView) invalidateDetached() {
@@ -395,14 +544,12 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 		}
 	}
 	if endpointChanged {
-		targetDir = ""
-		w.initialRemote = ""
 		w.view.sftpFolder.history = sftpHistory{}
 		w.view.sftpFolder.path = ""
 		w.view.sftpFolder.allRows = nil
 		w.view.sftpFolder.rows = nil
 		w.view.sftpFolder.crumbs = nil
-		w.view.restorePath = ""
+		targetDir, w.initialRemote, w.view.restorePath = "", "", ""
 		resetDirectoryTree(&w.directoryTree[1])
 	} else {
 		w.view.restorePath = targetDir
@@ -489,6 +636,8 @@ func (w *sftpWindow) onClosed() {
 		return
 	}
 	w.closed = true
+	w.releasePaneView(true)
+	w.releasePaneView(false)
 	w.owner.cancelReconnect(&w.session)
 	w.fileProperties.close()
 	w.view.sftpFolder.stopSizeCalculation()
@@ -627,35 +776,118 @@ func (w *sftpWindow) hasWork() bool {
 	}
 	// A copy this window is the source of still reads through its connection:
 	// closing the window must ask first, and cancel it if the user agrees.
-	if len(w.view.outgoingCopies) > 0 {
-		return true
+	views := []*sftpView{w.view, w.left.view, w.right.view}
+	for _, view := range views {
+		if view == nil {
+			continue
+		}
+		if view.extracting || len(view.outgoingCopies) > 0 {
+			return true
+		}
+		if view.worker != nil && sftpTransfersActive(view.worker.Transfers(nil)) {
+			return true
+		}
 	}
-	return w.view.worker != nil && sftpTransfersActive(w.view.worker.Transfers(nil))
+	return false
+}
+
+func (w *sftpWindow) paneState(local bool) *sftpPaneTabs {
+	if local {
+		return &w.left
+	}
+	return &w.right
+}
+
+// paneView is the view a pane reads. A pane borrows its own view while it shows
+// a workspace's server; otherwise it reads the window's own view.
+func (w *sftpWindow) paneView(local bool) *sftpView {
+	pane := w.paneState(local)
+	if pane.view != nil {
+		return pane.view
+	}
+	return w.view
+}
+
+// paneRemote reports whether a pane browses a server rather than this computer.
+func (w *sftpWindow) paneRemote(local bool) bool {
+	pane := w.paneState(local)
+	return pane.view != nil || !local && pane.own
+}
+
+// paneSession is the session a pane's server belongs to; nil for this computer.
+func (w *sftpWindow) paneSession(local bool) *Session {
+	pane := w.paneState(local)
+	if pane.view != nil {
+		return &pane.session
+	}
+	if !local && pane.own {
+		return &w.session
+	}
+	return nil
+}
+
+// paneConnected reports whether a pane can browse its directory: this computer
+// always can.
+func (w *sftpWindow) paneConnected(local bool) bool {
+	session := w.paneSession(local)
+	return session == nil || session.conn != nil && session.conn.Status().Phase == sshconn.PhaseConnected
+}
+
+// setActivePane marks the pane the user acted on, so local-side operations read
+// the view side that pane shows.
+func (w *sftpWindow) setActivePane(local bool) {
+	w.activeLocal = local
+	w.view.local = !w.paneRemote(local)
+}
+
+// anyDialog reports a dialog open on either pane; a dialog takes every input.
+func (w *sftpWindow) anyDialog() bool {
+	return w.view.dialog != sftpDialogNone || w.left.view != nil && w.left.view.dialog != sftpDialogNone ||
+		w.right.view != nil && w.right.view.dialog != sftpDialogNone
+}
+
+// dialogView is the view whose dialog is open, so its fields and buttons read
+// the pane that opened it.
+func (w *sftpWindow) dialogView() *sftpView {
+	for _, pane := range []*sftpPaneTabs{&w.left, &w.right} {
+		if pane.view != nil && (pane.view.dialog != sftpDialogNone || pane.view.rename != nil) {
+			return pane.view
+		}
+	}
+	return w.view
+}
+
+// viewLeft reports that a view is the left pane's, whose tree, offsets and
+// path editor are indexed as side 0.
+func (w *sftpWindow) viewLeft(view *sftpView) bool {
+	return view != nil && view == w.left.view
 }
 
 func (w *sftpWindow) folder(local bool) *sftpFolder {
-	if local {
+	if !w.paneRemote(local) {
 		return &w.view.lfolder
 	}
-	return &w.view.sftpFolder
+	return &w.paneView(local).sftpFolder
 }
 
 func (w *sftpWindow) navigate(local bool, location string) {
-	if w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	if view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (remote && (!w.paneConnected(local) || view.busy)) {
 		return
 	}
-	w.activeLocal, w.view.local = local, local
+	w.setActivePane(local)
 	w.cancelDrag()
-	if local {
-		location = filepath.Clean(location)
-	} else {
+	if remote {
 		location = path.Clean(location)
+	} else {
+		location = filepath.Clean(location)
 	}
 	w.startBrowseNavigation(local, location)
 }
 
 func (w *sftpWindow) openEntry(local bool, index int) {
-	if w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || w.browse.pending != nil || local && w.pendingLocal != "" || !local && (!w.connected() || w.view.busy) {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	if w.closeConfirm || w.sudoSFTPOpen || view.dialog != sftpDialogNone || w.browse.pending != nil || !remote && w.pendingLocal != "" || remote && (!w.paneConnected(local) || view.busy) {
 		return
 	}
 	folder := w.folder(local)
@@ -666,21 +898,21 @@ func (w *sftpWindow) openEntry(local bool, index int) {
 	if entry.LinkBroken {
 		return
 	}
-	w.activeLocal, w.view.local = local, local
+	w.setActivePane(local)
 	folder.selectRow(index, 0)
 	w.selectionChanged(local)
 	if entry.IsDir() {
 		location := path.Join(folder.path, entry.Name)
-		if local {
+		if !remote {
 			location = filepath.Join(folder.path, entry.Name)
 		}
 		w.navigate(local, location)
 	} else {
 		location := path.Join(folder.path, entry.Name)
-		if local {
+		if !remote {
 			location = filepath.Join(folder.path, entry.Name)
 		}
-		w.owner.openFileWindow(w.view, location, local)
+		w.owner.openFileWindow(view, location, !remote)
 	}
 }
 
@@ -695,28 +927,65 @@ func (w *sftpWindow) queueSelection(local bool) {
 }
 
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
-		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
+	w.queueEntriesFrom(w, fromLocal, !fromLocal, entries, sourceDir, targetDir)
+}
+
+// paneTransferBlocked reports whether a dialog on either pane owns the next
+// transfer decision.
+func (w *sftpWindow) paneTransferBlocked() bool {
+	return w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen ||
+		w.view.dialog != sftpDialogNone || w.left.view != nil && w.left.view.dialog != sftpDialogNone ||
+		w.right.view != nil && w.right.view.dialog != sftpDialogNone
+}
+
+// queueEntriesFrom queues a drag whose source and target panes may belong to
+// different windows. Resolving both panes explicitly keeps a borrowed source
+// from being mistaken for the source window's own server.
+func (w *sftpWindow) queueEntriesFrom(sourceWindow *sftpWindow, sourceLocal bool, targetLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
+	if sourceWindow == nil || sourceDir == "" || targetDir == "" || len(entries) == 0 {
 		return
 	}
-	if !fromLocal {
+	if sourceWindow == w && sourceLocal == targetLocal {
+		return
+	}
+	if sourceWindow.paneTransferBlocked() || w.paneTransferBlocked() {
+		return
+	}
+	sourceView, sourceRemote := sourceWindow.paneView(sourceLocal), sourceWindow.paneRemote(sourceLocal)
+	targetView, targetRemote := w.paneView(targetLocal), w.paneRemote(targetLocal)
+	if !sourceRemote && !targetRemote {
+		w.notifyDualLocal()
+		return
+	}
+	if sourceRemote && (sourceView.worker == nil || sourceView.busy) || !sourceRemote && sourceWindow.pendingLocal != "" {
+		return
+	}
+	if sourceRemote && targetRemote {
+		queued, rejected := w.owner.queueRemoteCopies(targetView, copySourceFromView(sourceView), sourceDir, targetDir, entries)
+		w.reportRemoteCopy(queued, rejected, targetDir)
+		return
+	}
+	if sourceRemote {
 		requests := make([]sftpDownloadRequest, 0, len(entries))
 		for _, entry := range entries {
 			if entry.LinkBroken {
 				continue
 			}
 			requests = append(requests, sftpDownloadRequest{
-				view: w.view, remoteDir: sourceDir, entry: entry,
-				localPath: filepath.Join(targetDir, safeLocalName(w.folder(false).displayFilename(entry.Name))),
+				view: sourceView, remoteDir: sourceDir, entry: entry,
+				localPath: filepath.Join(targetDir, safeLocalName(sourceView.displayFilename(entry.Name))),
 			})
 		}
-		queued := w.owner.queueSFTPDownloads(w.view, requests)
+		queued := w.owner.queueSFTPDownloads(sourceView, requests)
 		if queued > 0 {
 			w.localRefresh = true
 		}
-		if queued < len(entries) && w.view.dialog == sftpDialogNone {
+		if queued < len(entries) && sourceView.dialog == sftpDialogNone {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, fmt.Sprintf(w.owner.messages.SFTPWindow.QueueRejectedFmt, len(entries)-queued), components.ToastWarning)
 		}
+		return
+	}
+	if targetView.worker == nil || targetView.busy {
 		return
 	}
 	queued := 0
@@ -725,21 +994,21 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 		if entry.LinkBroken {
 			continue
 		}
-		name, err := w.view.remoteFilename(entry.Name)
+		name, err := targetView.remoteFilename(entry.Name)
 		if err != nil {
-			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(w.view, entry.Name), components.ToastError)
+			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(targetView, entry.Name), components.ToastError)
 			continue
 		}
-		if id, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+		if id, accepted := targetView.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
 			queued++
 			batch = append(batch, id)
 		}
 	}
 	w.view.recordUploadBatch(batch)
 	if queued > 0 {
-		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, w.view.displayFilename(targetDir)))
-		w.view.errorText = ""
-		w.owner.refreshSFTPTransfers(w.view)
+		targetView.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, targetView.displayFilename(targetDir)))
+		targetView.errorText = ""
+		w.owner.refreshSFTPTransfers(targetView)
 	}
 	if queued < len(entries) {
 		w.notices.show(w.owner.messages.SFTPWindow.Title, fmt.Sprintf(w.owner.messages.SFTPWindow.QueueRejectedFmt, len(entries)-queued), components.ToastWarning)

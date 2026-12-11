@@ -154,7 +154,7 @@ func (state *State) refreshLocalDirectory(view *sftpView) error {
 
 func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
 	if view.detached != nil && sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
-		view.detached.invalidateDirectoryTree(true)
+		view.detached.invalidateDirectoryTreeForView(view, true)
 	}
 }
 
@@ -383,9 +383,9 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	folder.localCoverage = listing.coverage
 	folder.crumbs = prepareLocalCrumbs(folder.crumbs, listing.dir)
 	if view.detached != nil {
-		view.detached.observeDirectoryTreeListing(true, listing.dir, listing.entries)
+		view.detached.observeDirectoryTreeListing(view, true, listing.dir, listing.entries)
 		if changed {
-			view.detached.syncDirectoryTreeToPath(true, listing.dir)
+			view.detached.syncDirectoryTreeToPathForView(view, true, listing.dir)
 		}
 	}
 	state.applySFTPFilter(view, folder, !keepPlace)
