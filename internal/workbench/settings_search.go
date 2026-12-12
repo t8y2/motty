@@ -472,6 +472,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	advRow(settingsFiles, settingsAdvFiles, sec.FilesAdvancedGroup, tools.FilesClearCompleted, tools.FilesClearCompletedDescription, "")
 	advRow(settingsFiles, settingsAdvFiles, sec.FilesAdvancedGroup, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription, "")
 	advRow(settingsFiles, settingsAdvFiles, sec.FilesAdvancedGroup, tools.FilesKeepTimes, tools.FilesKeepTimesDescription, "")
+	advRow(settingsFiles, settingsAdvFiles, sec.FilesAdvancedGroup, tools.FilesLocalDoubleClick, "", tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 
 	// 7. AI Assistant
 	row(settingsAssistant, sec.AIDefaultModelRow, sec.AIDefaultModelDesc)

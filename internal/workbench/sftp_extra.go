@@ -374,10 +374,11 @@ const followSetupCommand = `if [ -n "$ZSH_VERSION" ]; then precmd() { printf '\e
 // The values behind the Files page's choices; the ...Options functions above
 // name them for the widths.
 var (
-	settingsParallelChoices        = [...]int{1, 2, 4}
-	settingsPathChoices            = [...]bool{false, true} // breadcrumbs, then the input
-	settingsSFTPWindowOrderChoices = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
-	settingsSFTPOpenModeChoices    = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
+	settingsParallelChoices         = [...]int{1, 2, 4}
+	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
+	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
+	settingsSFTPWindowOrderChoices  = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
+	settingsSFTPOpenModeChoices     = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
@@ -423,6 +424,17 @@ func (state *State) settingsPathLabel(input bool) string {
 		return state.messages.Tools.FilesPathInput
 	}
 	return state.messages.Tools.FilesPathBreadcrumbs
+}
+
+func (state *State) localDoubleClickLabel(action string) string {
+	switch action {
+	case localDoubleClickSystem:
+		return state.messages.Tools.FilesOpenLocally
+	case localDoubleClickUpload:
+		return state.messages.Tools.FilesDoubleClickUpload
+	default:
+		return state.messages.Tools.FilesOpenInMotty
+	}
 }
 
 func (state *State) settingsSFTPWindowOrderLabel(order sftpWindowOrder) string {
@@ -511,6 +523,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
 		})
 	})
 }
@@ -699,6 +712,11 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
+	state.sftpLocalDoubleClick = ""
+	switch saved.SFTPLocalDoubleClick {
+	case localDoubleClickSystem, localDoubleClickUpload:
+		state.sftpLocalDoubleClick = saved.SFTPLocalDoubleClick
+	}
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff

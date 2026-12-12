@@ -205,6 +205,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"sz_overwrite"}, settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwrite, settingsAdvNone},
 		{[]string{"sftp_parallel"}, settingsFiles, tools.FilesParallel, tools.FilesParallel, settingsAdvNone},
 		{[]string{"sftp_path_input"}, settingsFiles, tools.FilesPathStyle, tools.FilesPathStyle, settingsAdvFiles},
+		{[]string{"sftp_local_double_click"}, settingsFiles, tools.FilesLocalDoubleClick, tools.FilesLocalDoubleClick, settingsAdvFiles},
 		{[]string{"sftp_columns"}, settingsFiles, tools.FilesColumns, tools.FilesColumns, settingsAdvFiles},
 		{[]string{"file_preview_mb"}, settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimit, settingsAdvFiles},
 		{[]string{"sftp_transfer_auto_open_off"}, settingsFiles, tools.FilesTransferAutoOpen, tools.FilesTransferAutoOpen, settingsAdvFiles},
