@@ -81,23 +81,28 @@ func TestPaneMaximizeRestoresManagedTabs(t *testing.T) {
 	}
 }
 
-func TestPaneMaximizeSplitFromTabsShowsNewTree(t *testing.T) {
+func TestPaneMaximizeSplitOnlyShowsCurrentTab(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	workspace := launchTemporaryWorkspace(t, state, 0, 1, 2)
 	state.openWorkspaceArrangement()
 	state.workspaceLayoutDraft.layout = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
 	state.applyWorkspaceArrangement()
 	state.Resize(gfx.Size{Width: 3000, Height: 1800})
+	source := state.deck.ActivePane(workspace)
 	state.togglePaneMaximized(0)
 	if !state.splitActivePane(layoutcore.Vertical) {
 		t.Fatal("split from maximized Tabs failed")
 	}
-	if state.deck.PaneMaximized(workspace) || state.workspaceTabbed(workspace) {
-		t.Fatal("new split remained hidden in a single-pane view")
+	if state.deck.PaneMaximized(workspace) || !state.workspaceTabbed(workspace) {
+		t.Fatal("splitting should restore the tab strip")
+	}
+	if splits := state.PaneSplits(nil); len(splits) != 1 || splits[0].Axis != layoutcore.Vertical {
+		t.Fatalf("visible splits: %+v", splits)
 	}
 	for _, pane := range state.Panes(nil) {
-		if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
-			t.Fatal("new split tree was not fully shown")
+		visible := pane.Bounds.Width > 0 && pane.Bounds.Height > 0
+		if visible != (pane.ID == source || pane.Active) {
+			t.Fatalf("unexpected visibility after split: %+v", pane)
 		}
 	}
 }

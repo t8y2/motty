@@ -133,14 +133,19 @@ func pixelBounds(frame gfx.Rect, bounds FractionBounds) gfx.Rect {
 func (state *State) refreshWorkspaceViews() bool {
 	workspaceID := state.deck.ActiveWorkspace()
 	revision, ok := state.deck.Revision(workspaceID)
-	if ok && state.workspaceViewCacheID == workspaceID && state.workspaceViewRevision == revision {
+	tabbed := state.workspaceTabbed(workspaceID)
+	if ok && state.workspaceViewCacheID == workspaceID && state.workspaceViewRevision == revision && state.workspaceViewTabbed == tabbed {
 		return false
 	}
 	state.ensurePaneSlots()
 	state.panes = state.Panes(state.panes[:0])
 	state.paneSplits = state.PaneSplits(state.paneSplits[:0])
+	if tabbed {
+		state.refreshWorkspacePaneTabs(workspaceID)
+	}
 	state.workspaceViewCacheID = workspaceID
 	state.workspaceViewRevision = revision
+	state.workspaceViewTabbed = tabbed
 	state.workspaceViewBuilds++
 	return true
 }
@@ -967,15 +972,12 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 	}
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
-	if _, err := state.deck.Split(workspaceID, activePane, axis); err != nil {
-		return false
+	split := state.deck.Split
+	if state.workspaceTabbed(workspaceID) {
+		split = state.deck.SplitInTab
 	}
-	if state.deck.PaneMaximized(workspaceID) && state.workspaceTabbed(workspaceID) {
-		layout, _ := state.deck.Layout(workspaceID)
-		state.managedWorkspaceLayouts[workspaceID] = layout.Spec()
-		if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; temporary {
-			state.temporaryWorkspaceLayouts[workspaceID] = layout.Spec()
-		}
+	if _, err := split(workspaceID, activePane, axis); err != nil {
+		return false
 	}
 	state.deck.SetPaneMaximized(workspaceID, false)
 	state.syncActiveSession()
@@ -1011,9 +1013,11 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 	}
 	frame := state.workspacePixelBounds(state.viewport)
 	if state.deck.PaneMaximized(workspaceID) {
-		frame.Height += workspacePaneTabsHeight
+		if !state.workspaceTabbed(workspaceID) {
+			frame.Height += workspacePaneTabsHeight
+		}
 		layout, _ := state.deck.Layout(workspaceID)
-		active.Bounds, _ = findPaneFractionBounds(layout, layout.Root(), activePane, FractionBounds{Width: 1, Height: 1})
+		active.Bounds, _ = findPaneFractionBounds(layout, state.workspaceViewRoot(workspaceID, layout, activePane), activePane, FractionBounds{Width: 1, Height: 1})
 	}
 	bounds := pixelBounds(frame, active.Bounds)
 	if axis == layoutcore.Horizontal && bounds.Width < minPaneWidth*2+1 ||
@@ -1144,7 +1148,7 @@ func (state *State) paneForSession(sessionID uint32) (Pane, bool) {
 func (state *State) paneWindowBounds(sessionID uint32, size gfx.Size) (gfx.Rect, bool) {
 	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
 	if !ok || workspaceID != state.deck.ActiveWorkspace() ||
-		(state.workspaceSinglePaneView(workspaceID) && paneID != state.deck.ActivePane(workspaceID)) {
+		!state.paneVisible(workspaceID, paneID) {
 		return gfx.Rect{}, false
 	}
 	fraction, _, ok := state.paneFractionBounds(workspaceID, paneID)
@@ -1159,12 +1163,11 @@ func (state *State) paneFractionBounds(workspaceID layoutcore.WorkspaceID, paneI
 	if !ok || layout.Root() == 0 {
 		return FractionBounds{}, 0, false
 	}
-	if state.workspaceSinglePaneView(workspaceID) {
-		// Every tab is sized for the whole area, so showing one needs no resize.
+	if state.deck.PaneMaximized(workspaceID) {
 		_, found := findPaneFractionBounds(layout, layout.Root(), paneID, FractionBounds{Width: 1, Height: 1})
 		return FractionBounds{Width: 1, Height: 1}, (layout.Len() + 1) / 2, found
 	}
-	bounds, found := findPaneFractionBounds(layout, layout.Root(), paneID, FractionBounds{Width: 1, Height: 1})
+	bounds, found := findPaneFractionBounds(layout, state.workspaceViewRoot(workspaceID, layout, paneID), paneID, FractionBounds{Width: 1, Height: 1})
 	return bounds, (layout.Len() + 1) / 2, found
 }
 
