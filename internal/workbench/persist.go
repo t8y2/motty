@@ -55,6 +55,7 @@ type savedState struct {
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
+	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
@@ -659,6 +660,7 @@ func (state *State) snapshot() savedState {
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
 		HorizontalTabWidth:         state.horizontalTabWidth,
+		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		NumberDuplicateTabs:        state.numberDuplicateTabs,
@@ -1284,6 +1286,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
+	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)

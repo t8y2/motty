@@ -243,6 +243,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	row(settingsAppearance, m.SettingsTabOrientation, "")
 	if state.tabOrientation == tabsHorizontal {
+		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
 	} else {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)

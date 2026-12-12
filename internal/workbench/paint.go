@@ -558,11 +558,13 @@ type barGeometry struct {
 	valid             bool
 	area, row         gfx.Rect
 	tabWidth          float32
-	// tabWidths holds each horizontal tab's requested content width and is the
-	// key a geometry rebuild compares against; layoutWidths is what the probe
-	// settled on once it shrank them to share the room, and is what the tabs are
-	// drawn at and the strip scrolls by.
+	// tabWidths holds each adaptive tab's requested content width and is part of
+	// the key a geometry rebuild compares against; it is nil for uniform tabs,
+	// which all ask for the same maximum. layoutWidths is what the probe settled
+	// on once it shared the room among the tabs, and is what the tabs are drawn at
+	// and the strip scrolls by.
 	tabWidths    []float32
+	widthMode    horizontalTabWidthMode
 	layoutWidths []float32
 }
 
@@ -620,13 +622,15 @@ func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked,
 	return min(maximum, max(natural, minimum))
 }
 
-// windowTabRequestedWidths returns each horizontal tab's content-sized width,
-// clamped to the configured maximum and the minimum a tab needs for its chrome.
-// It is what the tabs ask for; the probe then shrinks the sum to the room and the
-// settled widths become geometry.layoutWidths. The buffer is kept on chrome so a
-// repaint measures text but allocates nothing.
+// windowTabRequestedWidths returns each horizontal tab's requested width. In the
+// adaptive mode (the default) it is the tab's content width, clamped to the
+// configured maximum and the minimum a tab needs for its chrome; in the uniform
+// mode it is nil, so the probe asks every tab for the same maximum width. The
+// probe then shares the room among them and the settled widths become
+// geometry.layoutWidths. The buffer is kept on chrome so a repaint measures text
+// but allocates nothing.
 func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
-	if state.tabOrientation != tabsHorizontal {
+	if state.tabOrientation != tabsHorizontal || state.horizontalTabWidthMode == tabWidthUniform {
 		return nil
 	}
 	count := state.windowTabCount()
@@ -1057,9 +1061,10 @@ func (state *State) declareShell() {
 }
 
 // windowBarGeometry lays the bar out once without its contents to find out how
-// wide the tabs come out. Default-width tabs shrink together to barTabMin;
-// custom widths follow each tab's contents up to the configured maximum and
-// never shrink to fit.
+// wide the tabs come out. Adaptive tabs (the default) ask for their title's
+// content width up to the configured maximum; uniform tabs all ask for the same
+// maximum. Either way the probe narrows them together toward barTabMin when the
+// strip runs short.
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
@@ -1085,18 +1090,19 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
 		geometry.padLeft == padLeft && geometry.padRight == padRight &&
+		geometry.widthMode == state.horizontalTabWidthMode &&
 		slices.Equal(geometry.tabWidths, tabWidths) {
 		return *geometry
 	}
-	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths}
+	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths, widthMode: state.horizontalTabWidthMode}
 	if chrome.probePage == nil {
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
 	}
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
-	// The probe settled each tab's width after shrinking the sum to the room; it
-	// is what to draw at and scroll by. The requested widths, kept as their own
-	// copy, are the key the next paint compares to decide whether to lay out again.
+	// The probe settled each tab's width after sharing the room among them; it is
+	// what to draw at and scroll by. The requested widths, kept as their own copy,
+	// are part of the key the next paint compares to decide whether to lay out again.
 	layoutWidths := geometry.layoutWidths[:0]
 	for _, probeTab := range chrome.probeTabs {
 		layoutWidths = append(layoutWidths, probeTab.Rect().Width)
@@ -1109,22 +1115,22 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		broadcastLabel: broadcastLabel,
 		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
 		tabWidths:    append(geometry.tabWidths[:0], tabWidths...),
+		widthMode:    state.horizontalTabWidthMode,
 		layoutWidths: layoutWidths,
 	}
 	if len(chrome.probeTabs) > 0 {
-		// The scalar width stays the first tab's settled width, as before: the
-		// vertical file-tab strip and the one-tab scroll steps use it as a uniform
-		// pitch, and for a horizontal strip layoutWidths carries the real per-tab
-		// widths.
+		// The scalar width stays the first tab's settled width: the vertical
+		// file-tab strip and the one-tab scroll steps use it as a uniform pitch,
+		// and for a horizontal strip layoutWidths carries the real per-tab widths.
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
 	return *geometry
 }
 
 func (state *State) declareWindowTabProbe(geometry barGeometry, index int) barTab {
-	// Ask for the tab's content width; the row shrinks it toward the minimum when
-	// the tabs together do not fit, and the settled width is read back into
-	// layoutWidths after the probe.
+	// Adaptive tabs ask for their measured content width; uniform tabs fall back
+	// to the configured maximum. The row narrows them together toward the minimum
+	// when they do not fit, and the settled width is read back into layoutWidths.
 	width := state.horizontalTabMaxWidth()
 	if index >= 0 && index < len(geometry.tabWidths) {
 		width = geometry.tabWidths[index]
@@ -1194,10 +1200,10 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				bar.titleLabel = state.windowBarTitle()
 			}
 		}
-		// The room of the tabs and the new-tab button. Custom widths follow each
-		// tab's contents up to their maximum; default-width tabs shrink together to
-		// barTabMin. The new-tab button follows the last tab, or ends the room when
-		// they do not fit.
+		// The room of the tabs and the new-tab button. Adaptive tabs follow their
+		// titles up to the maximum; uniform tabs all take the maximum. Either way
+		// they narrow together to barTabMin when the strip runs short. The new-tab
+		// button follows the last tab, or ends the room when they do not fit.
 		tabRoom := ui.Stack().Grow(1).MarginSides(0, barGap, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
@@ -1748,7 +1754,7 @@ type chromeLayout struct {
 	probeArea, probeRow ui.Box
 	probeTabs           []ui.Box
 	// tabWidthsScratch is the reused buffer windowTabRequestedWidths fills, so a
-	// repaint measures each tab's title without allocating.
+	// repaint measures each adaptive tab's title without allocating.
 	tabWidthsScratch []float32
 	// lockup is where the sidebar header's logo is painted.
 	lockup ui.Box
