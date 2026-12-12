@@ -283,11 +283,10 @@ func (state *State) declareToolbarSettings() {
 	viewport := dialogViewport()
 	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
 	editor.bodyHeight = bodyHeight
-	editor.bodyWidth = 560 - 2*ui.PageTheme().Metrics.PadSurface
-
+	editor.bodyWidth = formWidth - 2*ui.PageTheme().Metrics.PadSurface
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.toolbarGroupName(editor.group), Description: m.Hint,
-		Width: 560, Layer: dialogLayer, Scope: dialogScope,
+		Width: formWidth, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitToolbarSettingsDismiss, CloseID: hitToolbarSettingsClose,
 	})
 	dialog.Body(editor.body)

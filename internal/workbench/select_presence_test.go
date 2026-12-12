@@ -129,9 +129,10 @@ func TestSettingsDrawerSelectOpenDoesNotJitterPage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.settingsCategory = settingsConnection
+	state.settings.advOpen[settingsAdvConnection] = true
 
 	view, err := headless.Open(app.Config{
-		Width: 1100, Height: 1400, Tree: Tree(), Paint: state.Paint,
+		Width: 1100, Height: 2000, Tree: Tree(), Paint: state.Paint,
 		OnKey: state.Key, OnPointer: state.Pointer, OnShortcut: state.Shortcut,
 		OnScroll: state.Scroll, OnResize: state.Resize,
 	}, nil, headless.Options{Scale: 1})
@@ -144,9 +145,9 @@ func TestSettingsDrawerSelectOpenDoesNotJitterPage(t *testing.T) {
 	}
 
 	before := view.Snapshot()
-	syncBefore, syncColorBefore, ok := findTextBounds(before.Texts, state.messages.SSHSync.Group)
+	syncBefore, syncColorBefore, ok := findTextBounds(before.Texts, state.messages.SSHSync.ToggleRow)
 	if !ok {
-		t.Fatalf("settings heading %q not found before opening select", state.messages.SSHSync.Group)
+		t.Fatalf("settings heading %q not found before opening select", state.messages.SSHSync.ToggleRow)
 	}
 
 	if err := view.ClickLabel(state.messages.SettingsSSHBrowser); err != nil {
@@ -157,9 +158,9 @@ func TestSettingsDrawerSelectOpenDoesNotJitterPage(t *testing.T) {
 	}
 
 	opening := view.Snapshot()
-	syncOpening, syncColorOpening, ok := findTextBounds(opening.Texts, state.messages.SSHSync.Group)
+	syncOpening, syncColorOpening, ok := findTextBounds(opening.Texts, state.messages.SSHSync.ToggleRow)
 	if !ok {
-		t.Fatalf("settings heading %q disappeared while opening select", state.messages.SSHSync.Group)
+		t.Fatalf("settings heading %q disappeared while opening select", state.messages.SSHSync.ToggleRow)
 	}
 	if diff := rectMaxDiff(syncBefore, syncOpening); diff > 0.01 || math.Abs(float64(syncColorBefore.Alpha-syncColorOpening.Alpha)) > 0.01 {
 		t.Errorf("opening settings select jittered drawer text: before=%+v (alpha=%.2f), opening=%+v (alpha=%.2f), maxDiff=%.2fpx",

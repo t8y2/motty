@@ -3,6 +3,7 @@ package workbench
 import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/i18n"
 )
 
 // The settings page is a list of categories on the left and one category's
@@ -12,14 +13,15 @@ type settingsCategory uint8
 
 const (
 	settingsGeneral settingsCategory = iota
+	settingsLayout
 	settingsAppearance
 	settingsTerminal
 	settingsConnection
 	settingsFiles
-	settingsSecurity
-	settingsBackup
 	settingsAssistant
 	settingsMCP
+	settingsSecurity
+	settingsBackup
 	settingsShortcuts
 	settingsAbout
 	settingsCategoryCount
@@ -54,17 +56,20 @@ var (
 	hitSettingsNavBar  = tree.ID(settingsHits, "nav-bar")
 )
 
-const settingsNavWidthMax = float32(208)
+const settingsNavWidthMax = float32(212)
 
-// The category rows are a fixed height, so what it takes to reveal one is known
-// without laying the list out.
+// The category rows and section headings have fixed heights, so what it takes
+// to reveal one is known without laying the list out.
 const (
-	settingsNavEntryHeight = float32(36)
-	settingsNavEntryGap    = float32(4)
+	settingsNavEntryHeight   = float32(31)
+	settingsNavSectionHeight = float32(19)
+	settingsNavEntryGap      = float32(2)
 )
 
 func (category settingsCategory) icon() uint8 {
 	switch category {
+	case settingsLayout:
+		return iconPanelsTopLeft
 	case settingsAppearance:
 		return iconSun
 	case settingsTerminal:
@@ -89,10 +94,41 @@ func (category settingsCategory) icon() uint8 {
 	return iconSettings
 }
 
+// settingsCategorySectionTitle returns the lightweight group heading painted
+// immediately above the first category of each section, or "" for the rest.
+func settingsCategorySectionTitle(m *i18n.Messages, category settingsCategory) string {
+	switch category {
+	case settingsGeneral:
+		return m.Sections.NavBasics
+	case settingsTerminal:
+		return m.Sections.NavWorkbench
+	case settingsAssistant:
+		return m.Sections.NavIntelligence
+	case settingsSecurity:
+		return m.Sections.NavSystem
+	}
+	return ""
+}
+
+func settingsSectionHeadersBefore(category settingsCategory) int {
+	switch {
+	case category >= settingsSecurity:
+		return 4
+	case category >= settingsAssistant:
+		return 3
+	case category >= settingsTerminal:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // settingsCategoryName is a category's name, in the list and as the page's title.
 func (state *State) settingsCategoryName(category settingsCategory) string {
 	m := state.messages.Tools
 	switch category {
+	case settingsLayout:
+		return state.messages.Sections.CatLayout
 	case settingsAppearance:
 		return m.CatAppearance
 	case settingsTerminal:
@@ -141,6 +177,8 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category == settingsFiles {
 		state.refreshEditors()
 	}
+	state.settings.hostTagsDrawerOpen = false
+	state.settings.syncScopeDrawerOpen = false
 	if state.settingsCategory == category {
 		return false
 	}
@@ -153,17 +191,17 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	return true
 }
 
-// nav declares the category list: the page's title, the search box and one entry
-// per category, in a column of the given width. The entries live in a scroll of
-// their own: with enough categories the list is taller than the window, and it
-// must stay usable however short the window is. While a query is up the same
-// scroll holds the matches instead of the categories.
+// nav declares the category list: the page's title,
+// the search box and one entry per category grouped under four lightweight
+// section headings.
 func (page *settingsPage) nav(width float32) {
 	state := page.state
 	view := &state.settings
 	pal, m := state.pal, state.messages
 	ui.Column().Width(width).FillHeight().Children(func() {
-		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
+		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(16, 12, 6, 18).Shrink(0).Children(func() {
+			ui.Text(m.SettingsTitle).FontSize(18).Bold().Color(pal.text).LineHeight(26).Ellipsis()
+		})
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
 			view.searchBound = true
@@ -213,8 +251,13 @@ func (page *settingsPage) nav(width float32) {
 				state.paintSettingsSearchResults(page)
 				return
 			}
-			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
+			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 4, 0).Shrink(0).Children(func() {
 				for category := settingsCategory(0); category < settingsCategoryCount; category++ {
+					if heading := settingsCategorySectionTitle(&m, category); heading != "" {
+						ui.Row().Height(settingsNavSectionHeight).Shrink(0).MarginX(12).PadSides(2, 8, 0, 10).Items(ui.Center).Children(func() {
+							ui.Text(heading).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.faint).LineHeight(16).Ellipsis()
+						})
+					}
 					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), category == state.settingsCategory)
 				}
 			})
@@ -223,8 +266,7 @@ func (page *settingsPage) nav(width float32) {
 }
 
 // revealSettingsCategory moves the category list so the chosen category is in
-// view, using the room the list had when it was last painted. The list holds
-// search results instead while a query is up, so there is nothing to reveal.
+// view, using the room the list had when it was last painted.
 func (state *State) revealSettingsCategory() {
 	if state.settingsSearching() {
 		return
@@ -234,8 +276,13 @@ func (state *State) revealSettingsCategory() {
 	if view.navView <= 0 {
 		return
 	}
-	top := float32(state.settingsCategory) * (settingsNavEntryHeight + settingsNavEntryGap)
+	headers := float32(settingsSectionHeadersBefore(state.settingsCategory))
+	top := float32(state.settingsCategory)*(settingsNavEntryHeight+settingsNavEntryGap) +
+		headers*(settingsNavSectionHeight+settingsNavEntryGap)
 	bottom := top + settingsNavEntryHeight
+	if state.settingsCategory == settingsGeneral {
+		top = 0
+	}
 	switch {
 	case top < view.navScroll:
 		view.navScroll = top
@@ -246,9 +293,7 @@ func (state *State) revealSettingsCategory() {
 }
 
 // navEntry declares one entry of the list: it fills while it is the one shown or
-// under the pointer, and its icon and name are brighter then. The entry is a
-// pointer target recorded with the page's controls, so the keyboard visits it
-// after the search box above it.
+// under the pointer, and its icon and name are brighter then.
 func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active bool) {
 	pal := page.state.pal
 	hovered := page.canvas().Hovered() == id
@@ -259,7 +304,7 @@ func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active b
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	entry := ui.Row().Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
+	entry := ui.Row().Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(10).Items(ui.Center).Radius(radius.control).Background(background)
 	page.hitOn(entry, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
 	entry.Children(func() {
 		ui.Icon(lucideIcons[icon]).Color(foreground)

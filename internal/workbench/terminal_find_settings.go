@@ -364,25 +364,41 @@ func (state *State) clickFindPreferences(id gfx.ID) bool {
 }
 
 func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
-	m := state.messages.FindSettings
-	page.group(m.Title, func() {
-
-		for _, setting := range [...]struct {
-			which findPreference
-			label string
-			width float32
-			id    gfx.ID
-		}{
-			{findPreferenceForeground, m.Foreground, 104, hitFindForeground},
-			{findPreferenceBackground, m.Background, 104, hitFindBackground},
-			{findPreferenceOpacity, m.Opacity, 182, hitFindSettingsOpacity},
-			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
-		} {
-			page.lineFor(setting.id, setting.label, "", setting.width, func() {
-				state.declareFindPreference(setting.which)
-			})
-		}
-		page.lineWith(m.Preview, "", 192, func() { state.declareFindPreview() })
-		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonDefault})
+	page.group(state.messages.FindSettings.Title, func() {
+		state.paintTerminalFindSummaryRows(page)
 	})
+}
+
+func (state *State) paintTerminalFindSummaryRows(page *settingsPage) {
+	m, sec := state.messages.FindSettings, state.messages.Sections
+
+	customizeLabel := sec.FindCustomize
+	if state.settings.findExpanded {
+		customizeLabel = sec.AdvancedCollapse
+	}
+	page.lineWith(m.Title, "", 0, func() {
+		ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+			state.declareFindPreview()
+			page.button(hitFindSettingsOpen, customizeLabel, aiButtonOutline, false)
+			page.button(hitFindSettingsReset, m.Reset, aiButtonOutline, false)
+		})
+	})
+	if !state.settings.findExpanded {
+		return
+	}
+	for _, setting := range [...]struct {
+		which findPreference
+		label string
+		width float32
+		id    gfx.ID
+	}{
+		{findPreferenceForeground, m.Foreground, 104, hitFindForeground},
+		{findPreferenceBackground, m.Background, 104, hitFindBackground},
+		{findPreferenceOpacity, m.Opacity, 182, hitFindSettingsOpacity},
+		{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
+	} {
+		page.lineFor(setting.id, setting.label, "", setting.width, func() {
+			state.declareFindPreference(setting.which)
+		})
+	}
 }

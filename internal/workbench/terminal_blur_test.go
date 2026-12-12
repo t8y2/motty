@@ -44,7 +44,7 @@ func TestTerminalBlurRadiusSliderAndSave(t *testing.T) {
 	state.windowComposited.Store(true)
 	driver := paneDriver(t, state, gfx.Size{Width: 1200, Height: 800})
 	clickPaintedHit(t, driver, hitWindowSettings)
-	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsAppearance)))
+	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsTerminal)))
 	slider := hitOf(t, driver, hitTerminalBlur).Bounds
 	x, y := slider.X+slider.Width/2, slider.Y+slider.Height/2
 	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
@@ -79,7 +79,7 @@ func TestTerminalBlurSwitchOnFixedStrengthHosts(t *testing.T) {
 	state.windowComposited.Store(true)
 	driver := paneDriver(t, state, gfx.Size{Width: 1200, Height: 800})
 	clickPaintedHit(t, driver, hitWindowSettings)
-	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsAppearance)))
+	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsTerminal)))
 	clickPaintedHit(t, driver, hitTerminalBlur)
 	if state.terminalBlur.Value != defaultTerminalBlur {
 		t.Fatalf("switching blur on set %v, want %d", state.terminalBlur.Value, defaultTerminalBlur)

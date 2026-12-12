@@ -18,9 +18,36 @@ var (
 )
 
 func (state *State) paintIconColorSetting(page *settingsPage) {
-	m := state.messages
-	page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
-		components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
+	m, pal := state.messages, state.pal
+	if page.width < 520 {
+		page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
+			components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
+		return
+	}
+	var buttonSlot ui.Box
+	page.lineWith(m.SettingsIconColor, m.SettingsIconColorDescription, 308, func() {
+		ui.Row().Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+			for color := iconMint; color < iconColorCount; color++ {
+				selected := state.iconColor == color
+				label := state.iconColorLabel(color)
+				border, fill, bw := withAlpha(pal.line, 0.55), gfx.Color{}, float32(1)
+				if selected {
+					border, fill, bw = pal.accent, pal.accentSoft, 2
+				}
+				swatch := ui.Row().Size(34, 34).Center().Radius(9).Background(fill).Border(bw, border).
+					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
+					Focus(ui.Look{}.Ring(2, pal.focus)).
+					HitWith(hitSettingsIconInline.At(int(color)), label, gfx.HitOptions{
+						Role: gfx.RoleButton, Selected: selected, Cursor: gfx.PointerCursorHand,
+					})
+				swatch.Children(func() {
+					ui.Image(color.previewBitmap()).Size(26, 26).Shrink(0)
+				})
+			}
+			buttonSlot = ui.Row().Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
+		})
+	})
+	page.buttons(buttonSlot, false, components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
 }
 
 func (state *State) openIconColorPicker() {
@@ -47,7 +74,7 @@ func (state *State) clickIconColorPicker(id gfx.ID) {
 
 func (state *State) declareIconColorPicker() {
 	m := state.messages
-	const width, bodyHeight = float32(560), float32(230)
+	const width, bodyHeight = float32(468), float32(228)
 	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), width, m.SettingsIconColorDescription, bodyHeight)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SettingsIconColor, Description: m.SettingsIconColorDescription, Width: width, Height: layout.Content.Height, Layer: dialogLayer,

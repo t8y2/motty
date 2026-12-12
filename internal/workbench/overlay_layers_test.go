@@ -34,7 +34,7 @@ func TestTheAssistantDrawerKeepsItsOwnLayerUnderADialog(t *testing.T) {
 
 	state.ai.open = true
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "## SOCKS\n\n- 在 ~/.ssh/config 里加 ServerAliveInterval 60"}}
-	openGeneralSettings(state)
+	openAboutSettings(state)
 	state.Click(hitSettingsUpdateCheck)
 	waitUpdate(t, state, func() bool { return state.modal == modalUpdate })
 	state.activeSection = sectionTerminal

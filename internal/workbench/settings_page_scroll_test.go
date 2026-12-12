@@ -53,7 +53,7 @@ func TestSettingsPageKeysScrollItToItsLastRow(t *testing.T) {
 
 	// A row below the fold is not painted, so the keyboard would not reach it
 	// before the page moves.
-	if _, painted := settingsHitOf(t, session, hitFindSettingsReset); painted {
+	if _, painted := settingsHitOf(t, session, hitSettingsAdvancedGroup.At(int(settingsAdvTerminal))); painted {
 		t.Fatal("the last row of the category is already painted, so the test would prove nothing")
 	}
 
@@ -104,7 +104,7 @@ func TestSettingsPageKeysScrollItToItsLastRow(t *testing.T) {
 	if state.settingsScroll < maxScroll-1 {
 		t.Fatalf("End left the page at %v of %v", state.settingsScroll, maxScroll)
 	}
-	last, painted := settingsHitOf(t, session, hitFindSettingsReset)
+	last, painted := settingsHitOf(t, session, hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	if !painted {
 		t.Fatal("the last row of the category is still not painted at the page's end")
 	}

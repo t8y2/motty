@@ -15,10 +15,12 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/repofile"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -1037,39 +1039,162 @@ func (state *State) syncTexts() (row, run string) {
 	return view.rowText, view.runText
 }
 
-func (state *State) paintBackupSettings(page *settingsPage) {
+func (state *State) activeSyncConfigureAction() (gfx.ID, string) {
 	m := state.messages.Tools
+	switch state.sync.kind {
+	case syncS3:
+		return hitSyncConfigureS3, m.SyncConfigureS3
+	case syncGist:
+		if state.sync.gist.provider == gist.Gitee {
+			return hitSyncConfigureGitee, m.SyncConfigureGitee
+		}
+		return hitSyncConfigureGist, m.SyncConfigureGist
+	case syncRepofile:
+		switch state.sync.repofile.provider {
+		case repofile.GitLab:
+			return hitSyncConfigureGitLab, m.SyncConfigureGitLab
+		case repofile.CNB:
+			return hitSyncConfigureCNB, m.SyncConfigureCNB
+		default:
+			return hitSyncConfigureGitea, m.SyncConfigureGitea
+		}
+	default:
+		return hitSyncConfigure, m.SyncConfigure
+	}
+}
+
+func (state *State) paintBackupSettings(page *settingsPage) {
+	m, sec := state.messages.Tools, state.messages.Sections
 	row, run := state.syncTexts()
+	primaryID, primaryLabel := state.activeSyncConfigureAction()
+	services := [...]struct {
+		id    gfx.ID
+		label string
+	}{
+		{hitSyncConfigure, m.SyncConfigure},
+		{hitSyncConfigureS3, m.SyncConfigureS3},
+		{hitSyncConfigureGist, m.SyncConfigureGist},
+		{hitSyncConfigureGitee, m.SyncConfigureGitee},
+		{hitSyncConfigureGitea, m.SyncConfigureGitea},
+		{hitSyncConfigureGitLab, m.SyncConfigureGitLab},
+		{hitSyncConfigureCNB, m.SyncConfigureCNB},
+	}
+
+	enabledScopes := 0
+	for _, category := range syncCategories {
+		if state.syncScope.allows(category) {
+			enabledScopes++
+		}
+	}
+	scopeSummary := fmt.Sprintf(sec.SyncScopeSummaryAllFmt, enabledScopes, len(syncCategories))
+	if enabledScopes < len(syncCategories) {
+		scopeSummary = fmt.Sprintf(sec.SyncScopeSummaryPartFmt, enabledScopes, len(syncCategories))
+	}
+
 	page.groups(func() {
+		page.group(m.BackupGroupSync, func() {
+			if state.settings.syncServiceMenuOpen && state.modal != modalNone {
+				state.settings.syncServiceMenuOpen = false
+			}
+			page.lineWrapFor(gfx.ID{}, m.SyncRow, row, 0, func() {
+				ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+					page.button(primaryID, primaryLabel, aiButtonOutline, false)
+					trigger := ui.Button(sec.SyncServiceSwitch).Small().Outline().Icon(lucideIcons[iconChevronDown]).
+						HitWith(hitSyncServiceMenu, sec.SyncServiceSwitch, gfx.HitOptions{
+							Role: gfx.RoleButton, Expanded: state.settings.syncServiceMenuOpen,
+						})
+					if state.settings.syncServiceMenuOpen {
+						ui.PopupLayer(popupLayer)
+						ui.Menu(trigger, &state.settings.syncServiceMenuOpen, func(items *ui.MenuItems) {
+							items.RowHeight(contextMenuRow)
+							for _, svc := range services {
+								chosen := state.sync.configured() && svc.id == primaryID
+								item := items.Item(svc.label).Chosen(chosen)
+								if item.Clicked() {
+									targetID := svc.id
+									state.settings.syncServiceMenuOpen = false
+									ui.After(func() { state.clickBackupSettings(targetID) })
+								}
+							}
+						})
+					}
+				})
+			})
+			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
+			scopeManageLabel := sec.SyncScopeManage
+			if state.settings.syncScopeDrawerOpen {
+				scopeManageLabel = sec.AdvancedCollapse
+			}
+			if state.settings.syncScopeDrawerOpen && enabledScopes < len(syncCategories) {
+				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
+					components.ButtonAction{ID: hitSyncScopeEnableAll, Label: sec.SyncScopeEnableAll, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonDefault},
+				)
+			} else {
+				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonDefault},
+				)
+			}
+			if state.settings.syncScopeDrawerOpen {
+				state.paintSyncScopeInlinePanel(page)
+			}
+			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
+			)
+		})
 		page.group(m.BackupGroupFile, func() {
 			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
 				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
 			)
 		})
-		page.group(m.BackupGroupSync, func() {
-			// The services are seven buttons: in a narrow card they fold under one
-			// another instead of leaving the card.
-			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
-			)
-			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
-				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
-			)
-		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+	})
+}
+
+func (state *State) paintSyncScopeInlinePanel(page *settingsPage) {
+	m, pal := state.messages.Tools, state.pal
+	page.separator()
+	ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
+		ui.Paragraph(m.SyncScopeDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
+		renderCell := func(index int) {
+			category := syncCategories[index]
+			label, description := state.syncCategoryText(category)
+			on := state.syncScope.allows(category)
+			id := hitSyncCategories.At(index)
+			cell := ui.Row().FillWidth().MinHeight(54).PadSides(8, 12, 8, 12).Gap(10).Items(ui.Center).
+				Background(pal.surface).Radius(radius.control).Border(1, withAlpha(pal.line, 0.78))
+			page.matchAnchor(label, cell, 0)
+			cell.Children(func() {
+				words := ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
+					if description != "" {
+						ui.Paragraph(description, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(14)
+					}
+				})
+				page.labels(id, words, label, false)
+				page.switchSlot(id, on, false, label)
+			})
+		}
+		if page.width >= 520 {
+			ui.Column().FillWidth().Gap(8).Children(func() {
+				for i := 0; i < len(syncCategories); i += 2 {
+					first := i
+					ui.Row().FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
+						ui.Column().Grow(1).Basis(0).Children(func() { renderCell(first) })
+						ui.Column().Grow(1).Basis(0).Children(func() {
+							if first+1 < len(syncCategories) {
+								renderCell(first + 1)
+							}
+						})
+					})
+				}
+			})
+			return
+		}
+		ui.Column().FillWidth().Gap(6).Children(func() {
+			for i := range syncCategories {
+				renderCell(i)
 			}
 		})
 	})

@@ -97,6 +97,7 @@ func TestMCPAllowAllSaveFailureDoesNotSelectIt(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.selectSettingsCategory(settingsMCP)
+	state.Click(hitAISetMCPEnabled)
 	clickSettingsChoice(t, state, state.messages.AISettings.MCPModeAsk)
 	clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
 	before := world.changed
@@ -118,6 +119,7 @@ func TestMCPConsentForgetsSaveErrorsWhenCanceled(t *testing.T) {
 			clickSettingsChoiceInRow(t, state, state.messages.AISettings.AgentMode, state.messages.AISettings.MCPModeAllowAll)
 		}
 		if !agent {
+			state.Click(hitAISetMCPEnabled)
 			allow = func() { clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll) }
 		}
 		allow()
@@ -179,10 +181,10 @@ func TestMCPPermissionsFollowTheSharedHubAcrossOpenWindows(t *testing.T) {
 	clickSettingsChoiceInRow(t, a, a.messages.AISettings.AgentMode, a.messages.AISettings.MCPModeAllowAll)
 	a.Click(hitAISetConfirmAction)
 	check(true, gate.ModeObserve, gate.ModeAllowAll)
-	b.Click(hitAISetMCPEnabled)
-	check(false, gate.ModeObserve, gate.ModeAllowAll)
 	clickSettingsChoiceFirst(t, a, mcpAllowAll)
 	a.Click(hitAISetConfirmAction)
+	check(true, gate.ModeAllowAll, gate.ModeAllowAll)
+	b.Click(hitAISetMCPEnabled)
 	check(false, gate.ModeAllowAll, gate.ModeAllowAll)
 	clickSettingsChoice(t, b, b.messages.AISettings.AgentModeObserve)
 	check(false, gate.ModeAllowAll, gate.ModeObserve)
@@ -200,8 +202,10 @@ func TestMCPFullAccessWarningsStayVisibleWhileHTTPIsOffAndAfterRestart(t *testin
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.selectSettingsCategory(settingsMCP)
+	state.Click(hitAISetMCPEnabled)
 	clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
 	state.Click(hitAISetConfirmAction)
+	state.Click(hitAISetMCPEnabled)
 	clickSettingsChoiceInRow(t, state, state.messages.AISettings.AgentMode, state.messages.AISettings.MCPModeAllowAll)
 	state.Click(hitAISetConfirmAction)
 	state = world.open(t)

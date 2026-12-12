@@ -317,6 +317,11 @@ func TestAssistantExportChoicesReachOtherWindows(t *testing.T) {
 		window.openSettings()
 		window.selectSettingsCategory(settingsMCP)
 	}
+	windows[0].Click(hitAISetMCPEnabled)
+	address := hub.Address()
+	if address == "" {
+		t.Fatal("enabling HTTP did not start the MCP service")
+	}
 	chooseMCPClient(t, windows[0], false, aiMCPCodex)
 	chooseMCPClient(t, windows[1], true, aiMCPCursor)
 	for index, state := range windows {
@@ -327,7 +332,7 @@ func TestAssistantExportChoicesReachOtherWindows(t *testing.T) {
 			t.Fatalf("window %d stdio export client = %v, want Cursor", index+1, got)
 		}
 	}
-	if hub.Address() != "" {
-		t.Fatal("changing an export choice enabled the HTTP service")
+	if hub.Address() != address {
+		t.Fatal("changing an export choice moved the HTTP service")
 	}
 }

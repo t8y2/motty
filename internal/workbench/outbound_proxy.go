@@ -742,14 +742,14 @@ func (state *State) declareOutboundProxyDialog() {
 		}
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 620, description, bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, description, bodyHeight)
 	focus := hitOutboundProxyAddress
 	if form.profile != "" {
 		focus = hitOutboundProxyProfile
 	}
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Description: description, Width: 620, Height: height, Layer: dialogLayer,
+		Title: title, Description: description, Width: formWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitOutboundProxyClose, InitialFocusID: focus,
 	})
 	dialog.Body(func() { state.declareOutboundProxyBody() })
