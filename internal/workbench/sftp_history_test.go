@@ -131,27 +131,25 @@ func TestSFTPHistoryCanceledSamePathDoesNotAcceptOlderResult(t *testing.T) {
 		state.submitSFTPPath(view)
 	}
 	cancel := func() { state.sftpPathKey(gfx.KeyEvent{Target: hitSFTPPath, Key: gfx.KeyEscape}) }
+	start := func() {
+		submit()
+		historyUntil(t, func() bool { return len(gated.started) > 0 })
+		<-gated.started
+	}
 	view.pathEditing = true
-	submit()
-	<-gated.started
-	cancel()
-	submit()
-	cancel()
-	submit()
+	// Keep a successful result in the queue, then cancel a second read
+	// in flight. A request canceled while still queued never reaches ReadDir.
+	start()
 	release(0)
-	<-gated.started
-	state.pumpSFTP(session)
+	historyUntil(t, func() bool { return len(view.worker.Results()) > 0 })
+	cancel()
+	start()
+	cancel()
 	release(1)
-	<-gated.started
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		state.pumpSFTP(session)
-		if view.path != "/home/test" {
-			t.Fatalf("canceled same-path result accepted as newest request: %q", view.path)
-		}
-		if len(view.worker.Results()) == 0 {
-			break
-		}
+	start()
+	state.pumpSFTP(session)
+	if view.path != "/home/test" || !view.busy {
+		t.Fatalf("older result replaced pending navigation: path=%q busy=%t", view.path, view.busy)
 	}
 	release(2)
 	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })

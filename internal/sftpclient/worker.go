@@ -2,6 +2,7 @@ package sftpclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -295,7 +296,7 @@ type RemoteCopyRequest struct {
 
 type request struct {
 	sources       []string
-	listID        uint64
+	listing       *pendingList
 	data          []byte
 	id            uint64
 	background    bool // a listing nobody is waiting on: its Result says so
@@ -445,7 +446,7 @@ type remoteChtimes interface {
 // time, which exists only while the transfer does; an idle worker has no timer.
 // The subsystem is opened only after an explicit request.
 type Worker struct {
-	open     func() (Remote, error)
+	open     func(context.Context) (Remote, error)
 	notify   func()
 	requests chan request
 	results  chan Result
@@ -453,12 +454,16 @@ type Worker struct {
 	finished chan struct{}
 	close    sync.Once
 
-	mu         sync.Mutex
-	client     Remote
-	generation uint64
-	nextID     uint64
-	transfers  []transferRecord
-	parallel   int
+	mu          sync.Mutex
+	client      Remote
+	listTimeout time.Duration
+	listings    map[*pendingList]struct{}
+	otherUsers  int
+	unshared    chan struct{}
+	generation  uint64
+	nextID      uint64
+	transfers   []transferRecord
+	parallel    int
 	// resume is closed and replaced whenever a paused transfer may go on or be
 	// stopped, which wakes those waiting in a copy loop.
 	resume chan struct{}
@@ -508,8 +513,15 @@ type Worker struct {
 }
 
 func NewWorker(open func() (Remote, error), notify func()) *Worker {
+	return NewWorkerContext(func(context.Context) (Remote, error) { return open() }, notify)
+}
+
+// NewWorkerContext lets a listing cancel a file channel that is still opening.
+func NewWorkerContext(open func(context.Context) (Remote, error), notify func()) *Worker {
 	worker := &Worker{
-		open: open, notify: notify,
+		listTimeout: 20 * time.Second,
+		listings:    make(map[*pendingList]struct{}),
+		open:        open, notify: notify,
 		requests: make(chan request, maxQueuedRequests),
 		results:  make(chan Result, maxQueuedRequests),
 		done:     make(chan struct{}), finished: make(chan struct{}),
@@ -537,17 +549,17 @@ func (worker *Worker) List(remotePath string) bool {
 // so the listing costs one round trip however many links the directory holds.
 // Its Result says NamesOnly.
 func (worker *Worker) ListNames(remotePath string) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, namesOnly: true})
+	return worker.enqueueList(0, request{remote: remotePath, namesOnly: true})
 }
 
 func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
+	return worker.enqueueList(id, request{remote: remotePath})
 }
 
 // ListStartupFolder lists the configured startup folder, and falls back to the
 // server's working directory when that folder cannot be read.
 func (worker *Worker) ListStartupFolder(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true})
+	return worker.enqueueList(id, request{remote: remotePath, startupFolder: true})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -558,7 +570,7 @@ func (worker *Worker) Prefetch(remotePath string) bool {
 }
 
 func (worker *Worker) PrefetchWithID(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, background: true, listID: id})
+	return worker.enqueueList(id, request{remote: remotePath, background: true})
 }
 
 // Download preserves the original single-file API. It still stages and
@@ -1571,6 +1583,10 @@ func (worker *Worker) changed() {
 
 func (worker *Worker) invalidate() Remote {
 	worker.mu.Lock()
+	for listing := range worker.listings {
+		listing.cancel()
+	}
+	clear(worker.listings)
 	worker.generation++
 	client := worker.client
 	worker.client = nil
@@ -1735,39 +1751,27 @@ func (worker *Worker) setProgress(id uint64, files int, bytes, resumed int64) {
 
 func (worker *Worker) execute(next request) Result {
 	result := Result{
-		ListID:     next.listID,
 		Background: next.background,
 		Operation:  next.operation, TransferID: next.id, Path: next.remote,
 		LocalPath: next.local, Destination: next.destination, Mode: next.mode,
 		Owner: next.owner, Group: next.group,
 	}
 	generation := worker.snapshot()
-	client, err := worker.remote(generation)
+	if next.operation == OperationList {
+		return worker.executeList(next, generation, result)
+	}
+	// Transfers and removals can run alongside a listing. Keep their
+	// subsystem alive until the last one has let go of it.
+	worker.mu.Lock()
+	worker.otherUsers++
+	worker.mu.Unlock()
+	defer worker.releaseClientUse()
+	client, err := worker.remote(context.Background(), generation)
 	if err != nil {
 		result.Err = err
 		return result
 	}
 	switch next.operation {
-	case OperationList:
-		result.NamesOnly = next.namesOnly
-		if next.namesOnly {
-			result.Path, result.Entries, result.Err = worker.listNames(client, next.remote, generation)
-		} else if next.startupFolder {
-			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, generation)
-		} else {
-			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
-		}
-		result.Approximate = IsApproximate(client)
-		if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
-			if _, ok := client.(remoteLinks); ok {
-				result.LinksPending = true
-				result.links = &linkJob{
-					listID: next.listID,
-					client: client, directory: result.Path, entries: slices.Clone(result.Entries),
-					generation: generation, background: next.background, approximate: result.Approximate,
-				}
-			}
-		}
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
@@ -1865,35 +1869,6 @@ func (worker *Worker) execute(next request) Result {
 	}
 	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(client, result.Err) {
 		worker.dropClient(client)
-		if next.operation == OperationList {
-			// An auxiliary file transport may have disconnected while the
-			// terminal remained alive. Re-open once so an open file panel or
-			// window recovers transparently on browse/refresh.
-			if fresh, reopenErr := worker.remote(generation); reopenErr == nil {
-				result.Err = nil
-				result.LinksPending = false
-				result.links = nil
-				if next.namesOnly {
-					result.Path, result.Entries, result.Err = worker.listNames(fresh, next.remote, generation)
-				} else {
-					result.Path, result.Entries, result.Err = worker.list(fresh, next.remote, generation)
-				}
-				result.Approximate = IsApproximate(fresh)
-				if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
-					if _, ok := fresh.(remoteLinks); ok {
-						result.LinksPending = true
-						result.links = &linkJob{
-							listID: next.listID,
-							client: fresh, directory: result.Path, entries: slices.Clone(result.Entries),
-							generation: generation, background: next.background, approximate: result.Approximate,
-						}
-					}
-				}
-				if result.Err != nil && isDeadRemote(fresh, result.Err) {
-					worker.dropClient(fresh)
-				}
-			}
-		}
 	}
 	if worker.canceled(generation) {
 		// A finalization timeout invalidates the subsystem itself; that must not
@@ -1925,7 +1900,7 @@ func (worker *Worker) dropClient(stale Remote) {
 	}
 }
 
-func (worker *Worker) remote(generation uint64) (Remote, error) {
+func (worker *Worker) remote(ctx context.Context, generation uint64) (Remote, error) {
 	worker.mu.Lock()
 	client := worker.client
 	worker.mu.Unlock()
@@ -1935,15 +1910,24 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 		}
 		worker.dropClient(client)
 	}
-	client, err := worker.open()
+	client, err := worker.open(ctx)
 	if err != nil {
 		return nil, err
 	}
 	worker.mu.Lock()
-	if worker.generation != generation {
+	if worker.generation != generation || ctx.Err() != nil {
 		worker.mu.Unlock()
 		_ = client.Close()
 		return nil, ErrCanceled
+	}
+	// A transfer may have opened the subsystem while a listing was
+	// connecting. Keep the first channel so it cannot be orphaned.
+	if current := worker.client; current != nil {
+		worker.mu.Unlock()
+		if current != client {
+			_ = client.Close()
+		}
+		return current, nil
 	}
 	worker.client = client
 	worker.mu.Unlock()

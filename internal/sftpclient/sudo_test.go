@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -20,6 +22,27 @@ import (
 
 func sudoTestClient(t *testing.T, askPassword bool) (*ssh.Client, string) {
 	t.Helper()
+	return testSSHFileClient(t, askPassword, nil, false)
+}
+
+func testSSHFileClient(t *testing.T, askPassword bool, stallFirst chan struct{}, acceptBeforeStall bool) (*ssh.Client, string) {
+	t.Helper()
+	return sshFileServer(t, askPassword, func(channel ssh.Channel, request *ssh.Request) bool {
+		if stallFirst == nil {
+			return false
+		}
+		if acceptBeforeStall {
+			_ = request.Reply(true, nil)
+		}
+		_, _ = io.Copy(io.Discard, channel)
+		close(stallFirst)
+		return true
+	})
+}
+
+func sshFileServer(t *testing.T, askPassword bool, first func(ssh.Channel, *ssh.Request) bool) (*ssh.Client, string) {
+	t.Helper()
+	var stalled atomic.Bool
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +91,9 @@ func sudoTestClient(t *testing.T, askPassword bool) (*ssh.Client, string) {
 							_ = request.Reply(false, nil)
 							return
 						}
+						if first != nil && stalled.CompareAndSwap(false, true) && first(channel, request) {
+							return
+						}
 						_ = request.Reply(true, nil)
 						service, serveErr := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(root), sftp.ReadOnly())
 						if serveErr == nil {
@@ -114,6 +140,45 @@ func sudoTestClient(t *testing.T, askPassword bool) (*ssh.Client, string) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client, root
+}
+
+func TestListRecoversFromSilentSFTPStartup(t *testing.T) {
+	t.Run("no subsystem reply", func(t *testing.T) { checkSilentStartup(t, false) })
+	t.Run("no version packet", func(t *testing.T) { checkSilentStartup(t, true) })
+}
+
+func checkSilentStartup(t *testing.T, acceptBeforeStall bool) {
+	t.Helper()
+	stalled := make(chan struct{})
+	client, _ := testSSHFileClient(t, false, stalled, acceptBeforeStall)
+	worker := NewWorker(func() (Remote, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		return openWithContext(ctx, client)
+	}, nil)
+	defer worker.Close()
+	if !worker.List("") {
+		t.Fatal("initial listing rejected")
+	}
+	select {
+	case result := <-worker.Results():
+		if !errors.Is(result.Err, context.DeadlineExceeded) || IsSubsystemRefused(result.Err) {
+			t.Fatalf("silent SFTP startup = %v, want a timeout without an SCP fallback", result.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("file panel still waiting on a silent SFTP subsystem")
+	}
+	select {
+	case <-stalled:
+	case <-time.After(time.Second):
+		t.Fatal("the timed out SFTP channel is still open")
+	}
+	if !worker.List("") {
+		t.Fatal("retry rejected")
+	}
+	if result := waitResult(t, worker); result.Err != nil || len(result.Entries) == 0 {
+		t.Fatalf("retry on the original SSH connection = %+v", result)
+	}
 }
 
 func TestSudoSFTPNeverSendsProtocolBeforeAuthorization(t *testing.T) {
