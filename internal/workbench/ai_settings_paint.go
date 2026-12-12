@@ -1182,7 +1182,7 @@ func (state *State) declareAIConfirm(title, body, action string) {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmCancel) })
 		}
-		if ui.Button(action).Destructive().Shrink(0).Clicked() {
+		if ui.Button(action).Danger().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmAction) })
 		}
 	})
@@ -1243,7 +1243,7 @@ func (state *State) declareAIReasoning() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetReasoningCancel) })
 		}
-		if ui.Button(m.ModelReasoningSave).Shrink(0).AutoFocus().Clicked() {
+		if ui.Button(m.ModelReasoningSave).Primary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetReasoningSave) })
 		}
 	})

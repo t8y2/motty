@@ -1127,26 +1127,26 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			}
 			if state.settings.syncScopeDrawerOpen && enabledScopes < len(syncCategories) {
 				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
-					components.ButtonAction{ID: hitSyncScopeEnableAll, Label: sec.SyncScopeEnableAll, Variant: components.ButtonOutline},
-					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonOutline},
+					components.ButtonAction{ID: hitSyncScopeEnableAll, Label: sec.SyncScopeEnableAll, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonDefault},
 				)
 			} else {
 				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
-					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonOutline},
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonDefault},
 				)
 			}
 			if state.settings.syncScopeDrawerOpen {
 				state.paintSyncScopeInlinePanel(page)
 			}
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
-				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
 		})
 		page.group(m.BackupGroupFile, func() {
 			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
 			)
 		})
 	})

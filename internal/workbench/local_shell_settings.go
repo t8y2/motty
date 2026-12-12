@@ -254,7 +254,7 @@ func (state *State) paintLocalShellRow(page *settingsPage) {
 			if empty {
 				button = button.Disabled()
 			}
-			button.Outline(value)
+			button.Default(value)
 		})
 		if !menu.open || empty {
 			return

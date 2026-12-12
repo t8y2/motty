@@ -566,7 +566,7 @@ func (state *State) declareAutofillDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickAutofillDialog(hitAutofillCancel) })
 		}
-		if dialogButton(m.Save, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.Save, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickAutofillDialog(hitAutofillSubmit) })
 		}
 	})
@@ -707,9 +707,9 @@ func (state *State) paintAutofillRow(page *settingsPage) {
 		desc += " · " + m.RowDescription
 	}
 	page.actionRowFlow(m.Row, desc, false,
-		components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonOutline, Disabled: full},
-		components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonOutline, Disabled: full})
+		components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault, Disabled: full},
+		components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault, Disabled: full})
 }
 
 // ---------------------------------------------------------------------------

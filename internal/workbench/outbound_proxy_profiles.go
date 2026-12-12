@@ -460,11 +460,11 @@ func (state *State) paintProxyProfileRows(page *settingsPage) {
 		}
 		summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + " · " + uses
 		page.actionRow(entry.Name, summary, false,
-			components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 	}
 	page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
-		components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
 }
 
 // clickProxyProfileSettings handles the Settings group's buttons.
@@ -545,18 +545,18 @@ func (state *State) declareProxyProfileDialog() {
 		})
 	})
 	dialog.Footer(func() {
-		if form.kind != sshconn.ProxyCommand && dialogButton(m.Test, components.ButtonOutline, form.testRunning).Clicked() {
+		if form.kind != sshconn.ProxyCommand && dialogButton(m.Test, components.ButtonDefault, form.testRunning).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileTest) })
 		}
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileCancel) })
 		}
 		if form.hasLegacyPassword && form.kind != sshconn.ProxyCommand && strings.TrimSpace(form.user.String()) != "" && form.password.String() == "" {
-			if dialogButton(m.UseLegacy, components.ButtonOutline, false).Clicked() {
+			if dialogButton(m.UseLegacy, components.ButtonDefault, false).Clicked() {
 				ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileUseLegacy) })
 			}
 		}
-		if dialogButton(m.Save, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.Save, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileSubmit) })
 		}
 	})

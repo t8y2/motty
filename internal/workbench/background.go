@@ -500,8 +500,8 @@ func (state *State) paintBackgroundRows(page *settingsPage) {
 		return
 	}
 	page.actionRow(m.BgRow, bg.text, false,
-		components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonDefault})
 	page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
 	page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
 		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {

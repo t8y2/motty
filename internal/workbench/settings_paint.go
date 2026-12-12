@@ -307,14 +307,14 @@ func (page *settingsPage) header(title string) {
 		if page.state.settings.onlyModified && !page.state.settingsSearching() {
 			sec := page.state.messages.Sections
 			page.headerButtons(
-				components.ButtonAction{ID: hitSettingsModifiedBack, Label: sec.AdvancedCollapse, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSettingsModifiedResetAll, Label: sec.ModifiedResetAll, Variant: components.ButtonOutline, Disabled: len(page.state.settings.modifiedItems) == 0},
+				components.ButtonAction{ID: hitSettingsModifiedBack, Label: sec.AdvancedCollapse, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSettingsModifiedResetAll, Label: sec.ModifiedResetAll, Variant: components.ButtonDefault, Disabled: len(page.state.settings.modifiedItems) == 0},
 			)
 			return
 		}
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsLayout, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
-			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
+			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
 		case settingsShortcuts:
 			messages := page.state.messages
 			filterLabel := messages.Sections.ShortcutsOnlyModified
@@ -323,9 +323,9 @@ func (page *settingsPage) header(title string) {
 			}
 			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleShortcut.Valid()
 			page.headerButtons(
-				components.ButtonAction{ID: hitShortcutFilterMod, Label: filterLabel, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
-				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitShortcutFilterMod, Label: filterLabel, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonDefault, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
+				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonDefault},
 			)
 		}
 	})
@@ -430,12 +430,12 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
 			page.actionRow(messages.SettingsTextSize, "", false,
-				components.ButtonAction{ID: hitSettingsTextSizeDown, Label: "−", Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSettingsTextSizeDown, Label: "−", Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSettingsTextSizeReset, Label: state.interfaceTextSizeLabel(), Variant: components.ButtonGhost},
-				components.ButtonAction{ID: hitSettingsTextSizeUp, Label: "+", Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsTextSizeUp, Label: "+", Variant: components.ButtonDefault})
 			if state.interfaceFontRowVisible() {
 				page.valueActionRow(messages.SettingsInterfaceFont, state.interfaceFontDescription(), state.interfaceFontInEffect(), !state.uiFont.supported,
-					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonOutline})
+					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
 		})
 	})
@@ -542,11 +542,11 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 
 		page.group(sec.TerminalTypeInputGroup, func() {
 			page.valueActionRow(messages.SettingsTerminalFontFamily, state.fontDescription(), state.fontName(), false,
-				components.ButtonAction{ID: hitSettingsFontPick, Label: messages.Tools.FontChoose, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsFontPick, Label: messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			page.actionRow(messages.SettingsTerminalFontSize, "", false,
-				components.ButtonAction{ID: hitSettingsFontSizeDown, Label: "−", Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSettingsFontSizeDown, Label: "−", Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSettingsFontSizeReset, Label: state.fontSizeLabel(), Variant: components.ButtonGhost},
-				components.ButtonAction{ID: hitSettingsFontSizeUp, Label: "+", Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsFontSizeUp, Label: "+", Variant: components.ButtonDefault})
 			state.paintTerminalLineHeightSetting(page)
 			page.toggleRow(messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 			settingsChoiceRow(page, messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
@@ -578,7 +578,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				func() { state.setCompletionMode(completion); state.save() }, nil)
 			page.toggleRow(messages.History.SettingsRow, messages.History.SettingsDescription, state.history.on, hitSettingsHistoryToggle)
 			page.actionRow(messages.History.ClearRow, messages.History.ClearDescription, false,
-				components.ButtonAction{ID: hitSettingsHistoryClear, Label: messages.History.Clear, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsHistoryClear, Label: messages.History.Clear, Variant: components.ButtonDefault})
 			state.paintHighlightRows(page)
 			state.paintAutofillRow(page)
 			page.toggleRow(messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
@@ -1065,7 +1065,7 @@ func (page *settingsPage) button(id gfx.ID, label string, style aiButtonStyle, d
 	switch style {
 	case aiButtonPrimary:
 	case aiButtonDanger:
-		button = button.DestructiveOutline()
+		button = button.DangerOutline()
 	default:
 		button = button.Outline()
 	}

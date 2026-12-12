@@ -521,9 +521,9 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 	if state.update.text != "" {
 		description = state.update.text
 	}
-	actions := []components.ButtonAction{{ID: hitSettingsUpdateCheck, Label: m.GeneralUpdateCheck, Variant: components.ButtonOutline, Disabled: state.update.checking}}
+	actions := []components.ButtonAction{{ID: hitSettingsUpdateCheck, Label: m.GeneralUpdateCheck, Variant: components.ButtonDefault, Disabled: state.update.checking}}
 	if state.update.proxyFailed && !state.update.checking {
-		actions = append(actions, components.ButtonAction{ID: hitSettingsUpdateDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonOutline})
+		actions = append(actions, components.ButtonAction{ID: hitSettingsUpdateDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonDefault})
 	}
 	if state.update.available {
 		label := m.GeneralUpdateDownload
@@ -539,7 +539,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 // sit cleanly inside the About page's updates & diagnostics card.
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonOutline})
+	page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
 }
 
 // clickLaunchSettings handles the presses of those settings.

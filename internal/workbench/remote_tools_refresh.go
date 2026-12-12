@@ -103,7 +103,7 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	label, foreground := auto.label, theme.MutedForeground
 	buttonTheme := theme
 	buttonTheme.Metrics.ControlHeight = d.Rect.Height
-	variant := components.ButtonOutline
+	variant := components.ButtonDefault
 	if auto.enabled {
 		variant = components.ButtonSecondary
 		foreground = theme.Primary

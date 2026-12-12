@@ -21,7 +21,7 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 	m, pal := state.messages, state.pal
 	if page.width < 520 {
 		page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
-			components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
 		return
 	}
 	var buttonSlot ui.Box
@@ -47,7 +47,7 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 			buttonSlot = ui.Row().Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
 		})
 	})
-	page.buttons(buttonSlot, false, components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
+	page.buttons(buttonSlot, false, components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
 }
 
 func (state *State) openIconColorPicker() {
@@ -86,7 +86,7 @@ func (state *State) declareIconColorPicker() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitIconColorCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitIconColorConfirm, Label: m.ColorPickerApply, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitIconColorConfirm, Label: m.ColorPickerApply, Variant: components.ButtonPrimary},
 		)
 	})
 }

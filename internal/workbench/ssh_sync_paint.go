@@ -21,8 +21,8 @@ func (state *State) paintSSHSyncRows(page *settingsPage) {
 		return
 	}
 	page.actionRow(m.FileRow, owner.sshConfigPathText(), false,
-		components.ButtonAction{ID: hitSettingsSSHSyncFile, Label: m.FileChoose, Variant: components.ButtonOutline},
+		components.ButtonAction{ID: hitSettingsSSHSyncFile, Label: m.FileChoose, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitSettingsSSHSyncReset, Label: m.FileReset, Variant: components.ButtonGhost})
 	page.actionRow(m.NowRow, owner.sshSyncDescription(), false,
-		components.ButtonAction{ID: hitSettingsSSHSyncNow, Label: m.NowButton, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitSettingsSSHSyncNow, Label: m.NowButton, Variant: components.ButtonDefault})
 }

@@ -546,7 +546,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 		if !enabled {
 			return
 		}
-		page.actionRow(m.ChangePassword, "", busy, components.ButtonAction{ID: hitAppLockChange, Label: m.ChangeAction, Variant: components.ButtonOutline})
+		page.actionRow(m.ChangePassword, "", busy, components.ButtonAction{ID: hitAppLockChange, Label: m.ChangeAction, Variant: components.ButtonDefault})
 		description = m.SystemDisabled
 		if state.appProtection.record.SystemID != "" {
 			description = m.SystemDescription
