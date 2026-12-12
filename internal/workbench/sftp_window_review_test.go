@@ -211,13 +211,17 @@ func TestSFTPWindowToolbarAndNativeFileActions(t *testing.T) {
 	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test" })
 	w.session.host.CatalogID = "dual-window-host"
 	w.click(hitSFTPBookmarkToggle)
+	if !w.view.bookmarksOpen {
+		t.Fatal("the star did not open the places menu")
+	}
+	w.click(hitSFTPBookmarkNew)
 	// The directory star saves only this server path, independently of profiles.
 	if !w.placeBrowser().directoryFavorite(false) {
 		t.Fatal("bookmark not added")
 	}
 	w.navigate(false, "/home/test/docs")
 	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })
-	w.click(hitSFTPBookmarkList)
+	w.openDirectoryPlaces(false)
 	view.Driver().Pump()
 	view.Rest()
 	mark := dualHitLabel(t, view, "/home/test")

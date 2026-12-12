@@ -35,9 +35,9 @@ func (w *sftpWindow) targetSide(id gfx.ID) (bool, bool) {
 		}
 	}
 	switch id {
-	case hitSFTPLocationProfiles, hitSFTPProfileQuick, hitSFTPBrowseSync, hitSFTPLocalPlaces, hitSFTPLocalStar:
+	case hitSFTPLocationProfiles, hitSFTPProfileQuick, hitSFTPBrowseSync, hitSFTPLocalStar:
 		return true, true
-	case hitSFTPBookmarkList, hitSFTPBookmarkToggle, hitSFTPNewLink, hitSFTPWindowUpload, hitSFTPWindowDownload:
+	case hitSFTPBookmarkToggle, hitSFTPNewLink, hitSFTPWindowUpload, hitSFTPWindowDownload:
 		return false, true
 	}
 	if local, _, ok := w.rowTarget(id); ok {

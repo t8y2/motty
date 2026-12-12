@@ -420,7 +420,7 @@ func TestSFTPPanelDefaultOrderingIgnoresCase(t *testing.T) {
 }
 
 func TestSFTPWindowNativeFindFromRemoteToolbarAfterTab(t *testing.T) {
-	for _, target := range []gfx.ID{hitSFTPWindowUpload, hitSFTPWindowDownload, hitSFTPBookmarkList, hitSFTPBookmarkToggle} {
+	for _, target := range []gfx.ID{hitSFTPWindowUpload, hitSFTPWindowDownload, hitSFTPBookmarkToggle} {
 		t.Run(tree.Text(target), func(t *testing.T) {
 			_, w, _, host, _ := dualSFTPFixture(t, 1)
 			view := host.windows[0].view

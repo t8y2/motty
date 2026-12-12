@@ -10,8 +10,10 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
+	"motty/internal/sshconn"
 )
 
 func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
@@ -21,8 +23,8 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 		{host: "favorite-host", name: "project-a", local: dir, path: "/home/test"},
 		{host: "favorite-host", name: "project-b", local: filepath.Join(dir, "tree"), path: "/home/test"},
 	}
-	w.click(hitSFTPLocalStar)
-	w.click(hitSFTPBookmarkToggle)
+	w.placeBrowser().toggleDirectoryFavorite(true)
+	w.placeBrowser().toggleDirectoryFavorite(false)
 	if w.bookmark.open || len(w.visibleProfiles()) != 2 || len(w.directoryFavorites()) != 1 || !w.directoryFavorite(true) || !w.directoryFavorite(false) {
 		t.Fatal("directory stars changed paired profiles")
 	}
@@ -59,8 +61,8 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 			t.Fatal("local favorites leaked into synced records")
 		}
 	}
-	w.click(hitSFTPBookmarkToggle)
-	w.click(hitSFTPLocalStar)
+	w.placeBrowser().toggleDirectoryFavorite(false)
+	w.placeBrowser().toggleDirectoryFavorite(true)
 	if len(w.visibleProfiles()) != 2 || len(w.directoryFavorites()) != 0 || len(state.sftpLocalBookmarks) != 0 {
 		t.Fatal("unbookmarking removed a named profile")
 	}
@@ -75,14 +77,124 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 	}
 }
 
+// The star is the only directory-favorites control: one press opens the menu
+// the old chevron opened, at the star, without bookmarking anything.
+func TestSFTPDirectoryStarOpensPlacesAtTheStar(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	star := dualHit(t, view, hitSFTPLocalStar)
+	if err := view.Click(star.X+star.Width/2, star.Y+star.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen {
+		t.Fatal("the press did not open the places menu")
+	}
+	if w.directoryFavorite(true) {
+		t.Fatal("opening the places menu bookmarked the folder")
+	}
+	row := dualHitLabel(t, view, state.messages.SFTPWindow.FavoriteAdd)
+	if row.X+row.Width < star.X {
+		t.Fatalf("the menu opened away from the star: row=%v star=%v", row, star)
+	}
+	// Keyboard activation opens the same menu rather than bookmarking behind
+	// the user's back.
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+	focusSFTPHit(t, view, hitSFTPLocalStar)
+	if err := view.Keys("enter"); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen {
+		t.Fatal("keyboard activation did not open the places menu")
+	}
+	if w.directoryFavorite(true) {
+		t.Fatal("keyboard activation bookmarked the folder")
+	}
+}
+
+// The star keeps the menu reachable while a listing is busy or the server is
+// gone, where it used to be disabled: both the pointer and the keyboard open
+// the menu, and neither silently changes the folder's favorite.
+func TestSFTPDirectoryStarOpensPlacesWhenBusyOrDisconnected(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	open := func() {
+		t.Helper()
+		w.window.Invalidate()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
+	w.view.busy = true
+	open()
+	star := dualHit(t, view, hitSFTPLocalStar)
+	if err := view.Click(star.X+star.Width/2, star.Y+star.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen || w.directoryFavorite(true) {
+		t.Fatal("the busy star did not only open the places menu")
+	}
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+
+	focusSFTPHit(t, view, hitSFTPLocalStar)
+	if err := view.Keys("enter"); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen || w.directoryFavorite(true) {
+		t.Fatal("keyboard activation on the busy star did not only open the menu")
+	}
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+
+	w.view.busy = false
+	w.session.phase = sshconn.PhaseFailed
+	open()
+	star = dualHit(t, view, hitSFTPLocalStar)
+	if err := view.Click(star.X+star.Width/2, star.Y+star.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen || w.directoryFavorite(true) {
+		t.Fatal("the disconnected star did not only open the places menu")
+	}
+}
+
+func focusSFTPHit(t *testing.T, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	for step := 0; step < 128 && view.Snapshot().Focused != id; step++ {
+		if err := view.Keys("tab"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if view.Snapshot().Focused != id {
+		t.Fatalf("keyboard could not reach %v", id)
+	}
+}
+
 func TestSFTPLocalPlacesNavigationAndMissingFavoritesUseGlobalNotices(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1.25)
 	state.setLanguage(i18n.Chinese)
 	view := host.windows[0].view
-	dualClickID(t, view, hitSFTPLocalStar)
+	// Keep the local folder, then navigate away: the menu opened below chooses
+	// that favorite and moves only the local pane.
+	w.placeBrowser().toggleDirectoryFavorite(true)
 	w.navigate(true, filepath.Join(dir, "tree"))
 	dualWait(t, state, w, view, func() bool { return !w.navigationBusy() })
-	dualClickID(t, view, hitSFTPLocalPlaces)
+	w.openDirectoryPlaces(true)
+	w.window.Invalidate()
 	if err := view.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +207,11 @@ func TestSFTPLocalPlacesNavigationAndMissingFavoritesUseGlobalNotices(t *testing
 	}
 	missing := filepath.Join(dir, "missing-directory")
 	state.sftpLocalBookmarks = append(state.sftpLocalBookmarks, missing)
-	dualClickID(t, view, hitSFTPLocalPlaces)
+	w.openDirectoryPlaces(true)
+	w.window.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
 	dualClickMenuLabel(t, view, missing)
 	if w.view.lfolder.path != dir || len(w.notices.items) == 0 || w.view.errorText != "" {
 		t.Fatal("missing local favorite did not preserve its pane and show a global notice")
@@ -126,7 +242,7 @@ func TestSFTPLocalPlacesLayoutAtDifferentScales(t *testing.T) {
 		state, w, _, host, dir := dualSFTPFixture(t, scale)
 		state.setLanguage(i18n.Chinese)
 		view := host.windows[0].view
-		w.click(hitSFTPLocalStar)
+		w.placeBrowser().toggleDirectoryFavorite(true)
 		for _, light := range []bool{true, false} {
 			if light {
 				state.setAppearance(appearanceLight)
@@ -136,7 +252,11 @@ func TestSFTPLocalPlacesLayoutAtDifferentScales(t *testing.T) {
 			w.window.Invalidate()
 			view.Driver().Pump()
 			view.Rest()
-			dualClickID(t, view, hitSFTPLocalPlaces)
+			w.openDirectoryPlaces(true)
+			w.window.Invalidate()
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
 			seen := map[gfx.ID]bool{}
 			for _, hit := range view.Snapshot().Hits {
 				if hit.ID.IsZero() || hit.Block {

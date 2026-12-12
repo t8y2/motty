@@ -341,7 +341,6 @@ func TestSFTPBrowseBookmarkNativeFieldsAndToggleAtDifferentScales(t *testing.T) 
 			}
 			view.Keys("escape")
 			click(hitSFTPBookmarkToggle)
-			click(hitSFTPBookmarkList)
 			if !w.view.bookmarksOpen {
 				t.Fatal("bookmarks menu did not open")
 			}
