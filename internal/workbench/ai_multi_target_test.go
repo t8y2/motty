@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -89,6 +90,125 @@ func TestTickingConnectionsSendsEveryOneTheirTextWithTheQuestion(t *testing.T) {
 	}
 	if got := state.ai.items[0]; got.kind != aiTargetChange || !strings.Contains(got.text, first.Title) || !strings.Contains(got.text, second.Title) {
 		t.Errorf("the separator names %q, want both connections", got.text)
+	}
+}
+
+func TestAIMultiTargetRequiresExplicitRoutingForPickerSelection(t *testing.T) {
+	var firstID, secondID, referenceID string
+	model := &scriptedModel{turn: func(index int, _ llm.Request) []llm.Event {
+		switch index {
+		case 0:
+			return toolTurn("terminal_read", `{}`)
+		case 1:
+			return toolTurn("list_sessions", `{}`)
+		case 2, 3:
+			id := []string{firstID, secondID}[index-2]
+			return toolTurn("terminal_read", fmt.Sprintf(`{"session":%q}`, id))
+		default:
+			return textTurn("done")
+		}
+	}}
+	state := multiTargetWorld(t, model)
+	first, second, reference := &state.sessions[0], &state.sessions[1], &state.sessions[2]
+	firstID, secondID, referenceID = sessionHandle(first.ID), sessionHandle(second.ID), sessionHandle(reference.ID)
+	first.term.write([]byte("FIRST_PICKED_OUTPUT"))
+	second.term.write([]byte("SECOND_PICKED_OUTPUT"))
+	state.aiChooseOnlyTarget(hitAITargets.At(int(second.ID)))
+	state.aiChooseTarget(hitAITargets.At(int(first.ID)))
+	ask(state, "Read the selected terminals. For context only: @"+sessionMentionName(reference), agent.ModeAgent)
+	pumpUntil(t, state, "reads on both selected terminals", func() bool { return state.ai.run == nil })
+	if len(model.requests) != 5 {
+		t.Fatalf("got %d model turns, want the rejected read, listing, two explicit reads and answer", len(model.requests))
+	}
+	if want := fmt.Sprintf(`selected_session_ids=[%q,%q]`, secondID, firstID); !strings.Contains(model.requests[0].System, want) {
+		t.Fatalf("the model did not receive the exact picker selection %s", want)
+	}
+	var results []string
+	for _, message := range model.requests[4].Messages {
+		if message.Role == llm.RoleTool {
+			results = append(results, message.Text)
+		}
+	}
+	if len(results) != 4 || !strings.Contains(results[0], "multiple picker sessions are selected") ||
+		!strings.Contains(results[2], "FIRST_PICKED_OUTPUT") || !strings.Contains(results[3], "SECOND_PICKED_OUTPUT") {
+		t.Fatalf("unexpected tool results: %q", results)
+	}
+	for _, line := range strings.Split(results[1], "\n") {
+		if strings.HasPrefix(line, referenceID+":") && !strings.Contains(line, "selected_in_picker") && strings.Count(results[1], "selected_in_picker=true") == 2 {
+			return
+		}
+	}
+	t.Fatalf("list_sessions did not distinguish the two selections from the @reference: %q", results[1])
+}
+
+func TestAIMultiTargetRoutesByCurrentVisibleTabNumber(t *testing.T) {
+	for _, scenario := range []struct {
+		name                  string
+		move, closeFirst      bool
+		firstPane, secondPane string
+	}{
+		{name: "split", firstPane: "2.1", secondPane: "2.2"},
+		{name: "dragged", move: true, firstPane: "1.1", secondPane: "1.2"},
+		{name: "closed preceding tab", closeFirst: true, firstPane: "1.1", secondPane: "1.2"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			mapping := func(number string) *regexp.Regexp {
+				return regexp.MustCompile(`\[visible_tab_number="` + regexp.QuoteMeta(number) + `" session_id="([0-9]+)"\]`)
+			}
+			// Resolve the requested pane from list_sessions, as the real model
+			// would, and pass its handle to a read-only terminal tool.
+			model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+				switch index {
+				case 0:
+					return toolTurn("list_sessions", `{}`)
+				case 1:
+					for _, message := range request.Messages {
+						if match := mapping(scenario.secondPane).FindStringSubmatch(message.Text); message.Role == llm.RoleTool && match != nil {
+							return []llm.Event{{Kind: llm.EventToolCall, ToolCall: &llm.ToolCall{
+								ID: "read-pane", Name: "terminal_read", Arguments: fmt.Sprintf(`{"session":%q}`, match[1]),
+							}}}
+						}
+					}
+				}
+				return textTurn("done")
+			}}
+			state := multiTargetWorld(t, model)
+			firstID, secondID, thirdID := state.sessions[0].ID, state.sessions[1].ID, state.sessions[2].ID
+			firstTab, _, _ := state.deck.PaneForSession(layoutcore.SessionID(firstID))
+			splitTab, _, _ := state.deck.PaneForSession(layoutcore.SessionID(secondID))
+			state.sessions[1].term.write([]byte("DEFAULT_PANE_ONLY"))
+			state.sessions[2].term.write([]byte("REQUESTED_PANE_ONLY"))
+			state.aiSetSelected([]uint32{secondID, thirdID, firstID})
+			if scenario.move {
+				if err := state.deck.MoveWorkspace(splitTab, 0); err != nil {
+					t.Fatal(err)
+				}
+				state.rebuildTabOptions()
+			}
+			if scenario.closeFirst {
+				state.closeWorkspaceNow(firstTab)
+			}
+			ask(state, "Read pane "+scenario.secondPane, agent.ModeAgent)
+			pumpUntil(t, state, "numbered terminal read", func() bool { return state.ai.run == nil })
+			if len(model.requests) != 3 {
+				t.Fatalf("got %d model turns, want listing, read and answer", len(model.requests))
+			}
+			system := model.requests[0].System
+			for number, id := range map[string]uint32{scenario.firstPane: secondID, scenario.secondPane: thirdID} {
+				if match := mapping(number).FindStringSubmatch(system); len(match) != 2 || match[1] != sessionHandle(id) {
+					t.Errorf("system mapping for %s = %v, want session %d", number, match, id)
+				}
+			}
+			if scenario.closeFirst && strings.Contains(system, fmt.Sprintf(`session_id=%q]`, sessionHandle(firstID))) {
+				t.Error("closed session is still in the current mapping")
+			}
+			for _, message := range model.requests[2].Messages {
+				if message.Role == llm.RoleTool && strings.Contains(message.Text, "REQUESTED_PANE_ONLY") && !strings.Contains(message.Text, "DEFAULT_PANE_ONLY") {
+					return
+				}
+			}
+			t.Fatal("the tool did not read the requested pane")
+		})
 	}
 }
 

@@ -138,9 +138,13 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 // aiConnectionLabel uses the current tab position for display. The pane
 // position distinguishes connections that share a split tab.
 func (state *State) aiConnectionLabel(id uint32, title string, visualTabs []layoutcore.WorkspaceInfo) string {
+	return numberedAITarget(state.aiConnectionNumber(id, visualTabs), title)
+}
+
+func (state *State) aiConnectionNumber(id uint32, visualTabs []layoutcore.WorkspaceInfo) string {
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	if !ok {
-		return title
+		return ""
 	}
 	number := state.workspaceTabNumber(workspace, visualTabs)
 	if number != "" {
@@ -153,7 +157,15 @@ func (state *State) aiConnectionLabel(id uint32, title string, visualTabs []layo
 			}
 		}
 	}
-	return numberedAITarget(number, title)
+	return number
+}
+
+func (state *State) aiSessionTabNumber(info gate.SessionInfo, visualTabs []layoutcore.WorkspaceInfo) string {
+	id, err := strconv.ParseUint(info.ID, 10, 32)
+	if err != nil {
+		return ""
+	}
+	return state.aiConnectionNumber(uint32(id), visualTabs)
 }
 
 func aiPaneNumber(number string, index, count int) string {
