@@ -803,6 +803,7 @@ func (t *Terminal) recycle(l *line) *line {
 	l.marks = l.marks[:0]
 	l.hyperlinks = nil
 	l.wrapped = false
+	l.hardEnd = false
 	l.at = 0
 	t.nextID++
 	l.id = t.nextID
@@ -960,6 +961,7 @@ func (t *Terminal) pushHistory(l *line) {
 		dst.hyperlinks = nil
 	}
 	dst.wrapped, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.id, l.logical, l.version, l.at
+	dst.hardEnd = l.hardEnd
 	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
@@ -984,7 +986,7 @@ func (t *Terminal) popHistory() *line {
 		t.histHead = 0
 	}
 	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
-		wrapped: h.wrapped, id: h.id, logical: h.logical, version: h.version, at: h.at}
+		wrapped: h.wrapped, hardEnd: h.hardEnd, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links

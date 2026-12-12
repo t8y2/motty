@@ -363,6 +363,10 @@ func (t *Terminal) control(b byte) {
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
 		t.pend = false
+		// A feed ends the row hard: the row below starts a new line, so it is
+		// never a soft continuation of this one (and a copy keeps the break).
+		t.scr.lines[t.cy].hardEnd = true
+		t.scr.lines[t.cy].wrapped = false
 		t.index()
 		if t.modes.Newline {
 			t.cx = 0

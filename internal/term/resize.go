@@ -226,6 +226,7 @@ func (t *Terminal) clearStalePrompt() {
 		// saved row it replaces, so the gutter keeps showing when the prompt
 		// appeared rather than when the resize was drawn.
 		t.main.lines[y].at = t.promptSaved[y-row].at
+		t.main.lines[y].hardEnd = t.promptSaved[y-row].hardEnd
 	}
 	t.dropPromptRows()
 }
@@ -280,6 +281,7 @@ func (t *Terminal) paintPromptLine(dst, src *line) {
 		dst.hyperlinks = &links
 	}
 	dst.wrapped = src.wrapped
+	dst.hardEnd = src.hardEnd
 	// The copy holds the prompt the saved row drew, so it carries the saved
 	// row's time: a resize is not new output, and the gutter must not show the
 	// moment of the resize as the moment the prompt appeared.
