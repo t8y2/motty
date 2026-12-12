@@ -16,11 +16,14 @@ import (
 // directCopyRunner is the part of a connection a server-run copy needs:
 // commands whose session can reach this computer's ssh-agent, so the source
 // server can authenticate to the destination with the user's own keys without
-// those keys ever being copied to the server.
+// those keys ever being copied to the server. AgentForwardAvailable reports
+// whether that agent is actually reachable, so a copy that would need it is
+// never queued on a machine that has none.
 type directCopyRunner interface {
 	ExecAgentForwarded(context.Context, string, int) (sshconn.ExecResult, error)
 	StreamCommandAgentForwarded(context.Context, string, int, func([]byte) bool) error
 	RunCommandInput(context.Context, string, []byte, int) ([]byte, error)
+	AgentForwardAvailable() bool
 }
 
 // directCopyKey names one queued server-run copy, waiting to fall back.
@@ -41,6 +44,13 @@ func (state *State) directCopier(view *sftpView) (directCopyRunner, *Session, bo
 	}
 	runner, ok := view.transport.connection().(directCopyRunner)
 	if !ok {
+		return nil, nil, false
+	}
+	// The direct route authenticates to the destination through this computer's
+	// ssh-agent. Without a reachable agent it can only fail with "connect to the
+	// ssh-agent", so the copy belongs on the relayed path instead of being
+	// queued as a direct attempt that leaves a failed card behind.
+	if !runner.AgentForwardAvailable() {
 		return nil, nil, false
 	}
 	return runner, session, true

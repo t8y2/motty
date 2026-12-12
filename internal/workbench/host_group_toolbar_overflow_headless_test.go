@@ -44,7 +44,10 @@ func TestHostGroupToolbarNativeOverflowAndKeyboard(t *testing.T) {
 	}
 	focus := func(id gfx.ID) {
 		t.Helper()
-		for step := 0; step < 64 && view.Snapshot().Focused != id; step++ {
+		// Shift+Tab goes once round every stop of the page, the controls a
+		// scroll area scrolled away included, before it comes back.
+		stops := len(view.Snapshot().Hits) + 1
+		for step := 0; step < stops && view.Snapshot().Focused != id; step++ {
 			must(view.Keys("Shift+Tab"))
 		}
 		if view.Snapshot().Focused != id {

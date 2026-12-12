@@ -184,7 +184,7 @@ type remoteDetailSpec struct {
 // declareRemoteDetail declares the detail body as a page slot the application
 // paints with its own scroll area: the old bars stay always visible with their
 // localized labels and percentage value, and keep their drag and keys.
-func (state *State) declareRemoteDetail(c ui.C, text *remoteDetailText, spec remoteDetailSpec) {
+func (state *State) declareRemoteDetail(text *remoteDetailText, spec remoteDetailSpec) {
 	if text.draw == nil {
 		text.draw = func(d *ui.DrawContext) { state.paintRemoteDetailScroll(d, text) }
 	}
@@ -194,13 +194,13 @@ func (state *State) declareRemoteDetail(c ui.C, text *remoteDetailText, spec rem
 		text.scrollbarID, text.scrollbarLabel = spec.scrollbarID, spec.scrollbarLabel
 		text.notice, text.noticeTone = spec.notice, spec.noticeTone
 		text.noticeDraw = func(d *ui.DrawContext) { state.paintRemoteDetailNotice(d, text) }
-		ui.Slot(c).Grow(1).FillWidth().Draw(text.noticeDraw)
+		ui.Slot().Grow(1).FillWidth().Draw(text.noticeDraw)
 		return
 	}
 	text.notice = ""
 	text.textID, text.textIDLabel = spec.textID, spec.textIDLabel
 	text.scrollbarID, text.scrollbarLabel = spec.scrollbarID, spec.scrollbarLabel
-	canvas, theme := c.Canvas(), *c.Theme()
+	canvas, theme := ui.Canvas(), *ui.PageTheme()
 	sourceChanged := spec.source != text.source
 	if len(spec.columns) > 0 {
 		text.setTableModel(spec.columns, spec.header, spec.rows)
@@ -223,7 +223,7 @@ func (state *State) declareRemoteDetail(c ui.C, text *remoteDetailText, spec rem
 	}
 	// The page owns the offset, the always-visible bar and its drag; the
 	// percentage stays the bar's accessible value, as the old area gave it.
-	scroll := ui.Scroll(c).Grow(1).FillWidth().MinHeight(0).
+	scroll := ui.Scroll().Grow(1).FillWidth().MinHeight(0).
 		AlwaysScrollbars().ScrollbarSize(remoteDetailBarWidth).
 		ScrollbarIDs(text.scrollbarID, gfx.ID{}).
 		ScrollbarLabels(text.scrollbarLabel, "").
@@ -238,7 +238,7 @@ func (state *State) declareRemoteDetail(c ui.C, text *remoteDetailText, spec rem
 	percent := remoteScrollPercent(area.Offset, max(text.contentHeight, area.Content), max(area.Viewport, 1))
 	scroll.ScrollbarValues(percent, "")
 	scroll.Children(func() {
-		ui.Slot(c).FillWidth().Height(max(text.contentHeight, 1)).Draw(text.draw)
+		ui.Slot().FillWidth().Height(max(text.contentHeight, 1)).Draw(text.draw)
 	})
 }
 

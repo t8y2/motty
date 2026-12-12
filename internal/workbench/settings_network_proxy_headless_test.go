@@ -37,17 +37,43 @@ func TestNetworkProxySettingThroughNativeDriver(t *testing.T) {
 	if err := view.Click(advanced.Bounds.X+advanced.Bounds.Width/2, advanced.Bounds.Y+advanced.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
-	findChoice := func(label string) gfx.Hit {
+	choice := func(label string) (gfx.Hit, bool) {
 		for _, hit := range view.Snapshot().Hits {
 			if hit.Label == label && hit.Role == gfx.RoleRadio {
-				return hit
+				return hit, true
 			}
 		}
-		t.Fatalf("choice %q is missing", label)
-		return gfx.Hit{}
+		return gfx.Hit{}, false
+	}
+	findChoice := func(label string) gfx.Hit {
+		hit, ok := choice(label)
+		if !ok {
+			t.Fatalf("choice %q is missing", label)
+		}
+		return hit
 	}
 	directLabel := state.messages.SettingsNetworkProxyDirect
 	systemLabel := state.messages.SettingsNetworkProxySystem
+	// The proxy row sits low on the long connection page, below the fold of
+	// this window: a row out of view is not painted, so reach it the way a
+	// user does, by wheeling the page until the whole row is in view.
+	viewport := find(hitSettingsViewport).Bounds
+	for attempt := 0; ; attempt++ {
+		direct, directOK := choice(directLabel)
+		system, systemOK := choice(systemLabel)
+		if directOK && systemOK && direct.Bounds.Y >= viewport.Y && system.Bounds.Y+system.Bounds.Height <= viewport.Y+viewport.Height {
+			break
+		}
+		if attempt == 20 {
+			t.Fatalf("scrolling the connection page never brought the proxy choices into view (scroll %v of %v)", state.settingsScroll, state.settingsContent-state.settings.pageView)
+		}
+		if err := view.Scroll(gfx.ScrollEvent{X: viewport.X + viewport.Width/2, Y: viewport.Y + viewport.Height/2, DeltaY: 120, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if hit := findChoice(directLabel); !hit.Selected {
 		t.Fatal("leaving the proxy unset is not the default selection")
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/workbench/icons"
 )
 
@@ -85,6 +86,10 @@ func (m *fileWindowManager) activate(key string) {
 	if previous := m.activeDocument(); previous != nil && previous != d && previous.note != nil {
 		previous.note.content.view.previewSelect.EndDrag()
 		previous.note.content.view.pointerValid = false
+	} else if previous := m.activeDocument(); previous != nil && previous != d {
+		previous.markdown.selection.EndDrag()
+		previous.markdown.scrollDragging = false
+		previous.markdown.scrollHovered = false
 	}
 	m.active = key
 	if d.window != nil {
@@ -379,7 +384,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		}
 		return fallbackBorder
 	}
-	config := ui.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
+	config := desktop.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
 	config.Paint = base.Paint
 	return config
 }
@@ -473,16 +478,16 @@ func (m *fileWindowManager) editPage(theme *gfx.Theme, editMenu *ui.EditMenuLabe
 }
 
 // declareWindow is the window's page: the active document's own declaration.
-func (m *fileWindowManager) declareWindow(c ui.C) {
+func (m *fileWindowManager) declareWindow() {
 	d := m.activeDocument()
 	if d == nil {
 		return
 	}
 	if d.note != nil {
-		d.declareNoteWindow(c)
+		d.declareNoteWindow()
 		return
 	}
-	d.declareEditWindow(c)
+	d.declareEditWindow()
 }
 
 // windowControlsStyle styles the window buttons Viva draws at the trailing end
@@ -553,18 +558,18 @@ func (d *fileDocument) documentPage() *ui.Page {
 }
 
 // declareWindow is a document's window page: the note or the editor it paints.
-func (d *fileDocument) declareWindow(c ui.C) {
+func (d *fileDocument) declareWindow() {
 	if d.note != nil {
-		d.declareNoteWindow(c)
+		d.declareNoteWindow()
 		return
 	}
-	d.declareEditWindow(c)
+	d.declareEditWindow()
 }
 
 // declareTabsSection declares the tab strip at the top of the window's page: the
 // clipped row of tabs and, when they overflow, the slot the scrollbar is painted
 // into.
-func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
+func (m *fileWindowManager) declareTabsSection(width float32) {
 	if len(m.order) == 0 {
 		return
 	}
@@ -590,13 +595,13 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 	if overflow {
 		sectionHeight += fileWindowTabScrollbarGap + fileWindowTabScrollbarHeight
 	}
-	ui.Column(c).FillWidth().Height(sectionHeight).Shrink(0).Children(func() {
-		m.tabs.viewport = ui.Row(c).FillWidth().Height(barTabHeight).Shrink(0).Clip()
+	ui.Column().FillWidth().Height(sectionHeight).Shrink(0).Children(func() {
+		m.tabs.viewport = ui.Row().FillWidth().Height(barTabHeight).Shrink(0).Clip()
 		m.tabs.viewport.Children(func() {
-			m.declareDocumentTabRows(c, activeDocument, metrics, scroll)
+			m.declareDocumentTabRows(activeDocument, metrics, scroll)
 		})
 		if overflow {
-			m.tabs.scrollbar = ui.Slot(c).FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
+			m.tabs.scrollbar = ui.Slot().FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
 				MarginSides(fileWindowTabScrollbarGap, 0, 0, 0)
 		} else {
 			m.tabs.scrollbar = ui.Box{}
@@ -607,9 +612,9 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 // declareDocumentTabRows declares one row per open document. A click on a row or
 // its close button is handled in place, after the paint, so the window's central
 // dispatcher does not see it as well.
-func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileDocument, metrics gfx.Metrics, scroll float32) {
+func (m *fileWindowManager) declareDocumentTabRows(activeDocument *fileDocument, metrics gfx.Metrics, scroll float32) {
 	pal := activeDocument.owner.pal
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	for index, key := range m.order {
 		d := m.documents[key]
 		if d == nil || d.closed {
@@ -639,31 +644,31 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 			first = -scroll
 		}
 		width := m.tabStrip.tabWidth
-		row := ui.Row(c).Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+		row := ui.Row().Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 			PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 			HitWith(id, label, gfx.HitOptions{
 				Role: gfx.RoleTab, Selected: active, Hint: hint,
 			})
 		if row.Clicked() {
 			tabIndex := index
-			c.After(func() {
+			ui.After(func() {
 				if tab := m.tabDocument(tabIndex); tab != nil {
 					m.activate(tab.cacheKey)
 				}
 			})
 		}
 		row.Children(func() {
-			ui.Row(c).Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
+			ui.Row().Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
 				if d.busy {
-					ui.Spinner(c).Size(14, 14)
+					ui.Spinner().Size(14, 14)
 				} else {
-					ui.Icon(c, icon).Size(14, 14).Color(foreground)
+					ui.Icon(icon).Size(14, 14).Color(foreground)
 				}
 			})
-			ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-			ui.Spacer(c)
+			ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+			ui.Spacer()
 			if !active && !hovered {
-				ui.Slot(c).Size(20, 20)
+				ui.Slot().Size(20, 20)
 				return
 			}
 			var closeFill gfx.Color
@@ -673,14 +678,14 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 					closeFill = pal.tabCloseHot
 				}
 			}
-			close := ui.Row(c).Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+			close := ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 				HitWith(closeID, fmt.Sprintf(d.owner.messages.FileWindow.CloseTabFmt, d.name), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 			if close.Clicked() {
 				tabIndex := index
-				c.After(func() { m.closeTab(tabIndex) })
+				ui.After(func() { m.closeTab(tabIndex) })
 			}
 			close.Children(func() {
-				ui.Icon(c, lucideIcons[iconClose]).Size(14, 14).Color(foreground)
+				ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 			})
 		})
 	}

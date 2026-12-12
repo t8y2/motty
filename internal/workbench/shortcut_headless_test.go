@@ -42,7 +42,7 @@ func TestHeadlessShortcutCaptureClickAndChord(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	showShortcutSettings(state)
 	session, err := headless.Open(app.Config{
-		Title: "shortcuts", Width: 1400, Height: 900,
+		Title: "shortcuts", Width: 1400, Height: 1500,
 		Paint: state.Paint, OnPointer: state.Pointer,
 		OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
 	}, nil, headless.Options{})

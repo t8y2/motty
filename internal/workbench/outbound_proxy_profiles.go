@@ -486,7 +486,7 @@ func (state *State) clickProxyProfileSettings(id gfx.ID) bool {
 
 // declareProxyProfileDialog declares the profile dialog in the window page, as
 // the identity dialog is declared: the page names its fields and buttons.
-func (state *State) declareProxyProfileDialog(c ui.C) {
+func (state *State) declareProxyProfileDialog() {
 	if state.modal != modalProxyProfile {
 		return
 	}
@@ -503,34 +503,34 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 	} else if form.hasLegacyPassword {
 		description = m.LegacyReview
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: formWidth, Layer: dialogLayer, BodyHeight: bodyHeight,
 		Scope: dialogScope, CloseID: hitProxyProfileClose, InitialFocusID: hitProxyProfileName,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
-			ui.Column(c).Height(58).MarginSides(0, 0, 6, 0).Children(func() {
-				ui.Text(c, m.Kind).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(c.Theme().Foreground).
+		ui.Column().Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
+			ui.Column().Height(58).MarginSides(0, 0, 6, 0).Children(func() {
+				ui.Text(m.Kind).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(ui.PageTheme().Foreground).
 					LineHeight(metrics.FontSizeM + 4).Ellipsis()
 				form.kindChoice = form.kind
-				if ui.Choice(c, &form.kindChoice, []sshconn.ProxyKind{sshconn.ProxySOCKS5, sshconn.ProxyHTTPConnect, sshconn.ProxyCommand}, state.proxyKindName).Fill().Changed() {
+				if ui.Choice(&form.kindChoice, []sshconn.ProxyKind{sshconn.ProxySOCKS5, sshconn.ProxyHTTPConnect, sshconn.ProxyCommand}, state.proxyKindName).Fill().Changed() {
 					form.kind = form.kindChoice
 					form.dialogError, form.testMessage = "", ""
 					form.testRun++
 					form.testRunning = false
 				}
 			})
-			state.proxyProfileField(c, hitProxyProfileName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
+			state.proxyProfileField(hitProxyProfileName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
 			if form.kind == sshconn.ProxyCommand {
-				state.proxyProfileField(c, hitProxyProfileAddress, &form.addressField, state.messages.Tools.ProxyCommandField, "cloudflared access ssh --hostname %h", 62, false)
+				state.proxyProfileField(hitProxyProfileAddress, &form.addressField, state.messages.Tools.ProxyCommandField, "cloudflared access ssh --hostname %h", 62, false)
 			} else {
-				state.proxyProfileField(c, hitProxyProfileAddress, &form.addressField, m.Address, m.AddressPlaceholder, 62, false)
-				state.proxyProfileField(c, hitProxyProfileUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
-				state.proxyProfileField(c, hitProxyProfilePassword, &form.passwordField, m.Password, m.PasswordKeep, 62, true)
-				state.proxyProfileField(c, hitProxyProfileTarget, &form.testTargetField, m.TestTarget, m.TestTargetPlaceholder, 62, false)
+				state.proxyProfileField(hitProxyProfileAddress, &form.addressField, m.Address, m.AddressPlaceholder, 62, false)
+				state.proxyProfileField(hitProxyProfileUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
+				state.proxyProfileField(hitProxyProfilePassword, &form.passwordField, m.Password, m.PasswordKeep, 62, true)
+				state.proxyProfileField(hitProxyProfileTarget, &form.testTargetField, m.TestTarget, m.TestTargetPlaceholder, 62, false)
 			}
 			if form.dialogError != "" {
-				state.problemLineC(c, form.dialogError)
+				state.problemLineC(form.dialogError)
 			} else if form.testMessage != "" {
 				color := state.pal.muted
 				switch {
@@ -540,24 +540,24 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 				default:
 					color = state.pal.danger
 				}
-				ui.Text(c, form.testMessage).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).LineHeight(18)
+				ui.Text(form.testMessage).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).LineHeight(18)
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if form.kind != sshconn.ProxyCommand && dialogButton(c, m.Test, components.ButtonOutline, form.testRunning).Clicked() {
-			c.After(func() { state.clickProxyProfileDialog(hitProxyProfileTest) })
+		if form.kind != sshconn.ProxyCommand && dialogButton(m.Test, components.ButtonOutline, form.testRunning).Clicked() {
+			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileTest) })
 		}
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickProxyProfileDialog(hitProxyProfileCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileCancel) })
 		}
 		if form.hasLegacyPassword && form.kind != sshconn.ProxyCommand && strings.TrimSpace(form.user.String()) != "" && form.password.String() == "" {
-			if dialogButton(c, m.UseLegacy, components.ButtonOutline, false).Clicked() {
-				c.After(func() { state.clickProxyProfileDialog(hitProxyProfileUseLegacy) })
+			if dialogButton(m.UseLegacy, components.ButtonOutline, false).Clicked() {
+				ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileUseLegacy) })
 			}
 		}
-		if dialogButton(c, m.Save, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickProxyProfileDialog(hitProxyProfileSubmit) })
+		if dialogButton(m.Save, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileSubmit) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -567,15 +567,15 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 
 // proxyProfileField declares one labelled field of the profile dialog. A secret
 // field gets the eye button that swaps bullets for text.
-func (state *State) proxyProfileField(c ui.C, id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
-	theme := c.Theme()
+func (state *State) proxyProfileField(id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
+	theme := ui.PageTheme()
 	m := theme.Metrics
 	gap := m.GapItem / 2
 	form := &state.proxyProfileForm
 	field.Secure = secret && !form.passwordShown
-	ui.Column(c).Height(height).MarginSides(0, 0, 6, 0).Children(func() {
-		ui.Text(c, title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
-		box := ui.TextField(c, field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
+	ui.Column().Height(height).MarginSides(0, 0, 6, 0).Children(func() {
+		ui.Text(title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
+		box := ui.TextField(field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
 		if secret {
 			icon, label := lucideIcons[iconEye], state.messages.ShowSecret
 			if form.passwordShown {

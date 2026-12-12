@@ -504,23 +504,23 @@ func (state *State) paintBackgroundRows(page *settingsPage) {
 		components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonOutline})
 	page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
 	page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
-		ui.Row(page.c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			slider := &bg.visibility
 			wasDragging := slider.Dragging()
-			control := ui.Slider(page.c, slider).Range(0, 100).Step(1).Label(m.BgVisibility).Hit(hitBgVisibility, m.BgVisibility).Grow(1).Shrink(1)
+			control := ui.Slider(slider).Range(0, 100).Step(1).Label(m.BgVisibility).Hit(hitBgVisibility, m.BgVisibility).Grow(1).Shrink(1)
 			slider.ID = hitBgVisibility
 			changed := control.Changed()
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(page.c, strconv.Itoa(int(slider.Value))+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 	page.lineFor(gfx.ID{}, m.BgBlur, "", 182, func() {
-		ui.Row(page.c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			slider := &bg.blur
 			wasDragging := slider.Dragging()
-			control := ui.Slider(page.c, slider).Range(0, 40).Step(1).Label(m.BgBlur).Hit(hitBgBlur, m.BgBlur).Grow(1).Shrink(1)
+			control := ui.Slider(slider).Range(0, 40).Step(1).Label(m.BgBlur).Hit(hitBgBlur, m.BgBlur).Grow(1).Shrink(1)
 			slider.ID = hitBgBlur
 			changed := control.Changed()
 			// Trigger reblur only when the drag ends (or on a keyboard step), not
@@ -529,7 +529,7 @@ func (state *State) paintBackgroundRows(page *settingsPage) {
 				state.reblurBackground(state.bg.serial)
 				state.save()
 			}
-			ui.Text(page.c, strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 }

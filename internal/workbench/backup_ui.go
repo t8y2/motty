@@ -1064,7 +1064,7 @@ func (state *State) activeSyncConfigureAction() (gfx.ID, string) {
 }
 
 func (state *State) paintBackupSettings(page *settingsPage) {
-	m, sec, c := state.messages.Tools, state.messages.Sections, page.c
+	m, sec := state.messages.Tools, state.messages.Sections
 	row, run := state.syncTexts()
 	primaryID, primaryLabel := state.activeSyncConfigureAction()
 	services := [...]struct {
@@ -1097,15 +1097,15 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				state.settings.syncServiceMenuOpen = false
 			}
 			page.lineWrapFor(gfx.ID{}, m.SyncRow, row, 0, func() {
-				ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+				ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 					page.button(primaryID, primaryLabel, aiButtonOutline, false)
-					trigger := ui.Button(c, sec.SyncServiceSwitch).Small().Outline().Icon(lucideIcons[iconChevronDown]).
+					trigger := ui.Button(sec.SyncServiceSwitch).Small().Outline().Icon(lucideIcons[iconChevronDown]).
 						HitWith(hitSyncServiceMenu, sec.SyncServiceSwitch, gfx.HitOptions{
 							Role: gfx.RoleButton, Expanded: state.settings.syncServiceMenuOpen,
 						})
 					if state.settings.syncServiceMenuOpen {
-						ui.PopupLayer(c, popupLayer)
-						ui.Menu(c, trigger, &state.settings.syncServiceMenuOpen, func(items *ui.MenuItems) {
+						ui.PopupLayer(popupLayer)
+						ui.Menu(trigger, &state.settings.syncServiceMenuOpen, func(items *ui.MenuItems) {
 							items.RowHeight(contextMenuRow)
 							for _, svc := range services {
 								chosen := state.sync.configured() && svc.id == primaryID
@@ -1113,7 +1113,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 								if item.Clicked() {
 									targetID := svc.id
 									state.settings.syncServiceMenuOpen = false
-									c.After(func() { state.clickBackupSettings(targetID) })
+									ui.After(func() { state.clickBackupSettings(targetID) })
 								}
 							}
 						})
@@ -1153,23 +1153,23 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 }
 
 func (state *State) paintSyncScopeInlinePanel(page *settingsPage) {
-	m, pal, c := state.messages.Tools, state.pal, page.c
+	m, pal := state.messages.Tools, state.pal
 	page.separator()
-	ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
-		ui.Paragraph(c, m.SyncScopeDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
+	ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
+		ui.Paragraph(m.SyncScopeDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
 		renderCell := func(index int) {
 			category := syncCategories[index]
 			label, description := state.syncCategoryText(category)
 			on := state.syncScope.allows(category)
 			id := hitSyncCategories.At(index)
-			cell := ui.Row(c).FillWidth().MinHeight(54).PadSides(8, 12, 8, 12).Gap(10).Items(ui.Center).
+			cell := ui.Row().FillWidth().MinHeight(54).PadSides(8, 12, 8, 12).Gap(10).Items(ui.Center).
 				Background(pal.surface).Radius(radius.control).Border(1, withAlpha(pal.line, 0.78))
 			page.matchAnchor(label, cell, 0)
 			cell.Children(func() {
-				words := ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
-					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
+				words := ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
 					if description != "" {
-						ui.Paragraph(c, description, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(14)
+						ui.Paragraph(description, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(14)
 					}
 				})
 				page.labels(id, words, label, false)
@@ -1177,12 +1177,12 @@ func (state *State) paintSyncScopeInlinePanel(page *settingsPage) {
 			})
 		}
 		if page.width >= 520 {
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
+			ui.Column().FillWidth().Gap(8).Children(func() {
 				for i := 0; i < len(syncCategories); i += 2 {
 					first := i
-					ui.Row(c).FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
-						ui.Column(c).Grow(1).Basis(0).Children(func() { renderCell(first) })
-						ui.Column(c).Grow(1).Basis(0).Children(func() {
+					ui.Row().FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
+						ui.Column().Grow(1).Basis(0).Children(func() { renderCell(first) })
+						ui.Column().Grow(1).Basis(0).Children(func() {
 							if first+1 < len(syncCategories) {
 								renderCell(first + 1)
 							}
@@ -1192,7 +1192,7 @@ func (state *State) paintSyncScopeInlinePanel(page *settingsPage) {
 			})
 			return
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column().FillWidth().Gap(6).Children(func() {
 			for i := range syncCategories {
 				renderCell(i)
 			}

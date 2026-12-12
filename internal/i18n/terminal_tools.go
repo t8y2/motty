@@ -109,13 +109,12 @@ type ToolsMessages struct {
 	SnippetGroupsDescription  string
 	SnippetGroupCountFmt      string
 	SnippetGroupEmpty         string
-	SnippetGroupRename        string
-	SnippetGroupRenameTitle   string
+	SnippetGroupEdit          string
+	SnippetGroupEditTitle     string
 	SnippetGroupRenameField   string
 	SnippetGroupParentField   string
 	SnippetGroupParentRoot    string
 	SnippetGroupNameHint      string
-	SnippetGroupRenameSave    string
 	SnippetGroupRenameInvalid string
 	SnippetGroupConflict      string
 	SnippetGroupMissing       string
@@ -128,6 +127,7 @@ type ToolsMessages struct {
 	SnippetGroupDeleteConfirm string
 	SnippetGroupsClose        string
 	StatusGroupRenamedFmt     string
+	StatusGroupUpdatedFmt     string
 	StatusGroupDeletedFmt     string
 	StatusGroupPurgedFmt      string
 	SnippetCountFilteredFmt   string
@@ -148,6 +148,7 @@ type ToolsMessages struct {
 	StatusSnippetRemovedFmt   string
 	SnippetAdd                string
 	SnippetEdit               string
+	SnippetCopyContent        string
 	SnippetSend               string
 	SnippetSendCurrent        string
 	SnippetDelete             string
@@ -1024,6 +1025,8 @@ type ToolsMessages struct {
 	RepofileErrFields               string
 	RepofileErrRepository           string
 	MenuSaveOutput                  string
+	MenuGutterNumbers               string
+	MenuGutterTime                  string
 	MenuEncoding                    string
 	EncodingTipFmt                  string
 	StatusEncodingFmt               string
@@ -1049,6 +1052,8 @@ type ToolsMessages struct {
 	RemoteTabVolumes                string
 	RemoteTabNetworks               string
 	RemoteTabCompose                string
+	RemoteDockerContext             string
+	RemoteDockerContextFmt          string
 	RemoteColConfig                 string
 	RemoteEmptyCompose              string
 	RemoteConfirmDownTitle          string

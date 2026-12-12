@@ -99,6 +99,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		// Layout & tabs
 		{[]string{"terminal_only"}, settingsLayout, m.SettingsInterface, m.SettingsInterface, settingsAdvNone},
 		{[]string{"tab_orientation"}, settingsLayout, m.SettingsTabOrientation, m.SettingsTabOrientation, settingsAdvNone},
+		{[]string{"horizontal_tab_width_mode"}, settingsLayout, m.SettingsHorizontalTabWidthMode, chooseAnchor(state.tabOrientation == tabsHorizontal, m.SettingsHorizontalTabWidthMode, m.SettingsTabOrientation), settingsAdvNone},
 		{[]string{"horizontal_tab_width"}, settingsLayout, m.SettingsHorizontalTabWidth, chooseAnchor(state.tabOrientation == tabsHorizontal, m.SettingsHorizontalTabWidth, m.SettingsTabOrientation), settingsAdvNone},
 		{[]string{"vertical_tabs_auto_hide"}, settingsLayout, m.SettingsTabsAutoHide, chooseAnchor(state.tabOrientation == tabsVertical, m.SettingsTabsAutoHide, m.SettingsTabOrientation), settingsAdvNone},
 		{[]string{"vertical_tabs_grouping"}, settingsLayout, m.SettingsTabsGrouping, chooseAnchor(state.tabOrientation == tabsVertical, m.SettingsTabsGrouping, m.SettingsTabOrientation), settingsAdvNone},
@@ -178,6 +179,7 @@ func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
 		{[]string{"connection_timeout_seconds"}, settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeout, settingsAdvNone},
 		{[]string{"connection_keepalive_seconds", "connection_keepalive_off"}, settingsConnection, m.SettingsConnectionKeepAlive, m.SettingsConnectionKeepAlive, settingsAdvNone},
 		{[]string{"connection_reconnect"}, settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnect, settingsAdvNone},
+		{[]string{"connection_debug_log"}, settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLog, settingsAdvNone},
 		{[]string{"close_on_end"}, settingsConnection, m.SettingsCloseOnEnd, m.SettingsCloseOnEnd, settingsAdvNone},
 		{[]string{"restore_connect"}, settingsConnection, m.SettingsRestore, m.SettingsRestore, settingsAdvNone},
 		{[]string{"startup_disabled"}, settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnable, settingsAdvNone},
@@ -740,7 +742,7 @@ func (state *State) resetAllModifiedSettings() {
 // declareModifiedNavPill renders the compact "Modified N" filter pill in the
 // top-right of the Settings category rail without steady-state allocations.
 func (page *settingsPage) declareModifiedNavPill() {
-	state, c, pal := page.state, page.c, page.state.pal
+	state, pal := page.state, page.state.pal
 	state.ensureSettingsModifiedCache()
 	view := &state.settings
 	active := view.onlyModified
@@ -750,12 +752,12 @@ func (page *settingsPage) declareModifiedNavPill() {
 	} else if page.canvas().Hovered() == hitSettingsModifiedFilter {
 		bg, fg = pal.surfaceSoft, pal.text
 	}
-	pill := ui.Row(c).Height(24).PadX(9).Center().Radius(12).Background(bg).Border(1, border).Shrink(0)
+	pill := ui.Row().Height(24).PadX(9).Center().Radius(12).Background(bg).Border(1, border).Shrink(0)
 	page.hitOn(pill, hitSettingsModifiedFilter, view.modifiedPill, gfx.HitOptions{
 		Role: gfx.RoleButton, Selected: active, Cursor: gfx.PointerCursorHand,
 	})
 	pill.Children(func() {
-		ui.Text(c, view.modifiedPill).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg)
+		ui.Text(view.modifiedPill).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg)
 	})
 }
 
@@ -787,7 +789,7 @@ func (state *State) paintModifiedSettingsOverview(page *settingsPage) {
 // (by click or by Settings Search jump) its rows expand seamlessly inside the
 // same card.
 func (page *settingsPage) advancedGroup(group settingsAdvancedGroup, title string, rows func()) {
-	c, pal, sec := page.c, page.state.pal, page.state.messages.Sections
+	pal, sec := page.state.pal, page.state.messages.Sections
 	shift := float32(0)
 	if page.opened > 0 {
 		shift = settingsGroupGap
@@ -806,20 +808,20 @@ func (page *settingsPage) advancedGroup(group settingsAdvancedGroup, title strin
 		actionText, chevron = sec.AdvancedCollapse, iconChevronDown
 	}
 
-	wrapper := ui.Column(c)
+	wrapper := ui.Column()
 	page.matchAnchor(title, wrapper, shift)
 	wrapper.Children(func() {
-		ui.Column(c).Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Clip().Children(func() {
-			ui.Column(c).Margin(-1).Children(func() {
-				head := ui.Row(c).Height(50).PadX(18).Items(ui.Center).Justify(ui.Between).Background(headBg)
+		ui.Column().Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Clip().Children(func() {
+			ui.Column().Margin(-1).Children(func() {
+				head := ui.Row().Height(50).PadX(18).Items(ui.Center).Justify(ui.Between).Background(headBg)
 				page.hitOn(head, id, title, gfx.HitOptions{
 					Role: gfx.RoleButton, Expanded: open, Cursor: gfx.PointerCursorHand,
 				})
 				head.Children(func() {
-					ui.Text(c, title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).Grow(1).Ellipsis()
-					ui.Row(c).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, actionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-						ui.Icon(c, lucideIcons[chevron]).Size(14, 14).Color(pal.muted)
+					ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).Grow(1).Ellipsis()
+					ui.Row().Gap(4).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(actionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
+						ui.Icon(lucideIcons[chevron]).Size(14, 14).Color(pal.muted)
 					})
 				})
 				if open {
@@ -846,6 +848,8 @@ func (state *State) paintLayoutSettings(page *settingsPage) {
 		page.group(sec.LayoutTabsGroup, func() {
 			state.paintTabOrientationVisualRow(page)
 			if state.tabOrientation == tabsHorizontal {
+				settingsChoiceRow(page, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
+					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
 				page.actionRow(m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription, false,
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthDown, Label: "−", Variant: components.ButtonOutline},
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthReset, Label: state.horizontalTabWidthLabel(), Variant: components.ButtonGhost},
@@ -902,12 +906,12 @@ func (state *State) promoteSettingsVisualRadioFocus(result gfx.EventResult) gfx.
 }
 
 func (state *State) paintWorkspaceModeVisualRow(page *settingsPage) {
-	c, pal, m, sec := page.c, state.pal, state.messages, state.messages.Sections
+	pal, m, sec := state.pal, state.messages, state.messages.Sections
 	page.separator()
-	box := ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10)
+	box := ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10)
 	page.matchAnchor(m.SettingsInterface, box, 0)
 	box.Children(func() {
-		ui.Text(c, m.SettingsInterface).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+		ui.Text(m.SettingsInterface).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 		mode := state.terminalOnly
 		drawCard := func(slot int, key string, termOnly bool, label, sub string, thumb func()) {
 			selected := state.terminalOnly == termOnly
@@ -915,55 +919,56 @@ func (state *State) paintWorkspaceModeVisualRow(page *settingsPage) {
 			if selected {
 				border, fill, bw = pal.text, pal.surfaceSoft, 2
 			}
-			card := ui.RadioBase(c.Key(key), &mode, termOnly, label).Column().
+			ui.Key(key)
+			card := ui.RadioBase(&mode, termOnly, label).Column().
 				Grow(1).Basis(0).Pad(10).Gap(7).Background(fill).Radius(radius.control).Border(bw, border).
 				Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 				Focus(ui.Look{}.Ring(2, pal.focus))
 			card.Children(func() {
-				ui.Row(c).FillWidth().Height(48).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
-				ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20)
+				ui.Row().FillWidth().Height(48).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20)
 					if selected {
-						ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(pal.text)
+						ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(pal.text)
 					}
 				})
-				ui.Paragraph(c, sub, 3).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
+				ui.Paragraph(sub, 3).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
 			})
 			state.settings.visualRadioIDs[slot] = card.N().ID
 		}
 
 		fullThumb := func() {
-			ui.Row(c).Fill().Background(pal.shell).Children(func() {
-				ui.Column(c).Width(42).FillHeight().Pad(5).Gap(3).Background(pal.surfaceHot).Children(func() {
-					ui.Row(c).Height(4).Width(24).Radius(2).Background(pal.accent)
-					ui.Row(c).Height(3).Width(30).Radius(2).Background(withAlpha(pal.muted, 0.45))
-					ui.Row(c).Height(3).Width(26).Radius(2).Background(withAlpha(pal.muted, 0.45))
+			ui.Row().Fill().Background(pal.shell).Children(func() {
+				ui.Column().Width(42).FillHeight().Pad(5).Gap(3).Background(pal.surfaceHot).Children(func() {
+					ui.Row().Height(4).Width(24).Radius(2).Background(pal.accent)
+					ui.Row().Height(3).Width(30).Radius(2).Background(withAlpha(pal.muted, 0.45))
+					ui.Row().Height(3).Width(26).Radius(2).Background(withAlpha(pal.muted, 0.45))
 				})
-				ui.Row(c).Grow(1).FillHeight().Pad(5).Gap(4).Background(pal.surface).Children(func() {
-					ui.Column(c).Grow(2).FillHeight().Radius(3).Background(pal.workspace)
-					ui.Column(c).Grow(1).FillHeight().Radius(3).Background(pal.workspace)
+				ui.Row().Grow(1).FillHeight().Pad(5).Gap(4).Background(pal.surface).Children(func() {
+					ui.Column().Grow(2).FillHeight().Radius(3).Background(pal.workspace)
+					ui.Column().Grow(1).FillHeight().Radius(3).Background(pal.workspace)
 				})
 			})
 		}
 		termThumb := func() {
 			darkBg := gfx.RGB(20, 24, 32)
-			ui.Column(c).Fill().Pad(7).Gap(5).Background(darkBg).Children(func() {
-				ui.Row(c).Gap(4).Children(func() {
-					ui.Row(c).Size(6, 6).Radius(3).Background(gfx.RGB(255, 95, 87))
-					ui.Row(c).Size(6, 6).Radius(3).Background(gfx.RGB(254, 188, 46))
-					ui.Row(c).Size(6, 6).Radius(3).Background(gfx.RGB(40, 200, 64))
+			ui.Column().Fill().Pad(7).Gap(5).Background(darkBg).Children(func() {
+				ui.Row().Gap(4).Children(func() {
+					ui.Row().Size(6, 6).Radius(3).Background(gfx.RGB(255, 95, 87))
+					ui.Row().Size(6, 6).Radius(3).Background(gfx.RGB(254, 188, 46))
+					ui.Row().Size(6, 6).Radius(3).Background(gfx.RGB(40, 200, 64))
 				})
-				ui.Row(c).Height(4).Width(68).Radius(2).Background(gfx.RGB(98, 206, 136))
+				ui.Row().Height(4).Width(68).Radius(2).Background(gfx.RGB(98, 206, 136))
 			})
 		}
 
 		if page.width < 460 {
-			ui.Column(c).FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.Column().FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
 				drawCard(0, "full", false, state.settingsInterfaceLabel(false), sec.LayoutFullSub, fullThumb)
 				drawCard(1, "term", true, state.settingsInterfaceLabel(true), sec.LayoutTerminalOnlySub, termThumb)
 			})
 		} else {
-			ui.Row(c).FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.Row().FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
 				drawCard(0, "full", false, state.settingsInterfaceLabel(false), sec.LayoutFullSub, fullThumb)
 				drawCard(1, "term", true, state.settingsInterfaceLabel(true), sec.LayoutTerminalOnlySub, termThumb)
 			})
@@ -975,12 +980,12 @@ func (state *State) paintWorkspaceModeVisualRow(page *settingsPage) {
 }
 
 func (state *State) paintTabOrientationVisualRow(page *settingsPage) {
-	c, pal, m := page.c, state.pal, state.messages
+	pal, m := state.pal, state.messages
 	page.separator()
-	box := ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10)
+	box := ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10)
 	page.matchAnchor(m.SettingsTabOrientation, box, 0)
 	box.Children(func() {
-		ui.Text(c, m.SettingsTabOrientation).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+		ui.Text(m.SettingsTabOrientation).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 		orient := state.tabOrientation
 		drawCard := func(slot int, key string, opt tabOrientation, thumb func()) {
 			label := state.settingsTabOrientationLabel(opt)
@@ -989,16 +994,17 @@ func (state *State) paintTabOrientationVisualRow(page *settingsPage) {
 			if selected {
 				border, fill, bw = pal.text, pal.surfaceSoft, 2
 			}
-			card := ui.RadioBase(c.Key(key), &orient, opt, label).Column().
+			ui.Key(key)
+			card := ui.RadioBase(&orient, opt, label).Column().
 				Grow(1).Basis(0).Pad(10).Gap(7).Background(fill).Radius(radius.control).Border(bw, border).
 				Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 				Focus(ui.Look{}.Ring(2, pal.focus))
 			card.Children(func() {
-				ui.Row(c).FillWidth().Height(44).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
-				ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20)
+				ui.Row().FillWidth().Height(44).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20)
 					if selected {
-						ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(pal.text)
+						ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(pal.text)
 					}
 				})
 			})
@@ -1006,33 +1012,33 @@ func (state *State) paintTabOrientationVisualRow(page *settingsPage) {
 		}
 
 		horizThumb := func() {
-			ui.Column(c).Fill().Background(pal.surface).Children(func() {
-				ui.Row(c).FillWidth().Height(14).PadX(5).Gap(4).Items(ui.Center).Background(pal.shell).Children(func() {
-					ui.Row(c).Width(28).Height(8).Radius(2).Background(pal.surface)
-					ui.Row(c).Width(28).Height(8).Radius(2).Background(pal.surfaceHot)
-					ui.Row(c).Width(28).Height(8).Radius(2).Background(pal.surfaceHot)
+			ui.Column().Fill().Background(pal.surface).Children(func() {
+				ui.Row().FillWidth().Height(14).PadX(5).Gap(4).Items(ui.Center).Background(pal.shell).Children(func() {
+					ui.Row().Width(28).Height(8).Radius(2).Background(pal.surface)
+					ui.Row().Width(28).Height(8).Radius(2).Background(pal.surfaceHot)
+					ui.Row().Width(28).Height(8).Radius(2).Background(pal.surfaceHot)
 				})
-				ui.Row(c).Grow(1).FillWidth().Background(pal.workspace)
+				ui.Row().Grow(1).FillWidth().Background(pal.workspace)
 			})
 		}
 		vertThumb := func() {
-			ui.Row(c).Fill().Background(pal.surface).Children(func() {
-				ui.Column(c).Width(48).FillHeight().Pad(5).Gap(3).Background(pal.shell).Children(func() {
-					ui.Row(c).FillWidth().Height(6).Radius(2).Background(pal.surface)
-					ui.Row(c).FillWidth().Height(6).Radius(2).Background(pal.surfaceHot)
-					ui.Row(c).FillWidth().Height(6).Radius(2).Background(pal.surfaceHot)
+			ui.Row().Fill().Background(pal.surface).Children(func() {
+				ui.Column().Width(48).FillHeight().Pad(5).Gap(3).Background(pal.shell).Children(func() {
+					ui.Row().FillWidth().Height(6).Radius(2).Background(pal.surface)
+					ui.Row().FillWidth().Height(6).Radius(2).Background(pal.surfaceHot)
+					ui.Row().FillWidth().Height(6).Radius(2).Background(pal.surfaceHot)
 				})
-				ui.Column(c).Grow(1).FillHeight().Background(pal.workspace)
+				ui.Column().Grow(1).FillHeight().Background(pal.workspace)
 			})
 		}
 
 		if page.width < 420 {
-			ui.Column(c).FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.Column().FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
 				drawCard(0, "horiz", tabsHorizontal, horizThumb)
 				drawCard(1, "vert", tabsVertical, vertThumb)
 			})
 		} else {
-			ui.Row(c).FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.Row().FillWidth().Gap(10).FocusGroup(ui.FocusBoth).Children(func() {
 				drawCard(0, "horiz", tabsHorizontal, horizThumb)
 				drawCard(1, "vert", tabsVertical, vertThumb)
 			})
@@ -1047,12 +1053,12 @@ func (state *State) paintTabOrientationVisualRow(page *settingsPage) {
 }
 
 func (state *State) paintAppearanceThemeCards(page *settingsPage) {
-	c, pal, m := page.c, state.pal, state.messages
+	pal, m := state.pal, state.messages
 	page.separator()
-	box := ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10)
+	box := ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10)
 	page.matchAnchor(m.SettingsAppearance, box, 0)
 	box.Children(func() {
-		ui.Text(c, m.SettingsAppearance).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+		ui.Text(m.SettingsAppearance).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 		mode := state.appearanceMode
 		drawCard := func(slot int, key string, opt appearanceMode, thumb func()) {
 			label := state.settingsAppearanceLabel(opt)
@@ -1061,16 +1067,17 @@ func (state *State) paintAppearanceThemeCards(page *settingsPage) {
 			if selected {
 				border, fill, bw = pal.text, pal.surfaceSoft, 2
 			}
-			card := ui.RadioBase(c.Key(key), &mode, opt, label).Column().
+			ui.Key(key)
+			card := ui.RadioBase(&mode, opt, label).Column().
 				Grow(1).Basis(0).Pad(9).Gap(7).Background(fill).Radius(radius.control).Border(bw, border).
 				Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 				Focus(ui.Look{}.Ring(2, pal.focus))
 			card.Children(func() {
-				ui.Row(c).FillWidth().Height(40).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
-				ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(18).Ellipsis()
+				ui.Row().FillWidth().Height(40).Radius(radius.item).Border(1, withAlpha(pal.line, 0.8)).Clip().Children(thumb)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(18).Ellipsis()
 					if selected {
-						ui.Icon(c, lucideIcons[iconCheck]).Size(12, 12).Color(pal.text).Shrink(0)
+						ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(pal.text).Shrink(0)
 					}
 				})
 			})
@@ -1078,37 +1085,37 @@ func (state *State) paintAppearanceThemeCards(page *settingsPage) {
 		}
 
 		sysThumb := func() {
-			ui.Row(c).Fill().Children(func() {
-				ui.Column(c).Grow(1).FillHeight().Background(gfx.RGB(244, 244, 247))
-				ui.Column(c).Grow(1).FillHeight().Background(gfx.RGB(24, 28, 35))
+			ui.Row().Fill().Children(func() {
+				ui.Column().Grow(1).FillHeight().Background(gfx.RGB(244, 244, 247))
+				ui.Column().Grow(1).FillHeight().Background(gfx.RGB(24, 28, 35))
 			})
 		}
 		lightThumb := func() {
-			ui.Row(c).Fill().Background(gfx.RGB(244, 244, 247))
+			ui.Row().Fill().Background(gfx.RGB(244, 244, 247))
 		}
 		darkThumb := func() {
-			ui.Row(c).Fill().Background(gfx.RGB(24, 28, 35))
+			ui.Row().Fill().Background(gfx.RGB(24, 28, 35))
 		}
 		customThumb := func() {
-			ui.Row(c).Fill().Children(func() {
-				ui.Column(c).Grow(2).FillHeight().Background(gfx.RGB(30, 41, 59))
-				ui.Column(c).Grow(1).FillHeight().Background(gfx.RGB(21, 145, 71))
+			ui.Row().Fill().Children(func() {
+				ui.Column().Grow(2).FillHeight().Background(gfx.RGB(30, 41, 59))
+				ui.Column().Grow(1).FillHeight().Background(gfx.RGB(21, 145, 71))
 			})
 		}
 
 		if page.width < 520 {
-			ui.Column(c).FillWidth().Gap(8).FocusGroup(ui.FocusBoth).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
+			ui.Column().FillWidth().Gap(8).FocusGroup(ui.FocusBoth).Children(func() {
+				ui.Row().FillWidth().Gap(8).Children(func() {
 					drawCard(0, "sys", appearanceFollowSystem, sysThumb)
 					drawCard(1, "light", appearancePinnedLight, lightThumb)
 				})
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
+				ui.Row().FillWidth().Gap(8).Children(func() {
 					drawCard(2, "dark", appearancePinnedDark, darkThumb)
 					drawCard(3, "custom", appearanceCustom, customThumb)
 				})
 			})
 		} else {
-			ui.Row(c).FillWidth().Gap(8).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.Row().FillWidth().Gap(8).FocusGroup(ui.FocusBoth).Children(func() {
 				drawCard(0, "sys", appearanceFollowSystem, sysThumb)
 				drawCard(1, "light", appearancePinnedLight, lightThumb)
 				drawCard(2, "dark", appearancePinnedDark, darkThumb)

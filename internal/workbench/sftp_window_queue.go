@@ -76,11 +76,11 @@ func (w *sftpWindow) queueCount() int {
 	return len(view.queueEntries)
 }
 
-func (w *sftpWindow) declareQueue(c ui.C, bounds, origin gfx.Rect) {
+func (w *sftpWindow) declareQueue(bounds, origin gfx.Rect) {
 	view := &w.ui
 	top := sftpQueueHeaderHeight
 	if view.queueConflicts > 0 {
-		w.declareQueueConflictBar(c, bounds, origin)
+		w.declareQueueConflictBar(bounds, origin)
 		top += sftpQueueConflictHeight
 	}
 	list := gfx.Rect{X: bounds.X, Y: bounds.Y + top, Width: bounds.Width, Height: max(bounds.Height-top, 0)}
@@ -92,7 +92,7 @@ func (w *sftpWindow) declareQueue(c ui.C, bounds, origin gfx.Rect) {
 		view.queueDetails.dismiss()
 		return
 	}
-	area := ui.Scroll(c).Absolute().Left(list.X-origin.X).Top(list.Y-origin.Y).
+	area := ui.Scroll().Absolute().Left(list.X-origin.X).Top(list.Y-origin.Y).
 		Width(list.Width).Height(list.Height).Clip().AlwaysScrollbars().
 		ScrollbarLabels(w.owner.messages.SFTPTransferQueue, "")
 	view.queueScroll = area.ScrollState()
@@ -105,7 +105,7 @@ func (w *sftpWindow) declareQueue(c ui.C, bounds, origin gfx.Rect) {
 	}
 	area.Children(func() {
 		// The slot gives the area its content height; the rows are placed by it.
-		ui.Slot(c).Width(1).Height(contentHeight)
+		ui.Slot().Width(1).Height(contentHeight)
 		width := list.Width - 12 // reserve the scrollbar's hit area
 		first := int(offset / transferRowHeight)
 		for i := first; i < len(view.queueEntries); i++ {
@@ -115,42 +115,43 @@ func (w *sftpWindow) declareQueue(c ui.C, bounds, origin gfx.Rect) {
 			}
 			index := view.queueEntries[i]
 			id := w.owner.transfers.entries[index].id
-			row := ui.Row(c.KeyInt(id)).Absolute().Top(top).Left(0).
+			ui.KeyInt(id)
+			row := ui.Row().Absolute().Top(top).Left(0).
 				Width(width).Height(transferRowHeight).PadX(8).Gap(9).Items(ui.Center)
-			w.owner.declareTransferTaskRow(c, row, sftpWindowQueueRows.At(id), index, width, &view.queueDetails, true)
+			w.owner.declareTransferTaskRow(row, sftpWindowQueueRows.At(id), index, width, &view.queueDetails, true)
 		}
-		w.owner.declareTransferDetailCard(c, &view.queueDetails, sftpWindowQueueRows, hitSFTPQueueDetails, hitSFTPQueueDetailsDismiss, w.queueDetailsAllowed())
+		w.owner.declareTransferDetailCard(&view.queueDetails, sftpWindowQueueRows, hitSFTPQueueDetails, hitSFTPQueueDetailsDismiss, w.queueDetailsAllowed())
 	})
 }
 
 // declareQueueConflictBar offers one choice for every conflict this window's
 // queue holds, so a batch that hit an existing destination is not resolved one
 // row at a time. Overwriting asks first, exactly as the transfer center does.
-func (w *sftpWindow) declareQueueConflictBar(c ui.C, bounds, origin gfx.Rect) {
+func (w *sftpWindow) declareQueueConflictBar(bounds, origin gfx.Rect) {
 	view, m := &w.ui, w.owner.messages.Transfers
-	ui.Row(c).Absolute().Left(bounds.X - origin.X).Top(bounds.Y - origin.Y + sftpQueueHeaderHeight).
+	ui.Row().Absolute().Left(bounds.X - origin.X).Top(bounds.Y - origin.Y + sftpQueueHeaderHeight).
 		Width(bounds.Width).Height(sftpQueueConflictHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		if len(view.queueBatch.targets) > 0 {
-			ui.Text(c, view.queueBatch.title).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(w.owner.pal.muted).Ellipsis().Grow(1)
-			w.declareQueueAction(c, hitSFTPQueueReplaceCancel, w.owner.messages.Cancel, false)
-			w.declareQueueAction(c, hitSFTPQueueReplaceConfirm, view.queueBatch.action, true)
+			ui.Text(view.queueBatch.title).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(w.owner.pal.muted).Ellipsis().Grow(1)
+			w.declareQueueAction(hitSFTPQueueReplaceCancel, w.owner.messages.Cancel, false)
+			w.declareQueueAction(hitSFTPQueueReplaceConfirm, view.queueBatch.action, true)
 			return
 		}
-		ui.Text(c, fmt.Sprintf(m.ConflictCountFmt, view.queueConflicts)).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(w.owner.pal.muted).Ellipsis().Grow(1)
-		w.declareQueueAction(c, hitSFTPQueueReplaceAll, m.ReplaceAll, true)
-		w.declareQueueAction(c, hitSFTPQueueSkipAll, m.SkipAll, false)
+		ui.Text(fmt.Sprintf(m.ConflictCountFmt, view.queueConflicts)).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(w.owner.pal.muted).Ellipsis().Grow(1)
+		w.declareQueueAction(hitSFTPQueueReplaceAll, m.ReplaceAll, true)
+		w.declareQueueAction(hitSFTPQueueSkipAll, m.SkipAll, false)
 	})
 }
 
-func (w *sftpWindow) declareQueueAction(c ui.C, id gfx.ID, label string, danger bool) {
+func (w *sftpWindow) declareQueueAction(id gfx.ID, label string, danger bool) {
 	pal := w.owner.pal
 	ink, fill, edge := pal.text, gfx.Color{}, pal.line
 	if danger {
 		ink, fill, edge = pal.danger, withAlpha(pal.danger, 0.12), withAlpha(pal.danger, 0.6)
 	}
-	ui.ButtonBase(c, label).Height(21).Shrink(0).PadX(8).Radius(radius.control).Background(fill).Border(1, edge).
+	ui.ButtonBase(label).Height(21).Shrink(0).PadX(8).Radius(radius.control).Background(fill).Border(1, edge).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Text(c, label).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(ink)
+		ui.Text(label).FontSize(w.owner.Theme().Metrics.FontSizeS).Color(ink)
 	})
 }
 

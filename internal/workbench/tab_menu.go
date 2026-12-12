@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 )
@@ -137,7 +136,7 @@ func (state *State) tabMenuHost(session *Session) (Host, bool) {
 	return Host{}, false
 }
 
-func (state *State) declareTabMenu(c ui.C) {
+func (state *State) declareTabMenu() {
 	if !state.tabMenu.open {
 		return
 	}
@@ -237,7 +236,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.addPageContent(tabColorFooterHeight, state.declareTabColorRow)
-	state.declareRowsMenu(c, &state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
+	state.declareRowsMenu(&state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
 }
 
 // clickTabMenu takes a press on one of the color swatches the menu's last row paints, which

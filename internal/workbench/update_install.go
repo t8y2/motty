@@ -265,7 +265,7 @@ func (state *State) clickUpdateProgress(id gfx.ID) {
 	}
 }
 
-func (state *State) declareUpdateProgress(c ui.C) {
+func (state *State) declareUpdateProgress() {
 	install, m, pal := &state.update.install, state.messages.Tools, state.pal
 	title := fmt.Sprintf(m.UpdateDownloadingTitleFmt, state.update.release.Version)
 	bodyHeight := float32(68)
@@ -281,21 +281,21 @@ func (state *State) declareUpdateProgress(c ui.C) {
 		title = m.UpdateFailedTitle
 		bodyHeight = 4 * 20
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 540, "", bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 540, "", bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitUpdateProgressDimiss, CloseID: hitUpdateProgressCancel,
 		InitialFocusID: hitUpdateProgressCancel,
 	})
 	if install.phase == installFailed {
 		dialog.Body(func() {
-			ui.Column(c).Fill().Children(func() {
+			ui.Column().Fill().Children(func() {
 				body := fmt.Sprintf(m.UpdateFailedBodyFmt, install.failure)
 				if netclient.IsProxyFailure(install.err) {
 					body += "\n\n" + m.GeneralUpdateDirectRetryNote
 				}
-				ui.Paragraph(c, body, 4).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(20).MarginSides(4, 0, 0, 0)
+				ui.Paragraph(body, 4).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(20).MarginSides(4, 0, 0, 0)
 			})
 		})
 		actions := []components.ButtonAction{
@@ -306,7 +306,7 @@ func (state *State) declareUpdateProgress(c ui.C) {
 		}
 		actions = append(actions, components.ButtonAction{ID: hitUpdateProgressPage, Label: m.UpdateOpenPage})
 		dialog.Footer(func() {
-			state.dialogActionFooter(c, actions...)
+			state.dialogActionFooter(actions...)
 		})
 	} else {
 		line, fraction := "", float32(1)
@@ -331,10 +331,10 @@ func (state *State) declareUpdateProgress(c ui.C) {
 			line = m.UpdateInstalling
 		}
 		dialog.Body(func() {
-			ui.Column(c).Fill().Children(func() {
-				ui.Progress(c, fraction).Height(8).Shrink(0).FillWidth().MarginSides(12, 0, 0, 0).
+			ui.Column().Fill().Children(func() {
+				ui.Progress(fraction).Height(8).Shrink(0).FillWidth().MarginSides(12, 0, 0, 0).
 					Label(title)
-				ui.Text(c, line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(10, 0, 0, 0)
+				ui.Text(line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(10, 0, 0, 0)
 			})
 		})
 		if install.phase != installRestarting {
@@ -344,7 +344,7 @@ func (state *State) declareUpdateProgress(c ui.C) {
 			// cannot do.
 			action.Disabled = install.phase == installInstalling
 			dialog.Footer(func() {
-				state.dialogActionFooter(c, action)
+				state.dialogActionFooter(action)
 			})
 		}
 	}

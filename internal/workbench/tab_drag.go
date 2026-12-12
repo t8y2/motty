@@ -376,7 +376,7 @@ func (state *State) clearForeign(peer *State) {
 func (state *State) horizontalTabSlot(position float32, limit int) int {
 	strip := &state.tabStrip
 	geometry := state.chrome.geometry
-	if len(geometry.tabWidths) == 0 {
+	if len(geometry.layoutWidths) == 0 {
 		return min(max(int((position-strip.origin+strip.offset)/strip.pitch+0.5), 0), limit)
 	}
 	position += strip.offset - strip.origin
@@ -811,7 +811,7 @@ func (state *State) workspaceCardDragHostOpen() bool {
 // They are hitless elements of a page overlay on ui.LayerDrag: painted over the
 // page and its chrome, below every menu, dialog and popover, taking none of the
 // page's pointer or Tab order.
-func (state *State) declareTabDragOverlays(c ui.C) {
+func (state *State) declareTabDragOverlays() {
 	chrome := &state.chrome
 	if chrome.tabDragDropDraw == nil {
 		chrome.tabDragDropDraw = state.drawTabDragDrop
@@ -823,17 +823,17 @@ func (state *State) declareTabDragOverlays(c ui.C) {
 	if drag == nil {
 		return
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	if canvas == nil {
 		return
 	}
 	viewport := state.windowRect()
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: viewport}).Children(func() {
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: viewport}).Children(func() {
 		slot := func(bounds gfx.Rect, draw func(*ui.DrawContext)) {
 			if bounds.Width <= 0 || bounds.Height <= 0 {
 				return
 			}
-			ui.Slot(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Draw(draw)
+			ui.Slot().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Draw(draw)
 		}
 		tearOff := tabDragTearOff(drag)
 		if tearOff {

@@ -241,11 +241,11 @@ func (state *State) clickSudoSFTP(id gfx.ID) {
 // declareSudoSFTPDialog declares the open sudo password dialog as a dialog of
 // the workbench page. Its field and buttons are page controls; the editor they
 // bind is the one submit reads.
-func (state *State) declareSudoSFTPDialog(c ui.C) {
+func (state *State) declareSudoSFTPDialog() {
 	if state.modal != modalSudoSFTP {
 		return
 	}
-	state.declareStyledSudoDialog(c, &state.sudoSFTP)
+	state.declareStyledSudoDialog(&state.sudoSFTP)
 }
 
 func (w *sftpWindow) closeSudoSFTP() {
@@ -290,13 +290,13 @@ func (w *sftpWindow) clickSudoSFTP(id gfx.ID) {
 	}
 }
 
-func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog) {
-	state.declareStyledSudoDialogActions(c, dialogState, state.submitSudoSFTP, func() {
+func (state *State) declareStyledSudoDialog(dialogState *sudoSFTPDialog) {
+	state.declareStyledSudoDialogActions(dialogState, state.submitSudoSFTP, func() {
 		state.clickSudoSFTP(hitSudoSFTPCancel)
 	})
 }
 
-func (state *State) declareStyledSudoDialogActions(c ui.C, dialogState *sudoSFTPDialog, onSubmit, onCancel func()) {
+func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, onSubmit, onCancel func()) {
 	m := state.messages
 	rp := state.remoteColors()
 	title, hint := m.SFTPSudoTitle, m.SFTPSudoHint
@@ -310,36 +310,36 @@ func (state *State) declareStyledSudoDialogActions(c ui.C, dialogState *sudoSFTP
 		dialogState.field.Bind(&dialogState.password)
 		dialogState.bound = true
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: hint, Width: 460,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSudoSFTPDismiss, CloseID: hitSudoSFTPCancel, InitialFocusID: hitSudoSFTPPassword,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(sudoDialogBody(c.Theme())).Gap(10).PadSides(4, 4, 2, 4).Children(func() {
-			ui.FormField(c, &dialogState.row, m.SFTPSudoPassword).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-				ui.TextField(c, &dialogState.field, m.SFTPSudoPassword, m.SudoPasswordPlaceholder, ui.WithID(hitSudoSFTPPassword)).
+		ui.Column().Height(sudoDialogBody(ui.PageTheme())).Gap(10).PadSides(4, 4, 2, 4).Children(func() {
+			ui.FormField(&dialogState.row, m.SFTPSudoPassword).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+				ui.TextField(&dialogState.field, m.SFTPSudoPassword, m.SudoPasswordPlaceholder, ui.WithID(hitSudoSFTPPassword)).
 					FillWidth().Icon(lucideIcons[iconLock]).Secure().AutoFocus()
 			})
-			ui.Row(c).Height(32).FillWidth().PadSides(0, 10, 0, 10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
+			ui.Row().Height(32).FillWidth().PadSides(0, 10, 0, 10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
-				ui.Icon(c, lucideIcons[iconShield]).Size(13, 13).Color(rp.amber).Shrink(0)
-				ui.Text(c, m.SudoSessionOnlyNote).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1).Shrink(1)
+				ui.Icon(lucideIcons[iconShield]).Size(13, 13).Color(rp.amber).Shrink(0)
+				ui.Text(m.SudoSessionOnlyNote).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1).Shrink(1)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, m.Cancel).Outline().Small().Shrink(0).Clicked() {
-			c.After(onCancel)
+		if ui.Button(m.Cancel).Outline().Small().Shrink(0).Clicked() {
+			ui.After(onCancel)
 		}
-		if ui.Button(c, m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
+		if ui.Button(m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
 			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
-			c.After(onSubmit)
+			ui.After(onSubmit)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(onCancel)
+		ui.After(onCancel)
 	}
 }

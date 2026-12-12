@@ -30,7 +30,7 @@ var (
 	}
 	layoutDefaults = settingsDefaults{
 		fields: []string{
-			"terminal_only", "tab_orientation", "horizontal_tab_width",
+			"terminal_only", "tab_orientation", "horizontal_tab_width", "horizontal_tab_width_mode",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping", "tab_title_mode", "terminal_tab_title",
 			"tab_double_click", "tab_numbers", "number_duplicate_tabs", "workspace_max_panes",
 			"background_output_alerts", "toast_position",
@@ -71,7 +71,7 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path",
-		"ssh_browser",
+		"ssh_browser", "connection_debug_log",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_rename_on_click", "sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",

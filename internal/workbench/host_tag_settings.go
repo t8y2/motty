@@ -332,7 +332,7 @@ func (state *State) hostTagInlineKey(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) paintHostTagSummaryRow(page *settingsPage) {
-	m, sec, pal, c := state.messages.HostTags, state.messages.Sections, state.pal, page.c
+	m, sec, pal := state.messages.HostTags, state.messages.Sections, state.pal
 	entries := state.hostTagInventory()
 	desc := m.Empty
 	if len(entries) > 0 {
@@ -346,19 +346,19 @@ func (state *State) paintHostTagSummaryRow(page *settingsPage) {
 	if !open && page.width >= 560 && len(entries) > 0 {
 		var buttonSlot ui.Box
 		page.lineWith(m.Group, desc, 0, func() {
-			ui.Row(c).Gap(6).Items(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
+			ui.Row().Gap(6).Items(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
 				previewMax := min(len(entries), 3)
 				for i := 0; i < previewMax; i++ {
-					ui.Row(c).Height(22).PadX(8).Center().Radius(11).Background(pal.surfaceSoft).Border(1, withAlpha(pal.line, 0.65)).Children(func() {
-						ui.Text(c, entries[i].name).FontSize(metrics.FontSizeS).Color(pal.muted).MaxWidth(76).Ellipsis()
+					ui.Row().Height(22).PadX(8).Center().Radius(11).Background(pal.surfaceSoft).Border(1, withAlpha(pal.line, 0.65)).Children(func() {
+						ui.Text(entries[i].name).FontSize(metrics.FontSizeS).Color(pal.muted).MaxWidth(76).Ellipsis()
 					})
 				}
 				if len(entries) > previewMax {
-					ui.Row(c).Height(22).PadX(7).Center().Radius(11).Background(pal.surfaceSoft).Children(func() {
-						ui.Text(c, fmt.Sprintf("+%d", len(entries)-previewMax)).FontSize(metrics.FontSizeS).Color(pal.muted)
+					ui.Row().Height(22).PadX(7).Center().Radius(11).Background(pal.surfaceSoft).Children(func() {
+						ui.Text(fmt.Sprintf("+%d", len(entries)-previewMax)).FontSize(metrics.FontSizeS).Color(pal.muted)
 					})
 				}
-				buttonSlot = ui.Row(c).Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
+				buttonSlot = ui.Row().Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
 			})
 		})
 		page.buttons(buttonSlot, false,
@@ -378,7 +378,7 @@ func (state *State) paintHostTagSummaryRow(page *settingsPage) {
 }
 
 func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTagEntry) {
-	m, sec, pal, c := state.messages.HostTags, state.messages.Sections, state.pal, page.c
+	m, sec, pal := state.messages.HostTags, state.messages.Sections, state.pal
 	view := &state.settings
 	if !view.hostTagBound {
 		view.hostTagField.Bind(&view.hostTagInput)
@@ -386,9 +386,9 @@ func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTa
 	}
 	beforeText := view.hostTagInput.String()
 	page.separator()
-	ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			field := ui.TextField(c, &view.hostTagField, m.NameLabel, sec.HostTagsInlinePlaceholder, ui.WithID(hitHostTagInlineInput)).
+	ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			field := ui.TextField(&view.hostTagField, m.NameLabel, sec.HostTagsInlinePlaceholder, ui.WithID(hitHostTagInlineInput)).
 				Icon(lucideIcons[iconTags]).Grow(1).MinWidth(120).Height(32).OnKey(state.hostTagInlineKey)
 			if view.hostTagInput.RuneCount() > 0 {
 				field = field.Action(lucideIcons[iconClose], state.messages.SearchClear)
@@ -403,10 +403,10 @@ func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTa
 			view.hostTagErr = ""
 		}
 		if view.hostTagErr != "" {
-			ui.Text(c, view.hostTagErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(17)
+			ui.Text(view.hostTagErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(17)
 		}
 		if len(entries) == 0 {
-			ui.Text(c, m.Empty).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			ui.Text(m.Empty).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 			return
 		}
 		renderCard := func(index int) {
@@ -418,30 +418,30 @@ func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTa
 			if entry.builtin != "" {
 				uses = m.BuiltIn + " · " + uses
 			}
-			card := ui.Row(c).FillWidth().MinHeight(52).PadSides(8, 10, 8, 12).Gap(8).Items(ui.Center).
+			card := ui.Row().FillWidth().MinHeight(52).PadSides(8, 10, 8, 12).Gap(8).Items(ui.Center).
 				Background(pal.surface).Radius(radius.control).Border(1, withAlpha(pal.line, 0.78))
 			page.matchAnchor(entry.name, card, 0)
 			card.Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
-					ui.Row(c).Gap(6).Items(ui.Center).Children(func() {
-						ui.Icon(c, lucideIcons[iconTags]).Size(13, 13).Color(pal.muted).Shrink(0)
-						ui.Text(c, entry.name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
+				ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+					ui.Row().Gap(6).Items(ui.Center).Children(func() {
+						ui.Icon(lucideIcons[iconTags]).Size(13, 13).Color(pal.muted).Shrink(0)
+						ui.Text(entry.name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
 					})
-					ui.Text(c, uses).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+					ui.Text(uses).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
 				})
-				ui.Row(c).Gap(5).Shrink(0).Items(ui.Center).Children(func() {
+				ui.Row().Gap(5).Shrink(0).Items(ui.Center).Children(func() {
 					page.button(hitHostTagRenameList.At(index), m.Rename, aiButtonOutline, false)
 					page.button(hitHostTagDeleteList.At(index), m.Delete, aiButtonDanger, false)
 				})
 			})
 		}
 		if page.width >= 540 && len(entries) > 1 {
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
+			ui.Column().FillWidth().Gap(8).Children(func() {
 				for i := 0; i < len(entries); i += 2 {
 					first := i
-					ui.Row(c).FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
-						ui.Column(c).Grow(1).Basis(0).Children(func() { renderCard(first) })
-						ui.Column(c).Grow(1).Basis(0).Children(func() {
+					ui.Row().FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
+						ui.Column().Grow(1).Basis(0).Children(func() { renderCard(first) })
+						ui.Column().Grow(1).Basis(0).Children(func() {
 							if first+1 < len(entries) {
 								renderCard(first + 1)
 							}
@@ -451,7 +451,7 @@ func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTa
 			})
 			return
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column().FillWidth().Gap(6).Children(func() {
 			for i := range entries {
 				renderCard(i)
 			}

@@ -331,7 +331,7 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 		"sftp_hidden_off": true, "sftp_local_show_hidden": true, "sftp_transfer_filter": true,
 		"notes_view": true, "note_sidebars": true, "session_logs_view": true,
 		"host_view": true, "host_order": true, "hidden_host_fields": true, "host_side_width": true,
-		"host_tree_open": true, "hosts_panel_open": true, "hosts_panel_width": true,
+		"host_tree_open": true, "hosts_panel_detailed": true, "hosts_panel_open": true, "hosts_panel_width": true,
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"host_privacy": true, "host_privacy_show_name": true, "host_privacy_show_address": true, "host_privacy_show_user": true,
 		"commands_shown": true, "commands_side": true, "commands_sidebar_left": true,
@@ -519,10 +519,11 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 		"tab_orientation": {apply: func(_ *testing.T, s *State) {
 			s.tabOrientation = pickOther(s.tabOrientation, settingsTabOrientationChoices[:])
 		}},
-		"horizontal_tab_width":    {apply: func(_ *testing.T, s *State) { s.horizontalTabWidth = 220 }},
-		"vertical_tabs_auto_hide": {apply: func(_ *testing.T, s *State) { s.verticalTabs.autoHide = true }},
-		"vertical_tabs_grouping":  {apply: func(_ *testing.T, s *State) { s.verticalTabs.grouping = true }},
-		"tab_title_mode":          {apply: func(_ *testing.T, s *State) { s.tabTitleMode = pickOther(s.tabTitleMode, settingsTabTitleChoices[:]) }},
+		"horizontal_tab_width_mode": {apply: func(_ *testing.T, s *State) { s.setHorizontalTabWidthMode(tabWidthUniform) }},
+		"horizontal_tab_width":      {apply: func(_ *testing.T, s *State) { s.horizontalTabWidth = 220 }},
+		"vertical_tabs_auto_hide":   {apply: func(_ *testing.T, s *State) { s.verticalTabs.autoHide = true }},
+		"vertical_tabs_grouping":    {apply: func(_ *testing.T, s *State) { s.verticalTabs.grouping = true }},
+		"tab_title_mode":            {apply: func(_ *testing.T, s *State) { s.tabTitleMode = pickOther(s.tabTitleMode, settingsTabTitleChoices[:]) }},
 		"tab_double_click": {apply: func(_ *testing.T, s *State) {
 			s.tabDoubleClick = pickOther(s.tabDoubleClick, settingsTabDoubleClickChoices[:])
 		}},
@@ -625,7 +626,8 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 		"connection_reconnect": {apply: func(_ *testing.T, s *State) {
 			s.connectionReconnect = pickOther(s.connectionReconnect, settingsReconnectChoices[:])
 		}},
-		"close_on_end": {apply: func(_ *testing.T, s *State) { s.closeOnEnd = pickOther(s.closeOnEnd, settingsCloseOnEndChoices[:]) }},
+		"connection_debug_log": {apply: func(_ *testing.T, s *State) { s.setSSHDebugLog(true) }},
+		"close_on_end":         {apply: func(_ *testing.T, s *State) { s.closeOnEnd = pickOther(s.closeOnEnd, settingsCloseOnEndChoices[:]) }},
 		"restore_connect": {apply: func(_ *testing.T, s *State) {
 			s.restoreConnect = pickOther(s.restoreConnect, settingsRestoreChoices[:])
 		}},

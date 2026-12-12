@@ -146,6 +146,13 @@ type remoteLogSnapshot struct {
 	err      error
 }
 
+// clear drops every retained line, so a refusal leaves none of the gateway's
+// own text behind. The caller holds b.mu.
+func (b *remoteLogBuffer) clear() {
+	b.first, b.next, b.bytes, b.prefix = 0, 0, 0, 0
+	clear(b.lines[:])
+}
+
 func (b *remoteLogBuffer) snapshot(s *remoteLogSnapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -283,6 +290,12 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 	// sudo privilege the tools and the monitor use also reaches a log the
 	// account itself cannot read.
 	runner, notify := commandRunnerFor(session), state.notifyFor(session)
+	// A gateway that only offers an interactive session (such as JumpServer
+	// KoKo) answers an auxiliary command channel with its own menu or refusal
+	// text instead of running the command. It is never asked to prove it can run
+	// one, so it stays "unprobed"; the stream below reads that as a refusal when
+	// the command never reaches the file it should follow.
+	gateway := session.unprobedGateway()
 	go func() {
 		first := true
 		stream := runner.StreamCommand
@@ -312,7 +325,19 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 			return true
 		})
 		buffer.mu.Lock()
-		buffer.done, buffer.err = true, err
+		buffer.done = true
+		// The command prints a leading blank line once it has a file to follow,
+		// so a stream that ends without it never ran the command. On a gateway
+		// that means the server refused command execution and printed its menu
+		// instead; on any server a real refusal is reported the same way. Keep
+		// the gateway's own text out of the log and show the guidance instead.
+		if errors.Is(err, sshconn.ErrCommandRefused) || gateway && !buffer.ready && err == nil {
+			buffer.err = sshconn.ErrCommandRefused
+			buffer.clear()
+			buffer.ready = false
+		} else {
+			buffer.err = err
+		}
 		buffer.revision++
 		buffer.mu.Unlock()
 		if ctx.Err() == nil {

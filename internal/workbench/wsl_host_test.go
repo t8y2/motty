@@ -128,7 +128,7 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 		return localshell.WSLChoices([]string{"Ubuntu", "Debian"})
 	}
 	state.openHostDialog()
-	base := app.Config{Width: 960, Height: 1000, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer, OnKey: state.Key}
+	base := app.Config{Width: 960, Height: 720, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll}
 	view, err := headless.Open(state.WindowConfig(base), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +164,6 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 	if !state.editor.wslUseUser {
 		t.Fatal("custom user option did not turn on")
 	}
-	state.editor.wslUser.Insert("alice")
 	selectedDistribution := false
 	for _, hit := range view.Snapshot().Hits {
 		if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.WSL.Distribution {
@@ -184,17 +183,24 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 	if !state.editor.advancedOpen {
 		click(state.messages.Tools.AdvancedOptions)
 	}
+	// The open section grows the page past the 720px window, so its last switch
+	// starts below the body's viewport; wheel down to it as a user would.
+	body := state.editor.form.viewport
+	must(view.Scroll(gfx.ScrollEvent{X: body.X + body.Width/2, Y: body.Y + body.Height/2, DeltaY: 10000, Precise: true}))
+	must(view.Rest())
 	click(state.messages.Tools.AutoRecord)
 	if !state.editor.autoRecord {
 		t.Fatal("the WSL auto-record option did not turn on")
 	}
+	// A custom user that was turned on must be named for the form to save.
+	state.editor.wslUser.Insert("dev")
 	state.editor.label.Insert("Debian WSL")
 	state.submitHostDialog()
 	if state.dialogError != "" {
 		t.Fatalf("save WSL host: %q", state.dialogError)
 	}
 	hostID := state.selectedHostID
-	if host, ok := state.hostByID(hostID); !ok || !host.AutoRecord || host.User != "alice" {
+	if host, ok := state.hostByID(hostID); !ok || !host.AutoRecord || host.User != "dev" {
 		t.Fatalf("saved WSL host = %+v (%v)", host, ok)
 	}
 

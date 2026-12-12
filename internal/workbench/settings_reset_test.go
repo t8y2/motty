@@ -39,6 +39,7 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.terminalScrollback = 4000
 	state.connectionTimeout = 5 * time.Second
 	state.connectionReconnect = reconnectThree
+	state.setSSHDebugLog(true)
 	state.sftpParallel = 1
 	state.tabNumbers = true
 	state.numberDuplicateTabs = true
@@ -71,8 +72,8 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.selectSettingsCategory(settingsConnection)
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
-	if state.connectionTimeout != pristine.connectionTimeout || state.connectionReconnect != pristine.connectionReconnect {
-		t.Errorf("connection options kept: timeout %v, reconnect %v", state.connectionTimeout, state.connectionReconnect)
+	if state.connectionTimeout != pristine.connectionTimeout || state.connectionReconnect != pristine.connectionReconnect || state.sshDebugLog.Load() != pristine.sshDebugLog.Load() {
+		t.Errorf("connection options kept: timeout %v, reconnect %v, ssh debug %v", state.connectionTimeout, state.connectionReconnect, state.sshDebugLog.Load())
 	}
 	state.selectSettingsCategory(settingsFiles)
 	if !state.sftpRenameOnClick {

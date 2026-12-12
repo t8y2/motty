@@ -132,7 +132,7 @@ func TestSettingsDrawerSelectOpenDoesNotJitterPage(t *testing.T) {
 	state.settings.advOpen[settingsAdvConnection] = true
 
 	view, err := headless.Open(app.Config{
-		Width: 1100, Height: 1400, Tree: Tree(), Paint: state.Paint,
+		Width: 1100, Height: 2000, Tree: Tree(), Paint: state.Paint,
 		OnKey: state.Key, OnPointer: state.Pointer, OnShortcut: state.Shortcut,
 		OnScroll: state.Scroll, OnResize: state.Resize,
 	}, nil, headless.Options{Scale: 1})

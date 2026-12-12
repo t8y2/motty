@@ -200,7 +200,12 @@ type Terminal struct {
 	charsets          [4]charset
 	gl                uint8
 	modes             Modes
-	cursor            CursorStyle
+	// modifyOtherKeys is xterm's terminal-wide XTMODKEYS level (0, 1 or 2),
+	// set by CSI > 4 ; N m, disabled by CSI > 4 n and queried by CSI ? 4 m.
+	// Unlike kitty's per-screen stacks, xterm keeps one negotiated mode across
+	// main/alternate screen switches; ReclaimApplicationModes and resets clear it.
+	modifyOtherKeys uint8
+	cursor          CursorStyle
 	// defaultCursor is the shape the cursor takes until a program asks for its
 	// own with DECSCUSR; SetDefaultCursor sets it from the user's settings.
 	defaultCursor CursorStyle
@@ -429,7 +434,10 @@ func (t *Terminal) ClearScreen() bool {
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
 	for i := 1; i < len(lines); i++ {
-		t.eraseLine2(lines[i])
+		if t.images != nil {
+			t.images.dropLine(lines[i].id)
+		}
+		lines[i] = t.recycle(lines[i])
 	}
 	// What stays on the line above is gone, so it no longer continues it.
 	lines[0].wrapped = false

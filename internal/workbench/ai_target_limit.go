@@ -37,9 +37,9 @@ func (state *State) aiTargetLimitBy(delta int) {
 func (state *State) paintAITargetLimit(page *settingsPage) {
 	limit, m := state.aiTargetLimit(), state.messages.AISettings
 	page.lineWith(m.TargetLimit, m.TargetLimitDesc, aiStepsControlWidth, func() {
-		ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 			page.button(hitAISetTargetLimitMinus, "−", aiButtonOutline, limit <= aiTargetsMin)
-			state.ai.cfg.targetLimitEdit.declare(page.c, hitAISetTargetLimitValue, m.TargetLimit, aiStepsValueWidth, limit, 2)
+			state.ai.cfg.targetLimitEdit.declare(hitAISetTargetLimitValue, m.TargetLimit, aiStepsValueWidth, limit, 2)
 			page.button(hitAISetTargetLimitPlus, "+", aiButtonOutline, limit >= aiTargetsMax)
 		})
 	})

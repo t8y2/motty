@@ -245,11 +245,11 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				// row, as the completion keys are listed below. The keys are key
 				// caps and stay as they are in every language.
 				for _, pair := range state.desktopCommandCtrlKeys() {
-					page.line(pair.label, "", 180).Children(func() {
-						ui.Row(page.c).Items(ui.Center).Gap(6).Children(func() {
-							ui.Text(page.c, pair.mac).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
-							ui.Text(page.c, "→").FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
-							ui.Text(page.c, pair.win).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+					page.line(pair.label, "", 204).Children(func() {
+						ui.Row().Items(ui.Center).Gap(6).Children(func() {
+							ui.Text(pair.mac).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text("→").FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+							ui.Text(pair.win).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
 						})
 					})
 				}
@@ -294,7 +294,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			page.advancedGroup(settingsAdvShortcuts, sec.ShortcutsCompletionHelp, func() {
 				for _, help := range state.completionKeys() {
 					page.line(help.label, help.description, 180).Children(func() {
-						ui.Text(page.c, help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+						ui.Text(help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
 					})
 				}
 			})
@@ -310,8 +310,8 @@ type desktopCommandCtrlKey struct {
 	win   string
 }
 
-// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing
-// chord reaches the remote as.
+// desktopCommandCtrlKeys lists, for the switch above it, what each Mac editing,
+// find and file chord reaches the remote as.
 func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
 	m := state.messages
 	return []desktopCommandCtrlKey{
@@ -320,11 +320,16 @@ func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
 		{m.ShortcutsDesktopCommandCtrlPaste, "Command+V", "Ctrl+V"},
 		{m.ShortcutsDesktopCommandCtrlSelectAll, "Command+A", "Ctrl+A"},
 		{m.ShortcutsDesktopCommandCtrlUndo, "Command+Z", "Ctrl+Z"},
+		{m.ShortcutsDesktopCommandCtrlRedo, "Command+Shift+Z", "Ctrl+Shift+Z"},
+		{m.ShortcutsDesktopCommandCtrlRedo, "Command+Y", "Ctrl+Y"},
 		{m.ShortcutsDesktopCommandCtrlFind, "Command+F", "Ctrl+F"},
+		{m.ShortcutsDesktopCommandCtrlSave, "Command+S", "Ctrl+S"},
+		{m.ShortcutsDesktopCommandCtrlOpen, "Command+O", "Ctrl+O"},
+		{m.ShortcutsDesktopCommandCtrlNew, "Command+N", "Ctrl+N"},
 	}
 }
 
-func (state *State) declareShortcutCaptureDialog(c ui.C) {
+func (state *State) declareShortcutCaptureDialog() {
 	messages := state.messages
 	description := messages.ShortcutsCaptureDescription
 	actionLabel := state.shortcutActionLabel(state.shortcutCapture)
@@ -337,18 +342,18 @@ func (state *State) declareShortcutCaptureDialog(c ui.C) {
 	if state.shortcutError != "" {
 		body = 88
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, body)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, body)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.ShortcutsCaptureTitle, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitShortcutCaptureDismiss, CloseID: hitShortcutCaptureClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadX(4).Children(func() {
-			ui.Text(c, actionLabel).FontSize(metrics.FontSizeM).Bold().Color(state.pal.text).LineHeight(24).MarginSides(8, 0, 0, 0)
+		ui.Column().Fill().PadX(4).Children(func() {
+			ui.Text(actionLabel).FontSize(metrics.FontSizeM).Bold().Color(state.pal.text).LineHeight(24).MarginSides(8, 0, 0, 0)
 			if state.shortcutError != "" {
-				ui.Text(c, state.shortcutError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(40).MarginSides(14, 0, 0, 0)
+				ui.Text(state.shortcutError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(40).MarginSides(14, 0, 0, 0)
 			}
 		})
 	})
@@ -366,6 +371,6 @@ func (state *State) declareShortcutCaptureDialog(c ui.C) {
 		}
 		actions[count] = components.ButtonAction{ID: hitShortcutCaptureCancel, Label: messages.Cancel, Variant: components.ButtonSecondary}
 		count++
-		state.dialogActionFooter(c, actions[:count]...)
+		state.dialogActionFooter(actions[:count]...)
 	})
 }

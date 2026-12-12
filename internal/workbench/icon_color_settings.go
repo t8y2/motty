@@ -18,7 +18,7 @@ var (
 )
 
 func (state *State) paintIconColorSetting(page *settingsPage) {
-	m, c, pal := state.messages, page.c, state.pal
+	m, pal := state.messages, state.pal
 	if page.width < 520 {
 		page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
 			components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
@@ -26,7 +26,7 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 	}
 	var buttonSlot ui.Box
 	page.lineWith(m.SettingsIconColor, m.SettingsIconColorDescription, 308, func() {
-		ui.Row(c).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+		ui.Row().Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
 			for color := iconMint; color < iconColorCount; color++ {
 				selected := state.iconColor == color
 				label := state.iconColorLabel(color)
@@ -34,17 +34,17 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 				if selected {
 					border, fill, bw = pal.accent, pal.accentSoft, 2
 				}
-				swatch := ui.Row(c).Size(34, 34).Center().Radius(9).Background(fill).Border(bw, border).
+				swatch := ui.Row().Size(34, 34).Center().Radius(9).Background(fill).Border(bw, border).
 					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 					Focus(ui.Look{}.Ring(2, pal.focus)).
 					HitWith(hitSettingsIconInline.At(int(color)), label, gfx.HitOptions{
 						Role: gfx.RoleButton, Selected: selected, Cursor: gfx.PointerCursorHand,
 					})
 				swatch.Children(func() {
-					ui.Image(c, color.previewBitmap()).Size(26, 26).Shrink(0)
+					ui.Image(color.previewBitmap()).Size(26, 26).Shrink(0)
 				})
 			}
-			buttonSlot = ui.Row(c).Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
+			buttonSlot = ui.Row().Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
 		})
 	})
 	page.buttons(buttonSlot, false, components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
@@ -72,29 +72,28 @@ func (state *State) clickIconColorPicker(id gfx.ID) {
 	}
 }
 
-func (state *State) declareIconColorPicker(c ui.C) {
+func (state *State) declareIconColorPicker() {
 	m := state.messages
 	const width, bodyHeight = float32(468), float32(228)
-	layout := dialogContentRect(c.Canvas(), *c.Theme(), dialogViewport(c), width, m.SettingsIconColorDescription, bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), width, m.SettingsIconColorDescription, bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SettingsIconColor, Description: m.SettingsIconColorDescription, Width: width, Height: layout.Content.Height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitIconColorDismiss, CloseID: hitIconColorClose,
 		InitialFocusID: hitSettingsIconColors.At(int(state.iconColorChoice)),
 	})
 	dialog.Body(func() {
-		state.declareIconColorChoices(c, max(88, (layout.Body.Width-20)/3))
+		state.declareIconColorChoices(max(88, (layout.Body.Width-20)/3))
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitIconColorCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitIconColorCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitIconColorConfirm, Label: m.ColorPickerApply, Variant: components.ButtonDefault},
 		)
 	})
 }
 
-func (state *State) declareIconColorChoices(c ui.C, cellWidth float32) {
+func (state *State) declareIconColorChoices(cellWidth float32) {
 	pal := state.pal
-	ui.Grid(c, cellWidth).FillWidth().Gap(10).Children(func() {
+	ui.Grid(cellWidth).FillWidth().Gap(10).Children(func() {
 		for color := iconMint; color < iconColorCount; color++ {
 			label := state.iconColorLabel(color)
 			selected := state.iconColorChoice == color
@@ -102,7 +101,7 @@ func (state *State) declareIconColorChoices(c ui.C, cellWidth float32) {
 			if selected {
 				border, fill, borderWidth = pal.text, pal.surfaceSoft, 2
 			}
-			card := ui.Column(c).Height(110).PadY(10).Gap(8).Items(ui.Center).Justify(ui.Center).
+			card := ui.Column().Height(110).PadY(10).Gap(8).Items(ui.Center).Justify(ui.Center).
 				Background(fill).Radius(radius.control).Border(borderWidth, border).
 				Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 				Focus(ui.Look{}.Ring(2, pal.focus)).
@@ -110,11 +109,11 @@ func (state *State) declareIconColorChoices(c ui.C, cellWidth float32) {
 					Role: gfx.RoleRadio, Checked: selected, Selected: selected, SkipTab: !selected, Cursor: gfx.PointerCursorHand,
 				})
 			card.Children(func() {
-				ui.Image(c, color.previewBitmap()).Size(64, 64).Shrink(0)
-				ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).TextCenter()
+				ui.Image(color.previewBitmap()).Size(64, 64).Shrink(0)
+				ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).TextCenter()
 				if selected {
-					ui.Row(c).Absolute().Top(6).Right(6).Size(16, 16).Radius(8).Background(pal.text).Center().Children(func() {
-						ui.Icon(c, lucideIcons[iconCheck]).Size(10, 10).Color(pal.workspace)
+					ui.Row().Absolute().Top(6).Right(6).Size(16, 16).Radius(8).Background(pal.text).Center().Children(func() {
+						ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.workspace)
 					})
 				}
 			})

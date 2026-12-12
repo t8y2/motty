@@ -31,9 +31,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 
 		// Which host an update is downloaded from depends on the network this
 		// computer is on, like its proxy: another device picks its own.
-		"update_source":    true,
-		"ssh_browser":      true,
-		"sftp_panel_width": true, "monitor_panel_width": true,
+		"update_source":        true,
+		"ssh_browser":          true,
+		"connection_debug_log": true,
+		"sftp_panel_width":     true, "monitor_panel_width": true,
 		// The edge each side panel docks to and its height at the bottom are
 		// this window's layout, like the panel widths.
 		"panel_docks": true,
@@ -41,7 +42,6 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"terminal_toolbar_position": true,
 		"terminal_toolbar_size":     true,
 		"terminal_find":             true,
-		"terminal_find_history":     true, // search terms stay on this device
 		"workspace":                 true, "active_session": true, "shortcuts": true, "global_toggle_shortcut": true, "identity_files": true, "agent_hosts": true, "agent_host_mode": true, "sessions": true, "deck": true, "sync": true,
 		// The generation of default chords this computer's table was reconciled
 		// against: which defaults a build ships is not another device's business.
@@ -53,11 +53,11 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// terminal multiplexer panel beside the terminals are the same kind of
 		// layout.
 		"host_side_width": true, "host_tree_open": true,
-		"hosts_panel_open": true, "hosts_panel_width": true,
+		"hosts_panel_open": true, "hosts_panel_width": true, "hosts_panel_detailed": true,
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,
-		"tab_orientation":          true, "horizontal_tab_width": true, "vertical_tabs_auto_hide": true,
+		"tab_orientation":          true, "horizontal_tab_width": true, "horizontal_tab_width_mode": true, "vertical_tabs_auto_hide": true,
 
 		// Whether the fullscreen desktop's bar stays pinned, and the edge it is
 		// docked to, are this computer's own presentation choices, like the
@@ -130,6 +130,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The handler jms:// had before Motty claimed it is an application of this
 		// computer; another device has its own to hand the scheme back to.
 		"jms_handler_previous": true,
+		// What was searched for in this computer's terminals, like its shell
+		// history: the strings can name hosts, paths or secrets, and another
+		// device keeps its own.
+		"terminal_find_history": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
@@ -589,7 +593,7 @@ func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(t.TempDir(), "config.db")
 	state := newTestState(t, options)
-	if !state.createSnippetGroup("Ops/Deploy") {
+	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")
 	}
 

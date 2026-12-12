@@ -208,7 +208,14 @@ printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15"
 # source name, so partitions, device-mapper volumes and bind mounts resolve to
 # the right device; virtual filesystems (tmpfs, overlay) have no diskstats entry
 # and keep I/O unset rather than reporting zero.
-df -Pk -l 2>/dev/null | awk '
+# The listing is not restricted to local filesystems: df -l treats a network or
+# FUSE mount as remote (a source such as JuiceFS:vol contains a colon) and drops
+# it, which hid the NAS and object-store volumes most worth watching. timeout(1)
+# bounds the scan so one stale mount cannot stall the sample; rows df already
+# printed survive because awk reads them as they stream.
+df_cmd="df -Pk"
+if command -v timeout >/dev/null 2>&1; then df_cmd="timeout 2 $df_cmd"; fi
+$df_cmd 2>/dev/null | awk '
 BEGIN {
     while ((getline line < "/proc/diskstats") > 0) {
         n = split(line, df, " ")

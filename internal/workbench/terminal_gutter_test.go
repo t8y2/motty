@@ -122,6 +122,37 @@ func TestGutterSettingPersists(t *testing.T) {
 	}
 }
 
+func TestTerminalMenuTurnsEachHalfOfTheGutterOn(t *testing.T) {
+	now := time.Second
+	state, _, _ := liveRecordingSession(t, &now)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTerminalGutter(gutterOff)
+
+	choose := func(id gfx.ID) {
+		t.Helper()
+		rightClick(state, session, 400, 300)
+		chooseMenu(t, state, id)
+	}
+
+	// Each row is a checkbox for its own half, so the other half survives.
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterNumbers {
+		t.Fatalf("gutter = %v after showing the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterBoth {
+		t.Fatalf("gutter = %v after showing the times", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterTime {
+		t.Fatalf("gutter = %v after hiding the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterOff {
+		t.Fatalf("gutter = %v after hiding the times", state.terminalGutter)
+	}
+}
+
 // gutterCrossLine is the first line number that no longer fits the minimum
 // width, so the gutter grows by one digit there.
 func gutterCrossLine() int {
@@ -585,5 +616,61 @@ func TestGutterStaysVisibleDuringSynchronizedUpdate(t *testing.T) {
 	}
 	if got := countExact(afterTexts, secondTime); got != 4 {
 		t.Fatalf("after sync: time %s painted %d times, want 4 in %q", secondTime, got, afterTexts)
+	}
+}
+
+// Clearing the screen (via UI ClearScreen, repeated CSI 2J/0J, or ConPTY
+// space-padded redraws after a clear/resize) must not leave ghost line numbers
+// or timestamps painted on blank rows below the cursor.
+func TestGutterHidesClearedAndErasedBlankRowsBelowCursor(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	clock := stamp
+	state.wallClock = func() int64 { return clock }
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+
+	// Fill several rows, then clear via CSI 2J twice (second clear exercises
+	// mainScreenCleared=true where eraseDisplay(2) erases lines in place) and
+	// repaint only row 0.
+	session.term.write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nfive"))
+	clock += 10
+	session.term.write([]byte("\x1b[2J\x1b[Hone\r\ntwo\r\nthree\r\nfour\r\nfive"))
+	clock += 10
+	session.term.write([]byte("\x1b[2J\x1b[HPS C:\\> "))
+	clearTime := time.Unix(clock, 0).Format("15:04:05")
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	texts := gutterTexts(&canvas)
+	if got := countExact(texts, clearTime); got != 1 {
+		t.Fatalf("after repeated CSI 2J: time %s painted %d times, want 1 in %q", clearTime, got, texts)
+	}
+
+	// CSI 0J (erase below cursor) and space-padded blank rows (as ConPTY sends
+	// on cls or maximize/restore redraws) must likewise stay hidden below cursor.
+	clock += 10
+	eraseTime := time.Unix(clock, 0).Format("15:04:05")
+	session.term.write([]byte("\r\nline 2\r\nline 3\r\nline 4\x1b[HPS C:\\> \x1b[0J"))
+	session.term.write([]byte("\x1b[3;1H     \x1b[1;9H"))
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	texts = gutterTexts(&canvas)
+	if got := countExact(texts, eraseTime); got != 1 {
+		t.Fatalf("after CSI 0J + space-padded row: time %s painted %d times, want 1 in %q", eraseTime, got, texts)
+	}
+
+	// UI ClearScreen must also paint only the kept prompt row.
+	clock += 10
+	session.term.write([]byte("\r\nalpha\r\nbeta\r\ngamma\r\nPS C:\\> "))
+	promptTime := time.Unix(clock, 0).Format("15:04:05")
+	clock += 10
+	session.term.clearScreen(state.messages)
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	texts = gutterTexts(&canvas)
+	if got := countExact(texts, promptTime); got != 1 {
+		t.Fatalf("after ClearScreen: time %s painted %d times, want 1 in %q", promptTime, got, texts)
 	}
 }

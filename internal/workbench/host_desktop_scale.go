@@ -129,7 +129,7 @@ type hostScaleBody struct {
 // declareScaleSelect lays out the remote scale select of an RDP host, under the
 // resolution. A fixed resolution is always at 100%, so the select shows that and
 // cannot be changed while one is chosen.
-func (state *State) declareScaleSelect(c ui.C, rowHeight float32) {
+func (state *State) declareScaleSelect(rowHeight float32) {
 	editor, form, m := &state.editor, &state.editor.form, state.messages.Desktop
 	b := &form.scaleBody
 	fixed := editor.resolution != (desktopSize{})
@@ -137,8 +137,8 @@ func (state *State) declareScaleSelect(c ui.C, rowHeight float32) {
 	if fixed {
 		b.choice = desktopScaleStandard
 	}
-	ui.FormField(c, &b.field, m.RemoteScaleField).FillWidth().Height(rowHeight).Children(func() {
-		b.box = ui.Select(c, &b.choice, desktopScaleChoices[:], state.desktopScaleLabel).Label(m.RemoteScaleField).Disabled(fixed)
+	ui.FormField(&b.field, m.RemoteScaleField).FillWidth().Height(rowHeight).Children(func() {
+		b.box = ui.Select(&b.choice, desktopScaleChoices[:], state.desktopScaleLabel).Label(m.RemoteScaleField).Disabled(fixed)
 		if b.box.Changed() && !fixed {
 			editor.desktopScale = b.choice.stored()
 			state.dialogError = ""
