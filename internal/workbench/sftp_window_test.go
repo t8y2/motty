@@ -817,9 +817,11 @@ func TestSFTPWindowLocalDoubleClickCapturesUploadDirectory(t *testing.T) {
 	t.Cleanup(func() { stalled.Close() })
 	w.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return stalled, nil }, w.window.Invalidate)
 	row := dualHit(t, view, dualRow(t, w, true, "中文上传.yml"))
+	w.view.busy = true
 	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
 		t.Fatal(err)
 	}
+	w.view.busy = false
 	if len(w.view.transfers) != 1 || len(state.fileWindows.documents) != 0 {
 		t.Fatalf("transfers = %v, documents = %d", w.view.transfers, len(state.fileWindows.documents))
 	}

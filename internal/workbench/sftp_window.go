@@ -703,7 +703,7 @@ func (w *sftpWindow) queueSelection(local bool) {
 }
 
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
+	if !w.connected() || w.view.worker == nil || w.view.busy && !fromLocal || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
 		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
 		return
 	}
