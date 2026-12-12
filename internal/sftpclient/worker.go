@@ -480,8 +480,8 @@ type Worker struct {
 	// cancelGrace is how long a canceled upload may take to stop on its own
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
-	// finalizeTimeout bounds each request that commits an upload: close, chmod,
-	// times and rename. A server that never answers one of them must not leave
+	// finalizeTimeout bounds each step that commits an upload: close, chown,
+	// chmod, times and rename. A server that never answers must not leave
 	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
 	// commitGrace caps the wait for a rename reply that missed its deadline and
@@ -3506,6 +3506,16 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	}
 	closed = true
 	releaseHandle(true)
+	// Rename publishes the staged inode. Restore ownership before chmod
+	// and never replace the destination if the server refuses the change.
+	if finalExists {
+		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chown", func() error {
+			return preserveReplacementOwner(client, partial, finalInfo)
+		}); err != nil {
+			discard = errors.Is(err, errOwnerUnpreserved)
+			return written, resumed, err
+		}
+	}
 	// The bytes are already on the server. Carrying the final permissions and
 	// modification time over is best-effort, and sending both SETSTAT packets
 	// together overlaps their network round trip into one flight unless serial
