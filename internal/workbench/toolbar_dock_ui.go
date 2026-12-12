@@ -421,14 +421,15 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 		if !visible || !state.terminalToolbarOffers(session, spec.id) {
 			continue
 		}
-		// The latency readout is a status, not an action: compaction never moves
-		// it into the pane-tools menu.
+		// Every enabled entry is painted where its placement puts it, as on a
+		// standalone terminal (#2921): compaction only decides whether the
+		// pane-tools menu exists. The latency readout is a status, not an action:
+		// it never fills the menu.
 		if managed && spec.id != hitToolbarLatency {
 			if terminalToolbarCompactVisible(spec.id) && compactCount < capacity {
 				compactCount++
 			} else {
 				compactMenu = true
-				continue
 			}
 		}
 		zone := state.toolbarDockZoneFor(toolbarTerminal, preference.Key)
@@ -487,7 +488,7 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 	case hitPaneClose:
 		return state.paneInSplit(session.ID)
 	case hitBroadcast:
-		return state.paneInSplit(session.ID) && !state.workspaceManaged(state.deck.ActiveWorkspace())
+		return state.paneInSplit(session.ID)
 	default:
 		return true
 	}
