@@ -239,7 +239,7 @@ func (state *State) aiImportApply() {
 	for _, model := range state.ai.models {
 		models[model.ProviderID] = append(models[model.ProviderID], model)
 	}
-	hadDefault := state.aiHasDefault()
+	hadDefault := state.ai.settings.defaultProvider != ""
 	firstProviderID, firstModel := "", ""
 
 	for _, candidate := range selected {
