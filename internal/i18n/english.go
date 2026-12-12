@@ -2127,6 +2127,10 @@ var englishAISettings = AISettingsMessages{
 	MCPTokenDesc:             "Clients must send it. Resetting it disconnects every client.",
 	MCPReset:                 "Reset token",
 	MCPResetDone:             "Token reset",
+
+	MCPTransferDirectory:       "Local transfer folder",
+	MCPTransferDirectoryDesc:   "Desktop HTTP MCP can upload from and download to this folder and its subfolders only.",
+	MCPTransferDirectoryChoose: "Choose folder",
 }
 var englishTools = ToolsMessages{
 	SchemeGroup:             "Terminal colors",

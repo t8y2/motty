@@ -42,7 +42,7 @@ const mcpDefaultPort = 17890
 type AIHub struct {
 	path      string // the AI database
 	outputs   gate.OutputStore
-	fileRoots []agentTransferRoot
+	fileScope *desktopSFTPScope
 	fileTasks []*desktopSFTPTask
 	// consent is the remote desktops whose screen the user agreed to send to
 	// an external client, for as long as the hub runs.
@@ -99,7 +99,7 @@ func NewAIHub(path string) *AIHub {
 		path = filepath.Join(dir, buildinfo.DataName, "ai.db")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &AIHub{path: path, lifetime: ctx, cancel: cancel, fileRoots: desktopTransferRoots()}
+	return &AIHub{path: path, lifetime: ctx, cancel: cancel}
 }
 
 // Add lists a window's sessions to external agents. show brings the window
@@ -137,7 +137,7 @@ func (hub *AIHub) Address() string {
 // match, or changes the access level of the running one. Call it at startup and
 // whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, rememberedPort, fixedPort, stdio, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, stdio, root, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
@@ -154,13 +154,14 @@ func (hub *AIHub) Reconfigure() error {
 	// client the session it had initialized (#2583).
 	same := running && hub.token == token && hub.port == requestedPort
 	changed := running && hub.mode != mode
+	rootChanged := hub.setDesktopSFTPRootLocked(root)
 	hub.mu.Unlock()
 	if !enabled {
 		hub.stop()
 		return nil
 	}
 	if same {
-		if changed {
+		if changed || rootChanged {
 			return hub.setLevel(mode)
 		}
 		return nil
@@ -177,13 +178,13 @@ func (hub *AIHub) Reconfigure() error {
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, root agentTransferRoot, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, nil
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, err
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -193,19 +194,24 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	enabled = read("ai.mcp.enabled") == "on"
 	mode = mcpModeFromSetting(read("ai.mcp.mode"))
 	stdio = mcpModeFromSetting(read(agentModeSetting))
+	if dir := read(desktopTransferRootSetting); dir != "" {
+		if roots, err := validateTransferRoots([]string{dir}); err == nil {
+			root = roots[0]
+		}
+	}
 	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
 	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
 	if err != nil {
-		return false, mode, "", 0, 0, stdio, err
+		return false, mode, "", 0, 0, stdio, root, err
 	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, 0, stdio, err
+			return false, mode, "", 0, 0, stdio, root, err
 		}
 	}
-	return enabled, mode, token, rememberedPort, fixedPort, stdio, nil
+	return enabled, mode, token, rememberedPort, fixedPort, stdio, root, nil
 }
 
 func parseMCPFixedPort(value string) (int, error) {
@@ -235,7 +241,10 @@ func mcpModeFromSetting(value string) gate.Mode {
 func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
 	catalog = append(catalog, desktopHostTools()...)
-	if len(hub.fileRoots) != 0 && mode != gate.ModeObserve {
+	hub.mu.Lock()
+	enabled := hub.fileScope != nil
+	hub.mu.Unlock()
+	if enabled && mode != gate.ModeObserve {
 		catalog = append(catalog, desktopSFTPTools()...)
 	}
 	return catalog

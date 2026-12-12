@@ -93,23 +93,26 @@ running Motty.
 
 ### Desktop HTTP SFTP transfers
 
-For the desktop process, set `MOTTY_HTTP_MCP_TRANSFER_ROOT` to an existing
-absolute directory you control before starting Motty. Quit the existing
-instance before relaunching so the new process inherits the variable. This
-setting is independent of the MCP client and standalone `--transfer-root`.
-On Windows, for example, set `$env:MOTTY_HTTP_MCP_TRANSFER_ROOT = 'E:\Transfers'`
-in PowerShell and launch Motty from that window. Without a valid directory,
-the tools are not offered. Use a dedicated directory whose contents and
-parents cannot be changed by untrusted local processes; this is not an OS
-filesystem sandbox.
+In **Settings > MCP > Use Motty sessions (HTTP)**, choose a **Local transfer
+folder** in the desktop app. This setting is separate from standalone
+`--transfer-root`. You do not have to restart Motty or edit the MCP client
+configuration. Without a valid directory, the transfer tools are not
+offered. Removing or changing the folder revokes the old transfer scope and
+cancels its unfinished transfers. Use a dedicated folder and keep its
+contents and parents under your control; this is not an OS filesystem sandbox.
 
-With **Ask** (desktop approval) or **Allow all**, pass the ID of an already
-connected, agent-authorized saved SSH session as `session`, plus absolute
-`local_path` and `remote_path` names. Paths outside the configured local
-directory and local symlink components are refused. The first version
-transfers one regular file per call, with no overwrite, no recursive mode,
-and no SCP or ZMODEM fallback. The SFTP channel is opened on the selected SSH
-connection, not the shell's current destination after a manual nested SSH.
+Use **Ask** (desktop approval) or **Allow all**. Pass an already connected,
+agent-authorized desktop SSH session ID in `session`, plus absolute
+`local_path` and `remote_path` file paths. Local paths must stay inside the
+configured folder and must not contain symlink components. Each call
+transfers one regular file; there is no recursive mode, SCP, or ZMODEM
+fallback. A manually nested SSH shell does not change the SFTP target.
+
+The optional `existing` argument defaults to `"fail"` if the destination
+exists. Set `"existing": "replace"` to explicitly replace it. The copy is
+staged before swapping the destination; a failed copy does not truncate the
+old file. Servers without atomic rename may stage the old remote file under
+a sibling name during replacement.
 
 The response contains a `transfer_id`; call `transfer_status` with that ID
 from the same MCP client session. Only `completed` means the copy succeeded.

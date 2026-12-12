@@ -129,9 +129,10 @@ type aiSettings struct {
 	// sendKey is the key the message box sends with.
 	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
-	mcpEnabled bool
-	mcpMode    gate.Mode
-	mcpPort    int
+	mcpEnabled      bool
+	mcpMode         gate.Mode
+	mcpPort         int
+	mcpTransferRoot string
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// defaultProvider and defaultModel are the model new questions go to.
@@ -408,6 +409,7 @@ func (state *State) reloadAISettings() {
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
 			settings.mcpPort = port
