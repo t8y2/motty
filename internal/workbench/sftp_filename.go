@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"unicode/utf8"
 
 	"motty/internal/charset"
 	"motty/internal/sftpclient"
@@ -30,7 +31,10 @@ func (folder *sftpFolder) remotePathFromInput(display string) (string, error) {
 }
 
 func (folder *sftpFolder) remoteFilenameFromInput(display, original string) (string, error) {
-	if display == folder.displayFilename(original) {
+	initial := folder.displayFilename(original)
+	// The editor shows each undecodable byte as U+FFFD. Preserve the
+	// original bytes when the user leaves that displayed text alone.
+	if display == initial || (!utf8.ValidString(initial) && display == string([]rune(initial))) {
 		return original, nil
 	}
 	return folder.remoteFilename(display)

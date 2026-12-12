@@ -61,6 +61,39 @@ func TestSFTPSaveLinkAsReadsAnUnresolvedDanglingLink(t *testing.T) {
 	}
 }
 
+func TestSFTPSaveLinkAsPreservesUnchangedTargetBytes(t *testing.T) {
+	for _, encoding := range []string{"UTF-8", "GBK"} {
+		t.Run(encoding, func(t *testing.T) {
+			state, session, _, remote := openTestSFTP(t)
+			session.host.Encoding = encoding
+			view := session.files
+			const original = "../archive/\xff\xfe.log"
+			if err := remote.Symlink(original, "/home/test/current"); err != nil {
+				t.Fatal(err)
+			}
+			state.listSFTP(view, view.path)
+			waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 3 })
+			clickSFTPRow(t, state, view, "current")
+			state.Click(hitSFTPSaveLinkAs)
+			waitSFTP(t, state, session, func(view *sftpView) bool { return view.dialog == sftpDialogSymlink })
+			if got := view.dialogEditor2.String(); got != "../archive/\ufffd\ufffd.log" {
+				t.Fatalf("target field = %q, want the readable form of %q", got, original)
+			}
+
+			view.dialogEditor = *text.NewEditor("copy")
+			state.Click(hitSFTPDialogSubmit)
+			if view.dialog != sftpDialogNone {
+				t.Fatalf("unchanged target refused: %q", view.dialogError)
+			}
+			waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy })
+			got, err := remote.ReadLink("/home/test/copy")
+			if err != nil || got != original {
+				t.Fatalf("saved target bytes = % x, %v, want % x", got, err, original)
+			}
+		})
+	}
+}
+
 func TestDetachedSFTPSavesLinkUnderNewNameWithRelativeTarget(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1)
 	window := host.windows[0].view
