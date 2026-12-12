@@ -16,8 +16,7 @@ const (
 	LayoutMainRight
 	// LayoutMainBottom gives the first pane the top 60% and lines the rest up below it.
 	LayoutMainBottom
-	// LayoutTabs shows one pane at a time. Its split tree is a one-column grid
-	// that is never displayed; only the active pane is.
+	// LayoutTabs shows one subtree at a time. Initially each leaf is a tab.
 	LayoutTabs
 	// LayoutCustom is an arbitrary split tree edited by the user.
 	LayoutCustom
@@ -35,8 +34,8 @@ type LayoutSpec struct {
 	Kind LayoutKind
 	// Columns is the grid width of LayoutGrid and zero for every other kind.
 	Columns uint8
-	// Tree is the split tree of LayoutCustom, whose leaf sessions are 1-based
-	// pane positions, and empty for every other kind.
+	// Tree stores a custom layout or a tabbed layout with split tabs.
+	// Leaf sessions are 1-based pane positions.
 	Tree DTO
 }
 
@@ -51,7 +50,7 @@ func Presets() []LayoutSpec {
 	}
 }
 
-// Tabbed reports whether the layout shows a single pane at a time.
+// Tabbed reports whether the layout shows one tab at a time.
 func (spec LayoutSpec) Tabbed() bool { return spec.Kind == LayoutTabs }
 
 // GridColumns is the width keyboard navigation over the panes' cards moves by:
@@ -90,13 +89,16 @@ func (spec LayoutSpec) Validate(count int) error {
 		if len(spec.Tree.Nodes) != 0 {
 			return fmt.Errorf("%w: grid carries a tree", ErrInvalidSpec)
 		}
-	case LayoutMainRight, LayoutMainBottom, LayoutTabs:
+	case LayoutMainRight, LayoutMainBottom:
 		if spec.Columns != 0 || len(spec.Tree.Nodes) != 0 {
 			return fmt.Errorf("%w: kind %d carries grid or tree data", ErrInvalidSpec, spec.Kind)
 		}
-	case LayoutCustom:
+	case LayoutTabs, LayoutCustom:
 		if spec.Columns != 0 {
-			return fmt.Errorf("%w: custom layout has columns", ErrInvalidSpec)
+			return fmt.Errorf("%w: tree layout has columns", ErrInvalidSpec)
+		}
+		if spec.Tabbed() && len(spec.Tree.Nodes) == 0 {
+			return nil
 		}
 		if err := spec.Tree.Validate(); err != nil {
 			return err
@@ -130,9 +132,10 @@ func NewLayout(sessions []SessionID, spec LayoutSpec) (Layout, error) {
 	switch spec.Kind {
 	case LayoutGrid:
 		return NewGrid(sessions, int(spec.Columns))
-	case LayoutTabs:
-		return NewGrid(sessions, 1)
-	case LayoutCustom:
+	case LayoutTabs, LayoutCustom:
+		if spec.Tabbed() && len(spec.Tree.Nodes) == 0 {
+			return NewGrid(sessions, 1)
+		}
 		dto := DTO{Version: spec.Tree.Version, Root: spec.Tree.Root, Nodes: append([]NodeDTO(nil), spec.Tree.Nodes...)}
 		for index := range dto.Nodes {
 			if dto.Nodes[index].Kind == KindLeaf {
@@ -201,7 +204,7 @@ func (spec LayoutSpec) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("%w: kind %d", ErrInvalidSpec, spec.Kind)
 	}
 	out := specJSON{Kind: kindNames[spec.Kind], Columns: spec.Columns}
-	if spec.Kind == LayoutCustom {
+	if spec.Kind == LayoutCustom || (spec.Tabbed() && len(spec.Tree.Nodes) > 0) {
 		out.Tree = &spec.Tree
 	}
 	return json.Marshal(out)
@@ -236,7 +239,7 @@ func (spec LayoutSpec) Retain(keep []int, total int) (LayoutSpec, error) {
 	if err := spec.Validate(total); err != nil {
 		return LayoutSpec{}, err
 	}
-	if spec.Kind != LayoutCustom || len(keep) == total {
+	if len(spec.Tree.Nodes) == 0 || len(keep) == total {
 		return spec, nil
 	}
 	if len(keep) == 0 {
@@ -260,6 +263,9 @@ func (spec LayoutSpec) Retain(keep []int, total int) (LayoutSpec, error) {
 			}
 		}
 	}
+	if spec.Tabbed() {
+		return layout.TabSpec(), nil
+	}
 	return layout.Spec(), nil
 }
 
@@ -281,7 +287,7 @@ func (layout *Layout) SameShape(other *Layout) bool {
 	}
 	for index := range a.Nodes {
 		x, y := a.Nodes[index], b.Nodes[index]
-		if x.Kind != y.Kind || x.Axis != y.Axis || x.Session != y.Session {
+		if x.Kind != y.Kind || x.InTab != y.InTab || x.Axis != y.Axis || x.Session != y.Session {
 			return false
 		}
 	}

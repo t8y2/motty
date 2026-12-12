@@ -310,6 +310,15 @@ func (deck *Deck) SetContext(workspaceID WorkspaceID, context ContextState) erro
 	return nil
 }
 
+// Changing focus through insertion or binding must remember the old tab
+// just as selecting another tab directly does.
+func (workspace *workspaceRecord) focusPane(id PaneID) {
+	if workspace.activePane != id {
+		workspace.layout.rememberTabFocus(SessionID(workspace.activePane))
+		workspace.activePane = id
+	}
+}
+
 // ActivatePane makes exactly one existing pane the workspace target.
 func (deck *Deck) ActivatePane(workspaceID WorkspaceID, paneID PaneID) bool {
 	workspace, ok := deck.workspace(workspaceID)
@@ -320,7 +329,7 @@ func (deck *Deck) ActivatePane(workspaceID WorkspaceID, paneID PaneID) bool {
 		return false
 	}
 	if workspace.activePane != paneID {
-		workspace.activePane = paneID
+		workspace.focusPane(paneID)
 		workspace.revision++
 	}
 	deck.activeWorkspace = workspaceID
@@ -343,27 +352,14 @@ func (deck *Deck) PaneForSession(sessionID SessionID) (WorkspaceID, PaneID, bool
 	return 0, 0, false
 }
 
-// Split creates an empty pane after target and makes it active.
+// Split adds an empty pane after the target (after its whole tab if split).
 func (deck *Deck) Split(workspaceID WorkspaceID, target PaneID, axis Axis) (PaneID, error) {
-	workspace, ok := deck.workspace(workspaceID)
-	if !ok {
-		return 0, ErrWorkspaceNotFound
-	}
-	if len(workspace.panes) >= deck.PaneLimit() {
-		return 0, ErrPaneLimit
-	}
-	if _, ok := workspace.pane(target); !ok {
-		return 0, ErrPaneNotFound
-	}
-	paneID := deck.allocatePaneID()
-	if err := workspace.layout.Split(SessionID(target), SessionID(paneID), axis, 0.5, After); err != nil {
-		return 0, err
-	}
-	workspace.panes = append(workspace.panes, Pane{ID: paneID})
-	workspace.activePane = paneID
-	workspace.revision++
-	deck.activeWorkspace = workspaceID
-	return paneID, nil
+	return deck.Insert(workspaceID, target, axis, 0.5, After)
+}
+
+// SplitInTab divides the target's tab without adding an entry to the strip.
+func (deck *Deck) SplitInTab(workspaceID WorkspaceID, target PaneID, axis Axis) (PaneID, error) {
+	return deck.insert(workspaceID, target, axis, 0.5, After, true)
 }
 
 // Move places pane beside target inside one workspace while preserving both
@@ -383,7 +379,7 @@ func (deck *Deck) Move(workspaceID WorkspaceID, paneID, target PaneID, axis Axis
 	if err := workspace.layout.Move(SessionID(paneID), SessionID(target), axis, ratio, placement); err != nil {
 		return err
 	}
-	workspace.activePane = paneID
+	workspace.focusPane(paneID)
 	workspace.revision++
 	deck.activeWorkspace = workspaceID
 	return nil
@@ -408,6 +404,7 @@ func (deck *Deck) ClosePane(workspaceID WorkspaceID, paneID PaneID) (SessionID, 
 			break
 		}
 	}
+	next := workspace.layout.focusAfterClose(visual, visualIndex)
 	sessionID := workspace.panes[index].SessionID
 	if err := workspace.layout.Remove(SessionID(paneID)); err != nil {
 		return 0, err
@@ -417,15 +414,7 @@ func (deck *Deck) ClosePane(workspaceID WorkspaceID, paneID PaneID) (SessionID, 
 		workspace.paneMaximized = false
 	}
 	workspace.revision++
-	if len(workspace.panes) == 0 {
-		workspace.activePane = 0
-		return sessionID, nil
-	}
-	next := visualIndex + 1
-	if next >= len(visual) {
-		next = visualIndex - 1
-	}
-	workspace.activePane = PaneID(visual[next])
+	workspace.activePane = PaneID(next)
 	return sessionID, nil
 }
 
@@ -443,7 +432,7 @@ func (deck *Deck) EnsurePane(workspaceID WorkspaceID) (PaneID, error) {
 		return 0, err
 	}
 	workspace.panes = append(workspace.panes, Pane{ID: paneID})
-	workspace.activePane = paneID
+	workspace.focusPane(paneID)
 	workspace.revision++
 	return paneID, nil
 }
@@ -473,7 +462,7 @@ func (deck *Deck) Bind(workspaceID WorkspaceID, paneID PaneID, sessionID Session
 		return ErrPaneFull
 	}
 	pane.SessionID = sessionID
-	workspace.activePane = paneID
+	workspace.focusPane(paneID)
 	workspace.revision++
 	deck.activeWorkspace = workspaceID
 	return nil

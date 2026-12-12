@@ -73,6 +73,8 @@ type Node struct {
 }
 
 type slot struct {
+	inTab      bool
+	tabFocus   SessionID
 	parent     NodeID
 	first      NodeID
 	second     NodeID
@@ -156,6 +158,10 @@ func (layout *Layout) Sessions(dst []SessionID) []SessionID {
 // Split inserts session beside target. Ratio must be finite and strictly
 // between zero and one; it always describes the new split's first child.
 func (layout *Layout) Split(target, session SessionID, axis Axis, ratio float32, placement Placement) error {
+	return layout.split(target, session, axis, ratio, placement, false)
+}
+
+func (layout *Layout) split(target, session SessionID, axis Axis, ratio float32, placement Placement, inTab bool) error {
 	if session == 0 {
 		return ErrInvalidSession
 	}
@@ -175,6 +181,12 @@ func (layout *Layout) Split(target, session SessionID, axis Axis, ratio float32,
 	leaf, _ := layout.allocate(KindLeaf)
 	split, _ := layout.allocate(KindSplit)
 	layout.mustSlot(leaf).session = session
+	// A new tab is adjacent to the whole subtree. Only a deliberate
+	// in-tab split can insert a divider below the tab root.
+	if !inTab {
+		targetLeaf = layout.tabRoot(targetLeaf)
+	}
+	layout.mustSlot(split).inTab = inTab
 	layout.attachSplit(split, targetLeaf, leaf, axis, ratio, placement)
 	layout.sessions++
 	return nil
@@ -230,6 +242,9 @@ func (layout *Layout) Move(session, target SessionID, axis Axis, ratio float32, 
 		return ErrLayoutFull
 	}
 	newSplit, _ := layout.allocate(KindSplit)
+	// Capture the destination before detaching: with two sibling leaves
+	// the removal collapses the tab's only divider.
+	layout.mustSlot(newSplit).inTab = layout.tabRoot(targetLeaf) != targetLeaf
 	layout.detachForMove(leaf)
 	layout.attachSplit(newSplit, targetLeaf, leaf, axis, ratio, placement)
 	return nil
