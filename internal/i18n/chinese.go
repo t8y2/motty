@@ -2614,6 +2614,7 @@ var chineseTools = ToolsMessages{
 	FieldLine:              "波特率与帧格式",
 	FieldLinePlaceholder:   "115200 8N1",
 	FieldBaudRates:         "常用波特率",
+	FieldCustomBaudRate:    "自定义波特率",
 	FieldFlow:              "流控",
 	FlowNone:               "无",
 	FlowHardware:           "RTS/CTS",

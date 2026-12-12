@@ -2614,6 +2614,7 @@ var englishTools = ToolsMessages{
 	FieldLine:              "Baud rate and frame",
 	FieldLinePlaceholder:   "115200 8N1",
 	FieldBaudRates:         "Common baud rates",
+	FieldCustomBaudRate:    "Custom baud rates",
 	FieldFlow:              "Flow control",
 	FlowNone:               "None",
 	FlowHardware:           "RTS/CTS",

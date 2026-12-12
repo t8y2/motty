@@ -2614,6 +2614,7 @@ var traditionalTools = ToolsMessages{
 	FieldLine:              "波特率與幀格式",
 	FieldLinePlaceholder:   "115200 8N1",
 	FieldBaudRates:         "常用波特率",
+	FieldCustomBaudRate:    "自訂波特率",
 	FieldFlow:              "流控",
 	FlowNone:               "無",
 	FlowHardware:           "RTS/CTS",
