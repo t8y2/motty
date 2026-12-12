@@ -39,6 +39,11 @@ type ToolsMessages struct {
 	HighlightImportAllSkippedFmt string
 	HighlightImportTooLarge      string
 	HighlightImportResultFmt     string
+	HighlightImportInvalidJSON   string
+	HighlightExport              string
+	HighlightExportPickerTitle   string
+	HighlightExportNothing       string
+	HighlightExportResultFmt     string
 	HighlightKindText            string
 	HighlightKindRegex           string
 	HighlightKindTextCase        string
