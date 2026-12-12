@@ -168,7 +168,7 @@ func (state *State) terminalPage() bool {
 // hosts page: no other section card, no terminal pane and no file-manager tab
 // takes the workspace.
 func (state *State) paintsHostsPage() bool {
-	if state.terminalOnly || state.terminalPage() || state.activeSFTPWindow() != nil {
+	if state.terminalOnly || state.terminalPage() || state.hasHostedTab() {
 		return false
 	}
 	switch state.activeSection {
@@ -218,6 +218,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
 	state.syncSFTPTabs()
+	state.syncDocumentTabs()
+	state.rebuildFileTabOptions()
 	state.reveal.beginPaint()
 	state.chrome.flags.used, state.chrome.flags.stopCount = 0, 0
 	state.toolbarDock.count = 0
@@ -237,6 +239,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.reconcileDragHosts()
 	state.devBeginPaint()
 	state.fileManagerRect = gfx.Rect{}
+	state.documentTabRect = gfx.Rect{}
 	if state.activeSection != sectionSettings || state.settingsCategory != settingsTerminal {
 		state.localShellMenu.open = false
 	}
@@ -310,7 +313,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	picture := state.paintBackground(canvas, size)
 	terminal := state.terminalPage()
 	fileManager := state.activeSFTPWindow() != nil
-	fullPage := terminal || fileManager
+	documentTab := state.activeDocumentTabWindow() != nil
+	fullPage := terminal || fileManager || documentTab
 	chrome := &state.chrome
 	geometry := state.windowBarGeometry(canvas, size.Width)
 	activeIndex := -1
@@ -373,6 +377,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
+		state.paintAIPanel(canvas, size)
+	} else if documentTab {
+		state.paintDocumentTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
 	} else {
 		workspace := workspaceSlot.Rect().Inset(gfx.All(workspaceBorder))
@@ -525,9 +532,11 @@ type barTab struct {
 	workspace    layoutcore.WorkspaceInfo
 	fileSession  uint32
 	// settings marks the settings page's tab, which has no session or workspace.
-	settings    bool
-	id, closeID gfx.ID
-	background  gfx.Color
+	settings     bool
+	document     bool
+	documentNote bool
+	id, closeID  gfx.ID
+	background   gfx.Color
 	// base is the fill before tint colours it; the alert title is backed by it
 	// so its ink keeps the contrast it has on an uncoloured tab. tint is the
 	// tab colour, empty when the tab has none.
@@ -660,6 +669,10 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 					label = state.sftpFileTabTitle(fileTab)
 					break
 				}
+			}
+		case windowTabDocument:
+			if doc := state.documentTabByID(tab.id); doc != nil {
+				label, light = state.documentTabTitle(doc), false
 			}
 		case windowTabSettings:
 			label, light = state.messages.NavSettings, false
@@ -1001,9 +1014,11 @@ func (state *State) declareShell() {
 			state.declareHostsPanel()
 			state.declareMuxPanel()
 			state.declareNoteSidebar()
-		} else {
+		} else if state.activeSFTPWindow() != nil {
 			// The file-manager tab is part of the page like the panes.
 			state.declareSFTPTab()
+		} else {
+			state.declareDocumentTab()
 		}
 		// The sidebar is an overlay over the full-page workspace: it paints on
 		// the pane-chrome band and blocks presses on its blank surface.
@@ -1166,6 +1181,7 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 			visibleFileTabs++
 		}
 	}
+	visibleFileTabs += state.documentTabCount()
 	visibleFileTabs += state.settingsTabCount()
 	settingsPlace := state.settingsTabPlace()
 	settingsDeclared := false
@@ -1325,6 +1341,22 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 							})
 							bar.tabs = append(bar.tabs, entry)
 						}
+						if settingsPlace == baseIndex+1 {
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
+							settingsDeclared = true
+						}
+					}
+					for _, doc := range state.documentTabs {
+						if doc == nil || doc.closed || !doc.inMainTab {
+							continue
+						}
+						baseIndex := len(state.workspaceTabs) + visibleFileIndex
+						visibleFileIndex++
+						first := float32(0)
+						if firstPending {
+							first, firstPending = -scroll, false
+						}
+						bar.tabs = append(bar.tabs, state.declareDocumentBarTab(doc, probe, geometry, len(bar.tabs), first, scroll))
 						if settingsPlace == baseIndex+1 {
 							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
@@ -1593,6 +1625,9 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 func (state *State) windowBarTitle() string {
 	if manager := state.activeSFTPWindow(); manager != nil {
 		return state.sftpFileTabTitle(manager)
+	}
+	if doc := state.activeDocumentTabWindow(); doc != nil {
+		return state.documentTabTitle(doc)
 	}
 	if state.terminalPage() {
 		for _, tab := range state.workspaceTabs {

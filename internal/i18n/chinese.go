@@ -170,6 +170,7 @@ var ChineseMessages = Messages{
 		SaveDirect:            "直接保存",
 		SaveConfirmFinalTitle: "确认保存？", SaveConfirmFinalDescription: "服务器文件将被右侧所示的本地编辑版本替换。",
 		CloseTabFmt: "关闭 %s", TabsScrollbar: "文件页签",
+		MoveToTab: "移入主窗口标签页", PopOutWindow: "弹出为独立窗口",
 		ViewMode: "查看模式", Source: "源码", Split: "分屏", Preview: "预览",
 		MarkdownPreview: "Markdown 预览", ScrollMarkdown: "滚动 Markdown 预览",
 	},

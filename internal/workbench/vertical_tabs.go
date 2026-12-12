@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/workbench/icons"
 )
 
 var (
@@ -381,7 +382,7 @@ func (state *State) verticalTabsScrollPointer(event gfx.PointerEvent) (gfx.Event
 // its width overlaps the page's fixed content origin; input must stop at the
 // rail rather than reaching the file manager beneath it.
 func (state *State) fileTabVerticalRailAt(x, y float32) bool {
-	return state.tabOrientation == tabsVertical && state.activeSFTPWindow() != nil &&
+	return state.tabOrientation == tabsVertical && state.hasHostedTab() &&
 		pointInRect(x, y, state.verticalTabs.bounds)
 }
 
@@ -408,8 +409,8 @@ func (state *State) declareVerticalTabsOverlay() {
 		return
 	}
 	terminal := state.terminalPage()
-	fileManager := state.activeSFTPWindow() != nil
-	if !terminal && !fileManager {
+	hostedTab := state.hasHostedTab()
+	if !terminal && !hostedTab {
 		return
 	}
 	view := &state.verticalTabs
@@ -734,6 +735,13 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		if tab.settings {
 			icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
 			canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
+		} else if tab.document {
+			icon := icons.FilePenLine
+			if tab.documentNote {
+				icon = icons.StickyNote
+			}
+			box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
+			canvas.DrawIcon(icon, box, tab.foreground)
 		} else if session != nil {
 			state.paintTabBadge(canvas, session, badge, tab.background)
 		} else if state.tabOrientation == tabsVertical {
