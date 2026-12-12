@@ -69,3 +69,36 @@ func (layout *Layout) TabSpec() LayoutSpec {
 	}
 	return LayoutSpec{Kind: LayoutTabs}
 }
+
+// ReorderTab moves the tab containing from before or after the tab containing
+// to, in the direction of travel. Positions and the returned order are 1-based,
+// as in MovePosition. Within a tab only the pane order changes.
+func (spec LayoutSpec) ReorderTab(count, from, to int) (LayoutSpec, []int, error) {
+	if !spec.Tabbed() || count < 1 || count > MaxPanes || from < 1 || from > count || to < 1 || to > count || from == to {
+		return LayoutSpec{}, nil, ErrInvalidSpec
+	}
+	layout, err := NewLayout(sessionIDs(count), spec)
+	if err != nil {
+		return LayoutSpec{}, nil, err
+	}
+	source, target := layout.TabRoot(SessionID(from)), layout.TabRoot(SessionID(to))
+	if source == target {
+		order := layout.positionOrder()
+		if from < to {
+			copy(order[from-1:to-1], order[from:to])
+		} else {
+			copy(order[to:from], order[to-1:from-1])
+		}
+		order[to-1] = from
+		return spec, order, nil
+	}
+	placement := Before
+	if from < to {
+		placement = After
+	}
+	parent := layout.mustSlot(layout.mustSlot(source).parent)
+	if err := layout.moveSubtree(source, target, parent.axis, parent.ratio, placement); err != nil {
+		return LayoutSpec{}, nil, err
+	}
+	return layout.TabSpec(), layout.positionOrder(), nil
+}

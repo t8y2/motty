@@ -344,3 +344,31 @@ func TestWorkspaceCardKeyboardReorderKeepsTheMovedHostFocused(t *testing.T) {
 		t.Fatalf("keyboard reorder = %v, focus %v", state.templates[0].HostIDs, view.Snapshot().Focused)
 	}
 }
+
+func TestWorkspaceCardKeyboardReorderAcrossSplitTab(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openWorkspaceTabs(t, state, 0, 1)
+	state.Click(hitPaneSplitHorizontal)
+	state.Click(hitWorkspaceHeaderSave)
+	state.Click(hitWorkspaceSaveSubmit)
+	if len(state.templates) != 1 {
+		t.Fatal("could not save split template")
+	}
+	state.activeSection = sectionWorkspaces
+	template := &state.templates[0]
+	before := slices.Clone(template.HostIDs)
+	view := workspaceEditorView(t, state)
+	workspaceEditorClick(t, view, hitWorkspaceTemplateCards.At(2))
+	// One keypress crosses the entire split, from index 2 to index 0.
+	if err := view.Driver().Key(gfx.KeyLeft, gfx.ModifierAlt); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{before[2], before[0], before[1]}
+	if !slices.Equal(template.HostIDs, want) || view.Snapshot().Focused != hitWorkspaceTemplateCards.At(0) {
+		t.Fatalf("keyboard reorder = %v, focus %v", template.HostIDs, view.Snapshot().Focused)
+	}
+	cells := workspaceLayoutCells(3, template.Layout)
+	if cells[0].Width != 1 || cells[1].Width != .5 || cells[2].Width != .5 {
+		t.Fatalf("template split moved to the wrong hosts: %+v", cells)
+	}
+}

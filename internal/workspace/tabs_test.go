@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -127,5 +128,48 @@ func TestCustomLayoutDropsTabBoundaries(t *testing.T) {
 	assertSessions(t, &restored, 10, 30, 20)
 	if !tabbed.Tree.Nodes[0].InTab {
 		t.Fatal("loading the custom layout modified the saved tabbed tree")
+	}
+}
+
+func TestReorderTabPositions(t *testing.T) {
+	deck, ids, _ := deckWith(t, 3)
+	id := ids[0]
+	first := deck.Panes(id, nil)[0].ID
+	right, err := deck.SplitInTab(id, first, Horizontal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deck.SplitInTab(id, right, Vertical); err != nil {
+		t.Fatal(err)
+	}
+	layout, _ := deck.Layout(id)
+	spec := layout.TabSpec()
+	// [1, 2, 3] [4] [5]. A move within a tab still reorders individual
+	// panes, whereas crossing its boundary moves all three together.
+	for _, tc := range []struct {
+		from, to int
+		want     []int
+		start    int
+	}{
+		{1, 3, []int{2, 3, 1, 4, 5}, 0},
+		{3, 1, []int{3, 1, 2, 4, 5}, 0},
+		{2, 5, []int{4, 5, 1, 2, 3}, 2},
+		{5, 2, []int{5, 1, 2, 3, 4}, 1},
+	} {
+		next, order, err := spec.ReorderTab(5, tc.from, tc.to)
+		if err != nil || !slices.Equal(order, tc.want) || !next.Tabbed() {
+			t.Fatalf("move %d to %d: order %v, err %v", tc.from, tc.to, order, err)
+		}
+		restored, err := NewLayout(sessionIDs(5), next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := restored.TabRoot(SessionID(tc.start + 1))
+		for i := range order {
+			grouped := restored.TabRoot(SessionID(i+1)) == root
+			if grouped != (i >= tc.start && i < tc.start+3) {
+				t.Fatalf("move %d to %d: wrong tab at position %d", tc.from, tc.to, i+1)
+			}
+		}
 	}
 }

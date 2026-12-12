@@ -321,9 +321,13 @@ func (spec LayoutSpec) MovePosition(count, from, to int, axis Axis, placement Pl
 	if err := layout.Move(SessionID(from), SessionID(to), axis, 0.5, placement); err != nil {
 		return LayoutSpec{}, nil, err
 	}
-	order := make([]int, 0, count)
+	return layout.Spec(), layout.positionOrder(), nil
+}
+
+func (layout *Layout) positionOrder() []int {
+	order := make([]int, 0, layout.sessions)
 	for _, session := range layout.Sessions(nil) {
 		order = append(order, int(session))
 	}
-	return layout.Spec(), order, nil
+	return order
 }

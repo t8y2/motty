@@ -98,7 +98,7 @@ func (state *State) reorderWorkspaceFocusTab(workspace layoutcore.WorkspaceID, s
 	if to > from {
 		to--
 	}
-	if !moveWorkspaceItem(panes, from, to) {
+	if from == to {
 		return
 	}
 	order := make([]layoutcore.PaneID, len(panes))
@@ -112,8 +112,14 @@ func (state *State) reorderWorkspaceFocusTab(workspace layoutcore.WorkspaceID, s
 	// 必须使用实际分屏比例，布局预设只描述形状。
 	var spec layoutcore.LayoutSpec
 	if state.workspaceTabbed(workspace) {
-		spec = layout.TabSpec()
+		next, positions, err := layout.TabSpec().ReorderTab(len(order), from+1, to+1)
+		if err != nil {
+			return
+		}
+		spec = next
+		order = permuteWorkspaceItems(order, positions)
 	} else {
+		moveWorkspaceItem(order, from, to)
 		spec = layout.Spec()
 	}
 	if err := state.deck.SetLayout(workspace, order, spec); err != nil {

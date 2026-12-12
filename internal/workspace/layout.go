@@ -238,15 +238,20 @@ func (layout *Layout) Move(session, target SessionID, axis Axis, ratio float32, 
 	if targetLeaf == 0 {
 		return ErrTargetNotFound
 	}
-	if !layout.canAllocate(1) {
-		return ErrLayoutFull
+	return layout.moveSubtree(leaf, targetLeaf, axis, ratio, placement)
+}
+
+// source and target must be disjoint subtrees.
+func (layout *Layout) moveSubtree(source, target NodeID, axis Axis, ratio float32, placement Placement) error {
+	newSplit, err := layout.allocate(KindSplit)
+	if err != nil {
+		return err
 	}
-	newSplit, _ := layout.allocate(KindSplit)
 	// Capture the destination before detaching: with two sibling leaves
 	// the removal collapses the tab's only divider.
-	layout.mustSlot(newSplit).inTab = layout.tabRoot(targetLeaf) != targetLeaf
-	layout.detachForMove(leaf)
-	layout.attachSplit(newSplit, targetLeaf, leaf, axis, ratio, placement)
+	layout.mustSlot(newSplit).inTab = layout.tabRoot(target) != target
+	layout.detachForMove(source)
+	layout.attachSplit(newSplit, target, source, axis, ratio, placement)
 	return nil
 }
 

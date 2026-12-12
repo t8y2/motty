@@ -265,3 +265,67 @@ func TestTabbedWorkspaceFocusFollowsPaneToAnotherWindow(t *testing.T) {
 		t.Fatalf("transferred tab lost focus on the right pane: %+v", panes)
 	}
 }
+
+func TestTabbedWorkspaceReorderAcrossSplit(t *testing.T) {
+	for _, mode := range []string{"maximized tabs", "layout cards"} {
+		t.Run(mode, func(t *testing.T) {
+			_, options := newWorld(t)
+			state := newTestState(t, options)
+			openWorkspaceTabs(t, state, 0, 1)
+			state.Click(hitPaneSplitHorizontal)
+			if err := state.SetPaneRatio(state.PaneSplits(nil)[0].NodeID, .375); err != nil {
+				t.Fatal(err)
+			}
+			panes := state.Panes(nil)
+			left, right, b := panes[0], panes[1], panes[2]
+			state.Click(hitWorkspacePaneTabs.At(1))
+			if mode == "maximized tabs" {
+				state.togglePaneMaximized(0)
+				state.reorderWorkspaceFocusTab(state.deck.ActiveWorkspace(), b.ID, 0)
+				state.togglePaneMaximized(0)
+			} else {
+				state.Click(hitWorkspaceHeaderLayout)
+				state.moveWorkspaceCard(workspaceCardRegion{view: workspaceCardsRuntime, index: 2}, 0)
+				state.Click(hitWorkspaceHeaderLayoutDismiss)
+			}
+			check := func(s *State) {
+				t.Helper()
+				if got := s.Panes(nil); len(got) != 3 || got[0].ID != b.ID || !got[0].Active || got[0].Bounds.Width != 1 {
+					t.Fatalf("B should be the active standalone tab: %+v", got)
+				}
+				s.Click(hitWorkspacePaneTabs.At(1))
+				if got := s.Panes(nil); got[1].ID != left.ID || got[2].ID != right.ID ||
+					got[1].Bounds != left.Bounds || got[2].Bounds != right.Bounds || !got[2].Active {
+					t.Fatalf("split tab lost its panes, ratio or focus: %+v", got)
+				}
+			}
+			restored := newTestState(t, options)
+			check(state)
+			check(restored)
+		})
+	}
+}
+
+func TestTabbedWorkspaceReorderNestedSplitFromChild(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openWorkspaceTabs(t, state, 0, 1)
+	state.Click(hitPaneSplitHorizontal)
+	state.Click(hitPaneSplitVertical)
+	before := state.Panes(nil)
+	state.Click(hitWorkspacePaneTabs.At(1))
+	state.Click(hitPaneSplitVertical)
+	state.togglePaneMaximized(0)
+	// Drag a child of A past B. Both tabs have their own dividers and focus.
+	state.reorderWorkspaceFocusTab(state.deck.ActiveWorkspace(), before[1].ID, 5)
+	state.togglePaneMaximized(0)
+	if got := state.Panes(nil); len(got) != 5 || got[0].ID != before[3].ID || !got[1].Active || got[1].Bounds.Height != .5 {
+		t.Fatalf("B lost its vertical split or focus: %+v", got)
+	}
+	state.Click(hitWorkspacePaneTabs.At(1))
+	after := state.Panes(nil)
+	for i, pane := range before[:3] {
+		if got := after[i+2]; got.ID != pane.ID || got.Bounds != pane.Bounds || got.Active != pane.Active {
+			t.Fatalf("nested pane %d: got %+v, want %+v", i, got, pane)
+		}
+	}
+}
