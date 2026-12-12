@@ -168,6 +168,9 @@ type Gate struct {
 	// question. Nil Target retains the external MCP contract.
 	Target     *SessionInfo
 	References []SessionInfo
+	// TabNumberRouting separates UI tab coordinates from stable session IDs in
+	// the in-app assistant. External clients continue to use their raw IDs.
+	TabNumberRouting bool
 	// Consent remembers the remote desktops whose screen the user agreed to
 	// send to the model. It outlives one call: the in-app assistant keeps one
 	// per request, the window's MCP server one for as long as it runs. Nil
@@ -175,18 +178,37 @@ type Gate struct {
 	Consent *Consent
 }
 
-func (g Gate) targetSession(session string) (string, error) {
+// ResolveSession resolves a model-facing selector to an authorized backend ID.
+func (g Gate) ResolveSession(session string) (string, error) {
 	if g.Target == nil {
 		return session, nil
 	}
 	if session != "" {
-		if session == g.Target.ID {
-			return session, nil
-		}
-		for _, reference := range g.References {
-			if reference.ID == session {
-				return session, nil
+		if g.TabNumberRouting {
+			if number, ok := strings.CutPrefix(session, "tab:"); ok {
+				if number != "" {
+					if g.Target.TabNumber == number {
+						return g.Target.ID, nil
+					}
+					for _, reference := range g.References {
+						if reference.TabNumber == number {
+							return reference.ID, nil
+						}
+					}
+				}
+				return "", errors.New("no exact tab or pane matches that selector in this request; use list_sessions and specify the pane if the tab is split")
 			}
+			if id, ok := strings.CutPrefix(session, "session:"); ok {
+				if _, found := g.allowedSession(id); found {
+					return id, nil
+				}
+			} else if info, found := g.allowedSession(session); found && session == info.TabNumber {
+				return info.ID, nil // both interpretations identify the same connection
+			} else {
+				return "", errors.New("use tab:<visible number> or session:<exact ID> from list_sessions; a bare number can target a different connection")
+			}
+		} else if _, found := g.allowedSession(session); found {
+			return session, nil
 		}
 		return "", errors.New("session is outside this request's locked target and explicit @references; mention that session in a new request")
 	}
@@ -199,6 +221,22 @@ func (g Gate) targetSession(session string) (string, error) {
 		}
 	}
 	return g.Target.ID, nil
+}
+
+func (g Gate) targetSession(session string) (string, error) { return g.ResolveSession(session) }
+
+func (g Gate) allowedSession(id string) (SessionInfo, bool) {
+	if id != "" {
+		if id == g.Target.ID {
+			return *g.Target, true
+		}
+		for _, reference := range g.References {
+			if reference.ID == id {
+				return reference, true
+			}
+		}
+	}
+	return SessionInfo{}, false
 }
 
 // ConfirmWord is what a user types to approve a critical action.
@@ -280,14 +318,14 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if g.Target != nil {
 			filtered := make([]SessionInfo, 0, 1+len(g.References))
 			for _, session := range sessions {
-				if _, err := g.targetSession(session.ID); err == nil {
+				if _, allowed := g.allowedSession(session.ID); allowed {
 					session.Active = session.ID == g.Target.ID
 					filtered = append(filtered, session)
 				}
 			}
 			sessions = filtered
 		}
-		return Result{Text: formatSessions(sessions)}
+		return Result{Text: formatSessions(sessions, g.TabNumberRouting)}
 	case tools.NameTerminalRead:
 		args, err := tools.DecodeTerminalRead(raw)
 		if err != nil {
@@ -467,10 +505,17 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if err != nil {
 			return failure(err)
 		}
-		for _, session := range args.Sessions {
-			if _, err := g.targetSession(session); err != nil {
+		seen := make(map[string]bool, len(args.Sessions))
+		for index, session := range args.Sessions {
+			id, err := g.targetSession(session)
+			if err != nil {
 				return failure(err)
 			}
+			if seen[id] {
+				return failure(errors.New("two selectors resolve to the same session; specify distinct target sessions"))
+			}
+			seen[id] = true
+			args.Sessions[index] = id
 		}
 		return g.execMany(ctx, name, args)
 	case tools.NameRZSZUpload, tools.NameRZSZDownload:
@@ -764,7 +809,7 @@ func sendText(data string) string {
 	}, data)
 }
 
-func formatSessions(sessions []SessionInfo) string {
+func formatSessions(sessions []SessionInfo, tabNumberRouting bool) string {
 	if len(sessions) == 0 {
 		return "no sessions are open"
 	}
@@ -781,6 +826,9 @@ func formatSessions(sessions []SessionInfo) string {
 		selection := ""
 		if s.Selected {
 			selection = " [selected_in_picker=true]"
+		}
+		if tabNumberRouting {
+			selection += fmt.Sprintf(" [tool_session=%q]", "session:"+s.ID)
 		}
 		kind := ""
 		if s.Desktop != "" {
