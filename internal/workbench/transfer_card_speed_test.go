@@ -81,3 +81,34 @@ func transferCardTextCount(canvas *gfx.Canvas, want string) int {
 	}
 	return n
 }
+
+func TestTransferCenterCompactCardPlacesSpeedAfterByteCount(t *testing.T) {
+	state := transferPreviewState(t)
+	state.activeSection = sectionTerminal
+	state.transfers.compact = true
+
+	active, completed := state.transfers.entries[3], state.transfers.entries[0]
+	state.transfers.entries = []transferEntry{active, completed}
+	state.describeTransferSummary()
+
+	canvas := paintedCanvas(t, state)
+	find := func(value string) gfx.Rect {
+		t.Helper()
+		for _, line := range canvas.Texts() {
+			if line.Value == value {
+				return line.Bounds
+			}
+		}
+		t.Fatalf("compact card did not render %q", value)
+		return gfx.Rect{}
+	}
+	amount := find(active.amount)
+	speed := find(active.speed)
+	if gap := speed.X - amount.X - amount.Width; gap < 11.5 || gap > 12.5 {
+		t.Fatalf("gap from byte count to speed = %g, want 12 logical px", gap)
+	}
+	doneAmount := find(completed.amount)
+	if offset := (doneAmount.X + doneAmount.Width) - (speed.X + speed.Width); offset < -0.5 || offset > 0.5 {
+		t.Fatalf("completed byte count is not flush with the right edge: offset %g", offset)
+	}
+}

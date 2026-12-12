@@ -56,11 +56,13 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 					tint = pal.warning
 				}
 				ui.Text(entry.status).FontSize(metrics.FontSizeS).Color(tint).Grow(1).MinWidth(0).Ellipsis()
-				if entry.snapshot.State == sftpclient.TransferRunning &&
-					(entry.snapshot.BytesTotal <= 0 || entry.snapshot.BytesDone < entry.snapshot.BytesTotal) {
-					ui.Text(entry.speed).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
-				}
-				ui.Text(entry.amount).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0).Ellipsis()
+				ui.Row().Gap(12).Items(ui.Center).Shrink(0).Children(func() {
+					ui.Text(entry.amount).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0).Ellipsis()
+					if entry.snapshot.State == sftpclient.TransferRunning &&
+						(entry.snapshot.BytesTotal <= 0 || entry.snapshot.BytesDone < entry.snapshot.BytesTotal) {
+						ui.Text(entry.speed).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+					}
+				})
 			})
 			if entry.snapshot.BytesTotal > 0 || entry.snapshot.State == sftpclient.TransferCompleted {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
