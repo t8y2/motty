@@ -64,6 +64,23 @@ func TestForwardRowIsSelectedByClickingIt(t *testing.T) {
 	}
 }
 
+func TestForwardListenerLinkOpensTheClickedRowsAddress(t *testing.T) {
+	_, options := newWorld(t)
+	var opened string
+	options.OpenURL = func(target string) error { opened = target; return nil }
+	state := newTestState(t, options)
+	addForwardRule(t, state, "Web", 9000, "127.0.0.1", 80)
+	addForwardRuleWithBind(t, state, "IPv6 web", "::", 9001, "127.0.0.1", 80)
+	state.selectForward(state.forwards[0].ID)
+	session := openWorkbenchSession(t, state)
+	if err := session.ClickLabel(state.forwards[1].cells[2]); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "http://[::1]:9001" {
+		t.Fatalf("opened %q, want the clicked listener on IPv6 loopback", opened)
+	}
+}
+
 func TestProxyRowIsSelectedByClickingIt(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)

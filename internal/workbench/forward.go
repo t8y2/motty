@@ -168,6 +168,37 @@ func (forward *forwardRecord) listenAddress() string {
 	return net.JoinHostPort(forward.listenHost(), strconv.Itoa(int(forward.LocalPort)))
 }
 
+// listenerURL returns the HTTP address a browser on this machine can use.
+// A proxy listener is not an HTTP origin, and remote loopback (or wildcard)
+// does not identify a browser destination on this machine.
+func (forward *forwardRecord) listenerURL() string {
+	if forward.LocalPort == 0 {
+		return ""
+	}
+	host := forward.listenHost()
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return ""
+	}
+	switch forward.Mode {
+	case portforward.ModeLocal:
+		if ip.IsUnspecified() {
+			if ip.To4() != nil {
+				host = defaultForwardBindAddress
+			} else {
+				host = "::1"
+			}
+		}
+	case portforward.ModeRemote:
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(int(forward.LocalPort)))
+}
+
 // forwardBindKey names a forward in the device-local listener map. It is the
 // identity the shared records carry (see the "forwards" record key), so renaming a
 // forward on another device does not detach this device's address from it.
@@ -693,6 +724,14 @@ func (state *State) clickForwards(id gfx.ID) {
 	case id.Scope() == hitForwardRowList:
 		if row, ok := id.In(hitForwardRowList); ok && row >= 0 && row < len(state.forwards) {
 			state.selectForward(state.forwards[row].ID)
+		}
+	case id.Scope() == hitForwardListenerLinks:
+		if forwardID, ok := id.In(hitForwardListenerLinks); ok {
+			if forward, found := state.forwardByIDPointer(uint32(forwardID)); found {
+				if target := forward.listenerURL(); target != "" {
+					state.openExternal(target)
+				}
+			}
 		}
 	case id.Scope() == hitForwardRowEditList:
 		if forwardID, ok := id.In(hitForwardRowEditList); ok {
