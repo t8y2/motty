@@ -203,7 +203,7 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
 		t.Fatalf("rsync command = %q", stream)
 	}
-	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -xf -") ||
+	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "tar -xpf -") ||
 		!strings.Contains(stream, ".motty-direct-stage.") {
 		t.Fatalf("script should include staged tar fallback branch: %q", stream)
 	}
@@ -266,7 +266,7 @@ func TestSFTPDirectCopyUsesTarWhenBashAndRsyncAreAbsent(t *testing.T) {
 		t.Fatalf("tar-only source must not emit rsync branch: %q", stream)
 	}
 	if !strings.Contains(stream, "tar -cf -") || !strings.Contains(stream, "./notes.txt") ||
-		!strings.Contains(stream, "motty-direct-tar-started") || !strings.Contains(stream, "tar -xf -") ||
+		!strings.Contains(stream, "motty-direct-tar-started") || !strings.Contains(stream, "tar -xpf -") ||
 		!strings.Contains(stream, ".motty-direct-stage.") {
 		t.Fatalf("tar command missing expected parts: %q", stream)
 	}
@@ -810,7 +810,7 @@ exit 23
 	// exits non-zero; on creation (-cf), delegates to real tar.
 	tarFailShim := `#!/bin/sh
 case "$*" in
-  *-xf*)
+  *-xpf*)
     echo partial > partial.txt
     exit 1
     ;;
@@ -909,107 +909,160 @@ esac
 		t.Fatalf("source tar failure published entries or left stage dir: %v", leftovers5)
 	}
 
-	// 6. Publishing never replaces a racing regular file or dangling symlink
-	// and rolls back earlier published entries in the same batch.
-	for _, kind := range []string{"file", "dangling-symlink"} {
-		t.Run("PublishRace_"+kind, func(t *testing.T) {
-			raceDir := filepath.Join(root, "race-"+kind)
-			stageDir := filepath.Join(raceDir, ".motty-direct-stage.test")
-			if err := os.MkdirAll(stageDir, 0o755); err != nil {
+	// The publish step runs on the destination, so these cases drive
+	// directTarPublishCommand directly. inject is shell code run right after
+	// the pre-check, i.e. in the window where another writer can still create a
+	// name; it is how the races are produced.
+	realCp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newStage := func(t *testing.T, dir, stage string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(dir, stage, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(stageDir, "first.txt"), []byte("new1"), 0o644); err != nil {
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(stageDir, "second.txt"), []byte("new2"), 0o644); err != nil {
-				t.Fatal(err)
+		}
+	}
+	publish := func(dir, stage string, names []string, inject, pathPrefix string) (string, error) {
+		pub := directTarPublishCommand(dir, names)
+		if inject != "" {
+			pub = strings.Replace(pub, "echo motty-direct-tar-started; ", "echo motty-direct-tar-started; "+inject+"; ", 1)
+		}
+		cmd := exec.Command("/bin/sh", "-c", "umask 022; "+pub, "_", stage)
+		cmd.Env = os.Environ()
+		if pathPrefix != "" {
+			cmd.Env = append(cmd.Env, "PATH="+pathPrefix+":"+os.Getenv("PATH"))
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	gone := func(t *testing.T, p string) {
+		t.Helper()
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s should not exist: %v", p, err)
+		}
+	}
+
+	// 6. A name another writer creates after the pre-check is never replaced,
+	// whatever it is, and what this run already published is rolled back.
+	for _, race := range []struct{ kind, inject string }{
+		{"file", `printf keep > ./second.txt`},
+		{"dangling-symlink", `ln -s /nonexistent/motty-race ./second.txt`},
+		{"directory", `mkdir ./second.txt && printf theirs > ./second.txt/theirs.txt`},
+	} {
+		t.Run("PublishRace_"+race.kind, func(t *testing.T) {
+			raceDir := filepath.Join(root, "race-"+race.kind)
+			newStage(t, raceDir, ".motty-direct-stage.test", map[string]string{"first.txt": "new1", "second.txt": "new2"})
+			out, err := publish(raceDir, ".motty-direct-stage.test", []string{"first.txt", "second.txt"}, race.inject, "")
+			if err == nil || !strings.Contains(out, "motty-direct-exists") {
+				t.Fatalf("expected a conflict, got err=%v out=%q", err, out)
 			}
-			// Inject a ln shim that creates the racing target right before
-			// linking second.txt (after first.txt has already been published).
-			raceBin := filepath.Join(root, "racebin-"+kind)
-			if err := os.MkdirAll(raceBin, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			realLn, err := exec.LookPath("ln")
-			if err != nil {
-				t.Fatal(err)
-			}
-			createRace := `printf 'keep' > ./second.txt`
-			if kind == "dangling-symlink" {
-				createRace = shellQuote(realLn) + ` -s /nonexistent/motty-race ./second.txt`
-			}
-			lnShim := `#!/bin/sh
-if [ "$2" = "./second.txt" ]; then
-  ` + createRace + `
-fi
-exec ` + shellQuote(realLn) + ` "$@"
-`
-			if err := os.WriteFile(filepath.Join(raceBin, "ln"), []byte(lnShim), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			pubCmd := directTarPublishCommand(raceDir, []string{"first.txt", "second.txt"})
-			cmd := exec.Command("/bin/sh", "-c", pubCmd, "_", "./.motty-direct-stage.test")
-			cmd.Env = append(os.Environ(), "PATH="+raceBin+":"+os.Getenv("PATH"))
-			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), "motty-direct-exists") {
-				t.Fatalf("expected conflict on %s race, got err=%v out=%q", kind, err, out)
-			}
-			// first.txt must have been rolled back and stage dir removed.
-			if _, statErr := os.Lstat(filepath.Join(raceDir, "first.txt")); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("first.txt was not rolled back: %v", statErr)
-			}
-			if _, statErr := os.Lstat(stageDir); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("stage dir was not removed: %v", statErr)
-			}
-			// second.txt must remain intact (not overwritten).
-			if kind == "file" {
-				got, readErr := os.ReadFile(filepath.Join(raceDir, "second.txt"))
-				if readErr != nil || string(got) != "keep" {
-					t.Fatalf("racing file was overwritten: %q (err=%v)", got, readErr)
+			gone(t, filepath.Join(raceDir, "first.txt"))
+			gone(t, filepath.Join(raceDir, ".motty-direct-stage.test"))
+			switch race.kind {
+			case "file":
+				if got, _ := os.ReadFile(filepath.Join(raceDir, "second.txt")); string(got) != "keep" {
+					t.Fatalf("racing file was overwritten: %q", got)
 				}
-			} else {
-				target, readErr := os.Readlink(filepath.Join(raceDir, "second.txt"))
-				if readErr != nil || target != "/nonexistent/motty-race" {
-					t.Fatalf("racing dangling symlink was overwritten: %q (err=%v)", target, readErr)
+			case "dangling-symlink":
+				if target, _ := os.Readlink(filepath.Join(raceDir, "second.txt")); target != "/nonexistent/motty-race" {
+					t.Fatalf("racing symlink was replaced: %q", target)
+				}
+			case "directory":
+				if got, _ := os.ReadFile(filepath.Join(raceDir, "second.txt", "theirs.txt")); string(got) != "theirs" {
+					t.Fatalf("racing directory was damaged: %q", got)
+				}
+				entries, _ := os.ReadDir(filepath.Join(raceDir, "second.txt"))
+				if len(entries) != 1 {
+					t.Fatalf("something was linked into the racing directory: %v", entries)
 				}
 			}
 		})
 	}
 
-	// 7. Cancellation (SIGTERM) between publishes rolls back already-published
-	// entries and removes the staging directory, so retry succeeds cleanly.
-	cancelDir := filepath.Join(root, "cancel-between")
-	cancelStage := filepath.Join(cancelDir, ".motty-direct-stage.cancel")
-	cancelBin := filepath.Join(root, "cancelbin")
-	for _, dir := range []string{cancelStage, cancelBin} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	// 7. Rolling back a published directory removes only what this run put in
+	// it: a file another writer added to it afterwards stays.
+	t.Run("RollbackKeepsAnotherWritersFile", func(t *testing.T) {
+		dir := filepath.Join(root, "rollback-foreign")
+		newStage(t, dir, ".motty-direct-stage.test", map[string]string{"d/c.txt": "mine", "second.txt": "new2"})
+		bin := filepath.Join(root, "foreignbin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(cancelStage, "my file.txt"), []byte("hello space"), 0o644); err != nil {
+		// After the directory has been filled, another writer adds a file to it.
+		shim := `#!/bin/sh
+` + shellQuote(realCp) + ` "$@" || exit $?
+for a; do last=$a; done
+if [ "$last" = "./d/" ]; then printf theirs > ./d/foreign.txt; fi
+`
+		if err := os.WriteFile(filepath.Join(bin, "cp"), []byte(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, err := publish(dir, ".motty-direct-stage.test", []string{"d", "second.txt"}, `printf keep > ./second.txt`, bin)
+		if err == nil || !strings.Contains(out, "motty-direct-exists") {
+			t.Fatalf("expected a conflict, got err=%v out=%q", err, out)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "d", "foreign.txt")); string(got) != "theirs" {
+			t.Fatalf("rollback damaged another writer's file: %q", got)
+		}
+		gone(t, filepath.Join(dir, "d", "c.txt"))
+		gone(t, filepath.Join(dir, ".motty-direct-stage.test"))
+	})
+
+	// 8. Directories keep the source's mode: a private 0700 directory stays
+	// private and a 0755 one stays 0755, whatever the umask is.
+	t.Run("DirectoryModesAreKept", func(t *testing.T) {
+		dir := filepath.Join(root, "modes")
+		newStage(t, dir, ".motty-direct-stage.test", map[string]string{"priv/a.txt": "a", "open/b.txt": "b"})
+		if err := os.Chmod(filepath.Join(dir, ".motty-direct-stage.test", "priv"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, ".motty-direct-stage.test", "open"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := publish(dir, ".motty-direct-stage.test", []string{"priv", "open"}, "", ""); err != nil {
+			t.Fatalf("publish: %v\n%s", err, out)
+		}
+		for name, want := range map[string]os.FileMode{"priv": 0o700, "open": 0o755} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != want {
+				t.Fatalf("%s mode = %o, want %o", name, info.Mode().Perm(), want)
+			}
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "priv", "a.txt")); string(got) != "a" {
+			t.Fatalf("priv/a.txt = %q", got)
+		}
+	})
+
+	// 9. Cancelling between two publishes rolls back the first, removes the
+	// stage, and a retry then succeeds.
+	cancelDir := filepath.Join(root, "cancel-between")
+	newStage(t, cancelDir, ".motty-direct-stage.cancel", map[string]string{"my file.txt": "hello space", "-dash.txt": "leading dash"})
+	cancelBin := filepath.Join(root, "cancelbin")
+	if err := os.MkdirAll(cancelBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cancelStage, "-dash.txt"), []byte("leading dash"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	realLn, err := exec.LookPath("ln")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lnCancelShim := `#!/bin/sh
-if [ "$2" = "./-dash.txt" ]; then
+	cpCancelShim := `#!/bin/sh
+for a; do last=$a; done
+if [ "$last" = "./-dash.txt" ]; then
   kill -TERM "$PPID"
   exit 143
 fi
-exec ` + shellQuote(realLn) + ` "$@"
+exec ` + shellQuote(realCp) + ` "$@"
 `
-	if err := os.WriteFile(filepath.Join(cancelBin, "ln"), []byte(lnCancelShim), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(cancelBin, "cp"), []byte(cpCancelShim), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cancelPub := directTarPublishCommand(cancelDir, []string{"my file.txt", "-dash.txt"})
-	cancelCmd := exec.Command("/bin/sh", "-c", cancelPub, "_", "./.motty-direct-stage.cancel")
-	cancelCmd.Env = append(os.Environ(), "PATH="+cancelBin+":"+os.Getenv("PATH"))
-	if out, err := cancelCmd.CombinedOutput(); err == nil {
+	if out, err := publish(cancelDir, ".motty-direct-stage.cancel", []string{"my file.txt", "-dash.txt"}, "", cancelBin); err == nil {
 		t.Fatalf("expected SIGTERM cancellation to fail, got success: %q", out)
 	}
 	leftoversCancel, err := os.ReadDir(cancelDir)
@@ -1019,7 +1072,6 @@ exec ` + shellQuote(realLn) + ` "$@"
 	if len(leftoversCancel) != 0 {
 		t.Fatalf("cancel between publishes left entries behind: %v", leftoversCancel)
 	}
-	// Retry into cancelDir must now succeed cleanly.
 	knownHosts7 := filepath.Join(root, ".motty-known_hosts.cancelretry")
 	if err := os.WriteFile(knownHosts7, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1029,5 +1081,38 @@ exec ` + shellQuote(realLn) + ` "$@"
 	cmd7.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
 	if out7, err7 := cmd7.CombinedOutput(); err7 != nil {
 		t.Fatalf("retry after cancel between publishes failed: %v\noutput:\n%s", err7, out7)
+	}
+
+	// 10. A stage reply that is missing while ssh exits 0 is an error, never a
+	// silent success, and the stage is cleaned up.
+	badDir := filepath.Join(root, "bad-stage")
+	badBin := filepath.Join(root, "badbin")
+	for _, dir := range []string{badDir, badBin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	badSSH := strings.Replace(sshShim, `exec /bin/sh -c "$*"`, `case "$*" in *"tar -xpf"*) cat >/dev/null; exit 0 ;; esac
+exec /bin/sh -c "$*"`, 1)
+	if err := os.WriteFile(filepath.Join(badBin, "ssh"), []byte(badSSH), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	knownHosts8 := filepath.Join(root, ".motty-known_hosts.badstage")
+	if err := os.WriteFile(knownHosts8, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script8 := plan.buildScript(badDir, knownHosts8, directSourceCaps{ssh: true, tar: true})
+	cmd8 := exec.Command("/bin/sh", "-c", script8)
+	cmd8.Env = append(os.Environ(), "PATH="+badBin+":"+os.Getenv("PATH"))
+	out8, err8 := cmd8.CombinedOutput()
+	if err8 == nil || !strings.Contains(string(out8), "motty-direct-bad-stage") {
+		t.Fatalf("expected an explicit bad-stage failure, got err=%v out=%q", err8, out8)
+	}
+	leftovers8, err := os.ReadDir(badDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers8) != 0 {
+		t.Fatalf("bad stage reply left entries behind: %v", leftovers8)
 	}
 }

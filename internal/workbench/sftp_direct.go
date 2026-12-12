@@ -391,30 +391,31 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 		tarCmd.WriteString(")")
 		// Phase 1 extracts into a staging directory inside targetDir without
 		// publishing anything until both source tar and destination tar exit 0.
-		// Phase 2 then atomically publishes without overwriting existing files
-		// or dangling symlinks, rolling back on conflict, error, or signal.
+		// The source picks the stage name itself, so it can always remove the
+		// stage even when the destination's answer is missing or malformed.
+		// Phase 2 then publishes entry by entry without ever replacing an
+		// existing entry and rolls back only what it created.
 		stageRemote := "sh -c " + shellQuote(directTarStageCommand(targetDir))
-		cleanupStageRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+` && rm -rf "$1"`)
+		cleanupStageRemote := "sh -c " + shellQuote("cd "+shellQuote(targetDir)+` && rm -rf "./$1"`)
 		publishRemote := "sh -c " + shellQuote(directTarPublishCommand(targetDir, names))
 
 		script.WriteString("case \"$motty_dest_caps\" in\n")
 		script.WriteString("  *motty-dest-tar*)\n")
-		script.WriteString("    { " + tarCmd.String() + `; printf '%s\n' "$?" >"$motty_status"; } | ` + sshBase + " " + shellQuote(stageRemote) + " >\"$motty_stage_file\"\n")
+		script.WriteString("    motty_tok=$(mktemp -u) || exit 1\n")
+		script.WriteString("    motty_tok=${motty_tok##*/}\n")
+		script.WriteString("    case \"$motty_tok\" in ''|*[!A-Za-z0-9._-]*) exit 1 ;; esac\n")
+		script.WriteString("    motty_stage=\".motty-direct-stage.$motty_tok\"\n")
+		script.WriteString("    { " + tarCmd.String() + `; printf '%s\n' "$?" >"$motty_status"; } | ` + sshBase + " " + shellQuote(stageRemote+" _ ") + "\"$motty_stage\" >\"$motty_stage_file\"\n")
 		script.WriteString("    motty_ssh_rc=$?\n")
 		script.WriteString("    motty_src_rc=$(cat \"$motty_status\" 2>/dev/null)\n")
-		script.WriteString("    motty_stage=$(cat \"$motty_stage_file\" 2>/dev/null)\n")
-		script.WriteString("    case \"$motty_stage\" in\n")
-		script.WriteString("      ./.motty-direct-stage.*)\n")
-		script.WriteString("        case \"$motty_stage\" in *[!A-Za-z0-9._/-]*) motty_stage=\"\" ;; esac\n")
-		script.WriteString("        ;;\n")
-		script.WriteString("      *) motty_stage=\"\" ;;\n")
-		script.WriteString("    esac\n")
-		script.WriteString("    if [ \"${motty_src_rc:-1}\" -ne 0 ] || [ \"$motty_ssh_rc\" -ne 0 ] || [ -z \"$motty_stage\" ]; then\n")
-		script.WriteString("      if [ -n \"$motty_stage\" ]; then\n")
-		script.WriteString("        " + sshBase + " " + shellQuote(cleanupStageRemote+" _ ") + "\"$motty_stage\" >/dev/null 2>&1 || true\n")
-		script.WriteString("      fi\n")
+		script.WriteString("    motty_stage_ok=0\n")
+		script.WriteString("    case \"$(cat \"$motty_stage_file\" 2>/dev/null)\" in *motty-direct-stage-ok*) motty_stage_ok=1 ;; esac\n")
+		script.WriteString("    if [ \"${motty_src_rc:-1}\" -ne 0 ] || [ \"$motty_ssh_rc\" -ne 0 ] || [ \"$motty_stage_ok\" -ne 1 ]; then\n")
+		script.WriteString("      " + sshBase + " " + shellQuote(cleanupStageRemote+" _ ") + "\"$motty_stage\" >/dev/null 2>&1 || true\n")
 		script.WriteString("      if [ \"${motty_src_rc:-1}\" -ne 0 ]; then exit \"${motty_src_rc:-1}\"; fi\n")
-		script.WriteString("      exit \"${motty_ssh_rc:-1}\"\n")
+		script.WriteString("      if [ \"$motty_ssh_rc\" -ne 0 ]; then exit \"$motty_ssh_rc\"; fi\n")
+		script.WriteString("      echo motty-direct-bad-stage\n")
+		script.WriteString("      exit 1\n")
 		script.WriteString("    fi\n")
 		script.WriteString("    " + sshBase + " " + shellQuote(publishRemote+" _ ") + "\"$motty_stage\"\n")
 		script.WriteString("    exit $?\n")
@@ -427,36 +428,40 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 	return script.String()
 }
 
-// directTarStageCommand builds the Phase 1 destination POSIX sh script: it
-// extracts the tar stream into a temporary staging directory inside targetDir
-// and prints the staging directory name only if tar exits 0. On any error or
-// signal it removes the staging directory immediately.
+// directTarStageCommand builds the Phase 1 destination POSIX sh script. $1 is
+// the stage name chosen by the source. The script creates that private (0700)
+// directory, extracts the tar stream into it keeping the archive's modes, and
+// prints motty-direct-stage-ok only if tar exited 0. On any error or signal it
+// removes the stage again.
 func directTarStageCommand(targetDir string) string {
 	return "cd " + shellQuote(targetDir) + ` || exit 1; ` +
-		`stage=$(mktemp -d "./.motty-direct-stage.XXXXXX") || exit 1; ` +
+		`stage="./$1"; ` +
+		`mkdir -m 700 "$stage" || exit 1; ` +
 		`committed=0; ` +
 		`cleanup() { [ "$committed" -eq 1 ] || rm -rf "$stage"; }; ` +
 		`trap 'cleanup' EXIT; ` +
 		`trap 'cleanup; exit 143' INT TERM HUP; ` +
-		`(cd "$stage" && tar -xf -) || exit $?; ` +
+		`(cd "$stage" && tar -xpf -) || exit $?; ` +
 		`committed=1; ` +
-		`printf '%s\n' "$stage"`
+		`echo motty-direct-stage-ok`
 }
 
-// directTarPublishCommand builds the Phase 2 destination POSIX sh script: once
-// both source and destination tar have exited 0, it publishes each top-level
-// entry from the staging directory ($1) into targetDir without replacing any
-// existing file, directory, or dangling symlink (using atomic ln for
-// non-directories and atomic mkdir + child moves for directories). On conflict,
-// error, or signal before all entries are published, it rolls back every entry
-// published so far and removes the staging directory so retry stays clean.
+// directTarPublishCommand builds the Phase 2 destination POSIX sh script, run
+// only after both the source and the destination tar exited 0. $1 is the stage
+// name. Every top-level name is first reserved atomically, so an entry that
+// already exists (file, directory, or dangling symlink) is never touched:
+// regular files and symlinks by an exclusive create (set -C), directories by
+// mkdir -m 700, which also keeps a new directory private while it is filled.
+// Only then is the staged content copied in with cp -p, which restores the
+// source's modes. Rollback removes just what this run created: reserved files
+// and symlinks, and for directories the staged children and then rmdir, so
+// anything another writer put there stays.
 func directTarPublishCommand(targetDir string, names []string) string {
 	var b strings.Builder
-	b.WriteString(`stage="$1"; `)
+	b.WriteString(`stage="./$1"; `)
 	b.WriteString("cd ")
 	b.WriteString(shellQuote(targetDir))
 	b.WriteString(" || exit 1; ")
-	b.WriteString(`dst=$(pwd); `)
 	b.WriteString(`committed=0; count=0; `)
 	b.WriteString("set --")
 	for _, name := range names {
@@ -464,9 +469,17 @@ func directTarPublishCommand(targetDir string, names []string) string {
 		b.WriteString(shellQuote(name))
 	}
 	b.WriteString("; ")
+	// Remove, below dest dir $2, only the entries that exist under stage dir $1.
+	// Using a subshell body isolates item across recursive calls in strict POSIX sh.
+	b.WriteString(`rollback_tree() ( for item in "$1"/.[!.]* "$1"/..?* "$1"/*; do `)
+	b.WriteString(`[ -e "$item" ] || [ -L "$item" ] || continue; `)
+	b.WriteString(`if [ -d "$item" ] && [ ! -L "$item" ]; then rollback_tree "$item" "$2/${item##*/}"; rmdir "$2/${item##*/}" 2>/dev/null; `)
+	b.WriteString(`else rm -f "$2/${item##*/}"; fi; done ); `)
 	b.WriteString(`cleanup() { `)
 	b.WriteString(`if [ "$committed" -eq 0 ]; then `)
-	b.WriteString(`i=0; for name in "$@"; do [ "$i" -lt "$count" ] || break; rm -rf "./$name"; i=$((i + 1)); done; `)
+	b.WriteString(`i=0; for name in "$@"; do [ "$i" -lt "$count" ] || break; `)
+	b.WriteString(`if [ -d "$stage/$name" ] && [ ! -L "$stage/$name" ]; then rollback_tree "$stage/$name" "./$name"; rmdir "./$name" 2>/dev/null; else rm -f "./$name"; fi; `)
+	b.WriteString(`i=$((i + 1)); done; `)
 	b.WriteString(`fi; `)
 	b.WriteString(`rm -rf "$stage"; `)
 	b.WriteString(`}; `)
@@ -475,13 +488,20 @@ func directTarPublishCommand(targetDir string, names []string) string {
 	b.WriteString(`for name in "$@"; do if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; exit 1; fi; done; `)
 	b.WriteString(`echo motty-direct-tar-started; `)
 	b.WriteString(`for name in "$@"; do `)
-	b.WriteString(`if [ -d "$stage/$name" ] && [ ! -L "$stage/$name" ]; then `)
-	b.WriteString(`mkdir "./$name" || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
+	b.WriteString(`src="$stage/$name"; `)
+	b.WriteString(`if [ -d "$src" ] && [ ! -L "$src" ]; then `)
+	b.WriteString(`mkdir -m 700 "./$name" 2>/dev/null || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
 	b.WriteString(`count=$((count + 1)); `)
-	b.WriteString(`(cd "$stage/$name" && for item in .[!.]* ..?* *; do [ -e "$item" ] || [ -L "$item" ] || continue; mv "$item" "$dst/$name/" || exit $?; done) || exit $?; `)
+	b.WriteString(`cp -pPR "$src/." "./$name/" || exit 1; `)
+	b.WriteString(`elif [ -L "$src" ]; then `)
+	b.WriteString(`( set -C; : > "./$name" ) 2>/dev/null || { echo motty-direct-exists; exit 1; }; `)
+	b.WriteString(`count=$((count + 1)); `)
+	b.WriteString(`link=$(readlink -- "$src") || exit 1; `)
+	b.WriteString(`ln -sfn -- "$link" "./$name" || exit 1; `)
 	b.WriteString(`else `)
-	b.WriteString(`ln "$stage/$name" "./$name" || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
+	b.WriteString(`( set -C; : > "./$name" ) 2>/dev/null || { echo motty-direct-exists; exit 1; }; `)
 	b.WriteString(`count=$((count + 1)); `)
+	b.WriteString(`cp -p -- "$src" "./$name" || exit 1; `)
 	b.WriteString(`fi; `)
 	b.WriteString(`done; `)
 	b.WriteString(`committed=1`)
