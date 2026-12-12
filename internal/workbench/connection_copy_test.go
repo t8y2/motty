@@ -118,6 +118,62 @@ func TestCopyConnectionInfoWithPasswordFromHostAndTabMenus(t *testing.T) {
 	}, func() bool { return state.tabMenu.open }, hitTabMenuCopyInfo)
 }
 
+// Copy Password puts the saved password alone on the sensitive clipboard, from
+// the host menu and the session tab menu alike, so it can be pasted at a
+// prompt that takes nothing else, such as sudo's. The confirmation warns about
+// the password alone, and only confirming reads the vault.
+func TestCopyPasswordFromHostAndTabMenus(t *testing.T) {
+	clip := &fakeClipboard{}
+	options := testOptions(t)
+	clip.bind(&options)
+	state := newTestState(t, options)
+	useChinese(t, state)
+	target := state.hosts[1]
+	secretName, ok := hostPasswordSecretName(target)
+	if !ok {
+		t.Fatal("default SSH host has no password secret name")
+	}
+	if err := state.secrets.vault.Set(secretName, "sudo-secret"); err != nil {
+		t.Fatal(err)
+	}
+	wantDescription := fmt.Sprintf(state.messages.CopyPasswordConfirmDescriptionFmt,
+		target.Label, secretClipboardDisplaySeconds(state.secretClipboardClearAfter()))
+
+	run := func(source string, openMenu func(), isOpen func() bool, hitID gfx.ID) {
+		t.Helper()
+		clip.text = ""
+		plainBefore, sensitiveBefore := clip.plainCalls, clip.sensitiveCalls
+		openMenu()
+		chooseMenu(t, state, hitID)
+		if isOpen() || state.modal != modalCopyCredentialConfirm || clip.text != "" {
+			t.Fatalf("%s: open=%v modal=%v copied=%q, want the confirmation before any password",
+				source, isOpen(), state.modal, clip.text)
+		}
+		// The dialog wraps its description over several painted lines.
+		if _, texts := paintedTexts(state); !strings.Contains(strings.Join(texts, ""), wantDescription) {
+			t.Fatalf("%s: the confirmation does not warn about copying the password alone:\n%s", source, strings.Join(texts, "\n"))
+		}
+		state.Click(hitCopyCredentialConfirmOK)
+		if clip.sensitiveCalls != sensitiveBefore+1 || clip.plainCalls != plainBefore {
+			t.Fatalf("%s: sensitiveCalls=%d plainCalls=%d, want SetSensitiveClipboardText only",
+				source, clip.sensitiveCalls-sensitiveBefore, clip.plainCalls-plainBefore)
+		}
+		if state.modal != modalNone || clip.text != "sudo-secret" {
+			t.Fatalf("%s: modal=%v copied=%q, want the password alone", source, state.modal, clip.text)
+		}
+	}
+
+	run("host menu", func() {
+		rightClickHost(state, target.ID)
+	}, func() bool { return state.hostMenu.open }, hitHostMenuCopyPassword)
+
+	state.newHostSession(target)
+	workspace := state.deck.ActiveWorkspace()
+	run("tab menu", func() {
+		rightClickTab(state, hitTabList.At(int(workspace)))
+	}, func() bool { return state.tabMenu.open }, hitTabMenuCopyPassword)
+}
+
 func TestCopyCredentialConfirmCanBeCanceledAndConfirmedByKeyboard(t *testing.T) {
 	clip := &fakeClipboard{}
 	options := testOptions(t)
@@ -516,7 +572,7 @@ func TestCopyConnectionInfoDoesNotProbeKeystoreUntilConfirmedClick(t *testing.T)
 
 // A platform whose clipboard cannot keep a secret out of history and sync
 // (SetSensitiveClipboardText would only fail) never offers to copy a password:
-// neither the host menu nor the session tab menu shows the item, while the
+// neither copy row appears in the host menu or the session tab menu, while the
 // plain copy rows stay.
 func TestCopyConnectionInfoIsOmittedWithoutASensitiveClipboard(t *testing.T) {
 	clip := &fakeClipboard{}
@@ -532,8 +588,10 @@ func TestCopyConnectionInfoIsOmittedWithoutASensitiveClipboard(t *testing.T) {
 
 	rightClickHost(state, target.ID)
 	canvas, _ := paintedTexts(state)
-	if _, ok := hitByID(canvas, hitHostMenuCopyInfo); ok {
-		t.Fatal("host menu offered to copy a password without a sensitive clipboard")
+	for _, id := range []gfx.ID{hitHostMenuCopyInfo, hitHostMenuCopyPassword} {
+		if _, ok := hitByID(canvas, id); ok {
+			t.Fatalf("host menu row %v offered to copy a password without a sensitive clipboard", tree.Text(id))
+		}
 	}
 	if _, ok := hitByID(canvas, hitHostMenuName); !ok {
 		t.Fatal("host menu lost its plain copy row")
@@ -544,8 +602,10 @@ func TestCopyConnectionInfoIsOmittedWithoutASensitiveClipboard(t *testing.T) {
 	workspace := state.deck.ActiveWorkspace()
 	rightClickTab(state, hitTabList.At(int(workspace)))
 	canvas, _ = paintedTexts(state)
-	if _, ok := hitByID(canvas, hitTabMenuCopyInfo); ok {
-		t.Fatal("tab menu offered to copy a password without a sensitive clipboard")
+	for _, id := range []gfx.ID{hitTabMenuCopyInfo, hitTabMenuCopyPassword} {
+		if _, ok := hitByID(canvas, id); ok {
+			t.Fatalf("tab menu row %v offered to copy a password without a sensitive clipboard", tree.Text(id))
+		}
 	}
 	if clip.sensitiveCalls != 0 {
 		t.Fatalf("sensitive clipboard written %d times", clip.sensitiveCalls)
