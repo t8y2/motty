@@ -74,6 +74,8 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
 		"sftp_download_directory": true,
+		// Uploading on double-click is an explicit choice on this computer.
+		"sftp_local_double_click": true,
 		// Whether a terminal receive may be saved without asking is a trust
 		// choice about this machine's download folder; another device must
 		// make its own.

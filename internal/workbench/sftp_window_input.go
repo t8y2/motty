@@ -705,7 +705,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if event.DoubleClick() {
-		w.openEntry(local, index)
+		w.activateEntry(local, index, true)
 		return handled
 	}
 	if !folder.rows[index].selected || event.Modifiers != 0 {

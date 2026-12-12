@@ -4071,7 +4071,9 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	view.cancelPanelDrag()
 	folder.selectRow(index, 0)
 	if view.local {
-		state.openLocalSelected(view)
+		if !state.doubleClickLocalFile(view, folder.rows[index].entry) {
+			state.openLocalSelected(view)
+		}
 	} else {
 		state.openSelectedSFTP(view)
 	}
