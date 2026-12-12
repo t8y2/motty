@@ -76,7 +76,7 @@ type hostEditor struct {
 	iconChosen bool
 	// port is the current protocol's port or the line settings of a serial host.
 	port text.Editor
-	// portDrafts remembers SSH and VNC values after the first switch between them.
+	// portDrafts remembers SSH and VNC values while this form is open.
 	portDrafts map[hostProtocol]string
 	// etPort is etserver's port of an Eternal Terminal host, beside the SSH
 	// port the bootstrap uses.
@@ -901,22 +901,35 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 
 func (editor *hostEditor) switchPort(previous hostProtocol) {
 	protocol := editor.protocol
-	separatePorts := previous == protocolSSH && protocol == protocolVNC || previous == protocolVNC && protocol == protocolSSH
-	if separatePorts && editor.portDrafts == nil {
-		editor.portDrafts = make(map[hostProtocol]string)
-	}
-	if editor.portDrafts != nil && (previous == protocolSSH || previous == protocolVNC) {
+	if previous == protocolSSH || previous == protocolVNC {
+		if editor.portDrafts == nil {
+			editor.portDrafts = make(map[hostProtocol]string)
+		}
 		editor.portDrafts[previous] = editor.port.String()
 	}
-	port, remembered := editor.portDrafts[protocol]
-	if !remembered {
-		if value := editor.value(fieldPort); !separatePorts && value != "" && value != editor.defaultPortText(previous) {
-			return
+
+	// Separate the SSH and VNC drafts even if another protocol was visited
+	// between them. Until then, retain the usual port handling.
+	opposite := protocolSSH
+	if protocol == protocolSSH {
+		opposite = protocolVNC
+	}
+	_, separatePorts := editor.portDrafts[opposite]
+	separatePorts = separatePorts && (protocol == protocolSSH || protocol == protocolVNC)
+	if separatePorts {
+		port, remembered := editor.portDrafts[protocol]
+		if !remembered {
+			port = editor.defaultPortText(protocol)
 		}
-		port = editor.defaultPortText(protocol)
+		editor.port = text.Editor{}
+		editor.port.Insert(port)
+		return
+	}
+	if value := editor.value(fieldPort); value != "" && value != editor.defaultPortText(previous) {
+		return
 	}
 	editor.port = text.Editor{}
-	editor.port.Insert(port)
+	editor.port.Insert(editor.defaultPortText(protocol))
 }
 
 // applyProtocol applies the protocol the page's choice already wrote. previous is

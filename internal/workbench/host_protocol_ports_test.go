@@ -76,6 +76,7 @@ func TestHostFormKeepsSeparateSSHAndVNCPortDrafts(t *testing.T) {
 			for _, save := range []bool{false, true} {
 				state.openEditHostID(edited.ID)
 				checkPort(tc.from, tc.original)
+				choose(protocolRDP, tc.original)
 				choose(tc.to, toDefault)
 				setPort(tc.changed)
 				choose(protocolRDP, tc.changed)
@@ -89,6 +90,7 @@ func TestHostFormKeepsSeparateSSHAndVNCPortDrafts(t *testing.T) {
 					checkSaved(tc.from, tc.original)
 					continue
 				}
+
 				state.Click(hitDialogSubmit)
 				if state.modal != modalNone {
 					t.Fatalf("saving left the form open: %q", state.dialogError)
@@ -141,5 +143,46 @@ func TestHostFormKeepsSeparateSSHAndVNCPortDrafts(t *testing.T) {
 				t.Fatal("no VNC connection request")
 			}
 		})
+	}
+}
+
+func TestHostPortSwitchPreservesOtherProtocolBehavior(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		initialPort string
+		want        string
+	}{
+		{"custom port stays", "4444", "4444"},
+		{"default follows protocol", "3389", "22"},
+		{"empty follows protocol", "", "22"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := hostEditor{protocol: protocolRDP}
+			editor.port.Insert(tc.initialPort)
+			editor.setProtocol(protocolSSH)
+			if got := editor.value(fieldPort); got != tc.want {
+				t.Fatalf("SSH port = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	editor := hostEditor{protocol: protocolSSH}
+	editor.port.Insert("2222")
+	editor.setProtocol(protocolRDP)
+	editor.port = text.Editor{}
+	editor.port.Insert("4444")
+	editor.setProtocol(protocolSSH)
+	if got := editor.value(fieldPort); got != "4444" {
+		t.Fatalf("SSH port after editing RDP = %q, want RDP's custom port", got)
+	}
+}
+
+func TestHostPortSwitchRestoresEmptyDraft(t *testing.T) {
+	editor := hostEditor{protocol: protocolSSH}
+	editor.setProtocol(protocolRDP)
+	editor.setProtocol(protocolVNC)
+	editor.setProtocol(protocolSSH)
+	if got := editor.value(fieldPort); got != "" {
+		t.Fatalf("SSH port = %q, want the empty draft", got)
 	}
 }
