@@ -177,50 +177,42 @@ func (d *fileDocument) declareEditWindow() {
 					d.ui.contentBox = ui.Slot().Grow(1).MinHeight(64).FillWidth()
 				}
 			})
-			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
-				if d.image == nil {
-					d.declareEncoding(bounds)
-				}
-				d.declareMarkdownModeSwitch()
-				d.declareFooterProgress()
-				status := d.footerStatus()
-				statusColor := theme.MutedForeground
-				if d.busy {
-					statusColor = theme.Foreground
-				}
-				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
-					HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
-				if d.image != nil {
-					d.pageButton("fit", hitDocumentFit, m.Fit).Small().Outline()
-					d.pageButton("actual", hitDocumentActual, m.Actual).Small().Outline()
-					d.pageButton("zoom-out", hitDocumentZoomOut, "−").Small().Outline()
-					d.pageButton("zoom-in", hitDocumentZoomIn, "+").Small().Outline()
-				}
-				markdownMode := d.effectiveMarkdownMode(contentWidth)
-				if d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview) {
-					if d.canFormatConfig() {
-						d.pageButton("format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
+			markdownMode := d.effectiveMarkdownMode(contentWidth)
+			showCodeControls := d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview)
+			if showCodeControls && contentWidth < fileFooterSingleRowMinWidth {
+				ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
+					ui.Row().FillWidth().Height(28).Gap(8).Items(ui.Center).Children(func() {
+						d.declareFooterProgress()
+						d.declareFooterStatus()
+						d.declareCodeFooterControls()
+					})
+					ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
+						d.declareEncoding(bounds)
+						d.declareMarkdownModeSwitch()
+						ui.Slot().Grow(1)
+						d.declareFooterActions()
+					})
+				})
+			} else {
+				ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
+					if d.image == nil {
+						d.declareEncoding(bounds)
 					}
-					wrap := d.owner.messages.CodeEditor.WrapOn
-					if d.edit.noWrap {
-						wrap = d.owner.messages.CodeEditor.WrapOff
+					d.declareMarkdownModeSwitch()
+					d.declareFooterProgress()
+					d.declareFooterStatus()
+					if d.image != nil {
+						d.pageButton("fit", hitDocumentFit, m.Fit).Small().Outline()
+						d.pageButton("actual", hitDocumentActual, m.Actual).Small().Outline()
+						d.pageButton("zoom-out", hitDocumentZoomOut, "−").Small().Outline()
+						d.pageButton("zoom-in", hitDocumentZoomIn, "+").Small().Outline()
 					}
-					d.pageButton("wrap", hitDocumentWrap, wrap).Small().Outline()
-				}
-				d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
-				if d.image == nil {
-					disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
-					if d.local {
-						saveLabel := m.Save
-						if d.saving() {
-							saveLabel = m.Saving
-						}
-						d.pageButton("save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
-					} else {
-						d.declareSaveSplit(disabled)
+					if showCodeControls {
+						d.declareCodeFooterControls()
 					}
-				}
-			})
+					d.declareFooterActions()
+				})
+			}
 		})
 	})
 	d.declareSaveMenu()
@@ -301,6 +293,46 @@ func (d *fileDocument) saving() bool {
 func (d *fileDocument) declareFooterProgress() {
 	if d.busy {
 		ui.Spinner().Size(16, 16).Shrink(0)
+	}
+}
+
+func (d *fileDocument) declareFooterStatus() {
+	theme := d.owner.Theme()
+	status := d.footerStatus()
+	statusColor := theme.MutedForeground
+	if d.busy {
+		statusColor = theme.Foreground
+	}
+	ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).Shrink(1).MinWidth(0).
+		HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
+}
+
+func (d *fileDocument) declareCodeFooterControls() {
+	d.declareDocumentLanguage()
+	if d.canFormatConfig() {
+		d.pageButton("format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
+	}
+	wrap := d.owner.messages.CodeEditor.WrapOn
+	if d.edit.noWrap {
+		wrap = d.owner.messages.CodeEditor.WrapOff
+	}
+	d.pageButton("wrap", hitDocumentWrap, wrap).Small().Outline()
+}
+
+func (d *fileDocument) declareFooterActions() {
+	m := d.owner.messages.FileWindow
+	d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
+	if d.image == nil {
+		disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
+		if d.local {
+			saveLabel := m.Save
+			if d.saving() {
+				saveLabel = m.Saving
+			}
+			d.pageButton("save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
+		} else {
+			d.declareSaveSplit(disabled)
+		}
 	}
 }
 
@@ -393,7 +425,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	snapshot := components.CodeDiffSnapshot{
 		Result: d.comparison.result, ID: hitDocumentInput, Label: m.DiffLabel,
-		Value: value, Language: documentLanguage(d.name), Highlight: uiState.highlighter,
+		Value: value, Language: d.syntaxLanguage(), Highlight: uiState.highlighter,
 		AddedColor: theme.Success, RemovedColor: theme.Danger,
 		FontSize: d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
 		Disabled: d.busy || d.comparison.loading || d.comparison.confirm, Focused: focused,

@@ -1002,3 +1002,231 @@ func TestDocumentEditorTripleClickDragExpandsLine(t *testing.T) {
 		t.Fatalf("expected selection %q, got %q (%+v)", expected, selected, sel)
 	}
 }
+
+func TestDocumentSyntaxSelectionPreservesBufferUndoAndLivesInFooter(t *testing.T) {
+	d := newCodeDocument(t, "config", "{\n  \"name\": \"motty\"\n}\n")
+	d.location = "/etc/motty/config"
+
+	view := openCodeDocumentWindow(t, d, 1000, 760, 1)
+	d.editor.MoveTo(d.editor.RuneCount(), false)
+	d.editor.Insert("\n")
+	d.editor.SetSelection(text.Range{Start: 4, End: 10})
+	beforeText := d.editor.String()
+	beforeSel := d.editor.Selection()
+	view.refresh(t)
+	if d.syntaxLanguage() != "" {
+		t.Fatalf("extensionless file syntax = %q, want empty", d.syntaxLanguage())
+	}
+	if d.canFormatConfig() {
+		t.Fatal("extensionless file should not enable config formatting before selecting JSON")
+	}
+
+	var syntaxHit, pathHit, wrapHit gfx.Rect
+	for _, hit := range view.Snapshot().Hits {
+		switch {
+		case hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.CodeEditor.SyntaxLanguage:
+			syntaxHit = hit.Bounds
+		case hit.ID == hitDocumentPath:
+			pathHit = hit.Bounds
+		case hit.Label == d.owner.messages.CodeEditor.WrapOn:
+			wrapHit = hit.Bounds
+		}
+	}
+	if syntaxHit.Width <= 0 {
+		t.Fatal("missing syntax selector in footer")
+	}
+	if pathHit.Width <= 0 || wrapHit.Width <= 0 {
+		t.Fatalf("missing path (%+v) or wrap (%+v) hit", pathHit, wrapHit)
+	}
+	// Syntax selector belongs in the bottom status bar beside wrap, not the top path row.
+	if syntaxHit.Y <= pathHit.Y+pathHit.Height {
+		t.Fatalf("syntax selector (%+v) appeared in top path row (%+v)", syntaxHit, pathHit)
+	}
+	if diff := syntaxHit.Y + syntaxHit.Height/2 - (wrapHit.Y + wrapHit.Height/2); diff < -4 || diff > 4 {
+		t.Fatalf("syntax selector (%+v) is not aligned on the status bar with wrap (%+v)", syntaxHit, wrapHit)
+	}
+
+	// Open the dropdown, scroll until JSON is visible, and click it.
+	if err := view.Click(syntaxHit.X+syntaxHit.Width/2, syntaxHit.Y+syntaxHit.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		if err := view.ClickLabel("JSON"); err == nil {
+			break
+		}
+		if i == 11 {
+			t.Fatal("could not reach JSON in syntax dropdown")
+		}
+		if err := view.ClickLabel("Scroll down"); err != nil {
+			t.Fatalf("could not scroll syntax dropdown: %v", err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if d.syntaxLanguage() != "json" {
+		t.Fatalf("syntax language = %q, want json", d.syntaxLanguage())
+	}
+	if !d.canFormatConfig() {
+		t.Fatal("selecting JSON did not enable config formatting")
+	}
+	if runs := d.highlight(d.syntaxLanguage(), `  "name": "motty"`, nil); len(runs) == 0 {
+		t.Fatal("selecting JSON did not enable JSON highlighting")
+	}
+	if d.editor.String() != beforeText || d.editor.Selection() != beforeSel || !d.editor.CanUndo() {
+		t.Fatalf("switching syntax disturbed buffer/selection/undo: text=%q sel=%+v undo=%v", d.editor.String(), d.editor.Selection(), d.editor.CanUndo())
+	}
+
+	// Switch to Plain text and verify highlighting and auto-close turn off.
+	d.edit.syntax = documentSyntax{language: "text"}
+	d.applyDocumentLanguage(d.editor.String())
+	if d.syntaxLanguage() != "text" {
+		t.Fatalf("syntax language = %q, want text", d.syntaxLanguage())
+	}
+	if runs := d.highlight(d.syntaxLanguage(), `  "name": "motty"`, nil); len(runs) != 0 {
+		t.Fatalf("plain text produced highlight runs: %+v", runs)
+	}
+	if d.edit.options.AutoClose || d.canFormatConfig() {
+		t.Fatalf("plain text kept code options %+v or formatting", d.edit.options)
+	}
+}
+
+func TestDocumentSyntaxSwitchPreservesFolds(t *testing.T) {
+	yamlSrc := "server:\n  host: localhost\n  port: 8080\n"
+	d := newCodeDocument(t, "config.yaml", yamlSrc)
+	d.toggleFold(0)
+	if !d.edit.folds.state.IsCollapsed(0) {
+		t.Fatal("expected line 0 to collapse")
+	}
+
+	// Explicit YAML shares the same fold kind as Automatic for .yaml, keeping collapsed blocks.
+	d.edit.syntax = documentSyntax{language: "yaml", label: "YAML"}
+	d.applyDocumentLanguage(d.editor.String())
+	if !d.edit.folds.state.IsCollapsed(0) {
+		t.Fatal("switching Automatic -> YAML reset collapsed block")
+	}
+
+	// Switching back to Automatic also preserves collapsed blocks.
+	d.edit.syntax = documentSyntax{}
+	d.applyDocumentLanguage(d.editor.String())
+	if !d.edit.folds.state.IsCollapsed(0) {
+		t.Fatal("switching YAML -> Automatic reset collapsed block")
+	}
+
+	// Switching between two foldable config languages keeps matching folded headers.
+	jsonSrc := "{\n  \"server\": {\n    \"host\": \"localhost\"\n  }\n}\n"
+	jd := newCodeDocument(t, "config.json", jsonSrc)
+	jd.toggleFold(1)
+	if !jd.edit.folds.state.IsCollapsed(1) {
+		t.Fatal("expected JSON line 1 to collapse")
+	}
+	jd.edit.syntax = documentSyntax{language: "yaml", label: "YAML"}
+	jd.applyDocumentLanguage(jd.editor.String())
+	if !jd.edit.folds.state.IsCollapsed(1) {
+		t.Fatal("switching JSON -> YAML dropped compatible collapsed block on line 1")
+	}
+
+	// Switching to Plain text clears folds so lines cannot stay hidden without fold markers.
+	jd.edit.syntax = documentSyntax{language: "text"}
+	jd.applyDocumentLanguage(jd.editor.String())
+	if jd.edit.folds.state.HasRanges() || jd.edit.folds.state.IsCollapsed(1) {
+		t.Fatal("switching to Plain text left stale folds active")
+	}
+}
+
+func TestDocumentSyntaxKotlinNamesUnified(t *testing.T) {
+	for _, lang := range []string{"kt", "kts", "kotlin"} {
+		rules := codeRulesFor(lang)
+		if rules.comment != "//" || !rules.code {
+			t.Fatalf("codeRulesFor(%q) = %+v, want // comment and code=true", lang, rules)
+		}
+		if runs := highlightCode(lang, "class App { fun run() = 1 } // ok", nil); len(runs) == 0 {
+			t.Fatalf("highlightCode(%q) produced no runs", lang)
+		}
+	}
+	d := newCodeDocument(t, "Main.kt", "class App {}\n")
+	if d.syntaxLanguage() != "kt" {
+		t.Fatalf("Main.kt syntaxLanguage = %q, want kt", d.syntaxLanguage())
+	}
+	if runs := d.highlight(d.syntaxLanguage(), "class App {}", nil); len(runs) == 0 {
+		t.Fatal("Main.kt produced no highlight runs")
+	}
+}
+
+func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
+	cases := []struct {
+		name  string
+		local bool
+		src   string
+		mdSrc bool
+	}{
+		{"config.yaml", false, "server:\n  host: localhost\n", false},
+		{"README.md", false, "# Title\n\nBody\n", true},
+		{"config.yaml", true, "server:\n  host: localhost\n", false},
+	}
+	for _, tc := range cases {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+			for _, scale := range []float64{1, 1.5, 2} {
+				for _, size := range []gfx.Size{{Width: fileWindowMinWidth, Height: fileWindowMinHeight}, {Width: 1000, Height: 760}} {
+					d := newCodeDocument(t, tc.name, tc.src)
+					d.owner.setLanguage(language)
+					d.local = tc.local
+					d.location = "/etc/motty/" + tc.name
+					if tc.mdSrc {
+						d.markdown.mode = fileMarkdownSource
+					}
+					config := d.config()
+					config.Width, config.Height = int(size.Width), int(size.Height)
+					view, err := headless.Open(config, nil, headless.Options{Scale: scale})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Resize(int(size.Width), int(size.Height)); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Rest(); err != nil {
+						t.Fatal(err)
+					}
+					checkInside := func(label string, b gfx.Rect) {
+						t.Helper()
+						if b.X < 0 || b.Y < 0 || b.Width <= 0 || b.Height <= 0 || b.X+b.Width > size.Width+.01 || b.Y+b.Height > size.Height+.01 {
+							t.Fatalf("%s local=%v lang=%v scale=%.1f size=%+v: %s escaped viewport: %+v", tc.name, tc.local, language, scale, size, label, b)
+						}
+					}
+					var syntaxBounds gfx.Rect
+					foundEncoding, foundWrap, foundReload, foundSave := false, false, false, false
+					for _, hit := range view.Snapshot().Hits {
+						switch {
+						case hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.CodeEditor.SyntaxLanguage:
+							syntaxBounds = hit.Bounds
+							checkInside("syntax", hit.Bounds)
+						case hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.FileWindow.Encoding:
+							foundEncoding = true
+							checkInside("encoding", hit.Bounds)
+						case hit.Label == d.owner.messages.CodeEditor.WrapOn:
+							foundWrap = true
+							checkInside("wrap", hit.Bounds)
+						case hit.Label == d.owner.messages.FileWindow.Reload:
+							foundReload = true
+							checkInside("reload", hit.Bounds)
+						case hit.Label == d.owner.messages.FileWindow.Save:
+							foundSave = true
+							checkInside("save", hit.Bounds)
+						}
+					}
+					if syntaxBounds.Width <= 0 || !foundEncoding || !foundWrap || !foundReload || !foundSave {
+						t.Fatalf("%s local=%v lang=%v size=%+v: missing footer controls syntax=%v encoding=%v wrap=%v reload=%v save=%v",
+							tc.name, tc.local, language, size, syntaxBounds.Width > 0, foundEncoding, foundWrap, foundReload, foundSave)
+					}
+					view.Close()
+				}
+			}
+		}
+	}
+}
