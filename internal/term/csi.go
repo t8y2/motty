@@ -11,9 +11,17 @@ func (t *Terminal) escDispatch(b byte) {
 		t.restoreCursor()
 	case 'D':
 		t.pend = false
+		// A feed over a row that already soft-wrapped is only the cursor
+		// stepping down over that wrap, not a new line; keep the join (#2878).
+		if l := t.scr.lines[t.cy]; !l.wrapped {
+			l.hardEnd = true
+		}
 		t.index()
 	case 'E':
 		t.pend = false
+		if l := t.scr.lines[t.cy]; !l.wrapped {
+			l.hardEnd = true
+		}
 		t.cx = 0
 		t.index()
 	case 'H':
@@ -375,7 +383,6 @@ func (t *Terminal) eraseDisplay(mode int) {
 
 func (t *Terminal) eraseLine2(l *line) {
 	t.eraseRange(l, 0, t.cols)
-	l.wrapped = false
 }
 
 func (t *Terminal) eraseLine(mode int) {

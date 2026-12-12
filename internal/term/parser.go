@@ -363,6 +363,14 @@ func (t *Terminal) control(b byte) {
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
 		t.pend = false
+		// A feed ends a line hard, so the row below starts a new line and a copy
+		// keeps the break. A row that already soft-wrapped, though, continues
+		// into the row below: a feed here only steps the cursor down over that
+		// wrap (a line editor recalling a command moves that way), and turning
+		// the wrap into a newline on copy is the bug in #2878.
+		if l := t.scr.lines[t.cy]; !l.wrapped {
+			l.hardEnd = true
+		}
 		t.index()
 		if t.modes.Newline {
 			t.cx = 0

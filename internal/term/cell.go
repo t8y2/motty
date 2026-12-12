@@ -89,6 +89,13 @@ type line struct {
 	version    uint32
 	used       int // one past the last column written since the line was recycled
 	wrapped    bool
+	// hardEnd records that a line feed (LF/VT/FF, IND, NEL) terminated this
+	// row, so the row below starts a new hard line and a copy must keep the
+	// newline between them even when this row fills the last column. It
+	// survives a redraw that rewrites the same row, but erasing the row clears
+	// it, so a redraw that turns the row into a soft wrap can rejoin it;
+	// recycling resets it too.
+	hardEnd bool
 }
 
 // Row is a read-only view of one visible row. Its slices are valid until the
