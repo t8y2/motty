@@ -245,8 +245,8 @@ func replaceDocumentAside(client transferRemote, staged, final string, atomicErr
 // preserveReplacementOwner gives the staged file the original's owner and
 // group before chmod and rename, when the server reports both identities.
 func preserveReplacementOwner(client transferRemote, staged string, original os.FileInfo) error {
-	wanted, ok := documentOwner(original)
-	if !ok {
+	wanted, confirmed := documentOwner(original)
+	if wanted == nil {
 		return nil
 	}
 	stagedInfo, exists, err := remoteLstat(client, staged)
@@ -256,12 +256,18 @@ func preserveReplacementOwner(client transferRemote, staged string, original os.
 	if !exists {
 		return fmt.Errorf("sftp: staged file disappeared: %s", staged)
 	}
-	current, ok := documentOwner(stagedInfo)
-	if !ok {
+	current, _ := documentOwner(stagedInfo)
+	if current == nil {
 		return nil
 	}
 	if current.UID == wanted.UID && current.GID == wanted.GID {
 		return nil
+	}
+	// pkg/sftp drops the UID/GID presence bit. Even LSTAT cannot prove
+	// that a pair of zeros means root:root. When the staged owner differs,
+	// keep the original rather than chown to an unconfirmed identity.
+	if !confirmed {
+		return fmt.Errorf("%w: the server did not confirm the original owner", errOwnerUnpreserved)
 	}
 	changer, ok := client.(interface {
 		Chown(string, uint32, uint32) error
@@ -275,13 +281,21 @@ func preserveReplacementOwner(client transferRemote, staged string, original os.
 	return nil
 }
 
-// documentOwner returns the numeric owner the server reported, if it did.
+// documentOwner keeps the raw IDs for comparison and reports separately
+// whether they identify a confirmed owner. An explicit UID/GID accessor
+// can report root:root, whereas pkg/sftp also decodes an absent pair as 0:0.
 func documentOwner(info os.FileInfo) (*sftp.FileStat, bool) {
+	if info == nil {
+		return nil, false
+	}
+	if ids, ok := info.(sftp.FileInfoUidGid); ok {
+		return &sftp.FileStat{UID: ids.Uid(), GID: ids.Gid()}, true
+	}
 	stat, ok := info.Sys().(*sftp.FileStat)
 	if !ok || stat == nil {
 		return nil, false
 	}
-	return stat, true
+	return stat, stat.UID != 0 || stat.GID != 0
 }
 
 // replaceDocumentInPlace truncates and rewrites the file itself. The revision is
