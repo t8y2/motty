@@ -8,10 +8,13 @@ import (
 )
 
 type parser struct {
-	kind     string
-	done     bool
-	usage    llm.Usage
-	streamed map[int]bool
+	kind  string
+	done  bool
+	usage llm.Usage
+	// streamed holds the text each block of the current message has streamed,
+	// by stream index. A snapshot lists only the blocks finished so far, so its
+	// positions do not match stream indexes; snapshot blocks are matched by text.
+	streamed map[int]string
 	text     bool
 	// piStreamed marks that the current Pi message already streamed its text,
 	// so the message_end snapshot is not appended a second time.
@@ -41,6 +44,9 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 	case "pi-cli":
 		relevant = header.Type == "message_start" || header.Type == "message_update" ||
 			header.Type == "message_end" || header.Type == "agent_settled"
+	case "cursor-cli":
+		relevant = header.Type == "assistant" || header.Type == "thinking" ||
+			header.Type == "tool_call" || header.Type == "result"
 	default:
 		return nil, errors.New("cli: unsupported_provider")
 	}
@@ -52,9 +58,18 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 		Subtype string `json:"subtype"`
 		IsError bool   `json:"is_error"`
 		Result  string `json:"result"`
-		Usage   struct {
+		// Cursor stamps each partial assistant message; the un-timestamped copy
+		// at the end repeats the whole response and is skipped to avoid doubling
+		// it. Text carries a Cursor thinking delta.
+		TimestampMs    *int   `json:"timestamp_ms"`
+		TimestampMsAlt *int   `json:"timestampMs"`
+		Text           string `json:"text"`
+		Usage          struct {
 			Input  int `json:"input_tokens"`
 			Output int `json:"output_tokens"`
+			// Cursor reports the same counts under camelCase names.
+			InputCamel  int `json:"inputTokens"`
+			OutputCamel int `json:"outputTokens"`
 			// Pi reports the same counts under its own names.
 			PiInput  int `json:"input"`
 			PiOutput int `json:"output"`
@@ -123,9 +138,9 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 			streamText := func(text string) {
 				if text != "" {
 					if p.streamed == nil {
-						p.streamed = make(map[int]bool)
+						p.streamed = make(map[int]string)
 					}
-					p.streamed[v.Event.Index] = true
+					p.streamed[v.Event.Index] += text
 					add(llm.EventText, text)
 				}
 			}
@@ -139,14 +154,24 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 				add(llm.EventReasoning, v.Event.Delta.Thinking)
 			}
 		case "assistant":
-			// Tool/thinking block starts must not reset text already streamed
-			// in the same message; only skip the matching snapshot blocks.
-			for index, block := range messageBlocks(v.Message.Content) {
-				if block.Type == "text" && !p.streamed[index] {
+			// Skip the snapshot blocks whose text already streamed; each match
+			// is used once so identical blocks still count separately.
+			for _, block := range messageBlocks(v.Message.Content) {
+				if block.Type != "text" {
+					continue
+				}
+				matched := false
+				for index, text := range p.streamed {
+					if text == block.Text {
+						delete(p.streamed, index)
+						matched = true
+						break
+					}
+				}
+				if !matched {
 					add(llm.EventText, block.Text)
 				}
 			}
-			p.streamed = nil
 		case "result":
 			if v.Subtype != "success" {
 				return nil, providerError(line)
@@ -215,6 +240,30 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 			}
 		case "agent_settled":
 			p.done = true
+		}
+	case "cursor-cli":
+		switch v.Type {
+		case "assistant":
+			// Only timestamped partials are deltas; the un-timestamped buffered
+			// message repeats the whole response.
+			if v.TimestampMs == nil && v.TimestampMsAlt == nil {
+				break
+			}
+			for _, block := range messageBlocks(v.Message.Content) {
+				if block.Type == "text" {
+					add(llm.EventText, block.Text)
+				}
+			}
+		case "thinking":
+			if v.Subtype == "delta" {
+				add(llm.EventReasoning, v.Text)
+			}
+		case "result":
+			if v.Subtype != "success" || v.IsError {
+				return nil, providerError(line)
+			}
+			p.done = true
+			p.usage = llm.Usage{InputTokens: v.Usage.InputCamel, OutputTokens: v.Usage.OutputCamel}
 		}
 	default:
 		return nil, errors.New("cli: unsupported_provider")

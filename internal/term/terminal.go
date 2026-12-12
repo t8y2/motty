@@ -189,15 +189,23 @@ type Terminal struct {
 	clockAt              int64              // clock() for the current Write, see clockNow
 	clockValid           bool
 
-	cx, cy   int
-	pend     bool // a character was written in the last column; wrap on the next
-	pen      pen
-	top, bot int // scroll region, inclusive
-	tabs     []bool
-	charsets [4]charset
-	gl       uint8
-	modes    Modes
-	cursor   CursorStyle
+	cx, cy int
+	pend   bool // a character was written in the last column; wrap on the next
+	// mainScreenCleared prevents repeated CSI 2J redraws from the same
+	// main-screen program from adding one copy of every frame to history.
+	mainScreenCleared bool
+	pen               pen
+	top, bot          int // scroll region, inclusive
+	tabs              []bool
+	charsets          [4]charset
+	gl                uint8
+	modes             Modes
+	// modifyOtherKeys is xterm's terminal-wide XTMODKEYS level (0, 1 or 2),
+	// set by CSI > 4 ; N m, disabled by CSI > 4 n and queried by CSI ? 4 m.
+	// Unlike kitty's per-screen stacks, xterm keeps one negotiated mode across
+	// main/alternate screen switches; ReclaimApplicationModes and resets clear it.
+	modifyOtherKeys uint8
+	cursor          CursorStyle
 	// defaultCursor is the shape the cursor takes until a program asks for its
 	// own with DECSCUSR; SetDefaultCursor sets it from the user's settings.
 	defaultCursor CursorStyle
@@ -229,11 +237,13 @@ type Terminal struct {
 	bellFn                   func()
 	cwdFn                    func(Cwd)
 	cwdReportFn              func(Cwd)
+	shellDirectoryFn         func(Cwd, string)
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
+	inputSawText             bool // printable non-space text was written at/after inputStart
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see
@@ -403,12 +413,18 @@ func (t *Terminal) ClearScreen() bool {
 	if t.onAlt {
 		return false
 	}
-	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && row == t.cy {
+	t.mainScreenCleared = false
+	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
+	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
+		if row != t.cy {
+			t.promptStart = 0
+			t.promptDrawing = false
+		}
 	} else {
 		t.promptActive, t.promptDrawing, t.promptWrote = false, false, false
 	}
-	if t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy {
+	if inputOnRow {
 		t.inputStart.Line = t.scrolled + 1
 	} else {
 		t.inputStartSet = false
@@ -418,7 +434,10 @@ func (t *Terminal) ClearScreen() bool {
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
 	for i := 1; i < len(lines); i++ {
-		t.eraseLine2(lines[i])
+		if t.images != nil {
+			t.images.dropLine(lines[i].id)
+		}
+		lines[i] = t.recycle(lines[i])
 	}
 	// What stays on the line above is gone, so it no longer continues it.
 	lines[0].wrapped = false
@@ -653,6 +672,7 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 // Reset restores the power-on state and clears the screen. History stays.
 func (t *Terminal) Reset() {
 	t.parser = parser{}
+	t.mainScreenCleared = false
 	t.kitty = nil
 	t.discardImageJobs()
 	if t.images != nil {
@@ -806,15 +826,33 @@ func (t *Terminal) pushScreenToHistory() {
 			last = y
 		}
 	}
-	for y := 0; y <= last; y++ {
+	if t.images != nil {
+		for _, placement := range t.images.placements {
+			row, ok := t.mainLineRow(placement.LineID)
+			if !ok {
+				continue
+			}
+			if bottom := row + t.imageSpanRows(placement) - 1; bottom >= 0 {
+				last = max(last, bottom)
+			}
+		}
+	}
+	screenPush := min(last, len(lines)-1)
+	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		lines[y] = t.recycle(l)
 	}
+	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
+		extra = min(extra, t.histMax)
+		for range extra {
+			t.pushHistory(t.allocLine())
+		}
+	}
 }
 
 // lineHasContent reports whether a row holds something a clear would destroy: a
-// character other than a space, a combining mark, or an image anchored to it.
+// character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
 	cells := l.cells
@@ -822,7 +860,7 @@ func (t *Terminal) lineHasContent(l *line) bool {
 		cells = cells[:t.cols]
 	}
 	for _, c := range cells {
-		if c.R != 0 && c.R != ' ' {
+		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
 	}

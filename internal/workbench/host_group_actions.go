@@ -31,6 +31,7 @@ const (
 )
 
 type hostGroupActions struct {
+	fromPanel  bool
 	open       bool
 	path       string
 	at         gfx.Point
@@ -46,7 +47,7 @@ type hostGroupActions struct {
 	// page declares the move/rename dialog's body, with view kept so a paint
 	// makes no new method value; slot is where the field is laid out.
 	page *ui.Page
-	view func(ui.C)
+	view func()
 	slot ui.Box
 	// input is the dialog's text field over the group editor, when the operation names a group.
 	input dialogField
@@ -98,6 +99,7 @@ func (state *State) createHostRootGroup(name string) bool {
 }
 
 func (state *State) openHostGroupActions(path string, at gfx.Point) {
+	state.groupActions.fromPanel = false
 	state.hostMenu.open = false
 	state.hostBlankMenu.open = false
 	state.hostGroupMenu, state.hostFilterMenu, state.importMenu = false, false, false
@@ -121,7 +123,7 @@ func (state *State) clickHostGroupActions(id gfx.ID) bool {
 	if index < len(a.rows) {
 		row = a.rows[index]
 	}
-	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + hostsToolbarHeight()}
+	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + hostsToolbarHeight(state.hostsBounds.Width)}
 	if row.Width > 0 {
 		at = gfx.Point{X: row.X + row.Width - 32, Y: row.Y + row.Height}
 	}
@@ -136,6 +138,10 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitGroupSelectDescendants:
+		if a.fromPanel {
+			state.selectHostsPanelGroup(a.path)
+		}
 	case hitGroupNewHost:
 		state.openHostDialog()
 		state.editor.group.Insert(a.path)
@@ -174,7 +180,7 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 	}
 }
 
-func (state *State) declareHostGroupActions(c ui.C) {
+func (state *State) declareHostGroupActions() {
 	a := &state.groupActions
 	if !a.open {
 		return
@@ -185,6 +191,14 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	}
 	m := state.messages.HostGroupActions
 	var rows menuRows
+	if a.fromPanel {
+		rows.add(components.ContextMenuItem{
+			ID:       hitGroupSelectDescendants,
+			Label:    state.messages.HostsPanel.SelectDescendants,
+			Disabled: !state.hostsPanelGroupHasMatches(a.path),
+		})
+		rows.separate()
+	}
 	rows.add(components.ContextMenuItem{ID: hitGroupNewHost, Label: state.messages.NewHost, Icon: lucideIcons[iconPlus]})
 	rows.add(components.ContextMenuItem{ID: hitGroupNewChild, Label: m.NewChild, Icon: lucideIcons[iconFolderOpen]})
 	rows.add(components.ContextMenuItem{ID: hitGroupPaste, Label: state.messages.PasteHost, Icon: lucideIcons[iconCopy], Disabled: len(state.hostClipboard) == 0})
@@ -200,7 +214,7 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitGroupDown, Label: m.MoveDown, Icon: lucideIcons[iconChevronDown], Disabled: state.hostGroupOrderNeighbor(a.path, 1) < 0})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitGroupDelete, Label: m.Delete, Icon: lucideIcons[iconTrash], Disabled: a.path == "", Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
+	state.declareRowsMenu(&a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
 }
 
 func (state *State) hostGroupRowEvents(canvas *gfx.Canvas, id gfx.ID, index int, bounds gfx.Rect) {

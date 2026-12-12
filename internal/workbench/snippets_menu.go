@@ -3,28 +3,29 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 var (
 	hitSnippetMenuDismiss   = tree.ID(snippetsHits, "snippet-menu-dismiss")
 	hitSnippetMenuSend      = tree.ID(snippetsHits, "snippet-menu-send")
 	hitSnippetMenuEdit      = tree.ID(snippetsHits, "snippet-menu-edit")
-	hitSnippetMenuMoveGroup = tree.ID(snippetsHits, "snippet-menu-move-group")
+	hitSnippetMenuCopy      = tree.ID(snippetsHits, "snippet-menu-copy")
 	hitSnippetMenuDelete    = tree.ID(snippetsHits, "snippet-menu-delete")
 	hitSnippetMenuUp        = tree.ID(snippetsHits, "snippet-menu-up")
 	hitSnippetMenuDown      = tree.ID(snippetsHits, "snippet-menu-down")
+	hitSnippetMenuMoveGroup = tree.ID(snippetsHits, "snippet-menu-move-group")
 )
 
 // snippetMenu is the right-click menu of a row of the Snippets page: which
 // snippet, and where it was asked for. Closed, it costs nothing.
 type snippetMenu struct {
-	open    bool
-	pick    bool // lists the terminals to send to, instead of the row's actions
-	fromBar bool // opened from a chip of the command bar, not from the page
-	index   int
-	name    string // the snippet the menu was opened on, to notice a rebuilt list
-	at      gfx.Point
+	open       bool
+	pick       bool // lists the terminals to send to, instead of the row's actions
+	fromPicker bool
+	fromBar    bool // opened from a chip of the command bar, not from the page
+	index      int
+	name       string // the snippet the menu was opened on, to notice a rebuilt list
+	at         gfx.Point
 }
 
 // openSnippetMenuOn is called while painting a snippet row: when this paint is the
@@ -52,15 +53,17 @@ func (state *State) openSnippetBarMenuOn(canvas *gfx.Canvas, id gfx.ID, index in
 	canvas.Consume()
 }
 
-func (state *State) declareSnippetMenu(c ui.C) {
-	state.declareSnippetFolderMenu(c)
-	state.declareSnippetBlankMenu(c)
+func (state *State) declareSnippetMenu() {
+	state.declareSnippetFolderMenu()
+	state.declareSnippetBlankMenu()
 	menu := &state.snippetMenu
 	if !menu.open {
 		return
 	}
-	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].Name != menu.name || state.modal != modalNone ||
-		(!menu.fromBar && state.activeSection != sectionSnippets) ||
+	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
+	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].Name != menu.name ||
+		(menu.fromPicker && !picker) || (!menu.fromPicker && state.modal != modalNone) ||
+		(!menu.fromBar && !menu.fromPicker && state.activeSection != sectionSnippets) ||
 		(menu.fromBar && (!state.terminalPage() || !state.commands.shown || !state.commandsBarAvailable())) {
 		menu.open = false
 		return
@@ -69,9 +72,10 @@ func (state *State) declareSnippetMenu(c ui.C) {
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	if menu.pick {
+		entry := state.snippets.list[menu.index]
 		for i := range state.sessions {
 			session := &state.sessions[i]
-			if session.term == nil {
+			if session.term == nil || !snippetAppliesTo(entry, session) {
 				continue
 			}
 			current := ""
@@ -83,25 +87,35 @@ func (state *State) declareSnippetMenu(c ui.C) {
 	} else {
 		state.snippetActionRows(&rows, !menu.fromBar)
 	}
-	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetMenuDismiss, &rows, state.chooseSnippetMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitSnippetMenuDismiss, &rows, state.chooseSnippetMenu)
 }
 
-// snippetActionRows is what a snippet row's menu offers. Moving reorders by the
-// Snippets page's own filter and sort, so from the command bar only the actions
-// that make sense without the page are offered.
+// snippetActionRows 根据来源提供操作；选择器按自身可见顺序移动，
+// 设置页沿用其筛选规则，命令栏不提供排序操作。
 func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	m := state.messages.Tools
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
-	rows.add(components.ContextMenuItem{ID: hitSnippetMenuSend, Label: m.SnippetSend, Icon: icon(iconPlay)})
+	if !state.snippetMenu.fromPicker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuSend, Label: m.SnippetSend, Icon: icon(iconPlay)})
+	}
+	neighbor := state.snippetNeighbor
+	if state.snippetMenu.fromPicker {
+		neighbor = state.snippetPickerNeighbor
+	}
 	if moves {
 		rows.separate()
-		rows.add(components.ContextMenuItem{ID: hitSnippetMenuMoveGroup, Label: m.SnippetMoveToGroup, Icon: icon(iconFolderOpen)})
-		rows.add(components.ContextMenuItem{ID: hitSnippetMenuUp, Label: m.SnippetMoveUp, Icon: icon(iconArrowUp), Disabled: state.snippetNeighbor(state.snippetMenu.index, -1) < 0})
-		rows.add(components.ContextMenuItem{ID: hitSnippetMenuDown, Label: m.SnippetMoveDown, Icon: icon(iconChevronDown), Disabled: state.snippetNeighbor(state.snippetMenu.index, 1) < 0})
+		if !state.snippetMenu.fromPicker {
+			rows.add(components.ContextMenuItem{ID: hitSnippetMenuMoveGroup, Label: m.SnippetMoveToGroup, Icon: icon(iconFolderOpen)})
+		}
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuUp, Label: m.SnippetMoveUp, Icon: icon(iconArrowUp), Disabled: neighbor(state.snippetMenu.index, -1) < 0})
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuDown, Label: m.SnippetMoveDown, Icon: icon(iconChevronDown), Disabled: neighbor(state.snippetMenu.index, 1) < 0})
 	}
 	rows.separate()
-	if !moves {
+	if !moves || state.snippetMenu.fromPicker {
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuEdit, Label: m.SnippetEdit, Icon: icon(iconPencil)})
+	}
+	if state.snippetMenu.fromPicker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuCopy, Label: m.SnippetCopyContent, Icon: icon(iconCopy)})
 	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetMenuDelete, Label: m.SnippetDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 }
@@ -126,14 +140,32 @@ func (state *State) chooseSnippetMenu(id gfx.ID) {
 			state.sendSnippetFromPage(index, menu.at)
 		}
 	case hitSnippetMenuEdit:
+		if menu.fromPicker {
+			state.closeCommandPalette()
+		}
 		state.focusInlineSnippet(index)
+	case hitSnippetMenuCopy:
+		if index >= 0 && index < len(state.snippets.list) && state.options.SetClipboardText != nil {
+			if err := state.options.SetClipboardText(state.snippets.list[index].Command); err != nil {
+				state.showActionFailure(state.messages.Tools.SnippetCopyContent, err, state.messages.ActionFeedback.ClipboardFailed)
+			}
+		}
 	case hitSnippetMenuMoveGroup:
 		state.openSnippetMoveGroup(index)
 	case hitSnippetMenuUp:
-		state.moveSnippet(index, -1)
+		if menu.fromPicker {
+			state.moveSnippetPicker(index, -1)
+		} else {
+			state.moveSnippet(index, -1)
+		}
 	case hitSnippetMenuDown:
-		state.moveSnippet(index, 1)
+		if menu.fromPicker {
+			state.moveSnippetPicker(index, 1)
+		} else {
+			state.moveSnippet(index, 1)
+		}
 	case hitSnippetMenuDelete:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetDelete(index)
 	}
 }

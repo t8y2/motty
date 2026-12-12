@@ -21,19 +21,20 @@ const (
 // the strip as the place the window is dragged from. Every standalone content
 // window uses it, so all of them are titled, moved and kept clear of the
 // platform's window buttons alike.
-func declareWindowTitlebar(c ui.C, pal *palette, title, subtitle string) {
-	leading, trailing := c.TitlebarInsets()
-	fontSize := c.Theme().Metrics.FontSizeS
-	ui.Row(c).Height(TitlebarHeight).Shrink(0).
+func declareWindowTitlebar(pal *palette, title, subtitle string) {
+	leading, trailing := ui.TitlebarInsets()
+	fontSize := ui.PageTheme().Metrics.FontSizeS
+	ui.Row().Height(standaloneTitlebarHeight-1).Shrink(0).Background(pal.shell).
 		PadSides(0, trailing+titlebarTextPad, 0, leading+titlebarTextPad).
 		Items(ui.Center).MovesWindow().Children(func() {
-		ui.Text(c, title).FontSize(fontSize).Weight(gfx.WeightMedium).Color(pal.text).
+		ui.Text(title).FontSize(fontSize).Weight(gfx.WeightMedium).Color(pal.text).
 			Ellipsis().Shrink(1)
 		if subtitle != "" {
-			ui.Text(c, subtitle).FontSize(fontSize).Color(pal.muted).
+			ui.Text(subtitle).FontSize(fontSize).Color(pal.muted).
 				MarginLeft(titlebarGap).Ellipsis().Grow(1)
 		}
 	})
+	ui.Divider().Height(1).FillWidth().Background(pal.line)
 }
 
 // windowClearColor is the color a custom-titlebar window is cleared with: the

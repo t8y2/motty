@@ -33,8 +33,8 @@ type proxySectionUI struct {
 // declareProxiesWorkspace declares the proxies page in the workbench page: its
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
-func (state *State) declareProxiesWorkspace(c ui.C) {
-	canvas := c.Canvas()
+func (state *State) declareProxiesWorkspace() {
+	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	checkedCount := state.proxyCheckedCount()
 
@@ -98,53 +98,52 @@ func (state *State) declareProxiesWorkspace(c ui.C) {
 		cardOver = state.paintProxyCards
 	}
 	view.draw, view.cardOver = draw, cardOver
-	body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
 		// Keep the header aligned with the forwards/snippets pages (top-aligned
 		// buttons, same footer band) so switching tabs does not shift content.
-		ui.Row(c).MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
-				ui.Text(c, messages.ProxyTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
+		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
+			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
+				ui.Text(messages.ProxyTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
 				desc := messages.ProxyDescription
 				if checkedCount > 0 {
 					desc = fmt.Sprintf(messages.ProxyBatchSelectedCountFmt, checkedCount)
 				}
-				state.declareCatalogDescription(c, desc)
+				state.declareCatalogDescription(desc)
 			})
 
 			if checkedCount > 0 {
 				batchDelLabel := fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, checkedCount)
-				view.batchClear = state.declareButtonSized(c, hitProxyBatchClearSel, messages.ProxyBatchClearSelection, batchClearIcon, false, false, true, toolbarFont, condensed).Size(batchClearWidth, toolbarHeight)
-				view.batchStop = state.declareButtonSized(c, hitProxyBatchStopAll, messages.ProxyBatchStopAll, batchStopIcon, false, false, true, toolbarFont, condensed).Size(batchStopWidth, toolbarHeight)
-				view.batchStart = state.declareButtonSized(c, hitProxyBatchStartAll, messages.ProxyBatchStartAll, batchStartIcon, false, false, true, toolbarFont, condensed).Size(batchStartWidth, toolbarHeight)
-				view.batchDelete = state.declareButtonSized(c, hitProxyBatchDelete, batchDelLabel, batchDeleteIcon, true, true, true, toolbarFont, condensed).Size(batchDeleteWidth, toolbarHeight)
+				view.batchClear = state.declareButtonSized(hitProxyBatchClearSel, messages.ProxyBatchClearSelection, batchClearIcon, false, false, true, toolbarFont, condensed).Size(batchClearWidth, toolbarHeight)
+				view.batchStop = state.declareButtonSized(hitProxyBatchStopAll, messages.ProxyBatchStopAll, batchStopIcon, false, false, true, toolbarFont, condensed).Size(batchStopWidth, toolbarHeight)
+				view.batchStart = state.declareButtonSized(hitProxyBatchStartAll, messages.ProxyBatchStartAll, batchStartIcon, false, false, true, toolbarFont, condensed).Size(batchStartWidth, toolbarHeight)
+				view.batchDelete = state.declareButtonSized(hitProxyBatchDelete, batchDelLabel, batchDeleteIcon, true, true, true, toolbarFont, condensed).Size(batchDeleteWidth, toolbarHeight)
 			} else {
 				if hub, ok := state.selectedBastionHub(); ok && len(hub.Routes) > 0 {
-					view.hubToggle = state.declareButtonSized(c, hitProxyBatchToggleAll, messages.ProxyHubToggleAll, hubToggleIcon, false, false, true, toolbarFont, condensed).Size(hubToggleWidth, toolbarHeight)
-					view.hubUnbind = state.declareButtonSized(c, hitProxyBatchRemove, messages.ProxyHubUnbindAll, hubUnbindIcon, false, true, true, toolbarFont, condensed).Size(hubUnbindWidth, toolbarHeight)
+					view.hubToggle = state.declareButtonSized(hitProxyBatchToggleAll, messages.ProxyHubToggleAll, hubToggleIcon, false, false, true, toolbarFont, condensed).Size(hubToggleWidth, toolbarHeight)
+					view.hubUnbind = state.declareButtonSized(hitProxyBatchRemove, messages.ProxyHubUnbindAll, hubUnbindIcon, false, true, true, toolbarFont, condensed).Size(hubUnbindWidth, toolbarHeight)
 				}
-				view.batchAdd = state.declareButtonSized(c, hitProxyBatchAdd, messages.ProxyBatchAssociate, batchAddIcon, false, false, true, toolbarFont, condensed).Size(batchAddWidth, toolbarHeight)
-				view.add = state.declareButtonSized(c, hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+				view.batchAdd = state.declareButtonSized(hitProxyBatchAdd, messages.ProxyBatchAssociate, batchAddIcon, false, false, true, toolbarFont, condensed).Size(batchAddWidth, toolbarHeight)
+				view.add = state.declareButtonSized(hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
 			}
 		})
 
 		if len(state.proxies) == 0 {
-			view.empty = state.reserveEmptyPage(c, bounds, messages.ProxyEmpty, messages.ProxyEmptySub, messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, messages.ProxyEmptySub, messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
 		} else {
-			// 中枢切换分段控制器 Tab 栏（Segmented Control 质感）
+			// 中枢切换：可换行的 chip/badge 行，视觉沿用主机分组筛选的 chip，
+			// 窗口不够宽时自动换行，避免把靠后的中枢挤出右缘。
 			hubs := state.bastionHubs
 			if len(hubs) > 0 {
-				ui.Row(c).Height(40).PadSides(4, 4, 4, 4).Gap(4).MarginSides(0, 0, 10, 0).Items(ui.Center).
-					Background(pal.surfaceSoft).Radius(radius.control).Children(func() {
+				ui.Flow().Gap(6).LineGap(6).MarginSides(0, 0, 10, 0).Items(ui.Center).Children(func() {
 					// 全部路由
 					allSelected := state.selectedBastionJumpID == 0
-					allLabel := messages.HostFilterAll
-					state.declareSegmentedHubTab(c, hitProxyHubTabList.At(0), allLabel, state.bastionAllCountText, allSelected, false, 0)
+					state.declareProxyHubChip(hitProxyHubTabList.At(0), messages.HostFilterAll, state.bastionAllCountText, allSelected, false, 0)
 
 					for idx := range hubs {
 						hub := &hubs[idx]
 						isSelected := state.selectedBastionJumpID == hub.JumpHost.ID
-						state.declareSegmentedHubTab(c, hitProxyHubTabList.At(idx+1), hub.JumpHost.Label, hub.CountLabel, isSelected, true, hub.Active)
+						state.declareProxyHubChip(hitProxyHubTabList.At(idx+1), hub.JumpHost.Label, hub.CountLabel, isSelected, true, hub.Active)
 					}
 				})
 			}
@@ -191,34 +190,34 @@ func (state *State) declareProxiesWorkspace(c ui.C) {
 			// 50 footer.
 			listHeight := bounds.Height - 141 - 52
 			if len(hubs) > 0 {
-				listHeight -= 50
+				listHeight -= state.proxyHubChipStripHeight(canvas, bounds.Width-36, hubs)
 			}
 			overflow := float32(count)*52 > listHeight
 			theme := state.Theme()
 			headerPad := theme.Metrics.GapItem
 			totalVis, checkedVis := state.proxyVisibleStats()
 			allChecked := totalVis > 0 && totalVis == checkedVis
-			listColumn := ui.Column(c).Grow(1).Shrink(1).MinHeight(0)
+			listColumn := ui.Column().Grow(1).Shrink(1).MinHeight(0)
 			listColumn.Children(func() {
-				header := ui.Row(c).Height(52).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
+				header := ui.Row().Height(52).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 				if overflow {
 					header = header.PadSides(0, catalogBarGutter, 0, 0)
 				}
 				header.Children(func() {
-					ui.Row(c).Width(state.proxyColumns[0].Width).Height(52).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Checkbox(c, state.pageFlag(allChecked), "").Hit(hitProxyCheckAll, messages.MenuSelectAll)
+					ui.Row().Width(state.proxyColumns[0].Width).Height(52).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Checkbox(state.pageFlag(allChecked), "").Hit(hitProxyCheckAll, messages.MenuSelectAll)
 					})
 					for column := 1; column < len(state.proxyColumns)-1; column++ {
 						width := state.proxyColumns[column].Width
 						if width <= 0 {
 							break
 						}
-						ui.Text(c, state.proxyHeadings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0).Ellipsis()
+						ui.Text(state.proxyHeadings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0).Ellipsis()
 					}
-					ui.Slot(c).Grow(1)
-					ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+					ui.Slot().Grow(1)
+					ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 				})
-				list := ui.List(c, &state.proxyList, count, state.proxyRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+				list := ui.List(&state.proxyList, count, state.proxyRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 				if overflow {
 					list = list.PadSides(0, catalogBarGutter, 0, 0)
 				}
@@ -231,47 +230,95 @@ func (state *State) declareProxiesWorkspace(c ui.C) {
 			})
 			view.listBox = listColumn
 		}
-		ui.Divider(c).Background(pal.line)
-		ui.Row(c).Height(50).PadSides(8, 0, 20, 0).Items(ui.Center).Children(func() {
-			ui.Text(c, state.proxyCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint)
+		ui.Divider().Background(pal.line)
+		ui.Row().Height(50).PadSides(8, 0, 20, 0).Items(ui.Center).Children(func() {
+			ui.Text(state.proxyCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint)
 		})
 	})
 	body.Clip().DrawOver(view.draw)
 }
 
-func (state *State) declareSegmentedHubTab(c ui.C, id gfx.ID, label, countLabel string, selected bool, isHub bool, active int) ui.Box {
+// declareProxyHubChip declares one hub filter chip: a pill carrying the hub's
+// health dot, its label and its route count, filled while it is the choice. The
+// chips wrap onto more lines, so every hub stays reachable in a narrow window.
+func (state *State) declareProxyHubChip(id gfx.ID, label, countLabel string, selected bool, isHub bool, active int) ui.Box {
 	pal := state.pal
 	foreground := pal.muted
 	var fill gfx.Color
 	if selected {
 		fill, foreground = pal.surfaceHot, pal.text
 	}
-	tabBox := ui.ButtonBase(c, label).Height(32).Radius(radius.control-2).Shrink(0).PadSides(0, 12, 0, 12).Gap(6).Items(ui.Center).
+	chip := ui.ButtonBase(label).Radius(999).Height(hostHeaderRowHeight).Shrink(0).PadSides(0, 12, 0, 12).Gap(6).Items(ui.Center).
 		Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected}).
 		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !selected {
-		tabBox = tabBox.Hover(ui.Look{}.Background(pal.surface.WithAlpha(0.5))).
+		chip = chip.Hover(ui.Look{}.Background(pal.surfaceSoft)).
 			Pressed(ui.Look{}.Background(pal.surfaceHot))
 	}
-	tabBox.Children(func() {
+	chip.Children(func() {
 		// 跳板机健康状态微圆点
 		if isHub {
 			dotColor := pal.accent
 			if active == 0 {
 				dotColor = pal.muted
 			}
-			ui.Slot(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+			ui.Slot().Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
 		}
-		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground)
 
 		// 数量小胶囊
-		ui.Row(c).Height(18).PadSides(0, 6, 0, 6).Items(ui.Center).
+		ui.Row().Height(18).PadSides(0, 6, 0, 6).Items(ui.Center).
 			Background(pal.workspace.WithAlpha(0.4)).Radius(999).Children(func() {
-			ui.Text(c, countLabel).FontSize(metrics.FontSizeS).Color(pal.muted)
+			ui.Text(countLabel).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
 	})
-	return tabBox
+	return chip
+}
+
+// proxyHubChipStripHeight is the vertical room the wrapping hub chip row takes:
+// its lines and the gap between them, plus the margin under the row. The lines
+// are counted the way ui.Flow breaks them, each chip's measured width placed
+// left to right and wrapped when the next would pass the width the row has.
+func (state *State) proxyHubChipStripHeight(canvas *gfx.Canvas, avail float32, hubs []bastionHub) float32 {
+	const (
+		chipHeight = float32(hostHeaderRowHeight)
+		gap        = float32(6)
+		bottom     = float32(10)
+	)
+	lines, used := 1, float32(0)
+	place := func(width float32) {
+		if used > 0 && used+gap+width > avail {
+			lines++
+			used = 0
+		}
+		if used > 0 {
+			used += gap
+		}
+		used += width
+	}
+	place(state.proxyHubChipWidth(canvas, state.messages.HostFilterAll, state.bastionAllCountText, false))
+	for index := range hubs {
+		place(state.proxyHubChipWidth(canvas, hubs[index].JumpHost.Label, hubs[index].CountLabel, true))
+	}
+	return float32(lines)*chipHeight + float32(lines-1)*gap + bottom
+}
+
+// proxyHubChipWidth is the width a hub chip measures to: its own padding, the
+// health dot and the gaps around the label, and the count pill.
+func (state *State) proxyHubChipWidth(canvas *gfx.Canvas, label, count string, isHub bool) float32 {
+	const (
+		pad     = float32(12)
+		gap     = float32(6)
+		dot     = float32(6)
+		pillPad = float32(6)
+	)
+	width := 2*pad + canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) +
+		gap + 2*pillPad + canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightRegular)
+	if isHub {
+		width += dot + gap
+	}
+	return width
 }
 
 // declareProxyRow declares one route row of the page list: its selection box,
@@ -282,28 +329,28 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 	if !ok {
 		return
 	}
-	c := row.C
+
 	theme, pal, messages := state.Theme(), state.pal, state.messages
 	const height = float32(52)
 	// The route table never painted a row fill: selection and the pointer show in
 	// the details pane beside it, not on the row itself.
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	element.Children(func() {
-		ui.Row(c).Width(state.proxyColumns[0].Width).Height(height).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
+		ui.Row().Width(state.proxyColumns[0].Width).Height(height).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
 			checked := state.proxyChecked != nil && state.proxyChecked[route.ID]
-			ui.Checkbox(c, state.pageFlag(checked), "").Label(route.label).Hit(hitProxyRowCheckList.At(int(route.ID)), route.label)
+			ui.Checkbox(state.pageFlag(checked), "").Label(route.label).Hit(hitProxyRowCheckList.At(int(route.ID)), route.label)
 		})
 		for column := 1; column < 3; column++ {
 			width := state.proxyColumns[column].Width
 			if width <= 0 {
 				break
 			}
-			ui.Text(c, route.cells[column-1]).PadX(theme.Metrics.GapItem).Width(width).Shrink(0).Ellipsis()
+			ui.Text(route.cells[column-1]).PadX(theme.Metrics.GapItem).Width(width).Shrink(0).Ellipsis()
 		}
-		ui.Row(c).Width(state.proxyColumns[3].Width).Height(height).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Width(state.proxyColumns[3].Width).Height(height).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			// The page dresses its switches differently from these rows' old
 			// hand-painted switch: this one keeps the components' own look.
-			ui.Switch(c, state.pageFlag(!route.Stopped), "").Label(route.label).Small().Size(24, 14).
+			ui.Switch(state.pageFlag(!route.Stopped), "").Label(route.label).Small().Size(24, 14).
 				SwitchRecipe(components.SwitchRecipe).
 				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0).
 				Hit(hitProxyRowSwitchList.At(int(route.ID)), route.label)
@@ -311,13 +358,13 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 			if route.Stopped {
 				statusText, statusColor = messages.ProxyStopped, pal.muted
 			}
-			ui.Text(c, statusText).FontSize(metrics.FontSizeS).Color(statusColor).LineHeight(16).
+			ui.Text(statusText).FontSize(metrics.FontSizeS).Color(statusColor).LineHeight(16).
 				Grow(1).MarginSides(0, 4, 0, 0).Ellipsis()
 		})
-		ui.Slot(c).Width(state.proxyColumns[4].Width).Height(height).Shrink(0)
-		ui.Row(c).Grow(1).Height(height).Justify(ui.End).Items(ui.Center).Gap(6).PadSides(0, 8, 0, 0).Children(func() {
-			state.declareProxyRowAction(c, hitProxyRowEditList.At(int(route.ID)), iconPencil, messages.ProxyActionEdit, false)
-			state.declareProxyRowAction(c, hitProxyRowDeleteList.At(int(route.ID)), iconTrash, messages.ProxyActionDelete, true)
+		ui.Slot().Width(state.proxyColumns[4].Width).Height(height).Shrink(0)
+		ui.Row().Grow(1).Height(height).Justify(ui.End).Items(ui.Center).Gap(6).PadSides(0, 8, 0, 0).Children(func() {
+			state.declareProxyRowAction(hitProxyRowEditList.At(int(route.ID)), iconPencil, messages.ProxyActionEdit, false)
+			state.declareProxyRowAction(hitProxyRowDeleteList.At(int(route.ID)), iconTrash, messages.ProxyActionDelete, true)
 		})
 	})
 	element.Hit(hitProxyRowList.At(row.Index), route.cells[0])
@@ -325,14 +372,14 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 
 // declareProxyRowAction declares a row's pencil or bin button, keeping the
 // wash the hand-painted one showed while the pointer was on it.
-func (state *State) declareProxyRowAction(c ui.C, id gfx.ID, icon uint8, hint string, danger bool) {
+func (state *State) declareProxyRowAction(id gfx.ID, icon uint8, hint string, danger bool) {
 	pal := state.pal
 	hovered := false
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		hovered = canvas.Hovered() == id
 	}
 	foreground := pal.muted
-	button := ui.ButtonBase(c, hint).Size(24, 24).Radius(radius.control).Shrink(0).
+	button := ui.ButtonBase(hint).Size(24, 24).Radius(radius.control).Shrink(0).
 		HitWith(id, hint, gfx.HitOptions{Role: gfx.RoleButton})
 	if hovered {
 		if danger {
@@ -344,7 +391,7 @@ func (state *State) declareProxyRowAction(c ui.C, id gfx.ID, icon uint8, hint st
 		}
 	}
 	button.Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Size(16, 16).Color(foreground)
+		ui.Icon(lucideIcons[icon]).Size(16, 16).Color(foreground)
 	})
 }
 
@@ -419,7 +466,7 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 
 // declareProxyDialog declares the route editor as a dialog of the workbench
 // page.
-func (state *State) declareProxyDialog(c ui.C) {
+func (state *State) declareProxyDialog() {
 	messages := state.messages
 	dialogTitle := messages.ProxyDialogTitle
 	submitLabel := messages.ProxyCreate
@@ -427,74 +474,83 @@ func (state *State) declareProxyDialog(c ui.C) {
 		dialogTitle = messages.ProxyEditDialogTitle
 		submitLabel = messages.ProxyRouteSave
 	}
-	bodyHeight := withError(state.proxyDialogBodyHeight(c.Theme()), state.proxyDialogError)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 500, "", bodyHeight)
+	bodyHeight := withError(state.proxyDialogBodyHeight(ui.PageTheme()), state.proxyDialogError)
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 500, "", bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: dialogTitle, Width: 500, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitProxyDialogClose,
 	})
-	dialog.Body(func() { state.declareProxyDialogBody(c) })
+	dialog.Body(func() { state.declareProxyDialogBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
+		if state.proxyEditor.editing && state.proxyEditor.fromHostForm {
+			if dialogButton(messages.Tools.HostJumpClear, components.ButtonDestructive, false).Clicked() {
+				ui.After(func() { state.openProxyDeleteConfirm(state.proxyEditor.routeID, true) })
+			}
 		}
-		if dialogButton(c, submitLabel, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickProxyDialog(hitProxyDialogSubmit) })
+		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
+		}
+		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickProxyDialog(hitProxyDialogSubmit) })
 		}
 	})
 }
 
 // declareProxyDialogBody lays out the route dialog: the target and jump hosts,
 // the shell-relay box and, when it is on, the relay command and its note.
-func (state *State) declareProxyDialogBody(c ui.C) {
+func (state *State) declareProxyDialogBody() {
 	editor, messages := &state.proxyEditor, state.messages
 	viaShell := editor.viaShell
 	b := &editor.dialogBody
 	*b = proxyDialogBody{}
-	rowHeight := dialogRowHeight(c.Theme())
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	rowHeight := dialogRowHeight(ui.PageTheme())
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
-		ui.FormField(c, &editor.targetRow, messages.ProxyFieldTarget).Height(rowHeight).Children(func() {
-			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				chooser := ui.Combobox(c, &editor.targetChoice, state.proxyTargetChoices(), state.hostPickerName, messages.ProxyFieldTarget).
+		ui.FormField(&editor.targetRow, messages.ProxyFieldTarget).Height(rowHeight).Children(func() {
+			ui.Row().Fill().Items(ui.Center).Gap(8).Children(func() {
+				choices := state.proxyTargetChoices()
+				chooser := ui.Combobox(&editor.targetChoice, choices, state.hostPickerName, messages.ProxyFieldTarget).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
 				if editor.focusTarget {
 					chooser.AutoFocus()
 					editor.focusTarget = false
 				}
-				state.declareProxyNewHostButton(c, hitProxyDialogNewTarget)
+				state.declareProxyNewHostButton(hitProxyDialogNewTarget)
 			})
 		})
 		if editor.targetChoice != editor.targetID {
 			state.applyProxyTargetChoice(editor.targetChoice)
 			editor.targetChoice = editor.targetID
 		}
-		ui.FormField(c, &editor.jumpRow, messages.ProxyFieldJump).Height(rowHeight).Children(func() {
-			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				ui.Combobox(c, &editor.jumpChoice, state.proxyJumpChoices(), state.hostPickerName, messages.ProxyFieldJump).
+		ui.FormField(&editor.jumpRow, messages.ProxyFieldJump).Height(rowHeight).Children(func() {
+			ui.Row().Fill().Items(ui.Center).Gap(8).Children(func() {
+				choices := state.proxyJumpChoices()
+				ui.Combobox(&editor.jumpChoice, choices, state.hostPickerName, messages.ProxyFieldJump).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
-				state.declareProxyNewHostButton(c, hitProxyDialogNewJump)
+				state.declareProxyNewHostButton(hitProxyDialogNewJump)
 			})
 		})
 		if editor.jumpChoice != editor.jumpID {
 			state.applyProxyJumpChoice(editor.jumpChoice)
 			editor.jumpChoice = editor.jumpID
 		}
-		_, b.viaHelp = state.declareDialogCheckHelp(c, hitProxyDialogViaShell, messages.ProxyFieldViaShell, state.proxyEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
+		_, b.viaHelp = state.declareDialogCheckHelp(hitProxyDialogViaShell, messages.ProxyFieldViaShell, state.proxyEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
 		if viaShell {
 			if !editor.relayBound {
 				editor.relayText.Bind(&editor.relay)
 				editor.relayBound = true
 			}
-			ui.FormField(c, &editor.relayRow, messages.ProxyFieldRelay).FillWidth().Height(rowHeight).Children(func() {
-				ui.TextField(c, &editor.relayText, messages.ProxyFieldRelay, messages.ProxyRelayPlaceholder, ui.WithID(hitProxyDialogRelay))
+			ui.FormField(&editor.relayRow, messages.ProxyFieldRelay).FillWidth().Height(rowHeight).Children(func() {
+				ui.TextField(&editor.relayText, messages.ProxyFieldRelay, messages.ProxyRelayPlaceholder, ui.WithID(hitProxyDialogRelay))
 			})
-			ui.Paragraph(c, state.proxyRelayNote(), 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).MarginSides(0, 6, 0, 6)
+			ui.Paragraph(state.proxyRelayNote(), 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).MarginSides(0, 6, 0, 6)
 		}
 		if state.proxyDialogError != "" {
-			ui.Text(c, state.proxyDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
+			ui.Text(state.proxyDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
 		}
 	})
 	column.DrawOver(func(d *ui.DrawContext) { state.paintProxyDialogFields(d.Canvas) })
@@ -503,12 +559,12 @@ func (state *State) declareProxyDialogBody(c ui.C) {
 // declareProxyNewHostButton is the button beside a host combobox that creates
 // the host in place. A dialog opened from a host form has no room to nest
 // another form over the one it came from, so there it offers only saved hosts.
-func (state *State) declareProxyNewHostButton(c ui.C, hit gfx.ID) {
+func (state *State) declareProxyNewHostButton(hit gfx.ID) {
 	if state.proxyEditor.fromHostForm {
 		return
 	}
 	label := state.messages.NewHost
-	ui.Button(c, label).Outline().Shrink(0).Hit(hit, label)
+	ui.Button(label).Outline().Shrink(0).Hit(hit, label)
 }
 
 // paintProxyDialogFields paints the route editor's help icon into the slot the
@@ -539,31 +595,30 @@ func (state *State) proxyRelayNote() string {
 }
 
 // declareProxyDeleteConfirmDialog 声明单条跳板路由删除确认弹窗
-func (state *State) declareProxyDeleteConfirmDialog(c ui.C) {
+func (state *State) declareProxyDeleteConfirmDialog() {
 	route, ok := state.proxyByID(state.proxyPendingDeleteID)
 	if !ok {
-		state.modal = modalNone
+		state.closeProxyDeleteConfirm(true)
 		return
 	}
 	messages := state.messages
 	desc := fmt.Sprintf(messages.ProxyDeleteConfirmPromptFmt, route.label)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, desc, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, desc, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.ProxyDeleteConfirmTitle, Description: desc,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitProxyDeleteConfirmClose, InitialFocusID: hitProxyDeleteConfirmCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitProxyDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitProxyDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitProxyDeleteConfirmSubmit, Label: messages.ProxyActionDelete, Variant: components.ButtonDestructive},
 		)
 	})
 }
 
 // declareProxyBatchDeleteConfirmDialog 声明批量删除跳板路由确认弹窗
-func (state *State) declareProxyBatchDeleteConfirmDialog(c ui.C) {
+func (state *State) declareProxyBatchDeleteConfirmDialog() {
 	count := state.proxyCheckedCount()
 	if count == 0 {
 		state.modal = modalNone
@@ -571,16 +626,15 @@ func (state *State) declareProxyBatchDeleteConfirmDialog(c ui.C) {
 	}
 	messages := state.messages
 	desc := fmt.Sprintf(messages.ProxyBatchDeleteConfirmPromptFmt, count)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, desc, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, desc, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.ProxyBatchDeleteConfirmTitle, Description: desc,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitProxyBatchDeleteConfirmClose, InitialFocusID: hitProxyBatchDeleteConfirmCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitProxyBatchDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitProxyBatchDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitProxyBatchDeleteConfirmSubmit, Label: fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, count), Variant: components.ButtonDestructive},
 		)
 	})

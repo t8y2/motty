@@ -54,6 +54,19 @@ type Candidate struct {
 	// for them; the matcher never sets it, and it says nothing about how the
 	// row is accepted.
 	Snippet bool
+	// SnippetSend marks a row for a quick command that cannot be typed as one
+	// line: it is several lines, or it asks for template variables. Accepting
+	// the row pastes the command onto the prompt as text without running it, so
+	// the code appears where the user can review it; a template asks for its
+	// values first, and a line break the shell cannot paste safely opens the
+	// snippet picker instead. SnippetIndex names the quick command in the
+	// workbench's own list. The matcher never sets either field.
+	SnippetSend  bool
+	SnippetIndex int
+	// SnippetGroup is the group path of the quick command the row came from, so
+	// the workbench can tint the row's glyph with that group's colour the way the
+	// Snippets page tints its folder. The matcher never sets it.
+	SnippetGroup string
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package

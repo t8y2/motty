@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -277,8 +279,12 @@ func TestRightClickingACommandChipOpensItsMenu(t *testing.T) {
 		t.Fatal("a command-bar menu offers Move up, which reorders by the Snippets page")
 	}
 	chooseMenu(t, state, hitSnippetMenuEdit)
-	if state.activeSection != sectionSnippets || state.snippets.selected != 1 || state.pendingFocus != hitSnippetInlineName {
+	if state.activeSection != sectionSnippets || state.snippets.selected != 1 {
 		t.Fatalf("edit from the bar: section=%d selected=%d focus=%v", state.activeSection, state.snippets.selected, state.pendingFocus)
+	}
+	view := openPickerView(t, state, 1)
+	if view.Snapshot().Focused != hitSnippetInlineName {
+		t.Fatalf("edit from the bar did not focus the name field: %v", view.Snapshot().Focused)
 	}
 	state.activeSection = sectionTerminal
 	state.snippetMenu = snippetMenu{}
@@ -990,6 +996,87 @@ func TestCommandSidebarSpansTheContentHeightBesideASideRail(t *testing.T) {
 	assertCommandSidebarSitsInsideTheDockFrame(t, state, canvas, size)
 }
 
+func TestCommandsDrawerRespectsPictureVisibility(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
+	state.togglePaneMaximized(0)
+	state.commands.shown = true
+	state.bg.set = true
+	state.bg.pix = []byte{0, 0, 0, 255}
+	state.bg.width, state.bg.height = 1, 1
+	for _, placement := range commandsPlacementChoices {
+		state.commands.placement = placement
+		for _, visibility := range []float32{0, 50, 100} {
+			state.bg.visibility.Value = visibility
+			canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+			want := state.pal.shell
+			want.Alpha *= 1 - visibility/100
+			found := slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+				return rect.Bounds == state.commands.bar && rect.Color == want
+			})
+			if !found {
+				t.Fatalf("placement %v visibility %v: missing drawer fill %+v", placement, visibility, want)
+			}
+			if visibility < 100 {
+				tabs := state.workspaceFocusTabsBounds(state.deck.ActiveWorkspace(), state.viewport)
+				if !slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+					return rect.Bounds == tabs && rect.Color == want
+				}) {
+					t.Fatalf("placement %v visibility %v: missing matching focus tab strip fill", placement, visibility)
+				}
+			}
+		}
+	}
+}
+
+func TestCommandsDrawerRespectsDesktopTransparency(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.windowComposited.Store(true)
+	state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
+	state.togglePaneMaximized(0)
+	state.commands.shown = true
+	size := gfx.Size{Width: 1400, Height: 900}
+	for _, placement := range commandsPlacementChoices {
+		state.commands.placement = placement
+		for _, percent := range []int{0, 15, 50, 100} {
+			state.terminalTransparency.Value = float32(percent)
+			canvas, _ := paintAt(state, size)
+			wantAlpha := 1 - float64(percent)/100
+			bar := state.commands.bar
+			if bar.Width <= 0 || bar.Height <= 0 {
+				t.Fatalf("placement %v transparency %d%%: empty drawer bounds %+v", placement, percent, bar)
+			}
+			// Sample an unobstructed pixel inside the drawer strip (away from the 1px border and controls).
+			sampleX, sampleY := bar.X+bar.Width/2, bar.Y+bar.Height-4
+			if placement == commandsPlacementSide {
+				sampleX, sampleY = bar.X+bar.Width/2, bar.Y+bar.Height-10
+			}
+			if got, _ := compositedAlphaAt(canvas, sampleX, sampleY); math.Abs(got-wantAlpha) > 0.001 {
+				t.Fatalf("placement %v transparency %d%%: drawer alpha = %v, want %v", placement, percent, got, wantAlpha)
+			}
+			if percent > 0 {
+				want := state.pal.shell
+				want.Alpha *= float32(wantAlpha)
+				found := slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+					return rect.Bounds == bar && rect.Color == want
+				})
+				if !found {
+					t.Fatalf("placement %v transparency %d%%: missing drawer fill %+v", placement, percent, want)
+				}
+				if percent < 100 {
+					tabs := state.workspaceFocusTabsBounds(state.deck.ActiveWorkspace(), state.viewport)
+					if !slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+						return rect.Bounds == tabs && rect.Color == want
+					}) {
+						t.Fatalf("placement %v transparency %d%%: missing matching focus tab strip fill %+v", placement, percent, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 func assertCommandSidebarSitsInsideTheDockFrame(t *testing.T, state *State, canvas *gfx.Canvas, size gfx.Size) {
 	t.Helper()
 	frame := state.toolbarDockFrame(size, true)
@@ -1229,5 +1316,70 @@ func TestCommandBarRestoresLegacyHiddenAndCollapsedSlashGroupKeys(t *testing.T) 
 	sections := state.commandSections()
 	if len(sections) != 3 || !sections[0].collapsed || !sections[1].ancestorCollapsed || !sections[2].ancestorCollapsed {
 		t.Fatalf("restored collapsed parent did not fold descendants: %+v", sections)
+	}
+}
+
+func TestCommandChipHoverPreviews(t *testing.T) {
+	for _, placement := range commandsPlacementChoices {
+		t.Run(placementName(placement), func(t *testing.T) {
+			for _, test := range []struct {
+				name, command string
+				wantLines     []string
+			}{
+				{
+					name:      "short multiline",
+					command:   "printf first\r\nprintf second\nprintf third",
+					wantLines: []string{"printf first", "printf second", "printf third"},
+				},
+				{
+					name:      "many lines",
+					command:   strings.Repeat("echo ready\n", 8) + "preview-tail-marker",
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready…"},
+				},
+				{
+					name:      "eight lines ending in a newline",
+					command:   strings.Repeat("echo ready\n", 8),
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready"},
+				},
+				{
+					name:    "long line",
+					command: "printf " + strings.Repeat("宽", 1600) + "\npreview-tail-marker",
+				},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					state := openCommandsDrawerTest(t)
+					state.commands.placement = placement
+					state.snippets.list[0].Command = test.command
+					view := openPickerView(t, state, 1)
+					hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
+					if !ok {
+						t.Fatal("command chip is missing")
+					}
+					if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Wait(time.Second); err != nil {
+						t.Fatal(err)
+					}
+					var labels []string
+					for _, run := range view.Snapshot().Texts {
+						if run.Layer == tooltipLayer {
+							labels = append(labels, run.Value)
+						}
+					}
+					if test.wantLines != nil {
+						if !slices.Equal(labels, test.wantLines) {
+							t.Fatalf("tooltip = %q, want %q", labels, test.wantLines)
+						}
+						return
+					}
+					preview := strings.Join(labels, " ")
+					if !strings.HasPrefix(preview, "printf ") || !strings.HasSuffix(preview, "…") ||
+						strings.Count(preview, "宽") > 160 || strings.Contains(preview, "preview-tail-marker") {
+						t.Fatalf("tooltip should wrap and abbreviate the long command, got %q", labels)
+					}
+				})
+			}
+		})
 	}
 }

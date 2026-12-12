@@ -279,8 +279,10 @@ func (s *State) aiCLILoginKey(event gfx.KeyEvent) gfx.EventResult {
 		if event.Modifiers&gfx.ModifierMeta != 0 {
 			return gfx.EventResult{}
 		}
-		input := term.EncodeKeyEvent(event, login.term.screen.KeyboardFlags(), login.term.screen.Modes().AppCursorKeys, login.term.backspace.byte())
-		login.term.shell.Write(input)
+		input, _ := login.term.encodeTerminalKey(event)
+		if len(input) > 0 {
+			login.term.shell.Write(input)
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
@@ -296,6 +298,8 @@ func (s *State) aiCLILoginInput(context app.TextInputContext) *app.TextInput {
 	t.input.MonoFace = s.terminalFontFace
 	t.input.Color = s.termPal.termFG
 	t.input.State = t.preedit
+	t.input.AltSendsEscape = s.terminalOption == terminalOptionMeta
+	t.input.KeyReleases = t.keyReleases()
 	t.input.OnEvent = func(e app.TextEvent) (app.TextState, error) {
 		if s.ai.login != login || t.shell == nil || login.finished {
 			return app.TextState{}, nil
@@ -323,23 +327,23 @@ func (s *State) aiCLILoginInput(context app.TextInputContext) *app.TextInput {
 // declareAICLILogin declares the assistant's CLI sign-in in the window page.
 // The terminal it shows stays the canvas control it was; the dialog shell, its
 // focus and its Cancel are the page's.
-func (s *State) declareAICLILogin(c ui.C) {
+func (s *State) declareAICLILogin() {
 	login := s.ai.login
 	if login == nil {
 		return
 	}
 	m := s.messages.AISettings
-	viewport := gfx.Rect{Width: c.Bounds().Width, Height: c.Bounds().Height}
+	viewport := gfx.Rect{Width: ui.PageBounds().Width, Height: ui.PageBounds().Height}
 	width := min(float32(920), max(float32(320), viewport.Width-40))
 	height := min(float32(420), max(float32(180), viewport.Height-230))
 	description := m.CLIAuthSensitive
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.CLIAuthTitle + " · " + login.provider.Name, Description: description, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose, InitialFocusID: hitAICLILoginTerminal,
 	})
 	dialog.Body(func() {
-		ui.Slot(c).Height(height).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Height(height).Draw(func(d *ui.DrawContext) {
 			// Dismissing the dialog stops the login, and the body is painted
 			// after that decision in the same pass. A stopped login has released
 			// its terminal, so there is nothing left to draw.
@@ -366,8 +370,8 @@ func (s *State) declareAICLILogin(c ui.C) {
 		if login.finished {
 			label = m.FormSave
 		}
-		if ui.Button(c, label).Secondary().Shrink(0).Clicked() {
-			c.After(func() { s.aiDialogClick(hitAISetFormCancel) })
+		if ui.Button(label).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { s.aiDialogClick(hitAISetFormCancel) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -402,7 +406,7 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 			// they shrink with the card, the primary Sign in button disappears on
 			// ordinary narrow windows; keep their intrinsic width and let the
 			// status words wrap instead.
-			ui.Row(page.c).Gap(8).Shrink(0).Children(func() {
+			ui.Row().Gap(8).Shrink(0).Children(func() {
 				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
 				if p.Kind == store.KindCodexCLI {
 					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
@@ -444,6 +448,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "images_unsupported":
+		return m.CLIErrImagesUnsupported
+	case "model_discovery_failed":
+		return m.CLIErrModels
 	default:
 		return fmt.Sprintf(m.CLIErrRunFmt, strings.TrimPrefix(message, "cli: "))
 	}

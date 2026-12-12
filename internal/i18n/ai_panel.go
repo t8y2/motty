@@ -37,11 +37,14 @@ type AIPanelMessages struct {
 	RenameSubmit      string
 	RenameRequired    string
 
-	UsageFmt                string
-	UsageTotalFmt           string
-	UsageCachedFmt          string
-	RunWaiting              string
-	RunWaitingLong          string
+	UsageFmt       string
+	UsageTotalFmt  string
+	UsageCachedFmt string
+	RunWaiting     string
+	RunWaitingLong string
+	// RunAwaitingPassword says a running command is paused on an account password
+	// prompt the user must answer in the terminal.
+	RunAwaitingPassword     string
 	RunAnswering            string
 	RunToolFmt              string
 	RunApproval             string
@@ -100,13 +103,18 @@ type AIPanelMessages struct {
 	MessageTooLargeFmt       string // takes the saved-message size limit
 	HistorySaveFailedFmt     string // takes the system's reason
 
-	EmptyTitle     string
-	EmptyHint      string
-	Example1       string
-	Example2       string
-	Example3       string
-	ScrollToEnd    string
-	ScrollbarLabel string
+	EmptyTitle                  string
+	EmptyHint                   string
+	Example1                    string
+	Example2                    string
+	Example3                    string
+	ScrollToEnd                 string
+	ScrollbarLabel              string
+	MessageNavigationLabel      string
+	MessageNavigationValueFmt   string // current user-message number and total
+	MessageNavigationHint       string
+	MessageNavigationAttachment string
+	MessageNavigationEmpty      string
 	// ListLabel names the scrolling conversation or history list, the control the
 	// messages are painted in.
 	ListLabel string
@@ -178,6 +186,9 @@ type AIPanelMessages struct {
 	Approve             string
 	Decline             string
 	ApprovalSafer       string
+	ApprovalCopy        string // copies the pending question's command
+	ApprovalExpand      string // gives the question's details all the room the panel can spare
+	ApprovalCollapse    string
 	EscalationTitle     string
 	EscalationSummary   string
 	EscalationApprove   string

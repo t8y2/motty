@@ -66,6 +66,7 @@ type transferTarget struct {
 
 type transferBatch struct {
 	targets                    []transferTarget
+	pending                    []transferTarget
 	policy                     sftpclient.ExistingPolicy
 	host                       *transferHost
 	filter                     int
@@ -122,9 +123,52 @@ func (state *State) openTransferCenterForQueued() {
 func (state *State) showTransferConflict(view *sftpView) {
 	center := &state.transfers
 	center.details.dismiss()
-	if !state.pruneTransferConflict(view) {
-		view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
+	state.applyPendingTransferConflicts(view, 0)
+	if state.pruneTransferConflict(view) {
+		view.invalidateDetached()
+		return
 	}
+	view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
+	if len(view.conflictPrompt.targets) > 0 {
+		view.conflictPrompt.pending = state.captureViewBatchPending(view, view.conflictPrompt.targets)
+		view.invalidateDetached()
+	}
+}
+
+func (state *State) captureViewBatchPending(view *sftpView, targets []transferTarget) []transferTarget {
+	if len(view.uploadBatches) == 0 {
+		return nil
+	}
+	batches := make(map[uint64]struct{})
+	for _, target := range targets {
+		if ref, ok := view.uploadBatches[target.id]; ok && ref.worker == target.worker {
+			batches[ref.batch] = struct{}{}
+		}
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	center := &state.transfers
+	var pending []transferTarget
+	for index := range center.entries {
+		entry := &center.entries[index]
+		if entry.owner != view || entry.removed || entry.owner.worker == nil ||
+			entry.snapshot.Operation != sftpclient.OperationUpload || !transferActive(entry.snapshot) {
+			continue
+		}
+		ref, ok := view.uploadBatches[entry.snapshot.ID]
+		if !ok || ref.worker != entry.owner.worker {
+			continue
+		}
+		if _, inBatch := batches[ref.batch]; !inBatch {
+			continue
+		}
+		pending = append(pending, transferTarget{
+			entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
+			entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
+		})
+	}
+	return pending
 }
 
 func transferRetryEligible(entry *transferEntry, conflict bool) bool {
@@ -163,9 +207,12 @@ func (state *State) describeTransferScope() {
 		center.count++
 		if transferActive(entry.snapshot) {
 			center.visibleActive++
-			if entry.snapshot.State == sftpclient.TransferPaused {
+			switch {
+			case entry.snapshot.State == sftpclient.TransferPaused:
 				center.paused++
-			} else {
+			case entry.snapshot.Operation == sftpclient.OperationDirectCopy:
+				// A running server-run copy honors no pause; bulk pause skips it.
+			default:
 				center.pausable++
 			}
 		} else {
@@ -280,6 +327,7 @@ func (center *transferCenter) moreThanOneServer() bool {
 }
 
 func (center *transferCenter) rebuildRows() {
+	defer center.locateFolder()
 	center.rows = center.rows[:0]
 	// With every server in view, name each one inside a section: the history of
 	// two servers otherwise reads as one list and the reader cannot tell whose

@@ -33,7 +33,7 @@ func (state *State) launchWorkspaceWithIdentity(
 	title string,
 	identity workspaceLaunchIdentity,
 ) (layoutcore.WorkspaceID, []Session, error) {
-	if err := validateWorkspaceLaunchPlan(plan); err != nil {
+	if err := validateWorkspaceLaunchPlan(plan, state.workspacePanes()); err != nil {
 		return 0, nil, err
 	}
 	title = strings.TrimSpace(title)
@@ -77,7 +77,11 @@ func (state *State) launchWorkspaceWithIdentity(
 			return 0, nil, layoutcore.ErrPaneFull
 		}
 		if workspaceCommandHost(host) {
-			session.workspaceCommand = plan.Commands[workspaceHostReference(host)].normalized()
+			command := plan.Commands[workspaceHostReference(host)]
+			if len(plan.PaneCommands) != 0 {
+				command = plan.PaneCommands[index]
+			}
+			session.workspaceCommand = command.normalized()
 		}
 		sessionIDs = append(sessionIDs, session.ID)
 	}
@@ -126,12 +130,15 @@ func (state *State) launchWorkspaceWithIdentity(
 	return workspaceID, sessions, nil
 }
 
-func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan) error {
+func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan, limit int) error {
 	if len(plan.Hosts) == 0 {
 		return ErrWorkspaceLaunchEmpty
 	}
-	if len(plan.Hosts) > layoutcore.MaxPanes {
+	if len(plan.Hosts) > limit {
 		return ErrWorkspaceLaunchFull
+	}
+	if len(plan.PaneCommands) != 0 && len(plan.PaneCommands) != len(plan.Hosts) {
+		return ErrWorkspaceTemplateHosts
 	}
 	if plan.Layout.Validate(len(plan.Hosts)) != nil {
 		return ErrWorkspaceTemplateLayout

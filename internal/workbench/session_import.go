@@ -31,6 +31,7 @@ var (
 	hitImportSessions        = tree.ID(sessionImportHits, "import-sessions")
 	hitImportPuTTY           = tree.ID(sessionImportHits, "import-pu-tty")
 	hitImportXshell          = tree.ID(sessionImportHits, "import-xshell")
+	hitImportXshellFolder    = tree.ID(sessionImportHits, "import-xshell-folder")
 	hitImportMobaXterm       = tree.ID(sessionImportHits, "import-moba-xterm")
 	hitMobaChooseUTF8        = tree.ID(sessionImportHits, "moba-choose-utf8")
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
@@ -115,6 +116,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.PuTTY)
 	case hitImportXshell:
 		state.importSessions(sessionimport.Xshell)
+	case hitImportXshellFolder:
+		state.importXshellSessionsFolder()
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
@@ -149,6 +152,14 @@ func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
 }
 
+// importXshellSessionsFolder asks for the folder that holds an Xshell session
+// tree. Its subfolders become groups, which picking the .xsh files inside would
+// lose; the plain file picker stays available for a single .xsh or .xts export.
+func (state *State) importXshellSessionsFolder() {
+	state.modal = modalNone
+	state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
+}
+
 func (state *State) importSessionsWithOptions(client sessionimport.Client, options sessionimport.ParseOptions) {
 	m := state.messages.Tools
 	state.modal = modalNone
@@ -158,6 +169,7 @@ func (state *State) importSessionsWithOptions(client sessionimport.Client, optio
 	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title: fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), AllowMultiple: true,
+		ShowHiddenFiles: true,
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		state.status = m.ImportCanceled
@@ -167,7 +179,7 @@ func (state *State) importSessionsWithOptions(client sessionimport.Client, optio
 		state.showActionFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
-	state.readSessionImport(client, paths, options)
+	state.readSessionImport(client, paths, options, false)
 }
 
 // importClientUsesFolder reports whether a client keeps its sessions in a
@@ -186,7 +198,7 @@ func (state *State) importSessionFolder(client sessionimport.Client, options ses
 	if client == sessionimport.FinalShell || client == sessionimport.Xterminal || client == sessionimport.XPipe {
 		title = fmt.Sprintf(m.ImportConfigFolderPickerFmt, name)
 	}
-	folder, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: title})
+	folder, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: title, ShowHiddenFiles: true})
 	if errors.Is(err, app.ErrCanceled) || err == nil && folder == "" {
 		state.status = m.ImportCanceled
 		return
@@ -195,10 +207,10 @@ func (state *State) importSessionFolder(client sessionimport.Client, options ses
 		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
-	state.readSessionImport(client, []string{folder}, options)
+	state.readSessionImport(client, []string{folder}, options, true)
 }
 
-func (state *State) readSessionImport(client sessionimport.Client, paths []string, options sessionimport.ParseOptions) {
+func (state *State) readSessionImport(client sessionimport.Client, paths []string, options sessionimport.ParseOptions, folder bool) {
 	m := state.messages.Tools
 	result, err := sessionimport.ParseWithOptions(client, paths, options)
 	if errors.Is(err, sessionimport.ErrAmbiguousMobaEncoding) {
@@ -211,7 +223,7 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 		// Bytes that read as both encodings are only a question for the person
 		// when the imported sessions differ; a bookmark named "Café" is not.
 		if utf8Err == nil && gbErr == nil && slices.Equal(utf8.Entries, gb.Entries) {
-			state.readSessionImport(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaUTF8})
+			state.readSessionImport(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaUTF8}, false)
 			return
 		}
 		prompt := mobaEncodingPrompt{paths: append([]string(nil), paths...)}
@@ -227,7 +239,7 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 	}
 	if err != nil {
 		fallback := fmt.Sprintf(state.messages.ActionFeedback.ImportSessionsFailedFmt, importClientName(client))
-		if importClientUsesFolder(client) {
+		if folder {
 			fallback = fmt.Sprintf(state.messages.ActionFeedback.ImportFolderFailedFmt, importClientName(client))
 		}
 		state.showFileReadFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, fallback)
@@ -356,25 +368,26 @@ func (state *State) clickMobaEncoding(id gfx.ID) {
 		if id == hitMobaChooseGB18030 {
 			encoding = sessionimport.MobaGB18030
 		}
-		state.readSessionImport(sessionimport.MobaXterm, paths, sessionimport.ParseOptions{MobaEncoding: encoding})
+		state.readSessionImport(sessionimport.MobaXterm, paths, sessionimport.ParseOptions{MobaEncoding: encoding}, false)
 	}
 }
 
 // declareImportSessions declares the client chooser in the window page: one
 // large outline button per client, the guide link at the footer's left and
 // Cancel at its right.
-func (state *State) declareImportSessions(c ui.C) {
+func (state *State) declareImportSessions() {
 	if state.modal != modalImportSessions {
 		return
 	}
 	m := state.messages.Tools
-	theme := *c.Theme()
+	theme := *ui.PageTheme()
 	choices := [...]struct {
 		id    gfx.ID
 		label string
 	}{
 		{hitImportPuTTY, "PuTTY"},
 		{hitImportXshell, "Xshell"},
+		{hitImportXshellFolder, fmt.Sprintf(m.ImportFolderEntryFmt, "Xshell")},
 		{hitImportMobaXterm, "MobaXterm"},
 		{hitImportWindTerm, "WindTerm"},
 		{hitImportElecterm, "Electerm"},
@@ -391,7 +404,7 @@ func (state *State) declareImportSessions(c ui.C) {
 	gap := theme.Metrics.GapItem
 	rows := (len(choices) + columns - 1) / columns
 	const width float32 = 480
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportChooserTitle, Description: m.ImportChooserBody,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitImportSessionsDismiss, CloseID: hitImportSessionsClose,
@@ -399,22 +412,22 @@ func (state *State) declareImportSessions(c ui.C) {
 	dialog.Body(func() {
 		// The buttons' own Large height and the gap size the grid; the dialog
 		// fits itself to the body rather than taking a height measured beforehand.
-		ui.Column(c).Gap(gap).Children(func() {
+		ui.Column().Gap(gap).Children(func() {
 			for row := 0; row < rows; row++ {
-				ui.Row(c).Gap(gap).Children(func() {
+				ui.Row().Gap(gap).Children(func() {
 					for column := 0; column < columns; column++ {
 						index := row*columns + column
 						if index >= len(choices) {
-							ui.Spacer(c).Grow(1)
+							ui.Spacer().Grow(1)
 							continue
 						}
 						choice := choices[index]
-						button := ui.Button(c, choice.label).Large().Outline().Basis(0).Grow(1).Shrink(0)
+						button := ui.Button(choice.label).Large().Outline().Basis(0).Grow(1).Shrink(0)
 						if index == 0 {
 							button = button.AutoFocus()
 						}
 						if button.Clicked() {
-							c.After(func() { state.clickImportSessions(choice.id) })
+							ui.After(func() { state.clickImportSessions(choice.id) })
 						}
 					}
 				})
@@ -422,12 +435,12 @@ func (state *State) declareImportSessions(c ui.C) {
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, m.ImportGuide).Link().Icon(icons.BookOpen).Shrink(0).Clicked() {
-			c.After(func() { state.clickImportSessions(hitImportGuide) })
+		if ui.Button(m.ImportGuide).Link().Icon(icons.BookOpen).Shrink(0).Clicked() {
+			ui.After(func() { state.clickImportSessions(hitImportGuide) })
 		}
-		ui.Spacer(c).Grow(1)
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickImportSessions(hitImportSessionsCancel) })
+		ui.Spacer().Grow(1)
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickImportSessions(hitImportSessionsCancel) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -437,34 +450,34 @@ func (state *State) declareImportSessions(c ui.C) {
 
 // declareMobaEncoding declares the MobaXterm encoding question in the window
 // page: the two sample lines and the three answers.
-func (state *State) declareMobaEncoding(c ui.C) {
+func (state *State) declareMobaEncoding() {
 	if state.modal != modalMobaEncoding {
 		return
 	}
 	m := state.messages.Tools
 	const width float32 = 520
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportEncodingTitle, Description: m.ImportEncodingBody,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitMobaEncodingCancel, CloseID: hitMobaEncodingClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(52).Gap(6).Children(func() {
-			ui.Text(c, fmt.Sprintf(m.ImportEncodingSampleUTF8Fmt, state.mobaEncoding.utf8)).
+		ui.Column().Height(52).Gap(6).Children(func() {
+			ui.Text(fmt.Sprintf(m.ImportEncodingSampleUTF8Fmt, state.mobaEncoding.utf8)).
 				FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(20).Ellipsis()
-			ui.Text(c, fmt.Sprintf(m.ImportEncodingSampleGBFmt, state.mobaEncoding.gb)).
+			ui.Text(fmt.Sprintf(m.ImportEncodingSampleGBFmt, state.mobaEncoding.gb)).
 				FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(20).Ellipsis()
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickMobaEncoding(hitMobaEncodingCancel) })
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickMobaEncoding(hitMobaEncodingCancel) })
 		}
-		if ui.Button(c, "UTF-8").Secondary().Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.clickMobaEncoding(hitMobaChooseUTF8) })
+		if ui.Button("UTF-8").Secondary().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickMobaEncoding(hitMobaChooseUTF8) })
 		}
-		if ui.Button(c, "GB18030").Shrink(0).Clicked() {
-			c.After(func() { state.clickMobaEncoding(hitMobaChooseGB18030) })
+		if ui.Button("GB18030").Shrink(0).Clicked() {
+			ui.After(func() { state.clickMobaEncoding(hitMobaChooseGB18030) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -474,7 +487,7 @@ func (state *State) declareMobaEncoding(c ui.C) {
 
 // declareSessionImportPreview declares the password preview in the window
 // page: its error line and the three ways out.
-func (state *State) declareSessionImportPreview(c ui.C) {
+func (state *State) declareSessionImportPreview() {
 	if state.modal != modalSessionImportPreview {
 		return
 	}
@@ -498,29 +511,29 @@ func (state *State) declareSessionImportPreview(c ui.C) {
 		saveLabel = m.TabbyVaultSave
 		description = fmt.Sprintf(m.TabbyVaultPreviewFmt, len(state.sessionImport.plan.hosts), state.sessionImport.eligible)
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitImportPreviewCancel, CloseID: hitImportPreviewClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).Children(func() {
+		ui.Column().Height(bodyHeight).Children(func() {
 			if state.dialogError != "" {
-				ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
-					ui.Text(c, state.dialogError).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(24)
+				ui.TextSelectionArea(&state.dialogErrorSelection).Children(func() {
+					ui.Text(state.dialogError).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(24)
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickSessionImportPreview(hitImportPreviewCancel) })
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickSessionImportPreview(hitImportPreviewCancel) })
 		}
-		if ui.Button(c, m.ImportConnectionsOnly).Secondary().Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.clickSessionImportPreview(hitImportConnectionsOnly) })
+		if ui.Button(m.ImportConnectionsOnly).Secondary().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickSessionImportPreview(hitImportConnectionsOnly) })
 		}
-		if !state.sessionImport.connectionsOnly && ui.Button(c, saveLabel).Shrink(0).Clicked() {
-			c.After(func() { state.clickSessionImportPreview(hitImportSavePasswords) })
+		if !state.sessionImport.connectionsOnly && ui.Button(saveLabel).Shrink(0).Clicked() {
+			ui.After(func() { state.clickSessionImportPreview(hitImportSavePasswords) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -820,6 +833,7 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 	default:
 		host.Protocol = protocolTelnet
 	}
+	host.applyNewHostDefaults()
 	host.normalizeEndpoint()
 	host.finish()
 	if state.hostIndexSameName(host) >= 0 || planHasSameHost(*plan, host) {

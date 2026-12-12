@@ -26,8 +26,8 @@ const (
 	updateWhyLines              = 2
 	// updateDialogWidth leaves the footer's single row room for the source
 	// picker and the three actions in English, whose words are the widest the
-	// dialog ships.
-	updateDialogWidth float32 = 640
+	// dialog ships, with the wider interface fonts of Linux as well as macOS'.
+	updateDialogWidth float32 = 660
 	// updateSourceSelectWidth is the footer's source picker: the host the check
 	// and the download use, in the corner the actions leave free. It is a
 	// maximum: the select takes what the row leaves so it can shrink instead of
@@ -121,34 +121,32 @@ func (state *State) measureNotes(canvas *gfx.Canvas, width float32) {
 	notes.contentHeight = height
 }
 
-func (state *State) declareUpdateDialog(c ui.C) {
+func (state *State) declareUpdateDialog() {
 	m := state.messages.Tools
 	notes := &state.update.notes
-	canvas := c.Canvas()
-	viewport := dialogViewport(c)
+	canvas := ui.Canvas()
+	viewport := dialogViewport()
 	contentWidth := min(updateDialogWidth, viewport.Width-32)
 	bodyWidth := contentWidth - 2*(metrics.PadSurface+metrics.GapItem)
 
 	if state.update.checking {
 		title := m.UpdateChecking
 		boxHeight := float32(100)
-		height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", boxHeight)
-		dialog := ui.Dialog(c, ui.DialogSpec{
+		height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, "", boxHeight)
+		dialog := ui.Dialog(ui.DialogSpec{
 			Title: title, Width: contentWidth, Height: height, Layer: dialogLayer,
 			Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: hitUpdateLater,
 		})
 		notes.box = ui.Box{}
 		dialog.Body(func() {
-			ui.Column(c).Fill().Center().Gap(12).Height(boxHeight).Children(func() {
-				ui.Spinner(c).Size(24, 24).Shrink(0)
-				ui.Text(c, m.UpdateChecking).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
+			ui.Column().Fill().Center().Gap(12).Height(boxHeight).Children(func() {
+				ui.Spinner().Size(24, 24).Shrink(0)
+				ui.Text(m.UpdateChecking).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
 			})
 		})
 		dialog.Footer(func() {
-			state.declareUpdateSourceFooter(c)
-			state.dialogActionFooter(c,
-				components.ButtonAction{ID: hitUpdateLater, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			)
+			state.declareUpdateSourceFooter()
+			state.dialogActionFooter(components.ButtonAction{ID: hitUpdateLater, Label: state.messages.Cancel, Variant: components.ButtonSecondary})
 		})
 		return
 	}
@@ -161,22 +159,20 @@ func (state *State) declareUpdateDialog(c ui.C) {
 		}
 		lines := max(wrappedLines(canvas, text, metrics.FontSizeM, bodyWidth), 1)
 		boxHeight := float32(max(lines*20+32, 80))
-		height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", boxHeight)
-		dialog := ui.Dialog(c, ui.DialogSpec{
+		height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, "", boxHeight)
+		dialog := ui.Dialog(ui.DialogSpec{
 			Title: title, Width: contentWidth, Height: height, Layer: dialogLayer,
 			Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: hitUpdateLater,
 		})
 		notes.box = ui.Box{}
 		dialog.Body(func() {
-			ui.Column(c).Fill().Center().Gap(8).Height(boxHeight).Children(func() {
-				ui.Paragraph(c, text, lines).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
+			ui.Column().Fill().Center().Gap(8).Height(boxHeight).Children(func() {
+				ui.Paragraph(text, lines).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
 			})
 		})
 		dialog.Footer(func() {
-			state.declareUpdateSourceFooter(c)
-			state.dialogActionFooter(c,
-				components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
-			)
+			state.declareUpdateSourceFooter()
+			state.dialogActionFooter(components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary})
 		})
 		return
 	}
@@ -205,19 +201,19 @@ func (state *State) declareUpdateDialog(c ui.C) {
 		whyLines := min(wrappedLines(canvas, why, metrics.FontSizeS, bodyWidth), updateWhyLines)
 		whyHeight = 12 + float32(whyLines)*updateNotesLine
 	}
-	height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, description, boxHeight+whyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, description, boxHeight+whyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: fmt.Sprintf(m.UpdateDialogTitleFmt, state.update.release.Version), Description: description,
 		Width: contentWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: primary.ID,
 	})
 	notes.box = ui.Box{}
 	dialog.Body(func() {
-		column := ui.Column(c).Fill()
+		column := ui.Column().Fill()
 		column.Children(func() {
-			notes.box = ui.Slot(c).Height(boxHeight).Shrink(0)
+			notes.box = ui.Slot().Height(boxHeight).Shrink(0)
 			if why != "" {
-				ui.Paragraph(c, why, updateWhyLines).FontSize(metrics.FontSizeS).Color(state.pal.text).
+				ui.Paragraph(why, updateWhyLines).FontSize(metrics.FontSizeS).Color(state.pal.text).
 					LineHeight(updateNotesLine).MarginSides(12, 0, 0, 0)
 			}
 		})
@@ -227,9 +223,8 @@ func (state *State) declareUpdateDialog(c ui.C) {
 		column.DrawOver(notes.draw)
 	})
 	dialog.Footer(func() {
-		state.declareUpdateSourceFooter(c)
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonOutline},
+		state.declareUpdateSourceFooter()
+		state.dialogActionFooter(components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitUpdateLater, Label: m.UpdateLater, Variant: components.ButtonSecondary},
 			primary,
 		)
@@ -239,18 +234,18 @@ func (state *State) declareUpdateDialog(c ui.C) {
 // declareUpdateSourceFooter is the footer's source picker, in the bottom-left
 // corner the actions leave free. It grows to take that room, so the buttons
 // after it stay against the right edge.
-func (state *State) declareUpdateSourceFooter(c ui.C) {
+func (state *State) declareUpdateSourceFooter() {
 	m := state.messages.Tools
-	row := ui.Row(c).Grow(1).Shrink(1).Items(ui.Center).Gap(8)
+	row := ui.Row().Grow(1).Shrink(1).Items(ui.Center).Gap(8)
 	row.Children(func() {
-		ui.Text(c, m.GeneralUpdateSource).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).Shrink(0)
-		selector := ui.Select(c, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel).
+		ui.Text(m.GeneralUpdateSource).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).Shrink(0)
+		selector := ui.Select(&state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel).
 			FillWidth().MaxWidth(updateSourceSelectWidth).Disabled(state.update.checking)
 		if selector.Changed() {
-			c.After(state.changeUpdateSource)
+			ui.After(state.changeUpdateSource)
 		}
 		if state.update.checking {
-			ui.Spinner(c).Size(16, 16).Shrink(0)
+			ui.Spinner().Size(16, 16).Shrink(0)
 		}
 	})
 }

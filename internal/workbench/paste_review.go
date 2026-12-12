@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -29,7 +30,8 @@ var (
 	hitPasteReviewClose   = tree.ID(pasteReviewHits, "close")
 	hitPasteReviewDismiss = tree.ID(pasteReviewHits, "dismiss")
 
-	hitSettingsPasteConfirmToggle = tree.ID(pasteReviewHits, "settings-paste-confirm")
+	hitSettingsPasteConfirmToggle  = tree.ID(pasteReviewHits, "settings-paste-confirm")
+	hitSettingsPasteLineDelayValue = tree.ID(settingsHits, "settings-paste-line-delay")
 )
 
 const (
@@ -39,6 +41,27 @@ const (
 	pasteReviewEditableBytes = 64 << 10
 	pasteReviewEditableLines = 4096
 )
+
+func (state *State) paintPasteLineDelaySetting(page *settingsPage) {
+	m := state.messages.PasteReview
+	page.lineWith(m.Interval, m.IntervalDescription, 110, func() {
+		state.pasteLineDelayEdit.declare(hitSettingsPasteLineDelayValue, m.Interval, 110, state.pasteLineDelayMS, 9)
+	})
+}
+
+func (state *State) beginPasteLineDelayEdit() {
+	state.pasteLineDelayEdit.begin(state.pasteLineDelayMS, 9)
+}
+
+func (state *State) commitPasteLineDelayEdit() {
+	if value, ok := state.pasteLineDelayEdit.commit(); ok {
+		delay := min(max(value, 1), maxPasteLineDelayMS)
+		if delay != state.pasteLineDelayMS {
+			state.pasteLineDelayMS = delay
+			state.save()
+		}
+	}
+}
 
 // pasteReviewUI is the open review. It snapshots the session so a reconnect or
 // a closed tab invalidates the actions instead of sending to a replaced shell.
@@ -172,21 +195,22 @@ func truncatePastePreview(value string, maxBytes, maxLines int) string {
 	return value
 }
 
-func (state *State) declarePasteReviewDialog(c ui.C) {
+func (state *State) declarePasteReviewDialog() {
 	review := &state.pasteReview
 	m := state.messages.PasteReview
 	lines, chars := state.pasteReviewSummary()
 	summary := fmt.Sprintf(m.SummaryFmt, lines, chars)
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	width := min(float32(560), max(float32(320), viewport.Width-24))
 	previewHeight := min(float32(240), max(float32(120), viewport.Height*0.3))
-	hintLines := max(1, wrappedLines(c.Canvas(), m.Hint, metrics.FontSizeS, width-48))
+	hint := fmt.Sprintf(m.HintFmt, state.pasteLineDelayMS)
+	hintLines := max(1, wrappedLines(ui.Canvas(), hint, metrics.FontSizeS, width-48))
 	bodyHeight := previewHeight + float32(hintLines)*16 + 6
 	if review.readOnly {
-		noteLines := max(1, wrappedLines(c.Canvas(), fmt.Sprintf(m.TooLargeFmt, lines), metrics.FontSizeS, width-48))
+		noteLines := max(1, wrappedLines(ui.Canvas(), fmt.Sprintf(m.TooLargeFmt, lines), metrics.FontSizeS, width-48))
 		bodyHeight += float32(noteLines)*16 + 6
 	}
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, width, summary, bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, summary, bodyHeight)
 	// Enter confirms a dialog: focus starts on the default action, not in the
 	// preview, where Enter would insert a line break. A click or Tab reaches the
 	// editable preview. A read-only preview of a huge paste starts on Cancel.
@@ -194,18 +218,18 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 	if review.readOnly {
 		initial = hitPasteReviewCancel
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.Title, Description: summary, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitPasteReviewDismiss, CloseID: hitPasteReviewClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
-		column := ui.Column(c).Fill().Gap(6)
+		column := ui.Column().Fill().Gap(6)
 		column.Children(func() {
 			if review.readOnly {
-				ui.Paragraph(c, fmt.Sprintf(m.TooLargeFmt, lines), 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
+				ui.Paragraph(fmt.Sprintf(m.TooLargeFmt, lines), 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 			}
-			review.box = ui.Slot(c).Height(previewHeight)
-			ui.Paragraph(c, m.Hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
+			review.box = ui.Slot().Height(previewHeight)
+			ui.Paragraph(hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 		})
 		column.DrawOver(func(d *ui.DrawContext) {
 			state.drawPasteReviewPreview(d)
@@ -213,8 +237,7 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 	})
 	dialog.Footer(func() {
 		disabled := !state.pasteReviewCanSend()
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonOutline, Disabled: disabled},
 			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonDefault, Disabled: disabled},
 		)
@@ -293,7 +316,7 @@ func (state *State) confirmPasteLines() {
 		return
 	}
 	state.closeModal()
-	state.startPasteQueue(session, splitPasteLines(value), true)
+	state.startPasteQueue(session, splitPasteLines(value), true, time.Duration(state.pasteLineDelayMS)*time.Millisecond)
 }
 
 func (state *State) finishStalePasteReview() {

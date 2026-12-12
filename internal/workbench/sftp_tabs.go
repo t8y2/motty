@@ -65,6 +65,16 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 	return nil
 }
 
+// sftpFileDialogOpen reports whether the file view on show has a dialog open,
+// so the wheel belongs to that dialog and the page behind it must not move.
+func (state *State) sftpFileDialogOpen() bool {
+	if w := state.activeSFTPWindow(); w != nil && !w.closed {
+		return w.view != nil && w.view.dialog != sftpDialogNone
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	return ok && session.files != nil && session.files.dialog != sftpDialogNone
+}
+
 func (state *State) activateSFTPTab(id uint32) bool {
 	return state.selectSFTPTab(id, true)
 }
@@ -373,7 +383,7 @@ func sftpTabPaneRects(bounds gfx.Rect, queue, conflicts int) (body, queueRect, s
 // declareSFTPTab declares the active file-manager tab inside the workbench page.
 // The tab's view is the window's own: the same panes, lists and status line, now
 // named by the page and laid out at the tab's rectangle.
-func (state *State) declareSFTPTab(c ui.C) {
+func (state *State) declareSFTPTab() {
 	w := state.activeSFTPWindow()
 	if w == nil {
 		return
@@ -387,58 +397,58 @@ func (state *State) declareSFTPTab(c ui.C) {
 	w.ui.bounds = bounds
 	w.ui.body, w.ui.queue = gfx.Rect{}, gfx.Rect{}
 	w.ui.panes = [2]sftpWindowScratch{}
-	c.Part(fileTabPart)
-	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
+	ui.Part(fileTabPart)
+	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Clip().Background(state.Theme().Background).Children(func() {
 		if w.view.worker == nil {
 			w.ui.connect = sftpWindowConnectScratch{}
-			w.declareConnecting(c)
+			w.declareConnecting()
 			return
 		}
-		state.declareSFTPTabContent(c, w, bounds)
+		state.declareSFTPTabContent(w, bounds)
 	})
 	if w.bookmark.open && w.view.worker != nil {
-		w.declareBookmarkDialog(c, bounds)
+		w.declareBookmarkDialog(bounds)
 	}
 	if w.view.worker != nil && w.view.dialog != sftpDialogNone {
-		state.declareSFTPDialog(c, bounds, w.view)
+		state.declareSFTPDialog(bounds, w.view)
 	}
-	w.declareConfirmations(c)
-	w.declarePlacesMenu(c)
-	w.declareWindowMenu(c)
-	w.declareHeaderMenus(c, &w.ui.headerAnchor)
-	w.declareProfileQuickMenu(c)
-	state.declareSFTPFileProperties(c, bounds, &w.fileProperties)
+	w.declareConfirmations()
+	w.declarePlacesMenu()
+	w.declareWindowMenu()
+	w.declareHeaderMenus(&w.ui.headerAnchor)
+	w.declareProfileQuickMenu()
+	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }
 
 // declareSFTPTabContent declares the window's body, transfer queue and status
 // line in the tab's container.
-func (state *State) declareSFTPTabContent(c ui.C, w *sftpWindow, bounds gfx.Rect) {
+func (state *State) declareSFTPTabContent(w *sftpWindow, bounds gfx.Rect) {
 	queue := w.queueCount()
 	body, queueRect, status := sftpTabPaneRects(bounds, queue, w.ui.queueConflicts)
 	w.ui.body, w.ui.queue = body, queueRect
-	state.declareSFTPTabPanes(c, w, bounds, body)
+	state.declareSFTPTabPanes(w, bounds, body)
 	if queue > 0 {
-		w.declareQueue(c, queueRect, bounds)
+		w.declareQueue(queueRect, bounds)
 	}
-	state.declareSFTPTabStatus(c, w, bounds, status)
+	state.declareSFTPTabStatus(w, bounds, status)
 }
 
 // declareSFTPTabPanes declares the two panes inside the split, in the order the
 // window shows them. Each pane is a Part of its own, so its List's generated
 // identities follow the logical side even when the panes swap places.
-func (state *State) declareSFTPTabPanes(c ui.C, w *sftpWindow, bounds, body gfx.Rect) {
+func (state *State) declareSFTPTabPanes(w *sftpWindow, bounds, body gfx.Rect) {
 	firstLocal := state.sftpWindowOrder == sftpLocalLeft
-	w.declarePanes(c, body, firstLocal, true)
+	w.declarePanes(body, firstLocal, true)
 }
 
 // declareSFTPTabStatus declares the line under the panes, as the window's view
 // did: what a browse-synchronized pair shows, else the window's status.
-func (state *State) declareSFTPTabStatus(c ui.C, w *sftpWindow, bounds, rect gfx.Rect) {
-	ui.Column(c).Absolute().
+func (state *State) declareSFTPTabStatus(w *sftpWindow, bounds, rect gfx.Rect) {
+	ui.Column().Absolute().
 		Left(rect.X - bounds.X).Top(rect.Y - bounds.Y).
 		Width(rect.Width).Height(rect.Height).Children(func() {
-		w.declareStatusLine(c)
+		w.declareStatusLine()
 	})
 }
 
@@ -471,6 +481,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 	if s := &w.ui.panes[sideIndex(!firstLocal)]; s.list.Valid() {
 		w.paintPaneDetails(canvas, s, !firstLocal)
 	}
+	w.paintPaneHeaderOverlays(canvas, false)
 	w.paintQueue(canvas, w.ui.queue, bounds)
 	if w.drag.active {
 		w.paintDrag(canvas)

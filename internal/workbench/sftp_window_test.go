@@ -25,6 +25,12 @@ import (
 type sftpNativeHost struct {
 	windows []*sftpNativeWindow
 	scale   float64
+	// loop makes Post queue its work for drain, which the test calls from its
+	// own goroutine as an event loop runs posted work on its thread; without
+	// it, Post runs the work at once, on the goroutine that posts.
+	loop   bool
+	mu     sync.Mutex
+	posted []func()
 	// referenceText lays the window out with the reference text metrics, which
 	// a paint golden needs so its snapshot does not depend on the platform's
 	// font engine.
@@ -89,7 +95,7 @@ func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*Stat
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
 		return nil
@@ -126,7 +132,7 @@ func TestDetachedWindowTransferWakesTheMainWindow(t *testing.T) {
 	var mainWakes atomic.Int32
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.options.Invalidate = func() { mainWakes.Add(1) }
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
@@ -600,13 +606,40 @@ func TestSFTPWindowDownloadKeepsLocalNamesUsable(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowCompressFormatPicker(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	w.view.selectRow(sftpRowIndex(t, w.view, "notes.txt"), 0)
+	w.fileAction(false, hitSFTPCompress)
+	window := host.windows[0].view
+	if err := window.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := window.ClickLabel("ZIP"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.zip" {
+		t.Fatalf("window archive name = %q", got)
+	}
+	if err := window.Keys("left"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("keyboard format choice named the archive %q", got)
+	}
+	w.click(hitSFTPDialogCancel)
+	w.fileAction(false, hitSFTPCompress)
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("reopened archive name = %q", got)
+	}
+}
+
 func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
 		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
 			state, w, _, host, _ := dualSFTPFixture(t, scale)
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
-			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 				t.Fatalf("transfer window lost its custom titlebar: %+v", config)
 			}
 			for _, light := range []bool{false, true} {
@@ -620,7 +653,7 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					view.Rest()
 					for _, bounds := range w.ui.list {
 						// The panes sit under the window's own titlebar, never over it.
-						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < TitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
+						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < standaloneTitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
 							t.Fatal("pane escaped viewport", scale, size, bounds)
 						}
 					}
@@ -999,7 +1032,29 @@ func TestSFTPWindowListDropTargetMapsRows(t *testing.T) {
 }
 
 func (h *sftpNativeHost) Post(fn func()) {
-	if fn != nil {
+	if fn == nil {
+		return
+	}
+	if !h.loop {
+		fn()
+		return
+	}
+	h.mu.Lock()
+	h.posted = append(h.posted, fn)
+	h.mu.Unlock()
+}
+
+// drain runs the work Post queued, on the calling goroutine, until none waits.
+func (h *sftpNativeHost) drain() {
+	for {
+		h.mu.Lock()
+		if len(h.posted) == 0 {
+			h.mu.Unlock()
+			return
+		}
+		fn := h.posted[0]
+		h.posted = h.posted[1:]
+		h.mu.Unlock()
 		fn()
 	}
 }
@@ -1055,8 +1110,8 @@ func dualClickMenuLabel(t *testing.T, view *headless.Session, label string) {
 
 // menuRowsLabel is the label of the row a menu would paint for id.
 func menuRowsLabel(rows menuRows, id gfx.ID) (string, bool) {
-	for index := range rows.entries[:rows.count] {
-		entry := &rows.entries[index]
+	for index := range rows.count {
+		entry := rows.entry(index)
 		if entry.separator || entry.content != nil {
 			continue
 		}
@@ -1126,5 +1181,55 @@ func TestSFTPWindowTripleClickEntersOneFolderAndSelectsTheNext(t *testing.T) {
 	}
 	if !w.view.lfolder.rows[0].selected {
 		t.Fatal("the press after the opening double click did not select the row under the pointer")
+	}
+}
+
+// A transfer window opened from a terminal starts its remote side where the
+// shell is, every time it is opened, not only when a follow report happens to
+// be waiting for it (#2177). With following off it keeps its own start.
+func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	fake.mu.Lock()
+	fake.sftp = &workbenchSFTPRemote{cwd: "/home/test", entries: map[string][]os.FileInfo{"/home/test": nil, "/srv/app": nil}}
+	fake.mu.Unlock()
+	session := &state.sessions[0]
+	reportDirectory(state, session, shell, "/srv/app")
+
+	host := &sftpNativeHost{scale: 1}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+	open := func() *sftpWindow {
+		t.Helper()
+		var w *sftpWindow
+		if err := app.RunApplication(func(application *app.Application) error {
+			useTestApplication(state, application)
+			state.openSFTPWindow(session)
+			w = state.sftpWindows[session.ID]
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := host.windows[len(host.windows)-1].view
+		dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path != "" })
+		// Let a follow report that was waiting for a panel land before looking.
+		for range 20 {
+			state.Wake()
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		w := open()
+		if w.view.path != "/srv/app" {
+			t.Fatalf("opening %d showed %q, want the terminal's /srv/app", attempt, w.view.path)
+		}
+		host.windows[len(host.windows)-1].Close()
+	}
+
+	state.sftpFollowOff = true
+	if w := open(); w.view.path != "/home/test" {
+		t.Fatalf("with following off the window opened in %q, want the server's start /home/test", w.view.path)
 	}
 }

@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
 
@@ -83,7 +82,7 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
-		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
+		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
 	}
 	return gfx.ID{}, false
@@ -161,7 +160,7 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 	return session, session.files, true
 }
 
-func (state *State) declareSFTPMenu(c ui.C) {
+func (state *State) declareSFTPMenu() {
 	if !state.sftpMenu.open {
 		return
 	}
@@ -171,7 +170,7 @@ func (state *State) declareSFTPMenu(c ui.C) {
 		return
 	}
 	rows := state.sftpMenuRows(session, view)
-	state.declareRowsMenu(c, &state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
+	state.declareRowsMenu(&state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
 }
 
 func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
@@ -212,8 +211,8 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 	}
 	if !local && count > 0 {
-		if one && !selected.IsDir() {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy})
+		if view.sftpFolder.selectedFilesOnly() {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
 		}
 		rows.separate()
 		if one {
@@ -228,7 +227,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuExtract, Label: messages.Tools.Extract, Icon: icon(iconArchive), Disabled: busy})
 		}
 		if state.canCompressSFTP(session, view) {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy || view.extracting})
 		}
 		rows.separate()
 	}
@@ -240,6 +239,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 		if localChmodEnabled() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuChmod, Label: messages.SFTPPermissions, Icon: icon(iconLock), Disabled: busy})
+		}
+		if state.canCompressSFTP(session, view) {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
 		}
 		rows.separate()
 	}
@@ -268,6 +270,8 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if count > 0 {
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyName, Label: messages.SFTPWindow.CopyName, Icon: icon(iconCopy)})
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyPath, Label: messages.SFTPWindow.CopyPath, Icon: icon(iconCopy)})
+	} else if view.active().path != "" {
+		rows.add(components.ContextMenuItem{ID: hitSFTPCopyCurrentPath, Label: messages.SFTPWindow.CopyCurrentPath, Icon: icon(iconCopy)})
 	}
 	if count > 0 {
 		// The dialog describes one entry, or a whole selection by its counts and
@@ -283,6 +287,15 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuSudo, Label: label, Icon: icon(iconLock)})
 	}
 
+	if view.extracting {
+		protected := view.compressionProtectsSelection(local)
+		for index := range rows.count {
+			item := &rows.entry(index).item
+			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
+				item.Disabled = true
+			}
+		}
+	}
 	return rows
 }
 

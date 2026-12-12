@@ -97,8 +97,11 @@ or `sudo -i`. It stays out of the command history.
 
 To switch to root with `su`, put one command per line (for example `su - root`
 and then the command to run as root) and save root's password in **Password for
-login command**, which appears once a line starts with `su`. Motty answers the `Password:` prompt that the login command
-raises, once per command line, and the lines after it run as root. The password
+login command**. A network device's privileged mode works the same way: put
+`enable` (Cisco) or `super` (Huawei, H3C) on a line and save the enable password
+there. The field appears once a line starts with one of those commands. Motty
+answers the `Password:` prompt that the login command raises, once per command
+line, and the lines after it run as root or in privileged mode. The password
 is kept encrypted in the vault under that host, so every host can have its own.
 It is never sent to `sudo` or nested `ssh` prompts, which belong to other
 accounts.
@@ -130,7 +133,7 @@ values and preserve any saved password.
 | WinSCP | `WinSCP.ini` (**Import/Export > Import from > WinSCP**) |
 | Remote Desktop Manager | The JSON file exported from Remote Desktop Manager. |
 | PuTTY | On Windows, a registry export: `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`. On Linux and macOS, the files in `~/.putty/sessions`. |
-| Xshell | The `.xsh` session files, or the `.xts` archive Xshell exports. |
+| Xshell | The `.xsh` session files or the `.xts` archive Xshell exports, or the **Xshell Sessions folder** to import every `.xsh` under it as a tree. |
 | MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. |
 | WindTerm | `user.sessions` in the `terminal` folder of WindTerm's profile. |
 | Electerm | The bookmarks JSON exported from Electerm's bookmark manager. |

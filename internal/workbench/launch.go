@@ -58,14 +58,22 @@ type LoginStart struct {
 	Set     func(bool) error
 }
 
-// launchText turns a command line into the text a connection is parsed from, and
-// says whether it is a link. It understands what ssh, PuTTY and bastion
-// launchers type:
+// launchText turns a command line into the text a connection is parsed from, the
+// name a launcher asked the session to show, and whether it is a link and
+// whether it asked for an interactive-only session. It understands what ssh,
+// PuTTY, Xshell and bastion launchers type:
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
 //	xshell -url ssh://user:password@host:22          sftp://user@host:22
-func launchText(args []string) (text string, link bool) {
+//	--interactive-only ssh://user:password@host:22
+//
+// and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
+// /TITLEBAR names the session.
+func launchText(args []string) (text, label string, link, interactiveOnly bool) {
+	if words, name, ok := secureCRTWords(args); ok {
+		return strings.Join(words, " "), name, false, false
+	}
 	words := make([]string, 0, len(args))
 	for _, arg := range args {
 		switch arg {
@@ -75,6 +83,11 @@ func launchText(args []string) (text string, link bool) {
 			continue // PuTTY's protocol switch; ssh is the default
 		case "-url":
 			continue // Xshell's switch; a bastion's external-tool template uses it
+		case "--interactive-only":
+			// A bastion's launcher asks for a session that stays on its
+			// interactive shell, with no background probes to close it.
+			interactiveOnly = true
+			continue
 		case "-P":
 			arg = "-p"
 		case "--background":
@@ -91,8 +104,108 @@ func launchText(args []string) (text string, link bool) {
 		strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
-		strings.HasPrefix(lower, "xftp://")
-	return text, link
+		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
+	return text, "", link, interactiveOnly
+}
+
+// secureCRTWords recognizes a SecureCRT command line and rewrites it into the
+// option words parseTarget reads. SecureCRT spells its switches with a slash,
+// names the protocol and takes the host after /SSH2, and may put the account
+// options before or after the host:
+//
+//	/TITLEBAR "10.0.0.9" /N 10.0.0.9 /T /SSH2 203.0.113.5 /P 2200 /L ops /PASSWORD secret
+//
+// A company gateway (a 4A bastion) launches the client this way, replacing
+// SecureCRT's executable with this program's. The host after /SSH2 is the
+// endpoint actually dialed (the gateway); /N names the tab and /TITLEBAR the
+// window title, and the one the launcher fills in is the server the user meant,
+// so it becomes the session's name.
+//
+// It returns ok=false for a line that is not a SecureCRT SSH launch, so the
+// caller keeps reading the other forms. That includes a protocol Motty cannot
+// open this way (/SSH1, /TELNET, ...) and any switch whose meaning this parser
+// does not know: reading it as something else would connect somewhere the user
+// did not ask for.
+func secureCRTWords(args []string) (words []string, label string, ok bool) {
+	var ssh bool
+	var host, port, login, pass, tab, title string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		value := func() (string, bool) {
+			index++
+			if index >= len(args) {
+				return "", false
+			}
+			return args[index], true
+		}
+		switch {
+		case strings.EqualFold(arg, "/SSH2"):
+			ssh = true
+		case strings.EqualFold(arg, "/SSH1"), strings.EqualFold(arg, "/TELNET"),
+			strings.EqualFold(arg, "/RLOGIN"), strings.EqualFold(arg, "/SERIAL"),
+			strings.EqualFold(arg, "/RAW"), strings.EqualFold(arg, "/LOCAL"):
+			return nil, "", false // a protocol Motty does not open this way
+		case strings.EqualFold(arg, "/N"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			tab = strings.TrimSpace(v)
+		case strings.EqualFold(arg, "/TITLEBAR"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			title = strings.TrimSpace(v)
+		case strings.EqualFold(arg, "/T"):
+			// Open the session in a new tab; every launch here opens one anyway.
+		case strings.EqualFold(arg, "/L"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			login = v
+		case strings.EqualFold(arg, "/P"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			port = v
+		case strings.EqualFold(arg, "/PASSWORD"):
+			v, has := value()
+			if !has {
+				return nil, "", false
+			}
+			pass = v
+		case strings.HasPrefix(arg, "/"):
+			// A switch this parser does not know; do not guess what it means.
+			return nil, "", false
+		default:
+			if host != "" {
+				return nil, "", false // more than one destination
+			}
+			host = arg
+		}
+	}
+	if !ssh || host == "" {
+		return nil, "", false
+	}
+	words = append(words, "ssh")
+	if port != "" {
+		words = append(words, "-p", port)
+	}
+	if login != "" {
+		words = append(words, "-l", login)
+	}
+	if pass != "" {
+		words = append(words, "-pw", pass)
+	}
+	words = append(words, host)
+	label = tab
+	if label == "" {
+		label = title
+	}
+	return words, label, true
 }
 
 // Launch handles a request from outside to connect, with the arguments of a
@@ -146,10 +259,16 @@ func (state *State) launchReady() bool {
 
 func (state *State) openLaunch(args []string) {
 	if request, ok := ParseLocalTerminalLaunch(args); ok {
-		if !state.elevated && state.options.NewLocalTerminalWindow != nil {
-			if err := state.options.NewLocalTerminalWindow(request); err != nil {
-				state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+		if state.elevated || state.options.NewLocalTerminalWindow == nil {
+			return
+		}
+		if request.ReuseWindow {
+			if state.options.Raise != nil {
+				state.options.Raise()
 			}
+			state.openInitialLocalTerminal(request)
+		} else if err := state.options.NewLocalTerminalWindow(request); err != nil {
+			state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
 		}
 		return
 	}
@@ -174,7 +293,22 @@ func (state *State) openLaunch(args []string) {
 		state.openMarkdownFiles(paths)
 		return
 	}
-	text, link := launchText(args)
+	if dirs, ok := directoryLaunchPaths(args); ok {
+		if state.elevated {
+			return
+		}
+		if !slices.Contains(args, "--background") && state.options.Raise != nil {
+			state.options.Raise()
+		}
+		for _, dir := range dirs {
+			state.openInitialLocalTerminal(LocalTerminalLaunch{
+				Directory:   dir,
+				ReuseWindow: true,
+			})
+		}
+		return
+	}
+	text, label, link, interactiveOnly := launchText(args)
 	if len(args) == 0 && state.relaunchAction == relaunchNewWindow && state.options.NewWindow != nil {
 		state.openNewWindow()
 		return
@@ -191,12 +325,27 @@ func (state *State) openLaunch(args []string) {
 	parsed, err := parseConnection(text)
 	if err != nil {
 		state.setActiveSection(sectionHosts)
-		if errors.Is(err, errUnsupportedLink) {
+		var jmsProtocol jmsProtocolError
+		switch {
+		case errors.Is(err, errUnsupportedLink):
 			state.status = state.messages.Tools.LaunchFTPUnsupported
-		} else {
+		case errors.As(err, &jmsProtocol):
+			state.status = fmt.Sprintf(state.messages.Tools.LaunchJMSUnsupportedFmt, strings.ToUpper(jmsProtocol.protocol))
+		default:
 			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(text))
 		}
 		return
+	}
+	if interactiveOnly {
+		// The launcher knows this endpoint allows one interactive channel, so
+		// the connection must not open a probe channel that would close it.
+		parsed.interactiveOnly = true
+	}
+	if label != "" {
+		// A launcher named the session (SecureCRT's /N or /TITLEBAR): show that
+		// name, which is the server the gateway leads to, not the gateway address
+		// the connection dialed.
+		parsed.label = label
 	}
 	if !link {
 		state.connectParsed(parsed)
@@ -211,7 +360,12 @@ func (state *State) openLaunch(args []string) {
 func (state *State) launchDescription() string {
 	target := state.launchTarget
 	where := net.JoinHostPort(target.host, strconv.Itoa(int(target.port)))
-	if target.user != "" {
+	switch {
+	case target.label != "":
+		// A named link logs in with a token account, not a name the user
+		// would recognize: name what it opens and where it connects.
+		where = target.label + " (" + where + ")"
+	case target.user != "":
 		where = target.user + "@" + where
 	}
 	if target.files {
@@ -244,30 +398,36 @@ func (state *State) launchKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 
 // declareLaunchDialog declares the link confirmation as a dialog of the
 // workbench page.
-func (state *State) declareLaunchDialog(c ui.C) {
+func (state *State) declareLaunchDialog() {
 	m := state.messages
-	viewport := dialogViewport(c)
-	lines := 3
+	viewport := dialogViewport()
+	// The warnings take the lines their words wrap to at the body's width,
+	// measured the way they are drawn, so the dialog has no empty band under
+	// them in a language whose sentences are short.
+	probe := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, 520, state.launchDescription(), 0)
+	width := max(probe.Body.Width, 1)
+	var scratch [3]string
+	lines := len(ui.Canvas().WrapLines(scratch[:0], m.Tools.LaunchWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	if state.launchTarget.password != "" {
-		lines += 3 // the link carries a password, and that is worth saying
+		// The link carries a password, and that is worth saying.
+		lines += len(ui.Canvas().WrapLines(scratch[:0], m.Tools.LaunchPasswordWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	}
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, state.launchDescription(), float32(lines*18))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, state.launchDescription(), float32(lines*18))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.Tools.LaunchTitle, Description: state.launchDescription(),
 		Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitLaunchDismiss, CloseID: hitLaunchClose, InitialFocusID: hitLaunchCancel,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Children(func() {
-			ui.Paragraph(c, m.Tools.LaunchWarning, 3).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
+		ui.Column().Fill().Children(func() {
+			ui.Paragraph(m.Tools.LaunchWarning, 3).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
 			if state.launchTarget.password != "" {
-				ui.Paragraph(c, m.Tools.LaunchPasswordWarning, 3).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
+				ui.Paragraph(m.Tools.LaunchPasswordWarning, 3).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
 			}
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitLaunchCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitLaunchCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitLaunchConnect, Label: m.Tools.LaunchConnect},
 		)
 	})
@@ -440,7 +600,8 @@ func (state *State) updateIndicatorVisible() bool {
 // announceUpdate tells the user a version is available without a dialog.
 func (state *State) announceUpdate(version string) {
 	m := state.messages.Tools
-	state.fileNotices.showAction(fmt.Sprintf(m.UpdateAvailableFmt, version), m.UpdateNoticeDetail, components.ToastInfo, hitUpdateNoticeAction, m.UpdateNoticeAction)
+	state.fileNotices.showAction(fileNotice{title: fmt.Sprintf(m.UpdateAvailableFmt, version), detail: m.UpdateNoticeDetail,
+		kind: components.ToastInfo, action: hitUpdateNoticeAction, actionLabel: m.UpdateNoticeAction})
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
@@ -540,7 +701,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				// failure the user asked about and can read, never after a
 				// silent startup check.
 				state.update.direct = false
-				state.update.proxyFailed = asked && netclient.IsProxyUnavailable(err)
+				state.update.proxyFailed = asked && netclient.IsProxyFailure(err)
 				if asked {
 					state.update.text = fmt.Sprintf(m.UpdateFailedFmt, err)
 					if state.update.proxyFailed {
@@ -633,6 +794,8 @@ func protocolName(protocol hostProtocol) string {
 		return "RDP"
 	case protocolWSL:
 		return "WSL"
+	case protocolADB:
+		return "ADB"
 	}
 	return "SSH"
 }

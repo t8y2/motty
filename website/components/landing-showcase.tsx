@@ -39,10 +39,11 @@ export function LandingShowcase({ content }: { content: ShowcaseContent }) {
       frame = 0;
       const top = section.getBoundingClientRect().top;
       // The distance from the section's place in the document to the line the
-      // window pins on. enter is 0 when the section arrives and 1 once it is
-      // pinned; the transform stands the window up over that distance.
+      // window pins on. The stand-up finishes at 72% of that distance, so the
+      // window is already upright when it pins instead of still rotating while
+      // the page appears to stand still.
       const rise = top + window.scrollY - nav;
-      const enter = rise > 0 ? clamp(1 - (top - nav) / rise) : 1;
+      const enter = rise > 0 ? clamp((1 - (top - nav) / rise) / 0.72) : 1;
       section.style.setProperty('--showcase-enter', enter.toFixed(4));
 
       // Every step owns an equal share of the scroll while pinned, and changes

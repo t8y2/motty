@@ -1,13 +1,19 @@
 package workbench
 
 import (
+	"fmt"
+
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/sshconn"
 )
 
-const remoteToolsModalWidth = float32(940)
+const (
+	remoteToolsModalWidth = float32(1060)
+	remoteSearchHeight    = float32(40)
+)
 
 // smallDialogFooterAdjust is how much shorter a dialog's footer is when its
 // buttons are Small: components.Dialog's FitBody then fits a body four pixels
@@ -22,7 +28,7 @@ func smallDialogFooterAdjust(theme gfx.Theme) float32 {
 // dialog of the workbench page: its tabs, search, refresh controls, tables,
 // status and actions are page elements, and its menus and details dialogs are
 // overlays of the same page.
-func (state *State) declareRemoteToolsModal(c ui.C) {
+func (state *State) declareRemoteToolsModal() {
 	if state.modal != modalRemoteTools {
 		return
 	}
@@ -31,16 +37,20 @@ func (state *State) declareRemoteToolsModal(c ui.C) {
 		return
 	}
 	state.ensureRemoteToolsModalControls()
-	state.remote.ctx = c
+
 	m, theme := state.messages.Tools, state.Theme()
 	tableHeight := components.TableHeaderHeight(theme) + float32(remoteDefaultVisibleRows)*components.TableRowHeight(theme)
-	bodyHeight := 52 + tableHeight + 34 + remoteSearchHeight
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), theme, viewport, remoteToolsModalWidth, "", bodyHeight)
-	// The header's title keeps the dialog named for assistive technology; the
-	// tools window names itself in the native titlebar instead.
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.RemoteTitle, Width: remoteToolsModalWidth, Height: height,
+	// The toolbar, the table with its margin, and the status line: the table
+	// then shows whole rows and no sliver of the next.
+	bodyHeight := remoteToolbarHeight + remoteToolsTableMargin + tableHeight + remoteToolsStatusHeight
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), theme, viewport, remoteToolsModalWidth, "", bodyHeight)
+	title := m.RemoteContainersTitle
+	if state.remote.mode == remoteModeProcesses {
+		title = m.RemoteProcessesTitle
+	}
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: title, Width: remoteToolsModalWidth, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitRemoteDismiss, CloseID: hitRemoteClose,
 		InitialFocusID: hitRemoteSearch,
@@ -48,11 +58,14 @@ func (state *State) declareRemoteToolsModal(c ui.C) {
 	dialog.Body(state.remote.body)
 	dialog.Footer(state.remote.footer)
 	if dialog.Dismissed() {
-		c.After(func() { state.closeRemoteToolsSurface() })
+		ui.After(func() { state.closeRemoteToolsSurface() })
 	}
 	// The details are dialogs of the same page, above the tools surface.
-	state.declareRemoteProcessDetailsDialog(c, state.remote.detailsAct)
-	state.declareRemoteContainerDetailsDialog(c)
+	state.declareRemoteProcessDetailsDialog(state.remote.detailsAct)
+	state.declareRemoteContainerDetailsDialog()
+	state.declareRemoteDiskUsageDialog()
+	state.declareRemoteComposeConfigDialog()
+	state.declareRemoteImageHistoryDialog()
 }
 
 // ensureRemoteToolsModalControls makes the controls' handlers once, not in each
@@ -70,68 +83,184 @@ func (state *State) ensureRemoteToolsModalControls() {
 		Role: gfx.RoleButton, Key: state.remoteAutoControlKey, Pointer: state.remoteAutoControlPointer,
 	}
 	view.tabLabel = state.remoteTabLabel
+	view.processScopeLabel = state.remoteProcessScopeLabel
+	view.containerFilterLbl = state.remoteContainerFilterLabel
+	view.imageFilterLbl = state.remoteImageFilterLabel
 	view.autoMenu = state.declareRemoteAutoMenu
 	view.autoDraw = state.drawRemoteAutoControl
-	view.body = func() { state.declareRemoteToolsBody(view.ctx) }
-	view.footer = func() { state.declareRemoteToolActions(view.ctx) }
+	view.body = func() { state.declareRemoteToolsBody() }
+	view.footer = func() { state.declareRemoteToolActions() }
 	view.detailsAct = state.clickRemoteTools
 	view.processMenu = func(menu *ui.MenuItems) {
-		after := func(fn func()) { view.ctx.After(fn) }
-		state.declareRemoteProcessMenuItems(menu, after, state.clickRemoteTools)
+		after := func(fn func()) { ui.After(fn) }
+		state.declareRemoteProcessMenuItems(menu, after, state.clickRemoteRowAction)
 	}
 	view.containerMenu = func(menu *ui.MenuItems) {
-		after := func(fn func()) { view.ctx.After(fn) }
-		state.declareRemoteContainerMenuItems(menu, after, state.clickRemoteTools)
+		after := func(fn func()) { ui.After(fn) }
+		state.declareRemoteContainerMenuItems(menu, after, state.clickRemoteRowAction)
 	}
 }
 
-// declareRemoteToolsBody declares the tools dialog's body: the tab switch and
-// refresh controls, the search line, the table of the tab the paint started
-// with, and the status line under it.
-func (state *State) declareRemoteToolsBody(c ui.C) {
+// declareRemoteToolsBody declares the tools dialog's body: the toolbar, the
+// table of the tab the paint started with, and the status line under it.
+func (state *State) declareRemoteToolsBody() {
 	view := &state.remote
+	m := state.messages.Tools
 	tab := view.tab
-	ui.Container(c).Fill().Children(func() {
+	ui.Container().Fill().Children(func() {
 		// The tabs and the refresh controls share a line once the dialog's body
 		// is wide enough for both; a narrower body puts the controls on a line
 		// of their own under the tabs.
-		ui.Column(c).Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(12) }).Children(func() {
-			ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Children(func() {
-				if ui.Choice(c, &view.tab, remoteTabChoices[:], view.tabLabel).Width(600).Shrink(1).FillHeight().Changed() {
-					state.applyRemoteTab()
+		ui.Column().Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(12) }).Children(func() {
+			ui.Row().Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+				if view.mode == remoteModeProcesses {
+					if view.hasContainerEngine {
+						if ui.Choice(&view.processScope, remoteProcessScopeChoices[:], view.processScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
+							view.resetScroll = true
+							state.rebuildRemoteRows()
+						}
+					} else {
+						ui.Text(m.RemoteProcessesTitle).FontSize(state.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
+					}
+				} else {
+					if ui.Choice(&view.tab, containerTabChoices[:], view.tabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+						state.applyRemoteTab()
+					}
 				}
 			})
-			ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Children(func() {
-				ui.Spacer(c)
-				state.declareRemoteRefreshControls(c)
+			ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+				ui.Spacer()
+				if view.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
+					activeCtx := state.activeDockerContext()
+					ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
+					ctxBtn := ui.Button(activeCtx).Icon(lucideIcons[iconHosts]).Outline().Small().Shrink(0).
+						Disabled(view.loading).Tooltip(ctxTip).Hit(hitRemoteDockerContext, ctxTip)
+					if ctxBtn.Clicked() {
+						view.dockerContextMenuOpen = !view.dockerContextMenuOpen
+					}
+					ui.Menu(ctxBtn, &view.dockerContextMenuOpen, state.declareRemoteDockerContextMenu)
+				}
+				if view.mode == remoteModeContainers {
+					if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
+						Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
+						ui.After(func() { state.clickRemoteTools(hitRemoteDiskUsage) })
+					}
+				}
+				state.declareRemoteRefreshControls()
 			})
 		})
-		state.declareRemoteToolsSearch(c)
-		state.declareRemoteTable(c)
-		state.declareRemoteToolsStatus(c, tab)
+		state.declareRemoteToolsSearch()
+		state.declareRemoteFilterBar(tab, view.detailsAct)
+		state.declareRemoteTable()
+		state.declareRemoteToolsStatus(tab)
 	})
+}
+
+func (state *State) remoteProcessScopeLabel(scope remoteProcessScope) string {
+	m := state.messages.Tools
+	switch scope {
+	case processScopeHost:
+		return m.RemoteProcessScopeHost
+	case processScopeContainer:
+		return m.RemoteProcessScopeContainer
+	}
+	return m.RemoteProcessScopeAll
+}
+
+func (state *State) remoteContainerFilterLabel(filter remoteContainerFilter) string {
+	m := state.messages.Tools
+	switch filter {
+	case containerFilterRunning:
+		return m.RemoteFilterRunning
+	case containerFilterStopped:
+		return m.RemoteFilterStopped
+	}
+	return m.RemoteFilterAll
+}
+
+func (state *State) remoteImageFilterLabel(filter remoteImageFilter) string {
+	m := state.messages.Tools
+	if filter == imageFilterDangling {
+		return m.RemoteFilterDangling
+	}
+	return m.RemoteFilterAll
+}
+
+// declareRemoteFilterBar renders compact contextual filter pills and view
+// toggles beneath the search box for Containers, Compose, and Images tabs.
+func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
+	view, m := &state.remote, state.messages.Tools
+	switch tab {
+	case remoteContainers:
+		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+			labelFn := view.containerFilterLbl
+			if labelFn == nil {
+				labelFn = state.remoteContainerFilterLabel
+			}
+			if ui.Choice(&view.containerFilter, remoteContainerFilterChoices[:], labelFn).Width(240).Height(28).Shrink(1).Changed() {
+				view.resetScroll = true
+				state.rebuildRemoteRows()
+			}
+			ui.Spacer()
+			groupLabel := m.RemoteGroupByCompose
+			if view.containerGroupMode {
+				groupLabel = m.RemoteFlatList
+			}
+			if ui.Button(groupLabel).Outline().Small().Shrink(0).Clicked() {
+				ui.After(func() {
+					view.containerGroupMode = !view.containerGroupMode
+					view.resetScroll = true
+					state.rebuildRemoteRows()
+				})
+			}
+		})
+	case remoteCompose:
+		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(6).MarginSides(4, 0, 2, 0).Children(func() {
+			ui.Spacer()
+			if ui.Button(m.RemoteComposeExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(28, 28).Shrink(0).
+				Tooltip(m.RemoteComposeExpandAll).Hit(hitRemoteComposeExpandAll, m.RemoteComposeExpandAll).Clicked() {
+				ui.After(func() { act(hitRemoteComposeExpandAll) })
+			}
+			if ui.Button(m.RemoteComposeCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(28, 28).Shrink(0).
+				Tooltip(m.RemoteComposeCollapseAll).Hit(hitRemoteComposeCollapseAll, m.RemoteComposeCollapseAll).Clicked() {
+				ui.After(func() { act(hitRemoteComposeCollapseAll) })
+			}
+		})
+	case remoteImages:
+		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+			labelFn := view.imageFilterLbl
+			if labelFn == nil {
+				labelFn = state.remoteImageFilterLabel
+			}
+			if ui.Choice(&view.imageFilter, remoteImageFilterChoices[:], labelFn).Width(220).Height(28).Shrink(1).Changed() {
+				view.resetScroll = true
+				state.rebuildRemoteRows()
+			}
+			ui.Spacer()
+		})
+	}
 }
 
 // declareRemoteRefreshControls declares the manual refresh button, its
 // auto-refresh menu and the sudo command switch.
-func (state *State) declareRemoteRefreshControls(c ui.C) {
+func (state *State) declareRemoteRefreshControls() {
 	m, view := state.messages.Tools, &state.remote
-	refresh := ui.Button(c, m.RemoteRefresh).Icon(lucideIcons[iconRefresh]).IconOnly().Ghost().
-		Size(40, remoteToolbarHeight).Shrink(0).Disabled(view.loading)
+	refresh := ui.Button(m.RemoteRefresh).Icon(lucideIcons[iconRefresh]).IconOnly().Ghost().
+		Size(40, remoteToolbarHeight).Shrink(0).Disabled(view.loading).Tooltip(m.RemoteRefresh)
 	if refresh.Clicked() {
-		c.After(state.refreshRemoteToolsExplicit)
+		ui.After(state.refreshRemoteToolsExplicit)
 	}
-	auto := ui.Control(c, state.remoteAutoAccessibleLabel(), &view.autoHandlers).
+	auto := ui.Control(state.remoteAutoAccessibleLabel(), &view.autoHandlers).
 		Size(134, remoteToolbarHeight).Shrink(0).MarginLeft(8).Draw(view.autoDraw)
-	ui.Menu(c, auto, &view.auto.open, view.autoMenu)
+	ui.Menu(auto, &view.auto.open, view.autoMenu)
 	if session, ok := state.remoteSession(); ok && commandSystem(session) != sshconn.SystemWindows && !session.isLocal() {
 		label := state.messages.SudoCommandsEnable
 		if session.sudoCommands {
 			label = state.messages.SudoCommandsDisable
 		}
-		if ui.Button(c, label).Icon(lucideIcons[iconLock]).IconOnly().Ghost().
-			Size(28, remoteToolbarHeight).Shrink(0).Clicked() {
-			c.After(func() { state.toggleSudoCommands(session, true) })
+		if ui.Button(label).Icon(lucideIcons[iconLock]).IconOnly().Ghost().
+			Size(28, remoteToolbarHeight).Shrink(0).Tooltip(label).Clicked() {
+			ui.After(func() { state.toggleSudoCommands(session, true) })
 		}
 	}
 }
@@ -139,16 +268,16 @@ func (state *State) declareRemoteRefreshControls(c ui.C) {
 // declareRemoteToolsSearch declares the search field of the active tab. The
 // field keeps its own draft per tab, and the summary under it names the number
 // of rows the query keeps.
-func (state *State) declareRemoteToolsSearch(c ui.C) {
-	m, pal, view := state.messages.Tools, state.pal, &state.remote
+func (state *State) declareRemoteToolsSearch() {
+	m, view := state.messages.Tools, &state.remote
 	search := &view.searches[view.tab]
 	if !search.fieldBound {
 		search.field.Bind(search.queryEditor())
 		search.fieldBound = true
 	}
 	query := search.queryEditor().String()
-	ui.Column(c).Height(remoteSearchHeight).Shrink(0).MarginSides(8, 0, 0, 0).Children(func() {
-		field := ui.TextField(c, &search.field, m.RemoteSearch, m.RemoteSearchPlaceholder, ui.WithID(hitRemoteSearch)).
+	ui.Column().Height(remoteSearchHeight).Shrink(0).MarginSides(8, 0, 0, 0).Children(func() {
+		field := ui.TextField(&search.field, m.RemoteSearch, m.RemoteSearchPlaceholder, ui.WithID(hitRemoteSearch)).
 			Height(32).FillWidth().Shrink(0).Icon(lucideIcons[iconSearch]).NavigationKeys()
 		if query != "" {
 			field = field.Action(lucideIcons[iconClose], m.RemoteSearchClear)
@@ -160,28 +289,25 @@ func (state *State) declareRemoteToolsSearch(c ui.C) {
 		if field.ActionClicked() {
 			state.clearRemoteSearch()
 		}
-		summary := view.searchSummary
-		ui.Text(c, summary).FontSize(state.Theme().Metrics.FontSizeS).Color(pal.muted).
-			Height(20).MarginTop(4).Ellipsis().
-			HitWith(hitRemoteSearchScope, summary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: summary})
 	})
 }
 
 // declareRemoteTable declares the selected snapshot as the page's sortable
 // header and List. The list takes the row selection, the wheel and the row's
 // context menu, and paints only the rows on screen.
-func (state *State) declareRemoteTable(c ui.C) {
+func (state *State) declareRemoteTable() {
 	view, theme := &state.remote, state.Theme()
 	padding := theme.Metrics.PadSurface + theme.Metrics.GapItem
-	width := max(min(remoteToolsModalWidth, dialogViewport(c).Width-32), 0)
+	width := max(min(remoteToolsModalWidth, dialogViewport().Width-32), 0)
 	fallback := width - 2*padding - remoteToolsTableMargin - 2
-	view.ctx = c
-	state.declareRemoteToolsTable(c, view.tab, fallback)
+
+	state.declareRemoteToolsTable(view.tab, fallback)
 }
 
 // declareRemoteToolsStatus declares the line under the table: what the last
-// read or action did and when the snapshot was collected.
-func (state *State) declareRemoteToolsStatus(c ui.C, tab remoteTab) {
+// read or action did on the left, and on the right how many entries the
+// snapshot holds, or how many of them the query keeps, and when it was read.
+func (state *State) declareRemoteToolsStatus(tab remoteTab) {
 	pal, view := state.pal, &state.remote
 	status := view.status
 	missingDocker := view.noDocker && tab != remoteProcesses && view.collectedAt.IsZero()
@@ -195,30 +321,34 @@ func (state *State) declareRemoteToolsStatus(c ui.C, tab remoteTab) {
 	if view.failed {
 		color = pal.danger
 	}
-	ui.Row(c).Height(30).Shrink(0).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
-		ui.Text(c, status).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).
+	summary := view.searchSummary
+	ui.Row().Height(remoteToolsStatusHeight).Shrink(0).Items(ui.Center).Gap(12).MarginSides(6, 0, 0, 0).Children(func() {
+		ui.Text(status).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).
 			Height(24).Ellipsis().Grow(1)
+		ui.Text(summary).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).
+			Height(24).Shrink(0).Ellipsis().
+			HitWith(hitRemoteSearchScope, summary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: summary})
 		if view.snapshotStatus != "" {
-			ui.Text(c, view.snapshotStatus).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
-				Color(pal.muted).Width(360).Height(24).Shrink(1).Ellipsis().
+			ui.Text(view.snapshotStatus).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
+				Color(pal.muted).Height(24).Shrink(1).Ellipsis().
 				HitWith(hitRemoteSnapshotStatus, view.snapshotStatus, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 		}
 	})
 }
 
 // declareRemoteToolActions declares the footer's action buttons.
-func (state *State) declareRemoteToolActions(c ui.C) {
+func (state *State) declareRemoteToolActions() {
 	actions, count := state.remoteToolActions()
 	for index := 0; index < count; index++ {
 		action := actions[index]
-		button := ui.Button(c, action.Label).Shrink(0)
+		button := ui.Button(action.Label).Shrink(0)
 		button = button.Variant(remoteToolsVariant(action.Variant))
 		if action.Disabled {
 			button = button.Disabled(true)
 		}
 		if button.Clicked() {
 			id := action.ID
-			c.After(func() { state.clickRemoteTools(id) })
+			ui.After(func() { state.clickRemoteTools(id) })
 		}
 	}
 }
@@ -231,18 +361,25 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 	switch tab {
 	case remoteCompose:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColStatus, m.RemoteColConfig}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 220}, {Width: 200}, {Width: 0}}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 270}, {Width: 230}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteImages:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
-		return view.processColumns[:4], view.columns[:4]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated, m.RemoteColUsage}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}, {}}
+		// The age takes the room a wide table leaves; the usage badge fills the
+		// remaining flexible column at the end.
+		created := max(width-360-145-100-84, 120)
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 360}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: created}, {Width: 0}}
+		return view.processColumns[:5], view.columns[:5]
 	case remoteVolumes:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteNetworks:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true, mono: true}, {muted: true}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 260}, {Width: 200}, {Width: 150}, {Width: 120}, {Width: 0}}
 		return view.processColumns[:5], view.columns[:5]
 	default:
@@ -250,32 +387,68 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		// docker stats. The status line takes the room a wide window leaves:
 		// it is the only value whose length varies a lot, while the ID is
 		// always twelve characters.
-		view.columns = [remoteMaxColumns]string{
-			m.RemoteColName, m.RemoteColImage, m.RemoteColCPU, m.RemoteColContainerMemory,
-			m.RemoteColState, m.RemoteColID, m.RemoteColStatus,
-		}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{
-			{Width: 160}, {Width: 150}, {Width: 80, Alignment: components.TableAlignRight},
-			{Width: 160, Alignment: components.TableAlignRight}, {Width: 80}, {Width: 120}, {Width: 0},
-		}
-		const fixed = 160 + 150 + 80 + 160 + 80 + 120
-		if width < fixed+120 {
-			scale := min(max(width-120, 1)/fixed, 1)
-			for index := range view.processColumns[:6] {
-				view.processColumns[index].Width *= scale
+		portsCol := m.RemoteColID
+		if state.remoteWindow != nil {
+			if state.isRemoteChinese() {
+				portsCol = "端口 / ID"
+			} else {
+				portsCol = "Ports / ID"
 			}
 		}
-		return view.processColumns[:7], view.columns[:7]
+		view.columns = [remoteMaxColumns]string{
+			m.RemoteColName, m.RemoteColImage, m.RemoteColCPU, m.RemoteColContainerMemory,
+			m.RemoteColState, portsCol, m.RemoteColNetwork, m.RemoteColHealth, m.RemoteColStatus,
+		}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{
+			{Width: 150}, {Width: 110}, {Width: 56, Alignment: components.TableAlignRight},
+			{Width: 128, Alignment: components.TableAlignRight}, {Width: 80}, {Width: 100},
+			{Width: 92, Alignment: components.TableAlignRight}, {Width: 88}, {Width: 0},
+		}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{
+			{},
+			{muted: true},
+			{mono: true},
+			{kind: remoteCellMemory},
+			{kind: remoteCellState},
+			{muted: true, mono: true},
+			{mono: true},
+			{},
+			{muted: true},
+		}
+		const fixed = 150 + 110 + 56 + 128 + 80 + 100 + 92 + 88
+		if width < fixed+remoteContainerStatusWidth {
+			scale := min(max(width-remoteContainerStatusWidth, 1)/fixed, 1)
+			// The status column (the last one) stays flexible: it takes the
+			// remainder rather than being scaled with the fixed columns.
+			for index := 0; index < 8; index++ {
+				view.processColumns[index].Width *= scale
+			}
+		} else {
+			spare := width - fixed - remoteContainerStatusWidth
+			// The name comes first for enough to hold a long one, then the
+			// image takes what it can use, and the name what is left.
+			spare = stretchRemoteTableColumn(&view.processColumns[0], spare, remoteContainerNameWidth)
+			spare = stretchRemoteTableColumn(&view.processColumns[1], spare, remoteContainerImageStretch)
+			stretchRemoteTableColumn(&view.processColumns[0], spare, remoteContainerNameStretch)
+		}
+		return view.processColumns[:9], view.columns[:9]
 	}
 }
 
-// remoteToolsVariant is the look of a remote tool's action: a destructive or
-// secondary action keeps its own, and every other is an outline button, so the
-// tool's actions read as one quiet row.
+// stretchRemoteTableColumn gives a column as much of the room a wide table
+// has to spare as it can use, and returns what is left for the next one.
+func stretchRemoteTableColumn(column *components.TableColumn, spare, most float32) float32 {
+	gain := min(spare, most)
+	column.Width += gain
+	return spare - gain
+}
+
+// remoteToolsVariant is the look of a remote tool's action: a destructive one
+// is an outline in the danger ink rather than a filled button, and every other
+// keeps its own, so the tool's actions read as one quiet row.
 func remoteToolsVariant(variant components.ButtonVariant) components.ButtonVariant {
-	switch variant {
-	case components.ButtonDestructive, components.ButtonSecondary:
-		return variant
+	if variant == components.ButtonDestructive {
+		return components.ButtonDestructiveOutline
 	}
-	return components.ButtonOutline
+	return variant
 }

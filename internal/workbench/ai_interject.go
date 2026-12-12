@@ -58,7 +58,7 @@ func (state *State) aiInterject() bool {
 	}
 	ai.input = text.Editor{}
 	ai.notice = ""
-	ai.items = append(ai.items, aiItem{
+	ai.appendItem(aiItem{
 		kind: aiUser, text: question, pending: kind,
 		targetKey: run.targetKey, targetLabel: state.aiConversationTargetLabel(run.target, run.extras...),
 	})
@@ -81,6 +81,13 @@ func (state *State) aiCanSteer(run *aiRun, question string) bool {
 	}
 	for _, ref := range state.aiRequestReferences(question) {
 		if !runHasSession(run, ref.ID) {
+			return false
+		}
+	}
+	// Even a mention beyond the next question's limit adds context a steer
+	// cannot carry. Do not let clipping hide a connection outside this run.
+	for _, id := range findMentions(question, state.mentionNames(nil)) {
+		if !runHasSession(run, sessionHandle(id)) {
 			return false
 		}
 	}
@@ -128,7 +135,11 @@ func (state *State) aiTakePending() []string {
 		texts = append(texts, item.text)
 	}
 	clear(state.ai.items[len(kept):])
-	state.ai.items = kept
+	if len(kept) != len(state.ai.items) {
+		state.ai.replaceItems(kept)
+	} else {
+		state.ai.items = kept
+	}
 	return texts
 }
 

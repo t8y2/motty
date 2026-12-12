@@ -16,8 +16,15 @@ var (
 	hitSFTPColumnSettingsHandles = tree.Sub(sftpColumnSettingsHits, tree.Name("handle"))
 )
 
+const (
+	sftpColumnCardHeight = float32(48)
+	sftpColumnGap        = float32(4)
+	sftpColumnRowHeight  = sftpColumnCardHeight + sftpColumnGap
+)
+
 type sftpColumnSettingsUI struct {
 	rows ui.ListState
+	list ui.Box
 }
 
 func (state *State) sftpColumnLabel(key sftpColumnKey) string {
@@ -29,8 +36,22 @@ func (state *State) sftpColumnLabel(key sftpColumnKey) string {
 		return m.FilesColumnSize
 	case sftpColumnModified:
 		return m.FilesColumnModified
+	case sftpColumnOwner:
+		return state.messages.SFTPWindow.PropertiesOwner
+	case sftpColumnGroup:
+		return state.messages.SFTPWindow.PropertiesGroup
+	case sftpColumnPermissions:
+		return state.messages.SFTPWindow.PropertiesPermissions
 	}
 	return ""
+}
+
+// The file list calls its first column "Name"; the settings dialog may be more descriptive.
+func (state *State) sftpColumnHeaderLabel(key sftpColumnKey) string {
+	if key == sftpColumnName {
+		return state.messages.SFTPWindow.Name
+	}
+	return state.sftpColumnLabel(key)
 }
 
 func (state *State) openSFTPColumnSettings() {
@@ -82,10 +103,21 @@ func (state *State) sftpColumnSettingsKey(event gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
+// sftpColumnSettingsScroll gives the wheel over the columns list to the page's
+// list and keeps it from reaching what lies behind the dialog.
+func (state *State) sftpColumnSettingsScroll(event gfx.ScrollEvent) gfx.EventResult {
+	result := gfx.EventResult{Handled: true}
+	if pointInRect(event.X, event.Y, state.sftpColumnEditor.list.Rect()) {
+		result = state.windowPage().RouteWheel(event)
+		result.Handled = true
+	}
+	return result
+}
+
 // declareSFTPColumnSettings declares the columns editor as a dialog of the page: the
 // columns are a List whose rows are dragged, or moved with Alt and the arrows, and each
 // has a switch; the name column is fixed in front.
-func (state *State) declareSFTPColumnSettings(c ui.C) {
+func (state *State) declareSFTPColumnSettings() {
 	editor, m := &state.sftpColumnEditor, state.messages.Tools
 	editor.rows.Key = func(i int) int { return int(state.sftpColumns.entries[i].Key) }
 	editor.rows.Label = func(i int) string { return state.sftpColumnLabel(state.sftpColumns.entries[i].Key) }
@@ -96,17 +128,24 @@ func (state *State) declareSFTPColumnSettings(c ui.C) {
 		}
 	}
 	editor.rows.Handle = hitSFTPColumnSettingsHandles
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	listHeight := float32(len(state.sftpColumns.entries)) * sftpColumnRowHeight
+	viewport := dialogViewport()
+	bodyHeight := min(listHeight, max(viewport.Height-250, 96))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: 560, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSFTPColumnSettingsDismiss, CloseID: hitSFTPColumnSettingsClose,
 	})
 	dialog.Body(func() {
-		ui.List(c, &editor.rows, len(state.sftpColumns.entries), state.declareSFTPColumn).
-			FillWidth().Height(float32(len(state.sftpColumns.entries))*48 - 4).Shrink(0).Label(m.FilesColumnsTitle)
+		list := ui.List(&editor.rows, len(state.sftpColumns.entries), state.declareSFTPColumn).
+			FillWidth().Height(bodyHeight).Shrink(0).
+			AlwaysScrollbars().ScrollbarSize(14).Label(m.FilesColumnsTitle)
+		if bodyHeight < listHeight {
+			list.PadSides(0, 14, 0, 0)
+		}
+		editor.list = list
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonOutline},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitSFTPColumnSettingsClose, Label: m.FilesColumnsClose, Variant: components.ButtonSecondary},
 		)
 	})
@@ -114,7 +153,7 @@ func (state *State) declareSFTPColumnSettings(c ui.C) {
 
 // declareSFTPColumn declares one column's row: its name and its switch.
 func (state *State) declareSFTPColumn(row ui.ListRow) {
-	c, theme := row.C, state.Theme()
+	theme := state.Theme()
 	entry := state.sftpColumns.entries[row.Index]
 	index := int(entry.Key)
 	label := state.sftpColumnLabel(entry.Key)
@@ -124,17 +163,21 @@ func (state *State) declareSFTPColumn(row ui.ListRow) {
 	if !enabled {
 		color = theme.MutedForeground
 	}
-	row.Element.Height(48).MarginBottom(4).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
-		Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
-		// The handle is named by its row, which is what the list's Handle scope
-		// maps back to; the switch and position keep the column's key.
-		reorderHandle(c, hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, 48)
-		ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
-			ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-			toggle := ui.Switch(c, state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
-			if fixed {
-				toggle.Disabled(true)
-			}
+	// The List measures the element it declares. Give it the card and the gap as
+	// one row so scrolling reaches the card's whole height at the end.
+	row.Element.Height(sftpColumnRowHeight).Children(func() {
+		ui.Row().FillWidth().Height(sftpColumnCardHeight).MarginBottom(sftpColumnGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
+			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
+			// The handle is named by its row, which is what the list's Handle scope
+			// maps back to; the switch and position keep the column's key.
+			reorderHandle(hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, sftpColumnCardHeight)
+			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
+				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
+				toggle := ui.Switch(state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
+				if fixed {
+					toggle.Disabled(true)
+				}
+			})
 		})
 	})
 }

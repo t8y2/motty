@@ -28,6 +28,8 @@ func (worker *keepAliveWorker) Close() error {
 
 func (config Config) validate() error {
 	switch {
+	case config.TargetDialContext != nil && len(config.ProxyJumps) > 0:
+		return errors.New("sshconn: target dialer cannot be combined with proxy jumps")
 	case config.DialTimeout < 0:
 		return errors.New("sshconn: dial timeout must not be negative")
 	case config.KeepAlive.Interval < 0:
@@ -113,7 +115,9 @@ func (conn *Conn) startKeepAlive(client *ssh.Client) *keepAliveWorker {
 	return worker
 }
 
-func configureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
+// ConfigureTCPKeepAlive enables operating-system TCP keepalive probes on
+// socket according to config and reports whether the socket accepted them.
+func ConfigureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
 	if config.Interval <= 0 {
 		return false
 	}

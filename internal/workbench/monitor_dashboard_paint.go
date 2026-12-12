@@ -7,13 +7,14 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 type dashboardRow struct {
@@ -166,13 +167,13 @@ func dashboardNetworkAxis(dst []byte, v float32) []byte {
 
 // declareDashboardEmpty declares the dashboard's first-run state in the
 // workbench page: with no panel there is nothing else to paint there.
-func (s *State) declareDashboardEmpty(c ui.C) ui.Box {
+func (s *State) declareDashboardEmpty() ui.Box {
 	if s.activeSection != sectionDashboard || s.dashboardPanel() != nil {
 		return ui.Box{}
 	}
 	m := s.messages.Dashboard
 	width, height := s.hostsWorkspaceSize()
-	return s.declareEmptyPageRegion(c, gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
+	return s.declareEmptyPageRegion(gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
 }
 
 // dashboardBar paints one bounded metric as a progress bar, in the metric's
@@ -328,6 +329,11 @@ func (s *State) paintDashboardHost(c *gfx.Canvas, p *monitoring.Panel, h Host, r
 			value = dashboardGPUPercent(g, present)
 		}
 		monitorRight(c, value, gfx.Rect{X: box.X + 85, Y: box.Y + 6, Width: max(0, box.Width-97), Height: 28}, font, pal.text, gfx.WeightSemibold)
+		if metric == 0 && !r.snapshot.DetailsFailed && !r.snapshot.Details.LoadUnavailable && r.snapshot.Details.CPUCount > 0 {
+			load := r.snapshot.Details.Load
+			loadText := fmt.Sprintf(s.messages.Monitor.LoadFmt, load[0], load[1], load[2])
+			monitorRight(c, loadText, gfx.Rect{X: box.X + 34, Y: box.Y + 33, Width: box.Width - 46, Height: 16}, 11, pal.muted, gfx.WeightRegular)
+		}
 		if metric == 1 && r.capacity != "" {
 			monitorRight(c, r.capacity, gfx.Rect{X: box.X + 34, Y: box.Y + 33, Width: box.Width - 46, Height: 16}, 11, pal.muted, gfx.WeightRegular)
 		}

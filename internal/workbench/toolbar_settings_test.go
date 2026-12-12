@@ -13,8 +13,11 @@ import (
 // and processes both, so the customization list says the same of it.
 func TestToolbarToolsPanelEntryWearsTheSidebarsName(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	if got, want := state.toolbarLabel(hitProcessToolsOpen), state.messages.Tools.RemoteMenu; got != want {
-		t.Fatalf("tools panel entry = %q, want %q", got, want)
+	if got, want := state.toolbarLabel(hitContainerToolsOpen), state.messages.Tools.RemoteContainersMenu; got != want {
+		t.Fatalf("containers entry = %q, want %q", got, want)
+	}
+	if got, want := state.toolbarLabel(hitProcessToolsOpen), state.messages.Tools.RemoteProcessesMenu; got != want {
+		t.Fatalf("processes entry = %q, want %q", got, want)
 	}
 }
 
@@ -25,8 +28,7 @@ func TestToolbarDefaultsAndAllOffSurvivePersistence(t *testing.T) {
 	}
 	for group := toolbarWindow; group <= toolbarSFTP; group++ {
 		for _, entry := range state.toolbars.entries(group) {
-			// The latency readout owns its own switch and starts hidden.
-			want := !(group == toolbarTerminal && entry.Key == "latency")
+			want := !(group == toolbarTerminal && entry.Key == "latency" || group == toolbarWindow && entry.Key == "app-navigation")
 			if entry.Enabled != want {
 				t.Fatalf("default entry %q enabled=%v, want %v", entry.Key, entry.Enabled, want)
 			}
@@ -67,10 +69,10 @@ func TestToolbarDefaultsAndAllOffSurvivePersistence(t *testing.T) {
 
 func TestToolbarRestoreIgnoresUnknownAndDuplicateKeys(t *testing.T) {
 	entries := normalizeToolbar(toolbarWindow, []toolbarEntry{{Key: "settings", Enabled: false}, {Key: "settings", Enabled: true}, {Key: "removed-entry", Enabled: true}})
-	if len(entries) != len(toolbarCatalog[toolbarWindow]) || entries[0].Key != "settings" || entries[0].Enabled {
+	if len(entries) != len(toolbarCatalog[toolbarWindow]) || entries[0] != (toolbarEntry{Key: "app-navigation"}) || entries[1] != (toolbarEntry{Key: "settings"}) {
 		t.Fatal("invalid entries changed a known preference")
 	}
-	for _, entry := range entries[1:] {
+	for _, entry := range entries[2:] {
 		if !entry.Enabled {
 			t.Fatal("new/missing entries should follow current defaults")
 		}
@@ -242,7 +244,7 @@ func TestTerminalToolbarDefaultOrderMatchesTheRail(t *testing.T) {
 		"notes", "close-pane", "broadcast", "snippets",
 		"split-horizontal", "split-vertical",
 		"record", "export-recording", "save-output", "encoding", "export-log",
-		"resources", "files", "local-proxy", "file-transfer", "remote-tools", "remote-logs", "mux",
+		"resources", "files", "screen-mirror", "local-proxy", "file-transfer", "containers", "processes", "remote-logs", "mux",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("terminal toolbar order = %v, want %v", got, want)

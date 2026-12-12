@@ -143,18 +143,18 @@ func dashboardGPUPlotHeight(w float32) float32 {
 	return 232
 }
 
-func (s *State) declareDashboardDisplay(c ui.C, p *monitoring.Panel, h Host, r *dashboardRow, rect gfx.Rect, y float32) {
+func (s *State) declareDashboardDisplay(p *monitoring.Panel, h Host, r *dashboardRow, rect gfx.Rect, y float32) {
 	if h.ID == 0 {
 		return
 	}
 	m := s.messages.Dashboard
 	accessible := m.Display + " · " + h.Label
-	anchor := s.declareIconButton(c, hitDashboardDisplay.At(int(h.ID)), iconSettings, accessible, false, iconButtonQuiet)
+	anchor := s.declareIconButton(hitDashboardDisplay.At(int(h.ID)), iconSettings, accessible, false, iconButtonQuiet)
 	anchor.Absolute().Left(rect.X).Top(y+rect.Y).Size(rect.Width, rect.Height)
 	if anchor.Clicked() {
 		r.infoOpen = !r.infoOpen
 	}
-	ui.Menu(c, anchor, &r.infoOpen, func(menu *ui.MenuItems) {
+	ui.Menu(anchor, &r.infoOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(240, 300)
 		menu.Label(h.Label)
 		menu.Label(m.DisplayHint)
@@ -167,12 +167,12 @@ func (s *State) declareDashboardDisplay(c ui.C, p *monitoring.Panel, h Host, r *
 				item.Description(m.GPUUnavailable)
 			}
 			if item.Clicked() {
-				c.After(func() { s.toggleDashboardMetric(p, h.CatalogID, name) })
+				ui.After(func() { s.toggleDashboardMetric(p, h.CatalogID, name) })
 			}
 		}
 		menu.Separator()
 		if menu.Item(m.RestoreDisplay).Clicked() {
-			c.After(func() { delete(p.Display, h.CatalogID); s.reconcileDashboard(); s.save() })
+			ui.After(func() { delete(p.Display, h.CatalogID); s.reconcileDashboard(); s.save() })
 		}
 	})
 }
@@ -192,7 +192,7 @@ func (s *State) toggleDashboardMetric(p *monitoring.Panel, host, name string) {
 	s.save()
 }
 
-func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host, r *dashboardRow, row gfx.Rect, y float32) {
+func (s *State) declareDashboardGPUControls(p *monitoring.Panel, h Host, r *dashboardRow, row gfx.Rect, y float32) {
 	if h.ID == 0 || len(r.snapshot.GPUs) == 0 {
 		return
 	}
@@ -200,7 +200,7 @@ func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host,
 		if r.simplePage != 0 || !r.visible[4] {
 			return
 		}
-		_, data := dashboardSimpleColumns(row)
+		_, data := dashboardSimpleColumns(row, s.dashboardSimpleHostColumn(row))
 		count := 0
 		for _, v := range r.visible {
 			if v {
@@ -208,7 +208,7 @@ func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host,
 			}
 		}
 		width := (row.Width - data - 48) / float32(count)
-		s.declareDashboardGPUSelect(c, r, data+float32(count-1)*width+34, y+4, max(70, width-46))
+		s.declareDashboardGPUSelect(r, data+float32(count-1)*width+34, y+4, max(70, width-46))
 		return
 	}
 	if r.page != 3 && (r.page != 0 || !r.visible[4]) {
@@ -221,7 +221,7 @@ func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host,
 		for i, g := range r.snapshot.GPUs {
 			memory, temp, _, _ := dashboardGPUReading(g.Device, g.Present)
 			label := fmt.Sprintf("%s   %s · %s · %s", dashboardGPUName(g.Device), dashboardGPUPercent(g.Device, g.Present), memory, temp)
-			b := ui.Button(c, label).Outline().Small().Hit(hitDashboardGPUSelect.At(int(h.ID)*remotestats.MaxGPUs+i), label)
+			b := ui.Button(label).Outline().Small().Hit(hitDashboardGPUSelect.At(int(h.ID)*remotestats.MaxGPUs+i), label)
 			if i != r.gpuChoice {
 				b.Ghost()
 			}
@@ -233,17 +233,17 @@ func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host,
 	width := (row.Width - float32(cols-1)*8) / float32(cols)
 	for i, metric := range r.graphs[:r.graphCount] {
 		if metric == 4 {
-			s.declareDashboardGPUSelect(c, r, float32(i%cols)*(width+8)+34, y+header+float32(i/cols)*164+5, max(70, width-115))
+			s.declareDashboardGPUSelect(r, float32(i%cols)*(width+8)+34, y+header+float32(i/cols)*164+5, max(70, width-115))
 		}
 	}
 }
-func (s *State) declareDashboardGPUSelect(c ui.C, r *dashboardRow, x, y, width float32) {
+func (s *State) declareDashboardGPUSelect(r *dashboardRow, x, y, width float32) {
 	old := r.gpuChoice
 	values := make([]int, len(r.snapshot.GPUs))
 	for n := range values {
 		values[n] = n
 	}
-	ui.Select(c, &r.gpuChoice, values, func(n int) string { return dashboardGPUName(r.snapshot.GPUs[n].Device) }).Label(s.messages.Monitor.GPU).Absolute().Left(x).Top(y).Size(width, 26)
+	ui.Select(&r.gpuChoice, values, func(n int) string { return dashboardGPUName(r.snapshot.GPUs[n].Device) }).Label(s.messages.Monitor.GPU).Absolute().Left(x).Top(y).Size(width, 26)
 	if old != r.gpuChoice {
 		r.gpuKey = monitoring.GPUKey(r.snapshot.GPUs[r.gpuChoice].Device)
 		r.gpuPrepared = ""

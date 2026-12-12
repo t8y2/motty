@@ -5,9 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
+	"motty/internal/i18n"
 )
 
 func TestAgentConfigurationStartsMottyMcpServeForEveryClient(t *testing.T) {
@@ -360,5 +363,73 @@ func TestADeletedHostDoesNotComeBackOpenToAgents(t *testing.T) {
 	state.hosts = append([]Host{host}, state.hosts...) // and added again at the same address
 	if got := state.snapshot().AgentHosts; len(got) != 0 {
 		t.Fatalf("a host that was deleted and added again is open to agents: %v", got)
+	}
+}
+
+// TestTheAgentPermissionLevelFitsAndIsSaved covers #2093: the words of the
+// access-level row are painted in full rather than ending at the row's two-line
+// limit with an ellipsis. Changing the level saves it, which a running
+// mcp-serve reads before its next call (#2200), so the page no longer tells the
+// user to restart the client.
+func TestTheAgentPermissionLevelFitsAndIsSaved(t *testing.T) {
+	compact := func(value string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return -1
+			}
+			return r
+		}, value)
+	}
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		world := newSettingsWorld(t, newLister())
+		state := world.state
+		state.setLanguage(language)
+		state.selectSettingsCategory(settingsMCP)
+		m := state.messages.AISettings
+		for _, size := range []gfx.Size{
+			{Width: 1400, Height: 3200},
+			{Width: 1164, Height: 3200},
+			{Width: 900, Height: 3200},
+		} {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			var painted strings.Builder
+			for _, text := range canvas.Texts() {
+				painted.WriteString(text.Value)
+			}
+			shown := compact(painted.String())
+			if !strings.Contains(shown, compact(m.AgentModeDesc)) {
+				t.Errorf("%s at %v: the explanation is clipped: %q", language, size, m.AgentModeDesc)
+			}
+		}
+		saved := func() string {
+			t.Helper()
+			db, err := state.aiStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, _, err := db.Setting(agentModeSetting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		clickSettingsChoice(t, state, m.AgentModeRun)
+		if got := saved(); got != AgentModeCommands {
+			t.Fatalf("%s: running commands saved %q", language, got)
+		}
+		clickSettingsChoiceInRow(t, state, m.AgentMode, m.MCPModeAllowAll)
+		if got := saved(); got != AgentModeCommands {
+			t.Fatalf("%s: full access was saved before it was confirmed: %q", language, got)
+		}
+		state.Click(hitAISetConfirmAction)
+		if got := saved(); got != AgentModeAllowAll {
+			t.Fatalf("%s: confirming full access saved %q", language, got)
+		}
+		for _, notice := range state.fileNotices.items {
+			if notice.title == m.AgentMode {
+				t.Fatalf("%s: changing the level still shows a notice: %q", language, notice.detail)
+			}
+		}
 	}
 }

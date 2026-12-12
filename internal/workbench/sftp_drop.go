@@ -221,24 +221,36 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) || state.recordingDropArea(), Repaint: repaint}
 	}
 	repaint := state.clearDrop()
-	if session, view := state.dropPanel(event.X, event.Y); view != nil {
+	if _, view := state.dropPanel(event.X, event.Y); view != nil {
 		remoteDir := view.path
 		if row := state.dropFolderRow(view, event.Target); row >= 0 {
 			remoteDir = path.Join(view.path, view.rows[row].entry.Name)
 		}
 		queued := 0
+		var batch []uint64
+		var firstError string
 		for _, local := range event.Paths {
 			info, err := os.Stat(local)
 			if err != nil {
+				if firstError == "" {
+					firstError = state.formatSFTPError(err)
+				}
 				continue
 			}
-			state.queueSFTPUploadTo(view, local, info.IsDir(), remoteDir)
-			queued++
+			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), remoteDir); id != 0 {
+				queued++
+				batch = append(batch, id)
+			} else if firstError == "" {
+				firstError = view.errorText
+			}
 		}
+		view.recordUploadBatch(batch)
 		if queued > 0 {
 			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, remoteDir)
 		}
-		_ = session
+		if firstError != "" {
+			view.errorText = firstError
+		}
 		return gfx.EventResult{Handled: queued > 0, Repaint: true}
 	}
 	if session, _, ok := state.desktopDropAt(event.X, event.Y); ok {
@@ -349,6 +361,7 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 	// stays as it was rather than opening over the shell and taking the keyboard.
 	transfersOpen := state.transfers.open
 	batch := terminalUploadBatch{view: view, title: session.Title, directory: upload.directory, pending: map[uint64]struct{}{}}
+	var uploadIDs []uint64
 	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
@@ -356,8 +369,10 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 		}
 		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), upload.directory); id != 0 {
 			batch.pending[id] = struct{}{}
+			uploadIDs = append(uploadIDs, id)
 		}
 	}
+	view.recordUploadBatch(uploadIDs)
 	state.transfers.open = transfersOpen
 	batch.total = len(batch.pending)
 	if batch.total == 0 {

@@ -11,11 +11,10 @@ import (
 
 func openContainerDetailsForTest(t *testing.T) (*State, *remoteServer) {
 	t.Helper()
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	selectRemoteToolsRow(state, 0)
-	clickRemoteToolsAction(t, state, hitRemoteContainerDetails)
+	rightClickRemoteToolsRow(t, state, 0)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteContainerDetails)
 	if !state.remote.containerDetails.open || state.remote.containerDetails.container.Name != "web" {
 		t.Fatalf("container details did not open: %+v", state.remote.containerDetails)
 	}
@@ -23,8 +22,7 @@ func openContainerDetailsForTest(t *testing.T) (*State, *remoteServer) {
 }
 
 func TestContainerRowDoubleClickOpensDetails(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 
 	clickRemoteToolsRow(t, state, 0)
@@ -41,8 +39,7 @@ func TestContainerRowDoubleClickOpensDetails(t *testing.T) {
 }
 
 func TestContainerContextMenuIncludesFooterActions(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	actions, count := state.remoteToolActions()
 
@@ -80,7 +77,7 @@ func TestContainerDetailsLoadsSelectableEnvironment(t *testing.T) {
 	for _, value := range []string{
 		state.messages.Tools.RemoteContainerDetailsTitle,
 		state.messages.Tools.RemoteContainerOverview,
-		"web", "nginx:latest", "running",
+		"web", "nginx:latest", remoteContainerStateText("running", state.messages.Tools),
 	} {
 		if !remoteCanvasHasText(&canvas, value) {
 			t.Errorf("container overview lacks %q", value)

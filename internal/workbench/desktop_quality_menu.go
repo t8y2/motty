@@ -31,11 +31,13 @@ func (state *State) setDesktopQuality(session *Session, change func(*Host)) {
 	} else {
 		session.host = host
 	}
-	session.reusePolicy = reusePolicyFor(session.host)
 	if session.desk != nil {
 		if adjuster, ok := session.desk.session.(desktop.QualityAdjuster); ok {
 			if err := adjuster.SetQuality(session.host.ColorDepth, session.host.PreferredEncoding); err != nil {
 				state.showActionFailure(state.messages.Desktop.Quality, err, err.Error())
+			} else {
+				session.reusePolicy.colorDepth = session.host.ColorDepth
+				session.reusePolicy.desktopEncoding = session.host.PreferredEncoding
 			}
 			return
 		}
@@ -54,7 +56,7 @@ func hostWithQuality(saved, chosen Host) Host {
 }
 
 // declareDesktopQualityMenu declares the menu under the bar's quality button.
-func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *desktopView, anchor ui.Box) {
+func (state *State) declareDesktopQualityMenu(session *Session, view *desktopView, anchor ui.Box) {
 	if !view.qualityMenu {
 		return
 	}
@@ -65,8 +67,8 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 	if rdp {
 		depths = rdpColorDepths[:]
 	}
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &view.qualityMenu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &view.qualityMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(240, 240)
 		if rdp {
 			menu.Label(m.QualityReconnectNote)
@@ -75,7 +77,7 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 		for _, depth := range depths {
 			if menu.Item(state.colorDepthLabel(depth)).Chosen(colorDepthOrDefault(host.ColorDepth) == depth).Clicked() {
 				chosen := savedColorDepth(depth, depths[1:])
-				c.After(func() { state.setDesktopQuality(session, func(host *Host) { host.ColorDepth = chosen }) })
+				ui.After(func() { state.setDesktopQuality(session, func(host *Host) { host.ColorDepth = chosen }) })
 			}
 		}
 		if rdp {
@@ -89,7 +91,7 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 					current = desktopScaleStandard
 				}
 				if menu.Item(state.desktopScaleLabel(scale)).Chosen(current == scale).Disabled(fixed).Clicked() {
-					c.After(func() { state.setDesktopQuality(session, func(host *Host) { host.DesktopScale = scale.stored() }) })
+					ui.After(func() { state.setDesktopQuality(session, func(host *Host) { host.DesktopScale = scale.stored() }) })
 				}
 			}
 		}
@@ -98,7 +100,7 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 			menu.Label(m.EncodingPreferenceField)
 			for _, encoding := range vncEncodings {
 				if menu.Item(state.desktopEncodingLabel(encoding)).Chosen(host.PreferredEncoding == encoding).Clicked() {
-					c.After(func() { state.setDesktopQuality(session, func(host *Host) { host.PreferredEncoding = encoding }) })
+					ui.After(func() { state.setDesktopQuality(session, func(host *Host) { host.PreferredEncoding = encoding }) })
 				}
 			}
 			return
@@ -107,7 +109,7 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 		effects := host.desktopEffects()
 		for index, effect := range effectChoices(m, &effects) {
 			if menu.Item(effect.label).Checked(*effect.setting).Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					state.setDesktopQuality(session, func(host *Host) {
 						next := host.desktopEffects()
 						flipped := effectChoices(m, &next)[index].setting

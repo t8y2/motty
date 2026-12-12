@@ -4,7 +4,7 @@
 // comes from Skill Icons (https://github.com/tandpfun/skill-icons), MIT. The Linux
 // glyph comes from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, and is
 // split into theme-aware color layers. The Apple glyph comes from Devicon
-// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS and openEuler glyphs, which come from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Grok), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
+// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS and openEuler glyphs, which come from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Grok, Antigravity; the Antigravity colour mark flattens LobeHub's blurred colour variant into linear gradients over the same silhouette), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
 // respective trademark policies. SVG sources are compiled at build time with
 // `viva icons`; no SVG parser links into the app.
 // The sftp-* action glyphs were supplied with the SFTP interface design and
@@ -42,6 +42,94 @@ var Activity = gfx.Icon{
 		gfx.LineTo(6.41, 10.54),
 		gfx.CubicTo(6.16849, 11.4013, 5.38448, 11.9974, 4.49, 12.0),
 		gfx.LineTo(2.0, 12.0),
+	},
+}
+
+// ai-antigravity is a compiled vector icon.
+var AiAntigravity = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Layers: []gfx.IconLayer{
+		{Fill: gfx.Color{Red: 0.192157, Green: 0.52549, Blue: 1.0, Alpha: 1.0}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(21.751, 22.607),
+			gfx.CubicTo(23.091, 23.612, 25.101, 22.942, 23.259, 21.099),
+			gfx.CubicTo(17.73, 15.74, 18.904, 1.0, 12.037, 1.0),
+			gfx.CubicTo(5.17, 1.0, 6.342, 15.74, 0.815, 21.1),
+			gfx.CubicTo(-1.195, 23.109, 0.982, 23.611, 2.322, 22.606),
+			gfx.CubicTo(7.514, 19.089, 7.179, 12.892, 12.037, 12.892),
+			gfx.CubicTo(16.894, 12.892, 16.559, 19.089, 21.751, 22.607),
+			gfx.ClosePath(),
+		}},
+		{Fill: gfx.Color{Red: 0.0, Green: 0.72549, Blue: 0.360784, Alpha: 1.0}, Gradient: &gfx.LinearGradient{Start: gfx.Point{X: 3.0, Y: 6.0}, End: gfx.Point{X: 11.0, Y: 13.0}, From: gfx.Color{Red: 0.0, Green: 0.72549, Blue: 0.360784, Alpha: 1.0}, To: gfx.Color{Red: 0.0, Green: 0.72549, Blue: 0.360784, Alpha: 0.0}}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(21.751, 22.607),
+			gfx.CubicTo(23.091, 23.612, 25.101, 22.942, 23.259, 21.099),
+			gfx.CubicTo(17.73, 15.74, 18.904, 1.0, 12.037, 1.0),
+			gfx.CubicTo(5.17, 1.0, 6.342, 15.74, 0.815, 21.1),
+			gfx.CubicTo(-1.195, 23.109, 0.982, 23.611, 2.322, 22.606),
+			gfx.CubicTo(7.514, 19.089, 7.179, 12.892, 12.037, 12.892),
+			gfx.CubicTo(16.894, 12.892, 16.559, 19.089, 21.751, 22.607),
+			gfx.ClosePath(),
+		}},
+		{Fill: gfx.Color{Red: 0.988235, Green: 0.254902, Blue: 0.239216, Alpha: 1.0}, Gradient: &gfx.LinearGradient{Start: gfx.Point{X: 21.0, Y: 4.0}, End: gfx.Point{X: 14.0, Y: 11.0}, From: gfx.Color{Red: 0.988235, Green: 0.254902, Blue: 0.239216, Alpha: 1.0}, To: gfx.Color{Red: 0.988235, Green: 0.254902, Blue: 0.239216, Alpha: 0.0}}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(21.751, 22.607),
+			gfx.CubicTo(23.091, 23.612, 25.101, 22.942, 23.259, 21.099),
+			gfx.CubicTo(17.73, 15.74, 18.904, 1.0, 12.037, 1.0),
+			gfx.CubicTo(5.17, 1.0, 6.342, 15.74, 0.815, 21.1),
+			gfx.CubicTo(-1.195, 23.109, 0.982, 23.611, 2.322, 22.606),
+			gfx.CubicTo(7.514, 19.089, 7.179, 12.892, 12.037, 12.892),
+			gfx.CubicTo(16.894, 12.892, 16.559, 19.089, 21.751, 22.607),
+			gfx.ClosePath(),
+		}},
+		{Fill: gfx.Color{Red: 0.984314, Green: 0.737255, Blue: 0.0156863, Alpha: 1.0}, Gradient: &gfx.LinearGradient{Start: gfx.Point{X: 10.0, Y: 0.0}, End: gfx.Point{X: 12.0, Y: 8.0}, From: gfx.Color{Red: 0.984314, Green: 0.737255, Blue: 0.0156863, Alpha: 1.0}, To: gfx.Color{Red: 0.984314, Green: 0.737255, Blue: 0.0156863, Alpha: 0.0}}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(21.751, 22.607),
+			gfx.CubicTo(23.091, 23.612, 25.101, 22.942, 23.259, 21.099),
+			gfx.CubicTo(17.73, 15.74, 18.904, 1.0, 12.037, 1.0),
+			gfx.CubicTo(5.17, 1.0, 6.342, 15.74, 0.815, 21.1),
+			gfx.CubicTo(-1.195, 23.109, 0.982, 23.611, 2.322, 22.606),
+			gfx.CubicTo(7.514, 19.089, 7.179, 12.892, 12.037, 12.892),
+			gfx.CubicTo(16.894, 12.892, 16.559, 19.089, 21.751, 22.607),
+			gfx.ClosePath(),
+		}},
+	},
+}
+
+// ai-cursor is Cursor's mark, filled with the draw tint (Stroke zero) like the
+// other monochrome brand glyphs; it is taller than it is wide.
+var AiCursor = gfx.Icon{
+	ViewBox:    466.73,
+	ViewHeight: 532.09,
+	Stroke:     0.0,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(457.43, 125.94),
+		gfx.LineTo(244.42, 2.96),
+		gfx.CubicTo(237.58, -0.99, 229.14, -0.99, 222.30, 2.96),
+		gfx.LineTo(9.3, 125.94),
+		gfx.CubicTo(3.55, 129.26, 0, 135.40, 0, 142.05),
+		gfx.LineTo(0, 390.04),
+		gfx.CubicTo(0, 396.69, 3.55, 402.83, 9.3, 406.15),
+		gfx.LineTo(222.31, 529.13),
+		gfx.CubicTo(229.15, 533.08, 237.59, 533.08, 244.43, 529.13),
+		gfx.LineTo(457.44, 406.15),
+		gfx.CubicTo(463.19, 402.83, 466.74, 396.69, 466.74, 390.04),
+		gfx.LineTo(466.74, 142.05),
+		gfx.CubicTo(466.74, 135.40, 463.19, 129.26, 457.44, 125.94),
+		gfx.LineTo(457.43, 125.94),
+		gfx.ClosePath(),
+		gfx.MoveTo(444.05, 151.99),
+		gfx.LineTo(238.42, 508.15),
+		gfx.CubicTo(237.03, 510.55, 233.36, 509.57, 233.36, 506.79),
+		gfx.LineTo(233.36, 273.58),
+		gfx.CubicTo(233.36, 268.92, 230.87, 264.61, 226.83, 262.27),
+		gfx.LineTo(24.87, 145.67),
+		gfx.CubicTo(22.47, 144.28, 23.45, 140.61, 26.23, 140.61),
+		gfx.LineTo(437.49, 140.61),
+		gfx.CubicTo(443.33, 140.61, 446.98, 146.94, 444.06, 152.00),
+		gfx.LineTo(444.05, 152.00),
+		gfx.ClosePath(),
 	},
 }
 
@@ -9881,5 +9969,25 @@ var Zorin = gfx.Icon{
 		gfx.LineTo(20.0, 5.056),
 		gfx.LineTo(4.0, 5.056),
 		gfx.ClosePath(),
+	},
+}
+
+// devuan is a compiled vector icon.
+var Devuan = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Layers: []gfx.IconLayer{
+		{Fill: gfx.Color{Red: 0.0, Green: 0.0, Blue: 0.0, Alpha: 1.0}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(0.0, 0.415),
+			gfx.CubicTo(42.518, 10.56, 2.297, 18.812, 2.297, 18.812),
+			gfx.CubicTo(1.505, 18.939, 0.865, 19.352, 0.481, 19.979),
+			gfx.CubicTo(0.048, 20.683, 0.011, 21.635, 0.415, 22.305),
+			gfx.CubicTo(0.907, 23.119, 1.529, 23.401, 2.065, 23.522),
+			gfx.CubicTo(2.91, 23.713, 3.592, 23.409, 3.592, 23.409),
+			gfx.CubicTo(3.592, 23.409, 24.154, 17.299, 23.999, 11.195),
+			gfx.CubicTo(23.922, 8.131, 17.694, 2.948, 0.0, 0.415),
+		}},
 	},
 }

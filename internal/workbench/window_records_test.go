@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 )
 
@@ -150,5 +151,38 @@ func TestEachWindowRestoresItsOwnTabs(t *testing.T) {
 	}
 	if firstAddress == secondAddress {
 		t.Fatal("both windows opened the same host, so the tabs cannot be told apart")
+	}
+}
+
+func TestDiscardedWindowRestoresPlacementWithoutItsTabs(t *testing.T) {
+	path := windowsOnOneStorePaths(t)
+	options := windowStateOptions(filepath.Dir(path))
+	options.StatePath, options.WindowID = path, 1
+	state := newTestState(t, options)
+	_, dialOptions := newWorld(t)
+	state.options.Dial = dialOptions.Dial
+	openHost(state)
+	if state.deck.ActiveWorkspace() == 0 {
+		t.Fatal("the original window has no tab to discard")
+	}
+	frame := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
+	state.NoteWindowFrame(frame)
+	state.SetWindowMaximized(true)
+	state.Close()
+	state.DropWindowRecord()
+
+	count, err := RestoreWindowCount(path)
+	if err != nil || count != 1 {
+		t.Fatalf("window count = %d, %v; want one fresh window", count, err)
+	}
+	reopened := newTestState(t, options)
+	if reopened.deck.ActiveWorkspace() != 0 || len(reopened.sessions) != 0 {
+		t.Fatal("a discarded window reopened its old tabs")
+	}
+	if got, ok := reopened.RestoredWindowFrame(); !ok || got != frame {
+		t.Fatalf("restored placement = %+v, %t; want %+v", got, ok, frame)
+	}
+	if !reopened.RestoredWindowMaximized() {
+		t.Fatal("maximized state was lost")
 	}
 }

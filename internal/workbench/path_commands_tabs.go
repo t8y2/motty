@@ -221,7 +221,7 @@ const (
 // declarePathTab declares a data tab's table: the columns with the last one
 // filling what is left, the header's sort and filter presses, the row menu, the
 // dividers a drag resizes, and the count under it.
-func (state *State) declarePathTab(c ui.C, tab *pathTab, bounds gfx.Rect, spec pathTabSpec) {
+func (state *State) declarePathTab(tab *pathTab, bounds gfx.Rect, spec pathTabSpec) {
 	if !tab.colInit {
 		tab.colWidths = spec.widths
 		tab.colInit = true
@@ -234,11 +234,12 @@ func (state *State) declarePathTab(c ui.C, tab *pathTab, bounds gfx.Rect, spec p
 		{Title: spec.titles[2], Width: tab.drawWidths[2], Sortable: true, Filterable: spec.filterable[2], Filtered: len(tab.filters[2]) > 0},
 	}
 	divider := spec.divider
-	table := ui.Table(c, &tab.table, ui.TableSpec{
-		Rows:    hitPathCommandsRowList,
-		Columns: tab.columns[:],
-		Checked: &tab.checked,
-		Source:  &tab.source,
+	tab.table.Selection = &tab.checked
+	table := ui.Table(&tab.table, ui.TableSpec{
+		Rows:       hitPathCommandsRowList,
+		Columns:    tab.columns[:],
+		Checkboxes: true,
+		Source:     &tab.source,
 	}).Grow(1).Shrink(1).DrawOver(func(d *ui.DrawContext) { state.paintPathTabColumnResize(d, tab, divider) })
 	if column, ok := table.HeaderClicked(); ok {
 		tab.table.SortBy(column)
@@ -248,13 +249,13 @@ func (state *State) declarePathTab(c ui.C, tab *pathTab, bounds gfx.Rect, spec p
 	if column, ok := table.FilterClicked(); ok {
 		state.openPathTabFilter(tab, column)
 	}
-	state.declarePathTabRowMenu(c, tab)
-	state.declarePathTabFilterMenu(c, tab)
-	state.pathCommandsRowPointer(c.Canvas())
+	state.declarePathTabRowMenu(tab)
+	state.declarePathTabFilterMenu(tab)
+	state.pathCommandsRowPointer(ui.Canvas())
 
-	ui.Divider(c).Background(state.pal.line)
-	ui.Row(c).Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
-		ui.Text(c, fmt.Sprintf(spec.countFmt, len(tab.order))).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).LineHeight(22).Shrink(0)
+	ui.Divider().Background(state.pal.line)
+	ui.Row().Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
+		ui.Text(fmt.Sprintf(spec.countFmt, len(tab.order))).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).LineHeight(22).Shrink(0)
 	})
 }
 
@@ -289,7 +290,7 @@ func (tab *pathTab) layoutColumns(sectionWidth, flexMin float32) {
 // ---- the row menu ----
 
 // declarePathTabRowMenu declares the menu of the row a secondary press named.
-func (state *State) declarePathTabRowMenu(c ui.C, tab *pathTab) {
+func (state *State) declarePathTabRowMenu(tab *pathTab) {
 	if !tab.rowMenu {
 		return
 	}
@@ -302,7 +303,7 @@ func (state *State) declarePathTabRowMenu(c ui.C, tab *pathTab) {
 	rows.add(components.ContextMenuItem{ID: hitPathCommandMenuEdit, Label: m.SnippetEdit, Icon: lucideIcons[iconPencil]})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitPathCommandMenuDelete, Label: m.SnippetDelete, Icon: lucideIcons[iconTrash], Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &tab.rowMenu, tab.rowMenuAt, hitPathCommandRowMenuDismiss, &rows, func(id gfx.ID) {
+	state.declareRowsMenu(&tab.rowMenu, tab.rowMenuAt, hitPathCommandRowMenuDismiss, &rows, func(id gfx.ID) {
 		state.choosePathTabRowMenu(tab, id)
 	})
 }
@@ -384,7 +385,7 @@ func (state *State) openPathTabFilter(tab *pathTab, column int) {
 	tab.filterOpen = true
 }
 
-func (state *State) declarePathTabFilterMenu(c ui.C, tab *pathTab) {
+func (state *State) declarePathTabFilterMenu(tab *pathTab) {
 	if !tab.filterOpen {
 		return
 	}
@@ -407,7 +408,7 @@ func (state *State) declarePathTabFilterMenu(c ui.C, tab *pathTab) {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitPathCommandFilterClear, Label: m.PathCommandsFilterClear})
-	state.declareRowsMenu(c, &tab.filterOpen, tab.filterAt, hitPathCommandFilterDismiss, &rows, func(id gfx.ID) {
+	state.declareRowsMenu(&tab.filterOpen, tab.filterAt, hitPathCommandFilterDismiss, &rows, func(id gfx.ID) {
 		state.choosePathTabFilter(tab, id)
 	})
 }

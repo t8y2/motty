@@ -25,17 +25,20 @@ type sftpWindowAction struct {
 type sftpWindowSelection struct {
 	valid        bool
 	count, index int
+	hasDirectory bool
 }
 
 func (w *sftpWindow) selection(local bool) sftpWindowSelection {
 	cache := &w.ui.selection[sideIndex(local)]
 	if !cache.valid {
 		cache.count, cache.index = 0, -1
+		cache.hasDirectory = false
 		rows := w.folder(local).rows
 		for i := range rows {
 			if rows[i].selected {
 				cache.count++
 				cache.index = i
+				cache.hasDirectory = cache.hasDirectory || rows[i].entry.IsDir()
 			}
 		}
 		cache.valid = true
@@ -69,17 +72,20 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 			if localChmodEnabled() {
 				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
 			}
+			if sftpSelectionCompressible(folder) {
+				add(hitSFTPCompress, iconArchive, m.Tools.Compress)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions
 	}
 	add(hitSFTPDownload, iconDownload, m.SFTPDownload)
 	add(hitSFTPDownloadHere, iconFileDown, m.Tools.DownloadHere)
+	if count > 0 && !selection.hasDirectory {
+		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
+	}
 	if count == 1 {
 		entry := folder.rows[selected].entry
-		if !entry.IsDir() {
-			add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
-		}
 		add(hitSFTPRename, iconPencil, m.SFTPRename)
 		if sftpOwnershipAvailable(&w.session, w.view) {
 			add(hitSFTPChown, iconWrench, m.SFTPOwnership)
@@ -87,9 +93,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.session.host.System != sshconn.SystemWindows {
 			add(hitSFTPExtract, iconArchive, m.Tools.Extract)
 		}
-		if entry.IsDir() && !entry.IsLink() && w.session.host.System != sshconn.SystemWindows {
-			add(hitSFTPCompress, iconArchive, m.Tools.Compress)
-		}
+	}
+	if count > 0 && w.session.host.System != sshconn.SystemWindows && sftpSelectionCompressible(folder) {
+		add(hitSFTPCompress, iconArchive, m.Tools.Compress)
 	}
 	if count > 0 {
 		add(hitSFTPChmod, iconLock, m.SFTPPermissions)
@@ -199,7 +205,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			w.owner.openSFTPExtractDialog(w.view)
 		}
 	case hitSFTPCompress:
-		if !local {
+		if !w.view.extracting && !(local && w.view.localBusy) {
 			w.owner.openSFTPCompressDialog(w.view)
 		}
 	}

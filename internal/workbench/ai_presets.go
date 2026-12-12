@@ -39,6 +39,7 @@ var aiPresets = [...]aiPreset{
 	{label: "OpenCode CLI", icon: icons.Terminal, kind: store.KindOpenCodeCLI},
 	{label: "Pi CLI", icon: icons.Bot, kind: store.KindPiCLI},
 	{label: "Qoder CLI", icon: icons.Terminal, kind: store.KindQoderCLI},
+	{label: "Cursor CLI", icon: icons.AiCursor, kind: store.KindCursorCLI},
 	{icon: icons.Plug, kind: store.KindOpenAI}, // custom
 }
 

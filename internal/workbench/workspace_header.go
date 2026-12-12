@@ -2,9 +2,11 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -13,7 +15,19 @@ import (
 // three so the bar reads as a row.
 const workspaceHeaderLabelSize = float32(13)
 
-const workspaceHeaderHeight = float32(38)
+const (
+	workspaceHeaderHeight       = float32(38)
+	workspaceHeaderButtonHeight = float32(30)
+)
+
+// workspaceHeaderActionWidth sizes a small icon+label ui.Button in the header
+// to its full content width (padding, icon, gap and label) so Button.paint
+// never clips the label.
+func workspaceHeaderActionWidth(canvas *gfx.Canvas, label string) float32 {
+	_, padding, _, _ := style.ButtonGeometry(metrics, style.SizeSmall)
+	chrome := padding*2 + style.ButtonIconExtent(workspaceHeaderButtonHeight) + style.ButtonIconGap
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + chrome
+}
 
 var workspaceHeaderHits = tree.Feature("workspace-header")
 
@@ -85,20 +99,16 @@ func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (work
 	plan.light, plan.color = state.workspaceConnectionLight(plan.status)
 	plan.color = state.workspaceStatusInk(plan.color)
 	connectionWidth := canvas.TextWidthWeight(plan.connection, metrics.FontSizeS, gfx.WeightMedium) + 28
-	plan.broadcasting = state.broadcastAll || state.broadcast == workspaceID
-	plan.broadcastLabel = m.WorkspaceHeaderBroadcast
-	if plan.broadcasting {
-		connected := plan.status.Connected
-		if state.broadcastAll {
-			connected, _ = state.broadcastAllStatus()
-		}
-		plan.broadcastLabel = fmt.Sprintf(m.WorkspaceHeaderBroadcastingFmt, connected)
+	plan.broadcastLabel = state.activeBroadcastLabel()
+	plan.broadcasting = plan.broadcastLabel != ""
+	if !plan.broadcasting {
+		plan.broadcastLabel = m.WorkspaceHeaderBroadcast
 	}
-	plan.broadcastWidth = canvas.TextWidthWeight(plan.broadcastLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.broadcastWidth = broadcastControlWidth(canvas, plan.broadcastLabel)
 	plan.layoutLabel = m.WorkspaceHeaderLayout
-	plan.layoutWidth = canvas.TextWidthWeight(plan.layoutLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.layoutWidth = workspaceHeaderActionWidth(canvas, plan.layoutLabel)
 	_, plan.temporary = state.temporaryWorkspaceLayouts[workspaceID]
-	plan.saveWidth = canvas.TextWidthWeight(m.WorkspaceDraftSave, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.saveWidth = workspaceHeaderActionWidth(canvas, m.WorkspaceDraftSave)
 	compactWidth := float32(640)
 	if plan.temporary {
 		compactWidth = max(compactWidth, connectionWidth+plan.broadcastWidth+plan.layoutWidth+plan.saveWidth+180)
@@ -113,8 +123,8 @@ func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (work
 // declareWorkspaceHeader declares the managed workspace's header in the page:
 // its title, the connection status and the controls, with the slots the painter
 // keeps.
-func (state *State) declareWorkspaceHeader(c ui.C, size gfx.Size) {
-	plan, ok := state.planWorkspaceHeader(c.Canvas(), size)
+func (state *State) declareWorkspaceHeader(size gfx.Size) {
+	plan, ok := state.planWorkspaceHeader(ui.Canvas(), size)
 	if !ok {
 		state.workspaceHeaderPlan, state.workspaceHeaderSlots = workspaceHeaderPlan{}, workspaceHeaderPaint{}
 		return
@@ -122,41 +132,41 @@ func (state *State) declareWorkspaceHeader(c ui.C, size gfx.Size) {
 	state.workspaceHeaderPlan = plan
 	pal, m := state.pal, state.messages
 	var slots workspaceHeaderPaint
-	container := ui.Column(c).Absolute().
+	container := ui.Column().Absolute().
 		Left(plan.bounds.X).Top(plan.bounds.Y).Width(plan.bounds.Width).Height(plan.bounds.Height).
 		Background(pal.workspace)
 	container.Children(func() {
-		ui.Row(c).Fill().PadX(10).Gap(6).Items(ui.Center).Children(func() {
-			slots.back = state.declareIconButton(c, hitWorkspaceHeaderBack, iconChevronLeft, m.WorkspaceHeaderBack, false, iconButtonQuiet).Size(30, 30).Shrink(0)
-			ui.Column(c).Grow(1).Gap(0).Children(func() {
-				ui.Text(c, plan.title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).
+		ui.Row().Fill().PadX(10).Gap(6).Items(ui.Center).Children(func() {
+			slots.back = state.declareIconButton(hitWorkspaceHeaderBack, iconChevronLeft, m.WorkspaceHeaderBack, false, iconButtonQuiet).Size(30, 30).Shrink(0)
+			ui.Column().Grow(1).Gap(0).Children(func() {
+				ui.Text(plan.title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).
 					Color(pal.text).LineHeight(20).Ellipsis()
 				if plan.compact {
-					ui.Text(c, plan.connection).FontSize(11).Color(plan.color).LineHeight(15).Ellipsis()
+					ui.Text(plan.connection).FontSize(11).Color(plan.color).LineHeight(15).Ellipsis()
 				}
 			})
 			if !plan.compact {
-				connectionWidth := c.Canvas().TextWidthWeight(plan.connection, metrics.FontSizeS, gfx.WeightMedium) + 28
-				slots.connection = ui.Slot(c).Size(connectionWidth, 22).Shrink(0).MarginSides(0, 8, 0, 0)
+				connectionWidth := ui.Canvas().TextWidthWeight(plan.connection, metrics.FontSizeS, gfx.WeightMedium) + 28
+				slots.connection = ui.Slot().Size(connectionWidth, 22).Shrink(0).MarginSides(0, 8, 0, 0)
 			}
 			if plan.temporary {
 				if plan.compact {
-					slots.save = state.declareIconButton(c, hitWorkspaceHeaderSave, iconFolderPlus, m.WorkspaceSaveMenu, false, iconButtonQuiet).Size(plan.saveWidth, 30).Shrink(0)
+					slots.save = state.declareIconButton(hitWorkspaceHeaderSave, iconFolderPlus, m.WorkspaceSaveMenu, false, iconButtonQuiet).Size(plan.saveWidth, 30).Shrink(0)
 				} else {
-					slots.save = ui.Button(c, m.WorkspaceDraftSave).Small().Ghost().Icon(lucideIcons[iconFolderPlus]).FontSize(workspaceHeaderLabelSize).
+					slots.save = ui.Button(m.WorkspaceDraftSave).Small().Ghost().Icon(lucideIcons[iconFolderPlus]).FontSize(workspaceHeaderLabelSize).
 						Hit(hitWorkspaceHeaderSave, m.WorkspaceDraftSave).Size(plan.saveWidth, 30).Shrink(0)
 				}
 			}
-			slots.broadcast = ui.Slot(c).Size(plan.broadcastWidth, 30).Shrink(0)
+			slots.broadcast = ui.Slot().Size(plan.broadcastWidth, 30).Shrink(0)
 			if plan.compact {
-				slots.layout = state.declareIconButton(c, hitWorkspaceHeaderLayout, iconColumns2, m.WorkspaceHeaderLayout, false, iconButtonQuiet).Size(plan.layoutWidth, 30).Shrink(0)
+				slots.layout = state.declareIconButton(hitWorkspaceHeaderLayout, iconColumns2, m.WorkspaceHeaderLayout, false, iconButtonQuiet).Size(plan.layoutWidth, 30).Shrink(0)
 			} else {
-				slots.layout = ui.Button(c, plan.layoutLabel).Small().Ghost().Icon(lucideIcons[iconColumns2]).FontSize(workspaceHeaderLabelSize).
+				slots.layout = ui.Button(plan.layoutLabel).Small().Ghost().Icon(lucideIcons[iconColumns2]).FontSize(workspaceHeaderLabelSize).
 					Hit(hitWorkspaceHeaderLayout, plan.layoutLabel).Size(plan.layoutWidth, 30).Shrink(0)
 			}
 		})
 		if state.workspaceHeaderMenu == workspaceHeaderMenuLayout {
-			state.declareWorkspaceLayoutPanel(c, size, plan)
+			state.declareWorkspaceLayoutPanel(size, plan)
 		}
 	})
 	state.workspaceHeaderSlots = slots
@@ -182,6 +192,10 @@ func (state *State) paintWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (ope
 	// The layout popover is part of the page; the header only reports the menus
 	// it still owns so a window that stops managing the workspace drops them.
 	return state.workspaceHeaderMenu != workspaceHeaderMenuNone
+}
+
+func broadcastControlWidth(canvas *gfx.Canvas, label string) float32 {
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + 36
 }
 
 // Broadcast uses a warning treatment because it changes where keystrokes go.
@@ -260,6 +274,10 @@ func (state *State) workspaceTitle(workspaceID layoutcore.WorkspaceID) string {
 
 func (state *State) clickWorkspaceHeader(id gfx.ID) bool {
 	if state.clickWorkspaceArrangement(id) || state.clickWorkspacePaneTools(id) {
+		return true
+	}
+	if id == hitWorkspaceHeaderBroadcast && state.terminalPage() && state.broadcastOn() {
+		state.toggleBroadcast()
 		return true
 	}
 	if !state.workspaceManaged(state.deck.ActiveWorkspace()) || state.activeSection != sectionTerminal {

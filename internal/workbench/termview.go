@@ -81,6 +81,12 @@ type rowCache struct {
 	logical        map[uint64]*logicalHighlight
 	logicalFree    []*logicalHighlight
 	logicalSerial  uint64
+
+	// Scratch for painting the cursor row with unconfirmed local prediction
+	// overlaid, without mutating the emulator buffer or cached row entries.
+	predEntry rowEntry
+	predCells []term.Cell
+	predMarks []term.Mark
 }
 
 type logicalRowKey struct {
@@ -195,6 +201,50 @@ func (cache *rowCache) rowWithLogical(line term.Row, cols, cursor int, covered c
 	return entry
 }
 
+// predictedRow prepares a copy of line with predicted local edits overlaid,
+// using the same run, ligature and column layout as a confirmed row so
+// replacing the guess with the server's echo moves no glyph and changes no
+// rasterizer. Neither line nor cache.entries is mutated.
+func (cache *rowCache) predictedRow(line term.Row, cols, cursor int, covered cellSpan, pal *palette, inactive bool, prediction *terminalPrediction) *rowEntry {
+	dirtyFrom, dirtyTo, predCells := prediction.dirtyRange()
+	if dirtyTo > cols {
+		dirtyTo = cols
+	}
+	baseLen := min(len(line.Cells), cols)
+	cellCount := max(baseLen, dirtyTo)
+	if cap(cache.predCells) < cellCount {
+		cache.predCells = make([]term.Cell, cellCount)
+	}
+	cells := cache.predCells[:cellCount]
+	copy(cells, line.Cells[:baseLen])
+	clear(cells[baseLen:])
+	marks := line.Marks
+	if dirtyFrom < dirtyTo && predCells != nil {
+		// Clear any wide character split across an overlay boundary.
+		if dirtyFrom > 0 && dirtyFrom < cellCount && cells[dirtyFrom].Attr&term.WideTail != 0 {
+			cells[dirtyFrom-1] = term.Cell{}
+		}
+		if dirtyTo < cellCount && cells[dirtyTo].Attr&term.WideTail != 0 {
+			cells[dirtyTo] = term.Cell{}
+		}
+		copy(cells[dirtyFrom:dirtyTo], predCells[dirtyFrom:dirtyTo])
+		if len(marks) > 0 {
+			cache.predMarks = cache.predMarks[:0]
+			for _, mark := range marks {
+				if int(mark.Col) < dirtyFrom || int(mark.Col) >= dirtyTo {
+					cache.predMarks = append(cache.predMarks, mark)
+				}
+			}
+			marks = cache.predMarks
+		}
+	}
+	overlaid := line
+	overlaid.Cells = cells
+	overlaid.Marks = marks
+	cache.build(&cache.predEntry, overlaid, cols, cursor, covered, pal, inactive, nil)
+	return &cache.predEntry
+}
+
 // cellStyle is what a cell looks like once its colors and attributes are
 // resolved against the palette.
 type cellStyle struct {
@@ -222,13 +272,15 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 		fg = brighten(fg)
 	}
 	style := cellStyle{fg: pal.termColor(fg, pal.termFG)}
-	if cell.BG != 0 && !pal.hideApplicationBackground {
-		style.bg, style.hasBG = pal.termColor(cell.BG, pal.terminal), true
-	}
 	if cell.Attr&term.Inverse != 0 {
 		inkSource := pal.termColor(cell.BG, pal.terminal) // the background becomes the ink
 		style.bg, style.hasBG = pal.termColor(cell.FG, pal.termFG), true
 		style.fg = inkSource
+	} else if cell.BG != 0 {
+		bg := pal.termColor(cell.BG, pal.terminal)
+		if !pal.hideApplicationBackground || !shouldHideApplicationBG(bg, style.fg, pal) {
+			style.bg, style.hasBG = bg, true
+		}
 	}
 	if cell.Attr&term.Dim != 0 {
 		style.fg.Alpha *= 0.6
@@ -243,6 +295,33 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 	style.underline = cell.Attr&term.Underline != 0
 	style.strike = cell.Attr&term.Strike != 0
 	return style
+}
+
+// shouldHideApplicationBG reports whether an explicit cell background is a
+// surface/canvas fill that matches the terminal's ground polarity and can be
+// hidden to reveal the background image. Bright, chromatic, or
+// contrast-essential fills—such as TUI selection bars and headers in k9s or
+// htop—are preserved so selections remain visible and foreground text stays
+// readable.
+func shouldHideApplicationBG(bg, fg gfx.Color, pal *palette) bool {
+	bgLum := 0.2126*bg.Red + 0.7152*bg.Green + 0.0722*bg.Blue
+	bgChroma := max(bg.Red, bg.Green, bg.Blue) - min(bg.Red, bg.Green, bg.Blue)
+	if bgChroma > 0.30 {
+		return false
+	}
+	if pal.dark {
+		if bgLum > 0.26 {
+			return false
+		}
+	} else if bgLum < 0.74 {
+		return false
+	}
+	fgRGB := rgb8(fg)
+	groundContrast := contrastRatio(fgRGB, rgb8(pal.terminal))
+	if groundContrast < 3.0 && contrastRatio(fgRGB, rgb8(bg)) > groundContrast {
+		return false
+	}
+	return true
 }
 
 // termColor resolves a terminal color; fallback stands in for the default.
@@ -364,9 +443,11 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 			// blanks must not stretch it.
 			if run >= 0 && runASCII && !entry.runs[run].Underline && !entry.runs[run].Strike &&
 				int(entry.runs[run].Column+entry.runs[run].Cells) == x {
-				entry.runs[run].Bytes++
+				for range width {
+					text = append(text, ' ')
+				}
+				entry.runs[run].Bytes += int32(width)
 				entry.runs[run].Cells += int32(width)
-				text = append(text, ' ')
 			}
 			continue
 		}
@@ -379,7 +460,7 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 		}
 		// A character with combining marks is shaped on its own, like any
 		// non-ASCII one.
-		ascii := character < 0x7f && !(len(marks) > 0 && int(marks[0].Col) == x)
+		ascii := width == 1 && character < 0x7f && !(len(marks) > 0 && int(marks[0].Col) == x)
 		if run >= 0 && ascii && runASCII && int(entry.runs[run].Column+entry.runs[run].Cells) == x &&
 			sameRunInk(entry.runs[run], ink) {
 			entry.runs[run].Bytes++
@@ -388,7 +469,13 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 			continue
 		}
 		before := len(text)
-		text = utf8.AppendRune(text, character)
+		if blank && width > 1 {
+			for range width {
+				text = append(text, ' ')
+			}
+		} else {
+			text = utf8.AppendRune(text, character)
+		}
 		for len(marks) > 0 && int(marks[0].Col) == x {
 			text = utf8.AppendRune(text, marks[0].R)
 			marks = marks[1:]
@@ -440,7 +527,7 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 	for index := range entry.runs {
 		run := &entry.runs[index]
 		end := offset + int(run.Bytes)
-		run.Ligatures = !cache.ligaturesOff && run.Cells >= 2 && asciiOnly(entry.text[offset:end])
+		run.Ligatures = !cache.ligaturesOff && run.Cells >= 2 && run.Bytes == run.Cells && asciiOnly(entry.text[offset:end])
 		offset = end
 	}
 }

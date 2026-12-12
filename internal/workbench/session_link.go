@@ -23,6 +23,11 @@ var (
 type sessionLink struct {
 	session    uint32
 	disconnect bool
+	// A host may have desktops in other windows. Their IDs are window-local,
+	// and reconnecting a tab replaces the connection without changing its ID.
+	rdpOwner *State
+	rdpConn  Connection
+	rdpTitle string
 }
 
 // canDisconnect reports whether a tab has a connection to end: a running
@@ -38,11 +43,30 @@ func (state *State) canReconnectLive(session *Session) bool {
 	return state.canDisconnect(session) && session.containerCommand == ""
 }
 
-// askSessionLink confirms ending or restarting a live session: both stop
-// whatever runs in it, which a close button's neighbour must not do unasked.
+// askSessionLink confirms ending or restarting a live session.
 func (state *State) askSessionLink(session *Session, disconnect bool) {
 	state.sessionLink = sessionLink{session: session.ID, disconnect: disconnect}
+	if disconnect && session.dialedProtocol == protocolRDP {
+		state.sessionLink.rdpOwner = state
+		state.sessionLink.rdpConn = session.conn
+		state.sessionLink.rdpTitle = session.Title
+	}
 	state.modal = modalSessionLink
+}
+
+func (state *State) askRDPHostDisconnect(owner *State, session *Session) {
+	if owner == nil || owner.closed || !owner.canDisconnect(session) || session.dialedProtocol != protocolRDP {
+		return
+	}
+	if owner != state && (state.options.Group == nil || owner.options.Group != state.options.Group) {
+		return
+	}
+	state.askSessionLink(session, true)
+	state.sessionLink.rdpOwner = owner
+	state.sessionLink.rdpTitle = sessionMentionName(session)
+	if owner != state {
+		state.sessionLink.rdpTitle = fmt.Sprintf(state.messages.RDPWindowSessionFmt, state.sessionLink.rdpTitle, owner.windowID)
+	}
 }
 
 func (state *State) clickSessionLinkDialog(id gfx.ID) {
@@ -54,18 +78,28 @@ func (state *State) clickSessionLinkDialog(id gfx.ID) {
 		pending := state.sessionLink
 		state.modal = modalNone
 		state.sessionLink = sessionLink{}
-		session, ok := state.sessionByIDPointer(pending.session)
-		if !ok {
+		owner := state
+		if pending.rdpOwner != nil {
+			owner = pending.rdpOwner
+			if owner.closed {
+				return
+			}
+		}
+		session, ok := owner.sessionByIDPointer(pending.session)
+		if !ok || (pending.rdpOwner != nil && session.conn != pending.rdpConn) {
 			return
 		}
 		if pending.disconnect {
-			if state.canDisconnect(session) {
-				state.disconnect(session)
+			if owner.canDisconnect(session) {
+				owner.disconnect(session)
 			}
-		} else if state.canReconnectLive(session) {
-			state.reconnect(session)
+		} else if owner.canReconnectLive(session) {
+			owner.reconnect(session)
 		}
-		state.save()
+		owner.save()
+		if owner != state {
+			owner.invalidateWindow()
+		}
 	}
 }
 
@@ -80,25 +114,27 @@ func (state *State) sessionLinkKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 
 // declareSessionLinkDialog declares the question before a tab's connection is
 // ended or made again.
-func (state *State) declareSessionLinkDialog(c ui.C) {
+func (state *State) declareSessionLinkDialog() {
 	messages := state.messages
 	title, description, confirm := messages.ReconnectTitleFmt, messages.ReconnectDescription, messages.ReconnectConfirm
 	if state.sessionLink.disconnect {
 		title, description, confirm = messages.DisconnectTitleFmt, messages.DisconnectDescription, messages.DisconnectConfirm
 	}
 	name := ""
-	if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
+	if state.sessionLink.rdpOwner != nil {
+		description = messages.RDPDisconnectDescription
+		name = state.sessionLink.rdpTitle
+	} else if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
 		name = session.Title
 	}
 	title = fmt.Sprintf(title, name)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSessionLinkDismiss, CloseID: hitSessionLinkClose, InitialFocusID: hitSessionLinkCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDestructive},
 		)
 	})
@@ -128,6 +164,10 @@ func (state *State) disconnect(session *Session) {
 	// Not every connection reports its own end (a local shell has no peer), and
 	// the shell is already gone, so the tab is ended here rather than by a status.
 	session.term.ended = true
+	// The screen stays, as it does when a shell ends by itself: a silent serial
+	// line would otherwise hand the window back to the connection page, which
+	// would call this deliberate end a failed connection.
+	state.goLive(session)
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.tone = toneBusy
 	if session.finished == 0 {
@@ -136,7 +176,7 @@ func (state *State) disconnect(session *Session) {
 	if session.term.told < toldEnded {
 		state.tell(session, toldEnded, sshconn.Status{Phase: sshconn.PhaseClosed})
 		if session.containerCommand == "" {
-			session.term.say(sgrMuted, state.messages.SessionReconnectHint)
+			session.term.say(sgrMuted, state.reconnectHint())
 		}
 	}
 	state.describe(session)

@@ -112,7 +112,7 @@ Download the package for your platform from the
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
 | Linux (amd64, arm64) | `.deb`, `.tar.gz` |
 
-Windows packages require Windows 10 or Windows Server 2016 or later.
+Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
@@ -121,10 +121,8 @@ not signed. AUR and `.AppImage` are not available yet.
 Through a package manager:
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-If Homebrew asks you to trust the tap first, run `brew trust t8y2/tap` once.
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
@@ -178,7 +176,10 @@ terminal in that folder. Relative paths start in the caller's working directory.
 Use `motty --local-shell=powershell --dir "my project"` to pick a shell.
 If the directory is omitted or no longer exists, Motty uses the usual starting
 folder. If a regular Motty instance is already running, it opens the terminal
-in a new window.
+in a new window. Add `--reuse-window` to open a tab in the most recently
+opened Motty window and bring it forward, for example
+`motty --reuse-window --dir "my project"`. With no running copy, this opens
+the first window as usual.
 
 ## Features
 
@@ -206,7 +207,7 @@ servers, stay separate. Grouping only changes the vertical list: it never merges
 or disconnects sessions, and turning it off or returning to horizontal mode
 restores the original order.
 
-Window and terminal toolbar icons can be dragged to the top, either side's
+Window and terminal toolbar icons can be dragged to either side of the top tab strip, either side bar's
 upper or lower group, or either end of the bottom bar. A drop commits on release;
 Escape or dropping outside a dock keeps the layout unchanged. Right-click an
 icon to move or hide it, customize the toolbar, or restore its default layout.
@@ -365,6 +366,15 @@ and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
+
+The desktop HTTP server can also update an authorized SSH profile's label or
+login with `host_update` and open a fresh interactive terminal with
+`terminal_open`. Both tools take a `host_id` from `list_hosts` and follow the HTTP
+MCP access level: Observe denies them, Ask requests desktop approval, and Allow
+All runs them without that approval. They still require an authorized host, and
+normal SSH authentication still applies. The saved profile updates immediately;
+terminals already connected keep their SSH connection. Use the `session_id` returned
+by `terminal_open` once `list_sessions` shows it is ready.
 
 ### Backup and sync
 

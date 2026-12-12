@@ -59,7 +59,7 @@ type secretClipboardState struct {
 // fabricate the local OS user.
 func (state *State) connectionCopyUsername(host Host) string {
 	switch {
-	case host.ID == localHostID || host.Protocol == protocolSerial:
+	case host.ID == localHostID || host.Protocol == protocolSerial || host.Protocol == protocolADB:
 		return ""
 	case host.isWSL():
 		return host.User
@@ -86,7 +86,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 	default:
 		return "", false
 	}
-	if state.usesCredential(host) {
+	if state.usesPasswordCredential(host) {
 		return credentialSecretName(host.Credential), true
 	}
 	if host.CatalogID == "" {
@@ -129,6 +129,8 @@ func connectionProtocolName(host Host) string {
 		return "RDP"
 	case protocolWSL:
 		return "WSL"
+	case protocolADB:
+		return "ADB"
 	default:
 		return "SSH"
 	}
@@ -222,7 +224,7 @@ func (state *State) copyCredentialConfirmKey(event gfx.KeyEvent) (gfx.EventResul
 // declareCopyCredentialConfirmDialog warns that connection info and plaintext
 // password will be placed on the system clipboard with platform privacy
 // markers and automatically cleared after a short TTL.
-func (state *State) declareCopyCredentialConfirmDialog(c ui.C) {
+func (state *State) declareCopyCredentialConfirmDialog() {
 	m := state.messages
 	pending := state.copyCredentialConfirm
 	target := strings.TrimSpace(pending.host.Label)
@@ -231,14 +233,13 @@ func (state *State) declareCopyCredentialConfirmDialog(c ui.C) {
 	}
 	seconds := secretClipboardDisplaySeconds(state.secretClipboardClearAfter())
 	description := fmt.Sprintf(m.CopyCredentialConfirmDescriptionFmt, target, seconds)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.CopyCredentialInfoConfirmTitle, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitCopyCredentialConfirmDismiss, CloseID: hitCopyCredentialConfirmClose, InitialFocusID: hitCopyCredentialConfirmCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitCopyCredentialConfirmCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitCopyCredentialConfirmCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitCopyCredentialConfirmOK, Label: m.CopyCredentialConfirmAction, Variant: components.ButtonDefault},
 		)
 	})

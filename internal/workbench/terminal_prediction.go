@@ -1,19 +1,23 @@
 package workbench
 
 import (
-	"bytes"
 	"time"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/term"
 )
 
 const (
-	maxTerminalPredictionBytes  = 256
-	maxTerminalPredictionChunks = 64
-	terminalPredictionConfirm   = 3
-	terminalPredictionTrust     = 2 * time.Second
+	maxTerminalPredictionOps = 256
+	// Inline cell buffer covers typical terminal widths without heap allocation.
+	terminalPredictionInlineCols = 256
+	// One confirmed echo proves the row. Mosh's prediction engine requires its
+	// model to prove itself anew on each row and treats a prediction the server
+	// confirmed as that proof, so a prompt that does not echo input never earns
+	// it and a shell that does shows the rest of the line at once. Demanding
+	// more echoes only delays the first visible text by another round trip,
+	// which is the lag a weak link makes painful.
+	terminalPredictionConfirm = 1
 	// The link decides whether a guess is shown, with the thresholds and the
 	// hysteresis of mosh's prediction engine so that a delay hovering at an edge
 	// does not flicker. A guess is drawn once echoes take longer than ShowAbove,
@@ -46,18 +50,39 @@ const (
 	terminalPredictionActive
 )
 
-// terminalPrediction keeps a reversible display-only copy of recently sent
-// printable input. It never writes predicted text into the emulator.
+type predictionOpKind uint8
+
+const (
+	predictionOpInsert predictionOpKind = iota + 1
+	predictionOpBackspace
+	predictionOpDelete
+	predictionOpLeft
+	predictionOpRight
+)
+
+type predictionOp struct {
+	kind    predictionOpKind
+	r       rune
+	width   uint8
+	at      time.Duration
+	inputID uint64
+}
+
+// terminalPrediction keeps a reversible display-only model of recently sent
+// single-row edits (printable inserts, backspace/delete, and left/right cursor
+// movement). It never writes predicted edits into the emulator.
 //
 // Two things can make a guess visible. A prompt proof: the shell's own marker
 // (OSC 133 B with this shell's token) says the cursor is on its input line and
-// no control key has been typed since. Or echo trust: three runes the server
-// echoed back, each checked against the emulator's screen after the output was
+// no non-predicted control key has been typed since. Or echo trust: an edit the
+// server confirmed, checked against the emulator's screen after the output was
 // applied, so a shell that colors or redraws the line still counts as long as
-// the cells hold what was typed. Output that does not leave exactly the typed
-// text before the cursor, or that moves the cursor elsewhere, takes the guess
-// back; so does a control key, a stale guess, and any output when nothing is
-// pending.
+// the cells and cursor match. The proof belongs to the row: a line editor that
+// echoes one edit keeps echoing, while a prompt that asks for a secret never
+// earns it and is a new row anyway. Output that does not match any predicted
+// prefix of pending edits, or that moves the cursor to another row, takes the
+// guess back; so does an unpredicted control key, a stale guess, and the end of
+// the row.
 type terminalPrediction struct {
 	phase terminalPredictionPhase
 	// proven is set while the guess rests on a prompt proof rather than echoes.
@@ -71,32 +96,33 @@ type terminalPrediction struct {
 	// answers.
 	sealed bool
 
-	data   [maxTerminalPredictionBytes]byte
-	length int
-	cells  int
-	// chunkEnd and chunkAt say, for each input event still pending, where it ends
-	// in data and when it was sent, to time its echo.
-	chunkEnd [maxTerminalPredictionChunks]uint16
-	chunkAt  [maxTerminalPredictionChunks]time.Duration
-	chunks   int
+	ops     [maxTerminalPredictionOps]predictionOp
+	opCount int
 
-	// anchorX and anchorY are where the emulator's cursor stood, and prefix is
-	// the hash of the row's cells before it, when the pending text was last
-	// known to be what the server had: output is judged against them.
+	// Snapshot of the confirmed cursor row when the oldest pending op was sent
+	// (or after the last confirmed reconciliation).
 	anchorX, anchorY int
-	prefix           uint64
+	baseCols         int
+	baseEditEnd      int
+	baseInline       [terminalPredictionInlineCols]term.Cell
+	baseOverflow     []term.Cell
 
-	confirmed    int
-	trustedUntil time.Duration
+	// Predicted row state obtained by replaying ops[0:opCount] on base.
+	predCursorX  int
+	predEditEnd  int
+	dirtyStart   int
+	dirtyEnd     int
+	predInline   [terminalPredictionInlineCols]term.Cell
+	predOverflow []term.Cell
+
+	confirmed int
 	// echo is the smoothed delay between a key and its echo, zero until one was
 	// timed. It describes the link, so it outlives a reset, and so does shown,
 	// the display decision drawn from it (see terminalPredictionShowAbove).
 	echo  time.Duration
 	shown bool
 
-	text     string
-	runs     [maxTerminalPredictionBytes]gfx.TextRun
-	runCount int
+	text string
 
 	// inputID is the newest input event this guess carries, and ackedInput the
 	// newest the transport's server acknowledged. linkAlive says the transport
@@ -111,13 +137,13 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.phase = terminalPredictionIdle
 	prediction.proven = false
 	prediction.sealed = false
-	prediction.length = 0
-	prediction.cells = 0
-	prediction.chunks = 0
+	prediction.opCount = 0
 	prediction.confirmed = 0
-	prediction.trustedUntil = 0
+	prediction.predCursorX = 0
+	prediction.predEditEnd = 0
+	prediction.dirtyStart = 0
+	prediction.dirtyEnd = 0
 	prediction.text = ""
-	prediction.runCount = 0
 	prediction.inputID = 0
 	return changed
 }
@@ -151,10 +177,10 @@ func (prediction *terminalPrediction) fail() {
 // last line is good for this one.
 func (prediction *terminalPrediction) newPrompt() { prediction.blocked = false }
 
-// visible reports whether text is pending in a state that may be shown, before
+// visible reports whether edits are pending in a state that may be shown, before
 // the echo delay and age of the guess are considered.
 func (prediction *terminalPrediction) visible() bool {
-	return prediction.phase == terminalPredictionActive && prediction.length > 0
+	return prediction.phase == terminalPredictionActive && prediction.opCount > 0
 }
 
 func (prediction *terminalPrediction) staleAfter() time.Duration {
@@ -182,7 +208,7 @@ func (prediction *terminalPrediction) observe(acked uint64, linkAlive bool) {
 }
 
 func (prediction *terminalPrediction) stale(now time.Duration) bool {
-	return prediction.chunks > 0 && now-prediction.chunkAt[0] > prediction.staleAfter()
+	return prediction.opCount > 0 && now-prediction.ops[0].at > prediction.staleAfter()
 }
 
 // visibleAt is whether the guess is on screen at now: pending in an active
@@ -202,14 +228,107 @@ func (prediction *terminalPrediction) expiry(now time.Duration) (time.Duration, 
 	if !prediction.visibleAt(now) {
 		return 0, false
 	}
-	return prediction.staleAfter() - (now - prediction.chunkAt[0]), true
+	return prediction.staleAfter() - (now - prediction.ops[0].at), true
 }
 
-func (prediction *terminalPrediction) overlay(now time.Duration) (string, []gfx.TextRun, int, bool) {
+// caretX returns the predicted cursor column when a prediction is visible.
+func (prediction *terminalPrediction) caretX(now time.Duration) (int, bool) {
 	if !prediction.visibleAt(now) {
-		return "", nil, 0, false
+		return 0, false
 	}
-	return prediction.text, prediction.runs[:prediction.runCount], prediction.cells, true
+	return prediction.predCursorX, true
+}
+
+func (prediction *terminalPrediction) overlay(now time.Duration) (string, int, bool) {
+	if !prediction.visibleAt(now) {
+		return "", 0, false
+	}
+	return prediction.text, prediction.predCursorX - prediction.anchorX, true
+}
+
+func (prediction *terminalPrediction) baseSlice(cols int) []term.Cell {
+	if cols <= len(prediction.baseInline) {
+		return prediction.baseInline[:cols]
+	}
+	if cap(prediction.baseOverflow) < cols {
+		prediction.baseOverflow = make([]term.Cell, cols)
+	}
+	return prediction.baseOverflow[:cols]
+}
+
+func (prediction *terminalPrediction) predSlice(cols int) []term.Cell {
+	if cols <= len(prediction.predInline) {
+		return prediction.predInline[:cols]
+	}
+	if cap(prediction.predOverflow) < cols {
+		prediction.predOverflow = make([]term.Cell, cols)
+	}
+	return prediction.predOverflow[:cols]
+}
+
+func (prediction *terminalPrediction) dirtyRange() (from, to int, cells []term.Cell) {
+	if prediction.dirtyStart >= prediction.dirtyEnd || prediction.baseCols <= 0 {
+		return 0, 0, nil
+	}
+	return prediction.dirtyStart, prediction.dirtyEnd, prediction.predSlice(prediction.baseCols)
+}
+
+func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
+	cols, _ := screen.Size()
+	cursor := screen.Cursor()
+	if cols <= 0 || cursor.X < 0 || cursor.X >= cols {
+		return false
+	}
+	row := screen.Row(cursor.Y)
+	base := prediction.baseSlice(cols)
+	n := min(len(row.Cells), cols)
+	copy(base[:n], row.Cells[:n])
+	clear(base[n:])
+	if base[cursor.X].Attr&term.WideTail != 0 {
+		return false
+	}
+	prediction.baseCols = cols
+	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
+	prediction.baseEditEnd = predictionRowEditEnd(base, cols, cursor.X)
+	return true
+}
+
+// prepareInput validates shared preconditions before appending one or more ops.
+// keepProven allows a previously proven line to stay proven across predicted
+// editing keys even after noteShellInput cleared terminal.inputLine.
+func (prediction *terminalPrediction) prepareInput(screen *term.Terminal, now time.Duration, proof, keepProven bool) (wasVisible, proceed bool) {
+	wasVisible = prediction.visibleAt(now)
+	if prediction.sealed {
+		if prediction.stale(now) {
+			prediction.fail()
+			return wasVisible, false
+		}
+		return wasVisible, false // a completion or newline may follow: nothing more is known about the line
+	}
+	switch {
+	case prediction.stale(now):
+		prediction.fail()
+	case prediction.proven && !proof && !keepProven:
+		prediction.reset() // the line was left
+	}
+	if !predictionContextSafe(screen) {
+		prediction.reset()
+		return wasVisible, false
+	}
+	cols, _ := screen.Size()
+	cursor := screen.Cursor()
+	if prediction.opCount > 0 && (cursor.X != prediction.anchorX || cursor.Y != prediction.anchorY || cols != prediction.baseCols) {
+		prediction.reset() // something moved the cursor or resized since the last output was judged
+	} else if prediction.opCount == 0 && prediction.phase != terminalPredictionIdle && cursor.Y != prediction.anchorY {
+		prediction.reset() // the cursor left the proven row
+	}
+	if prediction.opCount == 0 {
+		if !prediction.captureBase(screen) {
+			prediction.reset()
+			return wasVisible, false
+		}
+	}
+	return wasVisible, true
 }
 
 // input records accepted printable input; proof says the shell's prompt proof
@@ -219,43 +338,35 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 	if len(input) == 0 {
 		return false
 	}
-	wasVisible := prediction.visibleAt(now)
-	if prediction.sealed {
-		if prediction.stale(now) {
-			prediction.fail()
-			return wasVisible
+	wasVisible, proceed := prediction.prepareInput(screen, now, proof, prediction.opCount > 0)
+	if !proceed {
+		return wasVisible != prediction.visibleAt(now) || (wasVisible && prediction.sealed && prediction.opCount == 0)
+	}
+	_, runes, ok := predictionMeasure(input)
+	if !ok || prediction.opCount+runes > len(prediction.ops) {
+		prediction.reset()
+		return wasVisible
+	}
+	prevCount := prediction.opCount
+	for offset := 0; offset < len(input); {
+		r, size := utf8.DecodeRune(input[offset:])
+		prediction.ops[prediction.opCount] = predictionOp{
+			kind:    predictionOpInsert,
+			r:       r,
+			width:   uint8(term.Width(r)),
+			at:      now,
+			inputID: inputID,
 		}
-		return false // a completion or newline may follow: nothing more is known about the line
+		prediction.opCount++
+		offset += size
 	}
-	switch {
-	case prediction.stale(now):
-		prediction.fail()
-	case prediction.phase == terminalPredictionActive && !prediction.proven && now > prediction.trustedUntil:
-		prediction.reset()
-	case prediction.proven && !proof:
-		prediction.reset() // the line was left
-	}
-	if !predictionContextSafe(screen) {
+	if !prediction.rebuild() {
+		prediction.opCount = prevCount
 		prediction.reset()
 		return wasVisible
 	}
-	cells, _, ok := predictionMeasure(input)
-	if !ok || prediction.length+len(input) > len(prediction.data) || prediction.chunks == len(prediction.chunkEnd) {
-		prediction.reset()
-		return wasVisible
-	}
-	cols, _ := screen.Size()
-	cursor := screen.Cursor()
-	if prediction.length > 0 && (cursor.X != prediction.anchorX || cursor.Y != prediction.anchorY) {
-		prediction.reset() // something moved the cursor since the last output was judged
-	}
-	if cursor.X+prediction.cells+cells >= cols {
-		prediction.reset()
-		return wasVisible
-	}
-	if prediction.length == 0 {
-		prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
-		prediction.prefix = predictionRowHash(screen, cursor.Y, cursor.X)
+	if inputID > prediction.inputID {
+		prediction.inputID = inputID
 	}
 	switch {
 	case proof && !prediction.blocked:
@@ -263,137 +374,448 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 	case prediction.phase == terminalPredictionIdle:
 		prediction.phase = terminalPredictionProbe
 	}
-	copy(prediction.data[prediction.length:], input)
-	prediction.length += len(input)
-	prediction.cells += cells
-	if inputID > prediction.inputID {
-		prediction.inputID = inputID
-	}
-	prediction.chunkEnd[prediction.chunks] = uint16(prediction.length)
-	prediction.chunkAt[prediction.chunks] = now
-	prediction.chunks++
-	if prediction.phase == terminalPredictionActive {
-		prediction.rebuild()
-	}
 	return wasVisible || prediction.visibleAt(now)
 }
 
-// reconcile judges remote output after the emulator applied it. The pending text
-// is confirmed by the cells between where the cursor stood and where it is now:
-// they must hold exactly a prefix of it, on the same row, with the row before
-// the cursor unchanged. Output that left the cursor where it was (a title, a
-// bell) says nothing and the guess waits; anything else takes it back.
+// key records a predicted editing or cursor-movement key (Backspace, Delete,
+// Left, Right). It returns (handled, redraw): handled is false for any key the
+// prediction engine does not model (which the caller resets or seals).
+func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte, now time.Duration, proof bool, inputID uint64) (handled, redraw bool) {
+	kind, ok := predictionKeyOp(logical)
+	if !ok {
+		return false, false
+	}
+	if prediction.sealed {
+		return true, prediction.reset()
+	}
+	wasVisible, proceed := prediction.prepareInput(screen, now, proof, true)
+	if !proceed {
+		return true, wasVisible != prediction.visibleAt(now)
+	}
+	if prediction.opCount >= len(prediction.ops) {
+		prediction.reset()
+		return true, wasVisible
+	}
+	prevCount := prediction.opCount
+	prediction.ops[prediction.opCount] = predictionOp{
+		kind:    kind,
+		at:      now,
+		inputID: inputID,
+	}
+	prediction.opCount++
+	if !prediction.rebuild() {
+		// Boundary key (e.g. Right at end of line, Left/Backspace at column 0):
+		// leave an idle proven row intact when nothing is pending, or seal an
+		// existing visible guess so it does not flicker while the server answers.
+		prediction.opCount = prevCount
+		if prevCount > 0 {
+			prediction.rebuild()
+			return true, prediction.seal() || wasVisible != prediction.visibleAt(now)
+		}
+		return true, wasVisible
+	}
+	if inputID > prediction.inputID {
+		prediction.inputID = inputID
+	}
+	switch {
+	case proof && !prediction.blocked:
+		prediction.phase, prediction.proven = terminalPredictionActive, true
+	case prediction.phase == terminalPredictionIdle:
+		prediction.phase = terminalPredictionProbe
+	}
+	return true, wasVisible || prediction.visibleAt(now)
+}
+
+// reconcile judges remote output after the emulator applied it. Pending ops are
+// replayed on the base row snapshot; the prefix of ops whose resulting cursor
+// and row cells match the emulator is confirmed and consumed. Output that left
+// the row and cursor unchanged (a title, a bell) says nothing and the guess
+// waits; anything else takes it back.
 func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.Duration) bool {
 	wasVisible := prediction.visibleAt(now)
-	if prediction.length == 0 {
+	if prediction.opCount == 0 {
 		prediction.reset()
 		return wasVisible
 	}
+	cols, _ := screen.Size()
 	cursor := screen.Cursor()
-	if !cursor.Visible || cursor.Y != prediction.anchorY || cursor.X < prediction.anchorX ||
-		predictionRowHash(screen, cursor.Y, prediction.anchorX) != prediction.prefix {
+	if !cursor.Visible || cursor.Y != prediction.anchorY || cols != prediction.baseCols {
 		prediction.fail()
 		return wasVisible
 	}
-	if cursor.X == prediction.anchorX {
+	screenRow := screen.Row(cursor.Y)
+	base := prediction.baseSlice(cols)
+
+	// Output that left the row and cursor unchanged (a title, a bell, etc.)
+	// cannot prove or confirm any pending edit, even if a sequence of ops such
+	// as Insert + Backspace or Left + Right restores the base row.
+	if predictionStateMatches(screenRow, cols, cursor.X, base, prediction.anchorX, prediction.baseEditEnd, prediction.baseEditEnd) {
 		return wasVisible
 	}
-	var scratch [maxTerminalPredictionBytes + utf8.UTFMax]byte
-	echoed, ok := screen.AppendCellText(scratch[:0], cursor.Y, prediction.anchorX, cursor.X)
-	if !ok || len(echoed) > prediction.length || !bytes.Equal(echoed, prediction.data[:len(echoed)]) {
+
+	var simInline [terminalPredictionInlineCols]term.Cell
+	var sim []term.Cell
+	if cols <= len(simInline) {
+		sim = simInline[:cols]
+	} else {
+		sim = make([]term.Cell, cols)
+	}
+	copy(sim, base)
+	simX, simEnd := prediction.anchorX, prediction.baseEditEnd
+	maxErased := simEnd
+
+	match := 0
+	for i := 0; i < prediction.opCount; i++ {
+		_, dTo, ok := applyPredictionOp(sim, cols, &simX, &simEnd, prediction.ops[i])
+		if !ok {
+			break
+		}
+		if dTo > maxErased {
+			maxErased = dTo
+		}
+		if predictionStateMatches(screenRow, cols, cursor.X, sim, simX, simEnd, maxErased) {
+			if match == 0 || (prediction.ops[i].inputID > 0 && prediction.ops[i].inputID <= prediction.ackedInput) {
+				match = i + 1
+			}
+		}
+	}
+	if match == 0 {
 		prediction.fail()
 		return wasVisible
 	}
-	prediction.consume(len(echoed), now)
-	prediction.anchorX = cursor.X
-	prediction.prefix = predictionRowHash(screen, cursor.Y, cursor.X)
-	prediction.confirmed += utf8.RuneCount(echoed)
-	prediction.trustedUntil = now + terminalPredictionTrust
-	if prediction.sealed && prediction.length == 0 {
+
+	prediction.consume(match, now)
+	if !prediction.captureBase(screen) {
+		prediction.fail()
+		return wasVisible
+	}
+	prediction.confirmed += match
+	if prediction.sealed && prediction.opCount == 0 {
 		prediction.reset()
 		return wasVisible
 	}
 	if prediction.phase == terminalPredictionProbe && prediction.confirmed >= terminalPredictionConfirm {
 		prediction.phase = terminalPredictionActive
 	}
-	if prediction.phase == terminalPredictionActive {
-		prediction.rebuild()
+	if prediction.opCount > 0 {
+		if !prediction.rebuild() {
+			prediction.fail()
+			return wasVisible
+		}
+	} else {
+		prediction.predCursorX = prediction.anchorX
+		prediction.predEditEnd = prediction.baseEditEnd
+		prediction.dirtyStart, prediction.dirtyEnd = 0, 0
+		prediction.text = ""
 	}
 	return wasVisible || prediction.visibleAt(now)
 }
 
-// consume drops the first size bytes, now confirmed, and times the echo of the
-// input that held the first.
-func (prediction *terminalPrediction) consume(size int, now time.Duration) {
-	if sample := now - prediction.chunkAt[0]; sample > 0 {
+// consume drops the first count ops, now confirmed, and times the echo of the
+// oldest one.
+func (prediction *terminalPrediction) consume(count int, now time.Duration) {
+	if sample := now - prediction.ops[0].at; sample > 0 {
 		if prediction.echo == 0 {
 			prediction.echo = sample
 		} else {
 			prediction.echo += (sample - prediction.echo) / 4
 		}
 	}
-	copy(prediction.data[:], prediction.data[size:prediction.length])
-	prediction.length -= size
-	for prediction.chunks > 0 && int(prediction.chunkEnd[0]) <= size {
-		copy(prediction.chunkEnd[:], prediction.chunkEnd[1:prediction.chunks])
-		copy(prediction.chunkAt[:], prediction.chunkAt[1:prediction.chunks])
-		prediction.chunks--
-	}
-	for index := 0; index < prediction.chunks; index++ {
-		prediction.chunkEnd[index] -= uint16(size)
-	}
-	cells := 0
-	for offset := 0; offset < prediction.length; {
-		r, width := utf8.DecodeRune(prediction.data[offset:prediction.length])
-		cells += term.Width(r)
-		offset += width
-	}
-	prediction.cells = cells
+	copy(prediction.ops[:], prediction.ops[count:prediction.opCount])
+	prediction.opCount -= count
 	prediction.judgeLink()
 }
 
 // judgeLink moves the display decision with the smoothed echo delay. A shown
-// guess is not withdrawn while text is pending, so it never vanishes under the
-// typist's fingers; the next consume after the last echo takes it back.
+// guess is not withdrawn while edits are pending, so it never vanishes under
+// the typist's fingers; the next consume after the last echo takes it back.
 func (prediction *terminalPrediction) judgeLink() {
 	switch {
 	case prediction.echo > terminalPredictionShowAbove:
 		prediction.shown = true
-	case prediction.echo <= terminalPredictionHideAt && prediction.length == 0:
+	case prediction.echo <= terminalPredictionHideAt && prediction.opCount == 0:
 		prediction.shown = false
 	}
 }
 
-func (prediction *terminalPrediction) rebuild() {
-	prediction.text = string(prediction.data[:prediction.length])
-	prediction.runCount = 0
-	column := 0
-	for offset := 0; offset < prediction.length; {
-		r, size := utf8.DecodeRune(prediction.data[offset:prediction.length])
-		width := term.Width(r)
-		prediction.runs[prediction.runCount] = gfx.TextRun{
-			Column: int32(column), Bytes: int32(size), Cells: int32(width),
-		}
-		prediction.runCount++
-		offset += size
-		column += width
+func (prediction *terminalPrediction) rebuild() bool {
+	cols := prediction.baseCols
+	if cols <= 0 {
+		return false
 	}
+	base := prediction.baseSlice(cols)
+	pred := prediction.predSlice(cols)
+	copy(pred, base)
+	x, end := prediction.anchorX, prediction.baseEditEnd
+	dirtyStart, dirtyEnd := cols, 0
+	for i := 0; i < prediction.opCount; i++ {
+		dFrom, dTo, ok := applyPredictionOp(pred, cols, &x, &end, prediction.ops[i])
+		if !ok {
+			return false
+		}
+		if dFrom < dTo {
+			if dFrom < dirtyStart {
+				dirtyStart = dFrom
+			}
+			if dTo > dirtyEnd {
+				dirtyEnd = dTo
+			}
+		}
+	}
+	prediction.predCursorX = x
+	prediction.predEditEnd = end
+	if dirtyStart < dirtyEnd {
+		prediction.dirtyStart, prediction.dirtyEnd = dirtyStart, dirtyEnd
+	} else {
+		prediction.dirtyStart, prediction.dirtyEnd = 0, 0
+	}
+	prediction.text = predictionExtractSuffix(pred, prediction.anchorX, x)
+	return true
+}
+
+func applyPredictionOp(cells []term.Cell, cols int, cursorX, editEnd *int, op predictionOp) (dirtyFrom, dirtyTo int, ok bool) {
+	x := *cursorX
+	end := *editEnd
+	switch op.kind {
+	case predictionOpInsert:
+		w := int(op.width)
+		if w <= 0 || x < 0 || x+w >= cols {
+			return 0, 0, false
+		}
+		if x < end {
+			if end+w > cols {
+				return 0, 0, false
+			}
+			copy(cells[x+w:end+w], cells[x:end])
+			writePredictionCell(cells, x, op.r, w)
+			*cursorX = x + w
+			*editEnd = end + w
+			return x, end + w, true
+		}
+		dTo := x + w
+		if x+w < cols && cells[x+w].Attr&term.WideTail != 0 {
+			cells[x+w] = term.Cell{}
+			dTo = x + w + 1
+		}
+		writePredictionCell(cells, x, op.r, w)
+		*cursorX = x + w
+		*editEnd = x + w
+		return x, dTo, true
+
+	case predictionOpBackspace:
+		if x <= 0 {
+			return 0, 0, false
+		}
+		w := 1
+		if cells[x-1].Attr&term.WideTail != 0 {
+			if x < 2 {
+				return 0, 0, false
+			}
+			w = 2
+		}
+		newX := x - w
+		if x < end {
+			copy(cells[newX:end-w], cells[x:end])
+			clear(cells[end-w : end])
+			*cursorX = newX
+			*editEnd = end - w
+			return newX, end, true
+		}
+		clear(cells[newX:x])
+		*cursorX = newX
+		*editEnd = newX
+		return newX, x, true
+
+	case predictionOpDelete:
+		if x >= end {
+			return 0, 0, false
+		}
+		w := 1
+		if cells[x].Attr&term.WideHead != 0 {
+			if x+2 > end {
+				return 0, 0, false
+			}
+			w = 2
+		}
+		copy(cells[x:end-w], cells[x+w:end])
+		clear(cells[end-w : end])
+		*editEnd = end - w
+		return x, end, true
+
+	case predictionOpLeft:
+		if x <= 0 {
+			return 0, 0, false
+		}
+		w := 1
+		if cells[x-1].Attr&term.WideTail != 0 {
+			if x < 2 {
+				return 0, 0, false
+			}
+			w = 2
+		}
+		*cursorX = x - w
+		return 0, 0, true
+
+	case predictionOpRight:
+		if x >= end {
+			return 0, 0, false
+		}
+		w := 1
+		if cells[x].Attr&term.WideHead != 0 {
+			if x+2 > end {
+				return 0, 0, false
+			}
+			w = 2
+		}
+		*cursorX = x + w
+		return 0, 0, true
+	}
+	return 0, 0, false
+}
+
+func writePredictionCell(cells []term.Cell, col int, r rune, w int) {
+	if w == 2 {
+		cells[col] = term.Cell{R: r, Attr: term.WideHead}
+		cells[col+1] = term.Cell{Attr: term.WideTail}
+	} else {
+		cells[col] = term.Cell{R: r}
+	}
+}
+
+func predictionStateMatches(screenRow term.Row, cols, screenCursorX int, sim []term.Cell, simCursorX, simEditEnd, erasedEnd int) bool {
+	if screenCursorX != simCursorX {
+		return false
+	}
+	limit := max(simCursorX, simEditEnd)
+	if limit > cols {
+		return false
+	}
+	cellAt := func(col int) term.Cell {
+		if col < len(screenRow.Cells) {
+			return screenRow.Cells[col]
+		}
+		return term.Cell{}
+	}
+	for col := 0; col < limit; col++ {
+		sc := cellAt(col)
+		ec := sim[col]
+		sTail := sc.Attr&term.WideTail != 0
+		eTail := ec.Attr&term.WideTail != 0
+		if sTail != eTail {
+			return false
+		}
+		if sTail {
+			continue
+		}
+		sr := sc.R
+		if sr == 0 {
+			sr = ' '
+		}
+		er := ec.R
+		if er == 0 {
+			er = ' '
+		}
+		if sr != er {
+			return false
+		}
+	}
+	// Cells erased by Backspace/Delete past the new end must be blank or a
+	// shell's grey autosuggestion, not un-deleted normal text.
+	checkEnd := min(erasedEnd, cols)
+	for col := limit; col < checkEnd; col++ {
+		sc := cellAt(col)
+		if sc.R != 0 && sc.R != ' ' && !predictionSuggestionCell(sc) {
+			return false
+		}
+	}
+	return true
+}
+
+func predictionRowEditEnd(cells []term.Cell, cols, cursorX int) int {
+	end := cursorX
+	for end < cols {
+		c := cells[end]
+		if c.R == 0 || predictionSuggestionCell(c) {
+			break
+		}
+		if c.Attr&term.WideHead != 0 {
+			if end+2 > cols {
+				break
+			}
+			end += 2
+		} else {
+			end++
+		}
+	}
+	for end > cursorX && cells[end-1].R == ' ' {
+		end--
+	}
+	return end
+}
+
+// predictionSuggestionCell reports a cell drawn the way shells draw a grey
+// autosuggestion after the cursor (fish, zsh-autosuggestions).
+func predictionSuggestionCell(cell term.Cell) bool {
+	if cell.Attr&term.Dim != 0 {
+		return true
+	}
+	switch cell.FG.Kind() {
+	case term.PaletteColor:
+		index := cell.FG.Index()
+		return index == 8 || index >= 232
+	case term.TrueColor:
+		red, green, blue := cell.FG.Components()
+		return red == green && green == blue && red > 0x30 && red < 0xb0
+	}
+	return false
+}
+
+func predictionExtractSuffix(cells []term.Cell, from, to int) string {
+	if to <= from || from < 0 || to > len(cells) {
+		return ""
+	}
+	var buf [maxTerminalPredictionOps * utf8.UTFMax]byte
+	n := 0
+	for col := from; col < to; col++ {
+		c := cells[col]
+		if c.Attr&term.WideTail != 0 {
+			continue
+		}
+		r := c.R
+		if r == 0 {
+			r = ' '
+		}
+		n += utf8.EncodeRune(buf[n:], r)
+	}
+	return string(buf[:n])
+}
+
+func predictionKeyOp(logical []byte) (predictionOpKind, bool) {
+	switch len(logical) {
+	case 1:
+		if logical[0] == 0x7f || logical[0] == 0x08 {
+			return predictionOpBackspace, true
+		}
+	case 3:
+		if logical[0] == 0x1b && (logical[1] == '[' || logical[1] == 'O') {
+			switch logical[2] {
+			case 'D':
+				return predictionOpLeft, true
+			case 'C':
+				return predictionOpRight, true
+			}
+		}
+	case 4:
+		if logical[0] == 0x1b && logical[1] == '[' && logical[2] == '3' && logical[3] == '~' {
+			return predictionOpDelete, true
+		}
+	}
+	return 0, false
 }
 
 func predictionContextSafe(screen *term.Terminal) bool {
 	cursor := screen.Cursor()
 	return cursor.Visible && screen.ViewOffset() == 0 && !screen.Modes().AltScreen
-}
-
-// predictionRowHash identifies the text of the cells of row y before column to.
-func predictionRowHash(screen *term.Terminal, y, to int) uint64 {
-	var scratch [512]byte
-	text, _ := screen.AppendCellText(scratch[:0], y, 0, to)
-	hash := uint64(14695981039346656037)
-	for _, b := range text {
-		hash = (hash ^ uint64(b)) * 1099511628211
-	}
-	return hash
 }
 
 func predictionMeasure(input []byte) (cells, runes int, ok bool) {

@@ -1,6 +1,7 @@
 package i18n
 
 type ToolbarMessages struct {
+	MoveTopLeft, TopLeft                              string
 	MoveBottomRight, BottomRight                      string
 	MoveLeftTop, MoveLeftBottom, LeftTop, LeftBottom  string
 	Window, Terminal, SFTP                            string

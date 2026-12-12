@@ -7,7 +7,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 )
@@ -54,7 +53,7 @@ func (state *State) openMonitorProcessMenu(target gfx.ID, at gfx.Point) bool {
 // declareMonitorProcessRowMenu declares the process actions the old tools tab
 // offered, over the row that was pressed. A signal first resolves the PID to
 // a verified instance and carries it through confirmation.
-func (state *State) declareMonitorProcessRowMenu(c ui.C, p *monitorView) {
+func (state *State) declareMonitorProcessRowMenu(p *monitorView) {
 	if !p.procMenu {
 		return
 	}
@@ -76,7 +75,7 @@ func (state *State) declareMonitorProcessRowMenu(c ui.C, p *monitorView) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuTerminate, Label: m.RemoteTerminate, Icon: icon(iconStop), Disabled: blocked})
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuKill, Label: m.RemoteForceKill, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive, Disabled: blocked})
-	state.declareRowsMenu(c, &p.procMenu, p.procMenuAt, hitMonitorProcMenuDismiss, &rows, state.chooseMonitorProcessMenu)
+	state.declareRowsMenu(&p.procMenu, p.procMenuAt, hitMonitorProcMenuDismiss, &rows, state.chooseMonitorProcessMenu)
 }
 
 func (state *State) chooseMonitorProcessMenu(id gfx.ID) {
@@ -273,12 +272,18 @@ func (state *State) openMonitorProcessDetails(session *Session, process remoteto
 	}
 }
 
+// monitorProcessDetailsOpen reports whether the process details dialog opened
+// from the resource monitor is currently open.
+func (state *State) monitorProcessDetailsOpen() bool {
+	return state.remote.processDetails.open && state.remote.processDetails.fromMonitor
+}
+
 // declareMonitorProcessDetails declares that dialog while the monitor is the
 // surface that opened it, and hands it the monitor's own actions: the footer
 // buttons must signal what the panel shows, not what a tools table selected.
-func (state *State) declareMonitorProcessDetails(c ui.C) {
+func (state *State) declareMonitorProcessDetails() {
 	details := &state.remote.processDetails
-	if !details.open || !details.fromMonitor {
+	if !state.monitorProcessDetailsOpen() {
 		return
 	}
 	session := state.contextSession()
@@ -287,7 +292,7 @@ func (state *State) declareMonitorProcessDetails(c ui.C) {
 		return
 	}
 	process, sessionID := details.process, session.ID
-	state.declareRemoteProcessDetailsDialog(c, func(id gfx.ID) {
+	state.declareRemoteProcessDetailsDialog(func(id gfx.ID) {
 		state.monitorProcessDetailAction(sessionID, process, id)
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"motty/internal/sshconn"
 )
 
@@ -508,7 +509,7 @@ func TestDialogButtonsFitTheirLabelsAndSitAtTheRightEdge(t *testing.T) {
 				if !ok {
 					t.Fatalf("button %q is not painted", label)
 				}
-				fit := components.BeginButton(canvas, theme, gfx.ID{}, hit.Bounds).SizeToFit(hit.Label).BoundsWidth()
+				fit := max(components.BeginButton(canvas, theme, gfx.ID{}, hit.Bounds).SizeToFit(hit.Label).BoundsWidth(), style.DialogButtonMinWidth)
 				if math.Abs(float64(hit.Bounds.Width-fit)) > 0.5 {
 					t.Errorf("%q is %.1f wide, its label fits in %.1f", hit.Label, hit.Bounds.Width, fit)
 				}
@@ -524,7 +525,7 @@ func TestDialogButtonsFitTheirLabelsAndSitAtTheRightEdge(t *testing.T) {
 			// The last button ends where the dialog's content ends.
 			var content gfx.Rect
 			for _, hit := range canvas.Hits() {
-				if hit.Block {
+				if hit.Block && hit.Layer == last.Layer {
 					content = hit.Bounds
 				}
 			}

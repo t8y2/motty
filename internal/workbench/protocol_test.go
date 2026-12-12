@@ -124,7 +124,7 @@ func TestOpeningStreamHostAfterTransportEditStartsANewSession(t *testing.T) {
 		change func(*State, *Host)
 	}{
 		{name: "serial line", host: Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default},
-			change: func(_ *State, host *Host) { host.Line.Baud = 9600 }},
+			change: func(_ *State, host *Host) { host.Address = "/dev/ttyUSB1"; host.Line.Baud = 9600 }},
 		{name: "telnet proxy", host: Host{Label: "Switch", Address: "10.0.0.2", Protocol: protocolTelnet},
 			change: func(state *State, _ *Host) {
 				state.proxy = outboundProxy{kind: sshconn.ProxySOCKS5, address: "localhost:1080"}
@@ -534,16 +534,21 @@ func TestPortsPickerOffersTheDetectedPorts(t *testing.T) {
 	clickHostChoice(t, state, state.messages.Tools.ProtocolSerial)
 	clickPageLabel(t, state, gfx.RoleCombobox, state.messages.Tools.PortsPicker)
 	canvas, _ := paintedTexts(state)
-	found := false
+	// A port with a name the system gives it shows the name beside the device;
+	// one without a name is just the device, as before.
+	offered := map[string]bool{}
 	for _, hit := range canvas.Hits() {
-		if hit.Role == gfx.RoleOption && hit.Label == "/dev/ttyUSB7" {
-			found = true
+		if hit.Role == gfx.RoleOption {
+			offered[hit.Label] = true
 		}
 	}
-	if !found {
-		t.Fatal("the open picker does not offer the detected port")
+	if !offered["/dev/ttyUSB7 · USB serial"] {
+		t.Fatalf("the open picker offers %v, want the port with its device name", offered)
 	}
-	clickPageLabel(t, state, gfx.RoleOption, "/dev/ttyUSB7")
+	if !offered["/dev/ttyS0"] {
+		t.Fatalf("the open picker offers %v, want a nameless port by its device", offered)
+	}
+	clickPageLabel(t, state, gfx.RoleOption, "/dev/ttyUSB7 · USB serial")
 	if got := state.editor.value(fieldAddress); got != "/dev/ttyUSB7" {
 		t.Fatalf("the chosen port is %q, want the device field to hold it", got)
 	}

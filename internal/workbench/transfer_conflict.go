@@ -14,19 +14,171 @@ import (
 var (
 	hitTransferConflictCancel     = tree.ID(transferCenterHits, "conflict-cancel")
 	hitTransferConflictSkipAll    = tree.ID(transferCenterHits, "conflict-skip-all")
+	hitTransferConflictKeepBoth   = tree.ID(transferCenterHits, "conflict-keep-both")
 	hitTransferConflictReplaceAll = tree.ID(transferCenterHits, "conflict-replace-all")
 	hitTransferConflictReplace    = tree.ID(transferCenterHits, "conflict-replace")
 )
 
-// A prompt captures a finite set of conflicts from one connection. New tasks,
-// other connections and newer retry attempts cannot inherit its overwrite choice.
+type transferAutoDecision struct {
+	worker  *sftpclient.Worker
+	attempt uint64
+	policy  sftpclient.ExistingPolicy
+}
+
+type uploadBatchRef struct {
+	worker *sftpclient.Worker
+	batch  uint64
+}
+
+func (view *sftpView) recordUploadBatch(ids []uint64) {
+	if view == nil || view.worker == nil || len(ids) < 2 {
+		return
+	}
+	view.uploadBatchSeq++
+	if view.uploadBatches == nil {
+		view.uploadBatches = make(map[uint64]uploadBatchRef, len(ids))
+	}
+	ref := uploadBatchRef{worker: view.worker, batch: view.uploadBatchSeq}
+	for _, id := range ids {
+		if id != 0 {
+			view.uploadBatches[id] = ref
+		}
+	}
+}
+
+func (state *State) pruneUploadBatches(view *sftpView) {
+	if view == nil || len(view.uploadBatches) == 0 {
+		return
+	}
+	for id, ref := range view.uploadBatches {
+		if view.worker == nil || view.worker != ref.worker {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == id && !e.removed
+		})
+		if at < 0 {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		entry := &state.transfers.entries[at]
+		if !transferActive(entry.snapshot) && !transferRetryEligible(entry, true) {
+			delete(view.uploadBatches, id)
+		}
+	}
+}
+
+// A prompt captures a finite set of conflicts from one connection, plus any
+// still-active uploads from the same originating upload batch(es) so a
+// multi-file upload is answered in one click. Unrelated downloads, other
+// batches, new tasks queued afterward, other connections and newer retry
+// attempts cannot inherit its overwrite choice.
 func (state *State) pruneTransferConflict(view *sftpView) bool {
 	prompt := &view.conflictPrompt
+	if len(prompt.pending) > 0 {
+		prompt.pending = slices.DeleteFunc(prompt.pending, func(target transferTarget) bool {
+			entry := state.transfers.capturedEntry(target)
+			if entry == nil || entry.snapshot.QueueOrder != target.attempt {
+				return true
+			}
+			if transferRetryEligible(entry, true) {
+				if !slices.ContainsFunc(prompt.targets, func(existing transferTarget) bool {
+					return existing.entry == target.entry && existing.id == target.id && existing.attempt == target.attempt
+				}) {
+					prompt.targets = append(prompt.targets, target)
+				}
+				return true
+			}
+			return !transferActive(entry.snapshot)
+		})
+	}
 	prompt.targets = slices.DeleteFunc(prompt.targets, func(target transferTarget) bool {
 		entry := state.transfers.capturedEntry(target)
 		return entry == nil || entry.snapshot.QueueOrder != target.attempt || !transferRetryEligible(entry, true)
 	})
-	return len(prompt.targets) > 0
+	if len(prompt.targets) == 0 {
+		prompt.pending = nil
+		return false
+	}
+	return true
+}
+
+func (state *State) recordPendingTransferConflict(view *sftpView, pending []transferTarget, policy sftpclient.ExistingPolicy) {
+	if len(pending) == 0 {
+		return
+	}
+	if view.conflictAuto == nil {
+		view.conflictAuto = make(map[uint64]transferAutoDecision, len(pending))
+	}
+	for _, target := range pending {
+		if target.owner != view || target.worker == nil {
+			continue
+		}
+		view.conflictAuto[target.id] = transferAutoDecision{
+			worker:  target.worker,
+			attempt: target.attempt,
+			policy:  policy,
+		}
+	}
+}
+
+// applyPendingTransferConflicts applies any recorded bulk conflict decision
+// (Replace All / Skip All) to already-queued transfers from that prompt once
+// they report a conflict, and prunes decisions whose transfers have settled.
+// When transferID is non-zero, it reports whether that transfer no longer needs
+// a conflict prompt.
+func (state *State) applyPendingTransferConflicts(view *sftpView, transferID uint64) bool {
+	if view == nil {
+		return false
+	}
+	handled := false
+	retried := false
+	for id, decision := range view.conflictAuto {
+		if view.worker == nil || view.worker != decision.worker {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == id && !e.removed
+		})
+		if at < 0 {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		entry := &state.transfers.entries[at]
+		if entry.snapshot.QueueOrder != decision.attempt {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		if transferRetryEligible(entry, true) {
+			delete(view.conflictAuto, id)
+			if decision.worker.Retry(id, decision.policy) {
+				retried = true
+				view.errorText = ""
+				if id == transferID {
+					handled = true
+				}
+			}
+			continue
+		}
+		if !transferActive(entry.snapshot) {
+			delete(view.conflictAuto, id)
+		}
+	}
+	if retried {
+		state.refreshSFTPTransfers(view)
+	}
+	state.pruneUploadBatches(view)
+	if transferID != 0 && !handled {
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == transferID && !e.removed
+		})
+		if at < 0 || !transferRetryEligible(&state.transfers.entries[at], true) {
+			handled = true
+		}
+	}
+	return handled
 }
 
 func (state *State) transferConflictView() *sftpView {
@@ -69,7 +221,7 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
 		return false
 	}
-	return w == nil || !w.closeConfirm && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
+	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
@@ -85,7 +237,7 @@ func (state *State) transferConflictShowing(view *sftpView) bool {
 	return false
 }
 
-func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
+func (state *State) declareTransferConflict(view *sftpView) {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return
 	}
@@ -95,11 +247,11 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 	if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title:       m.ConflictTitle,
 		Description: fmt.Sprintf(m.ConflictPromptFmt, name, len(prompt.targets)),
 		Width:       560, Layer: dialogLayer + 2, Scope: dialogScope,
-		Header:  components.AlertDialogHeader(c.Theme().Metrics),
+		Header:  components.AlertDialogHeader(ui.PageTheme().Metrics),
 		CloseID: hitTransferConflictCancel, InitialFocusID: hitTransferConflictCancel, NoClose: true,
 	})
 	if details != nil {
@@ -107,17 +259,17 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			files := state.messages.SFTPWindow
 			rows := [...][3]string{
 				{"", files.Local, files.Remote},
-				{files.Size, fmt.Sprintf("%d B", details.LocalSize), fmt.Sprintf("%d B", details.RemoteSize)},
+				{files.Size, formatBytes(details.LocalSize), formatBytes(details.RemoteSize)},
 				{files.Modified,
 					cmp.Or(transferDetailTime(details.LocalModTime), files.PropertiesUnknown),
 					cmp.Or(transferDetailTime(details.RemoteModTime), files.PropertiesUnknown)},
 			}
-			ui.Column(c).Gap(4).Children(func() {
+			ui.Column().Gap(4).Children(func() {
 				for _, row := range rows {
-					ui.Row(c).Height(24).Items(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, row[0]).Width(76).Shrink(0).FontSize(c.Theme().Metrics.FontSizeS).Color(state.pal.muted)
+					ui.Row().Height(24).Items(ui.Center).Gap(8).Children(func() {
+						ui.Text(row[0]).Width(76).Shrink(0).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted)
 						for _, value := range row[1:] {
-							ui.Text(c, value).Basis(0).Grow(1).FontSize(c.Theme().Metrics.FontSizeM).Color(state.pal.text)
+							ui.Text(value).Basis(0).Grow(1).FontSize(ui.PageTheme().Metrics.FontSizeM).Color(state.pal.text)
 						}
 					})
 				}
@@ -125,13 +277,27 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 		})
 	}
 	dialog.Footer(func() {
-		state.dialogActionFooterSmall(c,
-			components.ButtonAction{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
+		actions := []components.ButtonAction{
+			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
+			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
+		}
+		if canKeepBoth(entry) {
+			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonOutline})
+		}
+		actions = append(actions,
 			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDefault},
 		)
+		state.dialogActionFooterSmall(actions...)
 	})
+}
+
+func canKeepBoth(entry *transferEntry) bool {
+	if entry == nil || entry.snapshot.Recursive {
+		return false
+	}
+	return entry.snapshot.Operation == sftpclient.OperationUpload ||
+		entry.snapshot.Operation == sftpclient.OperationRemoteCopy
 }
 
 func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
@@ -142,18 +308,39 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
 		view.invalidateDetached()
-	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace:
-		batch := view.conflictPrompt
-		view.conflictPrompt = transferBatch{}
-		if id == hitTransferConflictSkipAll {
-			batch.policy = sftpclient.ExistingSkip
+	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
+		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
+			state.refreshSFTPTransfers(view)
+			if !state.pruneTransferConflict(view) {
+				view.invalidateDetached()
+				return true
+			}
 		}
-		if id == hitTransferConflictReplace {
+		batch := view.conflictPrompt
+		if id == hitTransferConflictKeepBoth && !canKeepBoth(state.transfers.capturedEntry(batch.targets[0])) {
+			return false
+		}
+		view.conflictPrompt = transferBatch{}
+		if id == hitTransferConflictReplace || id == hitTransferConflictKeepBoth {
 			view.conflictPrompt = batch
 			view.conflictPrompt.targets = slices.Clone(batch.targets[1:])
+			if len(view.conflictPrompt.targets) == 0 {
+				view.conflictPrompt.pending = nil
+			}
 			batch.targets = batch.targets[:1]
+			batch.pending = nil
+		}
+		switch id {
+		case hitTransferConflictSkipAll:
+			batch.policy = sftpclient.ExistingSkip
+		case hitTransferConflictKeepBoth:
+			batch.policy = sftpclient.ExistingKeepBoth
+		}
+		if id == hitTransferConflictReplaceAll || id == hitTransferConflictSkipAll {
+			state.recordPendingTransferConflict(view, batch.pending, batch.policy)
 		}
 		state.dispatchTransferBatch(batch)
+		state.applyPendingTransferConflicts(view, 0)
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)
 		view.invalidateDetached()

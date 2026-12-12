@@ -22,6 +22,9 @@ func isNoteExitHit(id gfx.ID) bool {
 type noteExitRequest struct{ allow func() }
 
 func (s *State) confirmNoteClose(allow func()) bool {
+	if s.elevated {
+		return false
+	}
 	if s.noteExit != nil {
 		return true
 	}
@@ -42,19 +45,18 @@ func (s *State) confirmNoteClose(allow func()) bool {
 
 // declareNoteExit declares the question before the window closes with notes
 // that could not be saved: retry, cancel, or discard the changes.
-func (s *State) declareNoteExit(c ui.C) {
+func (s *State) declareNoteExit() {
 	if s.noteExit == nil {
 		return
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title:       s.noteText("Notes not saved", "笔记尚未保存"),
 		Description: s.noteText("Changes are retained. Retry saving, cancel closing, or discard unsaved note changes.", "更改已保留。可重试保存、取消退出，或放弃尚未保存的笔记更改。"),
 		Width:       480, Layer: dialogLayer + 10,
 		Scope: hitNoteExitCancel, DismissID: hitNoteExitCancel, CloseID: hitNoteExitCancel, InitialFocusID: hitNoteExitCancel,
 	})
 	dialog.Footer(func() {
-		s.dialogActionFooter(c,
-			components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改"), Variant: components.ButtonDestructive},
+		s.dialogActionFooter(components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改"), Variant: components.ButtonDestructive},
 			components.ButtonAction{ID: hitNoteExitCancel, Label: s.noteText("Cancel exit", "取消退出"), Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitNoteExitRetry, Label: s.noteText("Retry", "重试")})
 	})

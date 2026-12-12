@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -39,15 +41,33 @@ func TestLaunchTextReadsWhatPeopleTypeAtACommandLine(t *testing.T) {
 		{[]string{"--background"}, "", false},
 		{nil, "", false},
 	} {
-		text, link := launchText(test.args)
+		text, _, link, _ := launchText(test.args)
 		if text != test.text || link != test.link {
 			t.Errorf("launchText(%q) = %q, %v; want %q, %v", test.args, text, link, test.text, test.link)
 		}
 	}
 	// What the PuTTY-style words turn into must parse to the target meant.
-	text, _ := launchText([]string{"-ssh", "-P", "2222", "-l", "bob", "host"})
+	text, _, _, _ := launchText([]string{"-ssh", "-P", "2222", "-l", "bob", "host"})
 	if parsed, err := parseConnection(text); err != nil || parsed.user != "bob" || parsed.host != "host" || parsed.port != 2222 {
 		t.Fatalf("PuTTY words became %+v, %v", parsed, err)
+	}
+}
+
+func TestLaunchTextReadsTheInteractiveOnlyRequest(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		text string
+	}{
+		{[]string{"--interactive-only", "ssh://bob@host:2222/"}, "ssh://bob@host:2222/"},
+		{[]string{"--interactive-only", "alice@host"}, "alice@host"},
+	} {
+		text, _, _, interactiveOnly := launchText(test.args)
+		if text != test.text || !interactiveOnly {
+			t.Errorf("launchText(%q) = %q, interactiveOnly %v; want %q, true", test.args, text, interactiveOnly, test.text)
+		}
+	}
+	if _, _, _, interactiveOnly := launchText([]string{"alice@host"}); interactiveOnly {
+		t.Fatal("a plain target asked for an interactive-only session")
 	}
 }
 
@@ -75,6 +95,35 @@ func TestACommandLineTargetConnectsAtOnce(t *testing.T) {
 	}
 	if *raised != 1 {
 		t.Fatalf("the window was raised %d times", *raised)
+	}
+}
+
+func TestAnInteractiveOnlyLinkConfinesTheConnectionToItsShell(t *testing.T) {
+	state, world, _ := launchState(t)
+	state.Launch([]string{"--interactive-only", "ssh://bob:secret@bastion.example.com:2222"})
+	state.Wake()
+	if state.modal != modalOpenLink {
+		t.Fatalf("modal %d, want the link question", state.modal)
+	}
+	state.Click(hitLaunchConnect)
+	state.Wake()
+	if len(world.configs) != 1 {
+		t.Fatalf("dialed %d connections", len(world.configs))
+	}
+	if !world.configs[0].InteractiveOnly {
+		t.Fatal("the link's interactive-only request was lost")
+	}
+}
+
+func TestAnInteractiveOnlyTypedTargetConfinesTheConnectionToItsShell(t *testing.T) {
+	state, world, _ := launchState(t)
+	state.Launch([]string{"--interactive-only", "-p", "2222", "alice@host.example.com"})
+	state.Wake()
+	if len(world.configs) != 1 {
+		t.Fatalf("dialed %d connections", len(world.configs))
+	}
+	if !world.configs[0].InteractiveOnly {
+		t.Fatal("the typed interactive-only request was lost")
 	}
 }
 
@@ -937,6 +986,46 @@ func TestUpdateCheckOffersDirectRetryWhenProxyUnavailable(t *testing.T) {
 	_, texts = paintedTexts(state)
 	if contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
 		t.Fatal("direct retry button must disappear after successful check")
+	}
+}
+
+func TestUpdateCheckOffersDirectRetryWhenProxyCannotBeReached(t *testing.T) {
+	// TUN mode can leave an HTTP proxy address that no longer resolves. The
+	// settings are readable, but connecting to that proxy fails. A refused
+	// loopback connection produces the same proxyconnect failure without DNS.
+	proxyURL, err := url.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyURL(proxyURL)
+
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.CheckUpdate = func(client *http.Client) (update.Release, error) {
+		if client == nil {
+			client = &http.Client{Transport: transport, Timeout: time.Second}
+		}
+		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://dl.motty.page/latest.json", nil)
+		if err != nil {
+			return update.Release{}, err
+		}
+		response, err := client.Do(request)
+		if response != nil {
+			response.Body.Close()
+		}
+		return update.Release{}, err
+	}
+	state := newTestState(t, options)
+	openAboutSettings(state)
+	state.Click(hitSettingsUpdateCheck)
+	waitUpdate(t, state, func() bool { return !state.update.checking })
+	if !state.update.proxyFailed {
+		t.Fatalf("an unreachable proxy must offer a direct retry: %v", state.update.text)
+	}
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
+		t.Fatalf("direct retry not painted: %q", texts)
 	}
 }
 

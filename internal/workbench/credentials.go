@@ -30,13 +30,36 @@ const (
 	maxCredentials    = 256
 )
 
-// credential is one identity: a shared password and, optionally, the login name
-// that goes with it. Its secret is in the vault. User is empty when the identity
-// only carries the password; a host then keeps its own login name.
+// credential is one identity: a login name and the way it signs in. It carries
+// either a shared password (kept in the vault under the identity's id) or a
+// reference to one imported private key (kept in the key library), never both.
+// User is empty when the identity only carries authentication material; a host
+// then keeps its own login name.
 type credential struct {
 	ID   string
 	Name string
 	User string
+	// Auth is how the identity signs in: authPassword for a shared password, or
+	// authPrivateKey for a key from the key library named by Key. Records saved
+	// before identities carried a method decode as authPassword.
+	Auth hostAuth
+	// Key is the fingerprint of the imported private key a key identity signs in
+	// with. Empty for a password identity.
+	Key string
+}
+
+// usesKey reports whether the identity signs in with a key from the key library
+// rather than a password in the vault.
+func (c credential) usesKey() bool { return c.Auth == authPrivateKey && c.Key != "" }
+
+// saved returns the record written to the state file. A password identity keeps
+// the fields it always had, so an older reader still sees what it expects.
+func (c credential) saved() savedCredential {
+	record := savedCredential{ID: c.ID, Name: c.Name, User: c.User}
+	if c.usesKey() {
+		record.Auth, record.Key = "key", c.Key
+	}
+	return record
 }
 
 // credentialSecretName is where a shared password is kept in the vault. The id is
@@ -84,6 +107,14 @@ func (catalog *hostCatalog) usesCredential(host Host) bool {
 	return ok
 }
 
+// usesPasswordCredential says the host takes its password from a shared
+// identity that holds a password. A key identity shares a key, not a password, so
+// the password prompt keeps the host's own.
+func (catalog *hostCatalog) usesPasswordCredential(host Host) bool {
+	entry, ok := catalog.credentialByID(host.Credential)
+	return ok && !entry.usesKey()
+}
+
 // passwordSecret is the vault name of the password that answers the password
 // prompt of a connection: the shared password of the host the prompt is about
 // when it uses one, and otherwise the host's own (see secretOwner).
@@ -92,7 +123,7 @@ func (catalog *hostCatalog) passwordSecret(target Host, endpoint sshconn.Endpoin
 	if role != sshconn.EndpointTarget {
 		owner, _ = catalog.hostByConnection(endpoint.Host, endpoint.User, endpoint.Port)
 	}
-	if catalog.usesCredential(owner) {
+	if catalog.usesPasswordCredential(owner) {
 		return credentialSecretName(owner.Credential)
 	}
 	return hostSecretName(catalog.secretOwner(target, endpoint, role), passwordPart(target, endpoint))
@@ -113,19 +144,27 @@ type savedCredential struct {
 	// User is optional: records saved before identities carried a login name
 	// have none.
 	User string `json:"user,omitempty"`
+	// Auth is "key" for an identity that signs in with a key; empty (or
+	// "password") is a shared password. Records from before identities carried a
+	// method have neither field and stay password identities.
+	Auth string `json:"auth,omitempty"`
+	// Key is the fingerprint of the private key a key identity signs in with.
+	Key string `json:"key,omitempty"`
 }
 
 func (state *State) savedCredentials() []savedCredential {
 	var saved []savedCredential
 	for _, entry := range state.credentials {
-		saved = append(saved, savedCredential{ID: entry.ID, Name: entry.Name, User: entry.User})
+		saved = append(saved, entry.saved())
 	}
 	return saved
 }
 
 // decodeCredentials turns saved records into identities. A record without an id
 // or a name, or whose id repeats, is dropped; an unusable login name is dropped
-// alone, which leaves the identity a password-only one.
+// alone, which leaves the identity a password-only one. A key identity needs a
+// key reference; without one it decodes as a password identity, which then asks
+// the vault for a secret it does not have and prompts at the next connection.
 func decodeCredentials(saved []savedCredential) []credential {
 	var credentials []credential
 	for _, entry := range saved {
@@ -134,7 +173,13 @@ func decodeCredentials(saved []savedCredential) []credential {
 			slices.ContainsFunc(credentials, func(have credential) bool { return have.ID == entry.ID }) {
 			continue
 		}
-		credentials = append(credentials, credential{ID: entry.ID, Name: name, User: cleanSnippetText(entry.User, maxCredentialUser)})
+		identity := credential{ID: entry.ID, Name: name, User: cleanSnippetText(entry.User, maxCredentialUser)}
+		if strings.EqualFold(strings.TrimSpace(entry.Auth), "key") {
+			if key := strings.TrimSpace(entry.Key); key != "" {
+				identity.Auth, identity.Key = authPrivateKey, key
+			}
+		}
+		credentials = append(credentials, identity)
 	}
 	return credentials
 }
@@ -150,31 +195,43 @@ var credentialHits = tree.Feature("credentials")
 
 var (
 	hitCredentialName     = tree.ID(credentialHits, "credential-name")
+	hitCredentialAuth     = tree.ID(credentialHits, "credential-auth")
 	hitCredentialUser     = tree.ID(credentialHits, "credential-user")
 	hitCredentialPassword = tree.ID(credentialHits, "credential-password")
+	hitCredentialKey      = tree.ID(credentialHits, "credential-key")
 	hitCredentialSubmit   = tree.ID(credentialHits, "credential-submit")
 	hitCredentialCancel   = tree.ID(credentialHits, "credential-cancel")
 	hitCredentialClose    = tree.ID(credentialHits, "credential-close")
 )
 
-// credentialUI is the dialog that adds or edits a shared password.
+// credentialAuthChoices are the ways an identity may sign in: a shared password or
+// one key from the key library.
+var credentialAuthChoices = [...]hostAuth{authPassword, authPrivateKey}
+
+// credentialUI is the dialog that adds or edits an identity: a shared password or a
+// key from the key library, with the login name that goes with it.
 type credentialUI struct {
-	// editing is the id of the password being edited; empty adds a new one.
+	// editing is the id of the identity being edited; empty adds a new one.
 	editing              string
+	auth                 hostAuth
+	key                  string
 	name, user, password text.Editor
 	dialogError          string
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// passwordShown swaps the password's bullets for its text, as the field's
 	// eye button does; closing the dialog forgets it.
 	passwordShown bool
-	// nameField and passwordField are the page's handles on the same editors, so
-	// the platform edits and the dialog reads one text.
+	// nameField, userField and passwordField are the page's handles on the same
+	// editors, so the platform edits and the dialog reads one text. authField
+	// and keyField are the two choices' form handles.
 	nameField, userField, passwordField ui.Field
+	authField, keyField                 ui.FormFieldState
+	authBox, keyBox                     ui.Box
 }
 
 func (state *State) openCredentialDialog(id string) {
 	form := &state.credentialForm
-	*form = credentialUI{editing: id}
+	*form = credentialUI{editing: id, auth: authPassword}
 	// The handles point at the form's own editors, which live as long as it does.
 	form.nameField.Bind(&form.name)
 	form.userField.Bind(&form.user)
@@ -182,9 +239,11 @@ func (state *State) openCredentialDialog(id string) {
 	if entry, ok := state.credentialByID(id); ok {
 		form.name.Insert(entry.Name)
 		form.user.Insert(entry.User)
-		// The dialog shows what is saved, as a host's does; a vault that cannot
-		// answer leaves the field empty, which saving reads as "keep".
-		if vaultFile := state.secrets.vault; vaultFile != nil && vaultFile.Len() > 0 {
+		if entry.usesKey() {
+			form.auth, form.key = authPrivateKey, entry.Key
+		} else if vaultFile := state.secrets.vault; vaultFile != nil && vaultFile.Len() > 0 {
+			// The dialog shows what is saved, as a host's does; a vault that
+			// cannot answer leaves the field empty, which saving reads as "keep".
 			if value, found, err := vaultFile.Get(credentialSecretName(id)); err == nil && found {
 				form.password.Insert(value)
 			}
@@ -212,7 +271,7 @@ func (state *State) submitCredential() {
 		fail(m.ErrorName)
 		return
 	case slices.ContainsFunc(state.credentials, func(entry credential) bool {
-		return entry.ID != form.editing && strings.EqualFold(entry.Name, name)
+		return entry.ID != form.editing && entry.Name == name
 	}):
 		fail(m.ErrorNameTaken)
 		return
@@ -220,7 +279,6 @@ func (state *State) submitCredential() {
 		fail(m.ErrorTooMany)
 		return
 	}
-	value := form.password.String()
 	id := form.editing
 	if id == "" {
 		id = freshCredentialID(func(candidate string) bool {
@@ -228,43 +286,56 @@ func (state *State) submitCredential() {
 			return taken
 		})
 	}
-	vaultFile := state.secrets.vault
-	if value == "" {
-		// An edit that left the field empty keeps the password it has, if it has one.
-		kept := false
-		if form.editing != "" && vaultFile != nil && vaultFile.Len() > 0 {
-			_, found, err := vaultFile.Get(credentialSecretName(id))
-			kept = err == nil && found
-		}
-		if !kept {
-			fail(m.ErrorPassword)
+	identity := credential{ID: id, Name: name, User: user}
+	if form.auth == authPrivateKey {
+		key := strings.TrimSpace(form.key)
+		if _, ok := state.identityForFingerprint(key); key == "" || !ok {
+			fail(m.ErrorKey)
 			return
 		}
+		identity.Auth, identity.Key = authPrivateKey, key
 	} else {
-		if vaultFile == nil {
-			fail(fmt.Sprintf(m.ErrorVaultFmt, state.messages.VaultUnavailable))
-			return
-		}
-		if err := vaultFile.Prepare(); err != nil {
-			fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
-			return
-		}
-		if err := vaultFile.Set(credentialSecretName(id), value); err != nil {
-			fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
-			return
+		value := form.password.String()
+		vaultFile := state.secrets.vault
+		if value == "" {
+			// An edit that left the field empty keeps the password it has, if it has one.
+			kept := false
+			if form.editing != "" && vaultFile != nil && vaultFile.Len() > 0 {
+				_, found, err := vaultFile.Get(credentialSecretName(id))
+				kept = err == nil && found
+			}
+			if !kept {
+				fail(m.ErrorPassword)
+				return
+			}
+		} else {
+			if vaultFile == nil {
+				fail(fmt.Sprintf(m.ErrorVaultFmt, state.messages.VaultUnavailable))
+				return
+			}
+			if err := vaultFile.Prepare(); err != nil {
+				fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
+				return
+			}
+			if err := vaultFile.Set(credentialSecretName(id), value); err != nil {
+				fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
+				return
+			}
 		}
 	}
 	if index := slices.IndexFunc(state.credentials, func(entry credential) bool { return entry.ID == id }); index >= 0 {
-		state.credentials[index].Name = name
-		state.credentials[index].User = user
+		state.credentials[index] = identity
 	} else {
-		state.credentials = append(state.credentials, credential{ID: id, Name: name, User: user})
+		state.credentials = append(state.credentials, identity)
 	}
 	form.password = text.Editor{}
 	returning := state.credentialReturn
 	state.closeModal()
 	if returning == modalNewHost {
 		state.editor.credential = id
+		if identity.usesKey() {
+			state.editor.identity = identity.Key
+		}
 	}
 	state.save()
 }
@@ -279,7 +350,9 @@ func (state *State) deleteCredential(id string) {
 		return
 	}
 	gone := state.credentials[index]
-	if state.secrets.vault != nil {
+	// A key identity keeps no password in the vault; only a password one has a
+	// secret to remove.
+	if !gone.usesKey() && state.secrets.vault != nil {
 		if err := state.secrets.vault.Delete(credentialSecretName(id)); err != nil {
 			state.status = state.hostPasswordSaveError(err)
 			return
@@ -303,7 +376,7 @@ func (state *State) deleteCredential(id string) {
 // declareCredentialDialog declares the shared-password dialog in the window
 // page. The page names its two fields and their buttons, so typing, focus and
 // the initial focus are the page's; the dialog keeps no body page of its own.
-func (state *State) declareCredentialDialog(c ui.C) {
+func (state *State) declareCredentialDialog() {
 	if state.modal != modalCredential {
 		return
 	}
@@ -313,24 +386,29 @@ func (state *State) declareCredentialDialog(c ui.C) {
 		title = m.DialogEditTitle
 	}
 	const width float32 = 520
-	bodyHeight := withError(float32(68*3+8), form.dialogError)
+	bodyHeight := withError(float32(68*4+8), form.dialogError)
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: width, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitCredentialClose, InitialFocusID: hitCredentialName,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
-			state.credentialField(c, hitCredentialName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
-			state.credentialField(c, hitCredentialUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
-			placeholder := ""
-			if form.editing != "" {
-				placeholder = m.PasswordKeep
+		ui.Column().Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
+			state.credentialField(hitCredentialName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
+			state.credentialAuthField(m.Auth)
+			state.credentialField(hitCredentialUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
+			if form.auth == authPrivateKey {
+				state.credentialKeyField(m.Key)
+			} else {
+				placeholder := ""
+				if form.editing != "" {
+					placeholder = m.PasswordKeep
+				}
+				state.credentialField(hitCredentialPassword, &form.passwordField, m.Password, placeholder, 62, true)
 			}
-			state.credentialField(c, hitCredentialPassword, &form.passwordField, m.Password, placeholder, 62, true)
 			if form.dialogError != "" {
-				ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-					ui.Text(c, form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+				ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+					ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(state.pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
 				})
 			}
@@ -339,11 +417,11 @@ func (state *State) declareCredentialDialog(c ui.C) {
 	dialog.Footer(func() {
 		// The page owns its buttons; the window's dispatch runs after the paint,
 		// as it did when the dialog was painted by hand.
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickCredentialDialog(hitCredentialCancel) })
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickCredentialDialog(hitCredentialCancel) })
 		}
-		if ui.Button(c, m.Save).Shrink(0).Clicked() {
-			c.After(func() { state.clickCredentialDialog(hitCredentialSubmit) })
+		if ui.Button(m.Save).Shrink(0).Clicked() {
+			ui.After(func() { state.clickCredentialDialog(hitCredentialSubmit) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -354,15 +432,15 @@ func (state *State) declareCredentialDialog(c ui.C) {
 // credentialField declares one labelled field of the shared-password dialog in
 // the same row rhythm components.BeginField gives it. A secret field gets the
 // eye button that swaps bullets for text.
-func (state *State) credentialField(c ui.C, id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
-	theme := c.Theme()
+func (state *State) credentialField(id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
+	theme := ui.PageTheme()
 	m := theme.Metrics
 	gap := m.GapItem / 2
 	form := &state.credentialForm
 	field.Secure = secret && !form.passwordShown
-	ui.Column(c).Height(height).MarginSides(0, 0, 6, 0).Children(func() {
-		ui.Text(c, title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
-		box := ui.TextField(c, field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
+	ui.Column().Height(height).MarginSides(0, 0, 6, 0).Children(func() {
+		ui.Text(title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
+		box := ui.TextField(field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
 		if secret {
 			icon, label := lucideIcons[iconEye], state.messages.ShowSecret
 			if form.passwordShown {
@@ -375,6 +453,67 @@ func (state *State) credentialField(c ui.C, id gfx.ID, field *ui.Field, title, p
 					state.options.Invalidate()
 				}
 			}
+		}
+	})
+}
+
+// credentialAuthField declares the identity's sign-in method: a shared password or
+// one key from the key library. It sits where the password field would and the
+// material field below it follows the choice.
+func (state *State) credentialAuthField(title string) {
+	theme := ui.PageTheme()
+	m := theme.Metrics
+	form := &state.credentialForm
+	ui.Column().Height(62).MarginSides(0, 0, 6, 0).Children(func() {
+		ui.Text(title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
+		form.authBox = ui.Select(&form.auth, credentialAuthChoices[:], state.credentialAuthLabel).Label(title).FillWidth()
+		if form.authBox.Changed() {
+			form.dialogError = ""
+			if state.options.Invalidate != nil {
+				state.options.Invalidate()
+			}
+		}
+	})
+}
+
+func (state *State) credentialAuthLabel(auth hostAuth) string {
+	if auth == authPrivateKey {
+		return state.messages.AuthPrivateKey
+	}
+	return state.messages.AuthPassword
+}
+
+// credentialKeyField declares the key an identity signs in with: the imported keys
+// that have a fingerprint a host can pin. The key's own passphrase stays with
+// the key (Keychain), so every identity and host that names the key shares it.
+func (state *State) credentialKeyField(title string) {
+	theme := ui.PageTheme()
+	m := theme.Metrics
+	form := &state.credentialForm
+	choices := make([]string, 0, len(state.identities)+1)
+	names := make(map[string]string, len(state.identities)+1)
+	for _, identity := range state.identities {
+		if identity.Error != "" || identity.Fingerprint == "" {
+			continue
+		}
+		choices = append(choices, identity.Fingerprint)
+		names[identity.Fingerprint] = identity.Name
+	}
+	if form.key != "" {
+		if _, ok := names[form.key]; !ok {
+			choices = append(choices, form.key)
+			names[form.key] = state.messages.Credentials.MissingKey
+		}
+	}
+	ui.Column().Height(62).MarginSides(0, 0, 6, 0).Children(func() {
+		ui.Text(title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
+		if len(choices) == 0 {
+			ui.Text(state.messages.Credentials.NoKeys).FontSize(m.FontSizeS).Color(state.pal.muted).LineHeight(m.FontSizeS + 4).Ellipsis()
+			return
+		}
+		form.keyBox = ui.Select(&form.key, choices, func(fingerprint string) string { return names[fingerprint] }).Label(title).FillWidth()
+		if form.keyBox.Changed() {
+			form.dialogError = ""
 		}
 	})
 }
@@ -412,8 +551,8 @@ func (state *State) hostTakesCredential() bool {
 	if !state.hostOffersCredential() {
 		return false
 	}
-	_, ok := state.credentialByID(state.editor.credential)
-	return ok
+	entry, ok := state.credentialByID(state.editor.credential)
+	return ok && !entry.usesKey()
 }
 
 // hostUserHint is the hint of the host form's login field when the form's host
@@ -421,13 +560,24 @@ func (state *State) hostTakesCredential() bool {
 // field is empty, so the user sees the login the host will sign in as. Otherwise
 // it is the hint the field would show anyway.
 func (state *State) hostUserHint(hint string) string {
-	if !state.hostTakesCredential() {
-		return hint
-	}
-	if entry, _ := state.credentialByID(state.editor.credential); entry.User != "" {
-		return entry.User
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
 	}
 	return hint
+}
+
+// hostCredentialUsername is the login name the form's host takes from the
+// identity it uses, if any; empty when it keeps its own. A key identity carries
+// a login name too, so the key field's hint shows it as the password field's does.
+func (state *State) hostCredentialUsername() string {
+	entry, ok := state.credentialByID(state.editor.credential)
+	if !ok {
+		return ""
+	}
+	if !state.hostOffersCredential() && !(state.editor.auth == authPrivateKey && entry.usesKey()) {
+		return ""
+	}
+	return entry.User
 }
 
 // paintHostPasswordWithCredential is the password field of a form that has
@@ -448,9 +598,25 @@ func (state *State) paintHostPasswordWithCredential(canvas *gfx.Canvas, content 
 	if !state.hostTakesCredential() {
 		focused := canvas.Focused() == hitDialogPassword
 		value := editor.password.String()
+		selection := editor.password.Selection()
+		// A click on the field that already has the keyboard starts its caret lit,
+		// as ui.Field does for every other field in the form.
+		if !focused || canvas.Clicked(hitDialogPassword) && canvas.Pressed() == hitDialogPassword {
+			editor.passwordBlink.Rest()
+		}
+		compositionStart, compositionEnd := 0, 0
+		if marked, ok := editor.password.Composition(); ok {
+			compositionStart = editor.password.ByteOffset(marked.Start)
+			compositionEnd = editor.password.ByteOffset(marked.End)
+		}
 		state.paintSecretInputSlots(canvas, content, components.InputSnapshot{
 			ID: hitDialogPassword, Label: title, Value: value, Placeholder: placeholder, Secure: true,
-			Focused: focused, PlatformEditing: focused && value != "",
+			Focused: focused, ShowCaret: focused && selection.Start == selection.End,
+			Caret:            editor.password.ByteOffset(editor.password.Caret()),
+			SelectionStart:   editor.password.ByteOffset(selection.Start),
+			SelectionEnd:     editor.password.ByteOffset(selection.End),
+			CompositionStart: compositionStart, CompositionEnd: compositionEnd,
+			Blink: &editor.passwordBlink, Scroll: &editor.passwordScroll,
 		}, arrow, true)
 		return
 	}
@@ -467,7 +633,7 @@ func (state *State) paintHostPasswordWithCredential(canvas *gfx.Canvas, content 
 
 // declareHostCredentialMenu declares the list of shared passwords under the
 // password field as a page menu.
-func (state *State) declareHostCredentialMenu(c ui.C) {
+func (state *State) declareHostCredentialMenu() {
 	editor, m := &state.editor, state.messages.Credentials
 	if !editor.credentialOpen || !state.hostOffersCredential() {
 		return
@@ -481,16 +647,21 @@ func (state *State) declareHostCredentialMenu(c ui.C) {
 		ID: hitDialogCredentialOwn, Label: m.SourceOwn, Kind: components.ContextMenuRadio, Checked: !state.hostTakesCredential(), Selected: !state.hostTakesCredential(),
 	})
 	for index, entry := range state.credentials {
+		// A password field only takes password identities; a key identity is
+		// chosen from the key field of a private-key host.
+		if entry.usesKey() {
+			continue
+		}
 		rows.add(components.ContextMenuItem{
 			ID: hitDialogCredentialItemList.At(index), Label: entry.Name, Kind: components.ContextMenuRadio,
 			Checked: entry.ID == editor.credential, Selected: entry.ID == editor.credential,
 		})
 	}
 	rows.add(components.ContextMenuItem{ID: hitDialogCredentialNew, Label: m.Add})
-	ui.PopupLayer(c, dialogLayer)
-	ui.MenuAt(c, &editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.MenuAt(&editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(c, menu, state.chooseHostCredential)
+		rows.declare(menu, state.chooseHostCredential)
 	})
 }
 
@@ -528,20 +699,44 @@ func (state *State) clickHostCredential(id gfx.ID) bool {
 	return true
 }
 
-// hostSystemUserHint is the hint of a login field whose empty value signs in as
-// the system account: it names that account instead of leaving the user to guess
-// what an empty field means. It is built again only when the language changes,
-// because it is asked for on every painted frame.
-func (state *State) hostSystemUserHint() string {
-	m := state.messages
-	if state.hostCatalog.systemUser == "" {
-		return m.FieldUserPlaceholder
+// newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
+// username field. A username from its password credential takes precedence.
+func (state *State) newSSHHostDefaultUser() string {
+	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH || state.defaultSSHUsername == "" {
+		return ""
 	}
-	if cache := &state.systemUserHint; cache.format != m.FieldUserDefaultFmt || cache.user != state.hostCatalog.systemUser {
-		*cache = systemUserHintCache{format: m.FieldUserDefaultFmt, user: state.hostCatalog.systemUser}
-		cache.text = fmt.Sprintf(cache.format, cache.user)
+	if state.hostCredentialUsername() != "" {
+		return ""
 	}
-	return state.systemUserHint.text
+	return state.defaultSSHUsername
 }
 
-type systemUserHintCache struct{ format, user, text string }
+func (state *State) hostSSHUserHint() string {
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
+	}
+	if state.hostDialogMode == hostDialogAdd && state.defaultSSHUsername != "" {
+		return state.hostDefaultUserHint(state.defaultSSHUsername)
+	}
+	return state.hostSystemUserHint()
+}
+
+func (state *State) hostSystemUserHint() string {
+	return state.hostDefaultUserHint(state.hostCatalog.systemUser)
+}
+
+// hostDefaultUserHint names the account an empty login field will use. Reuse
+// the formatted hint until the account or language changes.
+func (state *State) hostDefaultUserHint(username string) string {
+	m := state.messages
+	if username == "" {
+		return m.FieldUserPlaceholder
+	}
+	if cache := &state.hostLoginHint; cache.format != m.FieldUserDefaultFmt || cache.user != username {
+		*cache = hostDefaultUserHintCache{format: m.FieldUserDefaultFmt, user: username}
+		cache.text = fmt.Sprintf(cache.format, cache.user)
+	}
+	return state.hostLoginHint.text
+}
+
+type hostDefaultUserHintCache struct{ format, user, text string }

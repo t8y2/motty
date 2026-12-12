@@ -50,7 +50,7 @@ var openCodeV2Adapter = adapter{
 		{
 			label:    "debug agents",
 			args:     []string{"--standalone", "debug", "agents"},
-			env:      openCodeV2Env(openCodeV2ProbeConfig()),
+			env:      openCodeV2ProbeEnv(openCodeV2ProbeConfig()),
 			isolate:  true,
 			validate: validateOpenCodeV2Permissions,
 		},
@@ -101,6 +101,18 @@ var adapters = map[string]adapter{
 			args:     []string{"--setting-sources", "user", "plugins", "list", "--json"},
 			validate: validateQoderPlugins,
 		}},
+	},
+	// Cursor CLI exposes no per-run MCP flag and no flag that disables its own
+	// file, shell and web tools. Its isolation is instead the private runtime
+	// writeCursorRuntime prepares: a project .cursor/mcp.json points Cursor at
+	// Motty's MCP server, and a project .cursor/cli.json allows only Motty's MCP
+	// tools while denying the native categories. CURSOR_CONFIG_DIR/CURSOR_DATA_DIR
+	// keep the user's global MCP servers, plugins and rules out of the run; the
+	// login is reused from the user's own cursor-agent session.
+	store.KindCursorCLI: {
+		program: "cursor-agent",
+		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
+			"--trust", "--workspace"},
 	},
 }
 
@@ -375,11 +387,21 @@ func openCodeEnv(config any) []string {
 // OpenCode 2 ignores the V1-only isolation variables. Project plugins and
 // Claude compatibility discovery are still suppressible; --standalone keeps the
 // private server from inheriting a running background server's config.
+//
+// The session must read the user's credential database: unlike V1, which keeps
+// credentials in auth.json, V2 stores them in its database, so pointing
+// OPENCODE_DB elsewhere would make every session unauthenticated.
 func openCodeV2Env(config any) []string {
 	return []string{
-		"OPENCODE_CONFIG_CONTENT=" + jsonString(config), "OPENCODE_DB=:memory:", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
-		"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
+		"OPENCODE_CONFIG_CONTENT=" + jsonString(config),
+		"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
 	}
+}
+
+// openCodeV2ProbeEnv is the run environment plus a database that cannot hold
+// credentials, for a capability probe that has no user data to read or keep.
+func openCodeV2ProbeEnv(config any) []string {
+	return append(openCodeV2Env(config), "OPENCODE_DB=:memory:")
 }
 
 // foreignQoderPlugins lists the user-scope plugins the session must disable.
@@ -644,8 +666,63 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}
+	case store.KindCursorCLI:
+		// Cursor has no per-run MCP flag and no flag that disables its built-in
+		// tools. Isolation comes from a private runtime: the workspace's
+		// .cursor/mcp.json points Cursor at Motty's MCP server and
+		// .cursor/cli.json allows only Motty's MCP tools; CURSOR_CONFIG_DIR and
+		// CURSOR_DATA_DIR point at empty private directories so the user's global
+		// MCP servers, plugins and rules never load. The login is reused as-is.
+		if len(images) > 0 {
+			return command{}, errors.New("cli: images_unsupported")
+		}
+		configDir, dataDir, err := writeCursorRuntime(dir, server, url, token, names)
+		if err != nil {
+			return command{}, err
+		}
+		c.env = append(c.env, "CURSOR_CONFIG_DIR="+configDir, "CURSOR_DATA_DIR="+dataDir)
+		c.args = append(c.args, "-p", "--output-format", "stream-json", "--stream-partial-output",
+			"--approve-mcps", "--trust", "--workspace", dir)
+		if req.Model != "" && req.Model != "default" {
+			c.args = append(c.args, "--model", req.Model)
+		}
 	default:
 		return command{}, errors.New("cli: unsupported_provider")
 	}
 	return c, nil
+}
+
+// writeCursorRuntime prepares the private runtime Cursor CLI needs to run as a
+// Motty-scoped assistant, returning the directories CURSOR_CONFIG_DIR and
+// CURSOR_DATA_DIR must point at. The workspace's .cursor/mcp.json and
+// .cursor/cli.json are project scope, so they apply even with an empty global
+// config home: the run reaches only Motty's MCP tools and none of the CLI's own
+// file, shell or web tools.
+func writeCursorRuntime(workspace, server, url, token string, names []string) (configDir, dataDir string, err error) {
+	cursorDir := filepath.Join(workspace, ".cursor")
+	configDir = filepath.Join(workspace, "config")
+	dataDir = filepath.Join(workspace, "data")
+	for _, path := range []string{cursorDir, configDir, dataDir} {
+		if mkErr := os.MkdirAll(path, 0o700); mkErr != nil {
+			return "", "", errors.New("cli: runtime_config_failed")
+		}
+	}
+	mcp := map[string]any{"mcpServers": map[string]any{
+		server: map[string]any{"url": url, "headers": map[string]string{"Authorization": "Bearer " + token}},
+	}}
+	if _, err = writePrivate(cursorDir, "mcp.json", mcp); err != nil {
+		return "", "", err
+	}
+	allow := make([]string, 0, len(names))
+	for _, name := range names {
+		allow = append(allow, "Mcp("+server+":"+name+")")
+	}
+	permissions := map[string]any{"permissions": map[string]any{
+		"allow": allow,
+		"deny":  []string{"Shell(*)", "Read(*)", "Write(*)", "WebFetch(*)"},
+	}}
+	if _, err = writePrivate(cursorDir, "cli.json", permissions); err != nil {
+		return "", "", err
+	}
+	return configDir, dataDir, nil
 }

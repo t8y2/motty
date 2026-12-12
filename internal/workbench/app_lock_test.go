@@ -119,8 +119,10 @@ func TestAppLockColdAppearance(t *testing.T) {
 		t.Run(map[appearanceMode]string{appearancePinnedLight: "light", appearancePinnedDark: "dark"}[mode], func(t *testing.T) {
 			opts := testOptions(t)
 			opts.RememberWindowFrame = true
+			opts.D3D11Renderer = true
 			first := newTestState(t, opts)
 			first.chooseAppearanceMode(mode)
+			first.d3d11LowMemoryUploads = true
 			frame := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
 			first.NoteWindowFrame(frame)
 			first.SetWindowMaximized(true)
@@ -133,6 +135,9 @@ func TestAppLockColdAppearance(t *testing.T) {
 			cold := newTestState(t, opts)
 			if !cold.appLocked() || !cold.profileDeferred || cold.appearanceMode != mode {
 				t.Fatal("saved appearance was not restored on lock screen")
+			}
+			if !cold.WindowConfig(app.Config{}).D3D11LowMemoryUploads {
+				t.Fatal("the lock screen did not use the saved D3D11 setting")
 			}
 			if got, ok := cold.RestoredWindowFrame(); !ok || got != frame || !cold.RestoredWindowMaximized() {
 				t.Fatalf("locked startup restored frame %+v, maximized=%v", got, cold.RestoredWindowMaximized())
@@ -158,6 +163,10 @@ func TestAppLockColdAppearance(t *testing.T) {
 			cold.Wake()
 			if cold.modal != modalOpenLink {
 				t.Fatal("launch request received while locked was lost")
+			}
+			cold.restoreSettingsDefaults(settingsGeneral)
+			if cold.WindowConfig(app.Config{}).D3D11LowMemoryUploads {
+				t.Fatal("the lock screen's saved D3D11 setting became the default after unlock")
 			}
 		})
 	}
@@ -259,5 +268,18 @@ func TestAppLockPrintableInputDoesNotFallThroughToWorkspace(t *testing.T) {
 	}
 	if config.TextInput(app.TextInputContext{ID: hitSettingsSearch}) != nil {
 		t.Fatal("stale workspace focus received input")
+	}
+}
+
+func TestValidateNewLockPasswordAcceptsAnyNonEmptyMaster(t *testing.T) {
+	if err := validateNewLockPassword(""); !errors.Is(err, errLockPasswordEmpty) {
+		t.Fatalf("empty master error = %v, want errLockPasswordEmpty", err)
+	}
+	if err := validateNewLockPassword("x"); err != nil {
+		t.Fatalf("a one-character master was refused: %v", err)
+	}
+	oversized := string(bytes.Repeat([]byte("a"), lockPasswordMaxBytes+1))
+	if err := validateNewLockPassword(oversized); !errors.Is(err, errLockPasswordTooLong) {
+		t.Fatalf("oversized master error = %v, want errLockPasswordTooLong", err)
 	}
 }

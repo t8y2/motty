@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,29 @@ func (s *pointingDesktop) say(kind desktop.PointerKind, shape desktop.PointerSha
 
 func pointerShapeOf(width, height, hotX, hotY int) desktop.PointerShape {
 	return desktop.PointerShape{Width: width, Height: height, HotX: hotX, HotY: hotY, BGRA: make([]byte, width*height*4)}
+}
+
+// buttonDesktop records the buttons each pointer event carries to the remote.
+type buttonDesktop struct {
+	*followingDesktop
+	buttonMu sync.Mutex
+	buttons  []desktop.Buttons
+}
+
+func (s *buttonDesktop) SendPointer(_ int, _ int, buttons desktop.Buttons) error {
+	s.buttonMu.Lock()
+	s.buttons = append(s.buttons, buttons)
+	s.buttonMu.Unlock()
+	return nil
+}
+
+func (s *buttonDesktop) lastButtons() desktop.Buttons {
+	s.buttonMu.Lock()
+	defer s.buttonMu.Unlock()
+	if len(s.buttons) == 0 {
+		return 0
+	}
+	return s.buttons[len(s.buttons)-1]
 }
 
 func TestEndedDesktopPresentsPendingPictureWithoutRestoringRemotePointer(t *testing.T) {
@@ -91,7 +115,7 @@ func TestTheRemotePointerIsTheCursorOverThePicture(t *testing.T) {
 		t.Fatalf("before the remote names a pointer: %v, %v", hit.Cursor, hit.CursorImage)
 	}
 
-	// A shape becomes the system's pointer, as big as it was drawn in the screen's own pixels.
+	// A shape becomes the system's pointer, as big as the picture pixels it was drawn over.
 	remote.say(desktop.PointerBitmap, pointerShapeOf(32, 32, 4, 5))
 	hit := cursorOverPicture()
 	if hit.Cursor != gfx.PointerCursorImage || hit.CursorImage == nil {
@@ -103,9 +127,7 @@ func TestTheRemotePointerIsTheCursorOverThePicture(t *testing.T) {
 	if x, y := hit.CursorImage.Hotspot(); x != 4 || y != 5 {
 		t.Fatalf("hotspot %d,%d", x, y)
 	}
-	if hit.CursorImage.Scale() != 2 {
-		t.Fatalf("scale %v, want the display's 2", hit.CursorImage.Scale())
-	}
+	assertPointerCoversItsPicturePixels(t, session.desk, hit.CursorImage)
 	// An unchanged shape is the same cursor, so the system is not asked again.
 	if again := cursorOverPicture(); again.CursorImage != hit.CursorImage {
 		t.Fatal("an unchanged shape made a new cursor")
@@ -149,6 +171,59 @@ func TestTheRemotePointerIsTheCursorOverThePicture(t *testing.T) {
 	if hit := cursorOverPicture(); hit.Cursor != gfx.PointerCursorDefault || hit.CursorImage != nil {
 		t.Fatalf("after connection ends: cursor=%v image=%v, want default arrow cursor", hit.Cursor, hit.CursorImage)
 	}
+}
+
+// assertPointerCoversItsPicturePixels checks the one rule every shape the
+// remote names follows: the remote draws its pointer in picture pixels, so the
+// pointer the system is given is as large as the picture pixels it covers,
+// whatever size the picture is shown at.
+func assertPointerCoversItsPicturePixels(t *testing.T, view *desktopView, image *gfx.CursorImage) {
+	t.Helper()
+	_, scale := view.place(view.area)
+	width, height := image.Size()
+	if got, want := float32(width)/image.Scale(), float32(width)*scale; math.Abs(float64(got-want)) > 1e-4 {
+		t.Fatalf("the pointer is %v logical pixels wide, want the %v picture pixels it covers", got, want)
+	}
+	if got, want := float32(height)/image.Scale(), float32(height)*scale; math.Abs(float64(got-want)) > 1e-4 {
+		t.Fatalf("the pointer is %v logical pixels tall, want the %v picture pixels it covers", got, want)
+	}
+}
+
+// A chosen resolution asks the server for 100% whatever this display is, and
+// scales the picture to the pane, so the pointer is scaled with the picture. It
+// was handed to the system at the display's scale instead, half the size of the
+// picture pixels it covers on a 200% display (issue 2345).
+func TestAPointerOverAPictureScaledToThePaneIsScaledWithIt(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	var remote *pointingDesktop
+	state.dialDesktop = func(_ context.Context, request desktopRequest) (desktop.Session, error) {
+		remote = &pointingDesktop{followingDesktop: newFollowingDesktop(request.Width, request.Height, true)}
+		return remote, nil
+	}
+	size := gfx.Size{Width: 1400, Height: 900}
+	screen := newFrames(state, 2)
+	screen.paint(size, 0)
+	eventCanvases[state] = &screen.canvas
+	host := Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP, DesktopWidth: 1920, DesktopHeight: 1080}
+	addStreamHost(state, host)
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "the picture", func() bool { return session.desk != nil && session.desk.width > 0 })
+
+	remote.say(desktop.PointerBitmap, pointerShapeOf(32, 32, 4, 5))
+	state.Wake()
+	screen.paint(size, 0)
+	hit := lastCanvasHit(t, &screen.canvas, hitTerminalList.At(int(session.ID)))
+	if hit.Cursor != gfx.PointerCursorImage || hit.CursorImage == nil {
+		t.Fatalf("a named shape: %v, %v", hit.Cursor, hit.CursorImage)
+	}
+	if session.desk.oneToOne() {
+		t.Fatal("the chosen resolution is shown pixel for pixel instead of scaled to the pane")
+	}
+	assertPointerCoversItsPicturePixels(t, session.desk, hit.CursorImage)
 }
 
 func TestVNCPointerIsSystemByDefaultAndBitmapWhenNamed(t *testing.T) {
@@ -348,11 +423,24 @@ func TestTheInvertingPointerPictureSamplesThePictureUnderIt(t *testing.T) {
 	if width, height := image.Size(); width != 2 || height != 1 {
 		t.Fatalf("picture %dx%d, want 2x1", width, height)
 	}
-	for column := range 2 {
-		got := image.Pixels()[column*4 : column*4+4]
-		if got[0] != 245 || got[1] != 235 || got[2] != 225 || got[3] != 255 {
-			t.Fatalf("pixel %d = %v, want the inverse of the remote pixel (10,20,30)", column, got)
-		}
+	assertPointerCoversItsPicturePixels(t, &view, image)
+	// The pointer's two pixels cover the remote pixels (3,4) and (4,4).
+	if got := image.Pixels()[0:4]; got[0] != 245 || got[1] != 235 || got[2] != 225 || got[3] != 255 {
+		t.Fatalf("pixel 0 = %v, want the inverse of the remote pixel (10,20,30)", got)
+	}
+	if got := image.Pixels()[4:8]; got[0] != 55 || got[1] != 155 || got[2] != 205 || got[3] != 255 {
+		t.Fatalf("pixel 1 = %v, want the inverse of the remote pixel (200,100,50)", got)
+	}
+	// One remote pixel further along, the pointer reads the pixels there.
+	moved := view.cursorImageAt(gfx.Point{X: 8, Y: 8})
+	if moved == nil {
+		t.Fatal("the moved pointer has no picture")
+	}
+	if got := moved.Pixels()[0:4]; got[0] != 55 || got[1] != 155 || got[2] != 205 || got[3] != 255 {
+		t.Fatalf("moved pixel 0 = %v, want the inverse of the remote pixel (200,100,50)", got)
+	}
+	if got := moved.Pixels()[4:8]; got[0] != 55 || got[1] != 55 || got[2] != 55 || got[3] != 255 {
+		t.Fatalf("moved pixel 1 = %v, want the inverse of the plain remote pixel", got)
 	}
 }
 
@@ -399,6 +487,17 @@ func TestTheInvertingPointerPictureIsKeptWhileItsPixelsAre(t *testing.T) {
 	if string(first.Pixels()) != string(snapshot) {
 		t.Fatalf("the picture the system holds was changed: %v -> %v", snapshot, first.Pixels())
 	}
+	// The pane is another size, so the same pixels are drawn at another scale:
+	// a pointer of the old size is not the pointer over this picture.
+	view.area = gfx.Rect{Width: 40, Height: 40}
+	resized := view.cursorImageAt(gfx.Point{X: 6, Y: 8})
+	if resized == nil || resized == next {
+		t.Fatal("a pointer shown at another scale kept the old cursor")
+	}
+	if resized.Scale() == next.Scale() {
+		t.Fatalf("the pointer kept the scale %v of the pane it was made for", resized.Scale())
+	}
+	assertPointerCoversItsPicturePixels(t, &view, resized)
 }
 
 // lastCanvasHit is the front-most hit with that identity.
@@ -412,4 +511,42 @@ func lastCanvasHit(t *testing.T, canvas *gfx.Canvas, id gfx.ID) gfx.Hit {
 	}
 	t.Fatalf("the canvas has no hit %v", id)
 	return gfx.Hit{}
+}
+
+// TestDesktopSideButtonsReachTheRemote keeps the mouse's X1/X2 buttons from
+// being dropped between the window and the remote: each press and release
+// reaches the session as the matching desktop button, which RDP sends as an
+// extended mouse event.
+func TestDesktopSideButtonsReachTheRemote(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		pointer gfx.PointerButton
+		button  desktop.Buttons
+	}{
+		{"back", gfx.PointerButtonBack, desktop.ButtonBack},
+		{"forward", gfx.PointerButtonForward, desktop.ButtonForward},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			remote := &buttonDesktop{followingDesktop: newFollowingDesktop(640, 480, false)}
+			view := newDesktopView(remote, false)
+			t.Cleanup(view.close)
+			view.width, view.height = 640, 480
+			state := &State{}
+			session := &Session{ID: 1, desk: view}
+			size := gfx.Size{Width: 1024, Height: 768}
+
+			state.desktopPointer(session, gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: test.pointer, X: 100, Y: 100, Viewport: size,
+			})
+			if got := remote.lastButtons(); got&test.button == 0 {
+				t.Fatalf("press sent buttons %v, want %v held", got, test.button)
+			}
+			state.desktopPointer(session, gfx.PointerEvent{
+				Kind: gfx.PointerUp, Button: test.pointer, X: 100, Y: 100, Viewport: size,
+			})
+			if got := remote.lastButtons(); got != 0 {
+				t.Fatalf("release sent buttons %v, want none held", got)
+			}
+		})
+	}
 }

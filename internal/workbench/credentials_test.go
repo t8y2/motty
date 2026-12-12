@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/sshconn"
 )
 
@@ -224,18 +225,24 @@ func TestASavedPasswordNeedsANameAndAPassword(t *testing.T) {
 	if state.modal != modalCredential || state.credentialForm.dialogError != state.messages.Credentials.ErrorName {
 		t.Fatalf("an empty name: modal %d, %q", state.modal, state.credentialForm.dialogError)
 	}
-	typeInto(state, hitCredentialName, "internal") // the same name in another case
-	typeInto(state, hitCredentialPassword, "x")
-	state.Click(hitCredentialSubmit)
-	if state.credentialForm.dialogError != state.messages.Credentials.ErrorNameTaken {
-		t.Fatalf("a repeated name: %q", state.credentialForm.dialogError)
-	}
-	state.credentialForm.name = text.Editor{}
-	typeInto(state, hitCredentialName, "Other")
-	state.credentialForm.password = text.Editor{}
+	// A name that differs only in case is another identity, shown as written.
+	typeInto(state, hitCredentialName, "internal")
 	state.Click(hitCredentialSubmit)
 	if state.credentialForm.dialogError != state.messages.Credentials.ErrorPassword {
 		t.Fatalf("an empty password: %q", state.credentialForm.dialogError)
+	}
+	typeInto(state, hitCredentialPassword, "x")
+	state.Click(hitCredentialSubmit)
+	if state.modal != modalNone || len(state.credentials) != 2 || state.credentials[1].Name != "internal" {
+		t.Fatalf("a name in another case was refused: modal %d, identities %+v", state.modal, state.credentials)
+	}
+	// The name itself is still unique.
+	state.Click(hitCredentialAdd)
+	typeInto(state, hitCredentialName, "internal")
+	typeInto(state, hitCredentialPassword, "y")
+	state.Click(hitCredentialSubmit)
+	if state.modal != modalCredential || state.credentialForm.dialogError != state.messages.Credentials.ErrorNameTaken {
+		t.Fatalf("a repeated name: modal %d, %q", state.modal, state.credentialForm.dialogError)
 	}
 }
 
@@ -300,7 +307,7 @@ func TestCancellingAnIdentityMadeFromTheHostFormReturnsWithoutOne(t *testing.T) 
 
 // drawDialogPage draws a dialog declaration in a page of its own, as the
 // window's page declares it, for tests of the page's event pass.
-func drawDialogPage(t *testing.T, state *State, view func(ui.C)) (*ui.Page, *gfx.Canvas) {
+func drawDialogPage(t *testing.T, state *State, view func()) (*ui.Page, *gfx.Canvas) {
 	t.Helper()
 	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: shellPageRoot, Theme: &state.theme, View: view})
 	state.chrome.windowPage = page
@@ -344,7 +351,7 @@ func pageHitByLabel(t *testing.T, canvas *gfx.Canvas, label string) gfx.Hit {
 
 // clickPageHit delivers an event pass on a page hit, repaints the page and runs
 // the window's click dispatch for the target, as state.Paint's AfterPaint does.
-func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas, view func(ui.C), hit gfx.Hit) {
+func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas, view func(), hit gfx.Hit) {
 	t.Helper()
 	canvas.Reset()
 	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
@@ -359,9 +366,9 @@ func clickPageHit(t *testing.T, state *State, page *ui.Page, canvas *gfx.Canvas,
 func TestCredentialDialogPageServesItsFieldsAndSaves(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openCredentialDialog("")
-	view := func(c ui.C) { state.declareCredentialDialog(c) }
+	view := func() { state.declareCredentialDialog() }
 	page, canvas := drawDialogPage(t, state, view)
-	config := ui.Configure(page, app.Config{})
+	config := desktop.Configure(page, app.Config{})
 	name := config.TextInput(app.TextInputContext{ID: hitCredentialName})
 	if name == nil || name.Editor != &state.credentialForm.name {
 		t.Fatalf("the page does not serve the name field: %+v", name)
@@ -513,5 +520,52 @@ func TestIdentitiesTabSteadyStatePaintDoesNotAllocate(t *testing.T) {
 	})
 	if allocations != 0 {
 		t.Fatalf("identities steady-state paint allocations = %v", allocations)
+	}
+}
+
+// TestKeyIdentitySharesKeyAndLogin guards the point of a key identity: a host
+// that names it signs in with the identity's key and login name, even though its
+// own login field is empty.
+func TestKeyIdentitySharesKeyAndLogin(t *testing.T) {
+	const fingerprint = "SHA256:test-key"
+	catalog := hostCatalog{
+		identities: []identityRecord{{ID: 1, Path: "/keys/id_ed25519", Name: "Work", Fingerprint: fingerprint}},
+		credentials: []credential{{
+			ID: "cred_key", Name: "Deploy", User: "deploy", Auth: authPrivateKey, Key: fingerprint,
+		}},
+	}
+	host := Host{Auth: authPrivateKey, Credential: "cred_key"}
+	if got := catalog.login(host); got != "deploy" {
+		t.Fatalf("login = %q, want the identity's login name", got)
+	}
+	authentication := catalog.authenticationFor(host)
+	if len(authentication.IdentityFiles) != 1 || authentication.IdentityFiles[0] != "/keys/id_ed25519" {
+		t.Fatalf("identity files = %v, want the identity's key", authentication.IdentityFiles)
+	}
+}
+
+// TestCredentialKeyIdentityRoundTrip guards the state file: a key identity keeps
+// its key reference, a password identity writes no key fields, and a record without a
+// method stays a password identity.
+func TestCredentialKeyIdentityRoundTrip(t *testing.T) {
+	saved := []savedCredential{
+		{ID: "c1", Name: "Key", User: "deploy", Auth: "key", Key: "SHA256:abc"},
+		{ID: "c2", Name: "Pw", User: "root"},
+	}
+	decoded := decodeCredentials(saved)
+	if len(decoded) != 2 {
+		t.Fatalf("decoded %d identities, want 2", len(decoded))
+	}
+	if !decoded[0].usesKey() || decoded[0].Key != "SHA256:abc" || decoded[0].User != "deploy" {
+		t.Fatalf("key identity decoded as %+v", decoded[0])
+	}
+	if decoded[1].usesKey() {
+		t.Fatalf("an identity without a key decoded as a key identity")
+	}
+	if back := decoded[0].saved(); back.Auth != "key" || back.Key != "SHA256:abc" || back.User != "deploy" {
+		t.Fatalf("key identity saved as %+v", back)
+	}
+	if record := decoded[1].saved(); record.Auth != "" || record.Key != "" {
+		t.Fatalf("a password identity wrote key fields: %+v", record)
 	}
 }

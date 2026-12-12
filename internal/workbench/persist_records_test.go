@@ -18,9 +18,12 @@ import (
 // other, so each must be named here or in the record tables.
 func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 	ownDevice := map[string]bool{
-		"notes_view": true, "note_sidebars": true, "recent_connect_sort": true, "recent_connections": true,
+		"application_theme": true,
+		"notes_view":        true, "note_sidebars": true, "recent_connect_sort": true, "recent_connections": true,
 		"monitor_panels": true, "monitor_active": true,
-		"language": true, "theme": true, "corners": true, "terminal_transparency": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
+		// A command reviewed on one device is never trusted on another.
+		"proxy_command_approvals": true,
+		"language":                true, "theme": true, "corners": true, "terminal_transparency": true, "terminal_blur": true, "d3d11_low_memory_uploads": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
 		"restore_connect": true, "share_connections": true, "update_check": true, "close_action": true, "keep_windows_on_exit": true, "relaunch_action": true, "tray_hint_shown": true, "update_skipped": true, "ai_panel_width": true, "ai_composer_height": true,
 		// Whether the icon shows in this computer's notification area is its
 		// own choice, like the close action above.
@@ -28,14 +31,18 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 
 		// Which host an update is downloaded from depends on the network this
 		// computer is on, like its proxy: another device picks its own.
-		"update_source":    true,
-		"ssh_browser":      true,
-		"sftp_panel_width": true, "monitor_panel_width": true,
+		"update_source":        true,
+		"ssh_browser":          true,
+		"connection_debug_log": true,
+		"sftp_panel_width":     true, "monitor_panel_width": true,
+		// The edge each side panel docks to and its height at the bottom are
+		// this window's layout, like the panel widths.
+		"panel_docks": true,
 		// Legacy mirrors remain local; the canonical values travel in toolbars.
 		"terminal_toolbar_position": true,
 		"terminal_toolbar_size":     true,
 		"terminal_find":             true,
-		"workspace":                 true, "active_session": true, "shortcuts": true, "identity_files": true, "agent_hosts": true, "agent_host_mode": true, "sessions": true, "deck": true, "sync": true,
+		"workspace":                 true, "active_session": true, "shortcuts": true, "global_toggle_shortcut": true, "identity_files": true, "agent_hosts": true, "agent_host_mode": true, "sessions": true, "deck": true, "sync": true,
 		// The generation of default chords this computer's table was reconciled
 		// against: which defaults a build ships is not another device's business.
 		"shortcut_defaults_generation": true,
@@ -46,11 +53,11 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// terminal multiplexer panel beside the terminals are the same kind of
 		// layout.
 		"host_side_width": true, "host_tree_open": true,
-		"hosts_panel_open": true, "hosts_panel_width": true,
+		"hosts_panel_open": true, "hosts_panel_width": true, "hosts_panel_detailed": true,
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,
-		"tab_orientation":          true, "vertical_tabs_auto_hide": true,
+		"tab_orientation":          true, "horizontal_tab_width": true, "vertical_tabs_auto_hide": true,
 
 		// Whether the fullscreen desktop's bar stays pinned, and the edge it is
 		// docked to, are this computer's own presentation choices, like the
@@ -66,7 +73,13 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"vertical_tabs_width":     true,
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
-		"sftp_download_directory": true, "default_editor": true, "custom_editor_path": true,
+		"sftp_download_directory": true,
+		// Whether a terminal receive may be saved without asking is a trust
+		// choice about this machine's download folder; another device must
+		// make its own.
+		"terminal_receive_quiet": true,
+		"sz_overwrite":           true,
+		"default_editor":         true, "custom_editor_path": true,
 		"sftp_transfer_filter":   true,
 		"forward_bind_addresses": true,
 		// Whether the new-tab picker lists its shells expanded is this
@@ -79,6 +92,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The commands a computer's local shells type when they start name its own
 		// shells and set up its own locale, so another device keeps its own.
 		"local_startup_commands": true,
+		// Launch arguments name this computer's shell programs, like the
+		// startup commands above.
+		"local_shell_args": true,
 		// Whether the command bar shows, where it docks, which groups it filters
 		// and how it orders them are this computer's own layout, not a
 		// preference to sync.
@@ -110,7 +126,17 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"terminal_ligatures_off": true,
 		// Launch arguments and panel edges belong to this computer's setup; the
 		// global log paths name servers this window reaches, so they stay here.
-		"local_shell_args": true, "panel_docks": true, "global_log_paths": true,
+		"global_log_paths": true,
+		// Hiding the app navigation and floating the RDP host list lay out this
+		// computer's window, as terminal_only and hidden_nav do.
+		"hide_app_navigation": true, "rdp_floating_hosts": true,
+		// The handler jms:// had before Motty claimed it is an application of this
+		// computer; another device has its own to hand the scheme back to.
+		"jms_handler_previous": true,
+		// What was searched for in this computer's terminals, like its shell
+		// history: the strings can name hosts, paths or secrets, and another
+		// device keeps its own.
+		"terminal_find_history": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
@@ -134,7 +160,8 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 func richState() savedState {
 	return savedState{
 		Version: stateFileVersion, HostCatalogVersion: hostCatalogSchemaVersion, ShortcutVersion: shortcutSchemaVersion,
-		Language: "zh-CN", Theme: "dark", NetworkProxy: "system", TabOrientation: "vertical", VerticalTabsAutoHide: true, FullscreenBarAutoHide: true, FullscreenBarDock: "free", FullscreenBarX: 0.25, FullscreenBarY: 0.75, LocalShell: "/opt/local-shell/bin/shell", LocalStartupCommands: map[string]string{"/opt/local-shell/bin/shell": "export LANG=zh_CN.UTF-8"}, TerminalFontSize: 15, TerminalScrollback: 5000, TerminalPadding: "roomy", TerminalWordSeparators: "-/", HiddenHostTags: []string{"dev", "prod"}, CustomHostTags: []string{"staging", "edge"},
+		NumberDuplicateTabs: true,
+		Language:            "zh-CN", Theme: "dark", NetworkProxy: "system", TabOrientation: "vertical", VerticalTabsAutoHide: true, FullscreenBarAutoHide: true, FullscreenBarDock: "free", FullscreenBarX: 0.25, FullscreenBarY: 0.75, LocalShell: "/opt/local-shell/bin/shell", LocalStartupCommands: map[string]string{"/opt/local-shell/bin/shell": "export LANG=zh_CN.UTF-8"}, TerminalFontSize: 15, TerminalScrollback: 5000, TerminalPadding: "roomy", TerminalWordSeparators: "-/", HiddenHostTags: []string{"dev", "prod"}, CustomHostTags: []string{"staging", "edge"},
 		RecentConnectSort: true, RecentConnections: map[string]time.Time{"host_b": time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)},
 		SFTPParallel: 2, SFTPTerminalFollow: true, SFTPTransferFilter: 1, CommandHistory: true,
 		Hosts: []savedHost{
@@ -151,6 +178,7 @@ func richState() savedState {
 		Autofill:             []savedAutofill{{ID: "r1", Name: "sudo", Pattern: "password", Send: "vault"}},
 		SFTPBookmarks:        []savedBookmark{{Host: "host_a", Path: "/var/log"}},
 		Shortcuts:            []savedShortcut{{Action: "new-tab", Key: "t", Modifiers: 1}},
+		GlobalToggleShortcut: &savedGlobalShortcut{Key: " ", Modifiers: 4},
 		OutboundProxy:        &savedOutboundProxy{Kind: "socks5", Address: "127.0.0.1:1080"},
 		IdentityFiles:        []string{"/Users/me/.ssh/id_ed25519"},
 		Workspace:            "settings",
@@ -403,7 +431,8 @@ func TestChangingOneSettingMovesOnlyItsRecord(t *testing.T) {
 	}
 	before := read()
 	state.TerminalScrollback = 10000
-	state.Language = "en" // this device's own: not a record
+	state.Language = "en"    // this device's own: not a record
+	state.SZOverwrite = true // replacing files in this download folder stays local
 	if err := saveState(path, state); err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +596,7 @@ func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(t.TempDir(), "config.db")
 	state := newTestState(t, options)
-	if !state.createSnippetGroup("Ops/Deploy") {
+	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")
 	}
 

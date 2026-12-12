@@ -67,12 +67,12 @@ func TestHostDialogSavesTheDesktopQualityChoices(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1400})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1500})
 	if _, ok := hitByID(canvas, hitDialogEffectWallpaper); ok {
 		t.Fatal("a VNC host was offered an RDP effect")
 	}
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1400})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1500})
 	if _, ok := hitByID(canvas, hitDialogEffectWallpaper); !ok {
 		t.Fatal("an RDP host was not offered the effects")
 	}

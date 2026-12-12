@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -67,7 +68,9 @@ type documentEditing struct {
 	// when its hit first exists.
 	focus gfx.ID
 
-	findInput, replaceInput, goInput app.TextInput
+	findInput, replaceInput, goInput    app.TextInput
+	findScroll, replaceScroll, goScroll base.InputScroll
+	findBlink, replaceBlink, goBlink    components.CaretBlink
 }
 
 // codeLanguageRules is what the editor needs of a language: how it comments a
@@ -189,6 +192,9 @@ func (d *fileDocument) canEditCode() bool {
 
 // codeBarsAvailable reports whether the find and go to line bars may be open.
 func (d *fileDocument) codeBarsAvailable() bool {
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		return false
+	}
 	return d.image == nil && d.ready && d.confirm == "" && !d.comparison.active
 }
 
@@ -240,15 +246,19 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 }
 
 // editorField is the snapshot of a one-line field of a bar, backed by editor.
-func editorField(canvas *gfx.Canvas, id gfx.ID, label, placeholder string, editor *text.Editor, readOnly bool) components.InputSnapshot {
+func editorField(canvas *gfx.Canvas, id gfx.ID, label, placeholder string, editor *text.Editor, scroll *base.InputScroll, blink *components.CaretBlink, readOnly bool) components.InputSnapshot {
 	value := editor.String()
 	focused := canvas.Focused() == id
+	if !focused && blink != nil {
+		blink.Rest()
+	}
 	selection := editor.Selection()
 	snapshot := components.InputSnapshot{
 		ID: id, Label: label, Placeholder: placeholder, Value: value, ReadOnly: readOnly,
-		Focused: focused, PlatformEditing: focused && value != "", NavigationKeys: false,
-		ShowCaret: focused && selection.Start == selection.End,
+		Focused: focused, HideEditorText: true, NavigationKeys: false,
+		ShowCaret: focused && selection.Start == selection.End && !readOnly,
 		Caret:     editor.ByteOffset(editor.Caret()), SelectionStart: editor.ByteOffset(selection.Start), SelectionEnd: editor.ByteOffset(selection.End),
+		Blink: blink, Scroll: scroll,
 	}
 	if marked, ok := editor.Composition(); ok {
 		snapshot.CompositionStart, snapshot.CompositionEnd = editor.ByteOffset(marked.Start), editor.ByteOffset(marked.End)
@@ -277,10 +287,10 @@ func (d *fileDocument) paintFindBar(canvas *gfx.Canvas, theme gfx.Theme, area gf
 		status = fmt.Sprintf(code.FindCountFmt, current, total)
 	}
 	snapshot := components.FindBarSnapshot{
-		Find:        editorField(canvas, hitDocumentFind, code.FindLabel, code.FindPlaceholder, &session.Query, false),
-		Replacement: editorField(canvas, hitDocumentReplace, code.ReplaceLabel, code.ReplacePlaceholder, &session.Replacement, readOnly),
-		Replacing:   edit.replacing,
-		PreviousID:  hitDocumentFindPrevious, NextID: hitDocumentFindNext, CloseID: hitDocumentFindClose,
+		Find:        editorField(canvas, hitDocumentFind, code.FindLabel, code.FindPlaceholder, &session.Query, &edit.findScroll, &edit.findBlink, false),
+		Replacement: editorField(canvas, hitDocumentReplace, code.ReplaceLabel, code.ReplacePlaceholder, &session.Replacement, &edit.replaceScroll, &edit.replaceBlink, readOnly),
+		Replacing:   edit.replacing, CompactReplacement: true,
+		PreviousID: hitDocumentFindPrevious, NextID: hitDocumentFindNext, CloseID: hitDocumentFindClose,
 		MatchCaseID: hitDocumentFindCase, WholeWordID: hitDocumentFindWord, RegexpID: hitDocumentFindRegexp,
 		ToggleReplaceID: hitDocumentFindToggle, ReplaceOneID: hitDocumentReplaceOne, ReplaceAllID: hitDocumentReplaceAll,
 		MatchCase: session.Options.CaseSensitive, WholeWord: session.Options.WholeWord, Regexp: session.Options.Regexp,
@@ -311,7 +321,7 @@ func (d *fileDocument) paintGoToLine(canvas *gfx.Canvas, theme gfx.Theme, area g
 	area.X = area.X + max(0, d.ui.editorBounds.Width-16-14-area.Width)
 	canvas.PushLayer(codeBarLayer)
 	components.PaintGoToLine(canvas, theme, area, components.GoToLineSnapshot{
-		Input:   editorField(canvas, hitDocumentGoTo, code.GoToLineLabel, fmt.Sprintf(code.GoToLinePlaceholderFmt, lines), &d.edit.goEditor, false),
+		Input:   editorField(canvas, hitDocumentGoTo, code.GoToLineLabel, fmt.Sprintf(code.GoToLinePlaceholderFmt, lines), &d.edit.goEditor, &d.edit.goScroll, &d.edit.goBlink, false),
 		Invalid: d.edit.goInvalid,
 	})
 	canvas.PopLayer()
@@ -341,6 +351,7 @@ func (d *fileDocument) openFind(replacing bool) {
 		seed := d.editor.String()[d.editor.ByteOffset(selection.Start):d.editor.ByteOffset(selection.End)]
 		if !strings.ContainsAny(seed, "\r\n") {
 			edit.find.Query = *text.NewEditor(seed)
+			edit.findScroll.Rest()
 		}
 	}
 	edit.find.Query.SetSelection(text.Range{End: edit.find.Query.RuneCount()})
@@ -363,6 +374,7 @@ func (d *fileDocument) openGoToLine() {
 	d.edit.goOpen = true
 	d.edit.goInvalid = false
 	d.edit.goEditor = text.Editor{}
+	d.edit.goScroll.Rest()
 	d.edit.focus = hitDocumentGoTo
 }
 

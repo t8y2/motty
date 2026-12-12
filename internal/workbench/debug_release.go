@@ -6,7 +6,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
 // A release build has no component gallery. The page, its sidebar entry, its
@@ -17,11 +16,9 @@ import (
 // devState holds nothing: a release build has no gallery state.
 type devState struct{}
 
-func (state *State) devDeclareNavigation(ui.C) {}
+func (state *State) devDeclareNavigation() {}
 
-func (state *State) devDeclareWorkspace(ui.C) {}
-
-func devPlaysIconMotion(gfx.ID) bool { return false }
+func (state *State) devDeclareWorkspace() {}
 
 func (state *State) devClick(gfx.ID) bool { return false }
 

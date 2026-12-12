@@ -1,9 +1,15 @@
 package workbench
 
 import (
+	"bytes"
+	"io"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
@@ -416,8 +422,8 @@ func TestInjectionFailsFastOnNushellParseError(t *testing.T) {
 	if rest, applied := state.applyInjection(session, []byte("Error: nu::parser::parse_mismatch\r\n")); applied || len(rest) != 0 {
 		t.Fatalf("unexpected release on nushell error: rest=%q applied=%v", rest, applied)
 	}
-	if !t0.injection.nushellDetected || shell.kind != shellkind.Nushell {
-		t.Fatalf("detected=%v kind=%v, want nushell detected and recorded", t0.injection.nushellDetected, shell.kind)
+	if t0.injection.rejectedShell != shellkind.Nushell || shell.kind != shellkind.Nushell {
+		t.Fatalf("rejected=%v kind=%v, want nushell detected and recorded", t0.injection.rejectedShell, shell.kind)
 	}
 	if rest, applied := state.applyInjection(session, []byte("  × Expected keyword\r\n~/project> ")); applied || len(rest) != 0 {
 		t.Fatalf("follow-up error chunk was released: rest=%q applied=%v", rest, applied)
@@ -438,5 +444,284 @@ func TestInjectionFailsFastOnNushellParseError(t *testing.T) {
 	}
 	if text := screen.Text(); strings.Contains(text, "nu::parser::") || strings.Contains(text, "Expected keyword") {
 		t.Fatalf("nushell parse error leaked to screen:\n%s", text)
+	}
+}
+
+// When fish starts from a POSIX login profile ("exec fish" in .bashrc or
+// .profile), the non-interactive SSH probe reports POSIX, so the POSIX
+// activation line is typed into fish and rejected with a parse error. The first
+// error reveals fish so injection keeps the error off the screen and settles
+// after injectionQuiet instead of waiting injectionTimeout.
+func TestInjectionFailsFastOnFishParseError(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("user@host ~> "))
+	t0 := &terminal{screen: screen, folderToken: "fish-token", integrated: true}
+	shell := &setKindShell{fakeShell: &fakeShell{}}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:   injectionSuppressing,
+		token:   "fish-token",
+		marker:  sshconn.IntegrationReadyMarker("fish-token"),
+		echoTag: sshconn.IntegrationEchoTag("fish-token"),
+		probe:   shellProbe{path: "/bin/bash", kind: shellkind.POSIX},
+		started: state.now(),
+	}
+	if !t0.writeShellInput([]byte("pwd\r")) {
+		t.Fatal("input typed during injection was refused")
+	}
+
+	fishError := []byte("fish: Unsupported use of '='. In fish, please use 'set _motty_hist_on '.\r\n" +
+		" _motty_hist_on=; if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi\r\n" +
+		" ^~~~~~~~~~~~~~^\r\n")
+	if rest, applied := state.applyInjection(session, fishError); applied || len(rest) != 0 {
+		t.Fatalf("unexpected release on fish error: rest=%q applied=%v", rest, applied)
+	}
+	if t0.injection.rejectedShell != shellkind.Fish || shell.kind != shellkind.Fish {
+		t.Fatalf("rejected=%v kind=%v, want fish detected and recorded", t0.injection.rejectedShell, shell.kind)
+	}
+
+	// Still suppressing just before injectionQuiet, then settles cleanly at injectionQuiet.
+	state.advanceInjection(session, t0.injection.lastOutput+injectionQuiet-time.Millisecond)
+	if t0.injection.phase != injectionSuppressing {
+		t.Fatalf("settled early at phase %v", t0.injection.phase)
+	}
+	state.advanceInjection(session, t0.injection.lastOutput+injectionQuiet)
+	if t0.injection.phase != injectionFailed || t0.integrated || len(t0.injection.echoTag) != 0 {
+		t.Fatalf("phase=%v integrated=%v echoTag=%q, want failed unintegrated with cleared tag",
+			t0.injection.phase, t0.integrated, t0.injection.echoTag)
+	}
+	if got := string(shell.input); got != "pwd\r" {
+		t.Fatalf("queued input = %q, want pwd\\r released on settle", got)
+	}
+	if text := screen.Text(); strings.Contains(text, "Unsupported use of '='") || strings.Contains(text, "_motty_hist_on") {
+		t.Fatalf("fish parse error leaked to screen:\n%s", text)
+	}
+}
+
+// A directoryOnly pty hook must never be typed into a Windows host (even if its
+// bastion banner hid the Windows OS name), a Windows PowerShell/cmd prompt, or
+// an interactive bastion asset menu such as [usmshell]$.
+func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		hostSystem sshconn.RemoteSystem
+		screenText string
+		wantKind   shellkind.Kind
+	}{
+		{name: "configured Windows host", hostSystem: sshconn.SystemWindows, screenText: "user@host:~$ "},
+		{name: "PowerShell prompt", screenText: "Windows PowerShell\r\nPS C:\\Users\\admin> ", wantKind: shellkind.PowerShell},
+		{name: "cmd prompt", screenText: "Microsoft Windows [Version 10.0.22631]\r\nC:\\Users\\admin>", wantKind: shellkind.Cmd},
+		{name: "Sangfor usmshell menu", screenText: "Bastion CLI\r\n[usmshell]$ "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := term.New(80, 24, 0)
+			screen.Write([]byte(tc.screenText))
+			t0 := &terminal{screen: screen, folderToken: "dir-token", integrated: true}
+			shell := &setKindShell{fakeShell: &fakeShell{}}
+			t0.shell = shell
+			session := &Session{
+				term: t0,
+				host: Host{System: tc.hostSystem},
+			}
+			state := &State{}
+			t0.injection = terminalInjection{
+				phase:  injectionWaiting,
+				probed: true,
+				probe: shellProbe{
+					kind:          shellkind.POSIX,
+					line:          sshconn.PtyDirectoryIntegration("dir-token", ""),
+					directoryOnly: true,
+				},
+			}
+			t0.injection.queue([]byte("help\r"))
+
+			state.beginInjection(session)
+			if t0.injection.phase != injectionFailed || t0.integrated {
+				t.Fatalf("phase=%v integrated=%v, want failed unintegrated injection", t0.injection.phase, t0.integrated)
+			}
+			if got := string(shell.input); got != "help\r" {
+				t.Fatalf("shell received %q, want only queued input without POSIX pty script", got)
+			}
+			if shell.kind != tc.wantKind {
+				t.Fatalf("shell kind=%v, want %v", shell.kind, tc.wantKind)
+			}
+		})
+	}
+}
+
+// End-to-end workbench injection against a real loopback SSH server with banner
+// SSH-2.0-OsmSSH (issue #2844): env and exec requests abort the connection if
+// sent, yet the workbench skips probes, types the self-contained PTY directory
+// hook once the prompt settles, hides its echo, and updates followPath from
+// OSC 7 without marking the shell prompt-reporting.
+func TestWorkbenchOsmSSHBastionInstallsPtyHookAndFollowsDirectory(t *testing.T) {
+	_, options := newWorld(t)
+	now := time.Duration(0)
+	options.Now = func() time.Duration { return now }
+	options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	options.Invalidate = func() {}
+
+	_, private, err := newTestEd25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConfig := &ssh.ServerConfig{
+		ServerVersion: "SSH-2.0-OsmSSH",
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) == "secret" {
+				return nil, nil
+			}
+			return nil, io.EOF
+		},
+	}
+	serverConfig.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	var mu sync.Mutex
+	var envOrExecSeen []string
+	var injectedBuf bytes.Buffer
+	injectedSeen := make(chan struct{}, 1)
+
+	go func() {
+		raw, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer raw.Close()
+		conn, channels, requests, err := ssh.NewServerConn(raw, serverConfig)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		go ssh.DiscardRequests(requests)
+		for newCh := range channels {
+			if newCh.ChannelType() != "session" {
+				_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+				continue
+			}
+			ch, reqs, err := newCh.Accept()
+			if err != nil {
+				continue
+			}
+			go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+				defer ch.Close()
+				for req := range reqs {
+					switch req.Type {
+					case "env", "exec":
+						mu.Lock()
+						envOrExecSeen = append(envOrExecSeen, req.Type)
+						mu.Unlock()
+						_ = req.Reply(false, nil)
+						_ = conn.Close()
+						return
+					case "pty-req":
+						_ = req.Reply(true, nil)
+					case "shell":
+						_ = req.Reply(true, nil)
+						_, _ = io.WriteString(ch, "O & M session login successful\r\nWelcome to UOS Server 20\r\n[root@uos ~]# ")
+						buf := make([]byte, 4096)
+						var acc []byte
+						for {
+							n, readErr := ch.Read(buf)
+							if n > 0 {
+								mu.Lock()
+								injectedBuf.Write(buf[:n])
+								acc = append(acc, buf[:n]...)
+								mu.Unlock()
+								if bytes.Contains(acc, []byte("motty-ready;")) && bytes.Contains(acc, []byte("\n")) {
+									// Extract the token from motty-ready;<token> and emit ready + OSC 7.
+									if idx := bytes.Index(acc, []byte("motty-ready;")); idx >= 0 {
+										rest := acc[idx+len("motty-ready;"):]
+										if end := bytes.IndexAny(rest, "\\\x07'"); end >= 0 {
+											token := string(rest[:end])
+											_, _ = io.WriteString(ch, string(acc)+"\r\n"+
+												string(sshconn.IntegrationReadyMarker(token))+
+												"\x1b]7;file://uos/var/log\x07"+
+												"\r\x1b[2K[root@uos log]# ")
+											select {
+											case injectedSeen <- struct{}{}:
+											default:
+											}
+										}
+									}
+								}
+							}
+							if readErr != nil {
+								return
+							}
+						}
+					default:
+						_ = req.Reply(false, nil)
+					}
+				}
+			}(ch, reqs)
+		}
+	}()
+
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{
+		Label: "OsmSSH Bastion", Address: "127.0.0.1", Port: uint16(listener.Addr().(*net.TCPAddr).Port),
+		User: "root", Protocol: protocolSSH, Auth: authPassword,
+	})
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(hostSecretName(host.CatalogID, hostPasswordPart), "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "host key prompt", func() bool { return state.modal == modalHostKey || session.failed() })
+	if session.failed() {
+		t.Fatalf("connection failed before host key: %v", session.err)
+	}
+	state.Click(hitHostKeyTrust)
+
+	waitUntil(t, state, "shell welcome and prompt", func() bool {
+		return session.term != nil && session.term.injection.probed &&
+			strings.Contains(session.term.screen.Text(), "[root@uos ~]#")
+	})
+	now += injectionQuiet + 10*time.Millisecond
+	state.Wake()
+
+	select {
+	case <-injectedSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OsmSSH shell never received the pty directory hook")
+	}
+
+	waitUntil(t, state, "OSC 7 directory report from OsmSSH pty hook", func() bool {
+		return session.term.reportedDirectory.Path == "/var/log"
+	})
+
+	mu.Lock()
+	unexpected := append([]string(nil), envOrExecSeen...)
+	sent := injectedBuf.String()
+	mu.Unlock()
+	if len(unexpected) != 0 {
+		t.Fatalf("OsmSSH received forbidden env/exec requests: %v", unexpected)
+	}
+	if !strings.Contains(sent, "__motty_oscdir") {
+		t.Fatalf("injected line missing __motty_oscdir: %q", sent)
+	}
+	if session.term.integrated {
+		t.Fatal("directory-only OsmSSH pty hook must not mark shell as OSC-133 prompt-reporting")
+	}
+	if session.term.followPath != "/var/log" {
+		t.Fatalf("followPath = %q, want /var/log", session.term.followPath)
+	}
+	if screen := session.term.screen.Text(); strings.Contains(screen, "_motty_hist_on") {
+		t.Fatalf("injected hook echo leaked to screen:\n%s", screen)
 	}
 }

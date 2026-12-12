@@ -69,7 +69,6 @@ type sftpDirectoryTree struct {
 	tree           ui.TreeState
 	treeBox        ui.Box
 	scrollOffset   float32
-	c              ui.C
 	label          func(int) string
 	content        func(int)
 	bounds         gfx.Rect // the pane width, for how deep a row may indent
@@ -739,7 +738,7 @@ func (w *sftpWindow) flattenDirectoryTree(side int) []sftpTreeVisibleRow {
 // frame the window always drew around it, and inside it the page Tree. The page
 // owns the rows, their scroll offset, their choice and their keys; the window
 // reads what it delivered after the declaration and opens, closes or navigates.
-func (w *sftpWindow) declareDirectoryTreePane(c ui.C, side int, width float32) ui.Box {
+func (w *sftpWindow) declareDirectoryTreePane(side int, width float32) ui.Box {
 	tree := &w.directoryTree[side]
 	if !tree.enabled {
 		tree.visible = tree.visible[:0]
@@ -763,21 +762,20 @@ func (w *sftpWindow) declareDirectoryTreePane(c ui.C, side int, width float32) u
 		}
 		tree.revealSelected = false
 	}
-	frame := ui.Column(c).Width(width).Grow(1).Pad(2).Background(theme.Background).Radius(cornerPx(6)).
+	frame := ui.Column().Width(width).Grow(1).Pad(2).Background(theme.Background).Radius(cornerPx(6)).
 		Border(1, theme.Border.Mix(theme.MutedForeground, .35))
 	frame.Children(func() {
 		if len(rows) == 0 {
-			ui.Column(c).Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Text(c, w.owner.messages.SFTPWindow.DirectoryTree).
+			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Text(w.owner.messages.SFTPWindow.DirectoryTree).
 					FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground)
 			})
 			return
 		}
-		tree.c = c
-		tree.treeBox = ui.Tree(c, &tree.tree, len(rows), tree.label, tree.content).Grow(1).AlwaysScrollbars().ScrollbarSize(10).
+
+		tree.treeBox = ui.Tree(&tree.tree, len(rows), tree.label, tree.content).Grow(1).AlwaysScrollbars().ScrollbarSize(10).
 			ScrollbarIDs(sftpWindowTreeBar[side], gfx.ID{}).ScrollbarLabels(w.owner.messages.SFTPWindow.DirectoryTree, "")
 		w.directoryTreeChanges(side, rows)
-		tree.c = nil
 	})
 	return frame
 }
@@ -832,26 +830,26 @@ func (w *sftpWindow) initDirectoryTreeState(side int) {
 	}
 	tree.content = func(index int) {
 		tree := &w.directoryTree[side]
-		if index < 0 || index >= len(tree.visible) || tree.c == nil {
+		if index < 0 || index >= len(tree.visible) {
 			return
 		}
-		w.declareDirectoryTreeRow(tree.c, side, index)
+		w.declareDirectoryTreeRow(side, index)
 	}
 }
 
 // declareDirectoryTreeRow declares what one visible row shows after its chevron:
 // a folder, its name, and what a background read is doing.
-func (w *sftpWindow) declareDirectoryTreeRow(c ui.C, side, index int) {
+func (w *sftpWindow) declareDirectoryTreeRow(side, index int) {
 	tree := &w.directoryTree[side]
 	row := tree.visible[index]
 	node := row.node
 	theme := w.owner.Theme()
-	ui.Icon(c, lucideIcons[iconFolderOpen]).Size(16, 16).Color(theme.MutedForeground).Shrink(0)
+	ui.Icon(lucideIcons[iconFolderOpen]).Size(16, 16).Color(theme.MutedForeground).Shrink(0)
 	color := theme.Foreground
 	if node.err != "" {
 		color = w.owner.pal.danger
 	}
-	ui.Text(c, node.name).FontSize(theme.Metrics.FontSizeS).Color(color).Ellipsis().Grow(1)
+	ui.Text(node.name).FontSize(theme.Metrics.FontSizeS).Color(color).Ellipsis().Grow(1)
 	indicator, indicatorColor := "", theme.MutedForeground
 	switch {
 	case node.loading:
@@ -862,7 +860,7 @@ func (w *sftpWindow) declareDirectoryTreeRow(c ui.C, side, index int) {
 		indicator, indicatorColor = "…", w.owner.pal.warning
 	}
 	if indicator != "" {
-		ui.Text(c, indicator).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(indicatorColor).Shrink(0)
+		ui.Text(indicator).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(indicatorColor).Shrink(0)
 	}
 }
 
@@ -877,7 +875,7 @@ func (w *sftpWindow) directoryTreeChanges(side int, rows []sftpTreeVisibleRow) {
 	if index, ok := tree.tree.Chosen(); ok && index >= 0 && index < len(rows) {
 		w.chooseDirectoryTreeRow(side, index)
 	}
-	if focused := tree.c.Canvas().Focused(); !focused.IsZero() {
+	if focused := ui.Canvas().Focused(); !focused.IsZero() {
 		for index := range rows {
 			if tree.tree.RowID(index) == focused {
 				tree.selectedPath = rows[index].node.path

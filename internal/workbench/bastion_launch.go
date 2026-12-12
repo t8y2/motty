@@ -92,13 +92,19 @@ func splitLinkScheme(text string) (scheme, rest string, ok bool) {
 	return "", text, false
 }
 
-// redactLaunchText hides the password in a link's userinfo or after PuTTY's
-// -pw, so a status line or a report can name the request the application
-// refused without showing the secret another program put in it.
+// redactLaunchText hides the password in a link's userinfo, after PuTTY's
+// -pw, after a SecureCRT /PASSWORD (or /ENCRYPTEDPASSWORD, /PASSPHRASE), or in a
+// JumpServer link's payload, so a status line or a report can name the request
+// the application refused without showing the secret another program put in it.
 func redactLaunchText(text string) string {
+	if hasScheme(strings.TrimSpace(text), "jms://") {
+		// The whole payload is the one-time token and the account it opens.
+		return "jms://***"
+	}
 	words := strings.Fields(text)
 	for index := 0; index+1 < len(words); index++ {
-		if words[index] == "-pw" {
+		switch strings.ToLower(words[index]) {
+		case "-pw", "/password", "/encryptedpassword", "/passphrase":
 			words[index+1] = "***"
 			index++
 		}

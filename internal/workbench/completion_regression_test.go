@@ -251,17 +251,6 @@ func TestCompletionListRetiresWhenIMECompositionBegins(t *testing.T) {
 	}
 }
 
-func TestCompletionUpdateWaitsForItsBaseline(t *testing.T) {
-	w := newCompletionWorld(t)
-	w.state.completion.catalog = nil
-	w.state.completion.catalogLoading = true
-	w.state.completion.catalogReady = make(chan completionCatalogLoad, 1)
-	w.state.updateCompletions()
-	if w.state.completion.updating {
-		t.Fatal("update started without its version baseline")
-	}
-}
-
 func TestCompletionWaitsForAcceptedTextToEcho(t *testing.T) {
 	w := newCompletionWorld(t)
 	seedGhost(w, "git status")
@@ -405,20 +394,22 @@ func TestCompletionAutoListDoesNotHijackHistoryNavigation(t *testing.T) {
 		t.Fatal("typing after history recall did not resume automatic completion")
 	}
 
-	// Tab hands completion to the shell and holds the automatic list closed on
-	// the shell's echoed expansion until the user types again.
-	w.shell.onWrite = func(p []byte) {
-		if string(p) == "\t" {
-			w.shell.say("docs/")
-			return
-		}
-		w.shell.say(string(p))
+	// Tab takes the automatic path list's first row and keeps the list, so the
+	// shell never receives the key for its own expansion (#2155).
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		t.Fatalf("no automatic path list: %+v", listTexts(w))
 	}
+	insert := list.candidates[0].Insert
+	before := w.shell.typed()
 	w.tick()
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
 	w.state.Wake()
-	if w.state.completion.list.active {
-		t.Fatalf("automatic list reopened on shell Tab completion echo: %+v", listTexts(w))
+	if got, want := w.shell.typed(), before+insert; got != want {
+		t.Fatalf("Tab typed %q, want %q", got, want)
+	}
+	if !list.active {
+		t.Fatal("Tab closed the automatic path list")
 	}
 }
 
@@ -514,5 +505,75 @@ func TestCompletionPageUpClampsToFirstRow(t *testing.T) {
 		if got := w.shell.typed()[len(before):]; got != wantInsert {
 			t.Fatalf("Enter after PageUp sent %q, want %q", got, wantInsert)
 		}
+	})
+}
+
+func TestCompletionListWorksAfterAltScreenPagerQuit(t *testing.T) {
+	t.Run("integrated shell", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true // automatic-list mode
+		token := w.session.term.folderToken
+
+		// Run git log and enter an alternate-screen pager (less).
+		w.type_("git log\r")
+		w.shell.say("\x1b]133;C;motty=" + token + "\x07")
+		w.shell.say("\x1b[?1049hcommit abcdef\r\n:")
+		w.state.Wake()
+
+		// Quit the pager with 'q' (no Enter), exit alternate screen, and return to prompt.
+		w.shell.onWrite = nil // less does not echo 'q'
+		w.type_("q")
+		w.shell.say("\x1b[?1049l")
+		w.shell.say("\x1b]133;D;0;motty=" + token + "\x07")
+		w.shell.say("\x1b]133;A;motty=" + token + "\x07user@host:~/repo$ \x1b]133;B;motty=" + token + "\x07")
+		w.state.Wake()
+
+		// Immediately start typing the next command (even within the 40ms quiet window).
+		w.shell.onWrite = func(p []byte) { w.shell.say(completionShellEcho(string(p))) }
+		w.clock += 5 * time.Millisecond
+		w.state.typed(w.session, []byte("git s"))
+		w.state.Wake()
+		waitCompletionList(t, w)
+	})
+
+	t.Run("integrated shell non-alt-screen pager", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true // automatic-list mode
+		token := w.session.term.folderToken
+
+		// Pager (such as less -FRX) stays on the primary screen and waits at ':'.
+		w.type_("git log\r")
+		w.shell.say("\x1b]133;C;motty=" + token + "\x07")
+		w.shell.say("commit abcdef\r\n:")
+		w.state.Wake()
+
+		// Quit with 'q' (no Enter) after the quiet window so recorder arms on ':'.
+		w.shell.onWrite = nil
+		w.type_("q")
+		w.shell.say("\r\n\x1b]133;D;0;motty=" + token + "\x07")
+		w.shell.say("\x1b]133;A;motty=" + token + "\x07user@host:~/repo$ \x1b]133;B;motty=" + token + "\x07")
+		w.state.Wake()
+
+		w.shell.onWrite = func(p []byte) { w.shell.say(completionShellEcho(string(p))) }
+		w.type_("git s")
+		waitCompletionList(t, w)
+	})
+
+	t.Run("plain unintegrated shell", func(t *testing.T) {
+		w := newPlainCompletionWorld(t)
+		w.state.history.inlineOff = true // automatic-list mode
+
+		w.type_("git log\r")
+		w.shell.say("\x1b[?1049hcommit abcdef\r\n:")
+		w.state.Wake()
+
+		w.shell.onWrite = nil
+		w.type_("q")
+		w.shell.say("\x1b[?1049l\r\ntester@openwrt:~$ ")
+		w.state.Wake()
+
+		w.shell.onWrite = func(p []byte) { w.shell.say(completionShellEcho(string(p))) }
+		w.type_("git s")
+		waitCompletionList(t, w)
 	})
 }

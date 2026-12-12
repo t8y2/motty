@@ -98,12 +98,12 @@ func (state *State) tabRenameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) declareTabRenameDialog(c ui.C) {
+func (state *State) declareTabRenameDialog() {
 	messages := state.messages
 	// No scrim dismiss: a press beside the form must not discard its input.
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", dialogRowHeight(c.Theme()))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, "", dialogRowHeight(ui.PageTheme()))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.RenameTerminalTitle, Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitTabRenameClose, InitialFocusID: hitTabRenameField,
 	})
@@ -114,13 +114,12 @@ func (state *State) declareTabRenameDialog(c ui.C) {
 			rename.bound = true
 		}
 		rename.form.For, rename.form.Error, rename.form.Invalid = hitTabRenameField, state.dialogError, state.dialogError != ""
-		ui.FormField(c, &rename.form, messages.RenameTabField).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			ui.TextField(c, &rename.input, messages.RenameTabField, messages.RenameTerminalPlaceholder, ui.WithID(hitTabRenameField))
+		ui.FormField(&rename.form, messages.RenameTabField).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			ui.TextField(&rename.input, messages.RenameTabField, messages.RenameTerminalPlaceholder, ui.WithID(hitTabRenameField))
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitTabRenameCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitTabRenameCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitTabRenameSubmit, Label: messages.RenameTabSubmit},
 		)
 	})

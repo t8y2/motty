@@ -70,8 +70,7 @@ type ImportOptions struct {
 	MaxYAMLNodes int
 }
 
-// DefaultImportOptions returns the bounds used by the built-in snapshot and by
-// catalog updates.
+// DefaultImportOptions returns the bounds used to build the built-in snapshot.
 func DefaultImportOptions() ImportOptions {
 	return ImportOptions{
 		MaxFiles:     maxArchiveMembers,
@@ -82,9 +81,11 @@ func DefaultImportOptions() ImportOptions {
 	}
 }
 
-// Import builds a catalog from the files of one Carapace man tree. Parsing is
-// pure: a source file can describe structure, options and literal values, and
-// everything else is ignored without being evaluated.
+// Import builds a catalog from the files of one Carapace man tree. It is the
+// offline generation path used by tools/completiongen: the application only
+// decodes the snapshot that tool commits. Parsing is pure: a source file can
+// describe structure, options and literal values, and everything else is
+// ignored without being evaluated.
 //
 // One bad file must not cost the whole catalog. A source that only has the
 // known upstream defect (an unquoted plain scalar containing ": ") is repaired

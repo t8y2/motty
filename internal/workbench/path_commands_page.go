@@ -264,10 +264,11 @@ type pathCommandEdit struct {
 	command dialogArea
 	cmdEd   text.Editor
 
-	run, lines bool
-	shortcut   keymap.Chord
-	capturing  bool
-	error      string
+	run, lines   bool
+	shortcut     keymap.Chord
+	shortcutWarn string
+	capturing    bool
+	error        string
 }
 
 // pathCommandMove is the batch move-to-group dialog's state.
@@ -471,7 +472,7 @@ func (state *State) pathCommandCheckedTargets() []int {
 	return out
 }
 
-func (state *State) declarePathCommandsWorkspace(c ui.C) {
+func (state *State) declarePathCommandsWorkspace() {
 	m := state.messages.Tools
 	page := &state.pathCommands
 	page.rows.state = state
@@ -484,11 +485,11 @@ func (state *State) declarePathCommandsWorkspace(c ui.C) {
 	}
 	view.draw = draw
 
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	condensed := bounds.Width < 620
 	moveWidth, moveIcon := toolbarButtonLayout(canvas, m.PathCommandsMoveTitle, iconFolderOpen, iconFolderOpen, condensed)
 	deleteWidth, deleteIcon := toolbarButtonLayout(canvas, m.SnippetDelete, 0, iconTrash, condensed)
-	addLabel, addEnabled := m.PathCommandsAdd, len(state.snippets.list) < maxSnippets
+	addLabel, addEnabled := m.PathCommandsAdd, true
 	switch page.tab {
 	case pathTabFavorites:
 		addLabel, addEnabled = m.PathFavoritesAdd, true
@@ -497,30 +498,30 @@ func (state *State) declarePathCommandsWorkspace(c ui.C) {
 	}
 	addWidth, addIcon := toolbarButtonLayout(canvas, addLabel, iconPlus, iconPlus, condensed)
 
-	body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Column(c).Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				state.declarePathCommandsTabs(c)
+		ui.Row().Children(func() {
+			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+				state.declarePathCommandsTabs()
 			})
 			checked := 0
 			if tab := page.activeTab(); tab != nil {
 				checked = tab.checked.Len()
 			} else {
 				checked = page.checked.Len()
-				state.declareButtonSized(c, hitPathCommandsMove, m.PathCommandsMoveTitle, moveIcon, false, false, checked > 0, toolbarFont, condensed).Size(moveWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
+				state.declareButtonSized(hitPathCommandsMove, m.PathCommandsMoveTitle, moveIcon, false, false, checked > 0, toolbarFont, condensed).Size(moveWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
 			}
-			state.declareButtonSized(c, hitPathCommandsDelete, m.SnippetDelete, deleteIcon, false, false, checked > 0, toolbarFont, condensed).Size(deleteWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
-			state.declareButtonSized(c, hitPathCommandsAdd, addLabel, addIcon, true, false, addEnabled, toolbarFont, condensed).Size(addWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
+			state.declareButtonSized(hitPathCommandsDelete, m.SnippetDelete, deleteIcon, false, false, checked > 0, toolbarFont, condensed).Size(deleteWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
+			state.declareButtonSized(hitPathCommandsAdd, addLabel, addIcon, true, false, addEnabled, toolbarFont, condensed).Size(addWidth, toolbarHeight).MarginSides(0, 10, 0, 0).Shrink(0)
 		})
 
 		switch page.tab {
 		case pathTabFavorites:
-			state.declarePathFavoritesTab(c, bounds, view)
+			state.declarePathFavoritesTab(bounds, view)
 		case pathTabLogPaths:
-			state.declarePathLogsTab(c, bounds, view)
+			state.declarePathLogsTab(bounds, view)
 		default:
-			state.declarePathCommandSnippetsTab(c, bounds, view)
+			state.declarePathCommandSnippetsTab(bounds, view)
 		}
 	})
 	body.Clip().DrawOver(view.draw)
@@ -539,7 +540,7 @@ func (state *State) paintPathCommandsWorkspace(canvas *gfx.Canvas) {
 	}
 }
 
-func (state *State) declarePathCommandsTabs(c ui.C) {
+func (state *State) declarePathCommandsTabs() {
 	page, m := &state.pathCommands, state.messages.Tools
 	page.tabChoice = page.tab
 	label := func(tab uint8) string {
@@ -552,7 +553,7 @@ func (state *State) declarePathCommandsTabs(c ui.C) {
 			return m.PathCommandsTabSnippets
 		}
 	}
-	ui.Tabs(c, &page.tabChoice, pathCommandsTabs[:], label).Size(min(float32(320), state.catalogSectionBounds().Width*0.6), 34)
+	ui.Tabs(&page.tabChoice, pathCommandsTabs[:], label).Size(min(float32(320), state.catalogSectionBounds().Width*0.6), 34)
 	if page.tabChoice != page.tab {
 		page.tab = page.tabChoice
 		// Every open menu and any drag belongs to the tab that is gone: the rows
@@ -564,10 +565,10 @@ func (state *State) declarePathCommandsTabs(c ui.C) {
 	}
 }
 
-func (state *State) declarePathCommandSnippetsTab(c ui.C, bounds gfx.Rect, view *pathCommandsSectionUI) {
+func (state *State) declarePathCommandSnippetsTab(bounds gfx.Rect, view *pathCommandsSectionUI) {
 	page, m := &state.pathCommands, state.messages.Tools
 	if len(state.snippets.list) == 0 {
-		view.empty = state.reserveEmptyPage(c, bounds, m.SnippetEmpty, m.SnippetEmptySub, m.PathCommandsAdd, hitPathCommandsAdd, iconSnippets, true)
+		view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, m.SnippetEmptySub, m.PathCommandsAdd, hitPathCommandsAdd, iconSnippets, true)
 		return
 	}
 	if !page.colInit {
@@ -617,11 +618,12 @@ func (state *State) declarePathCommandSnippetsTab(c ui.C, bounds gfx.Rect, view 
 		{Title: m.SnippetShortcut, Width: page.drawWidths[3]},
 		{Title: m.PathCommandsColCommand, Width: page.drawWidths[4]},
 	}
-	table := ui.Table(c, &page.table, ui.TableSpec{
-		Rows:    hitPathCommandsRowList,
-		Columns: page.columns[:],
-		Checked: &page.checked,
-		Source:  &page.rows,
+	page.table.Selection = &page.checked
+	table := ui.Table(&page.table, ui.TableSpec{
+		Rows:       hitPathCommandsRowList,
+		Columns:    page.columns[:],
+		Checkboxes: true,
+		Source:     &page.rows,
 	}).Grow(1).Shrink(1).DrawOver(state.paintPathCommandColumnResize)
 	if column, ok := table.HeaderClicked(); ok {
 		page.table.SortBy(column)
@@ -631,13 +633,13 @@ func (state *State) declarePathCommandSnippetsTab(c ui.C, bounds gfx.Rect, view 
 	if column, ok := table.FilterClicked(); ok {
 		state.openPathCommandFilter(column)
 	}
-	state.declarePathCommandsRowMenu(c)
-	state.declarePathCommandFilterMenu(c)
-	state.pathCommandsRowPointer(c.Canvas())
+	state.declarePathCommandsRowMenu()
+	state.declarePathCommandFilterMenu()
+	state.pathCommandsRowPointer(ui.Canvas())
 
-	ui.Divider(c).Background(state.pal.line)
-	ui.Row(c).Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
-		ui.Text(c, fmt.Sprintf(m.PathCommandsCountFmt, len(page.rows.order))).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).LineHeight(22).Shrink(0)
+	ui.Divider().Background(state.pal.line)
+	ui.Row().Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
+		ui.Text(fmt.Sprintf(m.PathCommandsCountFmt, len(page.rows.order))).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).LineHeight(22).Shrink(0)
 	})
 }
 
@@ -686,7 +688,7 @@ func (state *State) pathCommandsRowPointer(canvas *gfx.Canvas) {
 	}
 }
 
-func (state *State) declarePathCommandsRowMenu(c ui.C) {
+func (state *State) declarePathCommandsRowMenu() {
 	page := &state.pathCommands
 	if !page.rowMenu {
 		return
@@ -702,7 +704,7 @@ func (state *State) declarePathCommandsRowMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitPathCommandMenuMove, Label: m.PathCommandsMoveTitle, Icon: icon(iconFolderOpen)})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitPathCommandMenuDelete, Label: m.SnippetDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &page.rowMenu, page.rowMenuAt, hitPathCommandRowMenuDismiss, &rows, state.choosePathCommandRowMenu)
+	state.declareRowsMenu(&page.rowMenu, page.rowMenuAt, hitPathCommandRowMenuDismiss, &rows, state.choosePathCommandRowMenu)
 }
 
 func (state *State) choosePathCommandRowMenu(id gfx.ID) {
@@ -762,6 +764,9 @@ func (state *State) openPathCommandEdit(index int) {
 		edit.scope = append([]string(nil), entry.Scope...)
 		edit.run, edit.lines = entry.Run, entry.Lines
 		edit.shortcut = entry.Shortcut
+		if snippetShortcutReachesTerminal(entry.Shortcut) {
+			edit.shortcutWarn = state.messages.Tools.SnippetShortcutWarn
+		}
 	}
 	edit.groupEd.Insert(group)
 	state.modal = modalPathCommandEdit
@@ -770,18 +775,18 @@ func (state *State) openPathCommandEdit(index int) {
 // declarePathGroupField declares the group: the text the user types, and a
 // small menu of the groups that exist which fills it. Typing and saving never
 // depend on a picker's value, so a group is never lost on the way out.
-func (state *State) declarePathGroupField(c ui.C, edit *pathCommandEdit) {
+func (state *State) declarePathGroupField(edit *pathCommandEdit) {
 	m := state.messages.Tools
 	if !edit.groupBound {
 		edit.groupField.Bind(&edit.groupEd)
 		edit.groupBound = true
 	}
-	ui.Row(c).FillWidth().Items(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, m.PathCommandsColGroup).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).Grow(1).LabelFor(hitPathCommandGroup)
-		button := ui.Button(c, "").Icon(lucideIcons[iconChevronDown]).IconOnly().Ghost().
+	ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
+		ui.Text(m.PathCommandsColGroup).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).Grow(1).LabelFor(hitPathCommandGroup)
+		button := ui.Button("").Icon(lucideIcons[iconChevronDown]).IconOnly().Ghost().
 			Size(26, 26).Shrink(0).Hit(hitPathGroupTrigger, m.PathCommandsColGroup)
 		edit.groupAnchor = button
-		ui.Menu(c, button, &edit.groupMenu, func(menu *ui.MenuItems) {
+		ui.Menu(button, &edit.groupMenu, func(menu *ui.MenuItems) {
 			groups := state.pathCommandGroupChoices()
 			if len(groups) == 0 {
 				menu.Item(m.PathCommandsFilterNone).Disabled(true)
@@ -797,11 +802,11 @@ func (state *State) declarePathGroupField(c ui.C, edit *pathCommandEdit) {
 			}
 		})
 	})
-	ui.TextField(c, &edit.groupField, m.PathCommandsColGroup, m.SnippetGroupNameHint, ui.WithID(hitPathCommandGroup)).
-		FillWidth().Height(c.Theme().Metrics.ControlHeight).Shrink(0)
+	ui.TextField(&edit.groupField, m.PathCommandsColGroup, m.SnippetGroupNameHint, ui.WithID(hitPathCommandGroup)).
+		FillWidth().Height(ui.PageTheme().Metrics.ControlHeight).Shrink(0)
 }
 
-func (state *State) declarePathCommandEditDialog(c ui.C) {
+func (state *State) declarePathCommandEditDialog() {
 	if state.modal != modalPathCommandEdit {
 		return
 	}
@@ -810,44 +815,47 @@ func (state *State) declarePathCommandEditDialog(c ui.C) {
 	if edit.editing {
 		title = m.PathCommandsEditTitle
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	height := min(float32(680), max(float32(460), viewport.Height-60))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 560, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPathCommandEditDismiss, CloseID: hitPathCommandEditClose,
 		InitialFocusID: hitPathCommandName,
 	})
 	dialog.Body(func() {
-		ui.Scroll(c).Fill().Scrollbars().Children(func() {
-			ui.Column(c).FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
-				edit.name.declare(c, state, &edit.nameEd, dialogFieldSpec{
+		ui.Scroll().Fill().Scrollbars().Children(func() {
+			ui.Column().FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
+				edit.name.declare(state, &edit.nameEd, dialogFieldSpec{
 					ID: hitPathCommandName, Label: m.SnippetName, Placeholder: m.SnippetNamePlaceholder,
-					Height: dialogRowHeight(c.Theme()), Invalid: edit.error == m.SnippetErrorName,
+					Height: dialogRowHeight(ui.PageTheme()), Invalid: edit.error == m.SnippetErrorName,
 				})
-				state.declarePathGroupField(c, edit)
-				state.declarePathScopeField(c, &edit.pathScopeField)
-				edit.command.declare(c, state, hitPathCommandCommand, &edit.cmdEd, m.SnippetCommand, m.SnippetCommandPlaceholder, 160, secretWords{})
-				state.declareDialogCheck(c, hitPathCommandRun, m.SnippetRun, edit.run, dialogCheckGapAbove, 0)
-				state.declareDialogCheck(c, hitPathCommandLines, m.SnippetLines, edit.lines, dialogCheckGapAbove, 0)
-				ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
-					ui.Text(c, m.SnippetShortcut).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
-					ui.Row(c).Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
+				state.declarePathGroupField(edit)
+				state.declarePathScopeField(&edit.pathScopeField)
+				edit.command.declare(state, hitPathCommandCommand, &edit.cmdEd, m.SnippetCommand, m.SnippetCommandPlaceholder, 160, secretWords{})
+				state.declareDialogCheck(hitPathCommandRun, m.SnippetRun, edit.run, dialogCheckGapAbove, 0)
+				state.declareDialogCheck(hitPathCommandLines, m.SnippetLines, edit.lines, dialogCheckGapAbove, 0)
+				ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
+					ui.Text(m.SnippetShortcut).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
+					ui.Row().Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
 						label := state.pathCommandShortcutLabel(edit)
-						ui.Button(c, label).Outline().Height(28).Hit(hitPathCommandShortcut, label)
-						ui.Button(c, m.SnippetShortcutClear).Ghost().Height(28).
+						ui.Button(label).Outline().Height(28).Hit(hitPathCommandShortcut, label)
+						ui.Button(m.SnippetShortcutClear).Ghost().Height(28).
 							Disabled(!edit.shortcut.Valid() && !edit.capturing).
 							Hit(hitPathCommandShortcutOff, m.SnippetShortcutClear)
 					})
 				})
+				if edit.shortcutWarn != "" {
+					ui.Text(edit.shortcutWarn).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(18).MarginSides(4, 0, 0, 0)
+				}
 				if edit.error != "" {
-					ui.Text(c, edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
+					ui.Text(edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
 				}
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
+		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathCommandEditCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPathCommandEditSave, Label: m.SnippetSave, Variant: components.ButtonDefault},
 		)
@@ -857,27 +865,27 @@ func (state *State) declarePathCommandEditDialog(c ui.C) {
 // declarePathScopeField declares the server multi-choice of an editor: the
 // chosen servers as chips that come off, the words that say an empty scope is
 // every server, and the combobox that adds another.
-func (state *State) declarePathScopeField(c ui.C, field *pathScopeField) {
+func (state *State) declarePathScopeField(field *pathScopeField) {
 	m, pal := state.messages.Tools, state.pal
-	ui.Column(c).FillWidth().Shrink(0).Gap(6).Children(func() {
-		ui.Text(c, m.PathCommandsScopeField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(metrics.FontSizeM + 4)
+	ui.Column().FillWidth().Shrink(0).Gap(6).Children(func() {
+		ui.Text(m.PathCommandsScopeField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(metrics.FontSizeM + 4)
 		if len(field.scope) == 0 {
-			ui.Text(c, m.PathCommandsScopeGlobal).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
+			ui.Text(m.PathCommandsScopeGlobal).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
 		} else {
 			// A Flow wraps the chips onto as many lines as the many servers need,
 			// instead of squeezing them onto one line nobody can read.
-			ui.Flow(c).Gap(6).LineGap(6).FillWidth().Items(ui.Center).Children(func() {
+			ui.Flow().Gap(6).LineGap(6).FillWidth().Items(ui.Center).Children(func() {
 				for _, id := range field.scope {
 					label := field.hostName(state, id)
-					ui.Row(c).Height(28).Shrink(0).Items(ui.Center).Gap(2).PadSides(0, 4, 0, 10).Radius(radius.control).Border(1, pal.line).Background(pal.surface).Children(func() {
-						ui.Text(c, label).FontSize(metrics.FontSizeS).Color(pal.text)
-						state.declareIconButton(c, hitPathCommandScopeChip.At(field.tokenFor(id)), iconClose, m.PathCommandsScopeRemove, false, iconButtonQuiet).Size(18, 18)
+					ui.Row().Height(28).Shrink(0).Items(ui.Center).Gap(2).PadSides(0, 4, 0, 10).Radius(radius.control).Border(1, pal.line).Background(pal.surface).Children(func() {
+						ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.text)
+						state.declareIconButton(hitPathCommandScopeChip.At(field.tokenFor(id)), iconClose, m.PathCommandsScopeRemove, false, iconButtonQuiet).Size(18, 18)
 					})
 				}
 			})
 		}
 		before := field.addChoice
-		ui.Combobox(c, &field.addChoice, field.hostChoices(state), func(id string) string { return field.hostName(state, id) }, m.PathCommandsScopeAdd).
+		ui.Combobox(&field.addChoice, field.hostChoices(state), func(id string) string { return field.hostName(state, id) }, m.PathCommandsScopeAdd).
 			FillWidth().Height(34).Placeholder(m.PathCommandsScopeAdd).Empty(m.PathCommandsScopeNone)
 		if field.addChoice != before {
 			field.pick()
@@ -908,10 +916,6 @@ func (state *State) savePathCommandEdit() {
 		entry.Run, entry.Lines = edit.run, edit.lines
 		entry.Shortcut = edit.shortcut
 	} else {
-		if len(state.snippets.list) >= maxSnippets {
-			edit.error = m.SnippetErrorTooMany
-			return
-		}
 		state.snippets.list = append(state.snippets.list, snippet{
 			Name: name, Command: command, Group: group, Scope: scope, Run: edit.run, Lines: edit.lines, Shortcut: edit.shortcut,
 		})
@@ -939,6 +943,7 @@ func (state *State) clickPathCommandEditDialog(id gfx.ID) {
 	case hitPathCommandShortcutOff:
 		edit.shortcut = keymap.Chord{}
 		edit.capturing = false
+		edit.shortcutWarn = ""
 		edit.error = ""
 	case hitPathGroupTrigger:
 		edit.groupMenu = !edit.groupMenu
@@ -959,14 +964,14 @@ func (state *State) openPathCommandMove(targets []int) {
 	state.modal = modalPathCommandMove
 }
 
-func (state *State) declarePathCommandMoveDialog(c ui.C) {
+func (state *State) declarePathCommandMoveDialog() {
 	if state.modal != modalPathCommandMove {
 		return
 	}
 	move, m := &state.pathCommands.move, state.messages.Tools
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", 76)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, "", 76)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.PathCommandsMoveTitle, Width: 460, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPathCommandMoveDismiss, CloseID: hitPathCommandMoveClose,
@@ -977,14 +982,14 @@ func (state *State) declarePathCommandMoveDialog(c ui.C) {
 		choices = append(choices, "")
 		choices = append(choices, state.snippets.groups...)
 		move.choices = choices
-		ui.Column(c).Fill().Children(func() {
-			ui.FormField(c, &move.row, m.PathCommandsColGroup).FillWidth().Height(66).Children(func() {
-				ui.Select(c, &move.group, move.choices, state.snippetMoveGroupLabel).Label(m.PathCommandsColGroup).FillWidth().Height(36)
+		ui.Column().Fill().Children(func() {
+			ui.FormField(&move.row, m.PathCommandsColGroup).FillWidth().Height(66).Children(func() {
+				ui.Select(&move.group, move.choices, state.snippetMoveGroupLabel).Label(m.PathCommandsColGroup).FillWidth().Height(36)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
+		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathCommandMoveCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPathCommandMoveConfirm, Label: m.SnippetMoveGroupConfirm, Variant: components.ButtonDefault},
 		)
@@ -1021,7 +1026,7 @@ func (state *State) openPathCommandDelete(targets []int) {
 	state.modal = modalPathCommandDelete
 }
 
-func (state *State) declarePathCommandDeleteDialog(c ui.C) {
+func (state *State) declarePathCommandDeleteDialog() {
 	if state.modal != modalPathCommandDelete {
 		return
 	}
@@ -1034,16 +1039,16 @@ func (state *State) declarePathCommandDeleteDialog(c ui.C) {
 	case pathTabLogPaths:
 		title, description = m.PathLogsDeleteTitle, fmt.Sprintf(m.PathLogsDeleteBodyFmt, del.count)
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description,
 		Width: 460, Height: height, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPathCommandDeleteDismiss, CloseID: hitPathCommandDeleteClose,
 		InitialFocusID: hitPathCommandDeleteCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
+		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathCommandDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPathCommandDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDestructive},
 		)
@@ -1164,7 +1169,7 @@ func (state *State) openPathCommandFilter(column int) {
 	page.filterOpen = true
 }
 
-func (state *State) declarePathCommandFilterMenu(c ui.C) {
+func (state *State) declarePathCommandFilterMenu() {
 	page := &state.pathCommands
 	if !page.filterOpen {
 		return
@@ -1192,7 +1197,7 @@ func (state *State) declarePathCommandFilterMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitPathCommandFilterClear, Label: m.PathCommandsFilterClear})
-	state.declareRowsMenu(c, &page.filterOpen, page.filterAt, hitPathCommandFilterDismiss, &rows, state.choosePathCommandFilter)
+	state.declareRowsMenu(&page.filterOpen, page.filterAt, hitPathCommandFilterDismiss, &rows, state.choosePathCommandFilter)
 }
 
 func (state *State) choosePathCommandFilter(id gfx.ID) {
@@ -1259,6 +1264,10 @@ func (state *State) capturePathCommandShortcut(event gfx.KeyEvent, chord keymap.
 	}
 	if event.Key == gfx.KeyEscape {
 		edit.capturing = false
+		edit.shortcutWarn = ""
+		if snippetShortcutReachesTerminal(edit.shortcut) {
+			edit.shortcutWarn = state.messages.Tools.SnippetShortcutWarn
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
@@ -1276,6 +1285,10 @@ func (state *State) capturePathCommandShortcut(event gfx.KeyEvent, chord keymap.
 	}
 	edit.shortcut = chord
 	edit.capturing = false
+	edit.shortcutWarn = ""
+	if snippetShortcutReachesTerminal(chord) {
+		edit.shortcutWarn = state.messages.Tools.SnippetShortcutWarn
+	}
 	edit.error = ""
 	return result
 }

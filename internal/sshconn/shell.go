@@ -35,6 +35,8 @@ type ShellConfig struct {
 	// window size's own pixel fields. Zero means the terminal has not measured
 	// its font: the server is then told no pixel size rather than a guess.
 	PixelWidth, PixelHeight int
+	// SetEnv holds the literal environment assignments requested for this host.
+	SetEnv map[string]string
 	// Term is the TERM value. Empty means xterm-256color.
 	Term string
 	// Command starts in this PTY instead of the remote login shell when nonempty.
@@ -128,6 +130,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// The optional probes wait for this: the login message belongs to the
 	// interactive session, not to a command session that sshd prints nothing
 	// for (ADR 0025).
+	conn.transport().hasShell.Store(true)
 	defer conn.releasePrimaryShell()
 	command := config.Command
 	if config.Sudo && command == "" {
@@ -144,7 +147,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// the vendor's own server; otherwise the family is learned after the shell
 	// starts, by ProbeShell.
 	kind := shellkind.Unknown
-	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
 		kind = shellkind.Console
 	}
 	session, err := client.NewSession()
@@ -165,14 +168,28 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// through the terminal, such as a multiplexer forwarding a notification,
 	// has to tell one terminal from another.
 	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
-		if !config.SkipUTF8Locale {
-			_ = session.Setenv("LANG", utf8Locale())
+		setDefault := func(name, value string) {
+			if _, configured := config.SetEnv[name]; !configured {
+				_ = session.Setenv(name, value)
+			}
 		}
-		_ = session.Setenv("COLORTERM", "truecolor")
-		_ = session.Setenv("TERM_PROGRAM", buildinfo.TerminalProgram)
-		_ = session.Setenv("TERM_PROGRAM_VERSION", buildinfo.Version)
+		if !config.SkipUTF8Locale {
+			setDefault("LANG", utf8Locale())
+		}
+		setDefault("COLORTERM", "truecolor")
+		setDefault("TERM_PROGRAM", buildinfo.TerminalProgram)
+		setDefault("TERM_PROGRAM_VERSION", buildinfo.Version)
 	}
-	term := config.Term
+	// Explicit assignments also apply to gateways. A server may decline an
+	// individual name through AcceptEnv and still offer a usable shell.
+	for name, value := range config.SetEnv {
+		_ = session.Setenv(name, value)
+	}
+	// OpenSSH sets TERM from the PTY request, even when it accepts an env request.
+	term := config.SetEnv["TERM"]
+	if term == "" {
+		term = config.Term
+	}
 	if term == "" {
 		term = "xterm-256color"
 	}

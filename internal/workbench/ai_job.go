@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/shellkind"
 )
 
 const (
@@ -24,13 +26,16 @@ const (
 // everything that touches it.
 type aiJob struct {
 	id, owner string
-	session   string
-	t         *terminal
-	exec      *aiExec
-	tap       *capture.Tap
-	state     gate.JobState
-	exitCode  int
-	finished  time.Time
+	// calls is the calls of the HTTP service that asked for the job, nil for a
+	// job another door started.
+	calls    context.Context
+	session  string
+	t        *terminal
+	exec     *aiExec
+	tap      *capture.Tap
+	state    gate.JobState
+	exitCode int
+	finished time.Time
 }
 
 // finish records how the command ended. It runs from finishExec.
@@ -58,6 +63,14 @@ func (j *aiJob) terminalState() string {
 		return gate.TerminalBusy
 	case j.state == gate.JobCompleted:
 		return gate.TerminalReady
+	case t.shellKind() == shellkind.Console:
+		// A console reports no prompt markers. Its screen is the one thing
+		// that says whether the device is waiting again after a stop or a
+		// timeout, so report that rather than "unconfirmed" for every job.
+		if t.screen.ViewOffset() == 0 && t.consolePrompt() != "" {
+			return gate.TerminalReady
+		}
+		return gate.TerminalUnconfirmed
 	case t.commandReporting:
 		if t.promptReady {
 			return gate.TerminalReady
@@ -82,8 +95,10 @@ func (t *terminal) releasePromptWait() {
 	}
 }
 
-// startJob types the command into the session's terminal. Window thread.
-func (state *State) startJob(owner string, args tools.TerminalExecArgs) (gate.JobStatus, error) {
+// startJob types the command into the session's terminal. calls is the calls
+// of the HTTP service that asked for the job, nil for another door's. Window
+// thread.
+func (state *State) startJob(owner string, args tools.TerminalExecArgs, calls context.Context) (gate.JobStatus, error) {
 	args.Background = true
 	exec, err := state.beginExec(args)
 	if err != nil {
@@ -95,7 +110,7 @@ func (state *State) startJob(owner string, args tools.TerminalExecArgs) (gate.Jo
 		return gate.JobStatus{}, err
 	}
 	job := &aiJob{
-		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner, session: args.Session,
+		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner, calls: calls, session: args.Session,
 		t: exec.t, exec: exec, tap: exec.tap, state: gate.JobRunning,
 	}
 	exec.job = job
@@ -138,6 +153,17 @@ func (state *State) job(owner, id string) (*aiJob, error) {
 		return nil, gate.ErrNoJob
 	}
 	return job, nil
+}
+
+// stopEndedJobs interrupts the running jobs the HTTP service's calls of an
+// ended level started: the user lowered its access level or turned it off. A
+// job another door started is not that service's to stop. Window thread.
+func (state *State) stopEndedJobs() {
+	for _, job := range state.ai.jobs {
+		if job.calls != nil && job.calls.Err() != nil && job.state == gate.JobRunning {
+			state.stopJob(job.owner, job.id)
+		}
+	}
 }
 
 // stopJob interrupts a running job and, when the terminal reports prompts,

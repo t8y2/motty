@@ -18,13 +18,17 @@ func TestSavedTransferRootsSkipUnusableFolders(t *testing.T) {
 	}
 	var log bytes.Buffer
 	saved := savedTransferRoots(string(value), &log)
-	if len(saved) != 1 || saved[0] != good {
+	if len(saved) != 1 || saved[0].configured != good {
 		t.Fatalf("saved roots = %v, want only %s", saved, good)
 	}
 	if log.Len() == 0 {
 		t.Fatal("skipped folders were not reported")
 	}
-	merged := mergeTransferRoots([]string{good}, saved)
+	fromCommandLine, err := validateTransferRoots([]string{good})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := mergeTransferRoots(fromCommandLine, saved)
 	if len(merged) != 1 {
 		t.Fatalf("merged roots = %v, want no duplicate", merged)
 	}

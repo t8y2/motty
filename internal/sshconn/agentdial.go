@@ -18,6 +18,11 @@ const openSSHAgentPipe = `\\.\pipe\openssh-ssh-agent`
 
 const agentDialTimeout = 3 * time.Second
 
+// agentProbeTimeout bounds the reachability probe a caller uses to decide
+// whether forwarding can work before it commits to it. A missing agent fails at
+// once; a busy one is reported unavailable rather than stalling the caller.
+const agentProbeTimeout = 800 * time.Millisecond
+
 // AgentPreset names a password manager's ssh-agent, whose address depends on the
 // operating system and on how the manager was installed.
 type AgentPreset uint8
@@ -72,6 +77,12 @@ func (preset AgentPreset) Address(goos, home string, exists func(string) bool) s
 	return candidates[0]
 }
 
+// SystemAgentAddress is where the system's agent is: SSH_AUTH_SOCK, or on
+// Windows the OpenSSH pipe. The empty string means the system has none, which is
+// what a program started from a desktop launcher sees when a terminal's
+// SSH_AUTH_SOCK was never inherited.
+func SystemAgentAddress() string { return agentAddress("") }
+
 // agentAddress is the ssh-agent a connection offers: the address the user
 // chose, else SSH_AUTH_SOCK, else on Windows the OpenSSH pipe. The empty string
 // means there is none.
@@ -95,10 +106,16 @@ func isAgentPipe(address string) bool {
 // dialAgent connects to the agent at address: a named pipe on Windows, a Unix
 // socket everywhere else (and on Windows for a path that is not a pipe).
 func dialAgent(address string) (net.Conn, error) {
+	return dialAgentTimeout(address, agentDialTimeout)
+}
+
+// dialAgentTimeout is dialAgent with a caller-chosen timeout, so a reachability
+// probe can bound how long it waits on a busy agent.
+func dialAgentTimeout(address string, timeout time.Duration) (net.Conn, error) {
 	if isAgentPipe(address) {
-		return dialAgentPipe(strings.ReplaceAll(address, "/", `\`))
+		return dialAgentPipe(strings.ReplaceAll(address, "/", `\`), timeout)
 	}
-	return dialAgentSocket(address)
+	return dialAgentSocket(address, timeout)
 }
 
 var errNoAgent = errors.New("no ssh-agent is running (SSH_AUTH_SOCK is not set)")

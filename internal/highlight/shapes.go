@@ -12,6 +12,7 @@ type shape uint8
 
 const (
 	shapeNone shape = iota
+	shapePrompt
 	shapeQuad
 	shapeURL
 	shapeMAC
@@ -20,6 +21,10 @@ const (
 )
 
 const (
+	// promptPattern is a shell prompt at the start of a line: a Unix user@host
+	// prompt (bracketed or plain, with an optional environment prefix), a
+	// PowerShell prompt (local or remote), or a Windows command prompt.
+	promptPattern = `^(?:\([^()\s]+\) )*(?:\[[a-z0-9_][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*(?:[: ][^\]\s]+)?\] ?[#$%>]|[a-z0-9_][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*(?:[: ][^\s#$%>]+ ?[#$%>]|[#$%])|(?:\[[a-z0-9._-]+\]: )?ps(?: (?:[a-z][a-z0-9._-]*:\\|\\\\|[/~])(?:[^>\s]| [^>\s])*)?>|[a-z]:\\(?:[^>\s]| [^>\s])*>)\B`
 	// quadPattern is an IPv4-shaped dotted quad.
 	quadPattern = `\b\d{1,3}(\.\d{1,3}){3}\b`
 	// urlPattern is a web, FTP or WebSocket address up to a space or a quote; a
@@ -37,11 +42,26 @@ const (
 )
 
 // markShape marks every match of the shape in line, leftmost first and without
-// overlap, as FindAllIndex reports the expression's. Every shape opens with \b
-// before a word character, so a match can only start where a run of word
-// characters does: the rest of a run is skipped, and a run is only tried when
-// its first byte can open the shape.
+// overlap, as FindAllIndex reports the expression's. shapePrompt is anchored at
+// the start of the line; every other shape opens with \b before a word
+// character, so a match can only start where a run of word characters does: the
+// rest of a run is skipped, and a run is only tried when its first byte can
+// open the shape.
 func markShape(kind shape, line []byte, marks []Color, color Color) bool {
+	if kind == shapePrompt {
+		end := promptAt(line)
+		if end <= 0 {
+			return false
+		}
+		any := false
+		for index := 0; index < end; index++ {
+			if marks[index] == None {
+				marks[index] = color
+				any = true
+			}
+		}
+		return any
+	}
 	any := false
 	for at := 0; at < len(line); {
 		if !isWord(line[at]) {
@@ -122,6 +142,234 @@ func byteAt(line []byte, index int) byte {
 }
 
 func isDigit(value byte) bool { return value >= '0' && value <= '9' }
+
+func isAlpha(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z'
+}
+
+func isAlphaNum(value byte) bool { return isDigit(value) || isAlpha(value) }
+
+func isSpace(value byte) bool {
+	switch value {
+	case '\t', '\n', '\f', '\r', ' ':
+		return true
+	}
+	return false
+}
+
+func isIdentHost(value byte) bool {
+	return isAlphaNum(value) || value == '.' || value == '_' || value == '-'
+}
+
+func isPromptSigil(value byte) bool {
+	switch value {
+	case '#', '$', '%', '>':
+		return true
+	}
+	return false
+}
+
+// promptAt is promptPattern: an optional stack of (env) prefixes followed by a
+// bracketed or plain user@host prompt, a PowerShell prompt, or a Windows
+// command prompt, closed by \B so a sigil attached to a word is not mistaken
+// for a prompt.
+func promptAt(line []byte) int {
+	at := skipEnvPrefixes(line, 0)
+	end := -1
+	if byteAt(line, at) == '[' {
+		if matched := bracketPromptAt(line, at); matched >= 0 {
+			end = matched
+		} else {
+			end = psPromptAt(line, at)
+		}
+	} else {
+		if matched := unixPromptAt(line, at); matched >= 0 {
+			end = matched
+		} else if matched := psPromptAt(line, at); matched >= 0 {
+			end = matched
+		} else {
+			end = cmdPromptAt(line, at)
+		}
+	}
+	if end < 0 || boundary(line, end) {
+		return -1
+	}
+	return end
+}
+
+// skipEnvPrefixes skips zero or more "(name) " prefixes such as "(venv) ".
+func skipEnvPrefixes(line []byte, at int) int {
+	for byteAt(line, at) == '(' {
+		next := at + 1
+		for next < len(line) && line[next] != '(' && line[next] != ')' && !isSpace(line[next]) {
+			next++
+		}
+		if next == at+1 || byteAt(line, next) != ')' || byteAt(line, next+1) != ' ' {
+			break
+		}
+		at = next + 2
+	}
+	return at
+}
+
+// scanUserHost scans user@host and returns the byte after host, or -1.
+func scanUserHost(line []byte, start int) int {
+	first := byteAt(line, start)
+	if !isAlphaNum(first) && first != '_' {
+		return -1
+	}
+	at := start + 1
+	for at < len(line) && isIdentHost(line[at]) {
+		at++
+	}
+	if byteAt(line, at) != '@' {
+		return -1
+	}
+	at++
+	if !isAlphaNum(byteAt(line, at)) {
+		return -1
+	}
+	at++
+	for at < len(line) && isIdentHost(line[at]) {
+		at++
+	}
+	return at
+}
+
+func bracketPromptAt(line []byte, start int) int {
+	if byteAt(line, start) != '[' {
+		return -1
+	}
+	at := scanUserHost(line, start+1)
+	if at < 0 {
+		return -1
+	}
+	if sep := byteAt(line, at); sep == ':' || sep == ' ' {
+		next := at + 1
+		for next < len(line) && line[next] != ']' && !isSpace(line[next]) {
+			next++
+		}
+		if next == at+1 {
+			return -1
+		}
+		at = next
+	}
+	if byteAt(line, at) != ']' {
+		return -1
+	}
+	at++
+	if byteAt(line, at) == ' ' {
+		at++
+	}
+	if !isPromptSigil(byteAt(line, at)) {
+		return -1
+	}
+	return at + 1
+}
+
+func unixPromptAt(line []byte, start int) int {
+	at := scanUserHost(line, start)
+	if at < 0 {
+		return -1
+	}
+	switch byteAt(line, at) {
+	case ':', ' ':
+		next := at + 1
+		for next < len(line) && !isSpace(line[next]) && !isPromptSigil(line[next]) {
+			next++
+		}
+		if next == at+1 {
+			return -1
+		}
+		at = next
+		if byteAt(line, at) == ' ' {
+			at++
+		}
+		if !isPromptSigil(byteAt(line, at)) {
+			return -1
+		}
+		return at + 1
+	case '#', '$', '%':
+		return at + 1
+	}
+	return -1
+}
+
+func psPromptAt(line []byte, start int) int {
+	at := start
+	if byteAt(line, at) == '[' {
+		next := at + 1
+		for next < len(line) && isIdentHost(line[next]) {
+			next++
+		}
+		if next == at+1 || byteAt(line, next) != ']' || byteAt(line, next+1) != ':' || byteAt(line, next+2) != ' ' {
+			return -1
+		}
+		at = next + 3
+	}
+	if !hasPrefixFold(line[at:], "ps") {
+		return -1
+	}
+	at += 2
+	if byteAt(line, at) == ' ' {
+		at++
+		switch next := byteAt(line, at); {
+		case isAlpha(next):
+			at++
+			for at < len(line) && isIdentHost(line[at]) {
+				at++
+			}
+			if byteAt(line, at) != ':' || byteAt(line, at+1) != '\\' {
+				return -1
+			}
+			at += 2
+		case next == '\\' && byteAt(line, at+1) == '\\':
+			at += 2
+		case next == '/' || next == '~':
+			at++
+		default:
+			return -1
+		}
+		at = scanWinPathTail(line, at)
+	}
+	if byteAt(line, at) != '>' {
+		return -1
+	}
+	return at + 1
+}
+
+func cmdPromptAt(line []byte, start int) int {
+	if !isAlpha(byteAt(line, start)) || byteAt(line, start+1) != ':' || byteAt(line, start+2) != '\\' {
+		return -1
+	}
+	at := scanWinPathTail(line, start+3)
+	if byteAt(line, at) != '>' {
+		return -1
+	}
+	return at + 1
+}
+
+// scanWinPathTail scans the rest of a PowerShell or CMD path up to '>',
+// allowing single interior spaces (as in "C:\Program Files>") but stopping
+// before a space followed by '>' or another whitespace byte.
+func scanWinPathTail(line []byte, at int) int {
+	for at < len(line) {
+		value := line[at]
+		if value == '>' {
+			break
+		}
+		if !isSpace(value) {
+			at++
+			continue
+		}
+		if value == ' ' && at+1 < len(line) && line[at+1] != '>' && !isSpace(line[at+1]) {
+			at += 2
+			continue
+		}
+		break
+	}
+	return at
+}
 
 func isHex(value byte) bool {
 	return isDigit(value) || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'

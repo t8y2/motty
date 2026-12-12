@@ -357,7 +357,7 @@ func (s *State) addNote(n *notesUI) {
 	s.newLinkedNote(&entry)
 	s.notes.list = append(s.notes.list, entry)
 	if n == &s.notes {
-		s.selectNote(entry.ID)
+		s.selectNoteWithoutSave(entry.ID)
 		n.view.treeFolderSelection = false
 		n.view.drawer = false
 		s.noteOpenAncestors(entry.Folder)
@@ -528,6 +528,9 @@ func (s *State) autosaveNotes(c *gfx.Canvas) {
 
 }
 func (s *State) clickNotes(id gfx.ID) bool {
+	if s.elevated {
+		return false
+	}
 	s.noteTokens()
 	n := &s.notes
 	if id == hitNotes {

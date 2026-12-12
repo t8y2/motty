@@ -22,11 +22,12 @@ var (
 // header's layout button: an application overlay (no focus scope of its own, so
 // closing it does not take the keyboard from the terminal), the preset strip,
 // and the workspace's cards in a page scroll area.
-func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan workspaceHeaderPlan) {
+func (state *State) declareWorkspaceLayoutPanel(size gfx.Size, plan workspaceHeaderPlan) {
 	draft, m := &state.workspaceLayoutDraft, state.messages
-	theme := c.Theme()
+	theme := ui.PageTheme()
 	pad, gap := theme.Metrics.PadSurface, theme.Metrics.GapItem
-	contentWidth := min(640, max(0, size.Width-24))
+	inset := pad + 1
+	contentWidth := min(workspacePresetStripWidth, max(0, size.Width-16-2*inset))
 	strip := workspacePresetStripHeight(contentWidth)
 	cards := workspaceCardContentHeight(len(draft.items), draft.layout)
 	lineHeight := theme.Metrics.FontSizeM + 7
@@ -34,7 +35,7 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 	descriptionHeight := float32(0)
 	if m.WorkspaceLayoutHint != "" {
 		var scratch [3]string
-		lines := c.Canvas().WrapLines(scratch[:0], m.WorkspaceLayoutHint, theme.Metrics.FontSizeM, gfx.WeightRegular, contentWidth, 3)
+		lines := ui.Canvas().WrapLines(scratch[:0], m.WorkspaceLayoutHint, theme.Metrics.FontSizeM, gfx.WeightRegular, contentWidth, 3)
 		descriptionHeight = gap + float32(len(lines))*lineHeight
 	}
 	errorHeight := float32(0)
@@ -42,9 +43,9 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 		errorHeight = gap + 20
 	}
 	room := max(0, size.Height-windowBarHeight-workspaceHeaderHeight-16)
-	scrollHeight := min(cards, max(float32(48), room-2*pad-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
-	panelWidth := contentWidth + 2*pad
-	panelHeight := 2*pad + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
+	scrollHeight := min(cards, max(float32(48), room-2*inset-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
+	panelWidth := contentWidth + 2*inset
+	panelHeight := 2*inset + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
 	anchor := gfx.Rect{
 		X: plan.bounds.X + plan.bounds.Width - 10 - plan.layoutWidth,
 		Y: plan.bounds.Y + 4, Width: plan.layoutWidth, Height: 30,
@@ -55,34 +56,34 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 		y = max(anchor.Y-6-panelHeight, 8)
 	}
 	window := gfx.Rect{Width: size.Width, Height: size.Height}
-	overlay := ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: window})
+	overlay := ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: window})
 	overlay.Children(func() {
-		ui.Slot(c).Absolute().Inset(0).HitWith(hitWorkspaceHeaderLayoutDismiss, m.WorkspaceHeaderLayout,
+		ui.Slot().Absolute().Inset(0).HitWith(hitWorkspaceHeaderLayoutDismiss, m.WorkspaceHeaderLayout,
 			gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Backdrop: true, PassSecondary: true})
-		panel := ui.Column(c).Absolute().Left(x).Top(y).Width(panelWidth).Height(panelHeight).
+		panel := ui.Column().Absolute().Left(x).Top(y).Width(panelWidth).Height(panelHeight).
 			Pad(pad).Gap(gap).Background(theme.Popover).Border(1, theme.Border).Radius(theme.Metrics.RadiusControl).Shadow(gfx.ShadowLG)
 		panel.Children(func() {
-			ui.Text(c, m.WorkspaceHeaderLayout).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightSemibold).
+			ui.Text(m.WorkspaceHeaderLayout).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightSemibold).
 				Color(theme.PopoverForeground).LineHeight(lineHeight).Ellipsis()
 			if m.WorkspaceLayoutHint != "" {
-				ui.Paragraph(c, m.WorkspaceLayoutHint, 3).FontSize(theme.Metrics.FontSizeM).LineHeight(lineHeight).Color(theme.MutedForeground)
+				ui.Paragraph(m.WorkspaceLayoutHint, 3).FontSize(theme.Metrics.FontSizeM).LineHeight(lineHeight).Color(theme.MutedForeground)
 			}
-			ui.Slot(c).FillWidth().Height(strip).Shrink(0).Draw(func(d *ui.DrawContext) {
+			ui.Slot().FillWidth().Height(strip).Shrink(0).Draw(func(d *ui.DrawContext) {
 				state.paintWorkspaceLayoutPresets(d.Canvas, d.Rect, hitWorkspaceHeaderPresets, 0, draft.layout)
 			})
-			scroll := ui.Scroll(c).FillWidth().Height(scrollHeight).Shrink(0).AlwaysScrollbars().
+			scroll := ui.Scroll().FillWidth().Height(scrollHeight).Shrink(0).AlwaysScrollbars().
 				ScrollbarIDs(hitWorkspaceLayoutScrollbar, gfx.ID{}).ScrollbarLabels(m.WorkspaceHeaderLayout, "")
 			area := scroll.ScrollState()
 			if draft.scroll != draft.scrollSynced {
 				area.ScrollTo(draft.scroll)
 				draft.scrollSynced = draft.scroll
-				c.Canvas().RequestFrame()
+				ui.Canvas().RequestFrame()
 			}
 			scroll.Children(func() {
 				if cards <= 0 {
 					return
 				}
-				ui.Slot(c).FillWidth().Height(cards).Draw(func(d *ui.DrawContext) {
+				ui.Slot().FillWidth().Height(cards).Draw(func(d *ui.DrawContext) {
 					state.paintWorkspaceCards(d.Canvas, d.Rect, d.Rect, draft.items, draft.layout, workspaceCardsRuntime, "", 0)
 				})
 			})
@@ -92,13 +93,13 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 				draft.scrollSynced = area.Offset
 			})
 			if draft.err != "" {
-				ui.TextSelectionArea(c, &draft.errSelection).Children(func() {
-					ui.Text(c, draft.err).FontSize(12).Color(state.pal.danger).LineHeight(20).Ellipsis()
+				ui.TextSelectionArea(&draft.errSelection).Children(func() {
+					ui.Text(draft.err).FontSize(12).Color(state.pal.danger).LineHeight(20).Ellipsis()
 				})
 			}
 		})
 	})
-	if id, ok := c.Canvas().ClickTarget(); ok && id == hitWorkspaceHeaderLayoutDismiss {
+	if id, ok := ui.Canvas().ClickTarget(); ok && id == hitWorkspaceHeaderLayoutDismiss {
 		// The dismiss press closes the panel; the keyboard goes back to the
 		// terminal it was opened over.
 		state.workspaceHeaderFocusPending = state.activeTerminalFocusHit()

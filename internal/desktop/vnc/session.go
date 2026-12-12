@@ -25,6 +25,7 @@ type Session struct {
 	// counted.
 	remote         string
 	hasText        bool
+	sharing        bool
 	bells          int
 	closed         bool
 	pointerKind    desktop.PointerKind
@@ -45,6 +46,7 @@ var _ desktop.Session = (*Session)(nil)
 var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
+var _ desktop.ClipboardSharer = (*Session)(nil)
 
 // SetQuality changes the colour depth and the preferred encoding of the
 // running connection.
@@ -100,6 +102,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	}
 	session := &Session{
 		client: client, opts: opts, done: make(chan struct{}),
+		sharing:     opts.Clipboard,
 		pointerKind: desktop.PointerSystem, pointerVersion: 1,
 	}
 	session.frame = desktop.NewFrame(nil)
@@ -178,10 +181,11 @@ func (s sink) Cursor(hotX, hotY, width, height int, bgra []byte) {
 }
 
 func (s sink) ServerText(text string) {
-	if !s.session.opts.Clipboard {
+	s.session.mu.Lock()
+	if !s.session.sharing {
+		s.session.mu.Unlock()
 		return
 	}
-	s.session.mu.Lock()
 	s.session.remote, s.session.hasText = text, true
 	s.session.mu.Unlock()
 	s.session.wake()
@@ -267,10 +271,36 @@ func (session *Session) Bells() int {
 }
 
 func (session *Session) SetClipboard(text string) error {
-	if !session.opts.Clipboard {
+	if !session.clipboardShared() {
 		return nil
 	}
 	return session.client.SendClipboard(text)
+}
+
+// SetClipboardSharing turns the clipboard exchange on or off while the session
+// runs. Turning it off drops what the server copied here and stops offering the
+// local clipboard; turning it on takes the server's next copy.
+func (session *Session) SetClipboardSharing(shared bool) {
+	session.mu.Lock()
+	session.sharing = shared
+	if !shared {
+		session.remote, session.hasText = "", false
+	}
+	session.mu.Unlock()
+	if shared {
+		// What the remote copied while the exchange was off is still on its
+		// clipboard; ask for it now instead of waiting for the next copy.
+		_ = session.client.RequestClipboard()
+		return
+	}
+	// A server that asks for the last text afterwards must find nothing.
+	session.client.ClearClipboard()
+}
+
+func (session *Session) clipboardShared() bool {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.sharing
 }
 
 // RFB pointer button bits: the three buttons, then the wheel as button presses.

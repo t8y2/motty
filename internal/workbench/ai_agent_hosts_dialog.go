@@ -177,20 +177,20 @@ func (state *State) ensureAgentHostRows(columns int) {
 	view.list.ScrollTo(0, ui.ListStart)
 }
 
-func (state *State) declareAgentHostsDialog(c ui.C) {
+func (state *State) declareAgentHostsDialog() {
 	if state.modal != modalAgentHosts {
 		return
 	}
 	view, m := &state.ai.cfg.agentHostsView, state.messages.AISettings
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.AgentHosts, Width: 780, Height: min(620, max(420, dialogViewport(c).Height-160)),
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: m.AgentHosts, Width: 780, Height: min(620, max(420, dialogViewport().Height-160)),
 		Layer: dialogLayer, Scope: dialogScope, NoClose: true, CloseID: hitAgentHostsClose,
 		InitialFocusID: hitAgentHostsQuery,
 	})
 	dialog.Body(func() {
 		// The cards fill the body the dialog actually gives its content, less the
 		// list's scrollbar lane, so the last column never runs under the edge.
-		body := dialogContentRect(c.Canvas(), *c.Theme(), dialogViewport(c), 780, "", 0).Body
+		body := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 780, "", 0).Body
 		inner := max(body.Width-catalogBarGutter, 200)
 		columns := dashboardPickerColumns(inner - 12)
 		cardW := (inner - float32(columns-1)*8) / float32(columns)
@@ -199,18 +199,18 @@ func (state *State) declareAgentHostsDialog(c ui.C) {
 		if strings.TrimSpace(view.query.String()) != "" {
 			countText = fmt.Sprintf(m.AgentHostsSearchCountFmt, view.shown, view.total)
 		}
-		ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
-			ui.Spacer(c)
-			ui.Text(c, countText).FontSize(12).Color(state.pal.muted).Ellipsis()
+		ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
+			ui.Spacer()
+			ui.Text(countText).FontSize(12).Color(state.pal.muted).Ellipsis()
 		})
 		if !view.queryBound {
 			view.queryField.Bind(&view.query)
 			view.queryBound = true
 		}
-		ui.TextField(c, &view.queryField, m.AgentHostsSearch, m.AgentHostsSearch, ui.WithID(hitAgentHostsQuery)).
+		ui.TextField(&view.queryField, m.AgentHostsSearch, m.AgentHostsSearch, ui.WithID(hitAgentHostsQuery)).
 			Icon(lucideIcons[iconSearch]).Height(34).FillWidth().Shrink(0)
 		if len(view.rows) == 0 {
-			ui.Text(c, m.AgentHostsSearchEmpty).FontSize(12).Color(state.pal.muted).Grow(1).Basis(0).MinHeight(0)
+			ui.Text(m.AgentHostsSearchEmpty).FontSize(12).Color(state.pal.muted).Grow(1).Basis(0).MinHeight(0)
 		} else {
 			list := &view.list
 			if !view.listInit {
@@ -227,14 +227,14 @@ func (state *State) declareAgentHostsDialog(c ui.C) {
 					return ""
 				}
 			}
-			ui.List(c, list, len(view.rows), func(row ui.ListRow) {
+			ui.List(list, len(view.rows), func(row ui.ListRow) {
 				state.declareAgentHostRow(row, cardW)
 			}).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(m.AgentHosts)
 		}
-		ui.Text(c, m.AgentHostsSearchHint).FontSize(12).Color(state.pal.muted).Height(20).LineHeight(20).Shrink(0).Ellipsis()
+		ui.Text(m.AgentHostsSearchHint).FontSize(12).Color(state.pal.muted).Height(20).LineHeight(20).Shrink(0).Ellipsis()
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c, components.ButtonAction{ID: hitAgentHostsClose, Label: m.AgentHostsClose, Variant: components.ButtonSecondary})
+		state.dialogActionFooter(components.ButtonAction{ID: hitAgentHostsClose, Label: m.AgentHostsClose, Variant: components.ButtonSecondary})
 	})
 }
 
@@ -246,15 +246,15 @@ func (state *State) declareAgentHostRow(row ui.ListRow, cardW float32) {
 	entry := view.rows[row.Index]
 	if entry.header != "" {
 		row.Element.Height(24).PadX(2).Gap(6).Items(ui.Center).Children(func() {
-			ui.Icon(row.C, lucideIcons[iconFolderOpen]).Size(14, 14).Color(state.pal.muted).Shrink(0)
-			ui.Text(row.C, entry.header).FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(state.pal.muted).Shrink(0)
+			ui.Text(entry.header).FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
 		})
 		return
 	}
 	row.Element.Height(40).Items(ui.Center).Children(func() {
-		ui.Row(row.C).FillWidth().Gap(8).Children(func() {
+		ui.Row().FillWidth().Gap(8).Children(func() {
 			for _, host := range entry.hosts {
-				state.declareAgentHostCard(row.C, host, cardW)
+				state.declareAgentHostCard(host, cardW)
 			}
 		})
 	})
@@ -262,14 +262,14 @@ func (state *State) declareAgentHostRow(row ui.ListRow, cardW float32) {
 
 // declareAgentHostCard is the creator's host card without its checkbox: the
 // same tinted surface and catalog icon, reading the host's name.
-func (state *State) declareAgentHostCard(c ui.C, host Host, width float32) {
+func (state *State) declareAgentHostCard(host Host, width float32) {
 	background := tintHostSurface(state.pal.surface, host.Color, .10)
-	row := ui.Row(c).Height(36).Shrink(0).Width(width).PadX(8).Gap(8).Items(ui.Center).
+	row := ui.Row().Height(36).Shrink(0).Width(width).PadX(8).Gap(8).Items(ui.Center).
 		Radius(radius.control).Border(1, state.pal.line).Background(background)
 	row.Children(func() {
-		ui.Slot(c).Size(20, 20).Shrink(0).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Size(20, 20).Shrink(0).Draw(func(d *ui.DrawContext) {
 			state.paintHostCatalogIcon(d.Canvas, host, d.Rect, background)
 		})
-		ui.Text(c, host.Label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis().Grow(1)
+		ui.Text(host.Label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis().Grow(1)
 	})
 }

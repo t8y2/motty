@@ -141,10 +141,13 @@ func colorFromHex(value string) Color {
 func Colors() []Color { return []Color{Red, Yellow, Green, Cyan, Blue, Magenta} }
 
 // MaxRules bounds how many rules a set takes, and MaxPatternLength how long one
-// pattern is, so a damaged state file cannot make every line cost seconds.
+// pattern is. Go's expressions match in time linear in the line, so the bound is
+// only a guard against a damaged state file compiling an absurd expression at
+// startup; it is generous enough for the rules terminals export, which commonly
+// run to a few hundred bytes.
 const (
 	MaxRules         = 64
-	MaxPatternLength = 200
+	MaxPatternLength = 4096
 )
 
 // Rule is what the user wrote: text to find, and the color to give it.
@@ -372,12 +375,13 @@ type Preset struct {
 	Rule Rule
 }
 
-// Presets are the shipped rules in their default order: addresses first, so a
-// word in a URL keeps the URL's color, then log levels and status words, then
-// the other shapes of text logs are full of. Colors come from the terminal's
-// scheme.
+// Presets are the shipped rules in their default order: shell prompts and
+// addresses first, so a word in a prompt or URL keeps its color, then log
+// levels and status words, then the other shapes of text logs are full of.
+// Colors come from the terminal's scheme.
 func Presets() []Preset {
 	return []Preset{
+		{"prompt", Rule{Color: Green, Regex: true, Pattern: promptPattern, fast: &fastMatcher{shape: shapePrompt}}},
 		{"url", Rule{Color: Cyan, Regex: true, Pattern: urlPattern, fast: &fastMatcher{shape: shapeURL}}},
 		{"error", wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault")},
 		{"warning", wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying")},

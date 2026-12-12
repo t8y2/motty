@@ -15,5 +15,5 @@ type AppLockMessages struct {
 	EnableTitle, ChangeTitle, DisableTitle                                     string
 	EnableDescription, ChangeDescription, DisableDescription                   string
 	EnrollTitle, EnrollDescription                                             string
-	Save, Cancel, Error, Minimum                                               string
+	Save, Cancel, Error                                                        string
 }

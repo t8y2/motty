@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 68f33d79
+  VIVA_REF: dda24558397dca8e6a0294ca068ddaa0bfc76ba2
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -25,15 +25,17 @@ env:
 #
 # main is deliberately never cancelled. The commit that reaches main is the one
 # a release is tagged from, so every one of them has to see the whole suite
-# finish, even when the next push arrives before it does; those runs queue
-# instead of replacing each other.
+# finish, even when the next push arrives before it does. A concurrency group
+# keeps only one pending run and cancels the one it replaces, even with
+# cancel-in-progress off, so a push run gets a group of its own commit instead
+# of sharing the branch's.
 #
 # The trigger is not filtered by path. A workflow that does not run at all never
 # reports its checks, and the required ones would stay "Expected" forever on a
 # docs-only pull request. The `changes` job decides instead; a job it skips
 # reports itself as skipped, which is a passing check.
 concurrency:
-  group: go-tests-${{ github.ref }}
+  group: go-tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -164,7 +166,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go build -o "$RUNNER_TEMP/transparency-sshd" ./tools/e2esshd
+          go -C tools/e2esshd build -o "$RUNNER_TEMP/transparency-sshd" .
           "$RUNNER_TEMP/transparency-sshd" 2222 > "$RUNNER_TEMP/transparency-sshd.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
@@ -244,7 +246,11 @@ jobs:
         if: matrix.shard == 0
         working-directory: motty
         run: go test ./internal/workbench -run '^Test(IconColor|ChinaRed|LogoColor)' -count=1 -timeout 3m
+      # The shell is bash for its pipefail: a testslice that cannot list the
+      # tests, as when the package does not build, fails the step instead of
+      # handing the loop nothing to run.
       - name: Test the workbench
+        shell: bash
         working-directory: motty
         env:
           SHARD: ${{ matrix.shard }}
@@ -381,7 +387,7 @@ jobs:
       - name: Test the Windows Pi launcher resolution
         if: matrix.shard == 0
         working-directory: motty
-        run: go test ./internal/ai/cli -run 'TestPi' -count=1
+        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)' -count=1
       - name: Test the Windows local terminal's ConPTY and portable update
         if: matrix.shard == 0
         shell: bash
@@ -410,7 +416,9 @@ jobs:
   #
   # The workbench package alone is about half of the race runtime and cannot be
   # overlapped from the inside (its tests share the headless driver's state), so
-  # it gets four shards of its own; the other shards are package groups.
+  # it gets five shards of its own; the other shards are package groups. Names
+  # hash to shards without regard to how long each test runs, and with four the
+  # heaviest shard ran 17 to 21 minutes against the 20-minute test timeout.
   race:
     name: Race (${{ matrix.name }})
     needs: changes
@@ -422,10 +430,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: workbench 1/4, target: race-workbench, shard: 0, cache: workbench }
-          - { name: workbench 2/4, target: race-workbench, shard: 1, cache: workbench }
-          - { name: workbench 3/4, target: race-workbench, shard: 2, cache: workbench }
-          - { name: workbench 4/4, target: race-workbench, shard: 3, cache: workbench }
+          - { name: workbench 1/5, target: race-workbench, shard: 0, cache: workbench }
+          - { name: workbench 2/5, target: race-workbench, shard: 1, cache: workbench }
+          - { name: workbench 3/5, target: race-workbench, shard: 2, cache: workbench }
+          - { name: workbench 4/5, target: race-workbench, shard: 3, cache: workbench }
+          - { name: workbench 5/5, target: race-workbench, shard: 4, cache: workbench }
           - { name: heavy packages, target: race-heavy, cache: heavy }
           - { name: other packages, target: race-rest, cache: rest }
     steps:
@@ -454,9 +463,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/go-build
-          # One cache per package group, not per shard: the four workbench
+          # One cache per package group, not per shard: the five workbench
           # shards compile the same test binary, so a shared key stores the
-          # race-instrumented build once instead of four times. A key per run
+          # race-instrumented build once instead of five times. A key per run
           # keeps the cache following the source instead of freezing at the
           # first save, and the restore keys fall back to this group's previous
           # run and then to any group for the race standard library they share.
@@ -471,5 +480,5 @@ jobs:
         working-directory: motty
         env:
           SHARD: ${{ matrix.shard }}
-          SHARDS: 4
+          SHARDS: 5
         run: make ${{ matrix.target }}

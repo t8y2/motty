@@ -288,13 +288,19 @@ func (s *State) noteLinkedTo(path string) string {
 // following the files of linked notes this window has not seen yet, and lets go
 // of the ones that are gone.
 func (s *State) noteLinksRestored() {
+	linkedRoots := map[string]bool{}
+	for _, f := range s.notes.folders {
+		if f.Link != nil && f.Link.Root {
+			linkedRoots[f.Link.Path] = true
+		}
+	}
 	live := map[string]bool{}
 	for i := range s.notes.list {
 		n := &s.notes.list[i]
 		if n.Link == nil {
 			continue
 		}
-		if n.Link.Tree != "" && s.noteFolderRoot(n.Link.Tree) == nil {
+		if n.Link.Tree != "" && !linkedRoots[n.Link.Tree] {
 			// Its linked folder is gone: it is a file linked on its own now.
 			n.Link.Tree = ""
 		}
@@ -309,11 +315,11 @@ func (s *State) noteLinksRestored() {
 			}
 		}
 	}
-	for _, f := range s.notes.folders {
+	for root := range linkedRoots {
 		// Each linked folder is read once per run; what changes later arrives
 		// through its watch.
-		if f.Link != nil && f.Link.Root && s.noteScans[f.Link.Path] == nil {
-			s.probeNoteFolder(f.Link.Path, nil, true)
+		if s.noteScans[root] == nil {
+			s.probeNoteFolder(root, nil, true)
 		}
 	}
 	for id := range s.noteLinks {
@@ -352,26 +358,30 @@ func (s *State) noteLinkRefresh(id string) {
 // to the file reaches the note: an untouched note takes it, a note with edits of
 // its own is marked as in conflict, and a file that cannot be reached is noted.
 func (s *State) noteLinkAdopt(id, path string, file linkedFile) {
+	s.noteLinkAdoptAt(id, path, file, s.noteIndex(id), true)
+}
+
+func (s *State) noteLinkAdoptAt(id, path string, file linkedFile, idx int, save bool) bool {
 	st := s.noteLinks[id]
 	if st == nil {
-		return
+		return false
 	}
 	again := st.recheck
 	st.reading, st.recheck = false, false
 	if again {
 		defer s.noteLinkRefresh(id)
 	}
-	if s.noteLinkPath(id) != path {
-		return
+	if idx < 0 || idx >= len(s.notes.list) || s.notes.list[idx].ID != id || s.notes.list[idx].Link == nil || s.notes.list[idx].Link.Path != path {
+		return false
 	}
 	defer s.invalidateNoteViews()
 	switch {
 	case file.missing:
 		st.missing, st.problem = true, ""
-		return
+		return false
 	case file.err != nil:
 		st.missing, st.problem = false, s.noteLinkMessage(file.err)
-		return
+		return false
 	}
 	st.missing, st.problem = false, ""
 	disk := noteHash(file.body)
@@ -381,29 +391,34 @@ func (s *State) noteLinkAdopt(id, path string, file linkedFile) {
 		// note's own just wrote: nothing to do, and a conflict that came from a
 		// change since undone is over.
 		st.conflict = false
-		if i := s.noteIndex(id); i >= 0 && s.notes.list[i].Link.WriteBase != "" && noteHash(s.notes.list[i].Body) != disk {
+		if s.notes.list[idx].Link.WriteBase != "" && noteHash(s.notes.list[idx].Body) != disk {
 			st.problem = s.noteText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。")
 		}
-		return
+		return false
 	}
 	memory := s.noteMemoryBody(id)
 	switch {
 	case noteHash(memory) == st.bodyHash:
-		s.noteLinkSetBody(id, file.body)
+		s.noteLinkSetBodyAt(idx, id, file.body, save)
 		st.bodyHash, st.conflict = disk, false
+		return true
 	case noteHash(memory) == disk:
 		st.bodyHash, st.conflict = disk, false
 	default:
 		st.conflict = true
 	}
+	return false
 }
 
 // noteLinkSetBody makes body the text of a linked note, in the note and in the
 // editors that show it, keeping selections where the text allows and the title
 // and tags the user may be editing.
 func (s *State) noteLinkSetBody(id, body string) {
-	i := s.noteIndex(id)
-	if i < 0 {
+	s.noteLinkSetBodyAt(s.noteIndex(id), id, body, true)
+}
+
+func (s *State) noteLinkSetBodyAt(i int, id, body string, save bool) {
+	if i < 0 || i >= len(s.notes.list) || s.notes.list[i].ID != id {
 		return
 	}
 	next := s.notes.list[i]
@@ -417,7 +432,9 @@ func (s *State) noteLinkSetBody(id, body string) {
 		replaceNoteEditorValue(&d.body, body)
 		d.draft.Body, d.draft.Revision, d.draft.Ancestors, d.draft.Updated = next.Body, next.Revision, next.Ancestors, next.Updated
 	}
-	s.save()
+	if save {
+		s.save()
+	}
 }
 
 // noteLinkCheck validates the disk baseline without writing or adopting text.
@@ -481,15 +498,15 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 
 // declareNoteLinkNotice shows what a linked note needs, with the choices, in
 // the page's flow: the sentence, then the actions that wrap under it.
-func (s *State) declareNoteLinkNotice(c ui.C, n *notesUI, width, left, right float32) {
+func (s *State) declareNoteLinkNotice(n *notesUI, width, left, right float32) {
 	notice, ok := s.noteLinkNotice(n.selected)
 	if !ok {
 		return
 	}
-	ui.Text(c, notice.text).FontSize(12).Color(s.pal.danger).MarginSides(0, right, 0, left)
-	ui.Flow(c).Gap(8).LineGap(4).FillWidth().MarginSides(4, right, 0, left).Children(func() {
+	ui.Text(notice.text).FontSize(12).Color(s.pal.danger).MarginSides(0, right, 0, left)
+	ui.Flow().Gap(8).LineGap(4).FillWidth().MarginSides(4, right, 0, left).Children(func() {
 		for _, action := range notice.actions {
-			ui.Button(c, action.label).Small().Outline().Shrink(0).Hit(action.id, action.label)
+			ui.Button(action.label).Small().Outline().Shrink(0).Hit(action.id, action.label)
 		}
 	})
 }

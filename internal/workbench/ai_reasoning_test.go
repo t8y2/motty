@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/store"
@@ -34,8 +33,9 @@ func (c *captureProvider) Stream(ctx context.Context, req llm.Request) (<-chan l
 	return out, nil
 }
 
-func (c *captureProvider) Models(ctx context.Context) ([]string, error) {
-	return []string{"o3-mini", "gpt-4o"}, nil
+// Models returns the model IDs used by reasoning tests.
+func (c *captureProvider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
+	return []llm.ModelInfo{{ID: "o3-mini"}, {ID: "gpt-4o"}}, nil
 }
 
 func TestAIReasoningInferenceAndEffectiveEffort(t *testing.T) {
@@ -193,7 +193,7 @@ func TestAIReasoningSettingsRefresh(t *testing.T) {
 			if err := db.SetModelReasoning("p1", "custom-model", tc.config, tc.disabled); err != nil {
 				t.Fatal(err)
 			}
-			state.setMCPEndpoint("", tc.name)
+			state.setMCPEndpoint("", tc.name, "")
 			pumpSettings(t, state, "reasoning settings", func() bool { return state.ai.mcpToken == tc.name })
 			if got := state.aiEffectiveReasoningEffort(); got != tc.want {
 				t.Fatalf("refreshed effort = %q, want %q", got, tc.want)
@@ -453,7 +453,7 @@ func TestAIModelReasoningManualOverride(t *testing.T) {
 	// 6. 验证渲染弹窗不发生 panic
 	state.Click(hitAISetModelReasoning.At(0))
 	clickSettingsChoice(t, state, state.messages.AISettings.ModelReasoningEnable)
-	drawDialogPage(t, state, func(c ui.C) { state.declareAIDialogs(c) })
+	drawDialogPage(t, state, func() { state.declareAIDialogs() })
 	state.Click(hitAISetReasoningCancel)
 	if state.ai.cfg.dialog != aiDialogNone {
 		t.Fatalf("expected dialog to close after cancel")

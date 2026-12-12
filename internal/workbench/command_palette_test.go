@@ -132,6 +132,46 @@ func TestCommandPaletteFiltersAndExecutesCommands(t *testing.T) {
 	}
 }
 
+func TestCommandPaletteSearchesSavedHostsAndConnectsInNewTab(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	host := state.hosts[0]
+	before := len(state.deck.Workspaces(nil))
+	state.openCommandPalette()
+	palette := &state.commandPalette
+	target := hitConnectPickList.At(int(host.ID))
+	for _, index := range palette.visible {
+		if palette.entries[index].target == target {
+			t.Fatal("saved host appeared without a search")
+		}
+	}
+	for _, query := range []string{host.Label, host.Address} {
+		palette.search = text.Editor{}
+		palette.search.Insert(query)
+		state.refreshCommandPalette()
+		found := false
+		for _, index := range palette.visible {
+			if palette.entries[index].target == target {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("search %q did not find saved host", query)
+		}
+	}
+	for row, index := range palette.visible {
+		if palette.entries[index].target == target {
+			palette.selected = row
+			break
+		}
+	}
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.HostID != host.ID || len(state.deck.Workspaces(nil)) != before+1 || state.modal != modalNone {
+		t.Fatalf("connection: session=%+v ok=%v tabs=%d modal=%d", session, ok, len(state.deck.Workspaces(nil)), state.modal)
+	}
+}
+
 // TestCommandPaletteListsEverySidebarPage guards the promise the sidebar's
 // settings row makes: hiding a page takes away only its row, never its way in
 // from the command palette. The monitor page once had no entry here, so typing
@@ -545,8 +585,8 @@ func paletteLists(state *State, label string) bool {
 
 func commandPaletteRow(t testing.TB, state *State, target gfx.ID) int {
 	t.Helper()
-	for row, entry := range state.commandPalette.entries {
-		if entry.target == target {
+	for row, index := range state.commandPalette.visible {
+		if state.commandPalette.entries[index].target == target {
 			return row
 		}
 	}
@@ -661,5 +701,129 @@ func TestCommandPaletteFuzzyAndAcronymMatching(t *testing.T) {
 	assertBefore(pickerResults, "rollout status", "inspect cluster")
 	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
 		t.Fatalf(`snippet picker query "rn" did not match "restart nginx" in %v`, got)
+	}
+}
+
+// TestCommandPaletteOffersANewHostForATypedTarget guards the fallback a typed
+// address gets when nothing else answers the search: choosing it opens the New
+// Host form on that endpoint instead of an empty one.
+func TestCommandPaletteOffersANewHostForATypedTarget(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	if got := len(state.commandPalette.visible); got != 1 {
+		t.Fatalf("visible rows = %d, want the new-host fallback alone", got)
+	}
+	entry := state.commandPalette.entries[state.commandPalette.visible[0]]
+	if want := state.messages.NewHost + " 10.2.3.4:2202"; !entry.newHost || entry.label != want {
+		t.Fatalf("fallback row = %+v, want %q", entry, want)
+	}
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if !result.Handled || state.modal != modalNewHost || state.commandPalette.rawQuery != "" {
+		t.Fatalf("choosing the fallback: %+v modal=%d query=%q", result, state.modal, state.commandPalette.rawQuery)
+	}
+	if got := state.editor.value(fieldAddress); got != "10.2.3.4" {
+		t.Fatalf("address = %q, want the typed target", got)
+	}
+	if got := state.editor.value(fieldPort); got != "2202" {
+		t.Fatalf("port = %q, want the typed port", got)
+	}
+	if state.editor.protocol != protocolSSH {
+		t.Fatalf("protocol = %v, want SSH", state.editor.protocol)
+	}
+}
+
+// TestCommandPaletteNewHostFallbackCarriesTheTypedLogin keeps the login a typed
+// target names with the address, as typing it in the host page's own search box
+// would.
+func TestCommandPaletteNewHostFallbackCarriesTheTypedLogin(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "admin@10.2.3.4:2222"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if state.modal != modalNewHost {
+		t.Fatalf("modal = %d, want the New Host form", state.modal)
+	}
+	if got := state.editor.value(fieldUser); got != "admin" {
+		t.Fatalf("user = %q, want the typed login", got)
+	}
+	if got := state.editor.value(fieldPort); got != "2222" {
+		t.Fatalf("port = %q, want the typed port", got)
+	}
+}
+
+// TestCommandPaletteNewHostFallbackYieldsToASavedHost keeps the row off text
+// that already names a saved endpoint: that text means the host, not a new one.
+func TestCommandPaletteNewHostFallbackYieldsToASavedHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts = append(state.hosts, Host{ID: 99, Label: "prod", Address: "10.2.3.4", Port: 2202, Protocol: protocolSSH})
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	if state.commandPalette.fallbackShown {
+		t.Fatal("new host fallback was shown for a saved endpoint")
+	}
+	if got := len(state.commandPalette.visible); got != 1 {
+		t.Fatalf("visible rows = %d, want 1 saved host row", got)
+	}
+	entry := state.commandPalette.entries[state.commandPalette.visible[0]]
+	if entry.newHost || entry.target != hitConnectPickList.At(99) {
+		t.Fatalf("visible entry = %+v, want saved host connect entry", entry)
+	}
+	// A scheme-qualified query that matches no saved host row still yields to the
+	// saved endpoint rather than offering a New Host fallback.
+	setCommandPaletteQuery(state, "ssh://10.2.3.4:2202")
+	if state.commandPalette.fallbackShown || len(state.commandPalette.visible) != 0 {
+		t.Fatalf("scheme query fallbackShown=%v visible=%d, want false/0", state.commandPalette.fallbackShown, len(state.commandPalette.visible))
+	}
+}
+
+// TestCommandPaletteNewHostFallbackLeavesTheNextSearchAlone keeps the row out of
+// the entries the list owns: a new query must not inherit it, and the command
+// it was hiding must answer again.
+func TestCommandPaletteNewHostFallbackLeavesTheNextSearchAlone(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if !state.commandPalette.fallbackShown {
+		t.Fatal("the fallback row did not survive a paint of the same search")
+	}
+	state.commandPalette.search = text.Editor{}
+	app.TextEvent{Kind: app.TextInsert, Text: "settings"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	found := false
+	for _, index := range state.commandPalette.visible {
+		entry := &state.commandPalette.entries[index]
+		if entry.newHost {
+			t.Fatal("the fallback row outlived the address that offered it")
+		}
+		if entry.label == state.messages.NavSettings {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("typing %q did not find its command after the fallback", "settings")
+	}
+}
+
+// TestCommandPaletteNewHostFallbackCarriesTheNamedProtocol keeps the protocol a
+// typed target named: a Telnet address must not open as an SSH host.
+func TestCommandPaletteNewHostFallbackCarriesTheNamedProtocol(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "telnet 10.2.3.4 2323"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if state.modal != modalNewHost || state.editor.protocol != protocolTelnet {
+		t.Fatalf("modal=%d protocol=%d, want the Telnet host form", state.modal, state.editor.protocol)
+	}
+	if got := state.editor.value(fieldPort); got != "2323" {
+		t.Fatalf("port = %q, want the typed port", got)
 	}
 }

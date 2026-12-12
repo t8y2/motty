@@ -96,6 +96,18 @@ gpu_read() {
 	[ -r "$1" ] && read -r v <"$1" 2>/dev/null
 	case $v in '' | *[!0-9]*) v=- ;; esac
 }
+# gpu_thermal sets v to the gpu-thermal zone's temperature in millidegrees,
+# or "-" when the board has no such zone or it cannot be read.
+gpu_thermal() {
+	v=-
+	for gz in /sys/class/thermal/thermal_zone*; do
+		gn=
+		[ -r "$gz/type" ] && read -r gn <"$gz/type" 2>/dev/null
+		[ "$gn" = gpu-thermal ] || continue
+		gpu_read "$gz/temp"
+		return
+	done
+}
 gpu_probe() {
 	if command -v nvidia-smi >/dev/null 2>&1; then
 		$gpu_timeout nvidia-smi --query-gpu=index,gpu_uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed --format=csv,noheader,nounits 2>&1 | head -n 16 | while IFS= read -r row; do
@@ -105,6 +117,56 @@ gpu_probe() {
 			printf 'gop-gpu-nvidia-proc %s\n' "$row"
 		done
 	fi
+	# A Jetson's integrated GPU: its nvidia-smi names the GPU and reports every
+	# figure as N/A (older JetPack has no nvidia-smi at all), so its load,
+	# temperature and power are read from the kernel.
+	for jd in /sys/devices/platform/gpu.0 /sys/devices/gpu.0; do
+		[ -r "$jd/load" ] || continue
+		gpu_read "$jd/load"
+		jl=$v
+		gpu_thermal
+		jt=$v
+		jp=-
+		for jlabel in /sys/class/hwmon/hwmon*/in*_label; do
+			jn=
+			[ -r "$jlabel" ] && read -r jn <"$jlabel" 2>/dev/null
+			case $jn in VDD_GPU | VDD_GPU_SOC) ;; *) continue ;; esac
+			ji=${jlabel%_label}
+			gpu_read "${ji}_input"
+			jv=$v
+			gpu_read "${ji%/in*}/curr${ji##*/in}_input"
+			if [ "$jv" != - ] && [ "$v" != - ]; then jp=$((jv * v / 1000)); fi
+			break
+		done
+		jm=
+		[ -r /proc/device-tree/model ] && jm=$(tr -d '\000\n\r' </proc/device-tree/model 2>/dev/null | cut -c1-120)
+		printf 'gop-gpu-tegra %s %s %s %s\n' "$jl" "$jt" "$jp" "$jm"
+		break
+	done
+	# An Arm Mali GPU (on Rockchip, Amlogic, MediaTek or Allwinner SoCs) has
+	# no vendor tool. It is found by the driver bound to it: the vendor's mali
+	# (kbase) or mali-utgard, or mainline panfrost, panthor or lima. The load
+	# is its devfreq device's "percent@frequency", which only vendor kernels
+	# offer; under mainline the GPU is listed without one.
+	for jd in /sys/bus/platform/drivers/mali/* /sys/bus/platform/drivers/mali-utgard/* /sys/bus/platform/drivers/panfrost/* /sys/bus/platform/drivers/panthor/* /sys/bus/platform/drivers/lima/*; do
+		[ -d "$jd" ] || continue
+		jn=${jd##*/}
+		case $jn in *[!0-9a-zA-Z._-]*) continue ;; esac
+		jdrv=${jd%/*}
+		jdrv=${jdrv##*/}
+		jl=-
+		for jf in "$jd"/devfreq/*/load; do
+			[ -r "$jf" ] || continue
+			read -r jl <"$jf" 2>/dev/null
+			jl=${jl%%@*}
+			case $jl in '' | *[!0-9]*) jl=- ;; esac
+			break
+		done
+		jm=
+		[ -r "$jd/gpuinfo" ] && read -r jm <"$jd/gpuinfo" 2>/dev/null
+		gpu_thermal
+		printf 'gop-gpu-mali %s %s %s %s %s\n' "$jn" "$jdrv" "$jl" "$v" "$jm"
+	done
 	amd=
 	if command -v rocm-smi >/dev/null 2>&1; then
 		amd=$($gpu_timeout rocm-smi --showuse --showmemuse --showtemp --showmeminfo vram --showproductname --json 2>/dev/null | tr -d '\n\r' | cut -c1-15000)

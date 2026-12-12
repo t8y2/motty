@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"motty/internal/configstore"
+	"motty/internal/highlight"
 	"motty/internal/sshconn"
 
 	"github.com/vivaui/viva/gfx"
@@ -49,20 +50,43 @@ func restoreRemoteLogPaths(paths []remoteLogPath) []remoteLogPath {
 	return restored
 }
 
-func remoteLogCommand(path string) string {
-	// A leading empty line acknowledges that the initial file is readable.
-	// Keep tail as the session process so canceling can signal it directly.
-	file := shellQuote(path)
-	return "{ if [ ! -f " + file + " ]; then " +
-		// `test -f` is also false when a directory above the file cannot be
+// remoteLogGlob reports whether value contains a shell pathname-expansion
+// metacharacter, i.e. the user pointed at a pattern whose newest matching file
+// should be followed rather than one exact file.
+func remoteLogGlob(value string) bool {
+	return strings.ContainsAny(value, `*?[`)
+}
+
+func remoteLogCommand(pattern string) string {
+	// The path may be a shell glob such as /var/log/app-*.log, so a log the
+	// server rotates daily needs no edit: the newest regular file the pattern
+	// matches is followed. An exact path that exists wins first, so a literal
+	// name with glob characters is still read as itself and an ordinary path
+	// keeps its old meaning. The pattern is expanded from a variable with an
+	// empty IFS, so the shell performs pathname expansion without re-reading
+	// the value as code, and a name with spaces stays one literal word. A
+	// leading empty line acknowledges that a file was found; the errors below
+	// stay on stdout (2>&1) so the panel reports them as its status. Keep tail
+	// as the session process so canceling can signal it directly.
+	missing := "Log path is missing or is not a regular file."
+	if remoteLogGlob(pattern) {
+		missing = "No log file matches the pattern."
+	}
+	return "{ pattern=" + shellQuote(pattern) + "; export IFS=; found=; newest=; " +
+		"if [ -f \"$pattern\" ]; then newest=$pattern; found=1; else " +
+		"for f in $pattern; do [ -f \"$f\" ] || continue; found=1; " +
+		"if [ -z \"$newest\" ] || [ \"$f\" -nt \"$newest\" ]; then newest=$f; fi; done; fi; " +
+		"if [ -z \"$found\" ]; then " +
+		// `test -d` is also false when a directory above the pattern cannot be
 		// searched, which a log the account may not read looks like. Walking up
 		// to the first directory that exists separates that from a missing
-		// path, so the two are not reported as the same failure.
-		"dir=" + file + "; while [ ! -d \"$dir\" ] && [ \"$dir\" != / ]; do dir=${dir%/*}; [ -z \"$dir\" ] && dir=/; done; " +
+		// path or a pattern that matches nothing, so the two are not reported
+		// as the same failure.
+		"dir=$pattern; while [ ! -d \"$dir\" ] && [ \"$dir\" != / ]; do dir=${dir%/*}; [ -z \"$dir\" ] && dir=/; done; " +
 		"if [ ! -x \"$dir\" ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
-		"printf '%s\\n' 'Log path is missing or is not a regular file.'; exit 1; fi; " +
-		"if [ ! -r " + file + " ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
-		"printf '\\n'; exec tail -n 200 -F -- " + file + "; } 2>&1"
+		"printf '%s\\n' " + shellQuote(missing) + "; exit 1; fi; " +
+		"if [ ! -r \"$newest\" ]; then printf '%s\\n' 'Permission denied.'; exit 1; fi; " +
+		"printf '\\n'; exec tail -n 200 -F -- \"$newest\"; } 2>&1"
 }
 
 // remoteLogBuffer is owned by one stream. The window sees immutable snapshots
@@ -122,6 +146,13 @@ type remoteLogSnapshot struct {
 	err      error
 }
 
+// clear drops every retained line, so a refusal leaves none of the gateway's
+// own text behind. The caller holds b.mu.
+func (b *remoteLogBuffer) clear() {
+	b.first, b.next, b.bytes, b.prefix = 0, 0, 0, 0
+	clear(b.lines[:])
+}
+
 func (b *remoteLogBuffer) snapshot(s *remoteLogSnapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -159,15 +190,16 @@ type remoteLogView struct {
 	matches            []int
 	matchQuery         string
 	matchRevision      uint64
-	// scroll is the page's area for the output; viewport is its height as of
-	// the last paint, and lastOffset/lastFollow keep the auto-scroll switch in
-	// step with a wheel or a drag. resetScroll asks the next declaration to go
-	// back to the top, as a new search does.
-	scroll      *ui.ScrollState
-	viewport    float32
-	lastOffset  float32
-	lastFollow  bool
-	resetScroll bool
+	// scroll is the page's area for the output, and lastOffset/lastFollow keep
+	// the auto-scroll switch in step with a wheel or a drag. resetScroll asks
+	// the next declaration to reset the position (to the end when following, or
+	// to the top for a paused search). lastRequestedWidth prevents requesting
+	// duplicate corrective frames if declaration and paint widths disagree.
+	scroll             *ui.ScrollState
+	lastOffset         float32
+	lastFollow         bool
+	resetScroll        bool
+	lastRequestedWidth float32
 
 	// The output is read as wrapped rows of the retained lines, one row per
 	// wrapped piece, so a long line is never cut off at the panel's edge.
@@ -185,10 +217,19 @@ type remoteLogView struct {
 	wrapCols     int
 	wrap         []remoteLogLineWrap
 	selection    ui.TextSelection
+	keywordRules *highlight.Set
+	keywordLines []remoteLogKeywords
 	// textOrigin and cellWidth are the text's last painted origin and cell
 	// width; a pointer press is mapped to a byte offset through them.
 	textOrigin gfx.Point
 	cellWidth  float32
+}
+
+// remoteLogKeywords caches a visible logical line's byte colors across paints.
+type remoteLogKeywords struct {
+	line    string
+	marks   []highlight.Color
+	matched bool
 }
 
 // remoteLogRow is one painted row of a line: the line's index in snapshot.lines
@@ -249,6 +290,12 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 	// sudo privilege the tools and the monitor use also reaches a log the
 	// account itself cannot read.
 	runner, notify := commandRunnerFor(session), state.notifyFor(session)
+	// A gateway that only offers an interactive session (such as JumpServer
+	// KoKo) answers an auxiliary command channel with its own menu or refusal
+	// text instead of running the command. It is never asked to prove it can run
+	// one, so it stays "unprobed"; the stream below reads that as a refusal when
+	// the command never reaches the file it should follow.
+	gateway := session.unprobedGateway()
 	go func() {
 		first := true
 		stream := runner.StreamCommand
@@ -278,7 +325,19 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 			return true
 		})
 		buffer.mu.Lock()
-		buffer.done, buffer.err = true, err
+		buffer.done = true
+		// The command prints a leading blank line once it has a file to follow,
+		// so a stream that ends without it never ran the command. On a gateway
+		// that means the server refused command execution and printed its menu
+		// instead; on any server a real refusal is reported the same way. Keep
+		// the gateway's own text out of the log and show the guidance instead.
+		if errors.Is(err, sshconn.ErrCommandRefused) || gateway && !buffer.ready && err == nil {
+			buffer.err = sshconn.ErrCommandRefused
+			buffer.clear()
+			buffer.ready = false
+		} else {
+			buffer.err = err
+		}
 		buffer.revision++
 		buffer.mu.Unlock()
 		if ctx.Err() == nil {

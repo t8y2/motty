@@ -81,11 +81,7 @@ Changed:
   repeat a held key: `SendKeyboard` and `SendUnicode` take a `repeat` argument
   and a repeat press carries `KBD_FLAGS_DOWN` (`0x4000`), the flag FreeRDP and
   mstsc set on a key the server already has down.
-* The heartbeat pauses while output is suppressed and starts a fresh window on
-  resume. A hidden tab tells the server to stop sending picture updates, so the
-  expected silence was being read as a dead link and ended the connection about
-  ten seconds after switching away; the keepalive is skipped meanwhile because
-  a suppressed server must not answer it.
+* Removed the upstream `RefreshRect` heartbeat and 10-second silence timeout (`HeartbeatTimeout` / `ErrHeartbeatTimeout`); idle RDP links rely on transport-level TCP keepalives so silent desktops and gateway portals are not disconnected. `SetOutputSuppressed` asks the server to pause updates while a tab is hidden and requests a full repaint when active again.
 * A 32bpp pointer's alpha channel decides transparency, with the AND mask able
   only to hide a pixel; 32bpp data with no alpha at all still falls back to the
   masks. A server that omits the AND mask entirely (`lengthAndMask = 0`) leaves

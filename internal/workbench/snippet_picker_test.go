@@ -62,16 +62,19 @@ func TestTerminalToolbarSendsASnippetToItsTerminal(t *testing.T) {
 }
 
 func TestSnippetPickerListsEverySnippetTheCatalogKeeps(t *testing.T) {
+	// More than the 512 the page used to stop at: a long list imported from
+	// another tool must not be cut off anywhere.
+	const count = 600
 	state := newTestState(t, testOptions(t))
-	for i := 0; i < maxSnippets; i++ {
+	for i := 0; i < count; i++ {
 		state.snippets.list = append(state.snippets.list, snippet{Name: fmt.Sprintf("cmd %d", i), Command: fmt.Sprintf("echo %d", i)})
 	}
 	state.openSnippetPicker()
-	if got := len(state.commandPalette.visible); got != maxSnippets {
-		t.Fatalf("the picker lists %d snippets, want all %d: a long list imported from another tool must not be cut off", got, maxSnippets)
+	if got := len(state.commandPalette.visible); got != count {
+		t.Fatalf("the picker lists %d snippets, want all %d: a long list imported from another tool must not be cut off", got, count)
 	}
-	last := state.commandPalette.entries[state.commandPalette.visible[maxSnippets-1]]
-	if want := hitSnippetSendList.At(maxSnippets - 1); last.target != want {
+	last := state.commandPalette.entries[state.commandPalette.visible[count-1]]
+	if want := hitSnippetSendList.At(count - 1); last.target != want {
 		t.Fatalf("the last row sends %s, want %s", tree.Text(last.target), tree.Text(want))
 	}
 	state.closeCommandPalette()
@@ -87,7 +90,7 @@ func TestSnippetPickerWithNoSnippetsLeadsToWhereTheyAreAdded(t *testing.T) {
 		t.Fatalf("the empty picker offers %d rows, want the one that leads to the page", len(state.commandPalette.visible))
 	}
 	state.Click(hitCommandPaletteItems.At(0))
-	if state.modal != modalNone || state.activeSection != sectionSnippets {
+	if state.modal != modalNone || state.activeSection != sectionPathCommands {
 		t.Fatalf("modal = %d, section = %d: the row must open the Snippets page", state.modal, state.activeSection)
 	}
 }
@@ -117,7 +120,7 @@ func TestCommandBarSwitchIsClickableChrome(t *testing.T) {
 		t.Fatalf("the visible bar's switch is role=%v checked=%v", hit.Role, hit.Checked)
 	}
 	search, hasSearch := hitByIDSnapshot(view.Snapshot().Hits, hitCommandPaletteSearch)
-	first, hasFirst := hitByIDSnapshot(view.Snapshot().Hits, hitCommandPaletteItems.At(0))
+	first, hasFirst := hitByIDSnapshot(view.Snapshot().Hits, state.commandPalette.rowID(0))
 	if hasSearch && hit.Bounds.Y >= search.Bounds.Y || hasFirst && hit.Bounds.Y >= first.Bounds.Y {
 		t.Fatal("the bar checkbox was not above the search field and the list")
 	}
@@ -179,7 +182,7 @@ func TestPaletteScrollbarDragsAndKeepsTheHoverOffTheRows(t *testing.T) {
 			}
 			last := palette.maxScroll()
 
-			rows := dualHit(t, view, hitCommandPaletteItems.At(0))
+			rows := dualHit(t, view, state.commandPalette.rowID(0))
 			if err := view.Move(rows.X+40, rows.Y+rows.Height/2); err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +215,7 @@ func TestPaletteScrollbarDragsAndKeepsTheHoverOffTheRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Released, the rows answer the pointer again.
-			second := dualHit(t, view, hitCommandPaletteItems.At(int(palette.scroll/commandPaletteRowStep)+3))
+			second := dualHit(t, view, state.commandPalette.rowID(int(palette.scroll/commandPaletteRowStep)+3))
 			if err := view.Move(second.X+40, second.Y+second.Height/2); err != nil {
 				t.Fatal(err)
 			}
@@ -329,7 +332,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 	t.Run("click snippet row", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
 		openViaToolbar(t, state, view)
-		row := dualHit(t, view, hitCommandPaletteItems.At(0))
+		row := dualHit(t, view, state.commandPalette.rowID(0))
 		if err := view.Click(row.X+row.Width/2, row.Y+row.Height/2); err != nil {
 			t.Fatal(err)
 		}

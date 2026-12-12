@@ -106,6 +106,8 @@ func systemBadgeArt(system sshconn.RemoteSystem, dark bool) (badgeArt, bool) {
 		return badgeArt{background: background, glyphs: [maxBadgeGlyphs]badgeGlyph{
 			{icons.Linux, 0.10, foreground}, {icons.LinuxDetail, 0.10, background}, {icons.LinuxAccent, 0.10, gfx.RGB(245, 192, 33)},
 		}, count: 3}, true
+	case sshconn.SystemDevuan:
+		return badgeArt{background: paper, glyphs: [maxBadgeGlyphs]badgeGlyph{{icons.Devuan, 0.16, gfx.RGB(0, 0, 0)}}, count: 1}, true
 	}
 	if badge, ok := distroBadges[system]; ok {
 		// VMware's mark is a monogram two and a half times wider than it is tall,

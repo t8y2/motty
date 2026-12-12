@@ -25,8 +25,9 @@ import (
 // File transfer over the terminal's own stream: ZMODEM (sz and rz) and TRZSZ
 // (tsz and trz). A program on the other end starts it, and the terminal answers.
 // Nothing moves until the user has agreed and chosen where files go or which
-// files to send, and the other end never picks a path: names it sends are
-// reduced to a file name inside the folder the user chose.
+// files to send, except a receive the user chose to answer without asking,
+// which goes to the default download folder. The other end never picks a path:
+// names it sends are reduced to a file name inside the folder the user chose.
 
 // transferHits is the place of the controls this file paints.
 var transferHits = tree.Feature("transfer")
@@ -233,7 +234,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 				// The remote program is reading its standard input, not a shell.
 				session.term.transferHoldsInput = true
 			}
-			state.showNextPrompt()
+			state.offerTransfer(session)
 			// The remote saved the cursor where it wrote the announcement and
 			// uses it again for its final line. Keep that mark without showing
 			// the announcement itself.
@@ -272,7 +273,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 	if state.startArmedRZSZ(session, receiving) {
 		return rx[:index]
 	}
-	state.showNextPrompt()
+	state.offerTransfer(session)
 	return rx[:index]
 }
 
@@ -359,7 +360,23 @@ func (state *State) reportTransfer(session *Session) {
 		if transfer.target != nil {
 			directory = transfer.target.dir
 		}
-		line = fmt.Sprintf(m.TransferReceivedFmt, engine.Progress().Files, directory)
+		files := engine.Progress().Files
+		line = fmt.Sprintf(m.TransferReceivedFmt, files, directory)
+		if target := transfer.target; target != nil && files > 0 {
+			location, open := directory, state.openLocalFolder
+			if files == 1 {
+				switch {
+				case session.rzsz != nil:
+					location, open = session.rzsz.localPath, state.revealTransferPath
+				case target.committed != "":
+					location, open = target.committed, state.revealTransferPath
+				case target.current != nil:
+					location, open = target.current.Name(), state.revealTransferPath
+				}
+			}
+			state.fileNotices.showAction(fileNotice{title: filepath.Base(location), detail: line, kind: components.ToastSuccess,
+				actionLabel: state.messages.Transfers.ShowInFolder, onAction: func() { open(location) }})
+		}
 	case errors.Is(err, zmodem.ErrCancelled):
 		line = m.TransferCancelled
 	default:
@@ -417,8 +434,10 @@ func (state *State) endTransfer(session *Session) {
 		session.lastTransferTrace = tracer.Trace()
 	}
 	session.transfer = fileTransfer{}
-	if transfer.engine != nil && session.term != nil {
-		session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
+	if transfer.engine != nil {
+		if session.term != nil {
+			session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
+		}
 		transfer.engine.Close()
 	}
 	if transfer.target != nil {
@@ -546,6 +565,12 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	state.releaseTransferModal(session)
 	held := transfer.held
 	transfer.held = nil
+	if session.term != nil && session.term.shell != nil {
+		// Repeated start headers that arrived while the file or folder picker
+		// blocked the window thread are still sitting in the shell's buffer.
+		// Drain them before folding so only the newest copy reaches the engine.
+		held = session.term.shell.Drain(held)
+	}
 	fed := held
 	if transfer.protocol != transferTrzsz {
 		fed = newestTransferStart(held, transfer.sending)
@@ -727,22 +752,62 @@ func (state *State) chooseFolderToReceive(session *Session, downloads bool) {
 		session.transfer.dialogError = m.TransferNoDownloads
 		return
 	}
-	if session.transfer.protocol == transferTrzsz {
-		engine, err := trzsz.NewReceive(dir, session.transfer.trigger)
-		if err != nil {
-			session.transfer.dialogError = err.Error()
-			return
-		}
-		session.transfer.saveDir = dir
-		state.closeModal()
-		state.startTransfer(session, trzszEngine{engine})
-		state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return // the offer stays up and shows why it cannot start
+	}
+	state.closeModal()
+	state.startTransfer(session, engine)
+	state.showNextPrompt()
+}
+
+// offerTransfer raises a receive offer's dialog, or answers the offer into the
+// default download folder when the user chose not to be asked.
+func (state *State) offerTransfer(session *Session) {
+	if state.receiveWithoutAsking() && !session.transfer.sending {
+		state.startQuietReceive(session)
+	}
+	state.showNextPrompt()
+}
+
+// receiveWithoutAsking reports whether terminal receives may skip the offer
+// dialog: the user asked for it and a default download folder is set.
+func (state *State) receiveWithoutAsking() bool {
+	return state.terminalReceiveQuiet && state.sftpDownloadDirectory != ""
+}
+
+// startQuietReceive answers a receive offer into the default download folder.
+// A start that cannot happen leaves the reason on the offer, so the dialog that
+// asks instead can say what went wrong.
+func (state *State) startQuietReceive(session *Session) {
+	transfer := &session.transfer
+	dir := filepath.Clean(state.sftpDownloadDirectory)
+	if err := prepareDownloadDirectory(dir); err != nil {
+		transfer.dialogError = fmt.Sprintf(state.messages.Tools.FilesDownloadDirectoryUnavailableFmt, dir)
 		return
 	}
-	session.transfer.target = &folderTarget{dir: dir}
-	state.closeModal()
-	state.startTransfer(session, zmodem.NewReceiver(session.transfer.target))
-	state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return
+	}
+	state.startTransfer(session, engine)
+}
+
+// receiveEngine builds the engine that writes a receive into dir. When it
+// cannot be built, the reason is left on the offer and the dialog asks.
+func (state *State) receiveEngine(session *Session, dir string) zmodem.Engine {
+	transfer := &session.transfer
+	if transfer.protocol == transferTrzsz {
+		engine, err := trzsz.NewReceive(dir, transfer.trigger)
+		if err != nil {
+			transfer.dialogError = err.Error()
+			return nil
+		}
+		transfer.saveDir = dir
+		return trzszEngine{engine}
+	}
+	transfer.target = &folderTarget{dir: dir, overwrite: state.szOverwrite}
+	return zmodem.NewReceiver(transfer.target)
 }
 
 // pickFilesToSend opens the file picker for an upload offer. Cancelling it
@@ -884,10 +949,12 @@ func prepareDownloadDirectory(directory string) error {
 	return nil
 }
 
-// folderTarget writes received files into one folder, never over a file that is
-// already there.
+// folderTarget writes received files into one folder. By default, a name
+// collision creates a numbered copy.
 type folderTarget struct {
-	dir string
+	dir       string
+	overwrite bool
+	committed string // last file published by an overwrite-mode receive
 	// exact, when set, is the one name the file is written under, replacing a
 	// file of that name: the user chose it in a save dialog.
 	exact   string
@@ -897,6 +964,9 @@ type folderTarget struct {
 }
 
 func (target *folderTarget) Open(info zmodem.FileInfo) (io.WriteCloser, error) {
+	if target.overwrite {
+		return target.stageSZFile(info)
+	}
 	target.finish()
 	if target.exact != "" {
 		path := filepath.Join(target.dir, target.exact)
@@ -980,7 +1050,7 @@ func (target *folderTarget) close() {
 
 // declareFileTransferDialog declares the offer. A running transfer is the corner
 // card, so this dialog only asks where the files go or which files to send.
-func (state *State) declareFileTransferDialog(c ui.C) {
+func (state *State) declareFileTransferDialog() {
 	session, ok := state.sessionByIDPointer(state.modalSession)
 	if !ok || session.transfer.phase != transferOffered {
 		return
@@ -993,10 +1063,10 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 	}
 	// The offer has room for an error line under the question.
 	bodyHeight := withError(0, transfer.dialogError)
-	canvas := c.Canvas()
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(canvas, *c.Theme(), viewport, 540, description, bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	canvas := ui.Canvas()
+	viewport := dialogViewport()
+	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, 540, description, bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitTransferDismiss, CloseID: hitTransferClose, InitialFocusID: hitTransferDecline,
 	})
@@ -1004,9 +1074,9 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 		if transfer.dialogError == "" {
 			return
 		}
-		ui.Column(c).Fill().Children(func() {
-			ui.TextSelectionArea(c, &transfer.dialogErrorSelection).Children(func() {
-				ui.Text(c, transfer.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(20).MarginSides(8, 0, 0, 0)
+		ui.Column().Fill().Children(func() {
+			ui.TextSelectionArea(&transfer.dialogErrorSelection).Children(func() {
+				ui.Text(transfer.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(20).MarginSides(8, 0, 0, 0)
 			})
 		})
 	})
@@ -1019,13 +1089,13 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 			if transfer.protocol == transferTrzsz && transfer.trigger.Directory() {
 				label = m.TransferChooseFolder
 			}
-			state.dialogActionFooter(c, decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
+			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
 		case saveFolder != "":
-			state.dialogActionFooter(c, decline,
+			state.dialogActionFooter(decline,
 				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitTransferDownloads, Label: fmt.Sprintf(m.TransferToFolderFmt, elideMiddleRunes(downloadFolderLabel(saveFolder), 24))})
 		default:
-			state.dialogActionFooter(c, decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
+			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
 		}
 	})
 }
@@ -1034,7 +1104,7 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 // in the page. Each sits in a corner and does not take the window: clicking
 // elsewhere leaves the transfer going, and only its cancel button stops it.
 // A remote desktop saving the files its user copied is such a transfer too.
-func (state *State) declareTransferProgressCards(c ui.C) {
+func (state *State) declareTransferProgressCards() {
 	running := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -1050,17 +1120,17 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	}
 	// Bytes move on the transfer's own goroutine. This clock only refreshes
 	// the elapsed label, which changes once a second.
-	c.Canvas().RequestFrameIn(time.Second)
+	ui.Canvas().RequestFrameIn(time.Second)
 	slot := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		switch {
 		case session.transfer.phase == transferRunning:
-			state.declareOneTransferCard(c, session, slot)
+			state.declareOneTransferCard(session, slot)
 		case session.desk.receivingFiles():
-			state.declareDesktopReceiveCard(c, session, slot)
+			state.declareDesktopReceiveCard(session, slot)
 		case session.desk.pendingRemoteFiles():
-			state.declareDesktopPendingCard(c, session, slot)
+			state.declareDesktopPendingCard(session, slot)
 		default:
 			continue
 		}
@@ -1068,7 +1138,7 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	}
 }
 
-func (state *State) declareOneTransferCard(c ui.C, session *Session, slot int) {
+func (state *State) declareOneTransferCard(session *Session, slot int) {
 	transfer := &session.transfer
 	m := state.messages.Tools
 	title := m.TransferReceiveTitle
@@ -1076,7 +1146,7 @@ func (state *State) declareOneTransferCard(c ui.C, session *Session, slot int) {
 		title = m.TransferSendTitle
 	}
 	progress := transfer.progress
-	state.declareProgressCard(c, slot, progressCard{
+	state.declareProgressCard(slot, progressCard{
 		title: title, address: session.Address, name: progress.Name,
 		line: transfer.text.format(progress.Done, progress.Size), fraction: progressFraction(progress.Done, progress.Size),
 		cancel: hitTransferCancelFor.At(int(session.ID)),
@@ -1118,7 +1188,7 @@ func (text *transferText) format(done, size int64) string {
 
 // declareProgressCard declares one floating card, slot cards up from the
 // window's bottom right corner.
-func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
+func (state *State) declareProgressCard(slot int, spec progressCard) {
 	viewport := state.windowRect()
 	const (
 		cardWidth  = float32(360)
@@ -1146,27 +1216,27 @@ func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
 	}
 	const pad, gap = float32(12), float32(6)
 	cancel := state.messages.Cancel
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.Band(transferProgressLayer), Bounds: card}).
+	ui.Overlay(ui.OverlaySpec{Band: ui.Band(transferProgressLayer), Bounds: card}).
 		Pad(pad).Gap(gap).Radius(radius.popup).Border(1, pal.line).Background(pal.surface).Shadow(gfx.ShadowMD).
 		HitWith(hitTransferProgress, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true}).
 		Children(func() {
-			ui.Text(c, spec.title).Height(20).LineHeight(20).FillWidth().Ellipsis().
+			ui.Text(spec.title).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text)
 			if spec.address != "" {
-				ui.Text(c, spec.address).Height(18).LineHeight(18).FillWidth().Ellipsis().
+				ui.Text(spec.address).Height(18).LineHeight(18).FillWidth().Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
 			}
-			ui.Text(c, name).Height(20).LineHeight(20).FillWidth().Ellipsis().
+			ui.Text(name).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			if spec.acceptLabel == "" {
-				ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+				ui.Progress(spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
 			}
-			ui.Row(c).Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, spec.line).Grow(1).Ellipsis().
+			ui.Row().Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(spec.line).Grow(1).Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
-				ui.Button(c, cancel).Small().Secondary().Hit(spec.cancel, cancel)
+				ui.Button(cancel).Small().Secondary().Hit(spec.cancel, cancel)
 				if spec.acceptLabel != "" {
-					ui.Button(c, spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
+					ui.Button(spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
 				}
 			})
 		})

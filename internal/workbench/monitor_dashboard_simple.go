@@ -11,20 +11,33 @@ import (
 // paintDashboardSimpleHead paints the simple view's column headings. It is part
 // of the scrolled content, at the same place the hand-painted table put it.
 func (s *State) paintDashboardSimpleHead(c *gfx.Canvas, b gfx.Rect) {
+	d := &s.dashboard
+	d.simpleHead = b
 	c.Fill(b, s.pal.surfaceSoft)
-	tabs, data := dashboardSimpleColumns(b)
+	tabs, data := dashboardSimpleColumns(b, s.dashboardSimpleHostColumn(b))
 	for _, cell := range []struct {
 		x, w  float32
 		label string
 	}{{b.X + 8, tabs - b.X - 16, s.messages.Dashboard.Host}, {tabs, 48, s.messages.Dashboard.View}, {data, b.X + b.Width - data - 8, s.messages.Dashboard.Metrics}} {
 		monitorLabel(c, cell.label, gfx.Rect{X: cell.x, Y: b.Y, Width: cell.w, Height: b.Height}, 12, s.pal.muted, gfx.WeightMedium)
 	}
+	// The divider between the name and the view strip is the host column's
+	// drag handle. Its line stays quiet until the pointer reaches it.
+	line := gfx.Rect{X: tabs - dashboardSimpleDividerInset, Y: b.Y, Width: 1, Height: b.Height}
+	color := s.pal.line
+	if d.simpleDragging || c.Hovered() == hitDashboardSimpleDivider {
+		color = s.pal.accent
+	}
+	c.Fill(line, color)
+	c.HitWithOptions(hitDashboardSimpleDivider,
+		gfx.Rect{X: line.X - 4, Y: b.Y, Width: 9, Height: b.Height}, s.messages.Dashboard.ResizeColumn,
+		gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true})
 }
 
 // The second column belongs to each host. Mixed views can share one compact
 // list without changing another host's selection or its collection lifetime.
 func (s *State) paintDashboardSimpleRow(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) {
-	tabs, data := dashboardSimpleColumns(b)
+	tabs, data := dashboardSimpleColumns(b, s.dashboardSimpleHostColumn(b))
 	s.paintDashboardIdentity(c, h, gfx.Rect{X: b.X + 8, Y: b.Y + 17, Width: tabs - b.X - 20, Height: 55})
 	s.paintDashboardProblem(c, p, h, r, gfx.Rect{X: b.X + 54, Y: b.Y + 75, Width: tabs - b.X - 64, Height: 18})
 	metrics := gfx.Rect{X: data, Y: b.Y, Width: b.X + b.Width - data - 48, Height: b.Height}
@@ -48,6 +61,14 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 		if r.snapshot.Sample.MemoryTotalBytes > 0 {
 			values[1] = 100 * float64(r.snapshot.Sample.MemoryUsedBytes) / float64(r.snapshot.Sample.MemoryTotalBytes)
 		}
+	}
+	coreCount := r.snapshot.Details.CPUCount
+	if coreCount == 0 && r.snapshot.HasSample {
+		coreCount = len(r.snapshot.Sample.Cores)
+	}
+	if !r.snapshot.Details.LoadUnavailable && r.snapshot.Details.CPUCount > 0 {
+		load := r.snapshot.Details.Load
+		notes[0] = fmt.Sprintf(s.messages.Monitor.LoadFmt, load[0], load[1], load[2])
 	}
 	if len(r.disks) > 0 && !r.snapshot.DetailsFailed {
 		disk := r.disks[0]
@@ -88,14 +109,29 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
 			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
 		} else {
-			offset := float32(0)
+			mountLabel := ""
 			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				monitorLabel(c, r.disks[0].Path+" · "+fmt.Sprintf(m.MountCount, len(r.disks)), gfx.Rect{X: x, Y: b.Y + 26, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
-				offset = 14
+				mountLabel = r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
 			}
-			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29 + offset, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
-			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61 + offset, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
-			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72 + offset, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
+			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
+			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
+			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
+			if metric == 0 {
+				coreCount := r.snapshot.Details.CPUCount
+				if coreCount == 0 {
+					coreCount = len(r.snapshot.Sample.Cores)
+				}
+				if coreCount > 0 {
+					coreText := fmt.Sprintf(s.messages.Monitor.CPUCountFmt, coreCount)
+					if phys := r.snapshot.Details.CPUPhysicalCount; phys > 0 && phys < coreCount {
+						coreText = fmt.Sprintf(s.messages.Monitor.CPUPhysicalCountFmt, phys) + " · " + fmt.Sprintf(s.messages.Monitor.CPUCountFmt, coreCount)
+					}
+					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+				}
+			}
+			if mountLabel != "" {
+				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+			}
 		}
 	}
 }

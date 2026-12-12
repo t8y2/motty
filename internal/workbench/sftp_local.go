@@ -293,6 +293,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			continue
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
+		entry.CreatedTime = localCreationTime(dir, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -307,25 +308,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		entries = append(entries, entry)
 		hidden = append(hidden, localFileHidden(item.Name(), info))
 	}
-	// Sort indices by a name folded once: lowering both names in every
-	// comparison allocated a string pair per comparison, which a large folder
-	// pays hundreds of thousands of times.
-	folded := make([]string, len(entries))
-	order := make([]int, len(entries))
-	for index := range entries {
-		folded[index] = strings.ToLower(entries[index].Name)
-		order[index] = index
-	}
-	slices.SortFunc(order, func(left, right int) int {
-		a, b := entries[left], entries[right]
-		if a.IsDir() != b.IsDir() {
-			if a.IsDir() {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(folded[left], folded[right])
-	})
+	order := sftpclient.SortOrder(entries)
 	sorted := make([]sftpclient.Entry, len(entries))
 	sortedHidden := make([]bool, len(entries))
 	for index, source := range order {
@@ -481,6 +464,13 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy {
 			state.openSFTPDialog(view, sftpDialogDelete)
 		}
+	case id == hitSFTPCompress:
+		// The press belongs to the local side whatever its state: falling
+		// through would open the dialog from the server's handler, over a local
+		// delete or a pack already running.
+		if !view.localBusy && !view.extracting {
+			state.openSFTPCompressDialog(view)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -573,9 +563,13 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	if remoteDir == "" {
 		return
 	}
+	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir)
+		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 }
 
 // downloadHere fetches the selected server items into the local folder on show
@@ -666,8 +660,12 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 	if err := os.Rename(source, target); err != nil {
 		return fail(state.localFileError(err))
 	}
-	view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
-	state.listLocal(view, edit.directory)
+	if edit.keepSelection {
+		state.refreshLocalDirectory(view)
+	} else {
+		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
+		state.listLocal(view, edit.directory)
+	}
 	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
 	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
 	return true

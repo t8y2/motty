@@ -46,11 +46,14 @@ func (draft *workspaceDraft) commandField(id string) *ui.Field {
 	return field
 }
 
-func (state *State) workspaceDraftCommands() (map[string]WorkspaceCommand, bool) {
+func (state *State) workspaceDraftCommands() ([]WorkspaceCommand, bool) {
 	draft := &state.workspaceDraft
-	var commands map[string]WorkspaceCommand
-	for id, editor := range draft.commandEditors {
-		if !draft.selected[id] || id == workspaceLocalTerminalRef {
+	keys := state.workspaceDraftOrderedKeys()
+	var commands []WorkspaceCommand
+	for index, key := range keys {
+		editor := draft.commandEditors[key]
+		id := draft.hostID(key)
+		if editor == nil || id == workspaceLocalTerminalRef {
 			continue
 		}
 		if host, found := state.workspaceHostByID(id); found && !workspaceCommandHost(host) {
@@ -62,9 +65,9 @@ func (state *State) workspaceDraftCommands() (map[string]WorkspaceCommand, bool)
 		}
 		if command != "" {
 			if commands == nil {
-				commands = make(map[string]WorkspaceCommand)
+				commands = make([]WorkspaceCommand, len(keys))
 			}
-			commands[id] = WorkspaceCommand{Command: command}
+			commands[index] = WorkspaceCommand{Command: command}
 		}
 	}
 	return commands, true
@@ -95,17 +98,17 @@ func (state *State) workspaceCommandNoticeInWorkspace(session *Session) bool {
 
 // declareWorkspaceCommandNotice declares the pending login command's strip in
 // the terminal pane: its words and the two page buttons that run or drop it.
-func (state *State) declareWorkspaceCommandNotice(c ui.C, session *Session) {
+func (state *State) declareWorkspaceCommandNotice(session *Session) {
 	if !workspaceCommandPending(session) {
 		return
 	}
 	m := state.messages
-	ui.Row(c).Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.pal.surface).
+	ui.Row().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.pal.surface).
 		PadSides(8, 4, 5, 4).Gap(6).Items(ui.Center).Children(func() {
-		ui.Text(c, m.WorkspaceCommandPending).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
-		ui.Button(c, m.WorkspaceCommandRun).XSmall().Outline().
+		ui.Text(m.WorkspaceCommandPending).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
+		ui.Button(m.WorkspaceCommandRun).XSmall().Outline().
 			Hit(hitWorkspaceCommandRun.At(int(session.ID)), m.WorkspaceCommandRun)
-		ui.Button(c, m.WorkspaceCommandCancel).XSmall().Secondary().
+		ui.Button(m.WorkspaceCommandCancel).XSmall().Secondary().
 			Hit(hitWorkspaceCommandCancel.At(int(session.ID)), m.WorkspaceCommandCancel)
 	})
 }
@@ -132,7 +135,7 @@ func (state *State) clickWorkspaceCommand(id gfx.ID) bool {
 			t.takeOutput()
 		}
 		if session.term == t && t.folderToken == token && workspaceCommandPending(session) {
-			state.sendInitializationCommand(t)
+			state.sendInitializationCommand(session)
 		}
 	}
 	state.fitTerminals()

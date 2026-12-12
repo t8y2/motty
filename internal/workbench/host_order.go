@@ -134,6 +134,7 @@ func (state *State) clickHostOrder(id gfx.ID) bool {
 	}
 	state.hostOrderMenu = !state.hostOrderMenu
 	state.hostPrivacy.menu = false
+	state.hostFieldsMenu = false
 	state.hostMenu.open, state.groupActions.open = false, false
 	state.hostFilterMenu, state.hostGroupMenu, state.importMenu = false, false, false
 	state.chipMenu.open = false
@@ -142,7 +143,7 @@ func (state *State) clickHostOrder(id gfx.ID) bool {
 
 // declareHostOrderMenu declares the display-order menu under the trigger the
 // page declared: the three orders, the current one chosen.
-func (state *State) declareHostOrderMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareHostOrderMenu(anchor ui.Box) {
 	if !state.hostOrderMenu {
 		return
 	}
@@ -151,8 +152,8 @@ func (state *State) declareHostOrderMenu(c ui.C, anchor ui.Box) {
 		return
 	}
 	messages := state.messages.HostCatalog
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &state.hostOrderMenu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &state.hostOrderMenu, func(menu *ui.MenuItems) {
 		menu.RowHeight(contextMenuRow)
 		for _, option := range [...]struct {
 			label string
@@ -163,7 +164,7 @@ func (state *State) declareHostOrderMenu(c ui.C, anchor ui.Box) {
 			{messages.IP, hostOrderIP},
 		} {
 			if menu.Item(option.label).Chosen(state.hostOrder == option.mode).Clicked() {
-				c.After(func() { state.setHostOrder(option.mode) })
+				ui.After(func() { state.setHostOrder(option.mode) })
 			}
 		}
 	})

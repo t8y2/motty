@@ -10,6 +10,8 @@ import (
 	"path"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/pkg/sftp"
 )
 
 const MaxEditFileBytes = 1 << 20
@@ -38,6 +40,11 @@ var (
 	ErrUnsupportedEncoding  = errors.New("sftp: remote file is not UTF-8 text")
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
 )
+
+// errEditOwnerUnpreserved marks a save that cannot give the replacement the
+// original file's owner. The caller then writes in place, which keeps the
+// original inode instead of replacing it with one owned by the session account.
+var errEditOwnerUnpreserved = errors.New("sftp: cannot preserve the file owner")
 
 var utf8ByteOrderMark = []byte{0xef, 0xbb, 0xbf}
 
@@ -74,16 +81,18 @@ func (worker *Worker) saveText(client Remote, remotePath, value string, revision
 
 // replaceDocumentBytes saves content over a remote file the user opened at
 // revision. It replaces the file atomically through a sibling temporary file,
-// which needs write access to the directory. Where the directory refuses
-// that but the file itself is writable (a root-owned /etc/app with a
-// group-writable config), it writes the file in place instead, as vim does
-// under backupcopy=auto. In-place writing also keeps owner, ACLs and hard
-// links, at the cost of atomicity.
+// which needs write access to the directory, and gives that file the original
+// owner and mode before the rename so the save does not hand the file to the
+// account the session runs as. Where the directory refuses that but the file
+// itself is writable (a root-owned /etc/app with a group-writable config), or
+// the server refuses the owner change, it writes the file in place instead, as
+// vim does under backupcopy=auto. In-place writing also keeps the original
+// inode, ACLs and hard links, at the cost of atomicity.
 func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, content []byte, revision Revision, limit int, generation uint64) error {
 	advanced, ok := client.(transferRemote)
 	if !ok {
-		if IsSCP(client) {
-			return ErrSCPNoEdit
+		if scp, ok := client.(*scpRemote); ok {
+			return worker.replaceSCPDocument(scp, remotePath, content, revision, limit, generation)
 		}
 		return fmt.Errorf("sftp: atomic remote file replacement is not supported")
 	}
@@ -98,12 +107,13 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 		return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
 	}
 	err = worker.replaceDocumentAtomically(client, advanced, remotePath, content, revision, limit, info, generation)
-	if !errors.Is(err, os.ErrPermission) {
+	if !errors.Is(err, errEditOwnerUnpreserved) && !errors.Is(err, os.ErrPermission) {
 		return err
 	}
-	// Nothing was changed: the temporary file could not be created, or could not
-	// be moved over the original, and a leftover is removed. Try the file itself;
-	// if that is refused too the permission error is the real answer.
+	// Nothing was changed: the temporary file could not be created or given the
+	// original owner, or could not be moved over the original, and a leftover is
+	// removed. Try the file itself; if that is refused too the permission error is
+	// the real answer.
 	return worker.replaceDocumentInPlace(client, advanced, remotePath, content, revision, limit, generation)
 }
 
@@ -135,7 +145,9 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 		if !closed {
 			err = errors.Join(err, temporary.Close())
 		}
-		if !committed {
+		// A replacement that left the original only under its aside name keeps
+		// the new content too: removing it would leave neither at the path.
+		if !committed && !errors.Is(err, errDocumentStagedKept) {
 			_ = advanced.Remove(target)
 		}
 	}()
@@ -148,19 +160,16 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 	if _, err = worker.copy(temporary, bytes.NewReader(content), generation, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	if err = temporary.Sync(); err != nil && !isUnsupportedSFTP(err) {
-		return err
-	}
+	// Close and rename publish the new bytes; the save does not ask the server
+	// to fsync. fsync@openssh.com is optional and a gateway can advertise it
+	// without answering, which would stall this worker with no request to
+	// cancel, as it did for uploads.
 	if err = temporary.Close(); err != nil {
 		return err
 	}
 	closed = true
-	if privileged, ok := client.(interface {
-		preserveEditOwner(string, os.FileInfo) error
-	}); ok {
-		if err = privileged.preserveEditOwner(target, original); err != nil {
-			return err
-		}
+	if err = preserveDocumentOwner(client, advanced, target, original); err != nil {
+		return err
 	}
 	if err = advanced.Chmod(target, original.Mode().Perm()); err != nil {
 		return err
@@ -171,11 +180,113 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 	if worker.canceled(generation) {
 		return ErrCanceled
 	}
-	if err = commitRemote(advanced, target, remotePath, true); err != nil {
+	if err = commitDocument(advanced, target, remotePath); err != nil {
 		return err
 	}
 	committed = true
 	return nil
+}
+
+// commitDocument moves a saved document's staged copy over the original. A
+// server that replaces in one step (posix-rename) and refuses is the answer:
+// moving the original aside to try again with plain renames would only put the
+// user's file at risk, since a refused move back leaves it under another name.
+// The aside renames are for servers that cannot replace in one step at all,
+// which includes one that advertises posix-rename but answers that it does not
+// support it: that answer means it touched neither file.
+func commitDocument(client transferRemote, staged, final string) error {
+	if supportsPosixRename(client) {
+		err := client.PosixRename(staged, final)
+		if !isUnsupportedSFTP(err) {
+			return err
+		}
+		return replaceDocumentAside(client, staged, final, err)
+	}
+	return replaceDocumentAside(client, staged, final, nil)
+}
+
+// errDocumentStagedKept marks a save that moved the original aside and could
+// neither put the new content in its place nor move the original back. Both
+// files are kept, and the error names them.
+var errDocumentStagedKept = errors.New("sftp: the saved content is kept")
+
+// replaceDocumentAside replaces final with staged by moving final aside first,
+// for a server that cannot replace in one step. Unlike an upload's replacement
+// it never creates final: an original that is gone was deleted since the
+// revision check, which is a change the save must report, not cover up.
+//
+// A failure that leaves both files where they were keeps its cause, so a
+// refused rename can still fall back to writing the file in place. One that
+// leaves the original only under its aside name does not wrap the cause: there
+// is no file at final to write in place, and the error names where it is.
+func replaceDocumentAside(client transferRemote, staged, final string, atomicErr error) error {
+	aside := remoteAsideName(final)
+	if err := client.Rename(final, aside); err != nil {
+		if IsPathNotFound(err) {
+			return fmt.Errorf("%w: %s", ErrRemoteChanged, final)
+		}
+		return errors.Join(atomicErr, fmt.Errorf("sftp: move existing file aside: %w", err))
+	}
+	if err := client.Rename(staged, final); err != nil {
+		if restoreErr := client.Rename(aside, final); restoreErr != nil {
+			cause := err.Error()
+			if atomicErr != nil {
+				cause = atomicErr.Error() + "; then " + cause
+			}
+			return fmt.Errorf("sftp: replace %s: %s; the previous file is kept as %s: %v; %w as %s", final, cause, aside, restoreErr, errDocumentStagedKept, staged)
+		}
+		return errors.Join(atomicErr, err)
+	}
+	// The new file is in place. A sibling the server will not delete is only
+	// clutter; the save itself succeeded.
+	_ = client.Remove(aside)
+	return nil
+}
+
+// preserveDocumentOwner gives the staged replacement the original file's owner
+// and group before the rename publishes it. A save replaces the inode, so
+// without this the file would end up owned by the account the session runs as.
+// A server that does not report ownership has no claim the save could break;
+// one that refuses the change (not root, or a group the account may not use) is
+// reported, so the caller writes in place and keeps the original inode.
+func preserveDocumentOwner(client Remote, advanced transferRemote, staged string, original os.FileInfo) error {
+	wanted, ok := documentOwner(original)
+	if !ok {
+		return nil
+	}
+	stagedInfo, exists, err := remoteLstat(advanced, staged)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("sftp: staged file disappeared: %s", staged)
+	}
+	current, ok := documentOwner(stagedInfo)
+	if !ok {
+		return nil
+	}
+	if current.UID == wanted.UID && current.GID == wanted.GID {
+		return nil
+	}
+	changer, ok := client.(interface {
+		Chown(string, uint32, uint32) error
+	})
+	if !ok {
+		return fmt.Errorf("%w: the server cannot change ownership", errEditOwnerUnpreserved)
+	}
+	if err := changer.Chown(staged, wanted.UID, wanted.GID); err != nil {
+		return fmt.Errorf("%w: %w", errEditOwnerUnpreserved, err)
+	}
+	return nil
+}
+
+// documentOwner returns the numeric owner the server reported, if it did.
+func documentOwner(info os.FileInfo) (*sftp.FileStat, bool) {
+	stat, ok := info.Sys().(*sftp.FileStat)
+	if !ok || stat == nil {
+		return nil, false
+	}
+	return stat, true
 }
 
 // replaceDocumentInPlace truncates and rewrites the file itself. The revision is
@@ -194,9 +305,6 @@ func (worker *Worker) replaceDocumentInPlace(client Remote, advanced transferRem
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	if _, err = worker.copy(file, bytes.NewReader(content), generation, 0, 0, 0, 0); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil && !isUnsupportedSFTP(err) {
 		return err
 	}
 	return nil

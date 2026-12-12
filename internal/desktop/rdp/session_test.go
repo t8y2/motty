@@ -69,6 +69,27 @@ func TestQualityOptionsReachTheRDPClient(t *testing.T) {
 	}
 }
 
+func TestSecurityOptionsReachTheRDPClient(t *testing.T) {
+	apply := func(opts desktop.Options) *rdpcore.Options {
+		config := rdpcore.DefaultOptions()
+		applySecurity(config, opts)
+		return config
+	}
+	config := apply(desktop.Options{})
+	if config.Security != rdpcore.SecurityNegotiate || config.LegacyTLS || config.RawNTLM {
+		t.Errorf("default: security %d, legacy TLS %v, raw NTLM %v", config.Security, config.LegacyTLS, config.RawNTLM)
+	}
+	if config := apply(desktop.Options{TLSOnly: true}); config.Security != rdpcore.SecurityTLSOnly {
+		t.Errorf("TLS only: security %d", config.Security)
+	}
+	if config := apply(desktop.Options{StandardSecurity: true}); config.Security != rdpcore.SecurityStandard {
+		t.Errorf("standard security: security %d", config.Security)
+	}
+	if config := apply(desktop.Options{LegacyTLS: true, RawNTLM: true}); !config.LegacyTLS || !config.RawNTLM {
+		t.Errorf("compatibility switches: legacy TLS %v, raw NTLM %v", config.LegacyTLS, config.RawNTLM)
+	}
+}
+
 func TestAudioOptionsReachTheRDPClient(t *testing.T) {
 	config := rdpcore.DefaultOptions()
 	applyAudio(config, desktop.Options{})
@@ -80,5 +101,27 @@ func TestAudioOptionsReachTheRDPClient(t *testing.T) {
 	applyAudio(config, desktop.Options{Audio: true, Microphone: true})
 	if config.Sound == nil || config.AudioInput == nil {
 		t.Fatalf("enabled audio options missing callbacks: Sound=%v AudioInput=%v", config.Sound != nil, config.AudioInput != nil)
+	}
+}
+
+func TestMarkDirtyKeepsOnlyUncoveredRects(t *testing.T) {
+	session := &Session{}
+	full := desktop.Rect{Width: 100, Height: 100}
+	for range 20 {
+		session.markDirty(0, 0, 100, 100)
+	}
+	if len(session.dirty) != 1 || session.dirty[0] != full {
+		t.Fatalf("repeated full updates = %v, want one", session.dirty)
+	}
+	session.markDirty(10, 10, 5, 5)
+	if len(session.dirty) != 1 {
+		t.Fatalf("a covered rect was kept: %v", session.dirty)
+	}
+	session = &Session{}
+	session.markDirty(10, 10, 5, 5)
+	session.markDirty(30, 30, 5, 5)
+	session.markDirty(0, 0, 100, 100)
+	if len(session.dirty) != 1 || session.dirty[0] != full {
+		t.Fatalf("covering rect left %v", session.dirty)
 	}
 }

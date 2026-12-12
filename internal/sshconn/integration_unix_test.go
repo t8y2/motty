@@ -19,6 +19,19 @@ import (
 	"motty/internal/term"
 )
 
+// closeAndWait closes a test's shell and waits for it to end. Close only hangs
+// the shell up; Bash then writes its history into the test's HOME on the way
+// out, and a temporary HOME removed before that is "directory not empty". The
+// cleanup that calls this is registered after t.TempDir, so it runs first.
+func closeAndWait(t *testing.T, shell *localshell.Shell) {
+	shell.Close()
+	select {
+	case <-shell.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the shell did not end after Close")
+	}
+}
+
 func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 	for _, name := range []string{"bash", "zsh"} {
 		t.Run(name, func(t *testing.T) {
@@ -63,8 +76,13 @@ func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 				}
 				server.command = func(command string, channel ssh.Channel) {
 					defer channel.Close()
-					if command == shellProbe {
-						io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\nmotty-shell:\n")
+					switch command {
+					case shellProbe:
+						io.WriteString(channel, "motty-shell:\n")
+						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						return
+					case shellIntegrationProbe:
+						io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\n")
 						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 						return
 					}
@@ -137,6 +155,213 @@ func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 	}
 }
 
+// A server that permits only the interactive shell refuses the command session
+// the uploaded integration needs, as a bastion that restricts exec does. The
+// pty-only line still reports the folder: it installs OSC 7 without a second
+// channel and clears the hidden line on the first prompt. Bash and Zsh both
+// parse its shell branch.
+func TestPtyDirectoryIntegrationReportsFolder(t *testing.T) {
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			program, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s unavailable", name)
+			}
+			h := integrationPTYServer(t, name, program)
+			w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24})
+			// Type at the shell's own prompt, as the injection waits for quiet.
+			prompt := "$ "
+			if name == "zsh" {
+				prompt = "% "
+			}
+			w.until("the shell prompt", func(out string) bool { return strings.Contains(out, prompt) })
+			// Let the startup output settle, as the injection's quiet wait does,
+			// so the line is typed into an idle prompt rather than a redraw.
+			time.Sleep(200 * time.Millisecond)
+			token := "pty-dir-token"
+			line, ok := h.conn.PtyShellIntegration(token, "")
+			if !ok || line == "" {
+				t.Fatalf("PtyShellIntegration = (%q, %v), want a pty line", line, ok)
+			}
+			w.shell.Write([]byte(line))
+			screen := term.New(80, 24, 0)
+			consumed, output := 0, ""
+			parse := func(out string) {
+				screen.Write([]byte(out[consumed:]))
+				consumed = len(out)
+			}
+			wait := func(what string, done func() bool) {
+				t.Helper()
+				w.until(what, func(out string) bool { output = out; parse(out); return done() })
+			}
+			wait("pty integration first prompt", func() bool {
+				if !strings.Contains(output, "motty-ready;"+token) {
+					return false
+				}
+				_, reported := screen.WorkingDirectory()
+				return reported
+			})
+			// The first prompt clears the line the hidden activation occupied,
+			// in the prompt's own write (issue #960).
+			wait("pty first-prompt clear", func() bool { return strings.Contains(output, "\r\x1b[2K") })
+			target := filepath.Join(t.TempDir(), "ssh dir%#")
+			if err := os.MkdirAll(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			w.shell.Write([]byte("cd -- " + shellQuote(target) + "\r"))
+			wait("pty folder report", func() bool {
+				cwd, reported := screen.WorkingDirectory()
+				return reported && cwd.Path == target
+			})
+			w.shell.Write([]byte("exit\r"))
+			w.waitDone()
+		})
+	}
+}
+
+// The pty line refuses an invalid token, enters a start directory the way the
+// uploaded file does, and carries the echo tag and ready marker the injection
+// machinery binds to its shell.
+func TestPtyDirectoryIntegrationShapesLine(t *testing.T) {
+	if line := PtyDirectoryIntegration("bad token", ""); line != "" {
+		t.Fatalf("invalid token produced %q, want empty", line)
+	}
+	line := PtyDirectoryIntegration("tok", "/srv/work dir")
+	if !strings.Contains(line, "cd -- '/srv/work dir' 2>/dev/null; ") {
+		t.Fatalf("the start directory is not entered: %q", line)
+	}
+	if !strings.Contains(line, "motty-ready;tok") {
+		t.Fatalf("the ready marker is missing: %q", line)
+	}
+	if !strings.HasPrefix(line, " : motty-tok; ") {
+		t.Fatalf("the echo tag does not start the line: %q", line)
+	}
+}
+
+// The pty-only hook is a Bash/Zsh script. A Windows host's pty runs PowerShell
+// or cmd.exe, neither of which can parse it: typing it there prints the raw
+// script and a parse error and leaves the prompt broken (issue #2882). The pty
+// fallback is therefore never offered to a Windows host, which runs
+// unintegrated when its shell probe cannot answer. A recognized Unix server
+// still gets the hook, so a bastion that permits only the interactive shell
+// keeps its folder following (issue #2752), including OsmSSH proxies (issue
+// #2844).
+func TestPtyShellIntegrationDeclinesAWindowsHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, banner string
+		wantLine     bool
+	}{
+		{"Win32-OpenSSH", "SSH-2.0-OpenSSH_for_Windows_9.6", false},
+		{"a Unix OpenSSH server", "SSH-2.0-OpenSSH_9.6", true},
+		{"an OsmSSH bastion proxy", "SSH-2.0-OsmSSH", true},
+		{"an unrecognized gateway", "SSH-2.0-JumpServer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(server *testServer) {
+				server.password = "secret"
+				server.version = tc.banner
+			})
+			h := connect(t, server)
+			if system := h.conn.Status().System; tc.wantLine && system == SystemWindows {
+				t.Fatalf("the Unix server was classified as Windows: %v", system)
+			}
+			line, ok := h.conn.PtyShellIntegration("win-token", "/C:/Users/me")
+			if tc.wantLine && (!ok || line == "") {
+				t.Fatalf("a Unix host was refused the pty hook: (%q, %v)", line, ok)
+			}
+			if !tc.wantLine && (ok || line != "") {
+				t.Fatalf("a non-POSIX host was offered the POSIX pty hook: %q", line)
+			}
+		})
+	}
+}
+
+// Real Bash behind an SSH-2.0-OsmSSH bastion proxy that rejects env and exec
+// requests (with UOS-style PROMPT_COMMAND from issue #2844) still receives the
+// PTY directory hook and tracks cd changes via OSC 7.
+func TestOsmSSHRealBashPTYTracksCDWithoutEnvOrExec(t *testing.T) {
+	program, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	home := t.TempDir()
+	profile := "printf 'O & M session login successful\\nWelcome to UOS Server 20\\n'\n" +
+		`PROMPT_COMMAND='printf "\033]0;%s@%s:%s\007" "${USER}" "${HOSTNAME%%.*}" "${PWD/#$HOME/\~}"'` + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OsmSSH"
+		server.envFatal = true
+		server.execFatal = true
+		server.shell = func(shell *fakeShell) {
+			cmd := exec.Command(program, "-l")
+			cmd.Dir = home
+			cmd.Env = append(os.Environ(), "HOME="+home, "SHELL="+program, "TERM=xterm-256color", "LANG=en_US.UTF-8")
+			master, err := pty.Start(cmd)
+			if err != nil {
+				t.Errorf("real shell: %v", err)
+				shell.exit(1)
+				return
+			}
+			defer master.Close()
+			inputDone := make(chan struct{})
+			go func() {
+				io.Copy(master, shell.Channel)
+				master.Close()
+				close(inputDone)
+			}()
+			io.Copy(shell.Channel, master)
+			cmd.Wait()
+			shell.exit(0)
+			<-inputDone
+		}
+	})
+	h := connect(t, server)
+	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, IntegrateShell: true, IntegrationToken: "osm-pty"})
+	w.until("the shell prompt", func(out string) bool {
+		return strings.Contains(out, "Welcome to UOS Server 20") &&
+			(strings.Contains(out, "$ ") || strings.Contains(out, "# "))
+	})
+	time.Sleep(200 * time.Millisecond)
+
+	line, ok := h.conn.PtyShellIntegration("osm-pty", "")
+	if !ok || line == "" {
+		t.Fatalf("PtyShellIntegration = (%q, %v), want pty hook for OsmSSH", line, ok)
+	}
+	w.shell.Write([]byte(line))
+
+	screen := term.New(80, 24, 0)
+	consumed, output := 0, ""
+	parse := func(out string) {
+		screen.Write([]byte(out[consumed:]))
+		consumed = len(out)
+	}
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		w.until(what, func(out string) bool { output = out; parse(out); return done() })
+	}
+	wait("osmssh ready marker and initial cwd", func() bool {
+		if !strings.Contains(output, "motty-ready;osm-pty") {
+			return false
+		}
+		_, reported := screen.WorkingDirectory()
+		return reported
+	})
+	target := filepath.Join(t.TempDir(), "osm dir")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.shell.Write([]byte("cd -- " + shellQuote(target) + "\r"))
+	wait("osmssh cd folder report", func() bool {
+		cwd, reported := screen.WorkingDirectory()
+		return reported && cwd.Path == target
+	})
+	w.shell.Write([]byte("exit\r"))
+	w.waitDone()
+}
+
 // integrationPTYServer serves real shells on a pty the way sshd does, with
 // the integration file delivered over a command session (ADR 0025), for the
 // first-prompt-erase tests. Several shells can run over it one after another.
@@ -202,8 +427,13 @@ func integrationPTYServerWithProfile(t *testing.T, name, program, profile string
 		}
 		server.command = func(command string, channel ssh.Channel) {
 			defer channel.Close()
-			if command == shellProbe {
-				io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\nmotty-shell:\n")
+			switch command {
+			case shellProbe:
+				io.WriteString(channel, "motty-shell:\n")
+				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+				return
+			case shellIntegrationProbe:
+				io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\n")
 				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				return
 			}
@@ -500,7 +730,7 @@ func TestIntegrationReportsRealShellDirectoriesWithoutChangingProfiles(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(shell.Close)
+			t.Cleanup(func() { closeAndWait(t, shell) })
 			screen := term.New(120, 24, 0)
 			screen.SetPromptToken("pty-test-token")
 			reportedHome := ""
@@ -644,7 +874,7 @@ func TestIntegrationBashStartupMatchesALoginShell(t *testing.T) {
 				if err != nil {
 					t.Fatalf("start %s: %v", name, err)
 				}
-				t.Cleanup(shell.Close)
+				t.Cleanup(func() { closeAndWait(t, shell) })
 				var output strings.Builder
 				deadline := time.Now().Add(8 * time.Second)
 				quiet := time.Now().Add(500 * time.Millisecond)
@@ -743,7 +973,7 @@ func TestIntegrationZshHistorySurvivesSessions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(shell.Close)
+				t.Cleanup(func() { closeAndWait(t, shell) })
 				screen := term.New(120, 24, 0)
 				screen.SetPromptToken("history-token")
 				ready, output := 0, ""
@@ -825,7 +1055,7 @@ func TestIntegrationDebugTrapReportsEachCommandLineOnce(t *testing.T) {
 	if err != nil {
 		t.Skip("bash unavailable")
 	}
-	checkCommandStartReports(t, program, true)
+	checkCommandStartReports(t, program, true, "")
 }
 
 // MOTTY_TEST_OLD_BASH names a real Bash before 4.4, such as the 4.2 of CentOS 7,
@@ -835,13 +1065,92 @@ func TestIntegrationRealOldBashReportsEachCommandLineOnce(t *testing.T) {
 	if program == "" {
 		t.Skip("MOTTY_TEST_OLD_BASH names no Bash before 4.4")
 	}
-	checkCommandStartReports(t, program, false)
+	checkCommandStartReports(t, program, false, "")
 }
 
-func checkCommandStartReports(t *testing.T, program string, forceTrap bool) {
+// systemdOSCContext stands in for /etc/profile.d/80-systemd-osc-context.sh,
+// which systemd 258 (Ubuntu 26.04) installs for every login Bash. It hooks the
+// prompt the way that file does: PROMPT_COMMAND becomes an array whose index 0
+// is left empty for a legacy PROMPT_COMMAND= assignment, and PS0 calls a shell
+// function. The functions print OSC 3008 context sequences as the real ones do.
+const systemdOSCContext = `__systemd_osc_context_precmdline() {
+    local systemd_exitstatus="$?"
+    if [ -n "${systemd_osc_context_cmd_id:-}" ]; then
+        printf "\033]3008;end=%s;status=%d\033\\" "$systemd_osc_context_cmd_id" "$systemd_exitstatus"
+    fi
+    printf "\033]3008;start=shell-id;type=shell\033\\"
+    systemd_osc_context_cmd_id=cmd-$RANDOM
+}
+__systemd_osc_context_ps0() {
+    [ -n "${systemd_osc_context_cmd_id:-}" ] || return
+    printf "\033]3008;start=%s;type=command\033\\" "$systemd_osc_context_cmd_id"
+}
+[ -n "$(declare -p PROMPT_COMMAND 2>/dev/null)" ] || PROMPT_COMMAND+=('')
+PROMPT_COMMAND+=(__systemd_osc_context_precmdline)
+PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
+`
+
+// writeSystemdOSCContext puts systemdOSCContext in dir and returns the profile
+// line that sources it, the way /etc/profile sources /etc/profile.d.
+func writeSystemdOSCContext(t *testing.T, dir string) string {
+	t.Helper()
+	file := filepath.Join(dir, "80-systemd-osc-context.sh")
+	if err := os.WriteFile(file, []byte(systemdOSCContext), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return ". '" + file + "'\n"
+}
+
+// arrayPromptCommandBash names the Bash to run a test whose profile makes
+// PROMPT_COMMAND an array, which Bash 5.1 introduced: systemd's OSC 3008 hook
+// makes it one. An older Bash runs only its first element, and without a PS0
+// before 4.4 the integration has nothing left to report with there.
+func arrayPromptCommandBash(t *testing.T) string {
+	t.Helper()
+	program, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	runsArray := exec.Command(program, "-c", `(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))`)
+	if err := runsArray.Run(); err != nil {
+		t.Skipf("%s does not run an array PROMPT_COMMAND: needs Bash 5.1", program)
+	}
+	return program
+}
+
+// A host whose login profile installs systemd's OSC 3008 hooks keeps them
+// running alongside the integration's PS0 path, and each command line is still
+// announced once.
+func TestIntegrationSystemdOSCContextReportsEachCommandLineOnce(t *testing.T) {
+	program := arrayPromptCommandBash(t)
+	output := checkCommandStartReports(t, program, false, writeSystemdOSCContext(t, t.TempDir()))
+	if !strings.Contains(output, "\x1b]3008;start=cmd-") || !strings.Contains(output, "\x1b]3008;end=cmd-") {
+		t.Fatalf("systemd's prompt hooks stopped running: %q", output)
+	}
+	if strings.Contains(output, "command not found") {
+		t.Fatalf("the integrated shell reported an error: %q", output)
+	}
+}
+
+// checkCommandStartReports runs program with the integration and checks the
+// command-start reports for a series of command lines. setup is sourced at the
+// start of the user's profile. It returns everything the shell printed.
+func checkCommandStartReports(t *testing.T, program string, forceTrap bool, setup string) string {
 	t.Helper()
 	home, runtimeDir := t.TempDir(), t.TempDir()
-	profile := "PS1='user-prompt> '\nPROMPT_COMMAND='printf \"user-hook\\n\"'\ntrap 'printf \"user-debug:%s\\n\" \"$BASH_COMMAND\"' DEBUG\n"
+	// A Bash before 4.4, which the DEBUG trap path is for, has no array
+	// PROMPT_COMMAND (Bash 5.1+), but a current host's /etc/profile can leave
+	// one: systemd 258's OSC 3008 hook makes it an array. The integration does
+	// not take the trap path for an array, so a forced run starts from a plain
+	// PROMPT_COMMAND, as such a Bash always has.
+	profile := setup + "PS1='user-prompt> '\n"
+	if forceTrap {
+		profile += "unset PROMPT_COMMAND\n"
+	}
+	// The user's trap prints each command with its control characters masked:
+	// on the PS0 path the integration's own PS0 assignment passes through it,
+	// and printed raw it would be a command-start report of its own.
+	profile += "PROMPT_COMMAND='printf \"user-hook\\n\"'\ntrap 'printf \"user-debug:%s\\n\" \"${BASH_COMMAND//[[:cntrl:]]/?}\"' DEBUG\n"
 	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -854,7 +1163,7 @@ func checkCommandStartReports(t *testing.T, program string, forceTrap bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("debug-trap-token")
 	ready, starts, output := 0, 0, ""
@@ -888,7 +1197,7 @@ func checkCommandStartReports(t *testing.T, program string, forceTrap bool) {
 	}
 	await("first prompt", func() bool { return ready > 0 })
 	if starts != 1 {
-		t.Fatalf("the shell did not announce command-start reporting once: %d", starts)
+		t.Fatalf("the shell did not announce command-start reporting once: %d: %q", starts, output)
 	}
 	steps := []struct {
 		name, input, text string
@@ -927,6 +1236,7 @@ func checkCommandStartReports(t *testing.T, program string, forceTrap bool) {
 	if files, err := os.ReadDir(runtimeDir); err != nil || len(files) != 0 {
 		t.Fatalf("session files leaked: %v, %v", files, err)
 	}
+	return output
 }
 
 // A user who exports PROMPT_COMMAND keeps that export when the integration
@@ -935,17 +1245,36 @@ func checkCommandStartReports(t *testing.T, program string, forceTrap bool) {
 // instead of "command not found", while the user's own entries keep running and
 // the integrated shell keeps reporting statuses.
 func TestIntegrationExportedPromptCommandDoesNotBreakChildShell(t *testing.T) {
-	checkExportedPromptCommand(t, "PS1='user-prompt> '\nexport PROMPT_COMMAND='printf \"user-hook\\n\"'\n")
+	checkExportedPromptCommand(t, exportedPromptCommandProfile+"export PROMPT_COMMAND='printf \"user-hook\\n\"'\n", true)
 }
+
+// exportedPromptCommandProfile starts the profiles that export a PROMPT_COMMAND
+// of their own. An array cannot be exported, and a host's /etc/profile can leave
+// PROMPT_COMMAND an array (systemd 258's OSC 3008 hook does), which the user's
+// assignment would then only set index 0 of; the profile starts from none so
+// that it exports a plain value on every host.
+const exportedPromptCommandProfile = "unset PROMPT_COMMAND\nPS1='user-prompt> '\n"
 
 // set -a (allexport) exports the gate along with PROMPT_COMMAND, so the flag
 // has to be kept unexported explicitly; otherwise su's shell inherits it and
 // the wrapped entries run again.
 func TestIntegrationAllexportPromptCommandDoesNotBreakChildShell(t *testing.T) {
-	checkExportedPromptCommand(t, "PS1='user-prompt> '\nset -a\nPROMPT_COMMAND='printf \"user-hook\\n\"'\n")
+	checkExportedPromptCommand(t, exportedPromptCommandProfile+"set -a\nPROMPT_COMMAND='printf \"user-hook\\n\"'\n", true)
 }
 
-func checkExportedPromptCommand(t *testing.T, profile string) {
+// systemd 258's OSC 3008 hook puts a call to its own function in PS0. A profile
+// that leaves set -a on must not have the integration's PS0 edit export that
+// call to a child shell, which has no such function and would print "command
+// not found" before every command.
+func TestIntegrationAllexportKeepsSystemdPS0OutOfChildShell(t *testing.T) {
+	arrayPromptCommandBash(t)
+	checkExportedPromptCommand(t, writeSystemdOSCContext(t, t.TempDir())+"PS1='user-prompt> '\nset -a\n", false)
+}
+
+// checkExportedPromptCommand runs the integration with profile and starts a
+// plain child shell from it. childHook says that the profile exports a
+// PROMPT_COMMAND printing user-hook, which the child must keep running.
+func checkExportedPromptCommand(t *testing.T, profile string, childHook bool) {
 	t.Helper()
 	program, err := exec.LookPath("bash")
 	if err != nil {
@@ -963,7 +1292,7 @@ func checkExportedPromptCommand(t *testing.T, profile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("leak-token")
 	ready, lastExit, output := 0, -1, ""
@@ -992,9 +1321,12 @@ func checkExportedPromptCommand(t *testing.T, profile string) {
 	}
 	// The gate itself must not reach a child shell: with it set, the wrapped
 	// entries would expand to functions the child does not have.
+	before = ready
 	shell.Write([]byte("bash --norc --noprofile -c 'printf \"CHILD_FLAG %s\\n\" \"${_motty_active-unset}\"'\r"))
 	shell.Write([]byte("printf 'CHILD_PROBE\\r\\n'\r"))
-	await("child flag", func() bool { return strings.Contains(output, "CHILD_PROBE\r\r\n") })
+	// Both prompts must be in before the child starts, so that their reports
+	// are not taken for the child's.
+	await("child flag", func() bool { return strings.Contains(output, "CHILD_PROBE\r\r\n") && ready >= before+2 })
 	if !strings.Contains(output, "CHILD_FLAG unset") {
 		t.Fatalf("a child shell inherited _motty_active: %q", output)
 	}
@@ -1008,8 +1340,13 @@ func checkExportedPromptCommand(t *testing.T, profile string) {
 	if strings.Contains(child, "command not found") {
 		t.Fatalf("inherited PROMPT_COMMAND broke the child shell: %q", child)
 	}
-	if !strings.Contains(child, "user-hook\r\n") {
+	if childHook && !strings.Contains(child, "user-hook\r\n") {
 		t.Fatalf("the user's own PROMPT_COMMAND entry stopped running in the child: %q", child)
+	}
+	// Only the parent's report for the line that started the child belongs
+	// here: the child must not inherit prompts that carry this shell's markers.
+	if n := strings.Count(child, "\x1b]133;"); n != 1 || !strings.Contains(child, "\x1b]133;C;motty=leak-token\a") {
+		t.Fatalf("the child shell inherited the integration's markers: %q", child)
 	}
 	before = ready
 	shell.Write([]byte("exit\r"))
@@ -1046,7 +1383,7 @@ func TestIntegrationReadonlyPromptCommandStillReportsFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("readonly-token")
 	var folders []string
@@ -1141,4 +1478,284 @@ func TestIntegrationActivationBypassesUserRmAliases(t *testing.T) {
 			s.w.waitDone()
 		})
 	}
+}
+
+// Powerlevel10k and similar Zsh themes reorder precmd_functions to run last and
+// rebuild PROMPT from scratch on every prompt, wiping out the OSC 133;B suffix
+// Motty appends to PS1 from the second prompt onward (issue #1445). The
+// zle-line-init fallback must keep reporting 133;B for primary prompts without
+// duplicating it on plain prompts, firing on PS2/vared, or breaking existing
+// zle-line-init hooks.
+func TestIntegrationZshPromptReadySurvivesThemeRebuildingPrompt(t *testing.T) {
+	program, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+
+	t.Run("p10k-local-startup", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		profile := `typeset -ga precmd_functions
+_p9k_wrapped=0
+_p9k_precmd() {
+    if (( ! _p9k_wrapped )); then
+        _p9k_wrapped=1
+        zmodload zsh/zleparameter 2>/dev/null
+        if (( $+widgets[zle-line-init] )); then
+            zle -A zle-line-init ._p9k_orig_zle-line-init
+            _p9k_widget_zle_line_init() { zle ._p9k_orig_zle-line-init -- "$@"; }
+            zle -N zle-line-init _p9k_widget_zle_line_init
+        fi
+    fi
+    PROMPT=$'~/repo\n> '
+    RPROMPT='12:00:00'
+    precmd_functions=(${(@)precmd_functions:#_p9k_precmd} _p9k_precmd)
+}
+precmd_functions+=(_p9k_precmd)
+`
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(profile), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "p10k-local-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { closeAndWait(t, shell) })
+		screen := term.New(120, 24, 100)
+		screen.SetPromptToken("p10k-local-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		settle := func() {
+			time.Sleep(150 * time.Millisecond)
+			data := shell.Drain(nil)
+			output += string(data)
+			screen.Write(data)
+		}
+
+		await("first prompt", func() bool { return ready >= 1 })
+		settle()
+		if ready != 1 {
+			t.Fatalf("first prompt ready count = %d, want 1", ready)
+		}
+
+		// Second prompt: _p9k_precmd now runs after __motty_report and wipes PS1.
+		shell.Write([]byte("echo cmd-one\r"))
+		await("second prompt after theme rebuilt PROMPT", func() bool {
+			return ready >= 2 && strings.Contains(output, "cmd-one\r\n")
+		})
+		settle()
+		if ready != 2 {
+			t.Fatalf("second prompt ready count = %d, want 2", ready)
+		}
+		if !screen.AtPrompt() {
+			t.Fatal("screen.AtPrompt() = false on second prompt")
+		}
+		// Verify 133;B landed at the exact start of user input (after "> "),
+		// even with a multiline prompt and RPROMPT.
+		shell.Write([]byte("git st"))
+		await("echoed input on second prompt", func() bool {
+			return strings.Contains(screen.RowText(screen.Cursor().Y), "> git st")
+		})
+		cursor := screen.Cursor()
+		if moves, ok := screen.InputMove(term.Position{Row: cursor.Y, Column: 2}); !ok || moves != -6 {
+			t.Fatalf("InputMove to input start on second prompt = (%d, %v), want (-6, true); row=%q cursor=%+v", moves, ok, screen.RowText(cursor.Y), cursor)
+		}
+		shell.Write([]byte("\x15")) // Ctrl+U clears the typed text
+
+		// PS2 continuation prompt (CONTEXT=cont) must NOT emit 133;B.
+		beforePS2 := ready
+		shell.Write([]byte("echo \"multi\r"))
+		await("PS2 continuation prompt", func() bool { return strings.Contains(output, "dquote>") })
+		settle()
+		if ready != beforePS2 {
+			t.Fatalf("PS2 continuation emitted PromptReady: ready=%d, want %d", ready, beforePS2)
+		}
+		shell.Write([]byte("line\"\r"))
+		await("third prompt after PS2", func() bool { return ready >= beforePS2+1 && strings.Contains(output, "line\r\n") })
+		settle()
+		if ready != beforePS2+1 {
+			t.Fatalf("third prompt ready count = %d, want %d", ready, beforePS2+1)
+		}
+
+		// vared (CONTEXT=vared) must NOT emit 133;B either.
+		beforeVared := ready
+		shell.Write([]byte("foo=bar; vared foo\r"))
+		await("vared editor", func() bool { return strings.Contains(screen.RowText(screen.Cursor().Y), "bar") })
+		settle()
+		if ready != beforeVared {
+			t.Fatalf("vared emitted PromptReady: ready=%d, want %d", ready, beforeVared)
+		}
+		shell.Write([]byte("\r"))
+		await("fourth prompt after vared", func() bool { return ready >= beforeVared+1 })
+		settle()
+		if ready != beforeVared+1 {
+			t.Fatalf("fourth prompt ready count = %d, want %d", ready, beforeVared+1)
+		}
+
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+		if files, err := os.ReadDir(runtimeDir); err != nil || len(files) != 0 {
+			t.Fatalf("session files leaked: %v, %v", files, err)
+		}
+	})
+
+	t.Run("p10k-ssh-injection-preserves-user-zle-line-init", func(t *testing.T) {
+		profile := `user_line_init() { printf '[USER_INIT:%s]' "$WIDGET"; }
+zle -N zle-line-init user_line_init
+typeset -ga precmd_functions
+_theme_precmd() {
+    PROMPT='> '
+    precmd_functions=(${(@)precmd_functions:#_theme_precmd} _theme_precmd)
+}
+precmd_functions+=(_theme_precmd)
+`
+		h := integrationPTYServerWithProfile(t, "zsh", program, profile)
+		s := startIntegratedShell(t, h, "p10k-ssh-token", "")
+		rest1 := s.nextPrompt(t, "second SSH prompt after theme rebuilt PROMPT", "echo ssh-one")
+		if !strings.Contains(rest1, "[USER_INIT:zle-line-init]") {
+			t.Fatalf("user zle-line-init did not run with preserved $WIDGET on second prompt: %q", rest1)
+		}
+		rest2 := s.nextPrompt(t, "third SSH prompt", "echo ssh-two")
+		if !strings.Contains(rest2, "[USER_INIT:zle-line-init]") {
+			t.Fatalf("user zle-line-init did not run on third prompt: %q", rest2)
+		}
+		s.w.shell.Write([]byte("exit\r"))
+		s.w.waitDone()
+	})
+
+	t.Run("add-zle-hook-widget-and-no-unset", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		profile := `autoload -Uz add-zle-hook-widget
+my_azhw_init() { printf '[AZHW_INIT]'; }
+add-zle-hook-widget line-init my_azhw_init
+typeset -ga precmd_functions
+_theme_precmd() {
+    PROMPT='> '
+    precmd_functions=(${(@)precmd_functions:#_theme_precmd} _theme_precmd)
+}
+precmd_functions+=(_theme_precmd)
+setopt NO_UNSET
+`
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(profile), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "azhw-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { closeAndWait(t, shell) })
+		screen := term.New(120, 24, 0)
+		screen.SetPromptToken("azhw-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		await("first prompt", func() bool { return ready >= 1 })
+		shell.Write([]byte("echo one\r"))
+		await("second prompt", func() bool { return ready >= 2 && strings.Contains(output, "one\r\n") })
+		shell.Write([]byte("echo two\r"))
+		await("third prompt", func() bool { return ready >= 3 && strings.Contains(output, "two\r\n") })
+		if got := strings.Count(output, "[AZHW_INIT]"); got < 3 {
+			t.Fatalf("add-zle-hook-widget hook ran %d time(s), want >= 3: %q", got, output)
+		}
+		if strings.Contains(output, "parameter not set") {
+			t.Fatalf("NO_UNSET error in output: %q", output)
+		}
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+	})
+
+	t.Run("plain-prompt-does-not-duplicate-prompt-ready", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("PS1='plain$ '\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "plain-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { closeAndWait(t, shell) })
+		screen := term.New(120, 24, 0)
+		screen.SetPromptToken("plain-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		await("first prompt", func() bool { return ready >= 1 })
+		time.Sleep(150 * time.Millisecond)
+		screen.Write(shell.Drain(nil))
+		if ready != 1 {
+			t.Fatalf("first plain prompt emitted PromptReady %d times, want 1", ready)
+		}
+		shell.Write([]byte("echo ok\r"))
+		await("second prompt", func() bool { return ready >= 2 && strings.Contains(output, "ok\r\n") })
+		time.Sleep(150 * time.Millisecond)
+		screen.Write(shell.Drain(nil))
+		if ready != 2 {
+			t.Fatalf("second plain prompt emitted PromptReady %d times total, want 2", ready)
+		}
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+	})
 }

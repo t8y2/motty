@@ -39,6 +39,7 @@ type appLockUI struct {
 	password                   text.Editor
 	field                      ui.Field
 	bound, shown, active       bool
+	opened, away               bool
 	error                      string
 	errorSelection             ui.TextSelectionState // what the user selected of error, to copy it
 	logo                       ui.Box
@@ -72,6 +73,13 @@ func (state *State) appLockBusy() bool {
 	return state.appProtection != nil && state.appProtection.busy
 }
 
+// appLockSystemOffered reports whether the lock page offers the enrolled system
+// method: it is registered, the system can verify the user, and an attempt did
+// not find it unavailable.
+func (state *State) appLockSystemOffered() bool {
+	return state.appSystemEnabled() && !state.lockUI.systemFailed && state.appSystemAvailable()
+}
+
 func appLockOwns(id gfx.ID) bool {
 	if id.IsZero() {
 		return false
@@ -80,16 +88,20 @@ func appLockOwns(id gfx.ID) bool {
 		id.Scope() == hitAppLockFormFields || tree.Parent(id.Scope()) == hitAppLockFormFields
 }
 
+// resetAppLockUI gives the page back to a window whose profile was just
+// sealed. Sealing happens when the user locks the profile and walks away, or
+// when the last window closes, so the page starts out away from the user: it
+// asks for the system verification when they come back, not as they leave.
 func (state *State) resetAppLockUI() {
-	state.lockUI = appLockUI{}
+	state.lockUI = appLockUI{away: true}
 }
 
-func (state *State) declareWorkbenchPage(c ui.C) {
+func (state *State) declareWorkbenchPage() {
 	if state.appLocked() {
-		state.declareAppLockPage(c)
+		state.declareAppLockPage()
 		return
 	}
-	state.declareShell(c)
+	state.declareShell()
 }
 
 // paintAppLockPage paints a full, opaque page. No host, session, tooltip or
@@ -99,7 +111,7 @@ func (state *State) paintAppLockPage(canvas *gfx.Canvas, size gfx.Size) {
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { state.clickAppLock(id) })
 	}
-	state.pixelScale = canvas.PixelScale()
+	state.pixelScale, state.snapScale = canvas.PixelScale(), canvas.SnapScale()
 	state.titlebarLeading, state.titlebarTrailing = canvas.TitlebarInsets()
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, state.pal.workspace)
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: windowBarHeight}, state.pal.shell)
@@ -127,7 +139,7 @@ func (state *State) paintAppLockPage(canvas *gfx.Canvas, size gfx.Size) {
 	}
 }
 
-func (state *State) declareAppLockPage(c ui.C) {
+func (state *State) declareAppLockPage() {
 	u, m, pal := &state.lockUI, state.messages.AppLock, state.pal
 	if !u.bound {
 		u.field.Bind(&u.password)
@@ -135,18 +147,18 @@ func (state *State) declareAppLockPage(c ui.C) {
 	}
 	u.field.Secure, u.field.Invalid = !u.shown, u.error != ""
 	busy := state.appLockBusy()
-	system := state.appSystemEnabled() && !u.systemFailed && state.appSystemAvailable()
-	scale := min(metrics.FontSizeM/14, max(float32(.72), (c.Bounds().Height-windowBarHeight-96)/500))
-	width := min(float32(400)*metrics.FontSizeM/14, max(c.Bounds().Width-48, 0))
+	system := state.appLockSystemOffered()
+	scale := min(metrics.FontSizeM/14, max(float32(.72), (ui.PageBounds().Height-windowBarHeight-96)/500))
+	width := min(float32(400)*metrics.FontSizeM/14, max(ui.PageBounds().Width-48, 0))
 	height := float32(468) * scale
 	if !system {
 		height -= 112 * scale
 	}
-	top := max(windowBarHeight+30, (c.Bounds().Height-height)/2-8)
-	ui.Column(c).FillWidth().Items(ui.Center).Children(func() {
-		ui.Column(c).Width(width).MarginTop(top).Children(func() {
-			u.logo = ui.Slot(c).Size(210*scale, 55*scale).Self(ui.Center)
-			ui.Text(c, m.Title).FillWidth().TextCenter().FontSize(30 * scale).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(40 * scale).MarginTop(34 * scale)
+	top := max(windowBarHeight+30, (ui.PageBounds().Height-height)/2-8)
+	ui.Column().FillWidth().Items(ui.Center).Children(func() {
+		ui.Column().Width(width).MarginTop(top).Children(func() {
+			u.logo = ui.Slot().Size(210*scale, 55*scale).Self(ui.Center)
+			ui.Text(m.Title).FillWidth().TextCenter().FontSize(30 * scale).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(40 * scale).MarginTop(34 * scale)
 			if system {
 				label := fmt.Sprintf(m.UnlockSystem, state.appLockSystemName())
 				if busy {
@@ -156,17 +168,17 @@ func (state *State) declareAppLockPage(c ui.C) {
 				if state.appSystemMethod() == systemauth.VerificationDevicePassword {
 					icon = lucideIcons[iconKey]
 				}
-				ui.Button(c, label).Icon(icon).Gap(12).IconTransform(gfx.IconTransform{Scale: 1.5}).Height(max(40, 48*scale)).FillWidth().MarginTop(36*scale).Disabled(busy).Hit(hitAppLockSystem, label)
-				ui.Row(c).FillWidth().Height(20*scale).Items(ui.Center).Gap(14).MarginSides(26*scale, 0, 24*scale, 0).Children(func() {
-					ui.Row(c).Height(1).Grow(1).Background(pal.line)
-					ui.Text(c, m.Divider).FontSize(metrics.FontSizeS + 1).Color(pal.muted)
-					ui.Row(c).Height(1).Grow(1).Background(pal.line)
+				ui.Button(label).Icon(icon).Gap(12).IconTransform(gfx.IconTransform{Scale: 1.5}).Height(max(40, 48*scale)).FillWidth().MarginTop(36*scale).Disabled(busy).Hit(hitAppLockSystem, label)
+				ui.Row().FillWidth().Height(20*scale).Items(ui.Center).Gap(14).MarginSides(26*scale, 0, 24*scale, 0).Children(func() {
+					ui.Row().Height(1).Grow(1).Background(pal.line)
+					ui.Text(m.Divider).FontSize(metrics.FontSizeS + 1).Color(pal.muted)
+					ui.Row().Height(1).Grow(1).Background(pal.line)
 				})
 			} else {
-				ui.Row(c).Height(36 * scale)
+				ui.Row().Height(36 * scale)
 			}
-			ui.Text(c, m.Password).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20)
-			field := ui.TextField(c, &u.field, m.Password, m.PasswordPlaceholder, ui.WithID(hitAppLockPassword)).FillWidth().Height(max(34, 44*scale)).MarginTop(8 * scale).Disabled(busy).OnKey(state.appLockKey)
+			ui.Text(m.Password).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20)
+			field := ui.TextField(&u.field, m.Password, m.PasswordPlaceholder, ui.WithID(hitAppLockPassword)).FillWidth().Height(max(34, 44*scale)).MarginTop(8 * scale).Disabled(busy).OnKey(state.appLockKey)
 			icon, label := lucideIcons[iconEye], state.messages.ShowSecret
 			if u.shown {
 				icon, label = lucideIcons[iconEyeOff], state.messages.HideSecret
@@ -175,20 +187,58 @@ func (state *State) declareAppLockPage(c ui.C) {
 			if field.ActionClicked() && !busy {
 				u.shown = !u.shown
 			}
-			button := ui.Button(c, m.UnlockPassword).Height(max(34, 44*scale)).FillWidth().MarginTop(16*scale).Disabled(busy).Hit(hitAppLockSubmit, m.UnlockPassword)
+			button := ui.Button(m.UnlockPassword).Height(max(34, 44*scale)).FillWidth().MarginTop(16*scale).Disabled(busy).Hit(hitAppLockSubmit, m.UnlockPassword)
 			if system {
 				button.Outline()
 			}
 			if u.error != "" {
-				ui.TextSelectionArea(c, &u.errorSelection).Children(func() {
-					ui.Paragraph(c, u.error, 0).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(18).MarginTop(12)
+				ui.TextSelectionArea(&u.errorSelection).Children(func() {
+					ui.Paragraph(u.error, 0).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(18).MarginTop(12)
 				})
 			}
 		})
 	})
 	if !u.active && !busy {
 		u.active = true
-		c.Canvas().RequestFocus(hitAppLockPassword)
+		ui.Canvas().RequestFocus(hitAppLockPassword)
+	}
+	if !u.opened {
+		u.opened = true
+		// The enrolled system method is the primary way in, so a page that
+		// appears in an active window while the user is still there starts its
+		// prompt: a window that opens locked, or one that was in the background
+		// when another window sealed the profile. One painted while nobody is
+		// looking waits for the user to come back. The master password keeps
+		// the focus underneath as the fallback.
+		if !ui.Canvas().WindowActive() {
+			u.away = true
+		}
+		if !u.away {
+			state.startAutoSystemUnlock()
+		}
+	}
+}
+
+// appLockWindowActivated runs when the window becomes the active one. A locked
+// window the user left and came back to has their attention again, so it
+// prefers the enrolled system method over waiting for a click.
+func (state *State) appLockWindowActivated() {
+	if !state.appLocked() || !state.lockUI.away {
+		return
+	}
+	state.lockUI.away = false
+	state.appProtection.systemAuto = false
+	state.startAutoSystemUnlock()
+}
+
+// appLockWindowDeactivated runs when the window stops being the active one. It
+// then has nobody's attention until it is activated again, unless a
+// verification took the foreground for it: the system prompt is a window of
+// its own, and the activation that follows its dismissal is not the user
+// coming back.
+func (state *State) appLockWindowDeactivated() {
+	if state.appLocked() && !state.appLockBusy() {
+		state.lockUI.away = true
 	}
 }
 
@@ -323,13 +373,36 @@ func (state *State) clickAppLock(id gfx.ID) bool {
 }
 
 func (state *State) startAppLockUIAction(action appLockAction, current, next string) {
+	state.startAppLockAction(action, current, next, false)
+}
+
+// startAutoSystemUnlock starts the enrolled system verification the lock page
+// prefers without a click: Touch ID on a Mac, Windows Hello on Windows. It runs
+// once per time the locked windows have the user's attention, so a prompt the
+// user dismissed does not reopen on the next paint, and the system button
+// stays for a deliberate retry.
+func (state *State) startAutoSystemUnlock() {
+	p := state.appProtection
+	if p == nil || p.busy || p.systemAuto || !state.appLocked() || !state.appLockSystemOffered() {
+		return
+	}
+	p.systemAuto = true
+	state.startAppLockAction(appLockSystemUnlock, "", "", true)
+}
+
+func (state *State) startAppLockAction(action appLockAction, current, next string, auto bool) {
 	u := &state.lockUI
 	u.error, u.systemError = "", ""
 	state.runAppLockAction(action, current, next, func(err error) {
 		if err != nil && action == appLockRevoke {
 			u.systemError = state.appLockErrorText(err)
 		} else if err != nil {
-			u.error = state.appLockErrorText(err)
+			// An automatic attempt stays quiet when the window was not in the
+			// foreground: nothing was asked of the user, and the button starts
+			// the same prompt deliberately once the window is back.
+			if !auto || !errors.Is(err, systemauth.ErrForegroundRequired) {
+				u.error = state.appLockErrorText(err)
+			}
 			if action == appLockSystemUnlock && errors.Is(err, systemauth.ErrUnavailable) {
 				u.systemFailed = true
 			}
@@ -353,8 +426,8 @@ func (state *State) appLockErrorText(err error) string {
 		return m.WrongPassword
 	case errors.Is(err, errLockCorrupt):
 		return m.Corrupt
-	case errors.Is(err, errLockPasswordTooShort):
-		return m.Minimum
+	case errors.Is(err, errLockPasswordEmpty):
+		return m.Required
 	case errors.Is(err, errLockPasswordTooLong):
 		return m.PasswordTooLong
 	case errors.Is(err, systemauth.ErrCanceled), errors.Is(err, context.Canceled):
@@ -418,14 +491,14 @@ func (state *State) submitAppLockForm() {
 	state.startAppLockUIAction(u.formAction, current, next)
 }
 
-func (state *State) declareAppLockDialog(c ui.C) {
+func (state *State) declareAppLockDialog() {
 	u, m := &state.lockUI, state.messages.AppLock
 	busy := state.appLockBusy()
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, u.formDescription, float32(u.formCount)*72+withError(0, u.error))
-	dialog := ui.Dialog(c, ui.DialogSpec{Title: u.formTitle, Description: u.formDescription, Width: 520, Height: height, Layer: dialogLayer, Scope: dialogScope,
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, u.formDescription, float32(u.formCount)*72+withError(0, u.error))
+	dialog := ui.Dialog(ui.DialogSpec{Title: u.formTitle, Description: u.formDescription, Width: 520, Height: height, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAppLockFormDismiss, CloseID: hitAppLockFormClose, InitialFocusID: hitAppLockFormFields.At(0)})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadX(4).Children(func() {
+		ui.Column().Fill().PadX(4).Children(func() {
 			for index := 0; index < u.formCount; index++ {
 				field := &u.formFields[index]
 				if !field.bound {
@@ -433,9 +506,9 @@ func (state *State) declareAppLockDialog(c ui.C) {
 					field.bound = true
 				}
 				field.field.Secure, field.field.Invalid = !field.shown, u.error != ""
-				ui.Column(c).Height(72).Children(func() {
-					ui.Text(c, field.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
-					box := ui.TextField(c, &field.field, field.label, "", ui.WithID(hitAppLockFormFields.At(index))).Height(metrics.ControlHeight).MarginTop(7).Disabled(busy)
+				ui.Column().Height(72).Children(func() {
+					ui.Text(field.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
+					box := ui.TextField(&field.field, field.label, "", ui.WithID(hitAppLockFormFields.At(index))).Height(metrics.ControlHeight).MarginTop(7).Disabled(busy)
 					icon, label := lucideIcons[iconEye], state.messages.ShowSecret
 					if field.shown {
 						icon, label = lucideIcons[iconEyeOff], state.messages.HideSecret
@@ -446,7 +519,7 @@ func (state *State) declareAppLockDialog(c ui.C) {
 					}
 				})
 			}
-			state.problemLineC(c, u.error)
+			state.problemLineC(u.error)
 		})
 	})
 	dialog.Footer(func() {
@@ -454,7 +527,7 @@ func (state *State) declareAppLockDialog(c ui.C) {
 		if busy {
 			label = m.Working
 		}
-		state.dialogActionFooter(c, components.ButtonAction{ID: hitAppLockFormClose, Label: m.Cancel, Variant: components.ButtonSecondary, Disabled: busy},
+		state.dialogActionFooter(components.ButtonAction{ID: hitAppLockFormClose, Label: m.Cancel, Variant: components.ButtonSecondary, Disabled: busy},
 			components.ButtonAction{ID: hitAppLockFormSubmit, Label: label, Disabled: busy})
 	})
 }
@@ -486,7 +559,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 		})
 		if message := state.lockUI.systemError; message != "" {
 			page.growRow().PadX(18).Children(func() {
-				state.problemLineC(page.c, message)
+				state.problemLineC(message)
 			})
 		}
 	})

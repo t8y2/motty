@@ -4,9 +4,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"motty/internal/autofill"
 	"motty/internal/sshconn"
 )
@@ -209,6 +213,61 @@ func TestHostDialogKeepsTypedContentWhenPressedOutside(t *testing.T) {
 	}
 	if state.modal != modalNone || state.status != state.messages.StatusEditCanceled {
 		t.Fatal("Escape did not cancel the New Host form")
+	}
+}
+
+func TestHostLabelPointerDragPlacesCaretBeforeTheDuplicateSuffix(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	label := strings.Repeat("production-", 8) + "副本"
+	typeInto(state, hitDialogLabel, label)
+
+	driver := modalEventDriverSize(t, state, 900, 700)
+	var field gfx.Hit
+	var geometry gfx.HitText
+	for index, hit := range driver.Snapshot().Hits {
+		if hit.ID != hitDialogLabel || hit.IsLabel {
+			continue
+		}
+		field = hit
+		geometry, _ = driver.Snapshot().HitTextAt(index)
+		break
+	}
+	if field.Bounds.Width <= 0 || geometry.Bounds.Width <= 0 || geometry.Scroll <= 0 {
+		t.Fatalf("the long label did not scroll: field=%+v text=%+v", field.Bounds, geometry)
+	}
+	suffix := utf8.RuneCountInString(label) - utf8.RuneCountInString("副本")
+	style := gfx.TextStyle{Size: geometry.Size, Weight: geometry.Weight}
+	before := geometry.Bounds.X + gfx.ReferenceTextEngine().Caret(label, style.Size, style.Weight, state.editor.label.ByteOffset(suffix)) - geometry.Scroll
+	after := geometry.Bounds.X + gfx.ReferenceTextEngine().Caret(label, style.Size, style.Weight, state.editor.label.ByteOffset(suffix+1)) - geometry.Scroll
+	if after <= before || before < field.Bounds.X || after > field.Bounds.X+field.Bounds.Width {
+		t.Fatalf("the duplicate suffix is not wholly in view: before=%.1f after=%.1f field=%+v", before, after, field.Bounds)
+	}
+	x := (before + after) / 2
+	y := geometry.Bounds.Y + geometry.Bounds.Height/2
+
+	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.editor.label.Caret(); got != suffix && got != suffix+1 {
+		t.Fatalf("pressing the visible suffix put the caret at %d, want %d or %d", got, suffix, suffix+1)
+	}
+	if err := driver.Release(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+
+	start := before + (after-before)/4
+	if err := driver.Press(start, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(after-1, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(after-1, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.editor.label.Selection(); got != (text.Range{Start: suffix, End: suffix + 1}) {
+		t.Fatalf("drag over the visible label selected %+v, want %d..%d", got, suffix, suffix+1)
 	}
 }
 
@@ -496,4 +555,77 @@ func TestHostKeyDialogEnterAcceptsFirstConnectionAndRejectsChangedKey(t *testing
 			t.Fatalf("Enter on changed host-key prompt: modal=%d trusted=%v rejected=%d, want rejected=1", state.modal, fake.trusted, fake.rejected)
 		}
 	})
+}
+
+// The masked SSH password field should show a caret before any typing and
+// immediately on refocus, including when its previous blink phase was dark.
+func TestSSHPasswordDialogShowsTheCaretOnFocus(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Questions = []sshconn.Question{
+			{Text: "Password: ", Secret: true},
+			{Text: "Verification code: ", Secret: true},
+		}
+	})
+	state.Wake()
+	if state.modal != modalPassword {
+		t.Fatalf("modal = %d, want password prompt", state.modal)
+	}
+	driver := modalEventDriver(t, state)
+	// Let the modal's opening fade finish inside the caret's first lit phase.
+	if err := driver.Advance(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	hasCaret := func() bool {
+		snapshot := driver.Snapshot()
+		var bounds gfx.Rect
+		for _, hit := range snapshot.Hits {
+			if hit.ID == hitPasswordField && hit.Role == gfx.RoleTextField && !hit.IsLabel {
+				bounds = hit.Bounds
+				break
+			}
+		}
+		if bounds.Width == 0 {
+			t.Fatal("password input not found in the painted dialog")
+		}
+		for _, primitive := range snapshot.Primitives {
+			r := primitive.Bounds
+			if r.Width == 1 && r.Height >= 10 &&
+				r.X > bounds.X && r.X < bounds.X+bounds.Width &&
+				r.Y > bounds.Y && r.Y+r.Height < bounds.Y+bounds.Height {
+				return true
+			}
+		}
+		return false
+	}
+	if got := driver.Snapshot().Focused; got != hitPasswordField {
+		t.Fatalf("password prompt focused %v, want password field %v", got, hitPasswordField)
+	}
+	if !hasCaret() {
+		t.Fatal("the initially focused password field did not paint a caret")
+	}
+	if err := driver.Advance(400 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if hasCaret() {
+		t.Fatal("the password caret did not blink off")
+	}
+	clickPaintedHit(t, driver, hitPasswordField)
+	if !hasCaret() {
+		t.Fatal("clicking the already-focused password field did not restart its caret")
+	}
+	if err := driver.Advance(components.CaretBlinkHalf + time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, hitPasswordFields.At(2))
+	if hasCaret() {
+		t.Fatal("the unfocused password field painted a caret")
+	}
+	clickPaintedHit(t, driver, hitPasswordField)
+	if driver.Snapshot().Focused != hitPasswordField || !hasCaret() {
+		t.Fatal("refocusing the password field left the caret in its previous dark phase")
+	}
 }

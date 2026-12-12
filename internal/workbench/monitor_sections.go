@@ -35,6 +35,10 @@ const monitorProcessSearchRow = float32(44)
 // monitorMemoryRowHeight is one line of the memory breakdown: the pool it names
 // on the left, how much of the host's memory is in it on the right.
 const monitorMemoryRowHeight = float32(26)
+
+// monitorDiskRowHeight is one mounted volume: its path and capacity, then its
+// read/write throughput, then its usage bar.
+const monitorDiskRowHeight = float32(56)
 const monitorHostSummaryHeight = float32(112)
 
 // monitorHintHeight is the line under the process list that points at the
@@ -148,7 +152,7 @@ func monitorDisksHeight(p *monitorView) float32 {
 	if p.disksCollapsed {
 		return 32
 	}
-	h := float32(32 + 8 + max(1, monitorDiskCount(p))*43 + 4)
+	h := float32(32+8+4) + float32(max(1, monitorDiskCount(p)))*monitorDiskRowHeight
 	if p.page != 1 && (p.disksOpen || monitorDiskCount(p) < len(p.disks)) {
 		h += 26
 	}
@@ -182,6 +186,10 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 	h := float32(8)
 	switch p.page {
 	case 0:
+		if p.device {
+			h += monitorTileHeight + monitorGap + 142
+			break
+		}
 		h += monitorTileHeight + monitorLowerTileHeight + monitorGap*3 + monitorHostSummaryHeight + monitorCoresBlock(p) + monitorDisksHeight(p)
 	case 1:
 		h += monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
@@ -464,9 +472,12 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 		if p.page != 1 && !p.disksOpen && (d.virtual || shown >= 3) {
 			continue
 		}
-		if monitorRowVisible(viewport, y, 36) {
-			monitorLabel(c, d.path, gfx.Rect{X: x, Y: y, Width: w * .36, Height: 18}, 11, colors.text, gfx.WeightMedium)
-			monitorRight(c, d.capacity, gfx.Rect{X: x + w*.36, Y: y, Width: w * .64, Height: 18}, 10, colors.muted, gfx.WeightRegular)
+		if monitorRowVisible(viewport, y, monitorDiskRowHeight-8) {
+			monitorLabel(c, d.path, gfx.Rect{X: x, Y: y, Width: w * .48, Height: 18}, 11, colors.text, gfx.WeightMedium)
+			monitorRight(c, d.capacity, gfx.Rect{X: x + w*.48, Y: y, Width: w * .52, Height: 18}, 10, colors.muted, gfx.WeightRegular)
+			if !d.virtual {
+				monitorLabel(c, m.Read+" "+d.read+"   "+m.Write+" "+d.write, gfx.Rect{X: x, Y: y + 17, Width: w, Height: 16}, 10, colors.muted, gfx.WeightRegular)
+			}
 			tint := colors.cpu
 			if d.value >= 70 {
 				tint = colors.disk
@@ -474,10 +485,10 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 			if d.value >= 95 {
 				tint = s.pal.danger
 			}
-			dashboardBar(c, gfx.Rect{X: x, Y: y + 24, Width: w - 30, Height: 5}, d.value, tint, colors.track)
-			monitorRight(c, d.percent, gfx.Rect{X: x + w - 28, Y: y + 17, Width: 28, Height: 18}, 10, colors.muted, gfx.WeightMedium)
+			dashboardBar(c, gfx.Rect{X: x, Y: y + 40, Width: w - 30, Height: 5}, d.value, tint, colors.track)
+			monitorRight(c, d.percent, gfx.Rect{X: x + w - 28, Y: y + 33, Width: 28, Height: 18}, 10, colors.muted, gfx.WeightMedium)
 		}
-		y += 43
+		y += monitorDiskRowHeight
 		shown++
 	}
 	if p.page != 1 && (p.disksOpen || shown < len(p.disks)) {
@@ -719,6 +730,15 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 	x, y, w := b.X+monitorInset, b.Y+8, max(0, b.Width-monitorInset*2)
 	switch p.page {
 	case 0:
+		if p.device {
+			half := (w - monitorGap) / 2
+			y := b.Y + 8
+			s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
+			s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)
+			y += monitorTileHeight + monitorGap
+			s.paintMonitorNetworkTile(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: 142}, true)
+			break
+		}
 		half := (w - monitorGap) / 2
 		s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
 		s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)

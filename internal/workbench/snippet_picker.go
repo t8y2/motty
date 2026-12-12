@@ -25,6 +25,49 @@ func (state *State) openSnippetPicker() {
 	state.rebuildCommandPalette()
 }
 
+// openSnippetPickerAt opens the snippet picker on the snippet at index, with its
+// group open and its row selected. The completion list uses it for a quick
+// command that cannot be typed as one line and has no template variable: the
+// row hands the command here, so the user confirms the send instead of the
+// automatic list running it (#2156). A templated command goes to its own
+// variable dialog directly, which asks for the values and shows the preview.
+func (state *State) openSnippetPickerAt(index int) {
+	if index < 0 || index >= len(state.snippets.list) || state.modal != modalNone {
+		return
+	}
+	// The send form's sticky target can replace the snippet list with the
+	// terminal choices. A command picked from one terminal's line goes to that
+	// terminal, so the list it names must be the one shown.
+	state.snippetSend.target = sendCurrent
+	state.openSnippetPicker()
+	if state.modal != modalCommandPalette || !state.commandPalette.snippets {
+		return
+	}
+	palette := &state.commandPalette
+	group := state.snippets.list[index].Group
+	if group == "" {
+		if !palette.groupExpanded(ungroupedFoldKey) {
+			palette.expandedGroups = append(palette.expandedGroups, ungroupedFoldKey)
+		}
+	}
+	for parent := group; parent != ""; parent = snippetGroupParent(parent) {
+		key := strings.ToLower(parent)
+		if !palette.groupExpanded(key) {
+			palette.expandedGroups = append(palette.expandedGroups, key)
+		}
+	}
+	state.rebuildCommandPalette()
+	target := hitSnippetSendList.At(index)
+	for row, visible := range palette.visible {
+		if palette.entries[visible].target != target {
+			continue
+		}
+		palette.selected = row
+		palette.follow()
+		return
+	}
+}
+
 // ungroupedFoldKey names the fold of the snippets that belong to no group; no
 // group name can be it, because a group name holds no control characters.
 const ungroupedFoldKey = "\x00"
@@ -65,17 +108,40 @@ func (state *State) foldSnippetGroup(key string, expand bool) {
 		}
 	}
 	palette.scroll = min(max(scroll, 0), palette.maxScroll())
+	if palette.scrollState != nil {
+		palette.scrollState.ScrollTo(palette.scroll)
+	}
 }
 
 // rebuildSnippetPicker fills the palette with the snippets; choosing one sends it
 // like the palette's own snippet entries do. With none saved, the one row leads
 // to the Snippets page where one is added.
 func (state *State) rebuildSnippetPicker() {
+	state.commandPalette.treeMode = state.snippetSend.target != sendChosen
 	if state.snippetSend.target == sendChosen {
 		state.rebuildSendTargetPicker()
 		return
 	}
 	palette := &state.commandPalette
+	form := &state.snippets
+	active, _ := state.sessionByIDPointer(state.activeSessionID)
+	visible := make([]bool, len(form.list))
+	visibleCount := 0
+	for index := range form.list {
+		visible[index] = active == nil || snippetAppliesTo(form.list[index], active)
+		if visible[index] {
+			visibleCount++
+		}
+	}
+	groupCount := func(group string) int {
+		count := 0
+		for index := range form.list {
+			if visible[index] && snippetGroupWithin(form.list[index].Group, group) {
+				count++
+			}
+		}
+		return count
+	}
 	// The bar's show/hide checkbox is chrome of the picker, declared above the
 	// search field. Nothing here belongs to the searchable list: the entries
 	// are snippets only, so a query never has to account for a setting.
@@ -83,10 +149,14 @@ func (state *State) rebuildSnippetPicker() {
 	// snippets still answer a search without appearing in the unfiltered tree.
 	folded := false
 	add := func(index int, depth uint8) {
+		if !visible[index] {
+			return
+		}
 		entry := &state.snippets.list[index]
 		palette.addDetailed(entry.Name, snippetDetail(entry), hitSnippetSendList.At(index))
 		last := &palette.entries[len(palette.entries)-1]
 		last.setCommand(entry.Command)
+		last.recencyHint = entry.Name + "\n" + entry.Command
 		last.searchOnly = folded
 		last.depth = depth
 	}
@@ -96,7 +166,6 @@ func (state *State) rebuildSnippetPicker() {
 		last.foldKey, last.expanded, last.depth = key, palette.groupExpanded(key), depth
 		folded = !last.expanded
 	}
-	form := &state.snippets
 	if len(form.groups) == 0 {
 		for index := range form.list {
 			add(index, 0)
@@ -105,36 +174,47 @@ func (state *State) rebuildSnippetPicker() {
 		// With groups, the unfiltered list is a collapsible tree in pre-order,
 		// the ungrouped last; a search drops the headings and still matches
 		// every snippet and its full group path.
+		children := make(map[string][]string)
 		for _, group := range form.groups {
-			key := strings.ToLower(group)
-			depth := snippetGroupDepth(group)
-			if palette.groupAncestorsExpanded(group) {
-				header(snippetGroupLeaf(group), key, form.groupCounts[group], depth)
-			} else {
-				folded = true
-			}
-			for index := range form.list {
-				if sameSnippetGroup(form.list[index].Group, group) {
-					add(index, depth+1)
+			parent := strings.ToLower(snippetGroupParent(group))
+			children[parent] = append(children[parent], group)
+		}
+		var visit func(string)
+		visit = func(parent string) {
+			for _, group := range children[strings.ToLower(parent)] {
+				count := groupCount(group)
+				key, depth := strings.ToLower(group), snippetGroupDepth(group)
+				if palette.groupAncestorsExpanded(group) {
+					header(snippetGroupLeaf(group), key, count, depth)
+				}
+				visit(group)
+				folded = !palette.groupAncestorsExpanded(group) || !palette.groupExpanded(key)
+				for index := range form.list {
+					if sameSnippetGroup(form.list[index].Group, group) {
+						add(index, depth+1)
+					}
 				}
 			}
 		}
+		visit("")
 		if form.hasUngrouped {
 			count := 0
 			for index := range form.list {
-				if form.list[index].Group == "" {
+				if visible[index] && form.list[index].Group == "" {
 					count++
 				}
 			}
-			header(state.messages.Tools.SnippetFilterNone, ungroupedFoldKey, count, 0)
-			for index := range form.list {
-				if form.list[index].Group == "" {
-					add(index, 1)
+			if count > 0 {
+				header(state.messages.Tools.SnippetFilterNone, ungroupedFoldKey, count, 0)
+				for index := range form.list {
+					if form.list[index].Group == "" {
+						add(index, 1)
+					}
 				}
 			}
 		}
 	}
-	if len(state.snippets.list) == 0 {
+	if visibleCount == 0 {
 		// Adding one means the Paths & Commands page now; the old page is retired.
 		palette.add(state.messages.Tools.SnippetPickerAdd, hitPathCommands)
 	}

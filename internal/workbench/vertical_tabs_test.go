@@ -479,7 +479,7 @@ func TestTheKeyboardRevealsAPageRowInTheShortSidebar(t *testing.T) {
 	openEmptyTab(state)
 	state.setTabOrientation(tabsVertical)
 	state.Click(hitHosts)
-	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
+	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight - 40}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 	canvas.Reset()

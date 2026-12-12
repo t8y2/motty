@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -243,6 +244,41 @@ func TestPathCommandsLogsTabAddEditDelete(t *testing.T) {
 		if host := hostByCatalog(state, id); host != nil && slices.Contains(host.RemoteLogPaths, entry) {
 			t.Fatalf("log path survived delete on %s: %+v", id, host.RemoteLogPaths)
 		}
+	}
+}
+
+// A failed move to a full server leaves the old path where it was: the edit is
+// one commit across the old and new hosts, not a removal followed by an add.
+func TestPathCommandsLogEditKeepsTheOldPathWhenTheTargetIsFull(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setLanguage(i18n.English)
+	state.activeSection = sectionPathCommands
+	state.pathCommands.tab = pathTabLogPaths
+	base := len(state.hosts)
+	state.hosts = append(state.hosts,
+		Host{Label: "s1", CatalogID: "c1"},
+		Host{Label: "s2", CatalogID: "c2"},
+	)
+	old := remoteLogPath{Name: "Boot", Path: "/var/log/boot.log"}
+	state.hosts[base].RemoteLogPaths = []remoteLogPath{old}
+	full := make([]remoteLogPath, maxRemoteLogPaths)
+	for index := range full {
+		full[index] = remoteLogPath{Name: fmt.Sprintf("f%d", index), Path: fmt.Sprintf("/var/log/f%d.log", index)}
+	}
+	state.hosts[base+1].RemoteLogPaths = full
+
+	state.openPathLogEdit(pathTabRow{name: old.Name, path: old.Path, scope: []string{"c1"}})
+	state.pathCommands.logEdit.scope = []string{"c2"}
+	state.savePathLog()
+
+	if state.modal != modalPathLogEdit || state.pathCommands.logEdit.error != state.messages.Tools.PathLogsLimit {
+		t.Fatalf("save = modal %d error %q", state.modal, state.pathCommands.logEdit.error)
+	}
+	if host := hostByCatalog(state, "c1"); host == nil || !slices.Contains(host.RemoteLogPaths, old) {
+		t.Fatalf("the failed edit removed the old path: %+v", host)
+	}
+	if host := hostByCatalog(state, "c2"); host == nil || len(host.RemoteLogPaths) != maxRemoteLogPaths {
+		t.Fatalf("the full target changed: %+v", host)
 	}
 }
 

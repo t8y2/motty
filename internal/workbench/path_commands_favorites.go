@@ -27,7 +27,7 @@ func (bookmark sftpBookmark) isDirectoryFavorite() bool {
 	return bookmark.name == "" && bookmark.local == ""
 }
 
-func (state *State) declarePathFavoritesTab(c ui.C, bounds gfx.Rect, view *pathCommandsSectionUI) {
+func (state *State) declarePathFavoritesTab(bounds gfx.Rect, view *pathCommandsSectionUI) {
 	page, m := &state.pathCommands, state.messages.Tools
 	tab := &page.favorites
 	tab.kind = pathTabFavorites
@@ -35,10 +35,10 @@ func (state *State) declarePathFavoritesTab(c ui.C, bounds gfx.Rect, view *pathC
 	tab.arrange(state)
 	if len(tab.rows) == 0 {
 		tab.checked.Clear()
-		view.empty = state.reserveEmptyPage(c, bounds, m.PathFavoritesEmpty, m.PathFavoritesEmptySub, m.PathFavoritesAdd, hitPathCommandsAdd, iconStar, true)
+		view.empty = state.reserveEmptyPage(bounds, m.PathFavoritesEmpty, m.PathFavoritesEmptySub, m.PathFavoritesAdd, hitPathCommandsAdd, iconStar, true)
 		return
 	}
-	state.declarePathTab(c, tab, bounds, pathTabSpec{
+	state.declarePathTab(tab, bounds, pathTabSpec{
 		titles:     [3]string{m.PathCommandsColPath, m.PathCommandsColType, m.PathCommandsColScope},
 		filterable: [3]bool{false, true, true},
 		widths:     [2]float32{380, 120},
@@ -132,7 +132,7 @@ func (state *State) openPathFavoriteEdit(row pathTabRow) {
 	state.modal = modalPathFavoriteEdit
 }
 
-func (state *State) declarePathFavoriteEditDialog(c ui.C) {
+func (state *State) declarePathFavoriteEditDialog() {
 	if state.modal != modalPathFavoriteEdit {
 		return
 	}
@@ -141,34 +141,34 @@ func (state *State) declarePathFavoriteEditDialog(c ui.C) {
 	if edit.editing {
 		title = m.PathFavoritesEditTitle
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	height := min(float32(620), max(float32(380), viewport.Height-60))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 520, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPathFavoriteDismiss, CloseID: hitPathFavoriteClose,
 		InitialFocusID: hitPathFavoritePath,
 	})
 	dialog.Body(func() {
-		ui.Scroll(c).Fill().Scrollbars().Children(func() {
-			ui.Column(c).FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
-				state.declarePathFavoriteKindRow(c, edit)
+		ui.Scroll().Fill().Scrollbars().Children(func() {
+			ui.Column().FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
+				state.declarePathFavoriteKindRow(edit)
 				placeholder := m.PathFavoritesPathPlaceholder
-				edit.path.declare(c, state, &edit.pathEd, dialogFieldSpec{
+				edit.path.declare(state, &edit.pathEd, dialogFieldSpec{
 					ID: hitPathFavoritePath, Label: m.PathCommandsColPath, Placeholder: placeholder,
-					Height: dialogRowHeight(c.Theme()), Invalid: edit.error == m.PathFavoritesInvalid,
+					Height: dialogRowHeight(ui.PageTheme()), Invalid: edit.error == m.PathFavoritesInvalid,
 				})
 				if !edit.local {
-					state.declarePathScopeField(c, &edit.pathScopeField)
+					state.declarePathScopeField(&edit.pathScopeField)
 				}
 				if edit.error != "" {
-					ui.Text(c, edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
+					ui.Text(edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
 				}
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
+		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathFavoriteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPathFavoriteSave, Label: m.SnippetSave, Variant: components.ButtonDefault},
 		)
@@ -178,17 +178,17 @@ func (state *State) declarePathFavoriteEditDialog(c ui.C) {
 // declarePathFavoriteKindRow declares the row that says which kind of folder the
 // editor keeps: one on this computer, or one on the servers. The chosen kind is
 // the filled button.
-func (state *State) declarePathFavoriteKindRow(c ui.C, edit *pathFavoriteEdit) {
+func (state *State) declarePathFavoriteKindRow(edit *pathFavoriteEdit) {
 	m, pal := state.messages.Tools, state.pal
-	ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
-		ui.Text(c, m.PathFavoritesTypeField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
-		ui.Row(c).Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
+	ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
+		ui.Text(m.PathFavoritesTypeField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
+		ui.Row().Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
 			local, remote := style.VariantOutline, style.VariantDefault
 			if edit.local {
 				local, remote = style.VariantDefault, style.VariantOutline
 			}
-			ui.Button(c, m.PathFavoritesTypeLocal).Height(28).Variant(local).Hit(hitPathFavoriteLocal, m.PathFavoritesTypeLocal)
-			ui.Button(c, m.PathFavoritesTypeRemote).Height(28).Variant(remote).Hit(hitPathFavoriteRemote, m.PathFavoritesTypeRemote)
+			ui.Button(m.PathFavoritesTypeLocal).Height(28).Variant(local).Hit(hitPathFavoriteLocal, m.PathFavoritesTypeLocal)
+			ui.Button(m.PathFavoritesTypeRemote).Height(28).Variant(remote).Hit(hitPathFavoriteRemote, m.PathFavoritesTypeRemote)
 		})
 	})
 }

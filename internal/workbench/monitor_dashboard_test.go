@@ -120,6 +120,32 @@ func waitDashboard(t *testing.T, s *State, panel string) monitoring.Snapshot {
 	t.Fatal("no sample collected")
 	return monitoring.Snapshot{}
 }
+
+func TestDashboardHidesStaleLoadWhenDetailsFail(t *testing.T) {
+	s, _, _ := dashboardTestState(t)
+	id := createDashboard(t, s, "Production")
+	p := s.dashboardPanel()
+	s.dashboard.running = map[string]bool{id: true}
+	s.dashboard.engine.Set(*p, true)
+	details := remotestats.Details{CPUCount: 4, Load: [3]float64{0.12, 0.26, 0.34}}
+	s.dashboard.engine.Details("host", details, false)
+	load := fmt.Sprintf(s.messages.Monitor.LoadFmt, details.Load[0], details.Load[1], details.Load[2])
+	_, texts := paintedTexts(s)
+	if !containsExact(texts, load) {
+		t.Fatalf("current load not shown: %q", texts)
+	}
+	s.dashboard.engine.Details("host", remotestats.Details{}, true)
+	_, texts = paintedTexts(s)
+	if containsExact(texts, load) {
+		t.Fatalf("stale load shown after details failure: %q", texts)
+	}
+	s.dashboard.engine.Details("host", details, false)
+	_, texts = paintedTexts(s)
+	if !containsExact(texts, load) {
+		t.Fatalf("load not restored after details recover: %q", texts)
+	}
+}
+
 func TestDashboardCreateValidatePersistAndRestoreWithoutConnecting(t *testing.T) {
 	s, _, dialed := dashboardTestState(t)
 	s.Click(hitDashboardNew)
@@ -199,6 +225,7 @@ func TestDashboardCollectsWithoutTerminalSharesSourcesAndStopsIndependently(t *t
 func TestDashboardAuthenticationUsesExistingPromptWithoutTerminal(t *testing.T) {
 	s, f, _ := dashboardTestState(t)
 	f.status.Phase = sshconn.PhaseHostKeyPrompt
+	f.status.Prompt = 1
 	f.status.HostKey = sshconn.HostKeyInfo{Address: "192.168.1.10:22"}
 	createDashboard(t, s, "A")
 	s.Click(hitDashboardToggle)
@@ -225,6 +252,7 @@ func TestDashboardUsesTheHostsSavedPasswordAtASharedEndpoint(t *testing.T) {
 		}
 	}
 	f.status.Phase = sshconn.PhasePasswordPrompt
+	f.status.Prompt = 1
 	f.status.Attempt = 1
 	f.status.Endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: host.User}
 	f.status.Questions = []sshconn.Question{{Secret: true}}
@@ -415,7 +443,7 @@ func TestDashboardWindowsCollectorReusesPowerShellAndEmbeddedDetails(t *testing.
 	s.hosts[0].System = sshconn.SystemWindows
 	f.status.System = sshconn.SystemWindows
 	f.streamCommand = func(ctx context.Context, cmd string, limit int, line func([]byte) bool) error {
-		if !strings.HasPrefix(cmd, `cmd.exe /d /s /c "echo `) {
+		if !strings.HasPrefix(cmd, `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "`) {
 			t.Error("Windows host received Linux command")
 		}
 		line([]byte(`gop-stats-win-v1 {"cpu":25,"total":8589934592,"free":4294967296,"uptime":100,"networkAvailable":false,"cores":[{"id":"0","percent":25}],"meta":{"count":1,"kernel":"Windows","disks":[{"path":"C:\\","total":1000,"free":400}]}}`))
@@ -439,6 +467,7 @@ func TestDashboardExistingPasswordAndKeyDialogsFindDetachedConnections(t *testin
 		t.Run(fmt.Sprint(phase), func(t *testing.T) {
 			s, f, _ := dashboardTestState(t)
 			f.status.Phase = phase
+			f.status.Prompt = 1
 			f.status.IdentityPath = "test_key"
 			f.status.Questions = []sshconn.Question{{Text: "Password:", Secret: true}}
 			createDashboard(t, s, "A")

@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 )
@@ -33,6 +32,24 @@ var (
 	hitTabMenuLock          = tree.ID(tabMenuHits, "tab-menu-lock")
 	hitTabMenuSaveWorkspace = tree.ID(tabMenuHits, "tab-menu-save-workspace")
 )
+
+var hitTabMenuDuplicateTerminal = tree.ID(tabMenuHits, "tab-menu-duplicate-terminal")
+
+// duplicateTabLabel and duplicateTerminalLabel name the menu's two copy
+// choices. Both otherwise read as "copy this tab", and on a bastion the
+// difference is a fresh login and asset pick: Duplicate Tab always dials a new
+// connection, while the terminal copy splits this tab and, with sharing on,
+// borrows this terminal's transport. The rows say which they will do.
+func (state *State) duplicateTabLabel() string {
+	return state.messages.MenuDuplicateTabNewConnection
+}
+
+func (state *State) duplicateTerminalLabel() string {
+	if state.shareConnections == shareConnectionsOn {
+		return state.messages.MenuDuplicateTerminalShared
+	}
+	return state.messages.MenuDuplicateTerminalNew
+}
 
 // The desktop rows of the menu, below the tab's own: the controls a desktop
 // page's bar holds, for a host that hid its bars — and reachable without them.
@@ -119,7 +136,7 @@ func (state *State) tabMenuHost(session *Session) (Host, bool) {
 	return Host{}, false
 }
 
-func (state *State) declareTabMenu(c ui.C) {
+func (state *State) declareTabMenu() {
 	if !state.tabMenu.open {
 		return
 	}
@@ -154,7 +171,8 @@ func (state *State) declareTabMenu(c ui.C) {
 		lockLabel = messages.MenuUnlockTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
-	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: messages.MenuDuplicateTab, Icon: icon(iconCopy), Disabled: !hasSession})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -187,7 +205,7 @@ func (state *State) declareTabMenu(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuHideBars, Label: messages.Desktop.HideBars, Icon: icon(iconEyeOff), Kind: components.ContextMenuCheckbox, Checked: session.desk.chromeless})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFullscreen, Label: desktop.Fullscreen, Icon: icon(iconDesktop), Keys: []string{"Ctrl", "Alt", "Enter"}, Disabled: session.desk.ended})
 		if session.host.Protocol == protocolRDP {
-			rows.add(components.ContextMenuItem{ID: hitTabMenuLatency, Label: desktop.ShowLatency, Icon: icon(iconActivity), Kind: components.ContextMenuCheckbox, Checked: state.terminalShowLatency})
+			rows.add(components.ContextMenuItem{ID: hitTabMenuLatency, Label: desktop.ShowLatency, Icon: icon(iconLatency), Kind: components.ContextMenuCheckbox, Checked: state.terminalShowLatency})
 		}
 		rows.separate()
 	}
@@ -218,7 +236,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.addPageContent(tabColorFooterHeight, state.declareTabColorRow)
-	state.declareRowsMenu(c, &state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
+	state.declareRowsMenu(&state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
 }
 
 // clickTabMenu takes a press on one of the color swatches the menu's last row paints, which
@@ -284,6 +302,10 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		state.save()
 	case hitTabMenuDuplicate:
 		state.duplicateTab(workspace)
+	case hitTabMenuDuplicateTerminal:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.duplicateTerminalSession(session)
+		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			if host, found := state.tabMenuHost(session); found {

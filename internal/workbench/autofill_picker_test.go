@@ -172,6 +172,7 @@ func TestSudoAndNestedSSHCommandsOfferSavedIdentities(t *testing.T) {
 		"$ su -\r\nPassword: ",
 		"$ ssh deploy@server-b\r\ndeploy@server-b's password: ",
 		"$ scp file deploy@server-b:/tmp/\r\ndeploy@server-b's password: ",
+		"$ ssh root@x.x.x.x\r\n(root@x.x.x.x) Password: ",
 	} {
 		t.Run(output, func(t *testing.T) {
 			w := savedPasswordWorld(t)
@@ -307,7 +308,7 @@ func TestChosenPasswordStaysOutOfTerminalRecordingAndBroadcast(t *testing.T) {
 	addCredential(t, state, "deploy", "deploy-secret")
 	state.activeSection = sectionTerminal
 	state.activeSessionID = sessions[0].ID
-	state.broadcast = workspace
+	state.setTabBroadcast(workspace, true)
 	session, _ := state.sessionByIDPointer(sessions[0].ID)
 	peer, _ := state.sessionByIDPointer(sessions[1].ID)
 	state.toggleTerminalRecording(session)

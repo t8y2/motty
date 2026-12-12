@@ -11,12 +11,12 @@ import (
 	"motty/internal/workbench/icons"
 )
 
-func (state *State) declareTransferDetailCard(c ui.C, details *transferDetails, trigger gfx.Scope, card, dismiss gfx.ID, allowed bool) {
+func (state *State) declareTransferDetailCard(details *transferDetails, trigger gfx.Scope, card, dismiss gfx.ID, allowed bool) {
 	if !allowed {
 		details.dismiss()
 		return
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	ref, anchor := details.current, details.currentBox
 	if details.pinned == 0 {
 		hover, now := details.hover, canvas.Now()
@@ -61,19 +61,23 @@ func (state *State) declareTransferDetailCard(c ui.C, details *transferDetails, 
 	details.showing = ref.id
 	details.open = true
 	entry := &state.transfers.entries[ref.entry]
-	width := min(492, c.Bounds().Width-24)
+	width := min(492, ui.PageBounds().Width-24)
 	spec := ui.PopoverSpec{
 		Side: components.PopoverBottom, Align: ui.Start, Offset: 1, Width: width,
-		DismissID: dismiss, KeepOpenOnAnchor: true,
+		// The window-wide dismiss hit would take hover away from the anchor.
+		NoDismiss: details.pinned == 0, KeepOpenOnAnchor: true,
 	}
-	if ui.Popover(c, anchor, &details.open, spec, func() {
-		state.declareTransferDetailBody(c, entry, card, &details.selection)
+	if details.pinned != 0 {
+		spec.DismissID = dismiss
+	}
+	if ui.Popover(anchor, &details.open, spec, func() {
+		state.declareTransferDetailBody(entry, card, &details.selection)
 	}) {
 		details.dismiss()
 	}
 }
 
-func (state *State) declareTransferDetailBody(c ui.C, entry *transferEntry, card gfx.ID, selection *ui.TextSelectionState) {
+func (state *State) declareTransferDetailBody(entry *transferEntry, card gfx.ID, selection *ui.TextSelectionState) {
 	m, shell := state.messages.Transfers, state.messages.SFTPWindow
 	theme := state.Theme()
 	snapshot := entry.snapshot
@@ -132,33 +136,33 @@ func (state *State) declareTransferDetailBody(c ui.C, entry *transferEntry, card
 		add(m.Error, snapshot.Error, icons.CircleAlert)
 	}
 
-	width := min(492, c.Bounds().Width-24)
+	width := min(492, ui.PageBounds().Width-24)
 	labelWidth := min(106, width*0.25)
 	labelOffset := float32(22)
 	size := theme.Metrics.FontSizeS
 	lineHeight := size + 5
 	// Leave at least one line for each field, and spend the free height on long
 	// names and paths. Keep the complete text in the accessibility tree.
-	extra := max(0, int((c.Bounds().Height-70-float32(n)*(lineHeight+5))/lineHeight))
+	extra := max(0, int((ui.PageBounds().Height-70-float32(n)*(lineHeight+5))/lineHeight))
 	maxLines := 1 + min(extra, 5)
 	fieldsScope := tree.Sub(card.Scope(), tree.Name("detail-field"))
-	ui.Column(c).Width(width).
+	ui.Column().Width(width).
 		HitWith(card, m.Details, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true}).
 		Children(func() {
-			ui.TextSelectionArea(c, selection).FillWidth().Gap(5).Children(func() {
+			ui.TextSelectionArea(selection).FillWidth().Gap(5).Children(func() {
 				for index, field := range fields[:n] {
-					ui.Row(c).Items(ui.Start).Gap(3).
+					ui.Row().Items(ui.Start).Gap(3).
 						HitWith(fieldsScope.At(index), field.name, gfx.HitOptions{
 							Role: gfx.RoleGroup, Description: field.value, SkipFocus: true, SkipTab: true,
 						}).
 						Children(func() {
 							if field.icon.ViewBox > 0 {
-								ui.Icon(c, field.icon).Size(14, 14).Color(theme.MutedForeground).Shrink(0).
+								ui.Icon(field.icon).Size(14, 14).Color(theme.MutedForeground).Shrink(0).
 									MarginTop((lineHeight - 14) / 2)
 							}
-							ui.Text(c, field.name).Width(labelWidth).Shrink(0).FontSize(size).
+							ui.Text(field.name).Width(labelWidth).Shrink(0).FontSize(size).
 								Color(theme.MutedForeground).MarginLeft(labelOffset - 14)
-							ui.Paragraph(c, field.value, maxLines).Grow(1).FontSize(size).Color(theme.PopoverForeground)
+							ui.Paragraph(field.value, maxLines).Grow(1).FontSize(size).Color(theme.PopoverForeground)
 						})
 				}
 			})

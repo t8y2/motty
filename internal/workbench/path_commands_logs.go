@@ -16,7 +16,7 @@ import (
 // (name, path) pair, shared by every host that carries it: the pair is the
 // identity, so a path kept under two hosts is one row whose scope names both.
 
-func (state *State) declarePathLogsTab(c ui.C, bounds gfx.Rect, view *pathCommandsSectionUI) {
+func (state *State) declarePathLogsTab(bounds gfx.Rect, view *pathCommandsSectionUI) {
 	page, m := &state.pathCommands, state.messages.Tools
 	tab := &page.logs
 	tab.kind = pathTabLogPaths
@@ -24,10 +24,10 @@ func (state *State) declarePathLogsTab(c ui.C, bounds gfx.Rect, view *pathComman
 	tab.arrange(state)
 	if len(tab.rows) == 0 {
 		tab.checked.Clear()
-		view.empty = state.reserveEmptyPage(c, bounds, m.PathLogsEmpty, m.PathLogsEmptySub, m.PathLogsAdd, hitPathCommandsAdd, iconFile, true)
+		view.empty = state.reserveEmptyPage(bounds, m.PathLogsEmpty, m.PathLogsEmptySub, m.PathLogsAdd, hitPathCommandsAdd, iconFile, true)
 		return
 	}
-	state.declarePathTab(c, tab, bounds, pathTabSpec{
+	state.declarePathTab(tab, bounds, pathTabSpec{
 		titles:     [3]string{m.PathCommandsColName, m.PathCommandsColPath, m.PathCommandsColScope},
 		filterable: [3]bool{false, false, true},
 		widths:     [2]float32{200, 320},
@@ -112,7 +112,7 @@ func (state *State) openPathLogEdit(row pathTabRow) {
 	state.modal = modalPathLogEdit
 }
 
-func (state *State) declarePathLogEditDialog(c ui.C) {
+func (state *State) declarePathLogEditDialog() {
 	if state.modal != modalPathLogEdit {
 		return
 	}
@@ -121,34 +121,34 @@ func (state *State) declarePathLogEditDialog(c ui.C) {
 	if edit.editing {
 		title = m.PathLogsEditTitle
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	height := min(float32(620), max(float32(380), viewport.Height-60))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 520, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPathLogDismiss, CloseID: hitPathLogClose,
 		InitialFocusID: hitPathLogName,
 	})
 	dialog.Body(func() {
-		ui.Scroll(c).Fill().Scrollbars().Children(func() {
-			ui.Column(c).FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
-				edit.name.declare(c, state, &edit.nameEd, dialogFieldSpec{
+		ui.Scroll().Fill().Scrollbars().Children(func() {
+			ui.Column().FillWidth().PadSides(16, 16, 8, 16).Gap(dialogRowGap).Children(func() {
+				edit.name.declare(state, &edit.nameEd, dialogFieldSpec{
 					ID: hitPathLogName, Label: m.PathCommandsColName, Placeholder: m.PathLogsNamePlaceholder,
-					Height: dialogRowHeight(c.Theme()), Invalid: edit.error == m.PathLogsInvalid,
+					Height: dialogRowHeight(ui.PageTheme()), Invalid: edit.error == m.PathLogsInvalid,
 				})
-				edit.path.declare(c, state, &edit.pathEd, dialogFieldSpec{
+				edit.path.declare(state, &edit.pathEd, dialogFieldSpec{
 					ID: hitPathLogPath, Label: m.PathCommandsColPath, Placeholder: m.PathLogsPathPlaceholder,
-					Height: dialogRowHeight(c.Theme()), Invalid: edit.error == m.PathLogsInvalid,
+					Height: dialogRowHeight(ui.PageTheme()), Invalid: edit.error == m.PathLogsInvalid,
 				})
-				state.declarePathScopeField(c, &edit.pathScopeField)
+				state.declarePathScopeField(&edit.pathScopeField)
 				if edit.error != "" {
-					ui.Text(c, edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
+					ui.Text(edit.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
 				}
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
+		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathLogCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPathLogSave, Label: m.SnippetSave, Variant: components.ButtonDefault},
 		)
@@ -186,27 +186,36 @@ func (state *State) savePathLog() {
 	if edit.editing {
 		remove = append(remove, edit.original)
 	}
-	// The old pair leaves every host and the global list first, so renaming or
-	// changing the scope never leaves it behind.
-	if err := state.writePathLogs(remove, nil, nil); err != nil {
-		edit.error = err.Error()
-		return
-	}
-	for _, drop := range remove {
-		state.globalLogPaths = removeLogPath(state.globalLogPaths, drop)
-	}
 	if len(scope) == 0 {
 		// Global: one entry for every server, kept once rather than on each host.
+		// Check the global list's capacity before touching anything, so a full
+		// list cannot leave the old entry removed and the new one unsaved.
+		if !slices.Contains(state.globalLogPaths, entry) && len(state.globalLogPaths) >= maxRemoteLogPaths {
+			edit.error = m.PathLogsLimit
+			return
+		}
+		if err := state.writePathLogs(remove, nil, nil); err != nil {
+			edit.error = err.Error()
+			return
+		}
+		for _, drop := range remove {
+			state.globalLogPaths = removeLogPath(state.globalLogPaths, drop)
+		}
 		if !slices.Contains(state.globalLogPaths, entry) {
-			if len(state.globalLogPaths) >= maxRemoteLogPaths {
-				edit.error = m.PathLogsLimit
-				return
-			}
 			state.globalLogPaths = append(state.globalLogPaths, entry)
 		}
-	} else if err := state.writePathLogs(nil, []remoteLogPath{entry}, scope); err != nil {
-		edit.error = err.Error()
-		return
+	} else {
+		// The old pair leaves every host and the new one goes to the chosen
+		// hosts in one call: writePathLogs validates every target's room after
+		// the removal, so a full target leaves both the hosts and the global
+		// list exactly as they were.
+		if err := state.writePathLogs(remove, []remoteLogPath{entry}, scope); err != nil {
+			edit.error = err.Error()
+			return
+		}
+		for _, drop := range remove {
+			state.globalLogPaths = removeLogPath(state.globalLogPaths, drop)
+		}
 	}
 	state.pathCommands.logs.checked.Clear()
 	state.closeModal()

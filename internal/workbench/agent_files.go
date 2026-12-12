@@ -100,7 +100,7 @@ func (b *agentBackend) ListFiles(ctx context.Context, args tools.FileListArgs) (
 		for _, info := range entries[start:end] {
 			page.Entries = append(page.Entries, agentFileInfo(info))
 		}
-		page.NextOffset, page.HasMore, page.Approximate = end, end < len(entries), sftpclient.IsSCP(remote)
+		page.NextOffset, page.HasMore, page.Approximate = end, end < len(entries), sftpclient.IsApproximate(remote)
 		return nil
 	})
 	return page, err
@@ -114,7 +114,7 @@ func (b *agentBackend) StatFile(ctx context.Context, args tools.SFTPListArgs) (g
 			return err
 		}
 		result = agentFileInfo(info)
-		result.Approximate = sftpclient.IsSCP(remote)
+		result.Approximate = sftpclient.IsApproximate(remote)
 		return nil
 	})
 	return result, err

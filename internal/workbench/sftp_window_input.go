@@ -239,7 +239,8 @@ func (w *sftpWindow) dropFileDrag() {
 }
 
 // dropOnTerminal types the dragged rows' paths into the terminal the release
-// was over, quoted for that shell.
+// was over, quoted for that shell, and brings its window forward so typing can
+// continue without clicking the terminal first.
 func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 	if target.state == nil {
 		return
@@ -248,7 +249,11 @@ func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 	if !ok || !sftpPathDropAllowed(w.drag.fromLocal, session) {
 		return
 	}
-	target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries)
+	if target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries) {
+		if target.state.options.Raise != nil {
+			target.state.options.Raise()
+		}
+	}
 }
 
 func (w *sftpWindow) dropOnPeer(target sftpDragTarget) {
@@ -330,6 +335,15 @@ func (w *sftpWindow) rowTarget(id gfx.ID) (bool, int, bool) {
 	return false, 0, false
 }
 
+func (w *sftpWindow) listTarget(id gfx.ID) (bool, bool) {
+	for side, listID := range sftpWindowList {
+		if id == listID {
+			return side == 0, true
+		}
+	}
+	return false, false
+}
+
 // rowID is the identity of row index on a side: the List's, once it has
 // declared its rows, else the scope the rows had before it did.
 func (w *sftpWindow) rowID(side, index int) gfx.ID {
@@ -352,7 +366,7 @@ func (w *sftpWindow) listBlocked() bool {
 // localListBlocked is listBlocked for this computer's files, which need no
 // worker of the server's to act.
 func (w *sftpWindow) localListBlocked() bool {
-	return w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.externalConflict != 0 ||
+	return w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 ||
 		w.view.dialog != sftpDialogNone || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
 }
 
@@ -450,7 +464,7 @@ func (w *sftpWindow) dropTargetAny(x, y float32) (local bool, target string, row
 func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, row int, valid bool) {
 	side := sideIndex(local)
 	row = -1
-	if !w.connected() || w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if !w.connected() || w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := w.folder(local)
@@ -479,7 +493,7 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		return sftpMoveTarget{}
 	}
 	local := w.drag.fromLocal
-	if w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
+	if w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
 		return sftpMoveTarget{}
 	}
 	if local && w.view.localBusy {
@@ -549,6 +563,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 // the scroll bars, the row drags and drops, and the popups. The panes' Lists are
 // part of the window page now, so their clicks complete there first.
 func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if result := w.owner.sftpRenameClick(w, event); result.Handled {
+		return result
+	}
 	if w.view.worker == nil {
 		return gfx.EventResult{}
 	}
@@ -561,7 +578,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.closeConfirm || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
+	if w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
 	if w.bookmark.open {
@@ -601,6 +618,16 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 	if result, handled := w.columnResizePointer(event); handled {
 		return result
+	}
+	if delta, ok := sftpHistoryButton(event); ok {
+		// The window is the file manager: its side buttons navigate the pane
+		// under the pointer, or the active pane when the press is elsewhere.
+		local, inPane := w.targetSide(event.Target)
+		if !inPane {
+			local = w.activeLocal
+		}
+		w.owner.navigateSFTPHistory(w.view, local, delta)
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if w.drag.armed || w.drag.active {
 		w.drag.at = gfx.Point{X: event.X, Y: event.Y}
@@ -720,6 +747,10 @@ func (w *sftpWindow) click(id gfx.ID) {
 		}
 		return
 	}
+	if w.sudoSFTPOpen {
+		w.clickSudoSFTP(id)
+		return
+	}
 	if w.bookmark.open {
 		w.clickBookmarkEditor(id)
 		return
@@ -730,7 +761,10 @@ func (w *sftpWindow) click(id gfx.ID) {
 	}
 	if w.externalConflict != 0 {
 		if id == hitSFTPWindowExternalReplace {
-			w.owner.replaceOverConflict(w.externalConflict)
+			if problem := w.owner.replaceOverConflict(w.externalConflict); problem != "" {
+				w.owner.fileOpenNotice(w, w.owner.messages.Tools.ExtEditConflictTitle, problem, components.ToastWarning)
+				return
+			}
 			w.externalConflict = 0
 		}
 		if id == hitSFTPWindowExternalKeep {
@@ -770,12 +804,12 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	for side := range 2 {
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < 3 {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
 			w.cancelDrag()
 			w.activeLocal, w.view.local = side == 0, side == 0
 			order := &w.ui.sort[side]
 			order.toggle(column)
-			w.sortFolder(side == 0)
+			w.sortFolderToTop(side == 0)
 			w.ui.offset[side] = 0
 			return
 		}
@@ -896,6 +930,13 @@ func (w *sftpWindow) activate() {
 
 func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 {
+		return nil
+	}
+	if w.sudoSFTPOpen {
+		if context.ID == hitSudoSFTPPassword {
+			w.input = app.TextInput{Editor: &w.sudoSFTP.password}
+			return &w.input
+		}
 		return nil
 	}
 	if w.bookmark.open {
@@ -1019,6 +1060,19 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{}
 	}
+	if w.sudoSFTPOpen && !w.closeConfirm {
+		if event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
+			if _, composing := w.sudoSFTP.password.Composition(); !composing {
+				w.submitSudoSFTP()
+			}
+			return handled
+		}
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.cancelSudoSFTP()
+			return handled
+		}
+		return gfx.EventResult{}
+	}
 	if result, handled := w.filePropertiesKey(event); handled {
 		return result
 	}
@@ -1097,6 +1151,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := w.owner.sftpOwnershipKey(w.view, event); handled {
 		return result
 	}
+	if result, handled := w.owner.sftpFolderPickerKey(w.view, event); handled {
+		return result
+	}
 	if event.Key == gfx.KeyEscape {
 		if w.closeConfirm {
 			w.click(hitSFTPWindowCloseCancel)
@@ -1149,7 +1206,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		// The places menu is a page menu; the page owns its keys.
 		return gfx.EventResult{}
 	}
-	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
+	if w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
 	if !event.Repeat && event.Modifiers == 0 && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
@@ -1193,7 +1250,14 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	local, index, row := w.rowTarget(event.Target)
-	if row && event.Key != gfx.KeyTab {
+	inList := row
+	if !inList {
+		local, inList = w.listTarget(event.Target)
+	}
+	if !inList {
+		return gfx.EventResult{}
+	}
+	if event.Key != gfx.KeyTab {
 		// Tabbing through rows to reach another control does not move the
 		// side the toolbar actions apply to.
 		w.activeLocal, w.view.local = local, local
@@ -1299,7 +1363,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
+	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowFilter {
@@ -1395,26 +1459,53 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{}
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.externalConflict != 0 || w.transferConflictOpen() {
+	if w.view.dialog == sftpDialogPickFolder {
+		// The destination browser's folder list is a page List; the dialog owns
+		// the wheel over everything behind it.
+		result := w.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
+	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}
 	}
 	for side, bounds := range w.ui.list {
-		if pointInRect(event.X, event.Y, bounds) {
-			before := w.listOffset(side)
-			folder := w.folder(side == 0)
-			if event.Precise {
-				// A trackpad moves exactly what it reports, as the side panel
-				// does; the List keeps the offset and its scrollbar follows.
-				folder.wheel = 0
-				w.setListOffset(side, before+event.DeltaY)
-			} else {
-				// A notch is whole rows, accumulated as the side panel does, so
-				// both lists move alike for the same wheel.
-				scrollFolder(folder, event)
-				w.setListOffset(side, float32(folder.first)*sftpRowHeight)
-			}
-			return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
+		header := gfx.Rect{}
+		if w.ui.panes[side].header.Valid() {
+			header = w.ui.panes[side].header.Rect()
 		}
+		onList := pointInRect(event.X, event.Y, bounds)
+		onHeader := header.Width > 0 && header.Height > 0 && pointInRect(event.X, event.Y, header)
+		if !onList && !onHeader {
+			continue
+		}
+		folder := w.folder(side == 0)
+		horizontal := event.DeltaX != 0 || event.Modifiers&gfx.ModifierShift != 0
+		if scroll := folder.listScroll; scroll != nil && scroll.MaxX() > 0 && horizontal {
+			result := scroll.Wheel(event)
+			w.ui.offset[side] = scroll.Offset
+			w.ui.offsetSynced[side] = scroll.Offset
+			folder.scrollOffset = scroll.Offset
+			folder.scrollX = scroll.OffsetX
+			folder.first = max(0, int(scroll.Offset/sftpRowHeight))
+			return result
+		}
+		if !onList {
+			continue
+		}
+		before := w.listOffset(side)
+		if event.Precise {
+			// A trackpad moves exactly what it reports, as the side panel
+			// does; the List keeps the offset and its scrollbar follows.
+			folder.wheel = 0
+			w.setListOffset(side, before+event.DeltaY)
+		} else {
+			// A notch is whole rows, accumulated as the side panel does, so
+			// both lists move alike for the same wheel.
+			scrollFolder(folder, event)
+			w.setListOffset(side, float32(folder.first)*sftpRowHeight)
+		}
+		return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
 	}
 	// The transfer queue is a page ScrollArea now: a wheel over it is the page's.
 	return gfx.EventResult{}
@@ -1456,6 +1547,10 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 // clickFileMenuAction runs a choice of the file list's context menu. The page menu
 // has already closed it, so the choice is taken by identity alone.
 func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
+	if id == hitSFTPCopyCurrentPath {
+		w.owner.copySFTPCurrentPath(w.view)
+		return
+	}
 	if id == hitSFTPMenuSudo {
 		w.owner.toggleSudoSFTP(&w.session, w.view)
 		return

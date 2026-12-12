@@ -101,7 +101,7 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
 | Linux（amd64、arm64） | `.deb`、`.tar.gz` |
 
-Windows 安装包需要 Windows 10 或 Windows Server 2016 及更高版本。
+Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
 macOS 包在发布带证书时签名并公证，Windows 包在配置证书时签名；Linux 包不签名。
 AUR 和 `.AppImage` 暂不提供。
@@ -109,10 +109,8 @@ AUR 和 `.AppImage` 暂不提供。
 也可以用包管理器安装：
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-如果 Homebrew 提示要先信任这个 tap，执行一次 `brew trust t8y2/tap`。
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
@@ -147,6 +145,8 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 从命令行或文件管理器运行 `motty --dir "项目 A"`，即可在指定目录打开本地终端。
 相对路径以调用方的工作目录为准。也可以用 `motty --local-shell=powershell --dir "项目 A"`
 指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
+添加 `--reuse-window` 可在最近打开的 Motty 窗口中新建标签页，并将窗口带到前台，
+例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -175,7 +175,7 @@ win32-input-mode。连字在固定网格内按单元格整形。标签可以重�
 账号、协议、端口或运行环境不同的连接，以及包含不同服务器的分屏标签，保持独立。
 聚合仅改变垂直栏的显示，不合并或断开连接；关闭开关或切回水平模式恢复原始顺序。
 
-窗口和终端工具栏图标可以拖到顶部、左右两侧的上组或下组，以及底部的左组或右组。
+窗口和终端工具栏图标可以拖到顶部标签页的左边或右边、左右侧栏的上组或下组，以及底栏的左组或右组。
 松开鼠标才保存布局；按 Escape 或放到停靠区域之外会取消。右键图标可移动、隐藏、
 自定义工具栏或恢复默认布局；设置 > 通用也可调整显示、顺序和位置。布局仅保存在
 本机，终端操作跟随当前分屏。SFTP 工具栏继续使用独立的显示和排序设置。

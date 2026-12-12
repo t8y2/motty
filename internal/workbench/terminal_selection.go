@@ -34,8 +34,12 @@ type terminalSelection struct {
 	block bool
 	// copied is the text copy-on-select last put on the clipboard for this
 	// selection, so a right-click does not copy it again over whatever the user
-	// copied since. A selection made another way (Select All) was never copied.
+	// copied since. Empty means this selection has not been copied automatically.
 	copied string
+}
+
+type terminalPrimaryOwner struct {
+	terminal *terminal
 }
 
 // terminalBlockModifiers is the chord held to start a block selection, by the
@@ -283,12 +287,120 @@ func (t *terminal) selectAll() bool {
 	return true
 }
 
+// selectAllTerminal applies the copy-on-select preference to every Select All
+// entry point. A failed copy keeps the selection so the user can try again.
+func (state *State) selectAllTerminal(session *Session) bool {
+	if session == nil || !session.term.selectAll() {
+		return false
+	}
+	if state.terminalCopyOnSelect {
+		selection := &session.term.selection
+		text := selection.text(session.term.screen)
+		if err := state.options.SetClipboardText(text); err != nil {
+			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
+		} else {
+			selection.copied = text
+		}
+	}
+	state.publishTerminalPrimary(session.term)
+	return true
+}
+
+// publishTerminalPrimary mirrors the terminal's current selection into X11
+// PRIMARY independently of the optional CLIPBOARD copy-on-select preference.
+func (state *State) publishTerminalPrimary(terminal *terminal) {
+	if runtime.GOOS != "linux" || terminal == nil || state.options.SetPrimarySelection == nil {
+		return
+	}
+	if terminal.selection.selected {
+		if value := terminal.selection.text(terminal.screen); value != "" {
+			if err := state.options.SetPrimarySelection(value); err == nil {
+				*state.primaryOwnerRef() = terminalPrimaryOwner{terminal: terminal}
+			}
+			return
+		}
+	}
+	state.releaseTerminalPrimary(terminal)
+}
+
+func (state *State) primaryOwnerRef() *terminalPrimaryOwner {
+	if state.options.Group != nil {
+		return &state.options.Group.primaryOwner
+	}
+	return &state.primaryOwner
+}
+
+func (state *State) releaseTerminalPrimary(terminal *terminal) {
+	owner := state.primaryOwnerRef()
+	if owner.terminal != terminal {
+		return
+	}
+	if state.options.SetPrimarySelection != nil {
+		_ = state.options.SetPrimarySelection("")
+	}
+	*owner = terminalPrimaryOwner{}
+}
+
+func (state *State) releaseTerminalPrimaryOwner() {
+	owner := state.primaryOwnerRef()
+	if owner.terminal == nil {
+		return
+	}
+	if state.options.Group != nil {
+		found := false
+		for index := range state.sessions {
+			if state.sessions[index].term == owner.terminal {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return
+		}
+	}
+	state.releaseTerminalPrimary(owner.terminal)
+}
+
 // text is the selected text, wherever in the retained buffer it lies.
 func (selection terminalSelection) text(screen *term.Terminal) string {
 	if selection.block {
 		return screen.BlockRange(selection.anchor, selection.focus)
 	}
 	return screen.SelectedRange(selection.anchor, selection.focus)
+}
+
+// terminalSelectionMatches finds the completed selection in the visible pane.
+func terminalSelectionMatches(t *terminal) []term.SearchMatch {
+	selection := t.selection
+	if !selection.selected || selection.dragging || t.sync != nil || t.find.open {
+		return nil
+	}
+	if selection.anchor.Line != selection.focus.Line {
+		// A hard newline cannot match. Soft wraps depend on the starting column,
+		// so the same text may fit in fewer rows elsewhere in the pane.
+		anchor, anchorOK := t.screen.LogicalAt(selection.anchor.Line)
+		focus, focusOK := t.screen.LogicalAt(selection.focus.Line)
+		if selection.block || !anchorOK || !focusOK || anchor != focus {
+			return nil
+		}
+	}
+	key := terminalSelectionMatchKey{
+		text: terminalSelectionTextKey{
+			anchor: selection.anchor, focus: selection.focus, block: selection.block, bufferVersion: t.screen.BufferVersion(),
+		},
+		viewOffset: t.screen.ViewOffset(),
+	}
+	if key != t.selectionMatchKey {
+		var query string
+		if selection.block {
+			query = selection.text(t.screen)
+		} else {
+			query = t.screen.SelectedDisplayRange(selection.anchor, selection.focus)
+		}
+		t.selectionMatches = t.screen.SearchView(t.selectionMatches, query)
+		t.selectionMatchKey = key
+	}
+	return t.selectionMatches
 }
 
 func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
@@ -307,6 +419,11 @@ type terminalSelectionTextKey struct {
 	anchor, focus term.Point
 	block         bool
 	bufferVersion uint64
+}
+
+type terminalSelectionMatchKey struct {
+	text       terminalSelectionTextKey
+	viewOffset int
 }
 
 type terminalSelectionKey struct {
@@ -388,15 +505,59 @@ func (selection terminalSelection) span(lineNumber uint64, line term.Row, cols i
 	return max(from, 0), min(to, cols), from < to
 }
 
+// pasteFromRightClick runs the "Right-click to paste" action on the press. It
+// copies the selection, or pastes when there is none, following copy-on-select:
+// without it the right-click is the copy and the next one pastes; with it the
+// selection is already on the clipboard, so the right-click pastes at once. A
+// failed copy keeps the selection and pastes nothing, so nothing is silently
+// replaced.
+func (state *State) pasteFromRightClick(session *Session) gfx.EventResult {
+	terminal := session.term
+	selection := &terminal.selection
+	state.terminalMenu.open = false
+	if selection.selected {
+		text := selection.text(terminal.screen)
+		if !state.terminalCopyOnSelect || text != selection.copied {
+			if err := state.options.SetClipboardText(text); err != nil {
+				state.status = err.Error()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+		selection.clear()
+		if !state.terminalCopyOnSelect {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	state.pasteIntoTerminal(session)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gfx.EventResult {
 	terminal := session.term
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
+	// "Right-click to paste" is a terminal action, so its press is taken before
+	// mouse reporting. A program that tracks the mouse (vim, tmux) would
+	// otherwise receive the right button and the setting would do nothing there,
+	// though it pastes in a program that leaves the mouse to the terminal. Shift
+	// still hands the press back, so the menu is one modifier away either way.
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
+		state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
+		terminal.links.clear()
+		return state.pasteFromRightClick(session)
+	}
 	if result, handled := state.terminalMousePointer(session, event, position); handled {
 		result.Repaint = terminal.links.clear() || result.Repaint
 		return result
 	}
+	previous := *selection
+	defer func() {
+		if selection.selected != previous.selected || selection.anchor != previous.anchor ||
+			selection.focus != previous.focus || selection.block != previous.block {
+			state.publishTerminalPrimary(terminal)
+		}
+	}()
 	row := terminal.screen.Row(position.Row)
 	if position.Column < len(row.Cells) && row.Cells[position.Column].Attr&term.WideTail != 0 && position.Column > 0 {
 		position.Column--
@@ -407,39 +568,21 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
 			state.terminalMenu.open = false
-			state.pasteIntoTerminal(session)
+			if runtime.GOOS == "linux" {
+				if state.options.PrimarySelection != nil {
+					if value, err := state.options.PrimarySelection(); err == nil {
+						state.pasteTerminalText(session, value)
+					}
+				}
+			} else {
+				state.pasteIntoTerminal(session)
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
-			if state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 && terminal.selection.selected {
-				// The Windows Terminal convention. Without copy-on-select the
-				// right-click is the copy: it consumes the selection, and the
-				// next right-click pastes. With copy-on-select the selection is
-				// already on the clipboard, so the right-click pastes at once.
-				state.terminalMenu.open = false
-				text := selection.text(terminal.screen)
-				if !state.terminalCopyOnSelect || text != selection.copied {
-					if err := state.options.SetClipboardText(text); err != nil {
-						// A failed copy keeps the selection and pastes nothing,
-						// so nothing is silently replaced; the status line says why.
-						state.status = err.Error()
-						return gfx.EventResult{Handled: true, Repaint: true}
-					}
-				}
-				selection.clear()
-				if state.terminalCopyOnSelect {
-					state.pasteIntoTerminal(session)
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
-			// A program that asked for the mouse already had this press; what
-			// reaches here is the terminal's own. It pastes when the user chose
-			// that, and Shift keeps the menu one press away.
-			if state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
-				state.terminalMenu.open = false
-				state.pasteIntoTerminal(session)
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
+			// The paste/copy action already ran before mouse reporting; what
+			// reaches here is a Shift+right-click, or the setting turned off with
+			// a program that leaves the mouse to the terminal: both open the menu.
 			state.openTerminalMenu(session)
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
@@ -550,7 +693,8 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		if open && terminal.openLink != nil {
 			terminal.openLink(target)
 		}
-		result := gfx.EventResult{Handled: true, Repaint: changed}
+		// Finishing a selection can show matches even when its bounds did not move.
+		result := gfx.EventResult{Handled: true, Repaint: changed || selection.selected}
 		if state.terminalCopyOnSelect && selection.selected {
 			result.ClipboardText = selection.text(terminal.screen)
 			selection.copied = result.ClipboardText
@@ -619,7 +763,9 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		row = rows - 1
 	}
 	selection.edge.last, selection.edge.stepped = next, true
-	selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column}))
+	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column})) {
+		state.publishTerminalPrimary(terminal)
+	}
 }
 
 // pointerCursor is the pointer over the grid. It is text the user selects, so
@@ -733,7 +879,7 @@ func terminalMouseModifiers(modifiers gfx.Modifiers) term.MouseModifiers {
 	if modifiers&gfx.ModifierShift != 0 {
 		result |= term.MouseModifierShift
 	}
-	if modifiers&gfx.ModifierMeta != 0 {
+	if modifiers&gfx.ModifierAlt != 0 {
 		result |= term.MouseModifierMeta
 	}
 	if modifiers&gfx.ModifierControl != 0 {

@@ -125,3 +125,39 @@ func TestTheTransferWindowMoreMenuQueuesFromANarrowPane(t *testing.T) {
 		}
 	})
 }
+
+// Queueing a transfer opens the workbench's transfer center, a card of the main
+// window. The transfer window's own More menu must still open: its press lands in
+// its own page, so a card in the other window cannot be over it.
+func TestTheTransferWindowMoreMenuOpensAfterATransferIsQueued(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := view.Resize(1200, 800); err != nil {
+		t.Fatal(err)
+	}
+	dualClickID(t, view, dualRow(t, w, false, "notes.txt"))
+	dualClickID(t, view, hitSFTPWindowDownload)
+	dualWait(t, state, w, view, func() bool { return !sftpTransfersActive(w.view.transfers) && !w.view.busy })
+	if !state.transfers.open {
+		t.Fatal("the queued download did not open the transfer center")
+	}
+	clickMoreMenuRow(t, w, view, 1, sftpWindowNewFolder[1])
+	if got := w.view.dialog; got != sftpDialogCreateDirectory {
+		t.Fatalf("the More menu opened no dialog after a transfer: dialog %v", got)
+	}
+}
+
+// The server pane's bar and its More menu split Upload and Download at one
+// width, so at no width is either missing from both.
+func TestTheServerPaneOffersTransfersAtEveryWidth(t *testing.T) {
+	_, w, _, _, _ := dualSFTPFixture(t, 1)
+	for _, width := range []float32{300, 399, 400, 410, sftpPaneTransferWidth - 1, sftpPaneTransferWidth, 600} {
+		rows := w.headerMenuRows(1, width)
+		for _, id := range []gfx.ID{hitSFTPWindowUpload, hitSFTPWindowDownload} {
+			_, inMenu := menuRowsLabel(rows, id)
+			if onBar := width >= sftpPaneTransferWidth; inMenu == onBar {
+				t.Fatalf("at %v px %v is on the bar: %v, in More: %v", width, id, onBar, inMenu)
+			}
+		}
+	}
+}

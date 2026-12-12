@@ -51,20 +51,28 @@ type AIHub struct {
 	lifetime context.Context
 	cancel   context.CancelFunc
 
-	mu      sync.Mutex
-	windows []*hubWindow
-	nextID  int
-	server  *mcp.Server
-	done    chan struct{}
-	addr    string
-	token   string
-	mode    gate.Mode
+	mu       sync.Mutex
+	windows  []*hubWindow
+	nextID   int
+	server   *mcp.Server
+	done     chan struct{}
+	addr     string
+	token    string
+	port     int
+	startErr string
+	mode     gate.Mode
+	// calls ends when the access level drops below the one in force or the
+	// server stops. A call ends with it, and a background job keeps it: that is
+	// how the window tells this service's jobs from another door's.
+	calls    context.Context
+	endCalls context.CancelFunc
 
 	// The standalone server can edit the note library only with full access.
 	// Once that has been enabled the process watches the configuration
 	// directory so a running window reloads what another process wrote. The
-	// watch is latched: a client started under full access keeps that mode, so
-	// following the setting off could miss its writes.
+	// watch is latched: a server lowered from full access may still be
+	// finishing an edit it started, so following the setting off could miss
+	// that write.
 	notesExternal    bool
 	notesWatch       *app.DirectoryWatch
 	notesVersion     int64
@@ -98,9 +106,9 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.mu.Lock()
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
-	addr, token := hub.addr, hub.token
+	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
-	state.setMCPEndpoint(addr, token)
+	state.setMCPEndpoint(addr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
 
@@ -124,9 +132,10 @@ func (hub *AIHub) Address() string {
 }
 
 // Reconfigure reads the settings and starts, restarts or stops the server to
-// match. Call it at startup and whenever an assistant setting changed.
+// match, or changes the access level of the running one. Call it at startup and
+// whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, port, stdio, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, stdio, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
@@ -134,28 +143,45 @@ func (hub *AIHub) Reconfigure() error {
 	hub.setExternalNotes(stdio == gate.ModeAllowAll)
 	hub.mu.Lock()
 	running := hub.server != nil
-	same := running && hub.token == token && hub.mode == mode
+	requestedPort := fixedPort
+	if requestedPort == 0 {
+		requestedPort = rememberedPort
+	}
+	// Only what a client's configuration names needs a new server: the token
+	// and the port. A changed access level does not, and a restart cost every
+	// client the session it had initialized (#2583).
+	same := running && hub.token == token && hub.port == requestedPort
+	changed := running && hub.mode != mode
 	hub.mu.Unlock()
 	if !enabled {
 		hub.stop()
 		return nil
 	}
 	if same {
+		if changed {
+			return hub.setLevel(mode)
+		}
 		return nil
 	}
 	hub.stop()
-	return hub.start(token, mode, port)
+	if err := hub.start(token, mode, rememberedPort, fixedPort); err != nil {
+		hub.mu.Lock()
+		hub.startErr = err.Error()
+		hub.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, port int, stdio gate.Mode, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, gate.ModeObserve, nil
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, gate.ModeObserve, err
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -165,15 +191,30 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, po
 	enabled = read("ai.mcp.enabled") == "on"
 	mode = mcpModeFromSetting(read("ai.mcp.mode"))
 	stdio = mcpModeFromSetting(read(agentModeSetting))
-	port, _ = strconv.Atoi(read("ai.mcp.port"))
+	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
+	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
+	if err != nil {
+		return false, mode, "", 0, 0, stdio, err
+	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, stdio, err
+			return false, mode, "", 0, 0, stdio, err
 		}
 	}
-	return enabled, mode, token, port, stdio, nil
+	return enabled, mode, token, rememberedPort, fixedPort, stdio, nil
+}
+
+func parseMCPFixedPort(value string) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("MCP port must be empty or between 1 and 65535")
+	}
+	return port, nil
 }
 
 func mcpModeFromSetting(value string) gate.Mode {
@@ -187,24 +228,32 @@ func mcpModeFromSetting(value string) gate.Mode {
 	}
 }
 
-func (hub *AIHub) start(token string, mode gate.Mode, port int) error {
-	catalog := tools.All()
-	catalog = append(catalog, tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+// hubCatalog is what the server offers at an access level: the note library
+// can be edited only with full access.
+func hubCatalog(mode gate.Mode) []tools.Spec {
+	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	return append(catalog, desktopHostTools()...)
+}
+
+func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
 	server, err := mcp.New(mcp.Config{
 		Token: token, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
-		CallTimeout: mcpCallTimeout, Tools: catalog,
+		CallTimeout: mcpCallTimeout, Tools: hubCatalog(mode),
 	})
 	if err != nil {
 		return err
 	}
-	listener, err := listenMCP(port)
+	listener, err := listenMCP(rememberedPort, fixedPort)
 	if err != nil {
 		return err
 	}
 	address := "http://" + listener.Addr().String() + mcp.Path
 	done := make(chan struct{})
+	calls, endCalls := context.WithCancel(hub.lifetime)
 	hub.mu.Lock()
-	hub.server, hub.done, hub.addr, hub.token, hub.mode = server, done, address, token, mode
+	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr, hub.mode =
+		server, done, address, token, listener.Addr().(*net.TCPAddr).Port, "", mode
+	hub.calls, hub.endCalls = calls, endCalls
 	hub.mu.Unlock()
 	if db, openErr := store.Open(hub.path); openErr == nil {
 		_ = db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
@@ -217,10 +266,12 @@ func (hub *AIHub) start(token string, mode gate.Mode, port int) error {
 	return nil
 }
 
-// listenMCP opens the loopback listener on the first of mcpHTTPPorts that the
-// system gives up. A port another program holds is the reason to try the next
-// one, so only the last error is worth reporting.
-func listenMCP(remembered int) (net.Listener, error) {
+// listenMCP binds the configured port exactly, or tries the automatic
+// preferences in order when no fixed port was selected.
+func listenMCP(remembered, fixed int) (net.Listener, error) {
+	if fixed != 0 {
+		return mcp.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(fixed)))
+	}
 	var err error
 	for _, port := range mcpHTTPPorts(remembered) {
 		var listener net.Listener
@@ -250,8 +301,10 @@ func mcpHTTPPorts(remembered int) []int {
 func (hub *AIHub) stop() {
 	hub.mu.Lock()
 	server, done := hub.server, hub.done
-	hub.server, hub.done, hub.addr, hub.token = nil, nil, "", ""
+	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr = nil, nil, "", "", 0, ""
+	windows := hub.endCallsLocked()
 	hub.mu.Unlock()
+	hub.stopEndedJobs(windows)
 	if server == nil {
 		hub.outputs.Clear()
 		return
@@ -278,8 +331,8 @@ func (hub *AIHub) Close() {
 }
 
 // setExternalNotes turns on the configuration-directory watch once full access
-// to the standalone server has been enabled. It never turns it off: a child
-// started under full access keeps that mode after the setting changes.
+// to the standalone server has been enabled. It never turns it off: an edit the
+// server started under full access can still land after the setting changes.
 func (hub *AIHub) setExternalNotes(on bool) {
 	if !on {
 		return
@@ -374,21 +427,85 @@ func (hub *AIHub) reloadWindows() {
 
 func (hub *AIHub) publishEndpoint() {
 	hub.mu.Lock()
-	addr, token := hub.addr, hub.token
+	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	windows := append([]*hubWindow(nil), hub.windows...)
 	hub.mu.Unlock()
 	for _, window := range windows {
-		window.state.setMCPEndpoint(addr, token)
+		window.state.setMCPEndpoint(addr, token, startErr)
 	}
+}
+
+// setLevel applies a changed access level to the running server in place.
+// Raising it disturbs nothing a client is doing. Lowering it ends the calls
+// and the background jobs the higher level let through: a command that ran
+// without approval must not keep running once the user took that away, as in
+// the server that needs no window.
+func (hub *AIHub) setLevel(mode gate.Mode) error {
+	hub.mu.Lock()
+	previous := hub.mode
+	hub.mode = mode
+	var windows []*hubWindow
+	if agentModeRank(mode) < agentModeRank(previous) {
+		windows = hub.endCallsLocked()
+	}
+	server := hub.server
+	hub.mu.Unlock()
+	hub.stopEndedJobs(windows)
+	_, err := server.SetTools(hubCatalog(mode))
+	return err
+}
+
+// endCallsLocked ends the calls of the level that was in force and starts
+// those of the next. It returns the windows that may hold jobs the ended calls
+// started, and none when the calls were ended already. The caller holds mu.
+func (hub *AIHub) endCallsLocked() []*hubWindow {
+	if hub.calls == nil || hub.calls.Err() != nil {
+		return nil
+	}
+	hub.endCalls()
+	hub.calls, hub.endCalls = context.WithCancel(hub.lifetime)
+	return append([]*hubWindow(nil), hub.windows...)
+}
+
+// stopEndedJobs interrupts the running jobs the calls of an ended level
+// started. It is posted because a job belongs to the window thread.
+func (hub *AIHub) stopEndedJobs(windows []*hubWindow) {
+	for _, window := range windows {
+		window.state.aiPost(func(state *State) { state.stopEndedJobs() })
+	}
+}
+
+// hubCallsKey carries the period of calls a call was admitted in, so the job
+// it starts can be told from one another door started.
+type hubCallsKey struct{}
+
+// callEnded reports whether the call ctx belongs to has ended: by its caller,
+// or by a level lowered while its work waited for the window.
+func callEnded(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	calls, _ := ctx.Value(hubCallsKey{}).(context.Context)
+	return calls != nil && calls.Err() != nil
 }
 
 // dispatch checks the profile before serving even cached tool outputs.
 func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Result {
 	hub.mu.Lock()
 	locked := len(hub.windows) == 0 || hub.windows[0].state.appAccessBlocked()
+	calls := hub.calls
 	hub.mu.Unlock()
 	if locked {
 		return gate.Result{Text: errAppLocked.Error(), IsError: true, Denied: true}
+	}
+	// A level lowered while the call runs ends it here, where the command it
+	// is typing is interrupted with it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer context.AfterFunc(calls, cancel)()
+	ctx = context.WithValue(ctx, hubCallsKey{}, calls)
+	if name == mcpHostUpdate || name == mcpTerminalOpen {
+		defer cancel()
+		return hub.runDesktopHostTool(ctx, name, raw)
 	}
 	return hub.gate().Run(ctx, name, raw)
 }
@@ -496,6 +613,7 @@ func (b hubBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 		}
 		for _, session := range sessions {
 			session.ID = hubHandle(window.id, session.ID)
+			session.Address = mcpDisplayAddress(session.Address)
 			all = append(all, session)
 		}
 	}
@@ -514,7 +632,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 			for _, host := range window.state.agentHostList() {
 				result = append(result, gate.HostInfo{
 					ID: host.CatalogID, Title: host.Label,
-					Address: window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
 				})
 			}
 			return result, nil
@@ -628,6 +746,15 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	}
 	args.Session = local
 	return backend.Exec(ctx, args)
+}
+
+func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return 0, err
+	}
+	args.Session = local
+	return backend.Send(ctx, args)
 }
 
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {

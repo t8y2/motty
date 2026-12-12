@@ -273,6 +273,8 @@ func (m *mux) onePacket() error {
 		return m.handleChannelOpen(packet)
 	case msgGlobalRequest, msgRequestSuccess, msgRequestFailure:
 		return m.handleGlobalPacket(packet)
+	case msgUnimplemented:
+		return m.handleUnimplemented(packet)
 	case msgPing:
 		var msg pingMsg
 		if err := Unmarshal(packet, &msg); err != nil {
@@ -323,6 +325,31 @@ func (m *mux) handleGlobalPacket(packet []byte) error {
 		panic(fmt.Sprintf("not a global message %#v", msg))
 	}
 
+	return nil
+}
+
+func (m *mux) handleUnimplemented(packet []byte) error {
+	var msg unimplementedMsg
+	if err := Unmarshal(packet, &msg); err != nil {
+		return err
+	}
+	// Some servers (such as restricted bastions) answer an unsupported
+	// SSH_MSG_GLOBAL_REQUEST (for example keepalive@openssh.com) with
+	// SSH_MSG_UNIMPLEMENTED instead of SSH_MSG_REQUEST_FAILURE. Unblock
+	// a pending SendRequest as a failure rather than letting it hang until a
+	// keepalive or caller timeout.
+	if m.globalSentPending.Load() {
+		if seqTracker, ok := m.conn.(interface{ lastGlobalRequestSeq() (uint32, bool) }); ok {
+			seq, hasSeq := seqTracker.lastGlobalRequestSeq()
+			if !hasSeq || msg.SeqNum != seq {
+				return nil
+			}
+		}
+		select {
+		case m.globalResponses <- &globalRequestFailureMsg{}:
+		default:
+		}
+	}
 	return nil
 }
 

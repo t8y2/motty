@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/configstore"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -554,7 +555,7 @@ func TestHostCheckboxMultiSelectAndBatchMoveGroup(t *testing.T) {
 		t.Fatalf("selection = %v text=%q result=%+v", state.hostSelections, state.hostSelectionText, result)
 	}
 	canvas, _ := paintedTexts(state)
-	if edit, ok := hitByID(canvas, hitEditHost); !ok || !edit.Disabled {
+	if edit, ok := hitByID(canvas, hitEditHost); !ok || edit.Disabled {
 		t.Fatalf("edit with a multi-selection = %+v, found=%v", edit, ok)
 	}
 	clickHostAction(state, hitMoveHostGroup)
@@ -626,19 +627,58 @@ func TestDeleteHostsConfirmsAndPersists(t *testing.T) {
 	}
 }
 
+// A jump route joins two catalog hosts: deleting either end takes the route
+// with it, instead of leaving the host undeletable.
+func TestDeletingAHostRemovesTheJumpRoutesItJoins(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		delete int
+	}{
+		{name: "target", delete: 0},
+		{name: "jump", delete: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testOptions(t)
+			state := newTestState(t, options)
+			route := proxyRecord{ID: 9, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}
+			state.proxies = []proxyRecord{route}
+			state.selectedProxyID = route.ID
+			state.selectedBastionJumpID = route.JumpID
+			state.proxyChecked = map[uint32]bool{route.ID: true}
+			doomed := state.hosts[tc.delete]
+
+			state.Click(hitHostCheckList.At(int(doomed.ID)))
+			clickHostAction(state, hitDeleteHost)
+			if state.modal != modalDeleteHost {
+				t.Fatalf("delete modal = %d", state.modal)
+			}
+			if want := fmt.Sprintf(state.messages.DeleteHostRoutesFmt, 1, 1); state.hostDialogText != want {
+				t.Fatalf("confirmation = %q, want %q", state.hostDialogText, want)
+			}
+			result := state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+			if !result.Handled || state.modal != modalNone || len(state.hosts) != 2 {
+				t.Fatalf("delete result=%+v hosts=%+v modal=%d", result, state.hosts, state.modal)
+			}
+			if len(state.proxies) != 0 {
+				t.Fatalf("routes survived the host deletion: %+v", state.proxies)
+			}
+			if state.selectedProxyID != 0 || state.selectedBastionJumpID != 0 || state.proxyChecked[route.ID] {
+				t.Fatalf("route state survived: selected=%d hub=%d checked=%v",
+					state.selectedProxyID, state.selectedBastionJumpID, state.proxyChecked)
+			}
+			if restarted := newTestState(t, options); len(restarted.proxies) != 0 {
+				t.Fatalf("routes survived a restart: %+v", restarted.proxies)
+			}
+		})
+	}
+}
+
 func TestDeleteHostRejectsEveryReferenceKind(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(*State, Host)
 		want  func(*State) string
 	}{
-		{
-			name: "proxy",
-			setup: func(state *State, host Host) {
-				state.proxies = append(state.proxies, proxyRecord{ID: 1, TargetID: host.ID, JumpID: state.hosts[1].ID})
-			},
-			want: func(state *State) string { return state.messages.HostDeleteBlockedProxyFmt },
-		},
 		{
 			name: "forward",
 			setup: func(state *State, host Host) {
@@ -830,5 +870,49 @@ func TestAHostMovedOutOfTheShownGroupDoesNotVanish(t *testing.T) {
 	}
 	if len(state.hostTreeRows) == 0 {
 		t.Fatal("nothing is listed")
+	}
+}
+
+// A host's system is what its server said about itself. Moving the host to
+// another address makes that answer the old server's, so the automatic icon
+// must not keep badging the new endpoint as the old system until it answers.
+// An edit that leaves the destination alone keeps what the server reported.
+func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	host := state.hosts[0]
+	host.System = sshconn.SystemLinux
+	state.hosts[0] = host
+
+	state.openEditHostID(host.ID)
+	typeInto(state, hitDialogLabel, " renamed")
+	state.Click(hitDialogSubmit)
+	renamed, ok := state.hostByID(host.ID)
+	if !ok || renamed.System != sshconn.SystemLinux {
+		t.Fatalf("renaming the host forgot the system its server reported: %+v", renamed)
+	}
+
+	state.openEditHostID(host.ID)
+	state.editor.address = text.Editor{}
+	typeInto(state, hitDialogAddress, "192.168.1.2")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the edit did not save: %q", state.dialogError)
+	}
+	moved, _ := state.hostByID(host.ID)
+	if moved.System != sshconn.SystemUnknown {
+		t.Fatalf("a host moved to another address kept the old server's system: %v", moved.System)
+	}
+
+	// The next connection asks the new endpoint and badges what it answers.
+	state.selectedHostID = host.ID
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.System = sshconn.SystemWindows
+	})
+	state.Wake()
+	if answered, _ := state.hostByID(host.ID); answered.System != sshconn.SystemWindows {
+		t.Fatalf("the new server's answer did not reach the badge: %v", answered.System)
 	}
 }

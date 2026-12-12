@@ -113,12 +113,14 @@ func TestSidebarSettingsDialogMatchesTheToolbarDialog(t *testing.T) {
 	if sidebarSwitch.Bounds.X != toolbarSwitch.Bounds.X || sidebarSwitch.Bounds.Width != toolbarSwitch.Bounds.Width {
 		t.Fatalf("sidebar switch %v is not in the toolbar switch's column %v", sidebarSwitch.Bounds, toolbarSwitch.Bounds)
 	}
-	if sidebarSwitch.Bounds.Y-sidebarRows[0].Bounds.Y != toolbarSwitch.Bounds.Y-toolbarRows[0].Bounds.Y {
-		t.Fatal("the sidebar switch is not on its row's line as the toolbar switch is")
+	sidebarSwitchOffset := sidebarSwitch.Bounds.Y - sidebarRows[0].Bounds.Y
+	toolbarSwitchOffset := toolbarSwitch.Bounds.Y - toolbarRows[0].Bounds.Y
+	if delta := sidebarSwitchOffset - toolbarSwitchOffset; delta < -0.5 || delta > 0.5 {
+		t.Fatalf("switches have different offsets within their rows: %v and %v", sidebarSwitchOffset, toolbarSwitchOffset)
 	}
 
 	// Both surfaces are 560 wide, so the close buttons keep the same right edge,
-	// and both headers leave the body the same way down. The corner's close is
+	// and both lists place their first row the same way. The corner's close is
 	// the 32px one: the footer's Close wears the same target.
 	closeHit := func(hits []gfx.Hit, id gfx.ID) (gfx.Hit, bool) {
 		for _, hit := range hits {
@@ -139,8 +141,10 @@ func TestSidebarSettingsDialogMatchesTheToolbarDialog(t *testing.T) {
 	if sidebarClose.Bounds.X+sidebarClose.Bounds.Width != toolbarClose.Bounds.X+toolbarClose.Bounds.Width {
 		t.Fatalf("sidebar dialog is not the toolbar dialog's width: %v and %v", sidebarClose.Bounds, toolbarClose.Bounds)
 	}
-	if sidebarRows[0].Bounds.Y-sidebarClose.Bounds.Y != toolbarRows[0].Bounds.Y-toolbarClose.Bounds.Y {
-		t.Fatal("the sidebar dialog's body does not start where the toolbar dialog's does")
+	sidebarRowOffset := sidebarRows[0].Bounds.Y - sidebar.sidebarEditor.list.Rect().Y
+	toolbarRowOffset := toolbarRows[0].Bounds.Y - toolbar.toolbarEditor.list.Rect().Y
+	if delta := sidebarRowOffset - toolbarRowOffset; delta < -0.5 || delta > 0.5 {
+		t.Fatalf("first rows have different offsets within their lists: %v and %v", sidebarRowOffset, toolbarRowOffset)
 	}
 }
 

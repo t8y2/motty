@@ -18,12 +18,14 @@ import (
 // Default, is whatever the application palette already uses.
 
 type colorScheme struct {
-	id         string
-	name       string
-	background [3]uint8
-	foreground [3]uint8
-	cursor     [3]uint8
-	ansi       [16][3]uint8
+	id                       string
+	name                     string
+	background               [3]uint8
+	foreground               [3]uint8
+	cursor                   [3]uint8
+	ansi                     [16][3]uint8
+	selection, selectionText [3]uint8
+	customSelection          bool
 }
 
 const defaultSchemeID = "default"
@@ -151,6 +153,11 @@ const schemeCount = len(colorSchemes) + 1
 // schemeByID finds a scheme among the built-ins, the embedded collection and
 // the user's directory.
 func (state *State) schemeByID(id string) (*colorScheme, bool) {
+	for i := range state.managedSchemes {
+		if state.managedSchemes[i].id == id {
+			return &state.managedSchemes[i], true
+		}
+	}
 	for index := range colorSchemes {
 		if colorSchemes[index].id == id {
 			return &colorSchemes[index], true
@@ -176,7 +183,7 @@ func (state *State) normalizeSchemeID(id string) string {
 
 // activeScheme is the chosen scheme for the current appearance.
 func (state *State) activeScheme() string {
-	return state.terminalSchemes[state.appearance]
+	return state.terminalSchemes[state.terminalSchemeAppearance()]
 }
 
 // migrateTerminalScheme places the single scheme an earlier release saved. It
@@ -205,7 +212,7 @@ func (state *State) rebuildTerminalLook() {
 	if previous != nil {
 		previousPalette = *previous
 	}
-	basePal := state.appearance.palette()
+	basePal := state.terminalSchemeAppearance().palette()
 	schemeID := state.activeScheme()
 	if state.schemePreview.shown != "" {
 		schemeID = state.schemePreview.shown
@@ -217,6 +224,9 @@ func (state *State) rebuildTerminalLook() {
 		} else {
 			state.pal = basePal
 		}
+		if state.appearanceMode == appearanceCustom {
+			state.pal = state.applicationTheme.palette()
+		}
 		state.theme = state.pal.theme()
 		look := *state.pal
 		look.dark = luminance(scheme.background) < 0.5
@@ -224,6 +234,9 @@ func (state *State) rebuildTerminalLook() {
 		look.termFG = gfx.RGB(scheme.foreground[0], scheme.foreground[1], scheme.foreground[2])
 		look.cursor = gfx.RGB(scheme.cursor[0], scheme.cursor[1], scheme.cursor[2])
 		look.ansi = scheme.ansi
+		look.selection = schemeRGB(scheme.selection)
+		look.selectionText = schemeRGB(scheme.selectionText)
+		look.customSelection = scheme.customSelection
 		look.highlight = state.highlights
 		look.intense = state.terminalIntense
 		state.termEpoch++
@@ -231,9 +244,13 @@ func (state *State) rebuildTerminalLook() {
 		state.termPal = look
 	} else {
 		state.pal = basePal
+		if state.appearanceMode == appearanceCustom {
+			state.pal = state.applicationTheme.palette()
+		}
 		state.theme = state.pal.theme()
 		look := *state.pal
-		look.termFG = look.text
+		look.dark, look.terminal = basePal.dark, basePal.terminal
+		look.termFG, look.cursor, look.ansi = basePal.text, basePal.cursor, basePal.ansi
 		look.highlight = state.highlights
 		look.intense = state.terminalIntense
 		state.termEpoch++
@@ -350,7 +367,7 @@ func (state *State) setTerminalScheme(id string) bool {
 	if state.activeScheme() == id {
 		return false
 	}
-	state.terminalSchemes[state.appearance] = id
+	state.terminalSchemes[state.terminalSchemeAppearance()] = id
 	state.rebuildTerminalLook()
 	return true
 }
@@ -395,7 +412,7 @@ func schemeDrawerHit(index int) gfx.ID { return hitSchemeDrawerList.At(index) }
 // schemeTotal is how many cards the browser has: the hand-written built-ins,
 // the embedded community collection and the user's directory.
 func (state *State) schemeTotal() int {
-	return schemeCount + len(communitySchemes) + len(state.dirSchemes)
+	return schemeCount + len(communitySchemes) + len(state.dirSchemes) + len(state.managedSchemes)
 }
 
 // schemeAt is the id and name of the card at index, Default first, then the
@@ -418,6 +435,11 @@ func (state *State) schemeAt(index int) (id, name string, scheme *colorScheme) {
 		scheme = &state.dirSchemes[index]
 		return scheme.id, scheme.name, scheme
 	}
+	index -= len(state.dirSchemes)
+	if index >= 0 && index < len(state.managedSchemes) {
+		scheme = &state.managedSchemes[index]
+		return scheme.id, scheme.name, scheme
+	}
 	return "", "", nil
 }
 
@@ -430,18 +452,19 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 // paintSchemePicks is two rows: seven well-known built-ins, Rose Pine Moon from
 // the bundled collection and the active scheme when it is not one of those.
 func (state *State) paintSchemePicks(page *settingsPage) {
-	m, c, pal := state.messages.Tools, page.c, state.pal
+	m, pal := state.messages.Tools, state.pal
 	page.group(m.SchemeGroup, func() {
 		page.rows++
-		ui.Column(c).PadSides(14, 18, 22, 18).Children(func() {
-			ui.Paragraph(c, m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
+		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
+			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
 			look := m.SchemeLookDark
-			if state.appearance == appearanceLight {
+			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight
 			}
-			ui.Text(c, look).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 14, 0)
-			ui.Row(c).Items(ui.Center).MarginSides(0, 0, 10, 0).Children(func() {
-				ui.Text(c, m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
+			ui.Text(look).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 14, 0)
+			ui.Row().Items(ui.Center).Gap(10).MarginSides(0, 0, 10, 0).Children(func() {
+				ui.Text(m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
+				page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
 				page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
 			})
 			state.paintSchemeCards(page, state.schemeQuickPicks())
@@ -454,6 +477,7 @@ func (state *State) openSchemeBrowser() {
 	state.schemeBrowserOpen = true
 	state.schemeFilter = *text.NewEditor("")
 	state.scheme.filter = ""
+	state.scheme.category = schemeFilterAll
 	state.scheme.reset = true
 }
 
@@ -498,7 +522,7 @@ func (state *State) beginSchemePreview() {
 }
 
 // finishSchemePreview restores the selected scheme when the menu closes.
-func (state *State) finishSchemePreview(c ui.C) {
+func (state *State) finishSchemePreview() {
 	preview := &state.schemePreview
 	if !preview.on {
 		return
@@ -509,7 +533,7 @@ func (state *State) finishSchemePreview(c ui.C) {
 		return
 	}
 	state.rebuildTerminalLook()
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		canvas.RequestFrame()
 	}
 }
@@ -517,7 +541,7 @@ func (state *State) finishSchemePreview(c ui.C) {
 // followSchemePreview wears the hovered scheme, or the original one when the
 // pointer is not on a scheme row. The terminal for this paint was already
 // drawn, so a change asks for the frame that shows it.
-func (state *State) followSchemePreview(c ui.C) {
+func (state *State) followSchemePreview() {
 	preview := &state.schemePreview
 	if !preview.on || preview.keep {
 		return
@@ -531,7 +555,7 @@ func (state *State) followSchemePreview(c ui.C) {
 	}
 	preview.shown = want
 	state.rebuildTerminalLook()
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		canvas.RequestFrame()
 	}
 }
@@ -541,30 +565,30 @@ func (state *State) followSchemePreview(c ui.C) {
 // the terminal beside it stays in view. The longer collections open beside the
 // row, so opening the menu does not cover the terminal with every scheme at once.
 // Resting on a row previews that scheme; choosing the row keeps it.
-func (state *State) declareToolbarSchemeMenu(c ui.C, menu *ui.MenuItems) {
+func (state *State) declareToolbarSchemeMenu(menu *ui.MenuItems) {
 	menu.WidthRange(168, 280)
 	m := state.messages.Tools
 	active := state.activeScheme()
 	menu.Label(m.SchemeBuiltin)
 	for index := 0; index < schemeCount; index++ {
-		state.schemeMenuItem(c, menu, index, active)
+		state.schemeMenuItem(menu, index, active)
 	}
 	dark, light := state.communitySchemeIndices()
-	state.schemeMenuGroup(c, menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeDark), dark, active)
-	state.schemeMenuGroup(c, menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeLight), light, active)
-	state.schemeMenuGroup(c, menu, m.SchemeMine, state.userSchemeIndices(), active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeDark), dark, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeLight), light, active)
+	state.schemeMenuGroup(menu, m.SchemeMine, state.userSchemeIndices(), active)
 }
 
 // schemeMenuGroup adds one collection as a submenu. An empty collection, such as
 // a data folder that holds no scheme files, adds nothing.
-func (state *State) schemeMenuGroup(c ui.C, menu *ui.MenuItems, title string, indices []int, active string) {
+func (state *State) schemeMenuGroup(menu *ui.MenuItems, title string, indices []int, active string) {
 	if len(indices) == 0 {
 		return
 	}
 	menu.Sub(title, func(sub *ui.MenuItems) {
 		sub.WidthRange(168, 280)
 		for _, index := range indices {
-			state.schemeMenuItem(c, sub, index, active)
+			state.schemeMenuItem(sub, index, active)
 		}
 	})
 }
@@ -572,20 +596,20 @@ func (state *State) schemeMenuGroup(c ui.C, menu *ui.MenuItems, title string, in
 // schemeMenuItem adds one scheme as a radio row. The pointer resting on it
 // previews the scheme; choosing the row keeps it for the look that is showing
 // and leaves the other look's scheme alone.
-func (state *State) schemeMenuItem(c ui.C, menu *ui.MenuItems, index int, active string) {
+func (state *State) schemeMenuItem(menu *ui.MenuItems, index int, active string) {
 	id, name, _ := state.schemeAt(index)
 	if id == "" {
 		return
 	}
 	item := menu.Item(name).Chosen(id == active)
-	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == item.ID() {
+	if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == item.ID() {
 		state.schemePreview.sawHover = true
 		state.schemePreview.hovered = id
 	}
 	if item.Clicked() {
 		state.schemePreview.keep = true
 		schemeID := id
-		c.After(func() {
+		ui.After(func() {
 			shown := state.schemePreview.shown
 			state.schemePreview.shown = ""
 			if !state.setTerminalScheme(schemeID) && shown != "" {
@@ -596,8 +620,7 @@ func (state *State) schemeMenuItem(c ui.C, menu *ui.MenuItems, index int, active
 	}
 }
 
-// schemeQuickPicks is seven hand-written built-ins, one community pick and the
-// active scheme when it would otherwise be off the list.
+// 首页保留两行推荐配色，第三行展示最近创建的四个自定义主题。
 func (state *State) schemeQuickPicks() []int {
 	preferred := []string{defaultSchemeID, "windows-terminal", "dracula", "nord", "one-dark", "tokyo-night", "gruvbox-dark"}
 	picks := make([]int, 0, schemeColumns*2)
@@ -615,16 +638,12 @@ func (state *State) schemeQuickPicks() []int {
 	if index, ok := state.communitySchemeIndexByName("Rose Pine Moon"); ok {
 		add(index, ok)
 	}
-	if index, ok := state.schemeIndexByID(state.activeScheme()); ok && !seen[index] {
-		if len(picks) >= schemeColumns*2 {
-			picks[len(picks)-2] = index
-		} else {
-			picks = append(picks, index)
-		}
-		seen[index] = true
-	}
 	for index := 0; index < schemeCount && len(picks) < schemeColumns*2; index++ {
 		add(index, true)
+	}
+	for i := len(state.managedSchemes) - 1; i >= 0 && len(picks) < schemeColumns*3; i-- {
+		index, ok := state.schemeIndexByID(state.managedSchemes[i].id)
+		add(index, ok)
 	}
 	return picks
 }
@@ -632,15 +651,15 @@ func (state *State) schemeQuickPicks() []int {
 // paintSchemeCards lays cards out four to a row; an incomplete last row keeps
 // its cards the width of the others.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
-	c := page.c
+
 	for start := 0; start < len(indices); start += schemeColumns {
 		end := min(start+schemeColumns, len(indices))
-		ui.Row(c).Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
+		ui.Row().Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
-				state.declareScheme(c, page, index)
+				state.declareScheme(page, index)
 			}
 			for pad := end - start; pad < schemeColumns; pad++ {
-				ui.Spacer(c).Basis(0)
+				ui.Spacer().Basis(0)
 			}
 		})
 	}
@@ -662,10 +681,13 @@ func (state *State) communitySchemeIndices() (dark, light []int) {
 
 // userSchemeIndices lists the cards from the data folder's schemes directory.
 func (state *State) userSchemeIndices() []int {
-	indices := make([]int, len(state.dirSchemes))
+	indices := make([]int, 0, len(state.dirSchemes)+len(state.managedSchemes))
 	base := schemeCount + len(communitySchemes)
-	for index := range indices {
-		indices[index] = base + index
+	for i := len(state.managedSchemes) - 1; i >= 0; i-- {
+		indices = append(indices, base+len(state.dirSchemes)+i)
+	}
+	for i := range state.dirSchemes {
+		indices = append(indices, base+i)
 	}
 	return indices
 }
@@ -695,18 +717,19 @@ func schemeMatches(name, filter string) bool {
 // controls are declared in the workbench page; what it keeps here is the search
 // field, the scroll area, and the filter its last declaration ranked.
 type schemeUI struct {
-	field  ui.Field
-	bound  bool
-	body   gfx.Rect
-	scroll ui.Box
-	filter string
-	reset  bool
+	category schemeCategory
+	field    ui.Field
+	bound    bool
+	body     gfx.Rect
+	scroll   ui.Box
+	filter   string
+	reset    bool
 }
 
 // declareSchemeDrawer declares the complete collection as a Drawer of the
 // settings page: a left-hand panel whose search, hint and cards are page
 // elements. The settings page behind it keeps the height of the quick picks.
-func (state *State) declareSchemeDrawer(c ui.C) {
+func (state *State) declareSchemeDrawer() {
 	if !state.schemeBrowserOpen {
 		return
 	}
@@ -717,7 +740,7 @@ func (state *State) declareSchemeDrawer(c ui.C) {
 		scheme.field.Bind(&state.schemeFilter)
 		scheme.bound = true
 	}
-	bounds := c.Bounds()
+	bounds := ui.PageBounds()
 	extent := min(max(bounds.Width*0.40, 420), 560)
 	// The body is the panel's inner width, the extent less its padding: the same
 	// room the drawer's own layout gives it.
@@ -726,49 +749,46 @@ func (state *State) declareSchemeDrawer(c ui.C) {
 	if bodyWidth < schemeDrawerNarrow {
 		columns = 2
 	}
-	ui.Drawer(c, &state.schemeBrowserOpen, m.SchemeAll, ui.DrawerSpec{
+	ui.Drawer(&state.schemeBrowserOpen, m.SchemeAll, ui.DrawerSpec{
 		Side: ui.DrawerLeft, Size: extent,
 		InitialFocus: hitSchemeSearch,
 	}, func() {
-		state.declareSchemeDrawerBody(c, columns)
+		state.declareSchemeDrawerBody(columns)
 	}, nil)
 }
 
 // declareSchemeDrawerBody declares the drawer's page: the search field, the data
 // folder's hint and the complete collection in a scroll area.
-func (state *State) declareSchemeDrawerBody(c ui.C, columns int) {
+func (state *State) declareSchemeDrawerBody(columns int) {
 	m, pal := state.messages.Tools, state.pal
 	scheme := &state.scheme
-	body := ui.Column(c).Fill().DrawOver(func(d *ui.DrawContext) { scheme.body = d.Rect })
+	body := ui.Column().Fill().DrawOver(func(d *ui.DrawContext) { scheme.body = d.Rect })
 	body.Children(func() {
-		ui.TextField(c, &scheme.field, m.SchemeSearchPlaceholder, fmt.Sprintf(m.SchemeSearchInFmt, state.schemeTotal()), ui.WithID(hitSchemeSearch)).
+		ui.TextField(&scheme.field, m.SchemeSearchPlaceholder, fmt.Sprintf(m.SchemeSearchInFmt, state.schemeTotal()), ui.WithID(hitSchemeSearch)).
 			Icon(lucideIcons[iconSearch]).Height(schemeSearchHeight).FillWidth().MarginSides(0, 0, 10, 0).Shrink(0)
-		ui.Paragraph(c, fmt.Sprintf(m.SchemeDirHintFmt, state.schemesDir()), 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)
-		scroll := ui.Scroll(c).Grow(1).Basis(0)
+		state.declareSchemeCategoryFilter()
+		ui.Paragraph(fmt.Sprintf(m.SchemeDirHintFmt, state.schemesDir()), 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)
+		scroll := ui.Scroll().Grow(1).Basis(0)
 		scheme.scroll = scroll
 		scroll.Children(func() {
 			filter := strings.ToLower(strings.TrimSpace(scheme.field.Text()))
 			if filter != "" {
-				matches := state.schemesMatching(filter)
-				ui.Text(c, fmt.Sprintf(m.SchemeResultsFmt, len(matches))).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 8, 0)
+				matches := state.filteredSchemeIndices(filter)
+				ui.Text(fmt.Sprintf(m.SchemeResultsFmt, len(matches))).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 8, 0)
 				if len(matches) == 0 {
-					ui.Text(c, m.SchemeNoMatches).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
+					ui.Text(m.SchemeNoMatches).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20)
 					return
 				}
-				state.paintSchemeDrawerCards(c, matches, columns)
-				ui.Spacer(c).Height(10)
+				state.paintSchemeDrawerCards(matches, columns)
+				ui.Spacer().Height(10)
 				return
 			}
-			builtins := make([]int, 0, schemeCount)
-			for index := 0; index < schemeCount; index++ {
-				builtins = append(builtins, index)
+			for _, group := range state.schemeDrawerGroups() {
+				if scheme.category == schemeFilterAll || scheme.category == group.category {
+					state.paintSchemeDrawerGroup(fmt.Sprintf("%s (%d)", group.title, len(group.indices)), group.indices, columns)
+				}
 			}
-			state.paintSchemeDrawerGroup(c, fmt.Sprintf("%s (%d)", m.SchemeBuiltin, len(builtins)), builtins, columns)
-			dark, light := state.communitySchemeIndices()
-			state.paintSchemeDrawerGroup(c, fmt.Sprintf("%s · %s (%d)", m.SchemeCommunity, m.SchemeDark, len(dark)), dark, columns)
-			state.paintSchemeDrawerGroup(c, fmt.Sprintf("%s · %s (%d)", m.SchemeCommunity, m.SchemeLight, len(light)), light, columns)
-			state.paintSchemeDrawerGroup(c, fmt.Sprintf("%s (%d)", m.SchemeMine, len(state.dirSchemes)), state.userSchemeIndices(), columns)
-			ui.Spacer(c).Height(10)
+			ui.Spacer().Height(10)
 		})
 	})
 	filter := strings.ToLower(strings.TrimSpace(scheme.field.Text()))
@@ -776,32 +796,32 @@ func (state *State) declareSchemeDrawerBody(c ui.C, columns int) {
 		scheme.reset = false
 		scheme.filter = filter
 		scheme.scroll.ScrollState().ScrollTo(0)
-		if canvas := c.Canvas(); canvas != nil {
+		if canvas := ui.Canvas(); canvas != nil {
 			canvas.RequestFrame()
 		}
 	}
 }
 
 // paintSchemeDrawerGroup titles one group of drawer cards and lays it out.
-func (state *State) paintSchemeDrawerGroup(c ui.C, title string, indices []int, columns int) {
+func (state *State) paintSchemeDrawerGroup(title string, indices []int, columns int) {
 	if len(indices) == 0 {
 		return
 	}
-	ui.Text(c, title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 8, 0)
-	state.paintSchemeDrawerCards(c, indices, columns)
+	ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 8, 0)
+	state.paintSchemeDrawerCards(indices, columns)
 }
 
 // paintSchemeDrawerCards lays the drawer's cards out in the given number of
 // columns; a partial last row keeps the cards as wide as the others.
-func (state *State) paintSchemeDrawerCards(c ui.C, indices []int, columns int) {
+func (state *State) paintSchemeDrawerCards(indices []int, columns int) {
 	for start := 0; start < len(indices); start += columns {
 		end := min(start+columns, len(indices))
-		ui.Row(c).Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
+		ui.Row().Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
-				state.declareSchemeDrawerCard(c, index)
+				state.declareSchemeDrawerCard(index)
 			}
 			for pad := end - start; pad < columns; pad++ {
-				ui.Spacer(c).Basis(0)
+				ui.Spacer().Basis(0)
 			}
 		})
 	}
@@ -810,7 +830,7 @@ func (state *State) paintSchemeDrawerCards(c ui.C, indices []int, columns int) {
 // declareSchemeDrawerCard declares one card in the drawer: its name, the four colors
 // it gives the terminal, on its own background, and its pointer target. The
 // swatches are painted by the card's own slot, so they scroll with it.
-func (state *State) declareSchemeDrawerCard(c ui.C, index int) {
+func (state *State) declareSchemeDrawerCard(index int) {
 	pal := state.pal
 	id, name, scheme := state.schemeAt(index)
 	selected := state.activeScheme() == id
@@ -827,26 +847,27 @@ func (state *State) declareSchemeDrawerCard(c ui.C, index int) {
 	if selected {
 		border, width = pal.accent, 2
 	}
-	card := ui.Column(c).Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
+	card := ui.Column().Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
 	card.Children(func() {
-		ui.Row(c).Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Paragraph(c, name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
+		ui.Row().Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
+			ui.Paragraph(name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
 			if selected {
-				ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
+				ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}
 		})
-		ui.Slot(c).Size(swatchPitch*3+swatchSize, swatchSize).Shrink(0).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Size(swatchPitch*3+swatchSize, swatchSize).Shrink(0).Draw(func(d *ui.DrawContext) {
 			for slot, color := range swatches {
 				d.Canvas.Rounded(gfx.Rect{X: d.Rect.X + float32(slot)*swatchPitch, Y: d.Rect.Y, Width: swatchSize, Height: swatchSize}, swatchSize/2, color)
 			}
 		})
 	})
 	card.HitWith(schemeDrawerHit(index), name, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected})
+	state.declareSchemeContextMenu(card, id)
 }
 
 // declareScheme declares one color scheme's card: its name and the four colors
 // it gives the terminal, on its own background.
-func (state *State) declareScheme(c ui.C, page *settingsPage, index int) {
+func (state *State) declareScheme(page *settingsPage, index int) {
 	pal := state.pal
 	id, name, scheme := state.schemeAt(index)
 	selected := state.activeScheme() == id
@@ -863,20 +884,21 @@ func (state *State) declareScheme(c ui.C, page *settingsPage, index int) {
 	if selected {
 		border, width = pal.accent, 2
 	}
-	card := ui.Column(c).Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
+	card := ui.Column().Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
 	card.Children(func() {
 		// The border is the window's accent, which can be the card's own color, so
 		// the choice is also marked with a check in the card's text color: that one
 		// always reads on the card.
-		ui.Row(c).Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Text(c, name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
+		ui.Row().Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
+			ui.Text(name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
 			if selected {
-				ui.Icon(c, lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
+				ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}
 		})
 		view := &state.settings
 		view.colors = append(view.colors, swatches[:]...)
-		page.add(settingsControl{kind: controlSwatches, slot: ui.Slot(c).Size(swatchPitch*3+swatchSize, swatchSize).Shrink(0), first: len(view.colors) - len(swatches), count: len(swatches)})
+		page.add(settingsControl{kind: controlSwatches, slot: ui.Slot().Size(swatchPitch*3+swatchSize, swatchSize).Shrink(0), first: len(view.colors) - len(swatches), count: len(swatches)})
 	})
-	page.hitOn(card, schemeHit(index), name, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected})
+	card.HitWith(schemeHit(index), name, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected})
+	state.declareSchemeContextMenu(card, id)
 }

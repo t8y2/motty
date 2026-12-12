@@ -11,6 +11,7 @@ import (
 
 var fileNoticeHits = tree.Feature("file-notices")
 var hitFileNotices = tree.Sub(fileNoticeHits, tree.Name("dismiss"))
+var hitFileNoticeAction = tree.Sub(fileNoticeHits, tree.Name("action"))
 
 const maxFileNoticeDetailRunes = 240
 
@@ -21,6 +22,7 @@ type fileNotice struct {
 	// action is the button beside the text, when the notice offers one.
 	action      gfx.ID
 	actionLabel string
+	onAction    func()
 }
 type fileNotices struct {
 	queue components.ToastQueue
@@ -52,17 +54,22 @@ func (notices *fileNotices) show(title, detail string, kind components.ToastType
 // no immediate answer is announced without a dialog taking the keyboard from
 // what the user is doing; whatever it announces must also have a lasting place,
 // since the notice expires.
-func (notices *fileNotices) showAction(title, detail string, kind components.ToastType, action gfx.ID, actionLabel string) {
-	for _, item := range notices.items {
-		if item.title == title && item.detail == detail {
-			return
+func (notices *fileNotices) showAction(notice fileNotice) {
+	if notice.onAction == nil {
+		for _, item := range notices.items {
+			if item.action == notice.action && item.title == notice.title && item.detail == notice.detail {
+				return
+			}
 		}
 	}
 	notices.next++
-	id := hitFileNotices.At(notices.next)
-	if evicted, ok := notices.queue.Add(id, time.Now(), false); ok {
+	notice.id = hitFileNotices.At(notices.next)
+	if notice.onAction != nil {
+		notice.action = hitFileNoticeAction.At(notices.next)
+	}
+	if evicted, ok := notices.queue.Add(notice.id, time.Now(), false); ok {
 		notices.removeItem(evicted)
-		notices.items = append(notices.items, fileNotice{id: id, title: title, detail: detail, kind: kind, action: action, actionLabel: actionLabel})
+		notices.items = append(notices.items, notice)
 	}
 }
 
@@ -123,6 +130,16 @@ func (notices *fileNotices) removeItem(id gfx.ID) {
 	}
 }
 func (notices *fileNotices) click(id gfx.ID) bool {
+	if id.Scope() == hitFileNoticeAction {
+		for _, item := range notices.items {
+			if item.action == id {
+				notices.dismissAction(id)
+				item.onAction()
+				break
+			}
+		}
+		return true
+	}
 	if id.Scope() != hitFileNotices {
 		return false
 	}
@@ -148,7 +165,8 @@ func (notices *fileNotices) paintAt(canvas *gfx.Canvas, theme gfx.Theme, bounds 
 		snapshot := components.ToastSnapshot{Title: item.title, Description: item.detail, Type: item.kind, OffsetY: offset}
 		layout := components.PaintToast(canvas, theme, bounds, snapshot, components.ToastOptions{Layer: tooltipLayer + 1, DismissID: item.id, ActionID: item.action, ActionLabel: item.actionLabel, Position: position})
 		offset += layout.Bounds.Height + 8
-		if canvas.Hovered() == item.id || canvas.Focused() == item.id {
+		hovered, focused := canvas.Hovered(), canvas.Focused()
+		if hovered == item.id || focused == item.id || !item.action.IsZero() && (hovered == item.action || focused == item.action) {
 			notices.queue.Pause(item.id, now)
 		} else {
 			notices.queue.Resume(item.id, now)

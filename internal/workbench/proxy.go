@@ -309,6 +309,21 @@ func (state *State) hostPickerName(id uint32) string {
 	return ""
 }
 
+// hostPickerOption describes a host combobox choice. The muted detail carries
+// the group and the address, so hosts that share a name stay distinguishable in
+// the list and in the closed field, and a search by either finds the host.
+func (state *State) hostPickerOption(id uint32) ui.ComboboxOption {
+	host, ok := state.hostByID(id)
+	if !ok {
+		return ui.ComboboxOption{}
+	}
+	detail := host.Address
+	if group := strings.TrimSpace(host.Group); group != "" {
+		detail = group + " · " + detail
+	}
+	return ui.ComboboxOption{Label: host.Label, Detail: detail}
+}
+
 func (editor *proxyEditor) relayCommand() string {
 	return strings.TrimSpace(editor.relay.String())
 }
@@ -561,19 +576,6 @@ func (state *State) clickProxies(id gfx.ID) {
 	if state.activeSection != sectionProxies {
 		return
 	}
-	// 二次确认弹窗的处理
-	if state.modal == modalProxyDeleteConfirm {
-		switch id {
-		case hitProxyDeleteConfirmSubmit:
-			state.removeProxyByID(state.proxyPendingDeleteID)
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		}
-		return
-	}
 	if state.modal == modalProxyBatchDeleteConfirm {
 		switch id {
 		case hitProxyBatchDeleteConfirmSubmit:
@@ -641,7 +643,7 @@ func (state *State) clickProxies(id gfx.ID) {
 		}
 	case id.Scope() == hitProxyRowDeleteList:
 		if index, ok := id.In(hitProxyRowDeleteList); ok {
-			state.openProxyDeleteConfirm(uint32(index))
+			state.openProxyDeleteConfirm(uint32(index), false)
 		}
 	case id.Scope() == hitProxyHubTabList:
 		if index, ok := id.In(hitProxyHubTabList); ok {
@@ -705,6 +707,41 @@ func (state *State) removeProxyByID(routeID uint32) {
 	}
 }
 
+// removeProxyRoutesUsingHosts deletes every jump route with one of the hosts at
+// either end and reports how many went. Deleting a host removes the routes that
+// join it to another host; the caller saves the result with the deletion.
+func (state *State) removeProxyRoutesUsingHosts(ids []uint32) int {
+	if len(ids) == 0 || len(state.proxies) == 0 {
+		return 0
+	}
+	kept := state.proxies[:0]
+	removed := 0
+	for _, route := range state.proxies {
+		if !containsHostID(ids, route.TargetID) && !containsHostID(ids, route.JumpID) {
+			kept = append(kept, route)
+			continue
+		}
+		removed++
+		if state.selectedProxyID == route.ID {
+			state.selectedProxyID = 0
+		}
+		if state.proxyChecked != nil {
+			delete(state.proxyChecked, route.ID)
+		}
+	}
+	if removed == 0 {
+		return 0
+	}
+	clear(state.proxies[len(kept):])
+	state.proxies = kept
+	if state.selectedProxyID == 0 && len(state.proxies) > 0 {
+		state.selectedProxyID = state.proxies[0].ID
+	}
+	state.sshSyncMark()
+	state.refreshProxies()
+	return removed
+}
+
 // toggleProxyByID 就地启停指定跳板路由
 func (state *State) toggleProxyByID(routeID uint32) {
 	for index := range state.proxies {
@@ -730,12 +767,37 @@ func (state *State) toggleSelectedProxy() {
 }
 
 // openProxyDeleteConfirm 打开单条路由删除确认弹窗
-func (state *State) openProxyDeleteConfirm(routeID uint32) {
+func (state *State) openProxyDeleteConfirm(routeID uint32, fromHostForm bool) {
 	if _, ok := state.proxyByID(routeID); !ok {
 		return
 	}
 	state.proxyPendingDeleteID = routeID
+	state.proxyDeleteFromForm = fromHostForm
 	state.modal = modalProxyDeleteConfirm
+}
+
+func (state *State) clickProxyDeleteConfirm(id gfx.ID) {
+	switch id {
+	case hitProxyDeleteConfirmSubmit:
+		state.removeProxyByID(state.proxyPendingDeleteID)
+		state.closeProxyDeleteConfirm(true)
+	case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
+		state.closeProxyDeleteConfirm(false)
+	}
+}
+
+func (state *State) closeProxyDeleteConfirm(removed bool) {
+	fromHostForm := state.proxyDeleteFromForm
+	state.proxyPendingDeleteID = 0
+	state.proxyDeleteFromForm = false
+	state.modal = modalNone
+	if fromHostForm {
+		if removed {
+			state.closeProxyDialog()
+		} else {
+			state.modal = modalNewProxy
+		}
+	}
 }
 
 // openProxyBatchDeleteConfirm 打开批量删除确认弹窗
@@ -871,7 +933,7 @@ func (state *State) proxyLabel(route proxyRecord) string {
 	return route.label
 }
 
-func (state *State) refreshProxy(route *proxyRecord) {
+func (state *State) refreshProxy(route *proxyRecord, routeIndex map[uint32]int) {
 	target, targetOK := state.hostByID(route.TargetID)
 	jump, jumpOK := state.hostByID(route.JumpID)
 	if !targetOK || !jumpOK {
@@ -880,7 +942,7 @@ func (state *State) refreshProxy(route *proxyRecord) {
 		route.hops = nil
 		return
 	}
-	chain, valid := state.proxyChain(target, false)
+	chain, valid := state.proxyChainIndexed(target, false, routeIndex)
 	if !valid || len(chain) == 0 {
 		route.label = ""
 		route.cells = [4]string{}
@@ -926,8 +988,9 @@ func (state *State) refreshProxies() {
 	// The routes changed, so what the open dialog's target picker must not offer
 	// is new: let its next paint build the set again.
 	state.proxyEditor.takenTargets = nil
+	routeIndex := state.proxyRouteIndexByTarget()
 	for index := range state.proxies {
-		state.refreshProxy(&state.proxies[index])
+		state.refreshProxy(&state.proxies[index], routeIndex)
 	}
 	state.refreshProxyCount()
 	state.refreshBastionHubs()
@@ -1047,6 +1110,9 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 		return 0, 0
 	}
 
+	routeIndex := state.proxyRouteIndexByTarget()
+	ancestors, jumpChainBroken := state.proxyJumpAncestors(jumpID, routeIndex)
+
 	for _, targetID := range targetIDs {
 		if targetID == jumpID {
 			continue
@@ -1057,24 +1123,18 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 		}
 
 		// 环路检查
-		if state.proxyWouldCycle(targetID, jumpID) {
+		if jumpChainBroken || ancestors[targetID] {
 			continue
 		}
 
 		// 检查目标是否已有路由
-		existingRoute, hasExisting := state.proxyRouteForTarget(targetID)
-		if hasExisting {
+		if existingIdx, hasExisting := routeIndex[targetID]; hasExisting {
 			if !overwrite {
 				continue
 			}
 			// 覆盖现有路由时仅更新跳板机，保留原有的 ViaShell 与 Relay 配置，避免静默清空造成断连
-			for i := range state.proxies {
-				if state.proxies[i].ID == existingRoute.ID {
-					state.proxies[i].JumpID = jumpID
-					updated++
-					break
-				}
-			}
+			state.proxies[existingIdx].JumpID = jumpID
+			updated++
 		} else {
 			// 新增跳板路由
 			route := proxyRecord{
@@ -1085,6 +1145,7 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 				Relay:    relay,
 			}
 			state.nextProxyID++
+			routeIndex[targetID] = len(state.proxies)
 			state.proxies = append(state.proxies, route)
 			added++
 		}

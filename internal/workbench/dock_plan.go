@@ -77,11 +77,11 @@ func (level *dockLevel) add(panel sidePanel, spec components.DockPanel) {
 	level.n++
 }
 
-// solve runs Dock over the level's panels inside bounds.
-func (level *dockLevel) solve(bounds gfx.Rect, minContent gfx.Size) dockPlan {
+// solve runs DockScaled over the level's panels inside bounds.
+func (level *dockLevel) solve(bounds gfx.Rect, minContent gfx.Size, scale float32) dockPlan {
 	var plan dockPlan
 	var placements [sidePanelCount]components.DockPlacement
-	plan.content = components.Dock(bounds, minContent, dockGap, level.specs[:level.n], placements[:level.n])
+	plan.content = components.DockScaled(bounds, minContent, dockGap, scale, level.specs[:level.n], placements[:level.n])
 	for i := range level.n {
 		plan.at[level.panels[i]] = placements[i]
 	}
@@ -140,17 +140,25 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 	frame := state.toolbarDockFrame(size, true)
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
-	if hosts {
+	floating := hosts && state.rdpWorkspaceHostsOverlay()
+	if hosts && !floating {
 		level.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(frame.Width), frame))
 	}
 	muxFrame := frame.Width
-	if hosts {
+	if hosts && !floating {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
 	if state.mux.open && !state.terminalOnly && muxFrame >= muxPanelMinFrame {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
-	return level.solve(frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	plan := level.solve(frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	if floating {
+		var overlay dockLevel
+		room := plan.content
+		overlay.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(room.Width), room))
+		plan.at[sidePanelHosts] = overlay.solve(room, gfx.Size{}, state.snapScale).at[sidePanelHosts]
+	}
+	return plan
 }
 
 // savedPanelDock is one panel's place in the saved state: its edge ("left",
@@ -315,7 +323,7 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 		state.hostsPanel.width = width
 	case sidePanelMux:
 		inner := room.Width
-		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame {
+		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() {
 			inner -= state.hostsPanelWidth(room.Width) + dockGap
 		}
 		width = fit(muxPanelMinWidth, min(muxPanelMaxWidth, inner*muxPanelMaxShare))
@@ -498,13 +506,23 @@ func dockShrinkKey(grow gfx.Key) gfx.Key {
 // dockDividerHit is the thickness of the strip a divider can be grabbed by.
 const dockDividerHit = float32(8)
 
+// declareDockPlacement declares a docked panel's draggable divider and, when
+// another panel stands to its right in the bottom band, the separator along the
+// seam Dock left between them.
+func (state *State) declareDockPlacement(panel sidePanel, label string, placement components.DockPlacement) {
+	state.declareDockDivider(panel, label, placement.Divider, gfx.Point{}, true)
+	if seam := placement.Seam; seam.Width > 0 && seam.Height > 0 {
+		ui.Slot().Absolute().Left(seam.X).Top(seam.Y).Width(seam.Width).Height(seam.Height).Background(state.pal.line)
+	}
+}
+
 // declareDockDivider declares the divider of a panel: the strip the user drags,
 // centred on gap, the strip of room between the panel and what is toward the
 // content, with the focus ring and the hover and press marks. A resting divider
 // is a one-pixel line between the two; one between cards (resting false) has
 // their borders instead, and takes the gap's own thickness. origin is where the
 // parent box's coordinates start, in window pixels.
-func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, gap gfx.Rect, origin gfx.Point, resting bool) {
+func (state *State) declareDockDivider(panel sidePanel, label string, gap gfx.Rect, origin gfx.Point, resting bool) {
 	edge := state.panelEdge(panel)
 	id := dockDividerIDs[panel]
 	vertical := edge != components.DockBottom
@@ -530,12 +548,12 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 		cursor = gfx.PointerCursorResizeVertical
 		strip.Y, strip.Height = gap.Y-lead, thickness
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	theme := state.Theme()
 	focused := canvas != nil && canvas.FocusVisible() == id
 	pressed := canvas != nil && canvas.Pressed() == id
 	hovered := canvas != nil && canvas.Hovered() == id
-	ui.Column(c).Absolute().Left(strip.X-origin.X).Top(strip.Y-origin.Y).Width(strip.Width).Height(strip.Height).
+	ui.Column().Absolute().Left(strip.X-origin.X).Top(strip.Y-origin.Y).Width(strip.Width).Height(strip.Height).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: cursor}).Children(func() {
 		// mark places a bar across the divider: the whole length of the strip,
 		// overshooting it by overshoot at both ends, and across it from offset,
@@ -550,11 +568,11 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 			ring := theme.Ring
 			ring.Alpha *= 0.50
 			x, y, w, h := mark(-1, thickness+2, 1)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(2).Background(ring)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(2).Background(ring)
 		}
 		if resting {
-			x, y, w, h := mark(lead, 1, 0)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Background(state.pal.line)
+			x, y, w, h := mark(lead, across, 0)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Background(state.pal.line)
 		}
 		if !focused && (hovered || pressed) {
 			accent := theme.Ring
@@ -562,7 +580,7 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 				accent = theme.Primary
 			}
 			x, y, w, h := mark(lead+(across-3)/2, 3, 1)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(1).Background(accent)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(1).Background(accent)
 		}
 	})
 }
@@ -705,7 +723,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
 	}
-	return level.solve(bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	return level.solve(bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }
 
 // monitorPreferredWidth is the width the workspace's monitor asks for: what it

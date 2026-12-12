@@ -2,10 +2,13 @@
 
 package serial
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestAMissingPortFailsToOpenAndListingWorks(t *testing.T) {
-	if _, err := Start(Config{Device: "COM98", Settings: Default}); err == nil {
+	if _, err := Start(context.Background(), Config{Device: "COM98", Settings: Default}); err == nil {
 		t.Fatal("opened COM98")
 	}
 	for _, port := range Ports() {
@@ -18,6 +21,22 @@ func TestAMissingPortFailsToOpenAndListingWorks(t *testing.T) {
 func TestComNumbersSortNumerically(t *testing.T) {
 	if comNumber("COM10") != 10 || comNumber("COM3") != 3 || comNumber("COM") != 0 {
 		t.Fatal("comNumber")
+	}
+}
+
+// A device name Windows reports carries the port it is on as "(COM3)", which
+// the picker already shows beside it; only that exact suffix is dropped.
+func TestAFriendlyNameDropsThePortItRepeats(t *testing.T) {
+	for _, test := range []struct{ name, want string }{
+		{"USB Serial Port (COM3)", "USB Serial Port"},
+		{"WCH USB-SERIAL Ch B (COM11)", "WCH USB-SERIAL Ch B"},
+		{"Communications Port (COM1)", "Communications Port"},
+		{"USB Serial Port", "USB Serial Port"},
+		{"Port (COMx)", "Port (COMx)"},
+	} {
+		if got := trimPortSuffix(test.name); got != test.want {
+			t.Errorf("trimPortSuffix(%q) = %q, want %q", test.name, got, test.want)
+		}
 	}
 }
 

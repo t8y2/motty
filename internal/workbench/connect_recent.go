@@ -46,11 +46,11 @@ func (state *State) connectSortValue() connectSortChoice {
 // declareConnectSort declares the default/workspaces/recent switch in the title
 // row of the picker's dialog. It is a page Choice, so its arrows move between the
 // options.
-func (state *State) declareConnectSort(c ui.C) {
+func (state *State) declareConnectSort() {
 	palette := &state.commandPalette
 	palette.sort = state.connectSortValue()
-	ui.Stack(c).Absolute().Left(palette.sortLeft).Top(palette.sortTop).Width(commandPaletteSortWidth).Height(palette.sortHeight).Children(func() {
-		if !ui.Choice(c, &palette.sort, connectSortChoices[:], state.connectSortLabel).Fill().Changed() {
+	ui.Stack().Absolute().Left(palette.sortLeft).Top(palette.sortTop).Width(commandPaletteSortWidth).Height(palette.sortHeight).Children(func() {
+		if !ui.Choice(&palette.sort, connectSortChoices[:], state.connectSortLabel).Fill().Changed() {
 			return
 		}
 		palette.workspaces = palette.sort == connectSortWorkspaces
@@ -113,6 +113,7 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 		})
 	})
 	slices.SortStableFunc(candidates, func(a, b candidate) int { return -a.at.Compare(b.at) })
+	palette.dropFallback()
 	palette.entries, palette.visible = palette.entries[:0], palette.visible[:0]
 	previousGroup := ""
 	now := state.wallNow()

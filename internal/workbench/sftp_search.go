@@ -201,7 +201,7 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 			reader = remote
 			options.Join = func(dir, name string) string { return path.Join(dir, name) }
 			options.Parallel = 4
-			if sftpclient.IsSCP(remote) {
+			if sftpclient.IsApproximate(remote) {
 				options.Parallel = 1 // every folder is a command of its own
 			}
 			options.Skip = nil
@@ -309,7 +309,7 @@ func (search *sftpSearch) matchItem(item *sftpSearchItem) {
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
 		matchStart: start, matchEnd: end, where: item.dir,
-		cells: [5]string{1: label},
+		cells: [1 + sftpColumnCount]string{1: label},
 	})
 }
 

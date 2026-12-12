@@ -14,7 +14,7 @@ func TestPlanWorkspaceLaunchUsesCatalogOrderAndReportsMissingHosts(t *testing.T)
 		{ID: 3, CatalogID: "host_d", Label: "D"},
 		{ID: 4, CatalogID: "host_b", Label: "B"},
 	}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_d", "host_b", "host_missing", "host_a", "host_b"}, layoutcore.GridSpec(2))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_d", "host_b", "host_missing", "host_a", "host_b"}, layoutcore.GridSpec(2), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +42,13 @@ func TestPlanWorkspaceLaunchRejectsInvalidCounts(t *testing.T) {
 		{"empty", nil, 1, ErrWorkspaceLaunchEmpty},
 		{"blank ids only", []string{" ", ""}, 1, ErrWorkspaceLaunchEmpty},
 		{"all missing", []string{"x", "y"}, 1, ErrWorkspaceLaunchEmpty},
-		{"too many unique", hostIDs(13), 2, ErrWorkspaceLaunchFull},
+		{"too many unique", hostIDs(layoutcore.MaxPanes + 1), 2, ErrWorkspaceLaunchFull},
 		{"zero columns", []string{"a"}, 0, ErrWorkspaceTemplateLayout},
 		{"too many columns", []string{"a"}, 4, ErrWorkspaceTemplateLayout},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			plan, err := PlanWorkspaceLaunch(catalog, test.hostIDs, columnsSpec(test.columns))
+			plan, err := PlanWorkspaceLaunch(catalog, test.hostIDs, columnsSpec(test.columns), layoutcore.MaxPanes)
 			if !errors.Is(err, test.want) {
 				t.Fatalf("error = %v, want %v", err, test.want)
 			}
@@ -61,7 +61,7 @@ func TestPlanWorkspaceLaunchRejectsInvalidCounts(t *testing.T) {
 
 func TestPlanWorkspaceLaunchKeepsOneAvailableHostAndReportsTheRest(t *testing.T) {
 	catalog := []Host{{ID: 1, CatalogID: "host_a"}, {ID: 2, CatalogID: "host_b"}}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"gone_1", "host_b", "gone_2"}, layoutcore.GridSpec(1))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"gone_1", "host_b", "gone_2"}, layoutcore.GridSpec(1), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +70,30 @@ func TestPlanWorkspaceLaunchKeepsOneAvailableHostAndReportsTheRest(t *testing.T)
 	}
 	if !slices.Equal(plan.Missing, []string{"gone_1", "gone_2"}) {
 		t.Fatalf("missing = %v", plan.Missing)
+	}
+}
+
+func TestRepeatedWorkspaceHostRespectsPaneLimitAndSkipsMissingPaneCommands(t *testing.T) {
+	const id = "host_a"
+	ids := []string{id, "missing", id}
+	layout := layoutcore.GridSpec(2)
+	catalog := []Host{{ID: 1, CatalogID: id}}
+	if _, err := PlanWorkspaceLaunch(catalog, ids, layout, 2); !errors.Is(err, ErrWorkspaceLaunchFull) {
+		t.Fatalf("repeated panes exceed the limit: %v", err)
+	}
+	plan, err := PlanWorkspaceLaunch(catalog, ids, layout, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.PaneCommands = []WorkspaceCommand{{Command: "first"}, {Command: "missing"}, {Command: "last"}}
+	plan = orderedWorkspaceLaunch(plan, ids)
+	if !slices.Equal(hostLabels(plan.Hosts), []string{id, id}) ||
+		!slices.Equal(plan.PaneCommands, []WorkspaceCommand{{Command: "first"}, {Command: "last"}}) {
+		t.Fatalf("partial repeated-host launch: %+v", plan)
+	}
+	catalog[0].Protocol = protocolRDP
+	if _, err := PlanWorkspaceLaunch(catalog, ids, layout, 3); !errors.Is(err, ErrWorkspaceTemplateDupID) {
+		t.Fatalf("plan contains two sessions for a non-SSH host: %v", err)
 	}
 }
 

@@ -136,11 +136,11 @@ func TestWhatIsTypedIsEscapedAndALoneCRBecomesCRNUL(t *testing.T) {
 	if got := readN(t, server, 6); string(got) != "a\r\nb\xff\xff" {
 		t.Fatalf("sent %q", got)
 	}
-	// In binary mode a carriage return goes as it is.
+	// Binary mode preserves both CR LF and a bare carriage return.
 	server.Write([]byte{iac, do, optBinary})
 	readN(t, server, 3)
-	session.Write([]byte("x\r"))
-	if got := readN(t, server, 2); string(got) != "x\r" {
+	session.Write([]byte("x\r\ny\r"))
+	if got := readN(t, server, 5); string(got) != "x\r\ny\r" {
 		t.Fatalf("binary send %q", got)
 	}
 }

@@ -581,7 +581,8 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 		t.Fatal(err)
 	}
 	dualClickID(t, view, sftpWindowMore[0])
-	for _, id := range []gfx.ID{sftpWindowNewFolder[0], sftpWindowFilterToggle[0]} {
+	// The narrow pane's bar has no room for Up and Refresh: its More menu has them.
+	for _, id := range []gfx.ID{sftpWindowNewFolder[0], sftpWindowFilterToggle[0], sftpWindowUp[0], sftpWindowRefresh[0]} {
 		dualHitLabel(t, view, w.headerMenuRowLabel(0, id))
 	}
 	if err := view.Keys("escape"); err != nil {
@@ -591,7 +592,7 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 	w.window.Invalidate()
 	view.Driver().Pump()
 	view.Rest()
-	for _, id := range []gfx.ID{sftpWindowUp[0], sftpWindowRefresh[0], sftpWindowHidden[0], hitSFTPLocationProfiles, hitSFTPBrowseSync, sftpWindowMore[0]} {
+	for _, id := range []gfx.ID{sftpWindowHidden[0], hitSFTPLocationProfiles, hitSFTPBrowseSync, sftpWindowMore[0]} {
 		bounds := dualHit(t, view, id)
 		if bounds.X < w.ui.list[0].X-2 || bounds.X+bounds.Width > w.ui.list[0].X+w.ui.list[0].Width+2 {
 			t.Fatal("local toolbar overflowed a narrow pane", id, bounds)

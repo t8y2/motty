@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -66,16 +67,19 @@ func (s *Store) Audit(limit int) ([]AuditEntry, error) {
 		return nil, wrapDB(err)
 	}
 	defer rows.Close()
-	return scanAudit(rows)
+	return scanAudit(rows, limit, nil)
 }
 
-func scanAudit(rows *sql.Rows) ([]AuditEntry, error) {
+func scanAudit(rows *sql.Rows, limit int, scope map[string]bool) ([]AuditEntry, error) {
 	var entries []AuditEntry
-	for rows.Next() {
+	for len(entries) < limit && rows.Next() {
 		var entry AuditEntry
 		var at int64
 		if err := rows.Scan(&entry.ID, &at, &entry.HostID, &entry.HostLabel, &entry.Tool, &entry.Summary, &entry.Outcome); err != nil {
 			return nil, wrapDB(err)
+		}
+		if scope != nil && slices.ContainsFunc(strings.Split(entry.HostID, ","), func(id string) bool { return !scope[id] }) {
+			continue
 		}
 		entry.At = toTime(at)
 		entries = append(entries, entry)
@@ -88,6 +92,13 @@ func scanAudit(rows *sql.Rows) ([]AuditEntry, error) {
 // comma-separated column, so each id is matched as a whole element: ids contain
 // characters that LIKE treats as wildcards. No hosts means no entries.
 func (s *Store) AuditForHosts(hostIDs []string, limit int) ([]AuditEntry, error) {
+	return s.AuditInHostScope(hostIDs, limit, nil)
+}
+
+// AuditInHostScope counts a multi-host call toward the limit only when every
+// host involved is in scope. Its summary can describe any of those hosts.
+// A nil scope includes every entry matching hostIDs.
+func (s *Store) AuditInHostScope(hostIDs []string, limit int, scope map[string]bool) ([]AuditEntry, error) {
 	if len(hostIDs) == 0 {
 		return nil, nil
 	}
@@ -101,14 +112,18 @@ func (s *Store) AuditForHosts(hostIDs []string, limit int) ([]AuditEntry, error)
 		conditions[index] = `instr(',' || host_id || ',', ',' || ? || ',') > 0`
 		args = append(args, id)
 	}
-	args = append(args, limit)
-	rows, err := s.db.Query(`SELECT id, at, host_id, host_label, tool, summary, outcome FROM agent_audit WHERE `+
-		strings.Join(conditions, ` OR `)+` ORDER BY at DESC, id DESC LIMIT ?`, args...)
+	query := `SELECT id, at, host_id, host_label, tool, summary, outcome FROM agent_audit WHERE ` +
+		strings.Join(conditions, ` OR `) + ` ORDER BY at DESC, id DESC`
+	if scope == nil {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
 	defer rows.Close()
-	return scanAudit(rows)
+	return scanAudit(rows, limit, scope)
 }
 
 // PruneAudit deletes the entries older than before and says how many went.

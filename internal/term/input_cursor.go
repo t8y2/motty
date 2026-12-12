@@ -1,5 +1,7 @@
 package term
 
+import "unicode/utf8"
+
 // Moving the shell's cursor to a clicked cell. A terminal has no way to place
 // another program's cursor, so the owner sends cursor keys, and the shell's own
 // line editor decides what they do. That is only sound while the cursor is on
@@ -18,6 +20,7 @@ const maxInputMove = 4096
 // position yet.
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+	t.inputSawText = false
 	t.dropPromptRows()
 	if !own || t.onAlt || t.pend {
 		return
@@ -58,7 +61,7 @@ func (t *Terminal) notePromptColumn() {
 // be taken for a prompt. A cursor with a pending wrap has no settled position
 // yet, so it records nothing.
 func (t *Terminal) markInputStart(own bool) {
-	t.inputStartSet = false
+	t.inputStartSet, t.inputSawText = false, false
 	if own {
 		t.notePromptColumn()
 		t.promptDrawing = false
@@ -66,8 +69,122 @@ func (t *Terminal) markInputStart(own bool) {
 	if !own || t.onAlt || t.pend {
 		return
 	}
+	if !t.promptActive {
+		t.promptLine = t.scrolled + uint64(t.cy) + 1
+		t.promptStart = 0
+		t.promptWrote = true
+		t.promptActive = true
+	}
 	t.inputStart = Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	t.inputStartSet = true
+}
+
+// InputEmpty reports whether the live cursor stands at the OSC 133 B input
+// start of an active token-bound prompt with no non-space text or soft wrap
+// after it on that logical line. It inspects the live screen directly,
+// independent of the scrollback view offset.
+func (t *Terminal) InputEmpty() bool {
+	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
+		return false
+	}
+	if t.cy < 0 || t.cy >= len(t.scr.lines) || t.cx < 0 || t.cx > t.cols {
+		return false
+	}
+	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
+	if cursor != t.inputStart {
+		return false
+	}
+	l := t.scr.lines[t.cy]
+	if l.wrapped {
+		return false
+	}
+	limit := min(len(l.cells), t.cols)
+	for x := t.cx; x < limit; x++ {
+		c := l.cells[x]
+		if c.Attr&WideTail != 0 {
+			continue
+		}
+		if c.R != 0 && c.R != ' ' {
+			return false
+		}
+	}
+	for _, mark := range l.marks {
+		if int(mark.Col) >= t.cx && int(mark.Col) < t.cols {
+			return false
+		}
+	}
+	return true
+}
+
+// LiveCursorRow returns the text on the live cursor's row up to the cursor and
+// the full trimmed text of that row, independent of the scrollback view offset.
+// ok is false when the cursor is at column zero, outside the live screen, or
+// splits a wide character.
+func (t *Terminal) LiveCursorRow() (before, full string, ok bool) {
+	if t.cy < 0 || t.cy >= len(t.scr.lines) || t.cx <= 0 || t.cx > t.cols {
+		return "", "", false
+	}
+	l := t.scr.lines[t.cy]
+	if t.cx < t.cols && t.cx < len(l.cells) && l.cells[t.cx].Attr&WideTail != 0 {
+		return "", "", false
+	}
+	var dst []byte
+	for x := 0; x < t.cx; x++ {
+		var c Cell
+		if x < len(l.cells) {
+			c = l.cells[x]
+		}
+		if c.Attr&WideTail != 0 {
+			continue
+		}
+		r := c.R
+		if r == 0 {
+			r = ' '
+		}
+		dst = utf8.AppendRune(dst, r)
+		for _, mark := range l.marks {
+			if int(mark.Col) == x {
+				dst = utf8.AppendRune(dst, mark.R)
+			}
+		}
+	}
+	return string(dst), l.text(t.cols), true
+}
+
+// LiveCursorStamp returns the stable identity and content version of the row
+// the live cursor stands on, independent of the scrollback view offset.
+// Non-content sequences such as window-title OSC updates leave both unchanged.
+func (t *Terminal) LiveCursorStamp() (id, version uint64) {
+	if t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return 0, 0
+	}
+	l := t.scr.lines[t.cy]
+	return l.id, uint64(l.version)
+}
+
+// noteInputText records when printable non-space text is written into the
+// shell's editable input region (at or after inputStart), so a fast type-and-erase
+// arriving within a single Write call is still observed as having echoed text.
+func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
+	if t.inputSawText || !nonSpace || !t.promptActive || !t.inputStartSet || t.onAlt {
+		return
+	}
+	line := t.scrolled + uint64(t.cy) + 1
+	if line > t.inputStart.Line || (line == t.inputStart.Line && endCol > t.inputStart.Column) {
+		t.inputSawText = true
+	}
+}
+
+// ResetInputSawText clears the latched record of non-space input written after
+// OSC 133 B.
+func (t *Terminal) ResetInputSawText() { t.inputSawText = false }
+
+// TakeInputSawText reports and clears whether non-space printable text was
+// written into the OSC 133 B input region since the last reset or prompt marker.
+func (t *Terminal) TakeInputSawText() bool {
+	saw := t.inputSawText
+	t.inputSawText = false
+	return saw
 }
 
 // InputMove is the number of characters the shell's editing cursor has to move

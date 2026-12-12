@@ -35,11 +35,15 @@ func (conn *Conn) Share(notify func()) (*Conn, error) {
 	status := owner.status
 	status.Version = 1
 	status.Phase = PhaseConnected
-	status.Attempt, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, nil, "", nil, nil
+	status.Attempt, status.Round, status.Exchange, status.Prompt, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, 0, 0, 0, nil, "", nil, nil
+	status.AgentErr = nil
 	child := &Conn{
 		config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		status: status, client: owner.client, owner: owner, probes: owner.probes,
 	}
+	// A borrowed tab appends its own events after the transport's history, so
+	// exporting the split still shows how the connection was made.
+	child.debugTrace = append([]string(nil), owner.debugTrace...)
 	owner.shares = append(owner.shares, child)
 	return child, nil
 }

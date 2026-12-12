@@ -299,7 +299,7 @@ func proxyRouteKey(proxy *sshconn.Proxy) string {
 }
 
 func (state *State) hostProxyPrecheck() string {
-	if state.editor.protocol == protocolSerial || state.editor.protocol == protocolWSL {
+	if state.editor.protocol == protocolSerial || state.editor.protocol == protocolADB || state.editor.protocol == protocolWSL {
 		return ""
 	}
 	proxy := state.editor.proxy
@@ -487,7 +487,9 @@ func (state *State) proxyFormValue() (outboundProxy, string, bool) {
 			}
 		}
 		form.dialogError = ""
-		return outboundProxy{kind: profile.Kind, address: profile.Address, user: profile.User, bypass: strings.Join(entries, ", ")}, "", true
+		route := profile.outboundProxy()
+		route.bypass = strings.Join(entries, ", ")
+		return route, "", true
 	}
 	address := strings.TrimSpace(form.address.String())
 	user := strings.TrimSpace(form.user.String())
@@ -580,18 +582,18 @@ func (state *State) submitOutboundProxy() {
 
 // declareOutboundProxyBody lays out the route settings: the kind switch, the
 // four fields and the error line.
-func (state *State) declareOutboundProxyBody(c ui.C) {
+func (state *State) declareOutboundProxyBody() {
 	form := &state.proxyForm
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
 		if form.forHost {
-			state.declareOutboundProxyProfileSelect(c)
+			state.declareOutboundProxyProfileSelect()
 		}
 		if form.profile == "" {
-			ui.Column(c).Height(34).MarginSides(0, 0, 14, 0).Children(func() { state.declareOutboundProxyKind(c) })
+			ui.Column().Height(34).MarginSides(0, 0, 14, 0).Children(func() { state.declareOutboundProxyKind() })
 		}
-		state.declareOutboundProxyFields(c)
-		state.problemLineC(c, form.dialogError)
+		state.declareOutboundProxyFields()
+		state.problemLineC(form.dialogError)
 	})
 }
 
@@ -622,21 +624,21 @@ func (state *State) outboundProxyChoiceLabel(choice outboundProxyChoice) string 
 
 // declareOutboundProxyKind declares the proxy kind switch in the dialog body. It
 // is a page Choice, so its arrows move between the options.
-func (state *State) declareOutboundProxyKind(c ui.C) {
+func (state *State) declareOutboundProxyKind() {
 	form := &state.proxyForm
 	form.choice = form.selectedChoice()
 	choices := outboundProxyHostChoices[:]
 	if !form.forHost {
 		choices = outboundProxyGlobalChoices[:]
 	}
-	if ui.Choice(c, &form.choice, choices, state.outboundProxyChoiceLabel).Fill().
+	if ui.Choice(&form.choice, choices, state.outboundProxyChoiceLabel).Fill().
 		Disabled(form.profile != "").Changed() {
 		state.applyProxyChoice()
 	}
 }
 
 // declareOutboundProxyFields declares the four fields under the kind switch.
-func (state *State) declareOutboundProxyFields(c ui.C) {
+func (state *State) declareOutboundProxyFields() {
 	m := state.messages.Tools
 	form := &state.proxyForm
 	profile := form.profile != ""
@@ -667,8 +669,9 @@ func (state *State) declareOutboundProxyFields(c ui.C) {
 			continue
 		}
 		login := entry.id == hitOutboundProxyUser || entry.id == hitOutboundProxyPassword
-		ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0).Children(func() {
-			form.inputs[index].declare(c, state, entry.editor, dialogFieldSpec{
+		ui.KeyInt(index)
+		ui.Column().Height(62).MarginSides(0, 0, 4, 0).Children(func() {
+			form.inputs[index].declare(state, entry.editor, dialogFieldSpec{
 				ID: entry.id, Label: entry.label, Placeholder: entry.placeholder, Secret: entry.secure, Height: 62,
 				Disabled: disabled && entry.id != hitOutboundProxyBypass || profile && entry.id != hitOutboundProxyBypass || command && login,
 			})
@@ -680,21 +683,30 @@ func (state *State) declareOutboundProxyFields(c ui.C) {
 // place of its own route, with the manual route as the first choice. The kind
 // switch and route fields below it stay readable but are disabled while a
 // profile carries the host; the direct list stays the host's own.
-func (state *State) declareOutboundProxyProfileSelect(c ui.C) {
+func (state *State) declareOutboundProxyProfileSelect() {
 	form, m := &state.proxyForm, state.messages.ProxyProfiles
 	choices := state.hostProxyProfileChoices()
-	ui.Column(c).Height(62).MarginSides(0, 0, 4, 0).Children(func() {
-		ui.FormField(c, &form.profileField, m.ProfileLabel).Height(62).Children(func() {
+	ui.Column().Height(62).MarginSides(0, 0, 4, 0).Children(func() {
+		ui.FormField(&form.profileField, m.ProfileLabel).Height(62).Children(func() {
 			previous := form.profile
-			form.profileBox = ui.Select(c, &form.profile, choices, state.proxyProfileChoiceLabel).
+			form.profileBox = ui.Select(&form.profile, choices, state.proxyProfileChoiceLabel).
 				Label(m.ProfileLabel)
 			if form.profileBox.Changed() {
 				switch {
 				case form.profile == proxyProfileAddChoice:
 					form.profile = previous
 					form.profileBeforeAdd = previous
-					c.After(func() { state.openProxyProfileDialogOverHost() })
+					ui.After(func() { state.openProxyProfileDialogOverHost() })
 				case form.profile == "":
+					if form.kind == sshconn.ProxyCommand {
+						// Switching to a manual route copies only the command
+						// that this device reviewed and the form still shows.
+						profile, _ := state.proxyProfileByID(previous)
+						if !profile.commandConfirmed || profile.Address != form.address.String() {
+							form.address = text.Editor{}
+						}
+						form.inherit, form.unconfirmed = false, false
+					}
 					form.dialogError = ""
 				default:
 					if profile, ok := state.proxyProfileByID(form.profile); ok {
@@ -710,13 +722,15 @@ func (state *State) declareOutboundProxyProfileSelect(c ui.C) {
 
 // declareOutboundProxyDialog declares the route settings as a dialog of the
 // workbench page.
-func (state *State) declareOutboundProxyDialog(c ui.C) {
+func (state *State) declareOutboundProxyDialog() {
 	m := state.messages.Tools
 	form := &state.proxyForm
 	title, description := m.ProxyDialogTitle, m.ProxyDialogDescription
 	if form.forHost {
 		title, description = m.HostProxyDialogTitle, m.HostProxyDialogDescription
-		if form.unconfirmed && form.kind == sshconn.ProxyCommand {
+		if profile, ok := state.proxyProfileByID(form.profile); ok && profile.Kind == sshconn.ProxyCommand && !profile.commandConfirmed {
+			description = state.messages.ProxyProfiles.CommandUnconfirmed
+		} else if form.profile == "" && form.unconfirmed && form.kind == sshconn.ProxyCommand {
 			description = m.HostProxyCommandConfirm
 		}
 	}
@@ -727,24 +741,24 @@ func (state *State) declareOutboundProxyDialog(c ui.C) {
 			bodyHeight = withError(280, form.dialogError) // no kind switch while a profile carries it
 		}
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 620, description, bodyHeight)
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 620, description, bodyHeight)
 	focus := hitOutboundProxyAddress
 	if form.profile != "" {
 		focus = hitOutboundProxyProfile
 	}
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 620, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitOutboundProxyClose, InitialFocusID: focus,
 	})
-	dialog.Body(func() { state.declareOutboundProxyBody(c) })
+	dialog.Body(func() { state.declareOutboundProxyBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickOutboundProxy(hitOutboundProxyCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickOutboundProxy(hitOutboundProxyCancel) })
 		}
-		if dialogButton(c, m.ProxySave, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickOutboundProxy(hitOutboundProxySubmit) })
+		if dialogButton(m.ProxySave, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickOutboundProxy(hitOutboundProxySubmit) })
 		}
 	})
 }
@@ -776,16 +790,16 @@ func (state *State) hostProxyDescription() string {
 
 // declareHostProxyRow declares the host form's Outbound proxy row: a form
 // field whose control is the saved route's summary and its Configure button.
-func (state *State) declareHostProxyRow(c ui.C) ui.Box {
+func (state *State) declareHostProxyRow() ui.Box {
 	m, form := state.messages.Tools, &state.editor.form
-	field := ui.FormField(c, &form.proxyField, m.HostProxyRow).Height(float32(hostFormRowHeight))
+	field := ui.FormField(&form.proxyField, m.HostProxyRow).Height(float32(hostFormRowHeight))
 	field.Children(func() {
 		// The summary sits in a box like the other fields' inputs, with its
 		// button inside, so the row has the same edge and height as they do.
-		form.body.proxyRow = ui.Row(c).Fill().Items(ui.Center).Gap(8).PadSides(0, 4, 0, 12).
+		form.body.proxyRow = ui.Row().Fill().Items(ui.Center).Gap(8).PadSides(0, 4, 0, 12).
 			Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
-			ui.Text(c, state.hostProxyDescription()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Grow(1)
-			form.body.proxyAction = ui.Button(c, m.ProxyConfigure).XSmall().Outline().Shrink(0).Hit(hitHostProxyConfigure, m.ProxyConfigure)
+			ui.Text(state.hostProxyDescription()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Grow(1)
+			form.body.proxyAction = ui.Button(m.ProxyConfigure).XSmall().Outline().Shrink(0).Hit(hitHostProxyConfigure, m.ProxyConfigure)
 		})
 	})
 	return field

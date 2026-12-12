@@ -74,25 +74,31 @@ type AISettingsMessages struct {
 	CLIFormDescription       string
 	CLIDefaultModel          string
 	CLIModelsNote            string
+	CLIModelsUnsupported     string
+	CLIModelsFetchedFmt      string
+	CLIErrModels             string
 	CLIModelsCheck           string
+	CodexModelsRefresh       string
+	CodexModelsUnavailable   string
 
-	CLIAuthTitle      string
-	CLIAuthLogin      string
-	CLIAuthDevice     string
-	CLIAuthRecheck    string
-	CLIAuthUnknown    string
-	CLIAuthSignedOut  string
-	CLIAuthConfigured string
-	CLIAuthChecking   string
-	CLIAuthSigningIn  string
-	CLIAuthFailed     string
-	CLIAuthCanceled   string
-	CLIAuthTimeout    string
-	CLIAuthSensitive  string
-	CLIErrInstall     string
-	CLIErrVersion     string
-	CLIErrLogin       string
-	CLIErrRunFmt      string
+	CLIAuthTitle            string
+	CLIAuthLogin            string
+	CLIAuthDevice           string
+	CLIAuthRecheck          string
+	CLIAuthUnknown          string
+	CLIAuthSignedOut        string
+	CLIAuthConfigured       string
+	CLIAuthChecking         string
+	CLIAuthSigningIn        string
+	CLIAuthFailed           string
+	CLIAuthCanceled         string
+	CLIAuthTimeout          string
+	CLIAuthSensitive        string
+	CLIErrInstall           string
+	CLIErrVersion           string
+	CLIErrLogin             string
+	CLIErrRunFmt            string
+	CLIErrImagesUnsupported string
 
 	CLIErrCompatibilityFmt string
 	CLIErrCheckUnavailable string
@@ -228,6 +234,8 @@ type AISettingsMessages struct {
 	RiskHigh                string
 	MaxSteps                string
 	MaxStepsDesc            string
+	TargetLimit             string
+	TargetLimitDesc         string
 	ContextLines            string
 	ContextLinesDesc        string
 	ContextOff              string
@@ -251,6 +259,11 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+	MCPPort            string
+	MCPPortDesc        string
+	MCPPortAutomatic   string
+	MCPPortInvalid     string
+	MCPListenFailedFmt string
 	MCPMode            string
 	MCPModeDesc        string
 	MCPModeObserve     string

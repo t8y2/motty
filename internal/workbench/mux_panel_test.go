@@ -1,0 +1,363 @@
+//go:build darwin || windows || linux
+
+package workbench
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+
+	"motty/internal/muxsession"
+	"motty/internal/sshconn"
+)
+
+// A target typed into the search has no saved host, and the panel must still
+// be offered for it (#2186); the hosts it cannot list sessions on stay out.
+func TestMuxHostOffersTypedSSHTargets(t *testing.T) {
+	typed := Host{Address: "10.0.0.5", User: "root", Port: 22}
+	cases := []struct {
+		name string
+		host Host
+		want bool
+	}{
+		{"typed target", typed, true},
+		{"interactive only", Host{Address: "10.0.0.5", User: "root", Port: 22, InteractiveOnly: true}, false},
+		{"device console", Host{Address: "10.0.0.5", User: "root", Port: 22, DeviceConsole: true}, false},
+		{"windows server", Host{Address: "10.0.0.5", User: "root", Port: 22, System: sshconn.SystemWindows}, false},
+		{"mosh", Host{Address: "10.0.0.5", User: "root", Port: 22, Terminal: terminalMosh}, false},
+	}
+	for _, tc := range cases {
+		for _, hostID := range []uint32{0, 7} {
+			session := &Session{HostID: hostID, host: tc.host}
+			if got := muxHost(session); got != tc.want {
+				t.Errorf("%s (host id %d): muxHost = %v, want %v", tc.name, hostID, got, tc.want)
+			}
+		}
+	}
+}
+
+// Every typed target has host ID 0, so the lists the panel keeps must still
+// tell those servers apart, while two tabs of one target share theirs.
+func TestMuxListsKeepTypedTargetsApart(t *testing.T) {
+	tab := func(hostID uint32, user, address string) *Session {
+		return &Session{HostID: hostID, host: Host{Address: address, User: user, Port: 22}}
+	}
+	if muxKeyOf(tab(0, "root", "10.0.0.5")) != muxKeyOf(tab(0, "root", "10.0.0.5")) {
+		t.Fatal("two tabs of one typed target must share their list")
+	}
+	for _, other := range []*Session{tab(0, "root", "10.0.0.6"), tab(0, "deploy", "10.0.0.5"), tab(3, "root", "10.0.0.5")} {
+		if muxKeyOf(tab(0, "root", "10.0.0.5")) == muxKeyOf(other) {
+			t.Fatalf("typed target shares its list with %+v", other.host)
+		}
+	}
+}
+
+// muxAnswer is how the list command answers when the program listed its
+// sessions and exited cleanly.
+func muxAnswer(sessions string) []byte {
+	return []byte(sessions + "\nmotty:status 0\n")
+}
+
+// muxListCalls counts the session listings a connection was asked to run.
+func muxListCalls(fake *fakeConn) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	count := 0
+	for _, command := range fake.commandCalls {
+		if strings.Contains(command, "tmux") {
+			count++
+		}
+	}
+	return count
+}
+
+// A terminal opened while the panel is open is the one on show before it has
+// connected, when there is nothing to list yet. The panel must read its
+// sessions once it connects, not wait for the panel to be reopened.
+func TestMuxPanelListsANewConnectionOnceItConnects(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	fake := connect(t, state, world)
+	fake.mu.Lock()
+	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return muxAnswer("main\t1\t0\t1765242000\tbash\n"), nil
+	}
+	fake.mu.Unlock()
+	if calls := muxListCalls(fake); calls != 0 {
+		t.Fatalf("listed %d times before the connection was up", calls)
+	}
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the session list", func() bool { return state.muxData(&state.sessions[0]).loaded })
+	if calls := muxListCalls(fake); calls != 1 {
+		t.Fatalf("listed %d times after connecting, want 1", calls)
+	}
+	if sessions := state.muxData(&state.sessions[0]).sessions; len(sessions) != 1 || sessions[0].Name != "main" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+}
+
+// A tab dialed again in place reaches a server whose sessions may have changed
+// meanwhile: the list read before the drop is read again.
+func TestMuxPanelRereadsAfterAReconnect(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	fake := connect(t, state, world)
+	fake.mu.Lock()
+	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return muxAnswer("main\t1\t0\t1765242000\tbash\n"), nil
+	}
+	fake.mu.Unlock()
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the first list", func() bool { return state.muxData(&state.sessions[0]).loaded })
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	if len(world.conns) != 2 {
+		t.Fatalf("Enter did not dial again")
+	}
+	again := world.conns[1]
+	again.mu.Lock()
+	again.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return muxAnswer("main\t1\t0\t1765242000\tbash\nbuild\t2\t0\t1765242100\tmake\n"), nil
+	}
+	again.mu.Unlock()
+	again.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the list after reconnecting", func() bool {
+		return len(state.muxData(&state.sessions[0]).sessions) == 2
+	})
+}
+
+// muxSharedHost connects a host that can lend its connection, as the real one
+// does, with the panel open and its tmux answering listing.
+func muxSharedHost(t *testing.T, listing *string) (*State, *sharingWorld, *Session) {
+	t.Helper()
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(*listing), nil }
+	original.mu.Unlock()
+	state.refreshMux(source)
+	waitUntil(t, state, "the first list", func() bool { return state.muxData(source).loaded && !state.muxData(source).loading })
+	return state, world, source
+}
+
+const muxTwoSessions = "a\t1\t0\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n"
+
+// A session ended from another terminal is still on the list this one read
+// before. Opening it must not leave a tab whose attach failed at once and that
+// can never be used again: the host is asked first, and only says it is gone.
+func TestOpeningAMuxSessionThatIsGoneOpensNoTab(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	listing = "b\t1\t1\t1765242000\tbash\n" // a was ended elsewhere
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
+	if len(world.shared) != 0 || len(state.sessions) != 1 {
+		t.Fatalf("a tab was opened for a session that is gone: shares=%d tabs=%d", len(world.shared), len(state.sessions))
+	}
+	if want := fmt.Sprintf(state.messages.Mux.GoneFmt, "a"); state.status != want {
+		t.Fatalf("status = %q, want %q", state.status, want)
+	}
+	if sessions := state.muxData(source).sessions; len(sessions) != 1 || sessions[0].Name != "b" {
+		t.Fatalf("the list was not brought up to date: %+v", sessions)
+	}
+}
+
+// A session the host still has opens in a new tab, as before.
+func TestOpeningAMuxSessionThatIsThereOpensItsTab(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	state.Wake()
+	if configs := world.shared[0].configs; len(configs) != 1 || !strings.Contains(configs[0].Command, "attach-session") {
+		t.Fatalf("the tab did not attach: %+v", configs)
+	}
+}
+
+// Showing another terminal of the host reads its list again: the one kept for
+// the host may have been read before a session ended.
+func TestSwitchingTerminalsRereadsTheMuxList(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	if err := state.openContainerTab(source.ID, "other", "bash"); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	other, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "the list for the new tab", func() bool { return !state.muxData(other).loading })
+	_ = world
+	listing = "b\t1\t1\t1765242000\tbash\n"
+	state.ActivatePane(source.ID)
+	waitUntil(t, state, "the list after switching back", func() bool {
+		sessions := state.muxData(source).sessions
+		return len(sessions) == 1 && sessions[0].Name == "b"
+	})
+}
+
+// A command tab never dials again, so once its command ends it must not offer
+// Enter to connect, which would do nothing.
+func TestAnEndedCommandTabDoesNotOfferEnterToReconnect(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	state.Wake()
+	world.shared[0].shell(t).end(&exitStatus{1})
+	state.Wake()
+	tab, _ := state.sessionByIDPointer(state.activeSessionID)
+	screen := tab.term.screen.Text()
+	if strings.Contains(screen, state.reconnectHint()) || !strings.Contains(screen, state.endedHint(tab)) || state.endedHint(tab) == state.reconnectHint() {
+		t.Fatalf("ended command tab says %q", screen)
+	}
+}
+
+// A listing that failed says nothing about the sessions it does not hold: the
+// session is opened, and the attach says for itself whether it is there.
+func TestAFailedMuxListDoesNotSayASessionIsGone(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("\nmotty:status 1\nmotty:stderr error connecting to /tmp/tmux-1000/default (Permission denied)\n"), nil
+	}
+	original.mu.Unlock()
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	data := state.muxData(source)
+	if len(data.sessions) != 2 || !strings.Contains(data.err, "Permission denied") {
+		t.Fatalf("a failed list replaced the one on show: sessions=%+v err=%q", data.sessions, data.err)
+	}
+}
+
+// tmux says it has no server when it has no sessions, with an error status:
+// that empty list is one the host vouches for.
+func TestATmuxWithNoServerSaysASessionIsGone(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("\nmotty:status 1\nmotty:stderr no server running on /tmp/tmux-1000/default\n"), nil
+	}
+	original.mu.Unlock()
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
+	if len(world.shared) != 0 {
+		t.Fatalf("a tab was opened on a host with no tmux server: shares=%d", len(world.shared))
+	}
+	if data := state.muxData(source); len(data.sessions) != 0 || data.err != "" {
+		t.Fatalf("an empty list does not show as empty: sessions=%+v err=%q", data.sessions, data.err)
+	}
+}
+
+// Switching terminals while a list is on its way must not let that older list
+// stand as the current one: a fresh read follows it, and the list on show
+// stays on show meanwhile.
+func TestAMuxListGoneStaleWhileOnItsWayIsReadAgain(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	original := world.conns[0]
+	release := make(chan struct{})
+	var calls int
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) {
+		original.mu.Lock()
+		calls++
+		first := calls == 1
+		original.mu.Unlock()
+		if first {
+			<-release // read before the session below ended
+			return muxAnswer(muxTwoSessions), nil
+		}
+		return muxAnswer("b\t1\t1\t1765242000\tbash\n"), nil
+	}
+	original.mu.Unlock()
+	state.refreshMux(source)
+	if !state.muxData(source).loading {
+		t.Fatal("no reading on its way")
+	}
+	state.muxTerminalSwitched()
+	if data := state.muxData(source); !data.loaded || len(data.sessions) != 2 {
+		t.Fatalf("the list on show was dropped while it is read again: %+v", data)
+	}
+	close(release)
+	waitUntil(t, state, "the fresh list", func() bool {
+		data := state.muxData(source)
+		return !data.loading && len(data.sessions) == 1 && data.sessions[0].Name == "b"
+	})
+	if data := state.muxData(source); data.stale {
+		t.Fatalf("the list is still stale after the fresh read: %+v", data)
+	}
+}
+
+// muxListedEverywhere counts the session listings every connection of the
+// world was asked to run, the shared ones included.
+func muxListedEverywhere(world *sharingWorld) int {
+	count := 0
+	for _, fake := range append(append([]*fakeConn(nil), world.conns...), world.shared...) {
+		count += muxListCalls(fake)
+	}
+	return count
+}
+
+// muxSettle lets every reading a step asked for start and land.
+func muxSettle(t *testing.T, state *State, source *Session) {
+	t.Helper()
+	for range 20 {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitUntil(t, state, "the list", func() bool { return !state.muxData(source).loading })
+}
+
+// Opening a session that is there asks the host for its list once: the check
+// before the attach is the list the panel shows after it.
+func TestOpeningAMuxSessionListsItOnce(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	before := muxListedEverywhere(world)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 1 {
+		t.Fatalf("opening a session listed %d times, want 1", calls)
+	}
+}
+
+// A new session is on no list yet: the list is read once its tab is open.
+func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	before := muxListedEverywhere(world)
+	for _, fake := range world.conns {
+		fake.mu.Lock()
+		fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+			return muxAnswer(listing + "c\t1\t1\t1765242000\tbash\n"), nil
+		}
+		fake.mu.Unlock()
+	}
+	state.openMuxSession(source, muxsession.Tmux, "c", true)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	muxSettle(t, state, source)
+	if calls := muxListedEverywhere(world) - before; calls != 1 {
+		t.Fatalf("creating a session listed %d times, want 1", calls)
+	}
+}

@@ -610,7 +610,7 @@ func TestModelsURLSeparateFromBaseURL(t *testing.T) {
 	})
 
 	list, err := prov.Models(bg)
-	if err != nil || len(list) != 1 || list[0] != "gpt-4o" {
+	if err != nil || len(list) != 1 || list[0] != (ModelInfo{ID: "gpt-4o"}) {
 		t.Fatalf("Models() = %v, %v; want [gpt-4o]", list, err)
 	}
 	if !modelsCalled {
@@ -819,9 +819,9 @@ func TestModels(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, p := range protos {
-		ids, err := p.provider(srv).Models(bg)
-		if err != nil || !reflect.DeepEqual(ids, []string{"alpha", "mid", "zeta"}) {
-			t.Fatalf("%s: %v %v", p.name, ids, err)
+		models, err := p.provider(srv).Models(bg)
+		if err != nil || !reflect.DeepEqual(models, []ModelInfo{{ID: "alpha"}, {ID: "mid"}, {ID: "zeta"}}) {
+			t.Fatalf("%s: %v %v", p.name, models, err)
 		}
 		if p.name != "anthropic" && (gotPath != "/v1/models" || gotHdr.Get("Authorization") != "Bearer "+testKey) {
 			t.Fatalf("openai %s %v", gotPath, gotHdr)
@@ -841,9 +841,9 @@ func TestAnthropicModelsPagination(t *testing.T) {
 		w.Write([]byte(`{"data":[{"id":"a"}],"has_more":false,"last_id":"a"}`))
 	}))
 	defer srv.Close()
-	ids, err := NewAnthropic(Config{BaseURL: srv.URL}).Models(bg)
-	if err != nil || !reflect.DeepEqual(ids, []string{"a", "b"}) {
-		t.Fatalf("%v %v", ids, err)
+	models, err := NewAnthropic(Config{BaseURL: srv.URL}).Models(bg)
+	if err != nil || !reflect.DeepEqual(models, []ModelInfo{{ID: "a"}, {ID: "b"}}) {
+		t.Fatalf("%v %v", models, err)
 	}
 }
 

@@ -3,12 +3,14 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"motty/internal/term"
@@ -36,6 +38,107 @@ func selectionState() (*State, *Session, terminalGeometry) {
 
 func cellPoint(geometry terminalGeometry, row, column int, cellWidth, cellHeight float32) (float32, float32) {
 	return geometry.left + (float32(column)+0.5)*cellWidth, geometry.top + (float32(row)+0.5)*cellHeight
+}
+
+// TestTerminalSelectionHighlightsExactMatches checks the rendered highlights
+// for a single character and a phrase, including a match inside another word.
+func TestTerminalSelectionHighlightsExactMatches(t *testing.T) {
+	state, session, geometry := selectionState()
+	session.term.write([]byte("a A zaa a A"))
+	screen := session.term.screen
+	state.termPal = darkPalette
+	background := withAlpha(state.termPal.termFG, 0.25)
+	// Count the extra highlight fills, excluding the original selection.
+	fills := func() int {
+		var canvas gfx.Canvas
+		state.paintGrid(&canvas, session, geometry)
+		count := 0
+		for _, rectangle := range canvas.Rectangles() {
+			if rectangle.Color == background {
+				count++
+			}
+		}
+		return count
+	}
+	hit := terminalTestHit(state, session)
+	x, y := cellPoint(geometry, 0, 0, state.cellWidth, state.cellHeight)
+	event := gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2,
+		Target: hit, X: x, Y: y, Viewport: state.viewport,
+	}
+	state.Pointer(event)
+	if got := fills(); got != 0 {
+		t.Fatalf("highlights before completing selection = %d, want 0", got)
+	}
+	event.Kind, event.Captured = gfx.PointerUp, true
+	if result := state.Pointer(event); !result.Repaint {
+		t.Fatalf("completing the selection did not request a repaint: %+v", result)
+	}
+	if got := fills(); got != 3 {
+		t.Fatalf("single-character highlights = %d, want 3", got)
+	}
+	session.term.selection.selectRange(screen.PointAt(term.Position{}), screen.PointAt(term.Position{Column: 2}))
+	if got := fills(); got != 1 {
+		t.Fatalf("phrase highlights = %d, want 1", got)
+	}
+	session.term.selection.clear()
+	if got := fills(); got != 0 {
+		t.Fatalf("highlights after clearing the selection = %d, want 0", got)
+	}
+}
+
+// TestTerminalSelectionMatchesTabs checks that matching uses the visible tab
+// width while copying a complete tab retains the original character.
+func TestTerminalSelectionMatchesTabs(t *testing.T) {
+	terminal := newTerminal(20, 3)
+	terminal.write([]byte("\tfoo foo\r\n\tfoo foo"))
+	screen := terminal.screen
+	focus := screen.PointAt(term.Position{Column: 14})
+	for _, tc := range []struct {
+		name   string
+		column int
+		copied string
+	}{
+		{name: "complete tab", copied: "\tfoo foo"},
+		{name: "partial tab", column: 3, copied: "     foo foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal.selection.selectRange(screen.PointAt(term.Position{Column: tc.column}), focus)
+			if got := terminal.selection.text(screen); got != tc.copied {
+				t.Fatalf("copy text = %q, want %q", got, tc.copied)
+			}
+			want := []term.SearchMatch{
+				{Start: term.BufferPosition{Line: 0, Column: tc.column}, End: term.BufferPosition{Line: 0, Column: 15}},
+				{Start: term.BufferPosition{Line: 1, Column: tc.column}, End: term.BufferPosition{Line: 1, Column: 15}},
+			}
+			if got := terminalSelectionMatches(terminal); !slices.Equal(got, want) {
+				t.Fatalf("selection matches = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestTerminalSelectionMatchesWithDifferentWraps covers a three-row selection
+// whose text fits in the two-row viewport when it starts at an earlier column.
+func TestTerminalSelectionMatchesWithDifferentWraps(t *testing.T) {
+	terminal := newTerminal(4, 2)
+	terminal.write([]byte("xxxABCDEF\r\nABCDEF"))
+	screen := terminal.screen
+	top := screen.LineNumber(0)
+	terminal.selection.selectRange(term.Point{Line: top - 3, Column: 3}, term.Point{Line: top - 1})
+
+	want := []term.SearchMatch{{
+		Start: term.BufferPosition{Line: screen.ViewLine(0)},
+		End:   term.BufferPosition{Line: screen.ViewLine(1), Column: 2},
+	}}
+	if got := terminalSelectionMatches(terminal); !slices.Equal(got, want) {
+		t.Fatalf("selection matches = %+v, want %+v", got, want)
+	}
+
+	screen.Scroll(1)
+	if got := terminalSelectionMatches(terminal); len(got) != 0 {
+		t.Fatalf("matches after scrolling the last row out of view = %+v", got)
+	}
 }
 
 func TestDraggingTerminalCellsSelectsAndCopiesText(t *testing.T) {
@@ -219,6 +322,28 @@ func TestDoubleClickSelectsAUnicodeWord(t *testing.T) {
 	from, to, selected := session.term.selection.span(session.term.screen.LineNumber(0), session.term.screen.Row(0), 20)
 	if !selected || from != 5 || to != 9 {
 		t.Fatalf("selection span = %d..%d, %v", from, to, selected)
+	}
+}
+
+func TestDoubleClickCopiesTheWordAcrossASoftWrap(t *testing.T) {
+	state, session, geometry := selectionState()
+	state.terminalWordSeparators = "."
+	session.term.write([]byte(strings.Repeat(" ", 15) + "testaa.java\r\n" + strings.Repeat("x", 20) + "\r\nnext"))
+	for _, test := range []struct {
+		at   [2]int
+		want string
+	}{
+		{[2]int{0, 19}, "testaa"},
+		{[2]int{1, 0}, "testaa"},
+		{[2]int{1, 2}, "java"},
+		{[2]int{2, 19}, strings.Repeat("x", 20)},
+		{[2]int{3, 0}, "next"},
+	} {
+		gesture(state, session, geometry, 2, test.at)
+		copy := state.Shortcut(gfx.KeyEvent{Target: terminalTestHit(state, session), Modifiers: keymap.Primary, Text: "c"})
+		if copy.ClipboardText != test.want {
+			t.Errorf("double click at %v copied %q, want %q", test.at, copy.ClipboardText, test.want)
+		}
 	}
 }
 
@@ -430,7 +555,7 @@ func TestTerminalMouseReportingSendsCellEvents(t *testing.T) {
 	}
 	move := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerMove, Target: hit, Captured: true,
-		Modifiers: gfx.ModifierMeta, X: endX, Y: endY, Viewport: state.viewport,
+		Modifiers: gfx.ModifierAlt, X: endX, Y: endY, Viewport: state.viewport,
 	})
 	up := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
@@ -438,6 +563,60 @@ func TestTerminalMouseReportingSendsCellEvents(t *testing.T) {
 	})
 	if !move.Handled || !up.Handled || shell.typed() != "\x1b[<16;3;2M\x1b[<40;6;4M\x1b[<0;6;4m" {
 		t.Fatalf("move=%+v up=%+v input=%q", move, up, shell.typed())
+	}
+}
+
+func TestTerminalMouseReportingMapsAltAndIgnoresMeta(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?1000h\x1b[?1006h"))
+	hit := terminalTestHit(state, session)
+	x, y := cellPoint(geometry, 1, 2, state.cellWidth, state.cellHeight)
+
+	// Alt/Option sets the xterm Meta bit (+8) on clicks and wheel events.
+	altDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	altUp := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		Modifiers: gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !altDown.Handled || !altUp.Handled || shell.typed() != "\x1b[<8;3;2M\x1b[<8;3;2m" {
+		t.Fatalf("alt click down=%+v up=%+v input=%q", altDown, altUp, shell.typed())
+	}
+
+	shell.input = shell.input[:0]
+	altWheel := state.Scroll(gfx.ScrollEvent{
+		Target: hit, Modifiers: gfx.ModifierAlt, X: x, Y: y, DeltaY: -1, Viewport: state.viewport,
+	})
+	if !altWheel.Handled || shell.typed() != "\x1b[<72;3;2M" {
+		t.Fatalf("alt wheel=%+v input=%q", altWheel, shell.typed())
+	}
+
+	// Super/Command (ModifierMeta) must not set the xterm Alt/Meta bit (+8).
+	shell.input = shell.input[:0]
+	metaDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierMeta, X: x, Y: y, Viewport: state.viewport,
+	})
+	metaUp := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		Modifiers: gfx.ModifierMeta, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !metaDown.Handled || !metaUp.Handled || shell.typed() != "\x1b[<0;3;2M\x1b[<0;3;2m" {
+		t.Fatalf("meta click down=%+v up=%+v input=%q", metaDown, metaUp, shell.typed())
+	}
+
+	// Control+Alt combines both modifier bits (16 | 8 = 24).
+	shell.input = shell.input[:0]
+	ctrlAltDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierControl | gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !ctrlAltDown.Handled || shell.typed() != "\x1b[<24;3;2M" {
+		t.Fatalf("ctrl+alt click=%+v input=%q", ctrlAltDown, shell.typed())
 	}
 }
 
@@ -517,13 +696,13 @@ func TestTerminalMouseWheelPrecedesAlternateScroll(t *testing.T) {
 		X:         x, Y: y, DeltaX: state.cellWidth, DeltaY: -state.cellHeight,
 		Viewport: state.viewport, Target: terminalTestHit(state, session), Precise: true,
 	})
-	// The wheel keeps its xterm button codes; the primary modifier adds its bit,
-	// Control (16) on Windows and Linux, Meta (8) on macOS.
-	mod := 16
-	if keymap.Primary&gfx.ModifierMeta != 0 {
-		mod = 8
+	// The wheel keeps its xterm button codes, with the modifier the platform's
+	// primary key stands for. Primary is Command on macOS, which xterm has no bit
+	// for; on Windows and Linux it is Control, xterm's 16. Neither is the Alt bit.
+	want := "\x1b[<64;8;3M\x1b[<67;8;3M"
+	if keymap.Primary == gfx.ModifierControl {
+		want = "\x1b[<80;8;3M\x1b[<83;8;3M"
 	}
-	want := fmt.Sprintf("\x1b[<%d;8;3M\x1b[<%d;8;3M", 64+mod, 67+mod)
 	if !result.Handled || result.Repaint || shell.typed() != want {
 		t.Fatalf("result=%+v input=%q, want %q", result, shell.typed(), want)
 	}
@@ -584,12 +763,14 @@ func TestCopyOnSelectCopiesWhenTheMouseLetsGo(t *testing.T) {
 	}
 }
 
-func TestMiddleClickPastesClipboard(t *testing.T) {
+func TestMiddleClickUsesPlatformPasteSource(t *testing.T) {
 	state, session, geometry := selectionState()
 	shell := &fakeShell{done: make(chan struct{})}
 	session.term.shell = shell
 	session.term.screen.Write([]byte("\x1b[?2004h"))
-	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.options.ClipboardText = func() (string, error) { return "CLIPBOARD_TEST", nil }
+	primaryRead := false
+	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "PRIMARY_TEST", nil }
 	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
 
 	result := state.Pointer(gfx.PointerEvent{
@@ -600,11 +781,217 @@ func TestMiddleClickPastesClipboard(t *testing.T) {
 	if !result.Handled || !result.Repaint {
 		t.Fatalf("middle click = %+v", result)
 	}
-	if got, want := shell.typed(), "\x1b[200~ls -la\x1b[201~"; got != want {
+	want := "\x1b[200~CLIPBOARD_TEST\x1b[201~"
+	if runtime.GOOS == "linux" {
+		want = "\x1b[200~PRIMARY_TEST\x1b[201~"
+	}
+	if got := shell.typed(); got != want {
 		t.Fatalf("middle click pasted %q, want %q", got, want)
+	}
+	if primaryRead != (runtime.GOOS == "linux") {
+		t.Fatalf("PRIMARY read = %v on %s", primaryRead, runtime.GOOS)
 	}
 	if state.terminalMenu.open {
 		t.Fatal("middle click opened the terminal menu")
+	}
+}
+
+func TestMiddleClickEmptyPrimaryDoesNotPasteClipboard(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY paste is Linux-specific")
+	}
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "CLIPBOARD_TEST", nil }
+	state.options.PrimarySelection = func() (string, error) { return "", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+	if got := shell.typed(); got != "" {
+		t.Fatalf("empty PRIMARY pasted %q", got)
+	}
+}
+
+func TestMiddleClickUnavailablePrimaryDoesNotPasteClipboard(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY paste is Linux-specific")
+	}
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "CLIPBOARD_TEST", nil }
+	state.options.PrimarySelection = func() (string, error) { return "", app.ErrUnsupported }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+	if got := shell.typed(); got != "" {
+		t.Fatalf("unavailable PRIMARY pasted %q", got)
+	}
+}
+
+func TestMiddleClickMissingPrimaryProviderDoesNotPasteClipboard(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY paste is Linux-specific")
+	}
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "CLIPBOARD_TEST", nil }
+	state.options.PrimarySelection = nil
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+	if got := shell.typed(); got != "" {
+		t.Fatalf("missing PRIMARY provider pasted %q", got)
+	}
+}
+
+func TestTerminalSelectionDoesNotPublishPrimaryOffLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("non-Linux clipboard behavior")
+	}
+	state, session, geometry := selectionState()
+	session.term.write([]byte("alpha beta"))
+	state.options.SetPrimarySelection = func(string) error { t.Fatal("published Linux PRIMARY on a non-Linux platform"); return nil }
+	hit := terminalTestHit(state, session)
+	x0, y := cellPoint(geometry, 0, 0, state.cellWidth, state.cellHeight)
+	x1, _ := cellPoint(geometry, 0, 4, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit, X: x0, Y: y, Viewport: state.viewport})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+}
+
+func TestMiddleClickPrimaryUsesMultilinePasteReview(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY paste is Linux-specific")
+	}
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "clipboard one", nil }
+	state.options.PrimarySelection = func() (string, error) { return "primary one\nprimary two", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+	if state.modal != modalPasteReview || shell.typed() != "" {
+		t.Fatalf("PRIMARY paste modal=%v input=%q", state.modal, shell.typed())
+	}
+}
+
+func TestTerminalSelectionsPublishPrimaryIndependentlyOfCopySetting(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY publication is Linux-specific")
+	}
+	for _, copyOnSelect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("copy-on-select-%v", copyOnSelect), func(t *testing.T) {
+			state, session, geometry := selectionState()
+			session.term.write([]byte("alpha beta"))
+			state.terminalCopyOnSelect = copyOnSelect
+			var primary string
+			state.options.SetPrimarySelection = func(value string) error { primary = value; return nil }
+			hit := terminalTestHit(state, session)
+			x0, y := cellPoint(geometry, 0, 0, state.cellWidth, state.cellHeight)
+			x1, _ := cellPoint(geometry, 0, 4, state.cellWidth, state.cellHeight)
+			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit, X: x0, Y: y, Viewport: state.viewport})
+			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+			result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+			if primary != "alpha" {
+				t.Fatalf("PRIMARY = %q, want alpha", primary)
+			}
+			if copyOnSelect && result.ClipboardText != "alpha" {
+				t.Fatalf("CLIPBOARD copy result = %q, want alpha", result.ClipboardText)
+			}
+			if !copyOnSelect && result.ClipboardText != "" {
+				t.Fatalf("selection changed CLIPBOARD to %q", result.ClipboardText)
+			}
+		})
+	}
+}
+
+func TestTerminalPrimaryOwnershipSurvivesUnrelatedEmptySelections(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY publication is Linux-specific")
+	}
+	group := NewGroup()
+	var primary string
+	setPrimary := func(value string) error {
+		primary = value
+		return nil
+	}
+	firstWindow := &State{options: Options{Group: group, SetPrimarySelection: setPrimary}}
+	secondWindow := &State{options: Options{Group: group, SetPrimarySelection: setPrimary}}
+	firstPane, emptyPane, secondWindowTerminal := newTerminal(20, 5), newTerminal(20, 5), newTerminal(20, 5)
+	firstPane.write([]byte("pane A"))
+	secondWindowTerminal.write([]byte("window B"))
+	firstPane.selection.selectRange(term.Point{Line: 0, Column: 0}, term.Point{Line: 0, Column: 5})
+	secondWindowTerminal.selection.selectRange(term.Point{Line: 0, Column: 0}, term.Point{Line: 0, Column: 7})
+
+	firstWindow.publishTerminalPrimary(firstPane)
+	firstWindow.publishTerminalPrimary(emptyPane)
+	if primary != "pane A" {
+		t.Fatalf("an empty pane replaced PRIMARY with %q", primary)
+	}
+
+	secondWindow.publishTerminalPrimary(secondWindowTerminal)
+	firstPane.selection.clear()
+	firstWindow.publishTerminalPrimary(firstPane)
+	if primary != "window B" {
+		t.Fatalf("a previous owner cleared the newer PRIMARY selection: %q", primary)
+	}
+
+	secondWindowTerminal.selection.clear()
+	secondWindow.publishTerminalPrimary(secondWindowTerminal)
+	if primary != "" {
+		t.Fatalf("the current owner did not release PRIMARY: %q", primary)
+	}
+}
+
+func TestDoubleTripleBlockAndShiftSelectionsPublishPrimary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PRIMARY publication is Linux-specific")
+	}
+	for _, kind := range []string{"double", "triple", "block", "shift"} {
+		t.Run(kind, func(t *testing.T) {
+			state, session, geometry := selectionState()
+			session.term.write([]byte("alpha beta\r\ngamma delta"))
+			var primary string
+			state.options.SetPrimarySelection = func(value string) error { primary = value; return nil }
+			hit := terminalTestHit(state, session)
+			at := func(row, col int) (float32, float32) {
+				return cellPoint(geometry, row, col, state.cellWidth, state.cellHeight)
+			}
+			switch kind {
+			case "double", "triple":
+				x, y := at(0, 1)
+				clicks := 2
+				want := "alpha"
+				if kind == "triple" {
+					clicks, want = 3, "alpha beta"
+				}
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: clicks, Target: hit, X: x, Y: y, Viewport: state.viewport})
+				if primary != want {
+					t.Fatalf("PRIMARY = %q, want %q", primary, want)
+				}
+			case "block":
+				x0, y0 := at(0, 0)
+				x1, y1 := at(1, 2)
+				mods := terminalBlockModifiers()
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Modifiers: mods, Target: hit, X: x0, Y: y0, Viewport: state.viewport})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Modifiers: mods, Target: hit, Captured: true, X: x1, Y: y1, Viewport: state.viewport})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Modifiers: mods, Target: hit, Captured: true, X: x1, Y: y1, Viewport: state.viewport})
+				if primary != "alp\ngam" {
+					t.Fatalf("PRIMARY block = %q", primary)
+				}
+			case "shift":
+				x0, y := at(0, 0)
+				x1, _ := at(0, 4)
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit, X: x0, Y: y, Viewport: state.viewport})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
+				x2, y2 := at(1, 1)
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Modifiers: gfx.ModifierShift, Target: hit, X: x2, Y: y2, Viewport: state.viewport})
+				if primary != "alpha beta\nga" {
+					t.Fatalf("PRIMARY after Shift extension = %q", primary)
+				}
+			}
+		})
 	}
 }
 
@@ -614,6 +1001,7 @@ func TestMiddleClickWithTerminalMouseReporting(t *testing.T) {
 	session.term.shell = shell
 	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
 	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.options.PrimarySelection = func() (string, error) { return "ls -la", nil }
 	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
 
 	down := state.Pointer(gfx.PointerEvent{
@@ -640,6 +1028,7 @@ func TestShiftMiddleClickPastesWithTerminalMouseReporting(t *testing.T) {
 	session.term.shell = shell
 	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
 	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.options.PrimarySelection = func() (string, error) { return "ls -la", nil }
 	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
 
 	down := state.Pointer(gfx.PointerEvent{
@@ -685,6 +1074,50 @@ func TestRightClickPastesOnlyWhenChosenAndShiftKeepsTheMenu(t *testing.T) {
 	rightClick(gfx.ModifierShift)
 	if !state.terminalMenu.open {
 		t.Fatal("Shift+right click no longer reaches the menu")
+	}
+}
+
+// A program that tracks the mouse (vim, tmux) used to receive the right button
+// instead of the terminal's "Right-click to paste" action, so the setting worked
+// in nano but did nothing there. The paste must win over mouse reporting.
+func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = true
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	if session.term.screen.Modes().Mouse == term.MouseOff {
+		t.Fatal("the fixture did not turn on mouse reporting")
+	}
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	if result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	}); !result.Handled {
+		t.Fatalf("right click was not handled: %+v", result)
+	}
+	if got := shell.typed(); got != "ls -la" {
+		t.Fatalf("right click in a mouse-tracking program sent %q, want the paste %q", got, "ls -la")
+	}
+}
+
+// With the setting off, the press still belongs to a program that asked for the
+// mouse, so it is reported rather than pasted.
+func TestRightClickReportsToTheProgramWhenPasteIsOff(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.terminalRightClickPaste = false
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	})
+	if got := shell.typed(); got == "ls -la" || !strings.Contains(got, "\x1b[<") {
+		t.Fatalf("right click with paste off sent %q, want a mouse report", got)
 	}
 }
 
@@ -825,6 +1258,8 @@ func TestDraggingBelowTheGridScrollsAndSelectsHistory(t *testing.T) {
 	terminal := session.term
 	fillHistory(t, terminal, 30)
 	terminal.screen.Scroll(20)
+	var primary string
+	state.options.SetPrimarySelection = func(value string) error { primary = value; return nil }
 	hit := terminalTestHit(state, session)
 	startX, startY := cellPoint(geometry, 0, 0, state.cellWidth, state.cellHeight)
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit, X: startX, Y: startY, Viewport: state.viewport})
@@ -838,6 +1273,9 @@ func TestDraggingBelowTheGridScrollsAndSelectsHistory(t *testing.T) {
 	before := terminal.screen.ViewOffset()
 	for step := 1; step <= 3; step++ {
 		state.stepSelectionScroll(terminal, time.Duration(step)*selectionScrollInterval)
+	}
+	if runtime.GOOS == "linux" && primary != terminal.selection.text(terminal.screen) {
+		t.Fatalf("auto-scrolled selection PRIMARY = %q, want %q", primary, terminal.selection.text(terminal.screen))
 	}
 	if terminal.screen.ViewOffset() >= before {
 		t.Fatalf("view stayed at %d", terminal.screen.ViewOffset())
