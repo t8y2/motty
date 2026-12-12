@@ -187,6 +187,7 @@ var ChineseMessages = Messages{
 		MoveToTab: "移入主窗口标签页", PopOutWindow: "弹出为独立窗口",
 		ViewMode: "查看模式", Source: "源码", Split: "分屏", Preview: "预览",
 		MarkdownPreview: "Markdown 预览", ScrollMarkdown: "滚动 Markdown 预览",
+		EndpointStale: "来源端点已失效，已禁止保存；请另存到本地或复制内容。", SaveAs: "另存为…", SavedAsFmt: "已另存为 %s",
 	},
 	ModuleWindows: ModuleWindowsMessages{
 		Group:              "模块窗口行为",

@@ -187,6 +187,7 @@ var TraditionalMessages = Messages{
 		MoveToTab: "移入主視窗分頁", PopOutWindow: "彈出為獨立視窗",
 		ViewMode: "檢視模式", Source: "原始碼", Split: "分割畫面", Preview: "預覽",
 		MarkdownPreview: "Markdown 預覽", ScrollMarkdown: "捲動 Markdown 預覽",
+		EndpointStale: "來源端點已失效，已禁止儲存；請另存到本機或複製內容。", SaveAs: "另存新檔…", SavedAsFmt: "已另存至 %s",
 	},
 	ModuleWindows: ModuleWindowsMessages{
 		Group:              "模組視窗行為",
