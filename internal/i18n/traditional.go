@@ -3926,6 +3926,7 @@ var traditionalCodeEditor = CodeEditorMessages{
 	Format: "格式化", Formatted: "已格式化", FormatNoChanges: "格式已規範",
 	FormatErrorFmt: "格式化失敗（第 %d 行，第 %d 列）：%s",
 	FoldCollapse:   "摺疊程式碼塊", FoldExpand: "展開程式碼塊",
+	SyntaxLanguage: "語法語言", SyntaxAuto: "自動辨識", SyntaxPlain: "純文字",
 }
 
 var traditionalDashboard = DashboardMessages{
