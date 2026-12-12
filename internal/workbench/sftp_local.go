@@ -511,9 +511,49 @@ func (state *State) openLocalSelected(view *sftpView) {
 	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
 }
 
+const (
+	localDoubleClickSystem = "system"
+	localDoubleClickUpload = "upload"
+)
+
+// doubleClickLocalFile handles an explicit file action after the pointer
+// selected just the clicked row. Enter, Open and folders keep their behavior.
+func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry) bool {
+	if entry.IsDir() || entry.LinkBroken {
+		return false
+	}
+	switch state.sftpLocalDoubleClick {
+	case localDoubleClickSystem:
+		state.openLocalWith(view, state.options.OpenPath)
+	case localDoubleClickUpload:
+		if view.localOnly {
+			return false
+		}
+		w := view.detached
+		if view.worker == nil || view.localBusy || view.busy || view.path == "" || view.lfolder.path == "" || w != nil && !w.connected() {
+			view.errorText = state.messages.SFTPUnavailable
+			return true
+		}
+		if w != nil {
+			w.queueSelection(true)
+		} else {
+			state.sendLocalSelection(view)
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 // Local files already live at their final path. Opening one in the system's
 // application must not download a copy or start remote edit synchronization.
 func (state *State) openLocalExternal(view *sftpView) {
+	state.openLocalWith(view, func(path string) error {
+		return state.openWithConfiguredEditor(path, view.detached)
+	})
+}
+
+func (state *State) openLocalWith(view *sftpView, open func(string) error) {
 	count, entry := selectedSFTP(view)
 	if !view.local || count != 1 || entry.IsDir() || view.lfolder.path == "" {
 		return
@@ -524,7 +564,7 @@ func (state *State) openLocalExternal(view *sftpView) {
 		err = errors.New(state.messages.SFTPWindow.LocalEditNotFile)
 	}
 	if err == nil {
-		err = state.openWithConfiguredEditor(location, view.detached)
+		err = open(location)
 	}
 	if err != nil {
 		if isExecutablePathError(err) {

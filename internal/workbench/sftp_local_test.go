@@ -131,6 +131,47 @@ func clickSFTPLocalRow(t *testing.T, state *State, view *sftpView, name string) 
 	t.Fatalf("no local row %q", name)
 }
 
+func TestLocalFileDoubleClickUsesSelectedAction(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	dir := localFixture(t)
+	view := openLocalPane(t, state, session, dir)
+	var opened string
+	state.options.OpenPath = func(path string) error { opened = path; return nil }
+	doubleClick := func(name string) {
+		t.Helper()
+		for i, row := range view.lfolder.rows {
+			if row.entry.Name == name {
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+					ClickCount: 2, Target: contextID(hitSFTPEntryList.At(i - view.lfolder.first))})
+				return
+			}
+		}
+		t.Fatalf("no local row %q", name)
+	}
+	state.sftpLocalDoubleClick = localDoubleClickSystem
+	doubleClick("report.txt")
+	if opened != filepath.Join(dir, "report.txt") || len(view.transfers) != 0 {
+		t.Fatalf("system open = %q, transfers = %v", opened, view.transfers)
+	}
+	opened = ""
+	state.sftpLocalDoubleClick = localDoubleClickUpload
+	doubleClick("report.txt")
+	if len(view.transfers) != 1 || opened != "" {
+		t.Fatalf("upload = %v, system open = %q", view.transfers, opened)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return v.transfers[0].State == sftpclient.TransferCompleted })
+	remote.mu.Lock()
+	got := string(remote.files["/home/test/report.txt"])
+	remote.mu.Unlock()
+	if got != "local report" {
+		t.Fatalf("uploaded content = %q", got)
+	}
+	doubleClick("photos")
+	if view.lfolder.path != filepath.Join(dir, "photos") || len(view.transfers) != 1 {
+		t.Fatalf("directory click: path = %q, transfers = %v", view.lfolder.path, view.transfers)
+	}
+}
+
 func TestLocalSelectionUploadsIntoTheServersCurrentFolder(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	dir := localFixture(t)

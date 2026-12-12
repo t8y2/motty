@@ -804,6 +804,65 @@ func TestSFTPWindowRefreshCannotRetargetAnActiveDrag(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowLocalDoubleClickCapturesUploadDirectory(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	state.sftpLocalDoubleClick = localDoubleClickUpload
+	// Hold the write until the user has switched folders.
+	w.view.worker.Close()
+	stalled := &selectiveStalledSFTPRemote{
+		workbenchSFTPRemote: remote, stalledName: "中文上传.yml",
+		opened: make(chan struct{}), release: make(chan struct{}),
+	}
+	t.Cleanup(func() { stalled.Close() })
+	w.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return stalled, nil }, w.window.Invalidate)
+	row := dualHit(t, view, dualRow(t, w, true, "中文上传.yml"))
+	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.view.transfers) != 1 || len(state.fileWindows.documents) != 0 {
+		t.Fatalf("transfers = %v, documents = %d", w.view.transfers, len(state.fileWindows.documents))
+	}
+	select {
+	case <-stalled.opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	w.navigate(false, "/home/test/docs")
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })
+	stalled.Close()
+	dualWait(t, state, w, view, func() bool { return !sftpTransfersActive(w.view.transfers) })
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files["/home/test/中文上传.yml"]); got != "name: 中文\n" {
+		t.Fatalf("upload at original destination = %q", got)
+	}
+	if _, ok := remote.files["/home/test/docs/中文上传.yml"]; ok {
+		t.Fatal("upload followed directory navigation")
+	}
+}
+
+func TestSFTPWindowLocalDoubleClickPromptsBeforeOverwrite(t *testing.T) {
+	state, w, remote, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	state.sftpLocalDoubleClick = localDoubleClickUpload
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.navigate(true, dir)
+	dualWait(t, state, w, view, func() bool { return w.pendingLocal == "" && len(w.view.lfolder.rows) == 4 })
+	row := dualHit(t, view, dualRow(t, w, true, "notes.txt"))
+	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return len(w.view.conflictPrompt.targets) == 1 })
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files["/home/test/notes.txt"]); got != "hello world" {
+		t.Fatalf("overwrote before confirmation: %q", got)
+	}
+}
+
 func TestSFTPWindowPreviewAndAsyncLocalPathUseWindowContext(t *testing.T) {
 	state, w, remote, host, dir := dualSFTPFixture(t, 1.25)
 	view := host.windows[0].view

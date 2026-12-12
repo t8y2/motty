@@ -290,6 +290,21 @@ func TestSFTPPanelFollowToggleButtonTogglesTerminalFollow(t *testing.T) {
 	}
 }
 
+func TestLocalDoubleClickSettingIsOptInAndSaved(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	if state.sftpLocalDoubleClick != "" {
+		t.Fatal("expected the built-in file viewer by default")
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsFiles)
+	for _, action := range []string{localDoubleClickUpload, localDoubleClickSystem, ""} {
+		clickSettingsChoice(t, state, state.localDoubleClickLabel(action))
+		if got := newTestState(t, state.options).sftpLocalDoubleClick; got != action {
+			t.Fatalf("restored local double-click action = %q, want %q", got, action)
+		}
+	}
+}
+
 func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	state.Click(hitSettings)
