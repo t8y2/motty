@@ -666,15 +666,14 @@ func (state *State) aiApplyScope() {
 	}
 }
 
-// aiApprover is called from the agent's goroutine. It shows the question in the
-// panel and waits for the user.
+// aiApprover is called from the agent's goroutine. When the assistant sidebar
+// is open it shows the question there; when the sidebar is closed it leaves the
+// sidebar alone so the workbench can show a compact floating approval card in
+// the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		s.ai.approvals = append(s.ai.approvals, approval)
-		// Opening the panel through its own path also reconciles with an open
-		// monitor: a narrow window shows one panel, not two stacked drawers.
-		s.setAIPanelOpen(true)
 		s.markToolWaiting()
 	}) {
 		return false, "", errAIClosed
@@ -721,6 +720,9 @@ func (state *State) aiAnswerApproval(approved bool) {
 	if approval.escalation {
 		ai.approvals = slices.Delete(ai.approvals, 0, 1)
 		ai.confirm = text.Editor{}
+		if len(ai.approvals) == 0 && !state.aiPanelVisible() && state.terminalPage() {
+			state.ai.panel.focusBack = true
+		}
 		if approved {
 			state.aiApproveEscalation()
 		} else {
@@ -730,6 +732,9 @@ func (state *State) aiAnswerApproval(approved bool) {
 	}
 	ai.approvals = ai.approvals[1:]
 	ai.confirm = text.Editor{}
+	if len(ai.approvals) == 0 && !state.aiPanelVisible() && state.terminalPage() {
+		state.ai.panel.focusBack = true
+	}
 	for index := range ai.items {
 		if ai.items[index].kind == aiTool && ai.items[index].status == aiToolWaiting {
 			ai.items[index].status = aiToolRunning
