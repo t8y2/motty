@@ -183,9 +183,9 @@ func (state *State) declarePathFavoriteKindRow(edit *pathFavoriteEdit) {
 	ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
 		ui.Text(m.PathFavoritesTypeField).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
 		ui.Row().Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
-			local, remote := style.VariantOutline, style.VariantDefault
+			local, remote := style.VariantDefault, style.VariantPrimary
 			if edit.local {
-				local, remote = style.VariantDefault, style.VariantOutline
+				local, remote = style.VariantPrimary, style.VariantDefault
 			}
 			ui.Button(m.PathFavoritesTypeLocal).Height(28).Variant(local).Hit(hitPathFavoriteLocal, m.PathFavoritesTypeLocal)
 			ui.Button(m.PathFavoritesTypeRemote).Height(28).Variant(remote).Hit(hitPathFavoriteRemote, m.PathFavoritesTypeRemote)

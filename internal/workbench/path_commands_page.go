@@ -1050,7 +1050,7 @@ func (state *State) declarePathCommandDeleteDialog() {
 	dialog.Footer(func() {
 		state.dialogActionFooter(
 			components.ButtonAction{ID: hitPathCommandDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitPathCommandDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitPathCommandDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
