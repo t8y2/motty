@@ -82,7 +82,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP:
+	case protocolVNC, protocolRDP, protocolFTP:
 	default:
 		return "", false
 	}
@@ -131,6 +131,8 @@ func connectionProtocolName(host Host) string {
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolFTP:
+		return "FTP"
 	default:
 		return "SSH"
 	}

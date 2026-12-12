@@ -1,6 +1,6 @@
 ---
-title: 串口、Telnet、ADB 与本地 Shell
-description: 其他连接类型，包括通过 adb 访问安卓设备。
+title: 串口、Telnet、FTP、ADB 与本地 Shell
+description: 其他连接类型，包括 FTP 文件共享与通过 adb 访问的安卓设备。
 ---
 终端标签页不一定是 SSH。串口、Telnet、本地 Shell 和安卓设备都使用同一个终端。
 
@@ -17,6 +17,22 @@ YMODEM 传文件，见 [ZMODEM、XMODEM 与 YMODEM](/zh/docs/files/zmodem-xmodem
 <Callout type="warn">
   Telnet 不加密，自身也没有认证。你输入的所有内容都以明文传输。
 </Callout>
+
+## FTP
+
+FTP 只有文件，没有终端：连接 FTP 主机会打开文件管理器，面板里的浏览、上传、下载、
+重命名、删除以及传输中心都与 SFTP 一致。
+
+填写地址、端口（除非服务器另有说明，默认 21）、账号与密码。账号留空即以
+"anonymous" 登录。从 FileZilla 导入的安全站点，或用 "ftps://" 地址保存的主机，会
+强制要求显式 TLS，协商失败就断开；其余 FTP 主机会主动询问 TLS，服务器支持时即启用。
+
+<Callout type="warn">
+  明文 FTP 会把账号、密码和传输内容全部裸奔。服务器支持时请优先选择 FTPS，
+  支持 SSH 时更应改用 SSH。
+</Callout>
+
+主机的出站代理同样用于数据连接，因此只能经由网关访问的服务器，两次都走同一条路。
 
 ## ADB
 

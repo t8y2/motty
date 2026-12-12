@@ -729,6 +729,9 @@ func (remote *chmodRefusingRemote) Chmod(string, os.FileMode) error {
 }
 
 func TestUploadCompletesWhenServerRefusesPermissionChange(t *testing.T) {
+	if !localPermissionBits() {
+		t.Skip("local permission bits are not preserved on this platform")
+	}
 	refusing := &chmodRefusingRemote{}
 	worker, root := newProtocolWorkerOn(t, nil, func(base remote) Remote {
 		refusing.remote = base
