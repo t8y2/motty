@@ -35,7 +35,7 @@ func clickPickerGroupAction(t *testing.T, state *State, group string, action gfx
 	labels := map[gfx.ID]string{
 		hitSnippetFolderMenuAdd:      state.messages.Tools.SnippetFolderAdd,
 		hitSnippetFolderMenuNewChild: state.messages.HostGroupActions.NewChild,
-		hitSnippetFolderMenuRename:   state.messages.Tools.SnippetGroupRename,
+		hitSnippetFolderMenuRename:   state.messages.Tools.SnippetGroupEdit,
 		hitSnippetFolderMenuMove:     state.messages.Tools.SnippetMoveToGroup,
 		hitSnippetFolderMenuDelete:   state.messages.Tools.SnippetGroupDelete,
 	}
