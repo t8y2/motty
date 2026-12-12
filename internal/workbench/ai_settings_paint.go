@@ -847,6 +847,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
+		state.paintDesktopMCPTransferRoot(page)
 		endpointColor := pal.muted
 		if settings.mcpEnabled && state.ai.mcpError != "" {
 			endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)

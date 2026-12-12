@@ -65,6 +65,7 @@ authorized saved hosts.
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
 | `sftp_write`, `sftp_remove` | Change remote files. |
+| `sftp_upload`, `sftp_download`, `transfer_status` | Transfer one binary file without occupying the terminal. Desktop HTTP transfer root and Ask or Allow all required. |
 | `rzsz_upload`, `rzsz_download` | Upload or download one file through the visible terminal with `rz` / `sz` (ZMODEM). Desktop HTTP MCP only. |
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
@@ -89,6 +90,34 @@ from the jump, and what still works when that machine has no SFTP. The remote ne
 and `sz`, and the shell must be sitting at a prompt. One file at a time; existing files
 are left alone unless `overwrite` is true. Local paths are absolute paths on the computer
 running Motty.
+
+### Desktop HTTP SFTP transfers
+
+In **Settings > MCP > Use Motty sessions (HTTP)**, choose a **Local transfer
+folder** in the desktop app. This setting is separate from standalone
+`--transfer-root`. You do not have to restart Motty or edit the MCP client
+configuration. Without a valid directory, the transfer tools are not
+offered. Removing or changing the folder revokes the old transfer scope and
+cancels its unfinished transfers. Use a dedicated folder and keep its
+contents and parents under your control; this is not an OS filesystem sandbox.
+
+Use **Ask** (desktop approval) or **Allow all**. Pass an already connected,
+agent-authorized desktop SSH session ID in `session`, plus absolute
+`local_path` and `remote_path` file paths. Local paths must stay inside the
+configured folder and must not contain symlink components. Each call
+transfers one regular file; there is no recursive mode, SCP, or ZMODEM
+fallback. A manually nested SSH shell does not change the SFTP target.
+
+The optional `existing` argument defaults to `"fail"` if the destination
+exists. Set `"existing": "replace"` to explicitly replace it. The copy is
+staged before swapping the destination; a failed copy does not truncate the
+old file. Servers without atomic rename may stage the old remote file under
+a sibling name during replacement.
+
+The response contains a `transfer_id`; call `transfer_status` with that ID
+from the same MCP client session. Only `completed` means the copy succeeded.
+Keep the terminal open while it runs. The text tools and standalone
+transfer configuration are unchanged.
 
 Desktop HTTP `terminal_exec` still returns a bounded head-and-tail preview (about
 64 KiB). When a complete result was retained, its response includes an

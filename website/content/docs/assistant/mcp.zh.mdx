@@ -54,6 +54,7 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
 | `sftp_write`、`sftp_remove` | 修改远程文件。 |
+| `sftp_upload`、`sftp_download`、`transfer_status` | 按原始字节传输单个文件，不占用终端。需为桌面 HTTP 配置本机目录，访问级别为“询问”或“全部允许”。 |
 | `rzsz_upload`、`rzsz_download` | 在当前终端里用 `rz` / `sz`（ZMODEM）上传或下载一个文件。仅桌面 HTTP MCP。 |
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
@@ -72,6 +73,26 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 `rzsz_upload` 和 `rzsz_download` 用的是你正在看的那个终端：先登录跳板，再在终端里
 ssh 到内网，或者这台机器没有 SFTP 时，文件才能跟着这个 shell 走。远端要装有 `rz` 和
 `sz`，终端停在提示符上。一次传一个文件，默认不覆盖。本地路径是运行 Motty 的这台电脑上的绝对路径。
+
+### 桌面 HTTP SFTP 传输
+
+在桌面 **设置 > MCP > 使用 Motty 会话（HTTP）** 中选择**本机传输目录**。
+它与独立服务的 `--transfer-root` 相互独立，不用重启 Motty 或修改 MCP 客户端配置。
+未配置有效目录时不会提供上传、下载工具。清除或修改目录会撤销旧授权，并取消其未完成的传输。
+请选择由你控制的专用目录；这不是操作系统级文件沙箱。
+
+访问级别为“询问”或“全部允许”时，可传已连接、已对代理授权的保存 SSH 会话 ID
+（`session`），以及本机和远程文件的绝对路径（`local_path`、`remote_path`）。
+“询问”需要在桌面批准。拒绝授权目录之外的路径及本机路径中的符号链接。
+每次只传一个普通文件，不递归，也不自动切换到 SCP 或 ZMODEM。
+SFTP 使用选定的 SSH 连接，不会跟随在终端中手动发起的内层 SSH。
+
+目标文件已存在时默认报错（`existing: "fail"`）。显式传入 `existing: "replace"` 才替换。
+先写临时文件，复制完成后再替换目标，复制失败不会截断原文件。远端不支持原子重命名时，
+替换过程可能会暂时将旧文件保存在同一目录下的另一个名字。
+
+调用返回 `transfer_id`，在同一个 MCP 客户端会话里使用 `transfer_status` 查询。
+只有 `completed` 表示成功，传输期间请保持终端打开。文本读写与独立服务行为不变。
 
 桌面 HTTP MCP 的 `terminal_exec` 仍返回约 64 KiB 的首尾预览。输出超出预览时，
 若采集到完整结果，返回文本中会给出 `output_id`；

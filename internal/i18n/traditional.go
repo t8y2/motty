@@ -2127,6 +2127,10 @@ var traditionalAISettings = AISettingsMessages{
 	MCPTokenDesc:             "用戶端必須攜帶它。重置後所有用戶端都會中斷。",
 	MCPReset:                 "重置權杖",
 	MCPResetDone:             "權杖已重置",
+
+	MCPTransferDirectory:       "本機傳輸目錄",
+	MCPTransferDirectoryDesc:   "桌面 HTTP MCP 只能從此資料夾及其子資料夾上傳，也只能下載到這裡。",
+	MCPTransferDirectoryChoose: "選擇資料夾",
 }
 var traditionalTools = ToolsMessages{
 	SchemeGroup:             "終端機配色",

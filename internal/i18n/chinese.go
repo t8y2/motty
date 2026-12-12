@@ -2127,6 +2127,10 @@ var chineseAISettings = AISettingsMessages{
 	MCPTokenDesc:             "客户端必须携带它。重置后所有客户端都会断开。",
 	MCPReset:                 "重置令牌",
 	MCPResetDone:             "令牌已重置",
+
+	MCPTransferDirectory:       "本机传输目录",
+	MCPTransferDirectoryDesc:   "桌面 HTTP MCP 只能从此文件夹及其子文件夹上传，也只能下载到这里。",
+	MCPTransferDirectoryChoose: "选择文件夹",
 }
 var chineseTools = ToolsMessages{
 	SchemeGroup:             "终端配色",

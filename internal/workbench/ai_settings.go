@@ -608,6 +608,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetMCPTransferChoose:
+		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferClear:
+		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy:
 		state.aiCopyClientConfig()

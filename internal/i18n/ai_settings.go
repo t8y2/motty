@@ -301,6 +301,10 @@ type AISettingsMessages struct {
 	MCPClientLabel     string
 	MCPPreviewHint     string
 
+	MCPTransferDirectory       string
+	MCPTransferDirectoryDesc   string
+	MCPTransferDirectoryChoose string
+
 	MCPModeAllowAll    string
 	MCPAllowAllTitle   string
 	MCPAllowAllBody    string
