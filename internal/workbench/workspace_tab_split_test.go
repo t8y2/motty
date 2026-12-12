@@ -97,6 +97,37 @@ func TestTabbedWorkspaceCloseKeepsFocusInsideTab(t *testing.T) {
 	}
 }
 
+func TestTabbedWorkspaceBackgroundExitKeepsKeyboardInActiveTab(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	openWorkspaceTabs(t, state, 0, 1)
+	state.Click(hitPaneSplitHorizontal)
+	exiting := state.activeSessionID
+	for _, conn := range world.conns {
+		finishWorkspaceConnection(t, state, conn)
+	}
+	state.Click(hitWorkspacePaneTabs.At(1))
+	driver := paneDriver(t, state, state.viewport)
+	foreground, _ := state.sessionByIDPointer(state.activeSessionID)
+	clickPaneGrid(t, state, driver, foreground)
+
+	// The split was opened after the two original terminals.
+	world.conns[2].shell(t).end(nil)
+	state.Wake()
+	if _, ok := state.sessionByIDPointer(exiting); ok {
+		t.Fatal("the background split did not close")
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("z"); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := world.conns[0].shell(t).typed(), world.conns[1].shell(t).typed(); a != "" || b != "z" {
+		t.Fatalf("input after background exit: first tab %q, active tab %q", a, b)
+	}
+}
+
 func TestTabbedWorkspaceTemplateKeepsSplitWithRepeatedSSHHost(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)

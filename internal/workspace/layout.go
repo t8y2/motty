@@ -214,7 +214,13 @@ func (layout *Layout) Remove(session SessionID) error {
 	}
 	grandparent := parentSlot.parent
 	layout.replaceChild(grandparent, parent, sibling)
-	layout.mustSlot(sibling).parent = grandparent
+	remaining := layout.mustSlot(sibling)
+	remaining.parent = grandparent
+	// Closing one side of a background tab can promote its nested split
+	// to the tab root. Keep the remembered pane if it survived.
+	if remaining.inTab && parentSlot.tabFocus != 0 && parentSlot.tabFocus != session {
+		remaining.tabFocus = parentSlot.tabFocus
+	}
 	layout.release(leaf)
 	layout.release(parent)
 	layout.sessions--

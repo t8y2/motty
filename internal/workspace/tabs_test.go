@@ -61,6 +61,18 @@ func TestSplitTabTemplateRoundTripAndRetain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Readers from before split tabs reject a tab preset with a custom tree.
+	var legacy struct {
+		Kind    string
+		Columns uint8
+		Tree    *DTO
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Kind != "tabs" || legacy.Columns != 0 || legacy.Tree != nil {
+		t.Fatalf("older readers cannot open this tab preset: %s", data)
+	}
 	var saved LayoutSpec
 	if err := json.Unmarshal(data, &saved); err != nil {
 		t.Fatal(err)
@@ -100,6 +112,29 @@ func TestTabFocusFollowsPaneWhenLayoutIsRebuilt(t *testing.T) {
 	}
 	if got := layout.TabFocus(SessionID(first)); got != SessionID(right) {
 		t.Fatalf("remembered pane = %d, want %d", got, right)
+	}
+}
+
+func TestBackgroundClosePreservesFocusInSurvivingSplit(t *testing.T) {
+	deck, ids, _ := deckWith(t, 2)
+	id := ids[0]
+	panes := deck.Panes(id, nil)
+	left, other := panes[0].ID, panes[1].ID
+	right, err := deck.SplitInTab(id, left, Horizontal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottom, err := deck.SplitInTab(id, right, Vertical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deck.ActivatePane(id, other)
+	if _, err := deck.ClosePane(id, left); err != nil {
+		t.Fatal(err)
+	}
+	layout, _ := deck.Layout(id)
+	if got := layout.TabFocus(SessionID(right)); got != SessionID(bottom) {
+		t.Fatalf("remaining split focused pane %d, want %d", got, bottom)
 	}
 }
 

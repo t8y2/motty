@@ -2914,9 +2914,6 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
 	}
-	if activeBefore != 0 && activeBefore != paneID {
-		_ = state.deck.ActivatePane(workspaceID, activeBefore)
-	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)

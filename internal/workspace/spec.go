@@ -207,6 +207,9 @@ type specJSON struct {
 	Kind    string `json:"kind"`
 	Columns uint8  `json:"columns,omitempty"`
 	Tree    *DTO   `json:"tree,omitempty"`
+	// Older readers reject "tree" on a tab preset. They can ignore this
+	// field and open each pane as a separate tab.
+	TabTree *DTO `json:"tab_tree,omitempty"`
 }
 
 // MarshalJSON writes the kind by name, so a stored layout stays readable and
@@ -216,8 +219,10 @@ func (spec LayoutSpec) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("%w: kind %d", ErrInvalidSpec, spec.Kind)
 	}
 	out := specJSON{Kind: kindNames[spec.Kind], Columns: spec.Columns}
-	if spec.Kind == LayoutCustom || (spec.Tabbed() && len(spec.Tree.Nodes) > 0) {
+	if spec.Kind == LayoutCustom {
 		out.Tree = &spec.Tree
+	} else if spec.Tabbed() && len(spec.Tree.Nodes) > 0 {
+		out.TabTree = &spec.Tree
 	}
 	return json.Marshal(out)
 }
@@ -234,7 +239,9 @@ func (spec *LayoutSpec) UnmarshalJSON(data []byte) error {
 			continue
 		}
 		next := LayoutSpec{Kind: kind, Columns: in.Columns}
-		if in.Tree != nil {
+		if next.Tabbed() && in.TabTree != nil {
+			next.Tree = *in.TabTree
+		} else if in.Tree != nil {
 			next.Tree = *in.Tree
 		}
 		*spec = next

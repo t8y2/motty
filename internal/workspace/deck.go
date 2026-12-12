@@ -396,15 +396,13 @@ func (deck *Deck) ClosePane(workspaceID WorkspaceID, paneID PaneID) (SessionID, 
 	if index < 0 {
 		return 0, ErrPaneNotFound
 	}
-	visual := workspace.layout.Sessions(nil)
-	visualIndex := 0
-	for at, item := range visual {
-		if PaneID(item) == paneID {
-			visualIndex = at
-			break
-		}
+	// A background shell can exit while the user is typing in another pane.
+	next := workspace.activePane
+	if next == paneID {
+		visual := workspace.layout.Sessions(nil)
+		at := slices.Index(visual, SessionID(paneID))
+		next = PaneID(workspace.layout.focusAfterClose(visual, at))
 	}
-	next := workspace.layout.focusAfterClose(visual, visualIndex)
 	sessionID := workspace.panes[index].SessionID
 	if err := workspace.layout.Remove(SessionID(paneID)); err != nil {
 		return 0, err
@@ -414,7 +412,7 @@ func (deck *Deck) ClosePane(workspaceID WorkspaceID, paneID PaneID) (SessionID, 
 		workspace.paneMaximized = false
 	}
 	workspace.revision++
-	workspace.activePane = PaneID(next)
+	workspace.activePane = next
 	return sessionID, nil
 }
 

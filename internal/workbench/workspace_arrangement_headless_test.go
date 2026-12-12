@@ -372,3 +372,26 @@ func TestWorkspaceCardKeyboardReorderAcrossSplitTab(t *testing.T) {
 		t.Fatalf("template split moved to the wrong hosts: %+v", cells)
 	}
 }
+
+func TestWorkspaceCardsRemainClickableAfterRepeatedTabReorders(t *testing.T) {
+	state := manyHostsState(t, 6)
+	openWorkspaceTabs(t, state, 0, 1, 2, 3, 4, 5)
+	state.Click(hitPaneSplitHorizontal)
+	state.togglePaneMaximized(0)
+	workspace := state.deck.ActiveWorkspace()
+	for range 4 {
+		panes := state.Panes(nil)
+		last := panes[len(panes)-1].ID
+		state.reorderWorkspaceFocusTab(workspace, last, 0)
+		if state.Panes(nil)[0].ID != last {
+			t.Fatal("the last tab did not move to the front")
+		}
+	}
+	state.togglePaneMaximized(0)
+	view := workspaceEditorView(t, state)
+	workspaceEditorClick(t, view, hitWorkspaceHeaderLayout)
+	workspaceEditorClick(t, view, hitWorkspaceLayoutCards.At(0))
+	if got := view.Snapshot().Focused; got != hitWorkspaceLayoutCards.At(0) {
+		t.Fatalf("first card could not take focus after reordering: %v", got)
+	}
+}

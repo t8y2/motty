@@ -59,15 +59,31 @@ func (layout *Layout) focusAfterClose(visual []SessionID, at int) SessionID {
 	return layout.TabFocus(visual[at-1])
 }
 
-// TabSpec preserves the tab boundaries and divider ratios. Keep the short
+// TabSpec preserves the tab boundaries and in-tab divider ratios. Keep the short
 // preset representation for workspaces with one pane per tab.
 func (layout *Layout) TabSpec() LayoutSpec {
 	for _, node := range layout.slots {
 		if node.inTab {
-			return layout.spec(LayoutTabs)
+			spec := layout.spec(LayoutTabs)
+			spec.Tree.balanceTabRows(spec.Tree.Root)
+			return spec
 		}
 	}
 	return LayoutSpec{Kind: LayoutTabs}
+}
+
+// Only the editor displays the splits between tabs. Give each tab one
+// equal-height row, regardless of how often it has moved or been copied.
+func (tree *DTO) balanceTabRows(id NodeID) int {
+	node := &tree.Nodes[id-1]
+	if node.Kind == KindLeaf || node.InTab {
+		return 1
+	}
+	first := tree.balanceTabRows(node.First)
+	total := first + tree.balanceTabRows(node.Second)
+	node.Axis = Vertical
+	node.Ratio = float32(first) / float32(total)
+	return total
 }
 
 // ReorderTab moves the tab containing from before or after the tab containing
@@ -96,8 +112,7 @@ func (spec LayoutSpec) ReorderTab(count, from, to int) (LayoutSpec, []int, error
 	if from < to {
 		placement = After
 	}
-	parent := layout.mustSlot(layout.mustSlot(source).parent)
-	if err := layout.moveSubtree(source, target, parent.axis, parent.ratio, placement); err != nil {
+	if err := layout.moveSubtree(source, target, Vertical, .5, placement); err != nil {
 		return LayoutSpec{}, nil, err
 	}
 	return layout.TabSpec(), layout.positionOrder(), nil
