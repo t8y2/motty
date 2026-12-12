@@ -102,7 +102,11 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 	if d == nil || d.closed {
 		return nil
 	}
-	if !m.hasTab(d) {
+	hadTab := m.hasTab(d)
+	prevOrderLen := len(m.order)
+	prevActive := m.active
+	prevPending := m.pending
+	if !hadTab {
 		m.order = append(m.order, d.cacheKey)
 	}
 	// Only the document the user asked for last becomes visible when it
@@ -115,14 +119,20 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 		m.active = d.cacheKey
 	}
 	if m.window == nil {
-		m.windowEpoch++
-		epoch := m.windowEpoch
+		m.nextWindowEpoch++
+		epoch := m.nextWindowEpoch
+		m.windowEpoch = epoch
 		config := m.configWithClosed(func() { m.onWindowClosed(epoch) })
 		window, err := d.owner.options.OpenContentWindow(config, nil)
 		if err != nil {
 			if m.windowEpoch == epoch {
 				m.windowEpoch = 0
 			}
+			if !hadTab && len(m.order) > prevOrderLen {
+				m.order = m.order[:prevOrderLen]
+			}
+			m.active = prevActive
+			m.pending = prevPending
 			return err
 		}
 		m.window = window
@@ -137,6 +147,53 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 	}
 	m.window.Invalidate()
 	return nil
+}
+
+// detachForTab removes d from the standalone popup window without disposing d
+// or removing it from m.documents, so the main window can host it as a tab.
+func (m *fileWindowManager) detachForTab(d *fileDocument) {
+	if d == nil {
+		return
+	}
+	key := d.cacheKey
+	index := -1
+	for i, candidate := range m.order {
+		if candidate == key {
+			index = i
+			break
+		}
+	}
+	if index >= 0 {
+		m.order = append(m.order[:index], m.order[index+1:]...)
+	}
+	if m.pending == key {
+		m.pending = ""
+	}
+	if m.active == key {
+		m.active = ""
+		if len(m.order) > 0 {
+			next := min(index, len(m.order)-1)
+			if next < 0 {
+				next = len(m.order) - 1
+			}
+			m.active = m.order[next]
+		}
+	}
+	d.window = nil
+	if len(m.order) == 0 && !m.closingAll {
+		m.resetTabNavigation()
+		if m.window != nil {
+			window := m.window
+			m.window = nil
+			m.windowEpoch = 0
+			m.page = nil
+			window.Close()
+			return
+		}
+	}
+	if m.window != nil {
+		m.window.Invalidate()
+	}
 }
 
 func (m *fileWindowManager) forgetDocument(d *fileDocument) {
@@ -294,11 +351,20 @@ func (m *fileWindowManager) onWindowClosed(epoch uint64) {
 	m.closeQueue = nil
 	m.closeDone = nil
 	documents := make([]*fileDocument, 0, len(m.documents))
-	for _, d := range m.documents {
+	for key, d := range m.documents {
+		if d != nil && d.inMainTab {
+			continue
+		}
+		delete(m.documents, key)
 		documents = append(documents, d)
 	}
-	m.documents = nil
+	if len(m.documents) == 0 {
+		m.documents = nil
+	}
 	for _, d := range documents {
+		if d == nil {
+			continue
+		}
 		d.window = nil
 		d.allowClose = nil
 		d.afterClosed = nil
@@ -340,7 +406,7 @@ func (m *fileWindowManager) forceClose() {
 
 func (m *fileWindowManager) confirming() bool {
 	for _, d := range m.documents {
-		if d != nil && d.confirm != "" {
+		if d != nil && !d.inMainTab && d.confirm != "" {
 			return true
 		}
 	}
@@ -392,7 +458,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 func (m *fileWindowManager) discardPendingDocuments() {
 	documents := make([]*fileDocument, 0, len(m.documents))
 	for _, d := range m.documents {
-		if d != nil && !m.hasTab(d) {
+		if d != nil && !d.inMainTab && !m.hasTab(d) {
 			documents = append(documents, d)
 		}
 	}
@@ -579,7 +645,8 @@ func (m *fileWindowManager) declareTabsSection(width float32) {
 	}
 	theme := activeDocument.owner.Theme()
 	metrics := theme.Metrics
-	available := max(width-24, 1)
+	actionReserve := barTabHeight + barGap
+	available := max(width-24-actionReserve, 1)
 	tabWidth, contentWidth, overflow := documentTabLayout(available, len(m.order))
 	pitch := tabWidth + barGap
 	activeIndex := -1
@@ -596,13 +663,16 @@ func (m *fileWindowManager) declareTabsSection(width float32) {
 		sectionHeight += fileWindowTabScrollbarGap + fileWindowTabScrollbarHeight
 	}
 	ui.Column().FillWidth().Height(sectionHeight).Shrink(0).Children(func() {
-		m.tabs.viewport = ui.Row().FillWidth().Height(barTabHeight).Shrink(0).Clip()
-		m.tabs.viewport.Children(func() {
-			m.declareDocumentTabRows(activeDocument, metrics, scroll)
+		ui.Row().FillWidth().Height(barTabHeight).Gap(barGap).Items(ui.Center).Shrink(0).Children(func() {
+			m.tabs.viewport = ui.Row().Grow(1).MinWidth(0).Height(barTabHeight).Clip()
+			m.tabs.viewport.Children(func() {
+				m.declareDocumentTabRows(activeDocument, metrics, scroll)
+			})
+			declareDocumentActionButton(activeDocument.owner.pal, hitDocumentMoveToTab, icons.PanelsTopLeft, activeDocument.owner.messages.FileWindow.MoveToTab, barTabHeight, activeDocument.closePending() || m.closingAll)
 		})
 		if overflow {
 			m.tabs.scrollbar = ui.Slot().FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
-				MarginSides(fileWindowTabScrollbarGap, 0, 0, 0)
+				MarginSides(fileWindowTabScrollbarGap, actionReserve, 0, 0)
 		} else {
 			m.tabs.scrollbar = ui.Box{}
 		}

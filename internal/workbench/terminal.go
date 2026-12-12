@@ -2984,8 +2984,10 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalPasteReview {
 		return state.scrollPasteReview(event)
 	}
-	if result := state.notesScroll(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesScroll(event); result.Handled {
+			return result
+		}
 	}
 	if state.modal == modalFileProperties {
 		return gfx.EventResult{Handled: true}
@@ -3121,6 +3123,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	if result, handled := state.sftpTabScroll(event); handled {
+		return result
+	}
+	if result, handled := state.documentTabScroll(event); handled {
 		return result
 	}
 	if state.tabOrientation == tabsVertical && pointInRect(event.X, event.Y, state.verticalTabs.bounds) {

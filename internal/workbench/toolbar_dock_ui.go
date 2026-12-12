@@ -502,7 +502,7 @@ func terminalToolbarCompactVisible(id gfx.ID) bool {
 func (state *State) toolbarDockSideBoundsFor(size gfx.Size, left bool) gfx.Rect {
 	bounds := state.fullWorkspacePixelBounds(size)
 	right := bounds.X + bounds.Width
-	if !state.terminalPage() && state.activeSFTPWindow() == nil {
+	if !state.terminalPage() && !state.hasHostedTab() {
 		bounds.X = 0
 	}
 	bounds.Height = max(bounds.Height-state.toolbarDockBottomReserve(state.terminalPage()), 0)

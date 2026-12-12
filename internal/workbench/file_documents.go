@@ -22,14 +22,15 @@ import (
 )
 
 type fileWindowManager struct {
-	mu          sync.Mutex
-	closed      bool
-	events      []fileDocumentEvent
-	documents   map[string]*fileDocument // UI thread only
-	window      *app.ContentWindow       // UI thread only
-	windowEpoch uint64                   // UI thread only; rejects stale OnClosed callbacks
-	order       []string                 // open tabs, UI thread only
-	active      string                   // UI thread only
+	mu              sync.Mutex
+	closed          bool
+	events          []fileDocumentEvent
+	documents       map[string]*fileDocument // UI thread only
+	window          *app.ContentWindow       // UI thread only
+	nextWindowEpoch uint64                   // UI thread only; monotonic generation for popup windows
+	windowEpoch     uint64                   // UI thread only; active popup window generation (0 when closed)
+	order           []string                 // open tabs, UI thread only
+	active          string                   // UI thread only
 	// pending is the last document the user asked to open: a slow load that
 	// finishes after another one must not take the visible tab back.
 	pending  string // UI thread only
@@ -84,6 +85,8 @@ type fileDocument struct {
 	note                             *noteWindow
 	cacheKey, location, name, source string
 	local                            bool
+	inMainTab                        bool
+	tabID                            uint32
 	worker                           *sftpclient.Worker
 	window                           *app.ContentWindow
 	raw                              []byte
@@ -153,6 +156,10 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	}
 	key := fmt.Sprintf("%d:%t:%s", session.ID, local, location)
 	if existing := state.fileWindows.documents[key]; existing != nil {
+		if existing.inMainTab {
+			state.activateDocumentTab(existing.tabID)
+			return
+		}
 		state.fileWindows.activate(existing.cacheKey)
 		return
 	}
@@ -263,14 +270,14 @@ func (state *State) pumpFileWindows() {
 		}
 		// Reload keeps an explicitly selected BOM-less encoding. A server-side
 		// BOM is authoritative; undecodable replacement bytes require a new choice.
-		if d.window != nil && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
+		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
 			event.decoded, event.err = filecontent.Decode(event.data, d.format.Encoding, d.previewLimitBytes())
 			if errors.Is(event.err, filecontent.ErrEncoding) {
 				event.err = filecontent.ErrChooseEncoding
 			}
 		}
 		if event.err != nil && !errors.Is(event.err, filecontent.ErrChooseEncoding) {
-			if d.window != nil {
+			if d.window != nil || d.inMainTab {
 				failedClose := d.closeAfter
 				d.busy = false
 				d.closeAfter = false
@@ -293,7 +300,7 @@ func (state *State) pumpFileWindows() {
 		}
 		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
 		d.setText(event.decoded, event.err)
-		if !m.hasTab(d) {
+		if !d.inMainTab && !m.hasTab(d) {
 			if err := m.present(d); err != nil {
 				state.fileOpenNotice(d.origin, state.messages.FileWindow.CannotOpen, err.Error(), components.ToastError)
 				m.forgetDocument(d)
@@ -307,7 +314,11 @@ func (state *State) pumpFileWindows() {
 			allow := d.allowClose
 			d.allowClose = nil
 			if allow == nil {
-				allow = d.window.Close
+				if d.inMainTab {
+					allow = func() { d.owner.removeDocumentTab(d) }
+				} else if d.window != nil {
+					allow = d.window.Close
+				}
 			}
 			d.requestClose(allow)
 		}
@@ -573,6 +584,10 @@ func (d *fileDocument) chooseEncoding(name string) {
 	}()
 }
 
+func (d *fileDocument) closePending() bool {
+	return d != nil && (d.closeAfter || d.confirm == "close" || d.confirmCloseAfter || d.allowClose != nil || d.afterClosed != nil)
+}
+
 func (d *fileDocument) requestClose(allow func()) {
 	if d.note != nil {
 		d.owner.save()
@@ -829,9 +844,22 @@ func (d *fileDocument) onComparisonClosed() {
 	d.invalidateWindows()
 }
 
+func (d *fileDocument) isActive() bool {
+	if d == nil || d.closed || d.owner == nil {
+		return false
+	}
+	if d.inMainTab {
+		return d.owner.activeDocumentTabWindow() == d
+	}
+	return d.owner.fileWindows.activeDocument() == d
+}
+
 func (d *fileDocument) invalidateWindows() {
 	if d.window != nil {
 		d.window.Invalidate()
+	}
+	if d.inMainTab && d.owner != nil && d.owner.options.Invalidate != nil {
+		d.owner.options.Invalidate()
 	}
 	if d.comparison.window != nil {
 		d.comparison.window.Invalidate()
@@ -1026,6 +1054,8 @@ func (state *State) closeFileWindows() {
 	m.closed = true
 	m.events = nil
 	m.mu.Unlock()
+	state.documentTabs = nil
+	state.activeDocumentTab = 0
 	m.forceClose()
 }
 
@@ -1087,6 +1117,29 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 			return true
 		}
 	}
+	for _, d := range state.documentTabs {
+		if d == nil || d.closed || !d.inMainTab {
+			continue
+		}
+		if d.dirty() || d.busy {
+			state.activateDocumentTab(d.tabID)
+			d.afterClosed = func() {
+				if !state.ConfirmDocumentClose(allow) {
+					allow()
+				}
+			}
+			d.requestClose(func() {
+				state.removeDocumentTab(d)
+			})
+			d.closeCanceled = func() {
+				d.afterClosed = nil
+			}
+			if state.options.Raise != nil {
+				state.options.Raise()
+			}
+			return true
+		}
+	}
 	return state.confirmSFTPWindows(func() {
 		if !state.ConfirmDocumentClose(allow) {
 			allow()
@@ -1101,7 +1154,9 @@ func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kin
 		return
 	}
 	state.fileNotices.show(title, detail, kind)
-	state.options.Invalidate()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {

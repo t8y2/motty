@@ -170,6 +170,7 @@ var EnglishMessages = Messages{
 		SaveDirect:            "Save directly",
 		SaveConfirmFinalTitle: "Save these changes?", SaveConfirmFinalDescription: "The server file will be replaced with the local edits shown in the right pane.",
 		CloseTabFmt: "Close %s", TabsScrollbar: "File tabs",
+		MoveToTab: "Move to main window tab", PopOutWindow: "Open in separate window",
 		ViewMode: "View mode", Source: "Source", Split: "Split", Preview: "Preview",
 		MarkdownPreview: "Markdown preview", ScrollMarkdown: "Scroll Markdown preview",
 	},
