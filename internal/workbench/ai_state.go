@@ -118,6 +118,15 @@ type aiRun struct {
 	scope *gate.Scope
 }
 
+// aiPendingRun holds the request while Ask waits for a switch to Agent.
+type aiPendingRun struct {
+	stats      aiRunStats
+	target     gate.SessionInfo
+	extras     []gate.SessionInfo
+	references []gate.SessionInfo
+	backend    *aiBackend // original connection bindings with fresh tool state
+}
+
 // aiSettings are the assistant's choices, kept in the AI database.
 type aiSettings struct {
 	autoUpTo     risk.Level
@@ -168,16 +177,8 @@ type aiState struct {
 	// the user picked a scope from the chip. Nil follows settings.autoUpTo. The
 	// pick belongs to the conversation and is never stored: a restart or a new
 	// conversation goes back to the setting.
-	autoUpTo *risk.Level
-	// retry says the next aiSend continues the existing history, whose last
-	// message is the user question, instead of adding a second user bubble. An
-	// Ask-mode escalation sets it when the user approves the switch.
-	retry bool
-	// answerOnly makes the retried Ask run tool-less after the user declined a
-	// switch to Agent, so the model can still answer instead of stopping at the
-	// escalation card.
-	answerOnly bool
-	needLogin  string
+	autoUpTo  *risk.Level
+	needLogin string
 	// panelWidth is the width the user dragged the docked panel to, 0 for the
 	// default; composerHeight likewise for the message box, 0 for as tall as its
 	// text asks.
@@ -214,7 +215,7 @@ type aiState struct {
 	lastRun    *aiRunStats
 	// pendingRun is the request-level state retained after an Ask leg requests
 	// Agent mode. The approval wait and either retry remain one timed request.
-	pendingRun *aiRunStats
+	pendingRun *aiPendingRun
 	// rename is the conversation-rename dialog's state.
 	rename aiRenameDialog
 
@@ -720,13 +721,12 @@ func (state *State) aiAnswerApproval(approved bool) {
 		return // the word is not typed yet
 	}
 	if approval.escalation {
+		if ai.run != nil {
+			return // the Ask leg must settle its history and connection bindings
+		}
 		ai.approvals = slices.Delete(ai.approvals, 0, 1)
 		ai.confirm = text.Editor{}
-		if approved {
-			state.aiApproveEscalation()
-		} else {
-			state.aiAnswerAfterDecline()
-		}
+		state.aiRetryEscalation(approved)
 		return
 	}
 	ai.approvals = ai.approvals[1:]
@@ -740,63 +740,20 @@ func (state *State) aiAnswerApproval(approved bool) {
 	approval.reply <- aiAnswer{approved: approved, text: typed}
 }
 
-// aiApproveEscalation switches to Agent and retries the user message that is
-// already in the history. The Ask run persisted that user message; the Agent
-// run therefore continues from it instead of adding a second bubble or a
-// dangling escalation tool call.
-func (state *State) aiApproveEscalation() {
+// aiRetryEscalation continues the question already in history. Declining the
+// switch lets Ask answer with no tools.
+func (state *State) aiRetryEscalation(approved bool) {
 	ai := &state.ai
-	question := ""
-	for index := len(ai.history) - 1; index >= 0; index-- {
-		if ai.history[index].Role == llm.RoleUser {
-			question = strings.TrimSpace(stripContext(ai.history[index].Text))
-			break
-		}
-	}
-	if question == "" {
-		ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
-		state.aiFinishPendingRun(aiRunCompleted)
+	pending := ai.pendingRun
+	if pending == nil {
 		return
 	}
-	state.setAIMode(agent.ModeAgent)
-	if ai.pendingRun != nil {
-		ai.pendingRun.phase = aiRunWaitingModel
-		ai.pendingRun.tool = ""
+	if approved {
+		state.setAIMode(agent.ModeAgent)
 	}
-	ai.retry = true
-	ai.answerOnly = false
-	ai.input = text.Editor{}
-	ai.input.Insert(question)
-	if !state.aiSend() {
-		state.aiFinishPendingRun(aiRunCompleted)
-	}
-}
-
-// aiAnswerAfterDecline retries the same Ask question with no tools, so declining
-// a switch does not leave the reasoning as the last thing the user sees.
-func (state *State) aiAnswerAfterDecline() {
-	ai := &state.ai
-	question := ""
-	for index := len(ai.history) - 1; index >= 0; index-- {
-		if ai.history[index].Role == llm.RoleUser {
-			question = strings.TrimSpace(stripContext(ai.history[index].Text))
-			break
-		}
-	}
-	if question == "" {
-		ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
-		state.aiFinishPendingRun(aiRunCompleted)
-		return
-	}
-	if ai.pendingRun != nil {
-		ai.pendingRun.phase = aiRunWaitingModel
-		ai.pendingRun.tool = ""
-	}
-	ai.retry = true
-	ai.answerOnly = true
-	ai.input = text.Editor{}
-	ai.input.Insert(question)
-	if !state.aiSend() {
+	pending.stats.phase = aiRunWaitingModel
+	pending.stats.tool = ""
+	if !state.aiSendRequest(false, pending, !approved) {
 		state.aiFinishPendingRun(aiRunCompleted)
 	}
 }
@@ -824,15 +781,9 @@ func (state *State) aiContext() string {
 
 func (state *State) aiSessionSummary(target gate.SessionInfo, references ...gate.SessionInfo) string {
 	var b strings.Builder
-	for index := range state.sessions {
-		session := &state.sessions[index]
-		if session.term == nil || sessionHandle(session.ID) != target.ID {
-			continue
-		}
-		fmt.Fprintf(&b, "session %s: %s (%s)", sessionHandle(session.ID), session.Title, session.Address)
-		info := aiSessionInfo(session)
-		fmt.Fprintf(&b, " [locked default; ready=%t]%s%s %s", info.Ready, aiDesktopNote(info), target.TabNumberMetadata(), gate.SessionHostMetadata(target))
-		b.WriteByte('\n')
+	if target.ID != "" {
+		fmt.Fprintf(&b, "session %s: %s (%s) [locked default; ready=%t]%s%s %s\n",
+			target.ID, target.Title, target.Address, target.Ready, aiDesktopNote(target), target.TabNumberMetadata(), gate.SessionHostMetadata(target))
 	}
 	for _, reference := range references {
 		if reference.ID == target.ID {
@@ -859,8 +810,8 @@ func aiDesktopNote(info gate.SessionInfo) string {
 
 // aiNoSessionNote tells the model there is no terminal while none is open; the
 // prompt above it speaks of the user's visible terminal.
-func (state *State) aiNoSessionNote(references ...gate.SessionInfo) string {
-	if session, err := state.aiTargetSession(); err == nil && aiSessionInfo(session).Ready {
+func (state *State) aiNoSessionNote(target gate.SessionInfo, references ...gate.SessionInfo) string {
+	if target.Ready {
 		return ""
 	}
 	if len(references) > 0 {
@@ -900,7 +851,7 @@ func (state *State) dropEscalationApprovals() {
 	}
 	clear(state.ai.approvals[len(kept):])
 	state.ai.approvals = kept
-	if removed {
+	if removed || state.ai.pendingRun != nil && state.ai.pendingRun.stats.phase == aiRunWaitingModel {
 		state.aiFinishPendingRun(aiRunCompleted)
 	}
 }
@@ -913,57 +864,93 @@ func (state *State) aiSend() bool { return state.aiSendIn(false) }
 // its own: the one on screen is left once the question is known to go out, and
 // the message box's files, target and model go with the question.
 func (state *State) aiSendIn(fresh bool) bool {
+	return state.aiSendRequest(fresh, nil, false)
+}
+
+func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly bool) bool {
 	ai := &state.ai
+	retry := pending != nil
+	if retry && (ai.pendingRun != pending || ai.run != nil) {
+		return false
+	}
 	if ai.run != nil {
 		return state.aiInterject()
 	}
 	question := strings.TrimSpace(ai.input.String())
-	if (question == "" && len(ai.attachments) == 0) || ai.attaching > 0 && !ai.retry {
-		return false
-	}
-	if ai.mode != agent.ModeAgent && slices.ContainsFunc(ai.attachments, func(attachment aiAttachment) bool { return attachment.upload }) {
-		ai.notice = state.messages.AIPanel.UploadNeedsAgent
-		return false
+	if retry {
+		question = ""
+		for index := len(ai.history) - 1; index >= 0; index-- {
+			if ai.history[index].Role == llm.RoleUser {
+				question = strings.TrimSpace(stripContext(ai.history[index].Text))
+				break
+			}
+		}
+		if question == "" {
+			ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.EscalationMissing})
+			return false
+		}
+	} else {
+		if (question == "" && len(ai.attachments) == 0) || ai.attaching > 0 {
+			return false
+		}
+		if ai.mode != agent.ModeAgent && slices.ContainsFunc(ai.attachments, func(attachment aiAttachment) bool { return attachment.upload }) {
+			ai.notice = state.messages.AIPanel.UploadNeedsAgent
+			return false
+		}
 	}
 	provider, model, err := state.aiModel()
 	if err != nil {
 		ai.notice = err.Error()
 		return false
 	}
-	target := state.aiTarget()
-	extras := state.aiExtraTargets()
-	references := state.aiRequestReferences(question)
-	// Capture the picker numbers alongside the stable tool handles for this run.
-	visualTabs := state.visualWorkspaceTabs()
-	target.TabNumber = state.aiSessionTabNumber(target, visualTabs)
-	target.Selected = target.ID != ""
-	for index := range references {
-		reference := &references[index]
-		reference.TabNumber = state.aiSessionTabNumber(*reference, visualTabs)
-		reference.Selected = slices.ContainsFunc(extras, func(extra gate.SessionInfo) bool { return extra.ID == reference.ID })
-	}
-	noteRefs := state.aiNoteReferences(question)
-	if ai.retry {
-		noteRefs = append([]aiNoteReference(nil), ai.requestNoteReferences...)
-	}
-	for _, ref := range noteRefs {
-		if ref.Ambiguous {
-			ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。")
+	var target gate.SessionInfo
+	var extras, references []gate.SessionInfo
+	var noteRefs []aiNoteReference
+	var backend *aiBackend
+	if retry {
+		target, extras, references = pending.target, pending.extras, slices.Clone(pending.references)
+		backend = pending.backend
+		_, err := backend.session(target.ID)
+		target.Ready = err == nil
+		for index := range references {
+			_, err := backend.session(references[index].ID)
+			references[index].Ready = err == nil
+		}
+		noteRefs = ai.requestNoteReferences
+	} else {
+		target, extras = state.aiTarget(), state.aiExtraTargets()
+		references = state.aiRequestReferences(question)
+		// Capture the picker numbers alongside the stable tool handles for this request.
+		visualTabs := state.visualWorkspaceTabs()
+		target.TabNumber = state.aiSessionTabNumber(target, visualTabs)
+		target.Selected = target.ID != ""
+		for index := range references {
+			reference := &references[index]
+			reference.TabNumber = state.aiSessionTabNumber(*reference, visualTabs)
+			reference.Selected = slices.ContainsFunc(extras, func(extra gate.SessionInfo) bool { return extra.ID == reference.ID })
+		}
+		noteRefs = state.aiNoteReferences(question)
+		for _, ref := range noteRefs {
+			if ref.Ambiguous {
+				ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。")
+				return false
+			}
+		}
+		backend, err = state.aiTargetBackend(target, references...)
+		if err != nil {
+			ai.notice = state.messages.AIPanel.TargetUnavailable
 			return false
 		}
+		ai.target, ai.extras, ai.targetSet = target, slices.Clone(extras), true
 	}
-	backend, err := state.aiTargetBackend(target, references...)
-	if err != nil {
-		ai.notice = state.messages.AIPanel.TargetUnavailable
-		return false
-	}
-	ai.target, ai.extras, ai.targetSet = target, extras, true
-	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSendIn(fresh) })
+	provider, ready := state.aiKeyedProvider(provider, func() {
+		if !state.aiSendRequest(fresh, pending, answerOnly) && pending != nil && ai.pendingRun == pending {
+			state.aiFinishPendingRun(aiRunCompleted)
+		}
+	})
 	if !ready {
 		return true // keep both the question and target while the vault is unlocked
 	}
-	retry := ai.retry
-	answerOnly := ai.answerOnly
 	var attachments []aiAttachment // a retry continues a question that already has its own
 	if !retry {
 		attachments = ai.attachments
@@ -1006,17 +993,15 @@ func (state *State) aiSendIn(fresh bool) bool {
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
 	}
-	system := agent.DefaultSystem(state.aiSessionSummary(target, references...)) + state.aiNoSessionNote(references...)
+	system := agent.DefaultSystem(state.aiSessionSummary(target, references...)) + state.aiNoSessionNote(target, references...)
 	if fresh {
 		state.aiResetConversation()
 		ai.panel.history = false
 	}
 	ai.notice = ""
 	ai.needLogin = ""
-	ai.retry = false
-	ai.answerOnly = false
-	ai.input = text.Editor{}
 	if !retry {
+		ai.input = text.Editor{}
 		ai.attachments = nil
 		state.dropEscalationApprovals()
 		state.aiAppendQuestion(question, targetKey, state.aiConversationTargetLabel(target, extras...))
@@ -1080,8 +1065,8 @@ func (state *State) aiSendIn(fresh bool) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	stats := aiRunStats{startedAt: state.now()}
 	var usageBase llm.Usage
-	if retry && ai.pendingRun != nil {
-		stats = *ai.pendingRun
+	if retry {
+		stats = pending.stats
 		stats.duration = 0
 		stats.phase = aiRunWaitingModel
 		stats.tool = ""
@@ -1351,8 +1336,14 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	}
 	stats := run.stats
 	if pendingApproval {
-		ai.pendingRun = &stats
-		ai.lastRun = ai.pendingRun
+		backend := &aiBackend{state: state, scoped: true, defaultID: run.target.ID}
+		if run.backend != nil {
+			backend.defaultDone, backend.bindings = run.backend.defaultDone, run.backend.bindings
+		}
+		ai.pendingRun = &aiPendingRun{
+			stats: stats, target: run.target, extras: run.extras, references: run.references, backend: backend,
+		}
+		ai.lastRun = &ai.pendingRun.stats
 	} else {
 		state.aiRecordFinishedRun(&stats)
 	}
@@ -1372,7 +1363,9 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	kept := ai.approvals[:0]
 	for _, approval := range ai.approvals {
 		if approval.escalation {
-			kept = append(kept, approval)
+			if pendingApproval {
+				kept = append(kept, approval)
+			}
 			continue
 		}
 		approval.reply <- aiAnswer{}
@@ -1514,8 +1507,6 @@ func (state *State) aiNewConversation() {
 	state.aiClearAttachments()
 	ai.modelPinned = false
 	state.aiSyncModel()
-	ai.retry = false
-	ai.answerOnly = false
 	state.aiResetConversation()
 }
 
@@ -1562,7 +1553,6 @@ func (state *State) aiOpenConversation(id int64) {
 	ai.modelPinned = false
 	state.aiSyncModel()
 	ai.notice = ""
-	ai.retry, ai.answerOnly = false, false
 	state.dropEscalationApprovals()
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
 	ai.lastRun = nil

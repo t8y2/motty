@@ -341,7 +341,6 @@ func (state *State) aiSelectedIDs() []uint32 {
 // Sessions that are gone are skipped.
 func (state *State) aiSetSelected(ids []uint32) {
 	state.dropEscalationApprovals()
-	state.ai.retry, state.ai.answerOnly = false, false
 	state.ai.target, state.ai.extras = gate.SessionInfo{}, nil
 	for _, id := range ids {
 		session, ok := state.sessionByIDPointer(id)

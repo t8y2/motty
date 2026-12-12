@@ -97,7 +97,7 @@ func TestAssistantRunStatusNamesTheWaitingPassword(t *testing.T) {
 	term.exec = &aiExec{}
 	term.exec.awaitingInput.Store(true)
 	defer func() { term.exec = nil }()
-	state.ai.pendingRun = &aiRunStats{phase: aiRunUsingTool, startedAt: state.now()}
+	state.ai.pendingRun = &aiPendingRun{stats: aiRunStats{phase: aiRunUsingTool, startedAt: state.now()}}
 
 	status, _ := state.aiRunStatusText()
 	if !strings.Contains(status, state.messages.AIPanel.RunAwaitingPassword) {
