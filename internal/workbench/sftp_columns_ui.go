@@ -132,7 +132,7 @@ func (state *State) declareSFTPColumnSettings() {
 	viewport := dialogViewport()
 	bodyHeight := min(listHeight, max(viewport.Height-250, 96))
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: 560, Layer: dialogLayer, Scope: dialogScope,
+		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: formWidth, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSFTPColumnSettingsDismiss, CloseID: hitSFTPColumnSettingsClose,
 	})
 	dialog.Body(func() {

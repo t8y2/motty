@@ -19,6 +19,11 @@ import (
 
 func setAITargetLimit(t *testing.T, state *State, value string) {
 	t.Helper()
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsAssistant)
+	if !state.settings.advOpen[settingsAdvAssistant] {
+		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
+	}
 	state.Click(hitAISetTargetLimitValue)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})

@@ -476,6 +476,12 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 }
 
 func (state *State) paintBackgroundSettings(page *settingsPage) {
+	page.group(state.messages.Tools.BgGroup, func() {
+		state.paintBackgroundRows(page)
+	})
+}
+
+func (state *State) paintBackgroundRows(page *settingsPage) {
 	m, bg := state.messages.Tools, &state.bg
 	if bg.text == "" || bg.textName != bg.name || bg.textW != bg.width || bg.textH != bg.height || bg.textLanguage != state.language || (bg.set && bg.pix == nil) != (bg.text == m.BgLoading) {
 		bg.textName, bg.textW, bg.textH, bg.textLanguage = bg.name, bg.width, bg.height, state.language
@@ -488,41 +494,42 @@ func (state *State) paintBackgroundSettings(page *settingsPage) {
 			bg.text = m.BgRowNone
 		}
 	}
-	description := bg.text
-	page.group(m.BgGroup, func() {
-		page.toggleRow(m.BgEnabled, "", bg.set && !bg.disabled, hitBgEnabled)
-		page.actionRow(m.BgRow, description, false,
-			components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonDefault},
-			components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonDefault})
-		page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
-		page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
-			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
-				slider := &bg.visibility
-				wasDragging := slider.Dragging()
-				control := ui.Slider(slider).Range(0, 100).Step(1).Label(m.BgVisibility).Hit(hitBgVisibility, m.BgVisibility).Disabled(!bg.set || bg.disabled).Grow(1).Shrink(1)
-				slider.ID = hitBgVisibility
-				changed := control.Changed()
-				if !slider.Dragging() && (wasDragging || changed) {
-					state.save()
-				}
-				ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
-			})
+	on := bg.set && !bg.disabled
+	page.toggleRow(m.BgEnabled, "", on, hitBgEnabled)
+	if !on {
+		return
+	}
+	page.actionRow(m.BgRow, bg.text, false,
+		components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonDefault})
+	page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
+	page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
+			slider := &bg.visibility
+			wasDragging := slider.Dragging()
+			control := ui.Slider(slider).Range(0, 100).Step(1).Label(m.BgVisibility).Hit(hitBgVisibility, m.BgVisibility).Grow(1).Shrink(1)
+			slider.ID = hitBgVisibility
+			changed := control.Changed()
+			if !slider.Dragging() && (wasDragging || changed) {
+				state.save()
+			}
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
-		page.lineFor(gfx.ID{}, m.BgBlur, "", 182, func() {
-			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
-				slider := &bg.blur
-				wasDragging := slider.Dragging()
-				control := ui.Slider(slider).Range(0, 40).Step(1).Label(m.BgBlur).Hit(hitBgBlur, m.BgBlur).Disabled(!bg.set || bg.disabled).Grow(1).Shrink(1)
-				slider.ID = hitBgBlur
-				changed := control.Changed()
-				// Trigger reblur only when the drag ends (or on a keyboard step), not
-				// on every intermediate value, so at most one goroutine is in flight.
-				if !slider.Dragging() && (wasDragging || changed) {
-					state.reblurBackground(state.bg.serial)
-					state.save()
-				}
-				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
-			})
+	})
+	page.lineFor(gfx.ID{}, m.BgBlur, "", 182, func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
+			slider := &bg.blur
+			wasDragging := slider.Dragging()
+			control := ui.Slider(slider).Range(0, 40).Step(1).Label(m.BgBlur).Hit(hitBgBlur, m.BgBlur).Grow(1).Shrink(1)
+			slider.ID = hitBgBlur
+			changed := control.Changed()
+			// Trigger reblur only when the drag ends (or on a keyboard step), not
+			// on every intermediate value, so at most one goroutine is in flight.
+			if !slider.Dragging() && (wasDragging || changed) {
+				state.reblurBackground(state.bg.serial)
+				state.save()
+			}
+			ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 }

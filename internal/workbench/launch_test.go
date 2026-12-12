@@ -711,6 +711,7 @@ func TestRelaunchChoiceOpensAWindowWithoutChangingOtherLaunches(t *testing.T) {
 	options.Raise = func() { raised++ }
 	first := newTestState(t, options)
 	openGeneralSettings(first)
+	first.settings.advOpen[settingsAdvGeneral] = true
 	_, texts := paintedTexts(first)
 	if !contains(texts, first.messages.Tools.GeneralRelaunch) {
 		t.Fatal("the relaunch choice is missing from General settings")
@@ -750,6 +751,7 @@ func TestRelaunchChoiceOpensAWindowWithoutChangingOtherLaunches(t *testing.T) {
 		t.Fatal("the new-window choice did not survive a restart")
 	}
 	openGeneralSettings(second)
+	second.settings.advOpen[settingsAdvGeneral] = true
 	clickSettingsChoice(t, second, second.messages.Tools.GeneralRelaunchRaise)
 	second.Launch(nil)
 	second.Wake()
@@ -765,6 +767,7 @@ func TestRelaunchUsesChoiceChangedInAnotherWindow(t *testing.T) {
 	// The first window only shows the row; the launch happens in the second.
 	pair.first.options.NewWindow = func() error { return nil }
 	openGeneralSettings(pair.first)
+	pair.first.settings.advOpen[settingsAdvGeneral] = true
 	clickSettingsChoice(t, pair.first, pair.first.messages.Tools.GeneralRelaunchNewWindow)
 	pair.second.Launch(nil)
 	pair.second.Wake()

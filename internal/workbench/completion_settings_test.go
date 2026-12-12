@@ -107,6 +107,7 @@ func TestCompletionControlsAndKeysHaveSeparateSettingsHomes(t *testing.T) {
 				}
 			}
 			state.selectSettingsCategory(settingsShortcuts)
+			state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvShortcuts)))
 			canvas.Reset()
 			// The page draws the rows in view only, and the completion keys come
 			// last, after every configurable shortcut: the window holds them all.

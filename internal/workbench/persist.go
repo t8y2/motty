@@ -1039,6 +1039,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
+	state.markSettingsModifiedDirty()
 	defer func() {
 		message := state.noteSaveFailure()
 		// Pending note text is not by itself a failure: a draft inside an IME
@@ -1223,6 +1224,7 @@ func (state *State) restore(saved savedState) {
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
 	previousBottomRows := state.terminalBottomRows
+	previousGlobalToggle := state.globalToggleShortcut
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
 	// Restore the global toggle shortcut after both local and shared tables are
@@ -1238,6 +1240,10 @@ func (state *State) restoreSettings(saved savedState) {
 	if previousBottomRows != state.terminalBottomRows {
 		state.fitTerminals()
 	}
+	if previousGlobalToggle != state.globalToggleShortcut {
+		state.applyGlobalToggleShortcut()
+	}
+	state.markSettingsModifiedDirty()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,

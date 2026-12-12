@@ -1571,6 +1571,7 @@ func New(options Options) *State {
 		terminalClipboard:     defaultTerminalClipboard,
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
+		closeOnEnd:            closeOnEndClean,
 		globalToggleShortcut:  defaultGlobalToggleShortcut(),
 		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
@@ -2165,6 +2166,9 @@ func (state *State) Click(id gfx.ID) {
 	}
 	if !state.clickNoteExit(id) {
 		state.click(id, true)
+		if state.activeSection == sectionSettings {
+			state.markSettingsModifiedDirty()
+		}
 		state.keepKeyboardOnDesktop()
 	}
 }

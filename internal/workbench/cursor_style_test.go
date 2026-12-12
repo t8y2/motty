@@ -35,9 +35,10 @@ func TestTheCursorProgramSwitchKeepsTheUserShape(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	clickSettingsChoice(t, state, state.settingsCursorStyleLabel(cursorBar))
 	driver := labelDriver(t, state)
-	driver.Resize(1100, 1400)
+	driver.Resize(1100, 2600)
 
 	switchAt := func() (x, y float32, ok bool) {
 		for _, hit := range driver.Snapshot().Hits {

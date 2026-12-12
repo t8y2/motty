@@ -528,10 +528,23 @@ func TestADeferredFindAsksForTheFrameThatCatchesUp(t *testing.T) {
 	openFindForTest(t, state)
 	typeTerminalFind(t, state, "needle")
 	find := &state.sessions[0].term.find
-	find.lastScan = state.now()
-	find.pending = true
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	clock := time.Second
+	state.options.Now = func() time.Duration { return clock }
+	canvas.SetClock(state.options.Now)
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func() {
+		canvas.Reset()
+		canvas.BeginFrame()
+		state.Paint(&canvas, size)
+		canvas.EndFrame()
+	}
+	paint()
+	clock += time.Second
+	paint()
+	find.lastScan = clock
+	find.pending = true
+	paint()
 	delay, ok := canvas.NextFrame()
 	if !ok || delay <= 0 || delay > terminalFindRefreshInterval {
 		t.Fatalf("deferred find scheduled frame delay=%v ok=%t, want within %v", delay, ok, terminalFindRefreshInterval)
