@@ -1,11 +1,17 @@
 package workbench
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/vivaui/viva/text"
+	"motty/internal/ai/gate"
 )
+
+type aiPendingMessage struct {
+	text, route string
+}
 
 // aiPendingKind says whether a message sent while a request runs has reached
 // the model. A steer waits for the agent's next safe point; a queued message
@@ -59,7 +65,7 @@ func (state *State) aiInterject() bool {
 	ai.input = text.Editor{}
 	ai.notice = ""
 	ai.appendItem(aiItem{
-		kind: aiUser, text: question, pending: kind,
+		kind: aiUser, text: question, pending: kind, pendingRoute: state.aiPendingRoute(question),
 		targetKey: run.targetKey, targetLabel: state.aiConversationTargetLabel(run.target, run.extras...),
 	})
 	// The streamed answer continues in a new bubble below this message.
@@ -77,6 +83,14 @@ func (state *State) aiInterject() bool {
 func (state *State) aiCanSteer(run *aiRun, question string) bool {
 	ai := &state.ai
 	if !run.steerable || ai.attaching > 0 || len(ai.attachments) > 0 {
+		return false
+	}
+	// A fresh request can explain any numbering changes since this run began.
+	visualTabs := state.visualWorkspaceTabs()
+	if state.aiSessionTabNumber(run.target, visualTabs) != run.target.TabNumber ||
+		slices.ContainsFunc(run.references, func(ref gate.SessionInfo) bool {
+			return state.aiSessionTabNumber(ref, visualTabs) != ref.TabNumber
+		}) {
 		return false
 	}
 	for _, ref := range state.aiRequestReferences(question) {
@@ -124,15 +138,15 @@ func (state *State) aiDeliverSteer(run *aiRun) {
 // aiTakePending removes the messages that never reached the model and returns
 // their text in the order they were sent. They leave the conversation until
 // they are sent again.
-func (state *State) aiTakePending() []string {
-	var texts []string
+func (state *State) aiTakePending() []aiPendingMessage {
+	var messages []aiPendingMessage
 	kept := state.ai.items[:0]
 	for _, item := range state.ai.items {
 		if item.pending == aiSent {
 			kept = append(kept, item)
 			continue
 		}
-		texts = append(texts, item.text)
+		messages = append(messages, aiPendingMessage{text: item.text, route: item.pendingRoute})
 	}
 	clear(state.ai.items[len(kept):])
 	if len(kept) != len(state.ai.items) {
@@ -140,7 +154,25 @@ func (state *State) aiTakePending() []string {
 	} else {
 		state.ai.items = kept
 	}
-	return texts
+	return messages
+}
+
+// aiPendingRoute records the IDs and visible numbers that give a queued
+// question its meaning. A later layout change must not reinterpret that text.
+func (state *State) aiPendingRoute(question string) string {
+	visualTabs := state.visualWorkspaceTabs()
+	var route strings.Builder
+	appendSession := func(info gate.SessionInfo) {
+		route.WriteString(info.ID)
+		route.WriteByte(':')
+		route.WriteString(state.aiSessionTabNumber(info, visualTabs))
+		route.WriteByte('\n')
+	}
+	appendSession(state.aiTarget())
+	for _, ref := range state.aiRequestReferences(question) {
+		appendSession(ref)
+	}
+	return route.String()
 }
 
 // aiSendQueued sends text that waited for a run as the next question. The
@@ -176,14 +208,25 @@ func (state *State) aiSetDraft(question string) {
 // ended. A run that completed sends them as the next question; a stopped,
 // failed or escalated run gives them back to the message box so nothing is
 // lost.
-func (state *State) aiFinishPending(texts []string, completed bool) {
-	if len(texts) == 0 {
+func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool) {
+	if len(messages) == 0 {
 		return
 	}
+	texts := make([]string, 0, len(messages))
+	changed := false
+	for _, msg := range messages {
+		texts = append(texts, msg.text)
+		if completed && msg.route != state.aiPendingRoute(msg.text) {
+			changed = true
+		}
+	}
 	question := strings.Join(texts, "\n")
-	if completed {
+	if completed && !changed {
 		state.aiSendQueued(question)
 		return
 	}
 	state.aiSetDraft(question)
+	if changed {
+		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。")
+	}
 }

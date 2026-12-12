@@ -2847,6 +2847,7 @@ func (state *State) closeSession(id uint32) {
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
 	state.sessions = slices.Delete(state.sessions, index, index+1)
+	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
 	if state.deck.ActiveWorkspace() == 0 {
 		state.setActiveSection(sectionHosts)
