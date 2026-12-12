@@ -119,8 +119,9 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 		m.active = d.cacheKey
 	}
 	if m.window == nil {
-		m.windowEpoch++
-		epoch := m.windowEpoch
+		m.nextWindowEpoch++
+		epoch := m.nextWindowEpoch
+		m.windowEpoch = epoch
 		config := m.configWithClosed(func() { m.onWindowClosed(epoch) })
 		window, err := d.owner.options.OpenContentWindow(config, nil)
 		if err != nil {
@@ -667,7 +668,7 @@ func (m *fileWindowManager) declareTabsSection(width float32) {
 			m.tabs.viewport.Children(func() {
 				m.declareDocumentTabRows(activeDocument, metrics, scroll)
 			})
-			declareDocumentActionButton(activeDocument.owner.pal, hitDocumentMoveToTab, icons.PanelsTopLeft, activeDocument.owner.messages.FileWindow.MoveToTab, barTabHeight)
+			declareDocumentActionButton(activeDocument.owner.pal, hitDocumentMoveToTab, icons.PanelsTopLeft, activeDocument.owner.messages.FileWindow.MoveToTab, barTabHeight, activeDocument.closePending() || m.closingAll)
 		})
 		if overflow {
 			m.tabs.scrollbar = ui.Slot().FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).

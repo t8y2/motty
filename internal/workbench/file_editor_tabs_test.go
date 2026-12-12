@@ -475,3 +475,228 @@ func TestDocumentMoveAndPopOutButtonsAreKeyboardAccessible(t *testing.T) {
 		}
 	})
 }
+
+type delayedCloseDocumentHost struct {
+	windows       []*delayedCloseDocumentWindow
+	pendingClosed []func()
+}
+
+type delayedCloseDocumentWindow struct {
+	host   *delayedCloseDocumentHost
+	config app.Config
+	closed func()
+	done   bool
+}
+
+func (w *delayedCloseDocumentWindow) Close() {
+	if w.done {
+		return
+	}
+	w.done = true
+	w.host.pendingClosed = append(w.host.pendingClosed, func() {
+		if w.config.OnClosed != nil {
+			w.config.OnClosed()
+		}
+		if w.closed != nil {
+			w.closed()
+		}
+	})
+}
+
+func (w *delayedCloseDocumentWindow) Hide() {}
+func (w *delayedCloseDocumentWindow) Show() {}
+func (w *delayedCloseDocumentWindow) Frame() (gfx.Rect, bool) {
+	return gfx.Rect{Width: float32(w.config.Width), Height: float32(w.config.Height)}, true
+}
+
+func (h *delayedCloseDocumentHost) OpenWindow(config app.Config, _ *gfx.Canvas, closed func()) (app.WindowControl, error) {
+	w := &delayedCloseDocumentWindow{host: h, config: config, closed: closed}
+	h.windows = append(h.windows, w)
+	return w, nil
+}
+
+func (h *delayedCloseDocumentHost) AddStatusItem(app.StatusItemConfig) (app.StatusItemControl, error) {
+	return nil, errors.New("not used")
+}
+
+func (h *delayedCloseDocumentHost) SetDockBadge(string) {}
+func (h *delayedCloseDocumentHost) SetProgress(float32) {}
+func (h *delayedCloseDocumentHost) Quit() {
+	for _, w := range h.windows {
+		w.Close()
+	}
+	h.flushClosed()
+}
+func (h *delayedCloseDocumentHost) Post(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+
+func (h *delayedCloseDocumentHost) flushClosed() {
+	for len(h.pendingClosed) > 0 {
+		fn := h.pendingClosed[0]
+		h.pendingClosed = h.pendingClosed[1:]
+		fn()
+	}
+}
+
+func TestDelayedOldWindowClosedDoesNotDisposeReopenedPendingDocument(t *testing.T) {
+	host := &delayedCloseDocumentHost{}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() {
+		host.Quit()
+		app.UseApplicationRunner(nil)
+	})
+	if err := app.RunApplication(func(application *app.Application) error {
+		options := freshOptions(t)
+		options.Invalidate = func() {}
+		options.OpenContentWindow = application.OpenContentWindow
+		state := New(options)
+		defer state.Close()
+
+		docA := addPopupDocument(t, state, "doc-a", "a.go", "/work/a.go", "package main\n")
+		firstEpoch := state.fileWindows.windowEpoch
+		if firstEpoch == 0 {
+			t.Fatal("expected non-zero epoch for first popup window")
+		}
+
+		// Register a pending slow-loading document before moving the only visible doc.
+		slow := &fileDocument{
+			owner:    state,
+			cacheKey: "doc-slow",
+			name:     "slow.yaml",
+			location: "/work/slow.yaml",
+			source:   "remote",
+			local:    false,
+		}
+		state.fileWindows.documents[slow.cacheKey] = slow
+		state.fileWindows.pending = slow.cacheKey
+
+		// Moving docA closes the first popup window, whose OnClosed stays queued (as on macOS).
+		state.moveDocumentToTab(docA)
+		if len(host.pendingClosed) != 1 {
+			t.Fatalf("expected 1 queued OnClosed callback after detaching docA, got %d", len(host.pendingClosed))
+		}
+
+		// The pending document finishes loading and opens a new popup window before the queued close runs.
+		state.postFileEvent(decodeFileEvent(slow, []byte("name: slow\n"), nil))
+		state.Wake()
+		secondEpoch := state.fileWindows.windowEpoch
+		if state.fileWindows.window == nil || state.fileWindows.activeDocument() != slow {
+			t.Fatalf("pending doc did not open new popup window: window=%v active=%v",
+				state.fileWindows.window, state.fileWindows.activeDocument())
+		}
+		if secondEpoch <= firstEpoch {
+			t.Fatalf("popup window epoch was reused: first=%d second=%d", firstEpoch, secondEpoch)
+		}
+
+		// Now deliver the old window's delayed OnClosed callback: it must NOT dispose slow or clear the new window.
+		host.flushClosed()
+		if slow.closed || state.fileWindows.window == nil || state.fileWindows.activeDocument() != slow || state.fileWindows.windowEpoch != secondEpoch {
+			t.Fatalf("stale OnClosed disturbed reopened popup: closed=%v window=%v active=%v epoch=%d want=%d",
+				slow.closed, state.fileWindows.window, state.fileWindows.activeDocument(), state.fileWindows.windowEpoch, secondEpoch)
+		}
+		if docA.closed || !docA.inMainTab || state.activeDocumentTabWindow() != docA {
+			t.Fatalf("stale OnClosed disturbed docked docA: closed=%v inMainTab=%v active=%v",
+				docA.closed, docA.inMainTab, state.activeDocumentTabWindow())
+		}
+
+		// Closing the second window still closes slow cleanly while keeping docked docA intact.
+		state.fileWindows.window.Close()
+		host.flushClosed()
+		if !slow.closed || state.fileWindows.window != nil {
+			t.Fatalf("closing second popup did not dispose slow: closed=%v window=%v", slow.closed, state.fileWindows.window)
+		}
+		if docA.closed || !docA.inMainTab || state.activeDocumentTabWindow() != docA {
+			t.Fatalf("closing second popup disturbed docked docA: closed=%v inMainTab=%v active=%v",
+				docA.closed, docA.inMainTab, state.activeDocumentTabWindow())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClosePendingDuringAsyncSaveBlocksPopOutAndMove(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+		// 1. Main-window tab awaiting close during an async save must not pop out into a standalone window.
+		docA := addPopupDocument(t, state, "doc-a", "a.go", "/work/a.go", "package main\n")
+		docA.editor.Insert("// unsaved\n")
+		state.moveDocumentToTab(docA)
+
+		// While close confirmation is open, pop-out is blocked.
+		state.requestCloseDocumentTab(docA)
+		if docA.confirm != "close" || !docA.closePending() {
+			t.Fatalf("expected close confirmation pending: confirm=%q closePending=%v", docA.confirm, docA.closePending())
+		}
+		state.popOutDocumentTab(docA)
+		if !docA.inMainTab || len(state.fileWindows.order) != 0 || state.fileWindows.active != "" {
+			t.Fatalf("pop-out succeeded while close confirmation was pending: inMainTab=%v order=%v active=%q",
+				docA.inMainTab, state.fileWindows.order, state.fileWindows.active)
+		}
+
+		// Transition into an in-flight async save awaiting close (simulating Save & Close before completion).
+		docA.confirm = ""
+		docA.busy = true
+		docA.saveInFlight = true
+		docA.pending = docA.editor.String()
+		docA.closeAfter = true
+
+		view := openMainDocumentTabWindow(t, state, 1000, 720)
+		popOut, ok := findHitInView(view, hitDocumentPopOut)
+		if !ok {
+			t.Fatal("missing pop-out button hit while close-pending")
+		}
+		if !popOut.Disabled {
+			t.Fatal("pop-out button should be disabled while close is pending")
+		}
+
+		docA.click(hitDocumentPopOut)
+		state.popOutDocumentTab(docA)
+		if !docA.inMainTab || len(state.documentTabs) != 1 || state.fileWindows.window != nil ||
+			len(state.fileWindows.order) != 0 || state.fileWindows.active != "" {
+			t.Fatalf("pop-out succeeded during async save close: inMainTab=%v tabs=%d window=%v order=%v active=%q",
+				docA.inMainTab, len(state.documentTabs), state.fileWindows.window, state.fileWindows.order, state.fileWindows.active)
+		}
+
+		// Completing the async save removes the main-window tab cleanly with no stale popup state.
+		state.postFileEvent(fileDocumentEvent{document: docA, data: []byte(docA.pending), saved: true})
+		state.Wake()
+		if !docA.closed || docA.inMainTab || len(state.documentTabs) != 0 ||
+			len(state.fileWindows.order) != 0 || state.fileWindows.active != "" || state.fileWindows.window != nil {
+			t.Fatalf("async save close left stale state: closed=%v inMainTab=%v tabs=%d order=%v active=%q window=%v",
+				docA.closed, docA.inMainTab, len(state.documentTabs), state.fileWindows.order, state.fileWindows.active, state.fileWindows.window)
+		}
+
+		// 2. Popup document awaiting close during an async save must not move into a main-window tab,
+		//    and becomes movable again if the save fails and cancels the pending close.
+		docB := addPopupDocument(t, state, "doc-b", "b.go", "/work/b.go", "package b\n")
+		docB.editor.Insert("// edit\n")
+		docB.busy = true
+		docB.saveInFlight = true
+		docB.pending = docB.editor.String()
+		state.fileWindows.closeActiveTab()
+		if !docB.closePending() {
+			t.Fatal("expected popup docB to have close pending while busy")
+		}
+		docB.click(hitDocumentMoveToTab)
+		state.moveDocumentToTab(docB)
+		if docB.inMainTab || len(state.documentTabs) != 0 || state.fileWindows.activeDocument() != docB {
+			t.Fatalf("move-to-tab succeeded while popup doc close was pending: inMainTab=%v tabs=%d active=%v",
+				docB.inMainTab, len(state.documentTabs), state.fileWindows.activeDocument())
+		}
+
+		// If the async save fails, close is canceled and moving to a main-window tab works again.
+		state.postFileEvent(fileDocumentEvent{document: docB, err: errors.New("save failed"), saved: true})
+		state.Wake()
+		if docB.closed || docB.closePending() {
+			t.Fatalf("failed save did not cancel pending close: closed=%v closePending=%v", docB.closed, docB.closePending())
+		}
+		state.moveDocumentToTab(docB)
+		if !docB.inMainTab || state.activeDocumentTabWindow() != docB {
+			t.Fatalf("move-to-tab did not work after failed save canceled close: inMainTab=%v active=%v",
+				docB.inMainTab, state.activeDocumentTabWindow())
+		}
+	})
+}

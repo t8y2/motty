@@ -170,7 +170,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 				}
 				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)
-				declareDocumentActionButton(s.pal, hitDocumentPopOut, icons.ExternalLink, s.messages.FileWindow.PopOutWindow, barTabHeight)
+				declareDocumentActionButton(s.pal, hitDocumentPopOut, icons.ExternalLink, s.messages.FileWindow.PopOutWindow, barTabHeight, d.closePending())
 			})
 		}
 		d.ui.contentBox = ui.Slot().Grow(1).Children(func() {

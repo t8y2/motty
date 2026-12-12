@@ -147,7 +147,7 @@ func (d *fileDocument) endTabDrags() {
 // editor popup and hosts it as a new tab in the main workbench window,
 // preserving all unsaved edits, undo history, selections, and note drafts.
 func (state *State) moveDocumentToTab(d *fileDocument) {
-	if d == nil || d.closed || d.inMainTab || d.owner != state {
+	if d == nil || d.closed || d.inMainTab || d.owner != state || d.closePending() || state.fileWindows.closingAll {
 		return
 	}
 	d.endTabDrags()
@@ -174,7 +174,7 @@ func (state *State) moveDocumentToTab(d *fileDocument) {
 // popOutDocumentTab moves a document hosted in a main-window tab back out into
 // the standalone file editor popup without discarding its buffer or state.
 func (state *State) popOutDocumentTab(d *fileDocument) {
-	if d == nil || d.closed || !d.inMainTab || d.owner != state || state.options.OpenContentWindow == nil {
+	if d == nil || d.closed || !d.inMainTab || d.owner != state || state.options.OpenContentWindow == nil || d.closePending() {
 		return
 	}
 	index := state.documentTabIndex(d.tabID)
@@ -480,18 +480,20 @@ func (state *State) documentTabScroll(event gfx.ScrollEvent) (gfx.EventResult, b
 	return d.scroll(event), true
 }
 
-func declareDocumentActionButton(pal *palette, id gfx.ID, icon gfx.Icon, label string, size float32) {
+func declareDocumentActionButton(pal *palette, id gfx.ID, icon gfx.Icon, label string, size float32, disabled bool) {
 	canvas := ui.Canvas()
 	foreground := pal.muted
 	var fill gfx.Color
 	switch {
+	case disabled:
+		foreground = pal.muted.WithAlpha(0.45)
 	case canvas != nil && canvas.Pressed() == id:
 		fill, foreground = pal.tabActive, pal.text
 	case canvas != nil && canvas.Hovered() == id:
 		fill, foreground = pal.tabHover, pal.text
 	}
 	ui.Row().Size(size, size).Shrink(0).Center().Radius(radius.item).Background(fill).
-		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled}).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(foreground)
 	})
 }

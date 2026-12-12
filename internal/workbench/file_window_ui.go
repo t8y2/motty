@@ -281,7 +281,7 @@ func (d *fileDocument) declareLocationRow() {
 			ui.Spacer()
 		}
 		if showPopOut {
-			declareDocumentActionButton(d.owner.pal, hitDocumentPopOut, icons.ExternalLink, d.owner.messages.FileWindow.PopOutWindow, barTabHeight)
+			declareDocumentActionButton(d.owner.pal, hitDocumentPopOut, icons.ExternalLink, d.owner.messages.FileWindow.PopOutWindow, barTabHeight, d.closePending())
 		}
 	})
 }

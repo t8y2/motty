@@ -22,14 +22,15 @@ import (
 )
 
 type fileWindowManager struct {
-	mu          sync.Mutex
-	closed      bool
-	events      []fileDocumentEvent
-	documents   map[string]*fileDocument // UI thread only
-	window      *app.ContentWindow       // UI thread only
-	windowEpoch uint64                   // UI thread only; rejects stale OnClosed callbacks
-	order       []string                 // open tabs, UI thread only
-	active      string                   // UI thread only
+	mu              sync.Mutex
+	closed          bool
+	events          []fileDocumentEvent
+	documents       map[string]*fileDocument // UI thread only
+	window          *app.ContentWindow       // UI thread only
+	nextWindowEpoch uint64                   // UI thread only; monotonic generation for popup windows
+	windowEpoch     uint64                   // UI thread only; active popup window generation (0 when closed)
+	order           []string                 // open tabs, UI thread only
+	active          string                   // UI thread only
 	// pending is the last document the user asked to open: a slow load that
 	// finishes after another one must not take the visible tab back.
 	pending  string // UI thread only
@@ -581,6 +582,10 @@ func (d *fileDocument) chooseEncoding(name string) {
 		decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
 		d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
 	}()
+}
+
+func (d *fileDocument) closePending() bool {
+	return d != nil && (d.closeAfter || d.confirm == "close" || d.confirmCloseAfter || d.allowClose != nil || d.afterClosed != nil)
 }
 
 func (d *fileDocument) requestClose(allow func()) {
