@@ -40,7 +40,10 @@ type fakeConn struct {
 	shellErr          error
 	// shellHold, when set, keeps every shell request unanswered until it is
 	// closed: a gateway that silently drops the channel request.
-	shellHold      chan struct{}
+	shellHold chan struct{}
+	// greeting is what every shell has printed by the time it is handed out:
+	// a login's startup files.
+	greeting       string
 	configs        []sshconn.ShellConfig
 	sftp           sftpclient.Remote
 	sftpErr        error
@@ -58,6 +61,9 @@ type fakeConn struct {
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
 	commandCalls   []string
 	debugTrace     []string
+	// commandReady, when set, is what CommandReady waits on: a host still
+	// logging the user in.
+	commandReady func(context.Context) error
 	// verifies counts link checks, and verifyErr is what they answer. A link
 	// change asks every established connection; the fake lets a test see that.
 	verifies  int
@@ -108,7 +114,7 @@ func (fake *fakeConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if shellErr != nil {
 		return nil, shellErr
 	}
-	shell := &fakeShell{done: make(chan struct{})}
+	shell := &fakeShell{done: make(chan struct{}), output: []byte(fake.greeting)}
 	fake.shells = append(fake.shells, shell)
 	fake.configs = append(fake.configs, config)
 	return shell, nil
@@ -193,6 +199,16 @@ func (fake *fakeConn) RunCommand(ctx context.Context, command string, limit int)
 		return nil, errors.New("test command runner is not configured")
 	}
 	return run(ctx, command, limit)
+}
+
+func (fake *fakeConn) CommandReady(ctx context.Context) error {
+	fake.mu.Lock()
+	ready := fake.commandReady
+	fake.mu.Unlock()
+	if ready == nil {
+		return nil
+	}
+	return ready(ctx)
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {

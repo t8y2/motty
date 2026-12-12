@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -42,6 +44,18 @@ const (
 	muxPanelHeader   = float32(40)
 	muxRowHeight     = float32(52)
 	muxOutputLimit   = 256 << 10
+	// muxLoginWait is how long a list waits for its host to accept the shell
+	// before its own time limit starts.
+	muxLoginWait = time.Minute
+	// muxAttachPoll is how long after a tab's shell opens the list is first
+	// read to see the tab attach. Each reading that does not show it doubles
+	// the wait, up to muxAttachPollMax: an attach that takes a while is still
+	// seen, at the cost of a reading every half minute.
+	muxAttachPoll    = time.Second
+	muxAttachPollMax = 30 * time.Second
+	// muxShellWait is how long at most a terminal's shell waits for a reading
+	// that watches an attach on its host (muxWatchRead).
+	muxShellWait = 3 * time.Second
 )
 
 // muxPanel is the panel's window state. The sessions it lists are kept per host
@@ -60,6 +74,89 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
+	// attachPoll and attachPollMax, when set, replace muxAttachPoll and
+	// muxAttachPollMax: a test does not wait seconds for an attach.
+	attachPoll, attachPollMax time.Duration
+	// shellWait, when set, replaces muxShellWait.
+	shellWait time.Duration
+	// watchReads holds, per host, the reading a watched attach has on its
+	// way, and the terminals whose shells wait for it (muxWatchRead).
+	watchReads map[muxHostKey]*muxWatchRead
+}
+
+// muxWatchRead is a reading of the list that watches an attach. It holds a
+// session of its own on the host's connection while it runs, and a server
+// bounds the sessions a connection may carry (OpenSSH's MaxSessions): a
+// terminal that asks for its shell meanwhile could be refused the last one.
+// Such a terminal waits in deferred until the reading is done. The attach
+// watch is the one that waits for a shell, not the other way round.
+type muxWatchRead struct {
+	deferred []uint32
+	// released are the terminals that waited muxShellWait and ask for their
+	// shells without waiting any longer.
+	released []uint32
+}
+
+// muxDeferShell holds back the shell of session while a reading that watches
+// an attach on its host is on its way, and reports whether it did. The shell
+// is asked for once the reading is done.
+func (state *State) muxDeferShell(session *Session) bool {
+	if session.isLocal() {
+		return false
+	}
+	read := state.mux.watchReads[muxKeyOf(session)]
+	if read == nil || slices.Contains(read.released, session.ID) {
+		return false
+	}
+	if !slices.Contains(read.deferred, session.ID) {
+		read.deferred = append(read.deferred, session.ID)
+		// A reading that hangs would hold the terminal back for as long as
+		// the command may run: past muxShellWait the shell is asked for all
+		// the same.
+		id := session.ID
+		time.AfterFunc(cmp.Or(state.mux.shellWait, muxShellWait), func() {
+			state.aiPost(func(state *State) {
+				for _, read := range state.mux.watchReads {
+					if index := slices.Index(read.deferred, id); index >= 0 {
+						read.deferred = slices.Delete(read.deferred, index, index+1)
+						read.released = append(read.released, id)
+						if session, ok := state.sessionByIDPointer(id); ok {
+							state.openShell(session)
+						}
+					}
+				}
+			})
+		})
+	}
+	return true
+}
+
+// muxShellOpening reports whether a terminal on host is opening its shell, so
+// a reading that watches an attach waits rather than take a session that
+// shell may need.
+func (state *State) muxShellOpening(host muxHostKey) bool {
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term != nil && session.term.opening != nil && !session.isLocal() && muxKeyOf(session) == host {
+			return true
+		}
+	}
+	return false
+}
+
+// muxWatchReadDone ends the watch reading on host and asks for the shells
+// that waited for it.
+func (state *State) muxWatchReadDone(host muxHostKey) {
+	read := state.mux.watchReads[host]
+	delete(state.mux.watchReads, host)
+	if read == nil {
+		return
+	}
+	for _, id := range read.deferred {
+		if session, ok := state.sessionByIDPointer(id); ok {
+			state.openShell(session)
+		}
+	}
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -191,6 +288,12 @@ func (state *State) closeMuxPanel() {
 	}
 }
 
+// muxCommandGate is a connection whose commands wait for its shell to be
+// accepted before they start (sshconn.Conn.CommandReady).
+type muxCommandGate interface {
+	CommandReady(context.Context) error
+}
+
 // muxRunner is where a session's multiplexer commands run. The sudo switch is
 // not applied: a session belongs to the account that started it.
 func muxRunner(session *Session) remotestats.DetailRunner {
@@ -293,9 +396,23 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 	serial := data.serial
 	data.loading = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
-		defer cancel()
-		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+		// The time limit is the command's. A host slow to log the user in holds
+		// every command until its shell is accepted, which can take most of
+		// the limit: the list would fail on a host that answers it at once.
+		// The login gets a limit of its own, so a shell that never comes still
+		// ends in an error and not in a list loading forever.
+		var output []byte
+		var err error
+		if ready, ok := runner.(muxCommandGate); ok {
+			login, stop := context.WithTimeout(context.Background(), muxLoginWait)
+			err = ready.CommandReady(login)
+			stop()
+		}
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+			output, err = runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+			cancel()
+		}
 		listing, parseErr := muxsession.ReadList(kind, output)
 		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
 		state.aiPost(func(state *State) {
@@ -400,8 +517,10 @@ func muxListed(sessions []muxsession.Session, name string) bool {
 
 // openMuxTab opens the tab that attaches to, or creates, the session. An attach
 // follows the reading that found the session, which is the list the panel
-// shows: the tab asks for no other. A new session is not on any list yet, so
-// the list is read once the tab is open.
+// shows: opening the tab asks for no other. That reading was taken before the
+// tab attached, so it shows the session without the tab's client: the list is
+// read again until it shows the tab attached (watchMuxAttach). A new session
+// is not on any list yet, so the list is read once the tab is open.
 func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name string, create bool) {
 	command := kind.AttachCommand(name)
 	if create {
@@ -416,9 +535,98 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 		state.showActionError(state.messages.Mux.ActionFailed, err.Error())
 		return
 	}
-	if created := state.muxSession(); create && created != nil {
-		state.refreshMux(created)
+	created := state.muxSession()
+	if create {
+		if created != nil {
+			state.refreshMux(created)
+		}
+		return
 	}
+	if created == nil || created == session {
+		return
+	}
+	state.watchMuxAttach(created.ID, muxKeyOf(created), kind, name, cmp.Or(state.mux.attachPoll, muxAttachPoll))
+}
+
+// watchMuxAttach reads the list again, a while after a tab opened to attach to
+// a session and then at growing intervals, until the list shows the session as
+// the attach leaves it (muxAttachSettled), the tab ends, or nothing is on show.
+// Only the list says the tab's client has attached: the tab's first output may
+// come from the shell's startup files before the attach ran, and an attach
+// that succeeds need not print anything more.
+//
+// Every reading is a session of its own on the tab's connection, and a server
+// bounds how many one connection may carry (OpenSSH's MaxSessions). So no
+// reading is taken until the tab's shell is open: one taken while it opens
+// could use the last session the shell needs. Once the shell holds its
+// session, a reading the server refuses means the connection has none to
+// spare: the watch ends, and the list is read when it is next on show,
+// rather than asking again and again for a session the shell is holding. The
+// readings are taken one after another, never two at once.
+func (state *State) watchMuxAttach(tabID uint32, host muxHostKey, kind muxsession.Kind, name string, wait time.Duration) {
+	time.AfterFunc(wait, func() {
+		state.aiPost(func(state *State) {
+			tab, ok := state.sessionByIDPointer(tabID)
+			if !ok || !muxOffered(tab) || !state.mux.open || tab.term == nil || tab.term.ended {
+				// The tab ended, or nothing is on show: the list is read when
+				// its host is next on show.
+				state.mux.view(host).kinds[kind].stale = true
+				state.syncMux()
+				return
+			}
+			if tab.term.shell == nil || state.muxShellOpening(host) || state.mux.watchReads[host] != nil {
+				// The tab's shell is still opening, or opening again over a
+				// connection of its own after the shared one was full; or
+				// another terminal on the host is asking for its shell, or
+				// another watch is reading. The reading waits its turn.
+				state.watchMuxAttach(tabID, host, kind, name, wait)
+				return
+			}
+			if state.mux.watchReads == nil {
+				state.mux.watchReads = make(map[muxHostKey]*muxWatchRead)
+			}
+			state.mux.watchReads[host] = &muxWatchRead{}
+			var serial uint32
+			state.readMux(tab, kind, func(state *State, reading muxReading) {
+				state.muxWatchReadDone(host)
+				data := &state.mux.view(host).kinds[kind]
+				if sshconn.IsSessionRefused(reading.err) {
+					if data.serial == serial {
+						// Not the list's fault: what is on show still stands.
+						data.err, data.stale = "", true
+					}
+					return
+				}
+				if data.serial != serial {
+					// A later reading was asked for and this one was not
+					// kept: the list on show has yet to say anything, so the
+					// watch goes on.
+					state.watchMuxAttach(tabID, host, kind, name, wait)
+					return
+				}
+				if !muxAttachSettled(kind, reading, name) {
+					state.watchMuxAttach(tabID, host, kind, name, min(2*wait, cmp.Or(state.mux.attachPollMax, muxAttachPollMax)))
+				}
+			})
+			serial = state.mux.view(host).kinds[kind].serial
+		})
+	})
+}
+
+// muxAttachSettled reports whether a reading shows session name as an attach
+// leaves it: running, and for tmux, the one program that lists its clients,
+// attached. A complete reading without the session says the attach found
+// nothing to attach to. A reading that failed says nothing.
+func muxAttachSettled(kind muxsession.Kind, reading muxReading, name string) bool {
+	if reading.err != nil || reading.parseErr != nil {
+		return false
+	}
+	for _, entry := range reading.listing.Sessions {
+		if entry.Name == name {
+			return !entry.Exited && (entry.Attached || kind != muxsession.Tmux)
+		}
+	}
+	return reading.listing.Complete
 }
 
 // runMuxCommand runs one management command and reads the list again once it is
