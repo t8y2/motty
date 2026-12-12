@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -96,6 +97,7 @@ func withDocumentTestHost(t *testing.T, run func(state *State)) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		options := freshOptions(t)
+		options.Invalidate = func() {}
 		options.OpenContentWindow = application.OpenContentWindow
 		state := New(options)
 		defer state.Close()
@@ -324,6 +326,152 @@ func TestDocumentTabDirtyCloseConfirmAndVerticalTabs(t *testing.T) {
 		doc.click(hitDocumentDiscard)
 		if !doc.closed || len(state.documentTabs) != 0 || !allowed {
 			t.Fatalf("discarding dirty docked tab did not clean up: closed=%v tabs=%d allowed=%v", doc.closed, len(state.documentTabs), allowed)
+		}
+	})
+}
+
+func TestPopOutFailureRollsBackPopupStateCompletely(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+		openWindow := state.options.OpenContentWindow
+		docA := addPopupDocument(t, state, "doc-a", "a.go", "/work/a.go", "package main\n")
+		state.moveDocumentToTab(docA)
+		if state.fileWindows.window != nil || len(state.fileWindows.order) != 0 {
+			t.Fatalf("expected empty popup state after moving last doc: window=%v order=%v", state.fileWindows.window, state.fileWindows.order)
+		}
+
+		// Force OpenContentWindow to fail during pop-out.
+		state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+			return nil, errors.New("window creation failed")
+		}
+		state.popOutDocumentTab(docA)
+		if !docA.inMainTab || docA.window != nil || state.activeDocumentTabWindow() != docA {
+			t.Fatalf("failed pop-out did not restore main-window tab: inMainTab=%v window=%v active=%v",
+				docA.inMainTab, docA.window, state.activeDocumentTabWindow())
+		}
+		if len(state.fileWindows.order) != 0 || state.fileWindows.active != "" || state.fileWindows.pending != "" {
+			t.Fatalf("failed pop-out leaked popup manager state: order=%v active=%q pending=%q",
+				state.fileWindows.order, state.fileWindows.active, state.fileWindows.pending)
+		}
+
+		// Subsequent popup open and close must leave the docked main-window document intact.
+		state.options.OpenContentWindow = openWindow
+		docB := addPopupDocument(t, state, "doc-b", "b.go", "/work/b.go", "package b\n")
+		if len(state.fileWindows.order) != 1 || state.fileWindows.order[0] != docB.cacheKey {
+			t.Fatalf("popup order after opening docB = %v, want [%s]", state.fileWindows.order, docB.cacheKey)
+		}
+		state.fileWindows.window.Close()
+		if !docB.closed {
+			t.Fatal("closing popup did not close docB")
+		}
+		if docA.closed || !docA.inMainTab || state.activeDocumentTabWindow() != docA || state.fileWindows.documents[docA.cacheKey] != docA {
+			t.Fatalf("closing a later popup closed or detached docked docA: closed=%v inMainTab=%v active=%v",
+				docA.closed, docA.inMainTab, state.activeDocumentTabWindow())
+		}
+	})
+}
+
+func TestMovingLastVisiblePopupDocKeepsPendingSlowLoadAlive(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+		docA := addPopupDocument(t, state, "doc-a", "a.go", "/work/a.go", "package main\n")
+
+		// Register a slow-loading document that has not yet entered fileWindows.order.
+		slow := &fileDocument{
+			owner:    state,
+			cacheKey: "doc-slow",
+			name:     "slow.yaml",
+			location: "/work/slow.yaml",
+			source:   "remote",
+			local:    false,
+		}
+		state.fileWindows.documents[slow.cacheKey] = slow
+		state.fileWindows.pending = slow.cacheKey
+
+		// Move the only visible popup document into a main-window tab.
+		state.moveDocumentToTab(docA)
+		if !docA.inMainTab || state.fileWindows.window != nil {
+			t.Fatalf("docA did not move or popup did not close: inMainTab=%v window=%v", docA.inMainTab, state.fileWindows.window)
+		}
+		if slow.closed || state.fileWindows.documents[slow.cacheKey] != slow || state.fileWindows.pending != slow.cacheKey {
+			t.Fatalf("moving last visible popup doc discarded slow-loading doc: closed=%v present=%v pending=%q",
+				slow.closed, state.fileWindows.documents[slow.cacheKey] == slow, state.fileWindows.pending)
+		}
+
+		// When the slow load completes, it presents normally in a fresh popup without disturbing docA.
+		state.postFileEvent(decodeFileEvent(slow, []byte("name: slow\n"), nil))
+		state.Wake()
+		if state.fileWindows.window == nil || state.fileWindows.activeDocument() != slow {
+			t.Fatalf("slow-loading doc did not open once loaded: window=%v active=%v",
+				state.fileWindows.window, state.fileWindows.activeDocument())
+		}
+		if !docA.inMainTab || state.activeDocumentTabWindow() != docA {
+			t.Fatal("slow-loading doc completing disturbed docked docA")
+		}
+	})
+}
+
+func TestDocumentMoveAndPopOutButtonsAreKeyboardAccessible(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+		doc := addPopupDocument(t, state, "doc-kbd", "kbd.go", "/work/kbd.go", "package main\n")
+
+		// 1. In the standalone popup window, Tab reaches hitDocumentMoveToTab and Enter moves doc to a main tab.
+		popupCfg := state.fileWindows.config()
+		popupCfg.Width, popupCfg.Height = 900, 620
+		popupView, err := headless.Open(popupCfg, nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer popupView.Close()
+		if err := popupView.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := findHitInView(popupView, hitDocumentMoveToTab); !ok {
+			t.Fatal("missing move-to-tab button in popup")
+		}
+		reached := false
+		for range 40 {
+			if popupView.Snapshot().Focused == hitDocumentMoveToTab {
+				reached = true
+				break
+			}
+			if err := popupView.Driver().Key(gfx.KeyTab, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reached {
+			t.Fatalf("Tab navigation did not reach move-to-tab button (focused=%v)", popupView.Snapshot().Focused)
+		}
+		if err := popupView.Driver().Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if !doc.inMainTab || state.activeDocumentTabWindow() != doc {
+			t.Fatalf("pressing Enter on move-to-tab did not move doc into main tab: inMainTab=%v active=%v",
+				doc.inMainTab, state.activeDocumentTabWindow())
+		}
+
+		// 2. In the main window tab, Tab reaches hitDocumentPopOut and Space pops doc back to a popup window.
+		mainView := openMainDocumentTabWindow(t, state, 1000, 720)
+		if _, ok := findHitInView(mainView, hitDocumentPopOut); !ok {
+			t.Fatal("missing pop-out button in docked document tab")
+		}
+		reached = false
+		for range 80 {
+			if mainView.Snapshot().Focused == hitDocumentPopOut {
+				reached = true
+				break
+			}
+			if err := mainView.Driver().Key(gfx.KeyTab, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reached {
+			t.Fatalf("Tab navigation did not reach pop-out button (focused=%v)", mainView.Snapshot().Focused)
+		}
+		if err := mainView.Driver().Key(gfx.KeySpace, 0); err != nil {
+			t.Fatal(err)
+		}
+		if doc.inMainTab || state.fileWindows.activeDocument() != doc {
+			t.Fatalf("pressing Space on pop-out did not restore doc to popup window: inMainTab=%v active=%v",
+				doc.inMainTab, state.fileWindows.activeDocument())
 		}
 	})
 }

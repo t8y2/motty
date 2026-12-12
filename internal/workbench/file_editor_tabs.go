@@ -183,6 +183,9 @@ func (state *State) popOutDocumentTab(d *fileDocument) {
 	}
 	d.endTabDrags()
 	wasActive := state.activeSection == sectionDocument && state.activeDocumentTab == d.tabID
+	prevOrder := append([]string(nil), state.fileWindows.order...)
+	prevActive := state.fileWindows.active
+	prevPending := state.fileWindows.pending
 	state.detachDocumentTabAt(index, wasActive)
 	d.inMainTab = false
 	if state.fileWindows.documents == nil {
@@ -191,7 +194,12 @@ func (state *State) popOutDocumentTab(d *fileDocument) {
 	state.fileWindows.documents[d.cacheKey] = d
 	state.fileWindows.pending = d.cacheKey
 	if err := state.fileWindows.present(d); err != nil {
-		// Restore into the main-window tab strip if opening the window failed.
+		// Roll back both the popup manager's tab state and the main-window tab
+		// strip if opening the standalone window failed.
+		state.fileWindows.order = prevOrder
+		state.fileWindows.active = prevActive
+		state.fileWindows.pending = prevPending
+		d.window = nil
 		d.inMainTab = true
 		if index > len(state.documentTabs) {
 			index = len(state.documentTabs)
@@ -483,7 +491,7 @@ func declareDocumentActionButton(pal *palette, id gfx.ID, icon gfx.Icon, label s
 		fill, foreground = pal.tabHover, pal.text
 	}
 	ui.Row().Size(size, size).Shrink(0).Center().Radius(radius.item).Background(fill).
-		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: label}).Children(func() {
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(foreground)
 	})
 }

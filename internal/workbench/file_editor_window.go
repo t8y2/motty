@@ -102,7 +102,11 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 	if d == nil || d.closed {
 		return nil
 	}
-	if !m.hasTab(d) {
+	hadTab := m.hasTab(d)
+	prevOrderLen := len(m.order)
+	prevActive := m.active
+	prevPending := m.pending
+	if !hadTab {
 		m.order = append(m.order, d.cacheKey)
 	}
 	// Only the document the user asked for last becomes visible when it
@@ -123,6 +127,11 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 			if m.windowEpoch == epoch {
 				m.windowEpoch = 0
 			}
+			if !hadTab && len(m.order) > prevOrderLen {
+				m.order = m.order[:prevOrderLen]
+			}
+			m.active = prevActive
+			m.pending = prevPending
 			return err
 		}
 		m.window = window
@@ -172,7 +181,6 @@ func (m *fileWindowManager) detachForTab(d *fileDocument) {
 	d.window = nil
 	if len(m.order) == 0 && !m.closingAll {
 		m.resetTabNavigation()
-		m.discardPendingDocuments()
 		if m.window != nil {
 			window := m.window
 			m.window = nil

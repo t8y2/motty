@@ -1149,7 +1149,9 @@ func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kin
 		return
 	}
 	state.fileNotices.show(title, detail, kind)
-	state.options.Invalidate()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {

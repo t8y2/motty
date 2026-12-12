@@ -851,6 +851,12 @@ func (d *fileDocument) key(event gfx.KeyEvent) gfx.EventResult {
 	if d.owner.noteExit != nil {
 		return d.owner.noteExitKey(event)
 	}
+	if !event.Release && !event.Repeat &&
+		(event.Target == hitDocumentMoveToTab || event.Target == hitDocumentPopOut) &&
+		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
+		d.click(event.Target)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if d.note != nil {
 		return d.noteWindowKey(event)
 	}
