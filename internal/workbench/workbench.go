@@ -771,23 +771,24 @@ type State struct {
 
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
-	pendingFocus      gfx.ID
-	tabsClose         tabsClose
-	sessionLink       sessionLink
-	hostDialogMode    hostDialogMode
-	hostDialogID      uint32
-	ruleDelete        ruleDelete
-	ruleManager       ruleManagerUI
-	hostTest          hostTest
-	hostDialogText    string
-	identityCountText string
-	forwardCountText  string
-	forwardStarts     chan forwardStartResult
-	proxyCountText    string
-	hostImportResult  hostImportResult
-	sessionImport     sessionImportPreview
-	mobaEncoding      mobaEncodingPrompt
-	knownHosts        knownHostsView
+	pendingFocus       gfx.ID
+	tabsClose          tabsClose
+	sessionLink        sessionLink
+	hostDialogMode     hostDialogMode
+	hostDialogID       uint32
+	hostDialogOriginal *Host
+	ruleDelete         ruleDelete
+	ruleManager        ruleManagerUI
+	hostTest           hostTest
+	hostDialogText     string
+	identityCountText  string
+	forwardCountText   string
+	forwardStarts      chan forwardStartResult
+	proxyCountText     string
+	hostImportResult   hostImportResult
+	sessionImport      sessionImportPreview
+	mobaEncoding       mobaEncodingPrompt
+	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -3042,6 +3043,7 @@ func (state *State) openHostDialog() {
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 }

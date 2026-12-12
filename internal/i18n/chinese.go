@@ -1033,6 +1033,7 @@ var ChineseMessages = Messages{
 	StatusHostAdded:       "已添加主机 · ",
 	HostSaveFailedFmt:     "无法保存主机：%v。主机未添加。",
 	HostSaveMissing:       "保存后的主机在刷新后的配置中丢失了",
+	HostEditConflict:      "此主机已在其他窗口或进程中更改。请重新打开编辑窗口后再保存。",
 	HostEditSaveFailedFmt: "无法保存主机修改：%v。修改未保存。",
 	StatusEditCanceled:    "已取消新建主机",
 

@@ -1143,7 +1143,7 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 
 // writeConfig stores a state through a store and updates the base. It says
 // whether a shared record changed, which is what other computers will want.
-func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState) (shared bool, err error) {
+func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState, expected ...configstore.Key) (shared bool, err error) {
 	entries, local, window, err := splitState(saved, base, defaults)
 	if err != nil {
 		return false, err
@@ -1153,7 +1153,7 @@ func writeConfig(store *configstore.Store, base *configBase, defaults configDefa
 		return false, err
 	}
 	localValues.windowName, localValues.window = base.windowName, window
-	return writeEntries(store, base, entries, localValues)
+	return writeEntries(store, base, entries, localValues, expected...)
 }
 
 // localWrite is the local values a save can replace: this device's document, the
@@ -1300,10 +1300,13 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
-func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite) (shared bool, err error) {
+func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
 	base.stored = false
 	puts, deletes := base.diff(entries)
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
+	for _, key := range expected {
+		change.Expected[key] = base.payloads[key]
+	}
 	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
 	for _, entry := range puts {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
@@ -1374,7 +1377,7 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 		}
 		change.LocalPatch[local.windowName] = patch
 	}
-	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil {
+	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil && len(expected) == 0 {
 		return false, nil
 	}
 	for key, patch := range change.LocalPatch {

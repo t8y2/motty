@@ -1033,6 +1033,7 @@ var EnglishMessages = Messages{
 	StatusHostAdded:       "Host added · ",
 	HostSaveFailedFmt:     "Could not save the host: %v. The host was not added.",
 	HostSaveMissing:       "the host that was saved is missing from the refreshed configuration",
+	HostEditConflict:      "This host changed in another window or process. Reopen the editor before saving.",
 	HostEditSaveFailedFmt: "Could not save the host changes: %v. The changes were not saved.",
 	StatusEditCanceled:    "New host canceled",
 

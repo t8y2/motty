@@ -1029,7 +1029,7 @@ func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
 	return state.saveWithResultModeRecovery(false, false, false)
 }
 
-func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool) (saveErr error) {
+func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool, expected ...configstore.Key) (saveErr error) {
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
@@ -1075,8 +1075,8 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		}
 	}()
 	previous := state.status
-	err := state.persistSnapshot(flushSync, notify)
-	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict {
+	err := state.persistSnapshot(flushSync, notify, expected...)
+	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
 		return err
 	}
 	// Another window changed what this save was built on. Its shared records win,
@@ -1121,7 +1121,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 
 // persistSnapshot writes what changed since the last save and reports why it
 // could not be written.
-func (state *State) persistSnapshot(flushSync, notify bool) error {
+func (state *State) persistSnapshot(flushSync, notify bool, expected ...configstore.Key) error {
 	if state.saveBlocked {
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
@@ -1137,7 +1137,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 	// diffing it costs about a millisecond and 700 KB of garbage. The same
 	// comparison names what the other windows will want to read back.
 	changes := changedSavedFields(state.lastSaved, snapshot)
-	if state.hasSaved {
+	if state.hasSaved && len(expected) == 0 {
 		if len(changes) == 0 {
 			return nil
 		}
@@ -1154,7 +1154,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 			return nil
 		}
 	}
-	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot)
+	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot, expected...)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err

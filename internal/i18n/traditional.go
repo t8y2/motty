@@ -1033,6 +1033,7 @@ var TraditionalMessages = Messages{
 	StatusHostAdded:       "已新增主機 · ",
 	HostSaveFailedFmt:     "無法儲存主機：%v。主機未新增。",
 	HostSaveMissing:       "儲存後的主機在重新整理後的設定中丟失了",
+	HostEditConflict:      "此主機已在其他視窗或程序中變更。請重新開啟編輯視窗後再儲存。",
 	HostEditSaveFailedFmt: "無法儲存主機修改：%v。修改未儲存。",
 	StatusEditCanceled:    "已取消新增主機",
 

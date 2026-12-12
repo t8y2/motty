@@ -989,6 +989,7 @@ type Messages struct {
 	StatusHostAdded       string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
+	HostEditConflict      string
 	HostEditSaveFailedFmt string
 	StatusEditCanceled    string
 
