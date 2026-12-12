@@ -118,10 +118,28 @@ func TestATabRowTicksEveryTerminalOfASplitTabAndNothingElse(t *testing.T) {
 	if _, _, same := state.deck.PaneForSession(layoutcore.SessionID(first.ID)); !same {
 		t.Fatal("the first terminal has no tab")
 	}
+	options := state.aiTargetOptions()
+	wantOrder := []gfx.ID{hitAITargets.At(0), hitAITargets.At(int(first.ID)), hitAITargetTabs.At(int(workspace)),
+		hitAITargets.At(int(second.ID)), hitAITargets.At(int(state.sessions[2].ID))}
+	if len(options) != len(wantOrder) {
+		t.Fatalf("listed %d options, want %d", len(options), len(wantOrder))
+	}
 	var rows int
-	for _, option := range state.aiTargetOptions() {
+	for index, option := range options {
+		if option.ID != wantOrder[index] {
+			t.Fatalf("option %d (%q) does not follow the tab and pane order", index, option.Label)
+		}
 		if _, isTab := option.ID.In(hitAITargetTabs); isTab {
+			if !strings.HasPrefix(option.Label, "2:") {
+				t.Fatalf("whole-tab label = %q, want tab number 2", option.Label)
+			}
 			rows++
+		}
+		if option.ID == hitAITargets.At(int(second.ID)) && !strings.HasPrefix(option.Label, "2.1:") {
+			t.Fatalf("first pane label = %q, want 2.1", option.Label)
+		}
+		if option.ID == hitAITargets.At(int(state.sessions[2].ID)) && !strings.HasPrefix(option.Label, "2.2:") {
+			t.Fatalf("second pane label = %q, want 2.2", option.Label)
 		}
 	}
 	if rows != 1 {

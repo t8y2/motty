@@ -6,6 +6,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	layoutcore "motty/internal/workspace"
 )
 
 var (
@@ -157,6 +158,20 @@ func tabNumber(number int) string {
 		return ""
 	}
 	return strconv.Itoa(number)
+}
+
+// workspaceTabNumber follows the horizontal bar's full order and the vertical
+// strip's workspace order, including tabs in collapsed groups.
+func (state *State) workspaceTabNumber(workspace layoutcore.WorkspaceID, visualTabs []layoutcore.WorkspaceInfo) string {
+	if state.tabOrientation != tabsVertical {
+		return tabNumber(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace)}) + 1)
+	}
+	for index, tab := range visualTabs {
+		if tab.ID == workspace {
+			return tabNumber(index + 1)
+		}
+	}
+	return ""
 }
 
 // tabNumberColor is the tab's text color with less ink: the number names the
