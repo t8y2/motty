@@ -776,8 +776,8 @@ func (state *State) paintModifiedSettingsOverview(page *settingsPage) {
 			for index, item := range items {
 				catName := state.settingsCategoryName(item.category)
 				page.actionRow(item.label, catName, false,
-					components.ButtonAction{ID: hitSettingsModifiedJump.At(index), Label: sec.ModifiedJump, Variant: components.ButtonOutline},
-					components.ButtonAction{ID: hitSettingsModifiedReset.At(index), Label: sec.ModifiedReset, Variant: components.ButtonOutline},
+					components.ButtonAction{ID: hitSettingsModifiedJump.At(index), Label: sec.ModifiedJump, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSettingsModifiedReset.At(index), Label: sec.ModifiedReset, Variant: components.ButtonDefault},
 				)
 			}
 		})
@@ -851,9 +851,9 @@ func (state *State) paintLayoutSettings(page *settingsPage) {
 				settingsChoiceRow(page, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
 				page.actionRow(m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription, false,
-					components.ButtonAction{ID: hitSettingsHorizontalTabWidthDown, Label: "−", Variant: components.ButtonOutline},
+					components.ButtonAction{ID: hitSettingsHorizontalTabWidthDown, Label: "−", Variant: components.ButtonDefault},
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthReset, Label: state.horizontalTabWidthLabel(), Variant: components.ButtonGhost},
-					components.ButtonAction{ID: hitSettingsHorizontalTabWidthUp, Label: "+", Variant: components.ButtonOutline})
+					components.ButtonAction{ID: hitSettingsHorizontalTabWidthUp, Label: "+", Variant: components.ButtonDefault})
 			} else {
 				page.toggleRow(m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription, state.verticalTabs.autoHide, hitSettingsVerticalTabsAutoHide)
 				page.toggleRow(m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription, state.verticalTabs.grouping, hitSettingsVerticalTabsGrouping)

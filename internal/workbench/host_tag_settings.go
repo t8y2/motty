@@ -362,19 +362,19 @@ func (state *State) paintHostTagSummaryRow(page *settingsPage) {
 			})
 		})
 		page.buttons(buttonSlot, false,
-			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
 		return
 	}
 	if open {
 		page.actionRow(m.Group, desc, false,
-			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
 		state.paintHostTagInlinePanel(page, entries)
 		return
 	}
 	page.actionRow(m.Group, desc, false,
-		components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
 }
 
 func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTagEntry) {
