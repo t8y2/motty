@@ -77,7 +77,7 @@ func (state *State) paintSideDrawerSettings(page *settingsPage) {
 		settingsChoiceRow(page, m.DockPosition, m.DockPositionDesc, &edge, sideDrawerEdgeChoices[:], state.sideDrawerEdgeLabel,
 			func() { state.setPanelEdge(sidePanelDrawer, edge) }, nil)
 		page.actionRow(m.TabsRow, editor.summary, false,
-			components.ButtonAction{ID: hitSideDrawerSettingsOpen, Label: state.messages.Toolbars.Customize, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSideDrawerSettingsOpen, Label: state.messages.Toolbars.Customize, Variant: components.ButtonDefault})
 		page.toggleRow(m.AutoOpenRemote, m.AutoOpenRemoteDesc, state.sideDrawer.autoOpenRemote, hitSettingsSideDrawerAutoOpen)
 		page.toggleRow(m.AutoOpenLocal, m.AutoOpenLocalDesc, state.sideDrawer.autoOpenLocal, hitSettingsSideDrawerLocalAutoOpen)
 		settingsSelectRow(page, m.DefaultTab, m.DefaultTabDesc, &state.sideDrawer.defaultTab, sideDrawerTabChoices[:], state.sideDrawerTabLabel, nil,
@@ -213,7 +213,7 @@ func (state *State) declareSideDrawerSettingsBody() {
 func (state *State) declareSideDrawerSettingsFooter() {
 	m := state.messages
 	state.dialogActionFooter(
-		components.ButtonAction{ID: hitSideDrawerSettingsReset, Label: m.SideDrawer.TabsReset, Variant: components.ButtonOutline},
+		components.ButtonAction{ID: hitSideDrawerSettingsReset, Label: m.SideDrawer.TabsReset, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitSideDrawerSettingsClose, Label: m.Toolbars.Close, Variant: components.ButtonSecondary},
 	)
 }

@@ -83,7 +83,7 @@ var (
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
-		"sftp_default_sort",
+		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",

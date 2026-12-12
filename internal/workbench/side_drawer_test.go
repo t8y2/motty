@@ -662,3 +662,196 @@ func TestSideDrawerAssistantPageTransitionsKeepOpenStateReconciled(t *testing.T)
 	}
 	state.setSideDrawerEnabled(false)
 }
+
+func TestSideDrawerRemoteFilesRestoresSuspendedWorkerAfterSettingsRoundTrip(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.setSideDrawerEnabled(true)
+	if !state.sideDrawerHosting(drawerTabFiles) {
+		t.Fatalf("expected active Files panel carried into unified drawer: open=%v tab=%v",
+			state.sideDrawerOpen(), state.sideDrawerTabFor(state.deck.ActiveWorkspace()))
+	}
+	view := session.files
+	rows := len(view.rows)
+	if view == nil || view.worker == nil || rows == 0 {
+		t.Fatalf("expected connected remote Files view in unified drawer: view=%v", view)
+	}
+
+	// 1. Round trip via openSettings -> closeSettingsTab.
+	state.openSettings()
+	if session.files != view || view.worker != nil {
+		t.Fatalf("entering Settings did not suspend idle remote Files worker: sameView=%v worker=%v",
+			session.files == view, view.worker)
+	}
+	state.closeSettingsTab()
+	size := gfx.Size{Width: 1400, Height: 900}
+	paintAt(state, size)
+	if session.files != view || view.worker == nil || len(view.rows) != rows {
+		t.Fatalf("returning from Settings via closeSettingsTab did not restore worker while keeping view: sameView=%v worker=%v rows=%d (want %d)",
+			session.files == view, view.worker != nil, len(view.rows), rows)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.prefetching) == 0 })
+
+	// 2. Round trip via openSettings -> activatePane, followed by remote folder navigation.
+	state.openSettings()
+	if session.files != view || view.worker != nil {
+		t.Fatalf("second openSettings did not suspend worker: sameView=%v worker=%v",
+			session.files == view, view.worker)
+	}
+	wsID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(wsID)
+	if !state.activatePane(wsID, paneID) {
+		t.Fatal("activatePane failed when returning from Settings")
+	}
+	paintAt(state, size)
+	if session.files != view || view.worker == nil {
+		t.Fatalf("activatePane return did not restore remote Files worker: sameView=%v worker=%v",
+			session.files == view, view.worker != nil)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.prefetching) == 0 })
+	state.openSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(v *sftpView) bool {
+		return !v.busy && sftpRowIndexOrNegative(v, "guide.md") >= 0
+	})
+	if fake.canceled != 0 {
+		t.Fatal("terminal SSH connection was unexpectedly canceled during Settings round trip")
+	}
+}
+
+func TestSideDrawerScriptsVisibilitySwitchControlsDrawerWhenDockedSide(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.openLocalTerminal()
+	state.snippets.list = []snippet{{Name: "Check", Command: "echo ok", Run: true}}
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+
+	// Enabling unified mode while the standalone side scripts bar is open carries
+	// it into the unified drawer and clears the superseded standalone flag.
+	state.commands.placement = commandsPlacementSide
+	state.commands.shown = true
+	state.setSideDrawerEnabled(true)
+	if !state.sideDrawerHosting(drawerTabCommands) || state.commands.shown {
+		t.Fatalf("enabling unified mode did not migrate side scripts bar: hosting=%v shown=%v",
+			state.sideDrawerHosting(drawerTabCommands), state.commands.shown)
+	}
+	state.closeSideDrawer()
+
+	// With side placement in unified mode, the snippet picker's visibility switch
+	// toggles the unified drawer's Scripts tab instead of the hidden old sidebar.
+	state.openSnippetPicker()
+	canvas, _ := paintAt(state, size)
+	toggleHit, ok := hitByID(canvas, hitCommandsBarToggle)
+	if !ok || toggleHit.Checked {
+		t.Fatalf("expected unchecked scripts switch when unified drawer is closed: ok=%v hit=%+v", ok, toggleHit)
+	}
+
+	state.Click(hitCommandsBarToggle)
+	if state.modal != modalCommandPalette || !state.sideDrawerHosting(drawerTabCommands) || !state.commandBarSwitchChecked() {
+		t.Fatalf("ticking scripts switch did not open unified drawer Scripts tab: modal=%v hosting=%v checked=%v",
+			state.modal, state.sideDrawerHosting(drawerTabCommands), state.commandBarSwitchChecked())
+	}
+	canvas, _ = paintAt(state, size)
+	if toggleHit, ok = hitByID(canvas, hitCommandsBarToggle); !ok || !toggleHit.Checked {
+		t.Fatalf("expected checked scripts switch while unified drawer hosts Scripts: ok=%v hit=%+v", ok, toggleHit)
+	}
+
+	state.Click(hitCommandsBarToggle)
+	if state.modal != modalCommandPalette || state.sideDrawerOpen() || state.commandBarSwitchChecked() {
+		t.Fatalf("unticking scripts switch did not close unified drawer: modal=%v open=%v checked=%v",
+			state.modal, state.sideDrawerOpen(), state.commandBarSwitchChecked())
+	}
+	state.dismissCommandPalette()
+
+	// Switching placement between Bottom and Side while visible moves Scripts
+	// between the bottom strip and the unified drawer seamlessly.
+	state.commands.placement = commandsPlacementBottom
+	state.commands.shown = true
+	state.setCommandsPlacement(commandsPlacementSide)
+	if state.commands.shown || !state.sideDrawerHosting(drawerTabCommands) {
+		t.Fatalf("switching Bottom -> Side did not move Scripts to unified drawer: shown=%v hosting=%v",
+			state.commands.shown, state.sideDrawerHosting(drawerTabCommands))
+	}
+	state.setCommandsPlacement(commandsPlacementBottom)
+	if !state.commands.shown || state.sideDrawerOpen() {
+		t.Fatalf("switching Side -> Bottom did not restore bottom bar and close drawer: shown=%v drawerOpen=%v",
+			state.commands.shown, state.sideDrawerOpen())
+	}
+}
+
+func TestSideDrawerScriptsRightClickMenuPreservesEditAndDeleteWhenBottomBarHidden(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.openLocalTerminal()
+	state.snippets.list = []snippet{
+		{Name: "First", Command: "echo first", Run: true},
+		{Name: "Second", Command: "echo second", Run: true},
+	}
+	state.commands.placement = commandsPlacementBottom
+	state.commands.shown = false
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabCommands)
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	paintAt(state, size)
+
+	// Right-click the second script chip in the drawer while the bottom bar is hidden.
+	secondary := gfx.PointerEvent{
+		Kind:     gfx.PointerDown,
+		Button:   gfx.PointerButtonSecondary,
+		Target:   hitCommandsTag.At(1),
+		Viewport: size,
+	}
+	if got := pointer(state, secondary); !got.Handled || !state.snippetMenu.open || !state.snippetMenu.fromDrawer || state.snippetMenu.index != 1 {
+		t.Fatalf("right-click on drawer script chip failed: handled=%v menu=%+v", got.Handled, state.snippetMenu)
+	}
+	// Paint a full frame to verify declareSnippetMenu keeps the menu open when commands.shown is false.
+	paintAt(state, size)
+	if !state.snippetMenu.open {
+		t.Fatal("declareSnippetMenu closed drawer script menu while bottom bar was hidden")
+	}
+
+	// Edit from the drawer's context menu opens the Snippets inline editor on index 1.
+	chooseMenu(t, state, hitSnippetMenuEdit)
+	if state.activeSection != sectionSnippets || state.snippets.selected != 1 {
+		t.Fatalf("edit from drawer menu: section=%d selected=%d, want sectionSnippets and 1",
+			state.activeSection, state.snippets.selected)
+	}
+
+	// Return to Terminal, right-click again, choose Delete, and confirm deletion.
+	state.setActiveSection(sectionTerminal)
+	paintAt(state, size)
+	if got := pointer(state, secondary); !got.Handled || !state.snippetMenu.open {
+		t.Fatalf("second right-click on drawer script chip failed: handled=%v menu=%+v", got.Handled, state.snippetMenu)
+	}
+	chooseMenu(t, state, hitSnippetMenuDelete)
+	if state.modal != modalSnippetDelete {
+		t.Fatalf("delete from drawer menu opened modal %v, want modalSnippetDelete", state.modal)
+	}
+	state.Click(hitSnippetDeleteConfirm)
+	if state.modal != modalNone || len(state.snippets.list) != 1 || state.snippets.list[0].Name != "First" {
+		t.Fatalf("confirming delete from drawer menu left modal=%v snippets=%+v", state.modal, state.snippets.list)
+	}
+
+	// When both the bottom bar and the unified drawer's Scripts tab are visible,
+	// right-clicking the bottom bar chip opens a bottom-bar menu (!fromDrawer),
+	// whereas a drawer menu closes when the drawer switches away from Scripts.
+	state.commands.shown = true
+	paintAt(state, size)
+	bottomBar := state.commands.bar
+	bottomClick := gfx.PointerEvent{
+		Kind:     gfx.PointerDown,
+		Button:   gfx.PointerButtonSecondary,
+		Target:   hitCommandsTag.At(0),
+		X:        bottomBar.X + 90,
+		Y:        bottomBar.Y + bottomBar.Height/2,
+		Viewport: size,
+	}
+	if got := pointer(state, bottomClick); !got.Handled || !state.snippetMenu.open || state.snippetMenu.fromDrawer {
+		t.Fatalf("bottom-bar right-click was stolen by embedded drawer: handled=%v menu=%+v", got.Handled, state.snippetMenu)
+	}
+	state.snippetMenu = snippetMenu{open: true, fromBar: true, fromDrawer: true, index: 0, name: "First", at: gfx.Point{X: 900, Y: 200}}
+	state.openSideDrawer(drawerTabNotes)
+	paintAt(state, size)
+	if state.snippetMenu.open {
+		t.Fatal("drawer script context menu stayed open after switching drawer away from Scripts")
+	}
+}

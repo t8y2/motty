@@ -35,7 +35,7 @@ func (state *State) settingsTabCount() int {
 // fileTabCount is how many tabs the bar shows after the workspace tabs: the
 // file managers hosted in the window, then the settings page.
 func (state *State) fileTabCount() int {
-	return len(state.sftpTabs) + state.settingsTabCount()
+	return len(state.sftpTabs) + state.documentTabCount() + state.settingsTabCount()
 }
 
 // settingsTabActive says the settings page is the one in front.
@@ -72,6 +72,9 @@ func (state *State) closeSettingsTab() {
 	state.schemeBrowserOpen = false
 	if wasActive {
 		switch {
+		case len(state.documentTabs) > 0:
+			state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
+			state.setActiveSection(sectionDocument)
 		case len(state.sftpTabs) > 0:
 			state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
 			state.setActiveSection(sectionSFTP)

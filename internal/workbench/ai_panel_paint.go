@@ -503,6 +503,7 @@ func (state *State) aiPanelBeginPaint() {
 		panel.messageOffset = scroll.Offset
 	}
 	panel.rect, panel.list, panel.listing = gfx.Rect{}, gfx.Rect{}, false
+	panel.approvalPopupRect = gfx.Rect{}
 	panel.scrollbar.geometry = components.MessageScrollerGeometry{}
 	panel.messageScroll, panel.historyScroll = nil, nil
 	panel.approvalLay.bounds, panel.approvalLay.scroll = gfx.Rect{}, nil
@@ -545,6 +546,7 @@ func (state *State) declareAIPanel() {
 		panel.overDraw = state.paintAIPanelOver
 	}
 	ui.Part(aiPanelPart)
+	ui.Key("panel")
 	ui.Stack().Absolute().Inset(0).Children(func() {
 		switch {
 		case state.aiSection(size).ok:

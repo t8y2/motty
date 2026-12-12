@@ -383,6 +383,6 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 			})
 		}
 		page.lineWith(m.Preview, "", 192, func() { state.declareFindPreview() })
-		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonOutline})
+		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonDefault})
 	})
 }

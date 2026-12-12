@@ -134,6 +134,10 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		if index := state.sftpTabIndex(state.activeSFTPTab); index >= 0 {
 			current = len(tabs) + index
 		}
+	case state.activeSection == sectionDocument:
+		if index := state.documentTabIndex(state.activeDocumentTab); index >= 0 {
+			current = len(tabs) + len(state.sftpTabs) + index
+		}
 	case state.activeSection == sectionSettings && state.settingsTabShown():
 		current = state.settingsTabIndex()
 	default:
@@ -157,6 +161,10 @@ func (state *State) activateVerticalTabAt(tabs []layoutcore.WorkspaceInfo, index
 		return state.activateTab(index)
 	}
 	if file := index - len(tabs); file >= len(state.sftpTabs) {
+		docIndex := file - len(state.sftpTabs)
+		if docIndex < len(state.documentTabs) {
+			return state.activateDocumentTabAt(docIndex)
+		}
 		if state.settingsTabShown() {
 			return state.activateSettingsTab()
 		}
@@ -265,16 +273,26 @@ func (state *State) syncSFTPTabs() {
 }
 
 func (state *State) rebuildFileTabOptions() {
-	if cap(state.fileTabOptions) < len(state.sftpTabs) {
-		state.fileTabOptions = make([]components.TabOption, len(state.sftpTabs))
+	total := len(state.sftpTabs) + state.documentTabCount()
+	if cap(state.fileTabOptions) < total {
+		state.fileTabOptions = make([]components.TabOption, 0, total)
 	} else {
-		state.fileTabOptions = state.fileTabOptions[:len(state.sftpTabs)]
+		state.fileTabOptions = state.fileTabOptions[:0]
 	}
-	for index, tab := range state.sftpTabs {
-		state.fileTabOptions[index] = components.TabOption{
+	for _, tab := range state.sftpTabs {
+		state.fileTabOptions = append(state.fileTabOptions, components.TabOption{
 			ID:    sftpFileTabID(tab.session.ID),
 			Label: state.sftpFileTabTitle(tab),
+		})
+	}
+	for _, doc := range state.documentTabs {
+		if doc == nil || doc.closed || !doc.inMainTab {
+			continue
 		}
+		state.fileTabOptions = append(state.fileTabOptions, components.TabOption{
+			ID:    documentTabID(doc.tabID),
+			Label: state.documentTabTitle(doc),
+		})
 	}
 }
 
@@ -319,6 +337,14 @@ func (state *State) activeTopTabFocusHit() gfx.ID {
 				return sftpWindowPathEdit[0]
 			}
 			return sftpWindowPath[0]
+		}
+	}
+	if state.activeSection == sectionDocument {
+		if doc := state.activeDocumentTabWindow(); doc != nil {
+			if doc.note != nil {
+				return hitNoteBody
+			}
+			return hitDocumentInput
 		}
 	}
 	return state.activeTerminalFocusHit()

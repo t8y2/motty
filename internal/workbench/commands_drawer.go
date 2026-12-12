@@ -181,6 +181,33 @@ func (state *State) commandsBarAvailable() bool {
 	return true
 }
 
+// commandsBarVisible reports whether the standalone quick-command bar (bottom
+// strip or independent side bar) is currently shown on screen.
+func (state *State) commandsBarVisible() bool {
+	if !state.commandsBarAvailable() || !state.commands.shown {
+		return false
+	}
+	if state.commands.placement == commandsPlacementSide && state.sideDrawer.enabled && !state.terminalOnly {
+		return false
+	}
+	return true
+}
+
+// commandBarUsesUnifiedDrawer reports whether the side scripts placement is
+// hosted by the unified side drawer rather than the standalone side bar.
+func (state *State) commandBarUsesUnifiedDrawer() bool {
+	return state.sideDrawerActive() && state.commands.placement == commandsPlacementSide
+}
+
+// commandBarSwitchChecked reports the visible state represented by the snippet
+// picker's scripts visibility checkbox.
+func (state *State) commandBarSwitchChecked() bool {
+	if state.commandBarUsesUnifiedDrawer() {
+		return state.sideDrawerHosting(drawerTabCommands)
+	}
+	return state.commands.shown
+}
+
 // commandsDrawerHeight is the bottom space the bar reserves, subtracted from
 // the terminal panes so they do not sit under it. Zero unless the bar is shown
 // and docked at the bottom.
@@ -812,7 +839,7 @@ func (state *State) paintCommandsEmbedded(canvas *gfx.Canvas, bar gfx.Rect) {
 		}, gfx.TextStyle{Size: state.Theme().Metrics.FontSizeS, Color: state.pal.muted})
 		return
 	}
-	state.paintCommandChipsInto(canvas, list, &state.commands.embeddedOffset, &state.commands.embeddedMaxOffset)
+	state.paintCommandChipsInto(canvas, list, &state.commands.embeddedOffset, &state.commands.embeddedMaxOffset, true)
 }
 
 // paintCommandsLeadButton draws one of the bar's two leading icon buttons: a
@@ -841,10 +868,10 @@ func (state *State) paintCommandsLeadButton(canvas *gfx.Canvas, rect gfx.Rect, i
 // group's heading, then its commands one to a row. A folded group shows only its
 // heading.
 func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
-	state.paintCommandChipsInto(canvas, bounds, &state.commands.offset, &state.commands.maxOffset)
+	state.paintCommandChipsInto(canvas, bounds, &state.commands.offset, &state.commands.maxOffset, false)
 }
 
-func (state *State) paintCommandChipsInto(canvas *gfx.Canvas, bounds gfx.Rect, offset, maxOffset *float32) {
+func (state *State) paintCommandChipsInto(canvas *gfx.Canvas, bounds gfx.Rect, offset, maxOffset *float32, fromDrawer bool) {
 	sections := state.commandSections()
 	if len(sections) == 0 {
 		*offset = 0
@@ -871,7 +898,7 @@ func (state *State) paintCommandChipsInto(canvas *gfx.Canvas, bounds gfx.Rect, o
 		}
 		id := hitCommandsTag.At(index)
 		state.paintCommandTag(canvas, rect, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		state.openSnippetChipMenuOn(canvas, id, index, rect, fromDrawer)
 	})
 	canvas.Unclip()
 }
@@ -1039,8 +1066,9 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 			return
 		}
 		id := hitCommandsTag.At(index)
-		state.paintCommandTag(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		chipRect := gfx.Rect{X: left, Y: y, Width: w, Height: chipH}
+		state.paintCommandTag(canvas, chipRect, state.snippets.list[index], id)
+		state.openSnippetChipMenuOn(canvas, id, index, chipRect, false)
 	})
 	canvas.Unclip()
 }
@@ -1423,6 +1451,13 @@ func (state *State) commandBarSwitchShown() bool {
 // not the query, scroll or selection — because the switch is not a list entry.
 // The choice is saved like the bar's other settings.
 func (state *State) toggleCommandBarFromPicker() {
+	if state.commandBarUsesUnifiedDrawer() {
+		state.commands.shown = false
+		state.commands.filterOpen = false
+		state.commands.sortOpen = false
+		state.toggleSideDrawerTab(drawerTabCommands)
+		return
+	}
 	state.commands.shown = !state.commands.shown
 	if !state.commands.shown {
 		state.commands.filterOpen = false
@@ -1451,6 +1486,24 @@ func (state *State) commandsPlacementChanged(previous commandsPlacement) {
 	state.commands.filterOpen = false
 	state.commands.sortOpen = false
 	state.commands.resizing = false
+	if state.sideDrawerActive() {
+		if state.commands.placement == commandsPlacementSide {
+			wasVisible := state.commands.shown
+			state.commands.shown = false
+			if wasVisible {
+				state.openSideDrawer(drawerTabCommands)
+				return
+			}
+			state.save()
+			return
+		}
+		if state.sideDrawerHosting(drawerTabCommands) {
+			state.closeSideDrawer()
+			state.commands.shown = true
+		}
+		state.save()
+		return
+	}
 	state.save()
 }
 

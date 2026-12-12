@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1360,6 +1361,68 @@ func TestAConfiguredQuickCommandIsOfferedByTheList(t *testing.T) {
 	}
 	if strings.ContainsAny(w.shell.typed(), "\r\n") {
 		t.Fatal("accepting a quick command ran it")
+	}
+}
+
+// A quick command's row wears the icon its editor gave it, the same one the
+// Snippets page shows for it. A command that kept the automatic icon keeps the
+// command mark, and the glyph column still tells quick commands apart from the
+// history and catalog rows around them (#2945).
+func TestAQuickCommandKeepsItsChosenIconInTheList(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode, the default
+	w.state.snippets.list = []snippet{
+		{Name: "disk usage", Command: "df -h", Icon: snippetIconFile},
+		{Name: "disk types", Command: "df -hT /data"},
+	}
+	w.type_("df -")
+	w.state.openCompletions()
+	list := &w.state.completion.list
+	if !list.active {
+		t.Fatal("the list did not open")
+	}
+	rows := 0
+	for index := range list.candidates {
+		candidate := &list.candidates[index]
+		if !candidate.Snippet {
+			continue
+		}
+		rows++
+		want := w.state.snippetIconArt(snippetIconFile)
+		if candidate.Text == "df -hT /data" {
+			want = w.state.snippetIconArt(snippetIconAuto)
+		}
+		if candidate.Text != "df -h" && candidate.Text != "df -hT /data" {
+			t.Fatalf("unexpected quick command row %q", candidate.Text)
+		}
+		if got := w.state.completionRowIcon(candidate); !reflect.DeepEqual(got, want) {
+			t.Fatalf("row %q does not wear the glyph its editor gave it", candidate.Text)
+		}
+	}
+	if rows != 2 {
+		t.Fatalf("listed %d quick commands, want 2: %v", rows, listTexts(w))
+	}
+
+	// A command that cannot be typed as one line has a send row of its own; it
+	// wears the command's icon too.
+	sending := newCompletionWorld(t)
+	sending.state.history.inlineOff = true
+	sending.state.snippets.list = []snippet{{Name: "deploy all", Command: "echo one\necho two", Icon: snippetIconServer}}
+	sending.type_("deplo")
+	sending.state.openCompletions()
+	sendRows := 0
+	for index := range sending.state.completion.list.candidates {
+		candidate := &sending.state.completion.list.candidates[index]
+		if !candidate.SnippetSend {
+			continue
+		}
+		sendRows++
+		if got, want := sending.state.completionRowIcon(candidate), sending.state.snippetIconArt(snippetIconServer); !reflect.DeepEqual(got, want) {
+			t.Fatalf("send row %q does not wear the glyph its editor gave it", candidate.Text)
+		}
+	}
+	if sendRows != 1 {
+		t.Fatalf("listed %d send rows, want 1: %v", sendRows, listTexts(sending))
 	}
 }
 

@@ -11,7 +11,30 @@ var (
 )
 
 func (state *State) workspaceSinglePaneView(id layoutcore.WorkspaceID) bool {
-	return state.deck.PaneMaximized(id) || state.workspaceTabbed(id)
+	if state.deck.PaneMaximized(id) {
+		return true
+	}
+	if !state.workspaceTabbed(id) {
+		return false
+	}
+	layout, ok := state.deck.Layout(id)
+	if !ok {
+		return false
+	}
+	node, _ := layout.Node(layout.TabRoot(layoutcore.SessionID(state.deck.ActivePane(id))))
+	return node.Kind == layoutcore.KindLeaf
+}
+
+func (state *State) paneVisible(id layoutcore.WorkspaceID, pane layoutcore.PaneID) bool {
+	active := state.deck.ActivePane(id)
+	if state.deck.PaneMaximized(id) {
+		return pane == active
+	}
+	if !state.workspaceTabbed(id) {
+		return true
+	}
+	layout, ok := state.deck.Layout(id)
+	return ok && layout.TabRoot(layoutcore.SessionID(pane)) == layout.TabRoot(layoutcore.SessionID(active))
 }
 
 // setPaneMaximized 将显示目标与输入目标一起更新，然后保存完整窗口快照。

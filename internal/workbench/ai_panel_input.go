@@ -226,7 +226,7 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 		}
 		aboveComposer.Children(func() {
 			if len(ai.approvals) > 0 {
-				state.declareAIApproval(body)
+				state.declareAIApproval(body, panel.rect.Height)
 			}
 			extras := func() {
 				if text := state.aiNoticeText(); text != "" {
@@ -460,7 +460,7 @@ func (state *State) aiApprovalNotesHeight(canvas *gfx.Canvas, approval *aiApprov
 // declareAIApproval declares the pinned question (a border is inside the padding,
 // hence one pixel less of it): what is asked, how risky it is,
 // the command, why, a safer way, the word that confirms it, and the answer.
-func (state *State) declareAIApproval(body *aiBody) {
+func (state *State) declareAIApproval(body *aiBody, maxDetailsHeight float32) {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
 	m := state.messages.AIPanel
 	approval := ai.approvals[0]
@@ -473,7 +473,7 @@ func (state *State) declareAIApproval(body *aiBody) {
 		title = m.EscalationTitle
 	}
 
-	ui.Column().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
+	ui.Column().FillWidth().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
 		ui.Row().Height(aiApprovalHeader).Items(ui.Start).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(20).Grow(1).MarginSides(8, 0, 0, 0)
 			state.declareAIApprovalTools(approval)
@@ -485,7 +485,7 @@ func (state *State) declareAIApproval(body *aiBody) {
 		})
 		// Let long details scroll while the confirmation field and actions stay in view.
 		ui.KeyInt(panel.approvalLay.key)
-		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(panel.rect.Height).Scrollbars().Children(func() {
+		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(max(maxDetailsHeight, panel.approvalLay.room)).Scrollbars().Children(func() {
 			state.declareAIApprovalDetails(approval)
 		})
 		if request.NeedsText {
@@ -519,9 +519,9 @@ func (state *State) declareAIApproval(body *aiBody) {
 			}
 			allowed := !request.NeedsText || strings.TrimSpace(ai.confirm.String()) == request.Confirm
 			ui.Button(declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0)
-			approve := ui.Button(approveLabel).Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
+			approve := ui.Button(approveLabel).Primary().Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
 			if !approval.escalation && request.Assessment.Level >= risk.High {
-				approve.Destructive()
+				approve.Danger()
 			}
 		})
 	})
@@ -551,6 +551,9 @@ func (state *State) declareAIApprovalTools(approval *aiApproval) {
 				size, hint = iconChevronsCollapse, m.ApprovalCollapse
 			}
 			state.declareIconButtonWithOptions(hitAIApprovalSize, size, hint, false, iconButtonQuiet, 0, gfx.HitOptions{Expanded: layout.expanded}).Size(20, 20)
+		}
+		if !state.aiPanelVisible() && state.fullscreenDesktop() == nil {
+			state.declareIconButton(hitAIApprovalOpenPanel, iconBot, m.Title, false, iconButtonQuiet).Size(20, 20)
 		}
 	})
 }
@@ -784,12 +787,13 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 		}
 		entry := aiMenuProvider{id: provider.ID, name: provider.Name, icon: aiProviderIcon(provider)}
 		selected := ai.modelProvider == provider.ID && ai.modelName != ""
+		providerModel := state.aiProviderModel(provider)
 		listed := false
 		for _, model := range ai.models {
 			if model.ProviderID != provider.ID || len(entry.models) >= aiMenuModels {
 				continue
 			}
-			if !model.Enabled && !state.aiIsDefault(provider.ID, model.Name) {
+			if !model.Enabled && model.Name != providerModel {
 				continue
 			}
 			current := selected && model.Name == ai.modelName

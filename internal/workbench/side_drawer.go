@@ -459,6 +459,9 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 			case state.noteSidebars[activeID] != nil && state.noteSidebars[activeID].open && !state.elevated:
 				ws := state.sideDrawerWorkspace(activeID, true)
 				ws.open, ws.tab, ws.initialized = true, drawerTabNotes, true
+			case state.commands.shown && state.commands.placement == commandsPlacementSide && !state.terminalOnly:
+				ws := state.sideDrawerWorkspace(activeID, true)
+				ws.open, ws.tab, ws.initialized = true, drawerTabCommands, true
 			}
 		}
 		for _, tab := range state.workspaceTabs {
@@ -489,6 +492,14 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 					v.bounds = gfx.Rect{}
 				}
 			}
+		}
+		if state.commands.shown && state.commands.placement == commandsPlacementSide && !state.terminalOnly {
+			state.commands.shown = false
+			state.commands.filterOpen = false
+			state.commands.sortOpen = false
+			state.commands.resizing = false
+			state.commands.bar = gfx.Rect{}
+			state.commands.maxOffset = 0
 		}
 		if activeID != 0 {
 			state.reconcileSideDrawerAssistantFor(activeID)
@@ -636,8 +647,10 @@ func (state *State) closeSideDrawer() {
 	state.sideDrawer.rect = gfx.Rect{}
 	state.sideDrawer.bodyRect = gfx.Rect{}
 	state.deactivateSideDrawerTab(prevTab, id, state.workspaceContextSession(id), true)
-	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
-		state.pendingFocus = focus
+	if state.modal == modalNone {
+		if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
+			state.pendingFocus = focus
+		}
 	}
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)
@@ -689,6 +702,9 @@ func (state *State) deactivateSideDrawerTab(tab sideDrawerTab, id layoutcore.Wor
 		state.commands.sortOpen = false
 		state.commands.embeddedBar = gfx.Rect{}
 		state.commands.embeddedMaxOffset = 0
+		if state.snippetMenu.fromDrawer {
+			state.snippetMenu.open = false
+		}
 	case drawerTabAssistant:
 		if closeAI {
 			state.ai.open = false
@@ -794,8 +810,10 @@ func (state *State) syncSideDrawerSession() {
 			state.ensureMonitor(session)
 		}
 	case drawerTabFiles:
-		if session != nil && session.canBrowseFiles() && session.files == nil {
-			state.openSFTP(session)
+		if session != nil && session.canBrowseFiles() {
+			if view := session.files; view == nil || (!view.localOnly && view.worker == nil) {
+				state.openSFTP(session)
+			}
 		}
 	case drawerTabNotes:
 		state.refreshNoteHosts()

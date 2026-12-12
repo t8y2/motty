@@ -126,7 +126,7 @@ func (state *State) declareCommandPaletteBody() {
 			// control of the dialog, never a result of the search below it.
 			state.declareCommandPaletteBarToggle()
 			ui.Spacer().Height(6).Shrink(0)
-			if state.commands.shown {
+			if state.commandBarSwitchChecked() {
 				state.declareCommandPalettePlacement()
 				ui.Spacer().Height(6).Shrink(0)
 			}
@@ -204,7 +204,7 @@ func (state *State) declareCommandPaletteBody() {
 // where it is available without taking space in the row.
 func (state *State) declareCommandPaletteBarToggle() {
 	pal := state.pal
-	checked := state.commands.shown
+	checked := state.commandBarSwitchChecked()
 	label := state.messages.Tools.CommandsBarShow
 	hovered := false
 	if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == hitCommandsBarToggle {
@@ -227,7 +227,10 @@ func (state *State) declareCommandPaletteBarToggle() {
 		if checked {
 			fill, boxBorder = pal.accent, pal.accent
 		}
-		ui.Stack().Size(side, side).Shrink(0).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
+		// A Stack puts a sized child at its content's start, so the mark is
+		// centred explicitly: left at the start it sits off-centre by half the
+		// box's inset, which reads as a crooked tick.
+		ui.Stack().Size(side, side).Shrink(0).Items(ui.Center).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
 			if checked {
 				ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
 			}
@@ -406,7 +409,7 @@ func (state *State) commandPaletteHeight() float32 {
 		height := float32(474 + 12 + 36 + 8 + 32)
 		if state.commandBarSwitchShown() {
 			height += 26 + 6
-			if state.commands.shown {
+			if state.commandBarSwitchChecked() {
 				height += 26 + 6
 			}
 		}

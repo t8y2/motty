@@ -610,7 +610,7 @@ func (state *State) declareSnippetsWorkspace() {
 	if collapsed {
 		root := ui.Column().Fill().DrawOver(view.draw)
 		root.Children(func() {
-			state.declareSnippetInlineEditor(bounds.Width, true)
+			state.declareSnippetInlineEditor(bounds.Width, !form.treeDrawer)
 		})
 		if form.treeDrawer {
 			state.declareSnippetsDrawer(width, bounds.Width)
@@ -943,7 +943,7 @@ func (state *State) chooseSnippetBlankMenu(id gfx.ID) {
 
 // declareSnippetInlineEditor declares the right-pane editor for the selected
 // snippet so users can view and edit every field directly alongside the tree.
-func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
+func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 	form, m, pal := &state.snippets, state.messages.Tools, state.pal
 	view := &state.sectionBodies.snippets
 	inline := &form.inline
@@ -978,6 +978,10 @@ func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
 	ui.Row().Height(44).FillWidth().PadSides(6, 16, 6, 12).Gap(8).Items(ui.Center).Children(func() {
 		state.declareNoteToolbarButton(hitSnippetTreeToggle, m.SnippetTreeToggle, icons.PanelLeft, false)
 		ui.Text(inline.breadcrumb).FontSize(13).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).Ellipsis()
+		if showAdd {
+			addWidth, addIcon := toolbarButtonLayout(ui.Canvas(), m.SnippetAdd, iconPlus, iconPlus, condensed)
+			state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, addIcon, false, false, !inline.draft, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+		}
 		view.send = state.declareButtonSized(hitSnippetSend, m.SnippetSend, sendIcon, true, false, !inline.draft, toolbarFont, condensed).Size(sendWidth, toolbarHeight)
 		view.send.Shrink(0)
 		state.declareButtonSized(hitSnippetRemove, removeLabel, removeIcon, false, false, true, toolbarFont, condensed).Size(removeWidth, toolbarHeight).Shrink(0)
@@ -1086,8 +1090,10 @@ func (state *State) setActiveSection(section uint8) {
 	state.activeSection = section
 	if returning {
 		state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
+		state.ensureContextSFTP()
 		state.refreshReturnedLocalFiles()
 	}
+	state.syncTerminalFocus()
 }
 
 // leaveSnippetsSection flushes coalesced inline snippet saves and clears

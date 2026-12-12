@@ -116,6 +116,7 @@ type fileTransfer struct {
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// sizeText and doneText are built when the numbers change, not per paint.
 	text transferText
+	rate terminalTransferRate
 }
 
 type transferText struct {
@@ -1092,7 +1093,7 @@ func (state *State) declareFileTransferDialog() {
 			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
 		case saveFolder != "":
 			state.dialogActionFooter(decline,
-				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitTransferDownloads, Label: fmt.Sprintf(m.TransferToFolderFmt, elideMiddleRunes(downloadFolderLabel(saveFolder), 24))})
 		default:
 			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
@@ -1118,8 +1119,8 @@ func (state *State) declareTransferProgressCards() {
 	for index := range state.sessions {
 		state.publishTransferProgress(&state.sessions[index])
 	}
-	// Bytes move on the transfer's own goroutine. This clock only refreshes
-	// the elapsed label, which changes once a second.
+	// Bytes move on the transfer's own goroutine. Refresh the sampled
+	// transfer rate even on quiet stretches when no bytes trigger a repaint.
 	ui.Canvas().RequestFrameIn(time.Second)
 	slot := 0
 	for index := range state.sessions {
@@ -1146,18 +1147,22 @@ func (state *State) declareOneTransferCard(session *Session, slot int) {
 		title = m.TransferSendTitle
 	}
 	progress := transfer.progress
+	rate := ""
+	if bytesPerSecond, ok := transfer.rate.sample(state.now(), progress); ok {
+		rate = fmt.Sprintf(m.TransferSpeedFmt, formatBytes(bytesPerSecond))
+	}
 	state.declareProgressCard(slot, progressCard{
 		title: title, address: session.Address, name: progress.Name,
-		line: transfer.text.format(progress.Done, progress.Size), fraction: progressFraction(progress.Done, progress.Size),
+		line: transfer.text.format(progress.Done, progress.Size), rate: rate, fraction: progressFraction(progress.Done, progress.Size),
 		cancel: hitTransferCancelFor.At(int(session.ID)),
 	})
 }
 
 // progressCard is what one transfer's floating card shows.
 type progressCard struct {
-	title, address, name, line string
-	fraction                   float32
-	cancel                     gfx.ID
+	title, address, name, line, rate string
+	fraction                         float32
+	cancel                           gfx.ID
 	// accept, when set, makes the card a question rather than a progress report:
 	// it shows no bar, and acceptLabel names the button that answers it.
 	accept      gfx.ID
@@ -1234,6 +1239,9 @@ func (state *State) declareProgressCard(slot int, spec progressCard) {
 			ui.Row().Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(spec.line).Grow(1).Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
+				if spec.rate != "" {
+					ui.Text(spec.rate).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+				}
 				ui.Button(cancel).Small().Secondary().Hit(spec.cancel, cancel)
 				if spec.acceptLabel != "" {
 					ui.Button(spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)

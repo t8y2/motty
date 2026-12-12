@@ -29,6 +29,7 @@ import (
 // The panel's ids live in the file panel's range, which clickSFTP serves.
 var (
 	hitSFTPNewLink           = tree.ID(sftpHits, "sftp-new-link")
+	hitSFTPSaveLinkAs        = tree.ID(sftpHits, "sftp-save-link-as")
 	hitSFTPBookmarkToggle    = tree.ID(sftpHits, "sftp-bookmark-toggle")
 	hitSFTPBookmarkList      = tree.ID(sftpHits, "sftp-bookmark-list")
 	hitSFTPBookmarkDismiss   = tree.ID(sftpHits, "sftp-bookmark-dismiss")
@@ -111,6 +112,8 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.downloadHere(view)
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
+	case id == hitSFTPSaveLinkAs && !view.busy:
+		state.openSFTPSaveLinkAs(view)
 	case id == hitSFTPBookmarkToggle:
 		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(false)
 	case id == hitSFTPLocalStar:
@@ -136,6 +139,7 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
+	view.linkSourcePath = ""
 	view.dialogError = ""
 	if entry, ok := state.selectedSFTPEntry(view); ok {
 		view.dialogEditor2.Insert(view.displayFilename(entry.Name)) // a link to what is selected is the usual wish
@@ -143,10 +147,45 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialog = sftpDialogSymlink
 }
 
+func (state *State) openSFTPSaveLinkAs(view *sftpView) {
+	entry, ok := state.selectedSFTPEntry(view)
+	if !ok || view.local || view.approximate || !entry.IsLink() || view.worker == nil {
+		return
+	}
+	// A directory listing need not have resolved this link yet.
+	if !view.worker.ReadLink(path.Join(view.path, entry.Name)) {
+		view.errorText = state.messages.SFTPUnavailable
+		return
+	}
+	view.busy, view.operation = true, sftpclient.OperationReadLink
+}
+
+func (state *State) showSFTPSaveLinkAs(view *sftpView, result sftpclient.Result) {
+	entry, ok := state.selectedSFTPEntry(view)
+	if !ok || view.local || view.dialog != sftpDialogNone || !entry.IsLink() || path.Join(view.path, entry.Name) != result.Path {
+		return
+	}
+	entry.LinkTarget = result.Destination
+	view.dialogEntry = entry
+	view.linkSourcePath = result.Path
+	view.dialogEditor = *text.NewEditor(view.displayFilename(entry.Name))
+	view.dialogEditor2 = *text.NewEditor(view.displayFilename(entry.LinkTarget))
+	view.dialogError = ""
+	view.dialog = sftpDialogSymlink
+}
+
 func (state *State) submitSFTPLink(view *sftpView) bool {
 	m := state.messages.Tools
 	name := strings.TrimSpace(view.dialogEditor.String())
 	target := strings.TrimSpace(view.dialogEditor2.String())
+	savingAs := view.linkSourcePath != ""
+	if savingAs {
+		name, target = view.dialogEditor.String(), view.dialogEditor2.String()
+		if !validRemoteBaseName(name) {
+			view.dialogError = m.LinkErrorName
+			return false
+		}
+	}
 	switch {
 	case name == "":
 		view.dialogError = m.LinkErrorName
@@ -158,24 +197,37 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 		view.dialogError = m.LinkErrorTarget
 		return false
 	}
-	remoteName, err := view.remoteFilename(name)
+	remoteName, err := view.remoteFilenameFromInput(name, view.dialogEntry.Name)
 	if err != nil {
 		view.dialogError = state.sftpNameEncodingError(view, name)
 		return false
 	}
-	remoteTarget, err := view.remoteFilename(target)
+	if savingAs && remoteName == view.dialogEntry.Name {
+		view.dialogError = m.LinkErrorSameName
+		return false
+	}
+	remoteTarget, err := view.remoteFilenameFromInput(target, view.dialogEntry.LinkTarget)
 	if err != nil {
 		view.dialogError = state.sftpNameEncodingError(view, target)
 		return false
 	}
 	linkPath := sftpRemotePath(view.path, remoteName)
-	if !view.worker.Symlink(linkPath, remoteTarget) {
+	var queued bool
+	op := sftpclient.OperationSymlink
+	if savingAs {
+		op = sftpclient.OperationSaveLinkAs
+		linkPath = path.Join(path.Dir(view.linkSourcePath), remoteName)
+		queued = view.worker.SaveLinkAs(linkPath, remoteTarget)
+	} else {
+		queued = view.worker.Symlink(linkPath, remoteTarget)
+	}
+	if !queued {
 		view.dialogError = state.messages.SFTPUnavailable
 		return false
 	}
 	state.closeSFTPDialog(view)
 	view.busy = true
-	view.operation = sftpclient.OperationSymlink
+	view.operation = op
 	view.status = fmt.Sprintf(m.LinkCreatingFmt, name, target)
 	view.errorText = ""
 	return true
@@ -374,10 +426,11 @@ const followSetupCommand = `if [ -n "$ZSH_VERSION" ]; then precmd() { printf '\e
 // The values behind the Files page's choices; the ...Options functions above
 // name them for the widths.
 var (
-	settingsParallelChoices        = [...]int{1, 2, 4}
-	settingsPathChoices            = [...]bool{false, true} // breadcrumbs, then the input
-	settingsSFTPWindowOrderChoices = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
-	settingsSFTPOpenModeChoices    = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
+	settingsParallelChoices         = [...]int{1, 2, 4}
+	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
+	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
+	settingsSFTPWindowOrderChoices  = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
+	settingsSFTPOpenModeChoices     = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
@@ -425,6 +478,17 @@ func (state *State) settingsPathLabel(input bool) string {
 	return state.messages.Tools.FilesPathBreadcrumbs
 }
 
+func (state *State) localDoubleClickLabel(action string) string {
+	switch action {
+	case localDoubleClickSystem:
+		return state.messages.Tools.FilesOpenLocally
+	case localDoubleClickUpload:
+		return state.messages.Tools.FilesDoubleClickUpload
+	default:
+		return state.messages.Tools.FilesOpenInMotty
+	}
+}
+
 func (state *State) settingsSFTPWindowOrderLabel(order sftpWindowOrder) string {
 	if order == sftpRemoteLeft {
 		return state.messages.Tools.FilesWindowRemoteLeft
@@ -450,7 +514,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
-				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
@@ -465,7 +529,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
 				func() { state.save() }, nil)
 			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
-				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
 			mb := state.filePreviewMB
 			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
 				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
@@ -487,7 +551,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				var actions []components.ButtonAction
 				if customEditorChoice() {
 					actions = append(actions, components.ButtonAction{
-						ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonOutline,
+						ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonDefault,
 					})
 				}
 				if path != "" {
@@ -506,6 +570,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
 		})
 	})
 }
@@ -694,6 +759,11 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
+	state.sftpLocalDoubleClick = ""
+	switch saved.SFTPLocalDoubleClick {
+	case localDoubleClickSystem, localDoubleClickUpload:
+		state.sftpLocalDoubleClick = saved.SFTPLocalDoubleClick
+	}
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff

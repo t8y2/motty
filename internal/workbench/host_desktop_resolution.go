@@ -226,7 +226,7 @@ func (state *State) declareDesktopResolutionDialog() {
 	})
 	box.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitDesktopResolutionCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitDesktopResolutionSubmit, Label: m.ResolutionApply, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitDesktopResolutionSubmit, Label: m.ResolutionApply, Variant: components.ButtonPrimary},
 		)
 	})
 }

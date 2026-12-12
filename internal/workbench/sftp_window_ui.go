@@ -350,8 +350,8 @@ func (w *sftpWindow) declareConfirmations() {
 			InitialFocusID: hitSFTPWindowCloseCancel, NoClose: true,
 		})
 		dialog.Footer(func() {
-			w.owner.dialogActionFooter(components.ButtonAction{ID: hitSFTPWindowCloseCancel, Label: m.Cancel, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSFTPWindowCloseConfirm, Label: m.SFTPWindow.CloseTransfers, Variant: components.ButtonDestructive},
+			w.owner.dialogActionFooter(components.ButtonAction{ID: hitSFTPWindowCloseCancel, Label: m.Cancel, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSFTPWindowCloseConfirm, Label: m.SFTPWindow.CloseTransfers, Variant: components.ButtonDanger},
 			)
 		})
 	}
@@ -367,8 +367,8 @@ func (w *sftpWindow) declareConfirmations() {
 				InitialFocusID: hitSFTPWindowExternalKeep, NoClose: true,
 			})
 			dialog.Footer(func() {
-				w.owner.dialogActionFooter(components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: m.Cancel, Variant: components.ButtonOutline},
-					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDestructive},
+				w.owner.dialogActionFooter(components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: m.Cancel, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger},
 				)
 			})
 		}
@@ -545,6 +545,9 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 			label = m.SFTPLoading
 		}
 		canvas.LabelCenter(label, listBounds, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Color: theme.MutedForeground})
+	}
+	if w.marquee.folder == folder {
+		w.marquee.paintBand(canvas, listBounds, w.owner.pal.accent)
 	}
 }
 

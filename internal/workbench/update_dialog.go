@@ -224,7 +224,7 @@ func (state *State) declareUpdateDialog() {
 	})
 	dialog.Footer(func() {
 		state.declareUpdateSourceFooter()
-		state.dialogActionFooter(components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonOutline},
+		state.dialogActionFooter(components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitUpdateLater, Label: m.UpdateLater, Variant: components.ButtonSecondary},
 			primary,
 		)

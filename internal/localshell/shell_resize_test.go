@@ -31,6 +31,32 @@ func resizeTestShell(b backend) *Shell {
 	}
 }
 
+func TestShellWakesWhenRejectedInputCanBeRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shell := resizeTestShell(backend{io: resizeTestIO{}})
+		wakes := 0
+		shell.notify = func() { wakes++ }
+		for range cap(shell.input) {
+			if !shell.Write([]byte("x")) {
+				t.Fatal("could not fill shell input")
+			}
+		}
+		if shell.Write([]byte("\x1b[O")) || wakes != 0 {
+			t.Fatal("the full queue should reject input without waking")
+		}
+		go shell.writeLoop()
+		defer close(shell.input)
+		synctest.Wait()
+		if wakes != 1 || !shell.Write([]byte("\x1b[O")) {
+			t.Fatalf("queue freed space with %d wake(s)", wakes)
+		}
+		synctest.Wait()
+		if wakes != 1 {
+			t.Fatalf("ordinary input caused another wake: %d", wakes)
+		}
+	})
+}
+
 func TestContinuousResizeKeepsUpdatingTheProgram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var sizes []termsize.Size

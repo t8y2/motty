@@ -45,6 +45,7 @@ type sftpWindow struct {
 	notices                     fileNotices
 	ui                          sftpWindowUI
 	drag                        sftpWindowDrag
+	marquee                     sftpMarquee
 	deferredListings            [2]func()
 	externalConflict            uint32
 	ownsConnection              bool
@@ -656,6 +657,10 @@ func (w *sftpWindow) navigate(local bool, location string) {
 }
 
 func (w *sftpWindow) openEntry(local bool, index int) {
+	w.activateEntry(local, index, false)
+}
+
+func (w *sftpWindow) activateEntry(local bool, index int, doubleClick bool) {
 	if w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || w.browse.pending != nil || local && w.pendingLocal != "" || !local && (!w.connected() || w.view.busy) {
 		return
 	}
@@ -670,6 +675,9 @@ func (w *sftpWindow) openEntry(local bool, index int) {
 	w.activeLocal, w.view.local = local, local
 	folder.selectRow(index, 0)
 	w.selectionChanged(local)
+	if local && doubleClick && w.owner.doubleClickLocalFile(w.view, entry) {
+		return
+	}
 	if entry.IsDir() {
 		location := path.Join(folder.path, entry.Name)
 		if local {
@@ -696,7 +704,7 @@ func (w *sftpWindow) queueSelection(local bool) {
 }
 
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
+	if !w.connected() || w.view.worker == nil || w.view.busy && !fromLocal || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
 		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
 		return
 	}

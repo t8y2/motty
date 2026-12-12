@@ -543,7 +543,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 		page.lineFor(hitAppLockToggle, m.Protection, description, aiSwitchWidth, func() {
 			page.switchSlot(hitAppLockToggle, enabled, busy, m.Protection)
 		})
-		page.actionRow(m.ChangePassword, "", busy || !enabled, components.ButtonAction{ID: hitAppLockChange, Label: m.ChangeAction, Variant: components.ButtonOutline})
+		page.actionRow(m.ChangePassword, "", busy || !enabled, components.ButtonAction{ID: hitAppLockChange, Label: m.ChangeAction, Variant: components.ButtonDefault})
 		description = m.SystemDisabled
 		if state.appProtection.record.SystemID != "" {
 			description = m.SystemDescription

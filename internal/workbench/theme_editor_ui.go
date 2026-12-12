@@ -75,13 +75,13 @@ func (state *State) declareThemeEditor() {
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{{ID: hitThemeClose, Label: state.messages.Cancel, Variant: components.ButtonSecondary}}
 		if !e.deleting {
-			actions = append(actions, components.ButtonAction{ID: hitThemeSave, Label: state.messages.Themes.Save, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitThemeSave, Label: state.messages.Themes.Save, Variant: components.ButtonDefault})
 		}
 		label := state.messages.Themes.SaveApply
-		variant := components.ButtonDefault
+		variant := components.ButtonPrimary
 		if e.deleting {
 			label = state.messages.Themes.Delete
-			variant = components.ButtonDestructive
+			variant = components.ButtonDanger
 		}
 		actions = append(actions, components.ButtonAction{ID: hitThemeApply, Label: label, Variant: variant})
 		state.dialogActionFooter(actions...)

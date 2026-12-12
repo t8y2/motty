@@ -18,6 +18,7 @@ import (
 	"motty/internal/ai/cli"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/probe"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
@@ -134,8 +135,8 @@ type aiSettings struct {
 	mcpPort    int
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
-	// defaultProvider and defaultModel are the model new questions go to.
-	defaultProvider, defaultModel string
+	// defaultProvider is the preferred provider for new conversations.
+	defaultProvider string
 }
 
 func defaultAISettings() aiSettings {
@@ -217,12 +218,13 @@ type aiState struct {
 	// rename is the conversation-rename dialog's state.
 	rename aiRenameDialog
 
-	store      *store.Store
-	storeErr   error
-	storeTried bool
-	settings   aiSettings
-	providers  []store.Provider
-	models     []store.Model
+	store          *store.Store
+	storeErr       error
+	storeTried     bool
+	settings       aiSettings
+	providerModels map[string]string
+	providers      []store.Provider
+	models         []store.Model
 	// modelProvider and modelName are the model this conversation asks. They
 	// follow the settings' default until the user picks one in the workspace;
 	// the pick is never stored, so the workspace never changes the settings.
@@ -421,13 +423,15 @@ func (state *State) reloadAISettings() {
 	// assistant or the MCP servers do.
 	read(aiMCPClientSetting, func(v string) { ai.cfg.mcpClient = aiMCPClientFromKey(v) })
 	read(aiAgentClientSetting, func(v string) { ai.cfg.agentClient = aiMCPClientFromKey(v) })
-	if provider, model, ok, err := ai.store.DefaultModel(); err != nil {
+	provider, selections, err := ai.store.ModelSelections()
+	if err != nil {
 		failed = true
-	} else if ok {
-		settings.defaultProvider, settings.defaultModel = provider, model
+	} else {
+		settings.defaultProvider = provider
 	}
 	if !failed {
 		ai.settings = settings
+		ai.providerModels = selections
 		// The next question follows a reduced limit. A running request keeps
 		// the references and backend bindings captured when it started.
 		ai.extras = state.aiExtraTargets()
@@ -437,10 +441,6 @@ func (state *State) reloadAISettings() {
 	// Model reasoning settings can change in another window while this panel stays open.
 	if models, err := ai.store.Models(); err == nil {
 		ai.models = models
-		// The set can shrink under a page the user left open: the same clamp
-		// every write from this window makes, or the page would show nothing
-		// and, with too few models for a pager, offer no way back.
-		state.aiClampModelPage()
 	}
 	state.aiSyncModel()
 }
@@ -481,7 +481,8 @@ func (state *State) aiAdoptKeys() {
 // aiKeyedProvider returns provider with its API key and proxy password in
 // memory. When a secret is in a vault that is locked it asks for the master
 // password, runs retry once it has been given, and reports false: nothing may be
-// sent without the credentials.
+// sent without the credentials. With no retry callback it uses only secrets
+// already available without unlocking the vault or opening the system key store.
 func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (store.Provider, bool) {
 	if store.IsCLIKind(provider.Kind) {
 		provider.APIKey, provider.HasKey = "", false
@@ -495,26 +496,34 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 	}
 	opened := state.secrets.vault
 	if opened == nil {
-		return provider, true
+		return provider, retry != nil
 	}
 	if opened.NeedsConversion() {
-		state.openVaultUnlock(nil, func() {
-			state.reloadAI()
-			retry()
-		})
+		if retry != nil {
+			state.openVaultUnlock(nil, func() {
+				state.reloadAI()
+				retry()
+			})
+		}
 		return provider, false
 	}
+	getSecret := opened.Get
+	if retry == nil {
+		getSecret = opened.GetIfKeyLoaded
+	}
 	if needKey {
-		if key, found, err := opened.Get(aiKeySecretName(provider.ID)); err == nil && found {
+		if key, found, err := getSecret(aiKeySecretName(provider.ID)); err == nil && found {
 			provider.APIKey = key
 		}
 	}
 	if needProxyPassword {
-		if password, found, err := opened.Get(aiProxyPasswordSecretName(provider.ID)); err == nil && found {
+		if password, found, err := getSecret(aiProxyPasswordSecretName(provider.ID)); err == nil && found {
 			provider.ProxyPassword = password
 		}
 	}
-	return provider, true
+	available := (!needKey || provider.APIKey != "") &&
+		(!needProxyPassword || provider.ProxyPassword != "")
+	return provider, retry != nil || available
 }
 
 // aiModel is the provider and model requests go to, or why there is none. It is
@@ -543,38 +552,57 @@ func (state *State) aiModelAvailable(providerID, model string) bool {
 	if providerID == "" || model == "" {
 		return false
 	}
-	enabledProvider := false
-	for _, provider := range state.ai.providers {
-		if provider.ID == providerID {
-			enabledProvider = provider.Enabled
-			break
-		}
-	}
-	if !enabledProvider {
+	provider, ok := state.aiProviderByID(providerID)
+	if !ok || !provider.Enabled {
 		return false
+	}
+	if model == state.aiProviderModel(provider) {
+		return true
 	}
 	for _, entry := range state.ai.models {
 		if entry.ProviderID == providerID && entry.Name == model {
-			return entry.Enabled || state.aiIsDefault(providerID, model)
+			return entry.Enabled
 		}
 	}
-	return state.aiIsDefault(providerID, model)
+	return false
 }
 
-// aiFirstEnabledModel is the first switched-on model of a switched-on provider,
-// in the store's order, for a window whose default model is gone.
-func (state *State) aiFirstEnabledModel() (providerID, model string, ok bool) {
+// aiProviderModel resolves the model marked as in use on one provider's list.
+func (state *State) aiProviderModel(provider store.Provider) string {
+	if selection := state.ai.providerModels[provider.ID]; selection != "" {
+		return selection
+	}
+	if store.IsCLIKind(provider.Kind) {
+		return "default"
+	}
+	for _, entry := range state.ai.models {
+		if entry.ProviderID == provider.ID && entry.Enabled && probe.IsChatOrReasoningModel(entry.Name) {
+			return entry.Name
+		}
+	}
+	return ""
+}
+
+// aiDefaultModel resolves the provider and model used without a conversation override.
+func (state *State) aiDefaultModel() (providerID, model string) {
+	cliFallback := false
 	for _, provider := range state.ai.providers {
 		if !provider.Enabled {
 			continue
 		}
-		for _, entry := range state.ai.models {
-			if entry.ProviderID == provider.ID && entry.Enabled {
-				return entry.ProviderID, entry.Name, true
-			}
+		selected := state.aiProviderModel(provider)
+		if selected == "" {
+			continue
+		}
+		if provider.ID == state.ai.settings.defaultProvider {
+			return provider.ID, selected
+		}
+		cli := store.IsCLIKind(provider.Kind)
+		if providerID == "" || (cli && !cliFallback) {
+			providerID, model, cliFallback = provider.ID, selected, cli
 		}
 	}
-	return "", "", false
+	return providerID, model
 }
 
 // aiSyncModel aligns the conversation's model with the settings. A pick the
@@ -587,15 +615,7 @@ func (state *State) aiSyncModel() {
 		return
 	}
 	ai.modelPinned = false
-	if state.aiModelAvailable(ai.settings.defaultProvider, ai.settings.defaultModel) {
-		ai.modelProvider, ai.modelName = ai.settings.defaultProvider, ai.settings.defaultModel
-		return
-	}
-	if providerID, model, ok := state.aiFirstEnabledModel(); ok {
-		ai.modelProvider, ai.modelName = providerID, model
-		return
-	}
-	ai.modelProvider, ai.modelName = "", ""
+	ai.modelProvider, ai.modelName = state.aiDefaultModel()
 }
 
 var errNoAIModel = errors.New("no model is set up")
@@ -666,15 +686,14 @@ func (state *State) aiApplyScope() {
 	}
 }
 
-// aiApprover is called from the agent's goroutine. It shows the question in the
-// panel and waits for the user.
+// aiApprover is called from the agent's goroutine. When the assistant sidebar
+// is open it shows the question there; when the sidebar is closed it leaves the
+// sidebar alone so the workbench can show a compact floating approval card in
+// the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		s.ai.approvals = append(s.ai.approvals, approval)
-		// Opening the panel through its own path also reconciles with an open
-		// monitor: a narrow window shows one panel, not two stacked drawers.
-		s.setAIPanelOpen(true)
 		s.markToolWaiting()
 	}) {
 		return false, "", errAIClosed
@@ -721,6 +740,9 @@ func (state *State) aiAnswerApproval(approved bool) {
 	if approval.escalation {
 		ai.approvals = slices.Delete(ai.approvals, 0, 1)
 		ai.confirm = text.Editor{}
+		if len(ai.approvals) == 0 && !state.aiPanelVisible() && state.terminalPage() {
+			state.ai.panel.focusBack = true
+		}
 		if approved {
 			state.aiApproveEscalation()
 		} else {
@@ -730,6 +752,9 @@ func (state *State) aiAnswerApproval(approved bool) {
 	}
 	ai.approvals = ai.approvals[1:]
 	ai.confirm = text.Editor{}
+	if len(ai.approvals) == 0 && !state.aiPanelVisible() && state.terminalPage() {
+		state.ai.panel.focusBack = true
+	}
 	for index := range ai.items {
 		if ai.items[index].kind == aiTool && ai.items[index].status == aiToolWaiting {
 			ai.items[index].status = aiToolRunning

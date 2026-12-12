@@ -600,6 +600,9 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		// The places menu is a page menu; the page owns its pointer.
 		return gfx.EventResult{}
 	}
+	if result, handled := w.marqueePointer(event); handled {
+		return result
+	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
 		for side, id := range sftpWindowPathEdit {
 			if event.Target == id {
@@ -705,7 +708,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if event.DoubleClick() {
-		w.openEntry(local, index)
+		w.activateEntry(local, index, true)
 		return handled
 	}
 	if !folder.rows[index].selected || event.Modifiers != 0 {

@@ -188,13 +188,13 @@ func (state *State) declareRuleManager() {
 	})
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{
-			{ID: hitRuleManagerDelete, Label: m.DeleteSelected, Variant: components.ButtonDestructiveOutline, Disabled: len(manager.selected) == 0},
+			{ID: hitRuleManagerDelete, Label: m.DeleteSelected, Variant: components.ButtonDanger, Outline: true, Disabled: len(manager.selected) == 0},
 		}
 		if highlights {
-			actions = append(actions, components.ButtonAction{ID: hitRuleManagerImport, Label: state.messages.Tools.HighlightImport, Variant: components.ButtonOutline, Disabled: full})
+			actions = append(actions, components.ButtonAction{ID: hitRuleManagerImport, Label: state.messages.Tools.HighlightImport, Variant: components.ButtonDefault, Disabled: full})
 		}
 		actions = append(actions,
-			components.ButtonAction{ID: hitRuleManagerAdd, Label: add, Variant: components.ButtonOutline, Disabled: full},
+			components.ButtonAction{ID: hitRuleManagerAdd, Label: add, Variant: components.ButtonDefault, Disabled: full},
 			components.ButtonAction{ID: hitRuleManagerClose, Label: m.Close, Variant: components.ButtonSecondary})
 		state.dialogActionFooter(actions...)
 	})

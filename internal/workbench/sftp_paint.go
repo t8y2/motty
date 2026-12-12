@@ -616,6 +616,9 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 		}
 		state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
 	}
+	if view.marquee.folder == folder {
+		view.marquee.paintBand(canvas, body, pal.accent)
+	}
 }
 
 // afterSFTPListChoice reports a choice the List delivered: the count, and the
@@ -1020,7 +1023,7 @@ func (state *State) declareSFTPEditor() {
 				if reload.Clicked() && !view.busy {
 					state.reloadSFTPEditor(view)
 				}
-				save := ui.Button(messages.SFTPEditSave).Small().Disabled(view.busy || !dirty)
+				save := ui.Button(messages.SFTPEditSave).Primary().Small().Disabled(view.busy || !dirty)
 				if save.Clicked() && !view.busy {
 					state.saveSFTPEditor(view)
 				}
@@ -1094,7 +1097,7 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 	submitLabel := ""
 	cancelLabel := messages.Cancel
 	initialFocus := hitSFTPDialogField
-	submitVariant := components.ButtonDefault
+	submitVariant := components.ButtonPrimary
 	switch view.dialog {
 	case sftpDialogBrowseCreateDirectory:
 		m := messages.SFTPWindow
@@ -1141,13 +1144,13 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 		}
 		submitLabel = messages.SFTPDeleteConfirm
 		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDestructive
+		submitVariant = components.ButtonDanger
 	case sftpDialogDeleteForce:
 		title = messages.SFTPDeleteForceTitle
 		description = messages.SFTPDeleteForceDescription
 		submitLabel = messages.SFTPDeleteForceConfirm
 		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDestructive
+		submitVariant = components.ButtonDanger
 	case sftpDialogChmod:
 		title = messages.SFTPPermissionsTitle
 		description = messages.SFTPPermissionsDescription
@@ -1162,6 +1165,10 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 		title = messages.Tools.LinkTitle
 		fieldLabel = messages.Tools.LinkName
 		submitLabel = messages.Tools.LinkCreate
+		if view.linkSourcePath != "" {
+			title, description = messages.Tools.LinkSaveAs, messages.Tools.LinkSaveAsDescription
+			submitLabel = messages.FileWindow.Save
+		}
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
 		if view.extractIntoCurrent {
@@ -1187,13 +1194,13 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 		description = messages.SFTPEditDiscardDescription
 		submitLabel = messages.SFTPEditDiscardConfirm
 		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDestructive
+		submitVariant = components.ButtonDanger
 	case sftpDialogReloadEdit:
 		title = messages.SFTPEditReloadTitle
 		description = messages.SFTPEditReloadDescription
 		submitLabel = messages.SFTPEditReloadConfirm
 		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDestructive
+		submitVariant = components.ButtonDanger
 	case sftpDialogRemoteChanged:
 		title = messages.SFTPEditConflictTitle
 		description = messages.SFTPEditConflictDescription
@@ -1264,8 +1271,8 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 func (state *State) declareSFTPDialogFooter(view *sftpView) {
 	if view.dialog == sftpDialogDownloadConflict {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPDialogCancel, Label: view.dialogCancelLabel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSFTPDialogReplace, Label: state.messages.SFTPDownloadReplace, Variant: components.ButtonDestructive},
-			components.ButtonAction{ID: hitSFTPDialogSubmit, Label: view.dialogSubmitLabel, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitSFTPDialogReplace, Label: state.messages.SFTPDownloadReplace, Variant: components.ButtonDanger},
+			components.ButtonAction{ID: hitSFTPDialogSubmit, Label: view.dialogSubmitLabel, Variant: components.ButtonPrimary},
 		)
 		return
 	}

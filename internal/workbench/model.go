@@ -317,6 +317,8 @@ func (host *Host) finish() {
 // presentation state: conn owns the network, term holds the screen and the
 // shell, the other fields are what the window last read from the connection.
 type Session struct {
+	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
+	mcpOwner         string
 	remoteLogs       *remoteLogView
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session

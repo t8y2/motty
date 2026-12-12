@@ -271,6 +271,7 @@ type sftpView struct {
 	editorResults         chan editorResult
 	cancelExtract         context.CancelFunc
 	dialogEntry           sftpclient.Entry
+	linkSourcePath        string
 	dialogEntries         []sftpclient.Entry
 	chmodRecursive        bool
 	extractIntoCurrent    bool
@@ -296,6 +297,7 @@ type sftpView struct {
 	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
+	marquee               sftpMarquee
 	deferredPanelListings [2]func()
 	transfers             []sftpclient.TransferSnapshot
 	refreshAfterTransfers bool
@@ -543,11 +545,17 @@ func (view *sftpView) resetSharedFiles() {
 // filesPanelShown reports whether the file panel is open in the active
 // workspace.
 func (state *State) filesPanelShown() bool {
+	return state.filesPanelShownFor(state.deck.ActiveWorkspace())
+}
+
+// filesPanelShownFor reports whether workspace has the file panel open, either
+// as an independent docked panel or hosted inside the unified side drawer.
+func (state *State) filesPanelShownFor(workspace layoutcore.WorkspaceID) bool {
 	if state.sideDrawer.enabled && !state.terminalOnly {
-		return state.sideDrawerHostingFor(state.deck.ActiveWorkspace(), drawerTabFiles)
+		return state.sideDrawerHostingFor(workspace, drawerTabFiles)
 	}
-	context, _ := state.deck.Context(state.deck.ActiveWorkspace())
-	return context.Open && context.Kind == layoutcore.ContextSFTP
+	context, ok := state.deck.Context(workspace)
+	return ok && context.Open && context.Kind == layoutcore.ContextSFTP
 }
 
 // showFilesPanel opens the file panel and its view. It does nothing when the
@@ -2273,6 +2281,7 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 	}
 	view.ownership.reset()
 	view.dialog = sftpDialogNone
+	view.linkSourcePath = ""
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
@@ -3614,6 +3623,16 @@ func (state *State) pumpSFTP(session *Session) {
 					view.detached.refreshDirectoryTreeNode(false, view.path)
 					view.detached.refreshDirectoryTreeNode(false, targetDir)
 				}
+			case sftpclient.OperationReadLink:
+				state.showSFTPSaveLinkAs(view, result)
+			case sftpclient.OperationSaveLinkAs:
+				view.forgetListings()
+				view.status = fmt.Sprintf(state.messages.Tools.LinkCreatedFmt, view.displayFilename(path.Base(result.Path)), view.displayFilename(result.Destination))
+				if path.Dir(result.Path) == view.path {
+					view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Path)}
+					view.refreshStatus = view.status
+					state.listSFTP(view, view.path)
+				}
 			case sftpclient.OperationSymlink:
 				view.forgetListings()
 				view.refreshStatus = fmt.Sprintf(state.messages.Tools.LinkCreatedFmt, path.Base(result.Path), result.Destination)
@@ -4082,7 +4101,9 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	view.cancelPanelDrag()
 	folder.selectRow(index, 0)
 	if view.local {
-		state.openLocalSelected(view)
+		if !state.doubleClickLocalFile(view, folder.rows[index].entry) {
+			state.openLocalSelected(view)
+		}
 	} else {
 		state.openSelectedSFTP(view)
 	}

@@ -16,6 +16,7 @@ type DTO struct {
 
 // NodeDTO stores one canonical persistence node.
 type NodeDTO struct {
+	InTab   bool      `json:"in_tab,omitempty"`
 	ID      NodeID    `json:"id"`
 	Kind    Kind      `json:"kind"`
 	Session SessionID `json:"session,omitempty"`
@@ -53,7 +54,7 @@ func (layout *Layout) DTO() DTO {
 		entry := layout.mustSlot(id)
 		node := NodeDTO{
 			ID: NodeID(index + 1), Kind: entry.kind, Session: entry.session,
-			Axis: entry.axis, Ratio: entry.ratio,
+			Axis: entry.axis, Ratio: entry.ratio, InTab: entry.inTab,
 		}
 		if entry.kind == KindSplit {
 			node.First = canonical[entry.first.index()]
@@ -79,7 +80,7 @@ func Restore(dto DTO) (Layout, error) {
 		ids[node.ID] = runtimeID
 		layout.slots[index+1] = slot{
 			generation: 1, kind: node.Kind, session: node.Session,
-			axis: node.Axis, ratio: node.Ratio,
+			axis: node.Axis, ratio: node.Ratio, inTab: node.InTab,
 		}
 		if node.Kind == KindLeaf {
 			layout.sessions++
@@ -123,7 +124,7 @@ func (dto DTO) Validate() error {
 		}
 		switch node.Kind {
 		case KindLeaf:
-			if node.Session == 0 || node.Axis != 0 || node.Ratio != 0 || node.First != 0 || node.Second != 0 {
+			if node.InTab || node.Session == 0 || node.Axis != 0 || node.Ratio != 0 || node.First != 0 || node.Second != 0 {
 				return fmt.Errorf("%w: malformed leaf %d", ErrInvalidLayout, node.ID)
 			}
 			if _, exists := sessions[node.Session]; exists {
@@ -136,6 +137,13 @@ func (dto DTO) Validate() error {
 			}
 			if int(node.First) > len(dto.Nodes) || int(node.Second) > len(dto.Nodes) {
 				return fmt.Errorf("%w: split %d child out of range", ErrInvalidLayout, node.ID)
+			}
+			if node.InTab {
+				for _, child := range []NodeID{node.First, node.Second} {
+					if n := dto.Nodes[child-1]; n.Kind == KindSplit && !n.InTab {
+						return fmt.Errorf("%w: tab boundary within split %d", ErrInvalidLayout, node.ID)
+					}
+				}
 			}
 			parents[node.First]++
 			parents[node.Second]++

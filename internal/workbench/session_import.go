@@ -532,7 +532,7 @@ func (state *State) declareSessionImportPreview() {
 		if ui.Button(m.ImportConnectionsOnly).Secondary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickSessionImportPreview(hitImportConnectionsOnly) })
 		}
-		if !state.sessionImport.connectionsOnly && ui.Button(saveLabel).Shrink(0).Clicked() {
+		if !state.sessionImport.connectionsOnly && ui.Button(saveLabel).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickSessionImportPreview(hitImportSavePasswords) })
 		}
 	})
