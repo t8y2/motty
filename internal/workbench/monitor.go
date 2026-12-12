@@ -66,9 +66,11 @@ func (state *State) syncMonitorTarget() {
 	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
 		state.closeRemoteProcessDetails()
 	}
+	state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.ensureMonitor(state.contextSession())
 	}
+	state.syncSideDrawerSession()
 }
 
 type monitorDiskText struct {
@@ -210,6 +212,9 @@ type monitorView struct {
 // Panel width is workspace state. Narrow windows use a drawer without
 // overwriting the preferred desktop width.
 func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return state.sideDrawerHostingFor(workspace, drawerTabMonitor)
+	}
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
@@ -297,6 +302,10 @@ func (state *State) ensureMonitor(session *Session) {
 }
 
 func (state *State) showMonitor() {
+	if state.sideDrawerActive() {
+		state.openSideDrawer(drawerTabMonitor)
+		return
+	}
 	session := state.contextSession()
 	if session == nil {
 		return
@@ -320,6 +329,10 @@ func (state *State) showMonitor() {
 }
 
 func (state *State) closeMonitor() {
+	if state.sideDrawerHosting(drawerTabMonitor) {
+		state.closeSideDrawer()
+		return
+	}
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false

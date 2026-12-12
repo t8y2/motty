@@ -50,6 +50,10 @@ func (state *State) clickRemoteStats(id gfx.ID) bool {
 	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || !state.monitorOffered(session) {
 		return true
 	}
+	if state.sideDrawerActive() {
+		state.toggleSideDrawerTab(drawerTabMonitor)
+		return true
+	}
 	if session.stats == nil || session.stats.worker == nil && session.stats.state >= remoteStatsUnsupported {
 		state.stopRemoteStats(session)
 		state.showMonitor()

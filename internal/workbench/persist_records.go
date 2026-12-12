@@ -345,6 +345,11 @@ var syncedSettings = map[string]bool{
 	"command_inline_suggest_off":  true,
 	"command_accept_hint_off":     true,
 	"command_tab_cycle":           true,
+	"side_drawer_enabled":         true,
+	"side_drawer_auto_open":       true,
+	"side_drawer_local_auto_open": true,
+	"side_drawer_default_tab":     true,
+	"side_drawer_tabs":            true,
 }
 
 // stateVersionFields are written back as this build's own on every load.

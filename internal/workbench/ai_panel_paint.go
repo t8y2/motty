@@ -533,6 +533,9 @@ const (
 // it, the open chip menus. The page names them, so pointer, key, wheel and text
 // routing go through the page rather than a page of the panel's own.
 func (state *State) declareAIPanel() {
+	if state.sideDrawerActive() {
+		return
+	}
 	panel := &state.ai.panel
 	if !state.aiPanelVisible() || panel.declared {
 		return
@@ -658,7 +661,9 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 		// one request once, so later frames leave the focus the user chose alone.
 		canvas.RequestFocus(hitAIInput)
 	case aiPanelDocked:
-		state.paintPanelOuterEdge(canvas, sidePanelAssistant, state.ai.panel.rect)
+		if !state.sideDrawerHosting(drawerTabAssistant) {
+			state.paintPanelOuterEdge(canvas, sidePanelAssistant, state.ai.panel.rect)
+		}
 		state.paintAIDrop(canvas)
 	default:
 		state.paintAIDrop(canvas)
@@ -783,7 +788,9 @@ func (state *State) declareAIPanelBody() {
 			ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
 			panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 			panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
-			panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
+			if !state.sideDrawerHosting(drawerTabAssistant) {
+				panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
+			}
 		})
 		// The way to get a model; once there is one, the message box names it.
 		if s.showSetup {

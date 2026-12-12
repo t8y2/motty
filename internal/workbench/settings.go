@@ -715,6 +715,18 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSidebarSettingsOpen:
 		state.openSidebarSettings()
 		return true
+	case hitSideDrawerSettingsOpen:
+		state.openSideDrawerSettings()
+		return true
+	case hitSettingsSideDrawerEnabled:
+		state.setSideDrawerEnabled(!state.sideDrawer.enabled)
+		return true
+	case hitSettingsSideDrawerAutoOpen:
+		state.sideDrawer.autoOpenRemote = !state.sideDrawer.autoOpenRemote
+		changed = true
+	case hitSettingsSideDrawerLocalAutoOpen:
+		state.sideDrawer.autoOpenLocal = !state.sideDrawer.autoOpenLocal
+		changed = true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
 	case hitSettingsNumberDuplicateTabs:

@@ -114,6 +114,7 @@ var EnglishMessages = Messages{
 	RemoteLogs:     remoteLogsEnglish,
 	Mux:            muxEnglish,
 	HostsPanel:     hostsPanelEnglish,
+	SideDrawer:     sideDrawerEnglish,
 	ActionFeedback: englishActionFeedback,
 	Monitor:        englishMonitor,
 	Dashboard:      englishDashboard,

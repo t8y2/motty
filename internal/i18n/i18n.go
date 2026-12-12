@@ -71,6 +71,7 @@ type Messages struct {
 	RemoteLogs     RemoteLogMessages
 	Mux            MuxMessages
 	HostsPanel     HostsPanelMessages
+	SideDrawer     SideDrawerMessages
 	ActionFeedback ActionFeedbackMessages
 	Monitor        MonitorMessages
 	Dashboard      DashboardMessages

@@ -332,6 +332,14 @@ type savedState struct {
 	// CommandsRows is how many chip rows the bottom bar was dragged to; below
 	// two is the single strip.
 	CommandsRows int `json:"commands_rows,omitempty"`
+
+	// Unified terminal side drawer settings and width.
+	SideDrawerEnabled       bool                `json:"side_drawer_enabled,omitempty"`
+	SideDrawerAutoOpen      bool                `json:"side_drawer_auto_open,omitempty"`
+	SideDrawerLocalAutoOpen bool                `json:"side_drawer_local_auto_open,omitempty"`
+	SideDrawerDefaultTab    string              `json:"side_drawer_default_tab,omitempty"`
+	SideDrawerTabs          []sideDrawerTabPref `json:"side_drawer_tabs,omitempty"`
+	SideDrawerWidth         float32             `json:"side_drawer_width,omitempty"`
 }
 
 type savedOutboundProxy struct {
@@ -856,6 +864,16 @@ func (state *State) snapshot() savedState {
 	saved.CommandsSort = state.commands.sort.String()
 	saved.CommandsWidth = state.commands.width
 	saved.CommandsRows = state.commands.rows
+	saved.SideDrawerEnabled = state.sideDrawer.enabled
+	saved.SideDrawerAutoOpen = state.sideDrawer.autoOpenRemote
+	saved.SideDrawerLocalAutoOpen = state.sideDrawer.autoOpenLocal
+	if state.sideDrawer.defaultTab != drawerTabMonitor {
+		saved.SideDrawerDefaultTab = state.sideDrawer.defaultTab.key()
+	}
+	if len(state.sideDrawer.tabs) > 0 {
+		saved.SideDrawerTabs = slices.Clone(state.sideDrawer.tabs)
+	}
+	saved.SideDrawerWidth = state.sideDrawer.width
 	for key, hidden := range state.commands.hiddenGroups {
 		if hidden {
 			saved.CommandsHiddenGroups = append(saved.CommandsHiddenGroups, key)
@@ -1378,6 +1396,11 @@ func (state *State) restoreLocal(saved savedState) {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
 	state.restorePanelDocks(saved.PanelDocks)
+	if saved.SideDrawerWidth >= sideDrawerMinWidth && saved.SideDrawerWidth <= sideDrawerMaxWidth {
+		state.sideDrawer.width = saved.SideDrawerWidth
+	} else if saved.SideDrawerWidth == 0 {
+		state.sideDrawer.width = 0
+	}
 	state.mux.open = saved.MuxPanelOpen
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
@@ -1484,6 +1507,15 @@ func (state *State) restoreShared(saved savedState) {
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
 		state.tabTitleMode = tabTitleTerminal
+	}
+	prevSideDrawerEnabled := state.sideDrawer.enabled
+	state.sideDrawer.enabled = saved.SideDrawerEnabled
+	state.sideDrawer.autoOpenRemote = saved.SideDrawerAutoOpen
+	state.sideDrawer.autoOpenLocal = saved.SideDrawerLocalAutoOpen
+	state.sideDrawer.defaultTab = normalizeSideDrawerTab(saved.SideDrawerDefaultTab)
+	state.sideDrawer.tabs = normalizeSideDrawerTabs(saved.SideDrawerTabs)
+	if state.sideDrawer.enabled != prevSideDrawerEnabled {
+		state.reconcileSideDrawerMode(prevSideDrawerEnabled)
 	}
 	switch state.tabTitleMode {
 	case tabTitleConnection, tabTitleTerminal, tabTitleDirectory:

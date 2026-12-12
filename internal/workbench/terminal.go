@@ -3092,6 +3092,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalSidebarSettings {
 		return state.sidebarSettingsScroll(event)
 	}
+	if state.modal == modalSideDrawerSettings {
+		return state.sideDrawerSettingsScroll(event)
+	}
 	if state.modal == modalSFTPColumns {
 		return state.sftpColumnSettingsScroll(event)
 	}

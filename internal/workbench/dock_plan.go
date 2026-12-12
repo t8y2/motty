@@ -178,6 +178,7 @@ type savedPanelDocks struct {
 	Notes     savedPanelDock `json:"notes,omitzero"`
 	Assistant savedPanelDock `json:"assistant,omitzero"`
 	Mux       savedPanelDock `json:"mux,omitzero"`
+	Drawer    savedPanelDock `json:"drawer,omitzero"`
 }
 
 func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
@@ -192,6 +193,8 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 		return &docks.Notes
 	case sidePanelAssistant:
 		return &docks.Assistant
+	case sidePanelDrawer:
+		return &docks.Drawer
 	}
 	return &docks.Mux
 }
@@ -235,6 +238,7 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelNotes:     hitNoteSidebarDivider,
 	sidePanelAssistant: hitAIDivider,
 	sidePanelMux:       hitMuxDivider,
+	sidePanelDrawer:    hitSideDrawerDivider,
 }
 
 // dockPanelOfDivider is the panel whose divider the target is.
@@ -373,6 +377,12 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 			return -1
 		}
 		state.refreshWorkspaceViews()
+	case sidePanelDrawer:
+		width = fit(sideDrawerMinWidth, min(sideDrawerMaxWidth, max(room.Width*sideDrawerMaxShare, sideDrawerMinWidth)))
+		if width == state.sideDrawer.width {
+			return -1
+		}
+		state.sideDrawer.width = width
 	default:
 		return -1
 	}
@@ -387,6 +397,9 @@ func (state *State) panelExtent(panel sidePanel, size gfx.Size) float32 {
 	if !plan.docked(panel) && panel == sidePanelAssistant && state.aiPanelVisible() {
 		// The assistant's drawer has a divider of its own to size it by.
 		rect = state.ai.panel.rect
+	}
+	if !plan.docked(panel) && panel == sidePanelDrawer && state.sideDrawerOpen() {
+		rect = state.sideDrawer.rect
 	}
 	if state.panelEdge(panel) == components.DockBottom {
 		return rect.Height
@@ -633,7 +646,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
-var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes}
+var workspaceDockOrder = [...]sidePanel{sidePanelDrawer, sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes}
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
 // rail of the window frame stands. The frame takes the panel's own workspace
@@ -694,6 +707,17 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 	// needs only the span the dock asks for.
 	fits := func(panel sidePanel, wide bool) bool {
 		return wide || state.panelEdge(panel) == components.DockBottom
+	}
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		if state.sideDrawerOpenFor(workspace) && fits(sidePanelDrawer, size.Width >= contextDrawerAt) {
+			spec := state.dockSpec(sidePanelDrawer, state.sideDrawerPreferredWidth(bounds.Width), bounds)
+			spec.Rank = 1
+			if spec.Edge != components.DockBottom {
+				spec.Min = sideDrawerMinWidth
+			}
+			level.add(sidePanelDrawer, spec)
+		}
+		return level.solve(bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	}
 	if assistant && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)

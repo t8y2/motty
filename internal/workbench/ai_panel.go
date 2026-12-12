@@ -512,12 +512,18 @@ type aiPanel struct {
 
 // The panel stays available on every page, independently of terminal tabs.
 func (state *State) aiPanelVisible() bool {
+	if state.sideDrawerActive() {
+		return state.ai.open && state.sideDrawerHosting(drawerTabAssistant)
+	}
 	return state.ai.open
 }
 
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	if state.sideDrawerActive() {
+		return state.sideDrawerHostingFor(workspace, drawerTabAssistant) && state.workspaceDockPlan(workspace, size).docked(sidePanelDrawer)
+	}
 	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
@@ -620,13 +626,26 @@ func (state *State) aiPanelSync() {
 
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
+	if state.sideDrawerActive() {
+		if open {
+			state.openSideDrawer(drawerTabAssistant)
+		} else if state.sideDrawerHosting(drawerTabAssistant) {
+			state.closeSideDrawer()
+		} else {
+			state.ai.open = false
+		}
+		return
+	}
 	ai := &state.ai
 	if ai.open == open {
+		if state.sideDrawer.enabled && !state.terminalOnly {
+			state.syncSideDrawerAssistantOpen(open)
+		}
 		return
 	}
 	if open {
 		id := state.deck.ActiveWorkspace()
-		if state.monitorShown(id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		if !state.sideDrawer.enabled && state.monitorShown(id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -649,6 +668,9 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.autoMenu = false
 		ai.panel.clearAITextSelection()
 	}
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		state.syncSideDrawerAssistantOpen(open)
+	}
 	state.aiPanelSync()
 }
 
@@ -660,6 +682,9 @@ func (state *State) setAIPanelOpen(open bool) {
 // drawer under the monitor's trapped one. Resize and a question the assistant
 // raises on its own call this.
 func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return
+	}
 	if !state.ai.open {
 		return
 	}
@@ -675,6 +700,10 @@ func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
 func (state *State) toggleAIPanel() {
 	if state.elevated {
 		return // no agent belongs in an administrator's shell
+	}
+	if state.sideDrawerActive() {
+		state.toggleSideDrawerTab(drawerTabAssistant)
+		return
 	}
 	if state.aiPanelVisible() {
 		state.setAIPanelOpen(false)

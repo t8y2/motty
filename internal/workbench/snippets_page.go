@@ -1089,6 +1089,8 @@ func (state *State) setActiveSection(section uint8) {
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
 	if returning {
+		state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
+		state.ensureContextSFTP()
 		state.refreshReturnedLocalFiles()
 	}
 	state.syncTerminalFocus()

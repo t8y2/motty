@@ -140,6 +140,12 @@ type commandsUI struct {
 	// shows a chip, both recorded so a wheel over the bar knows what it moves.
 	bar       gfx.Rect
 	maxOffset float32
+	// embeddedBar, embeddedOffset and embeddedMaxOffset track the Scripts list
+	// when hosted inside the unified side drawer so the default bottom command
+	// bar's later paint never overwrites the drawer's scroll bounds.
+	embeddedBar       gfx.Rect
+	embeddedOffset    float32
+	embeddedMaxOffset float32
 	// width is the width the user dragged the sidebar to; zero means the default.
 	width float32
 	// rows is how many chip rows the bottom bar shows; below two it is the
@@ -173,6 +179,33 @@ func (state *State) commandsBarAvailable() bool {
 		return false
 	}
 	return true
+}
+
+// commandsBarVisible reports whether the standalone quick-command bar (bottom
+// strip or independent side bar) is currently shown on screen.
+func (state *State) commandsBarVisible() bool {
+	if !state.commandsBarAvailable() || !state.commands.shown {
+		return false
+	}
+	if state.commands.placement == commandsPlacementSide && state.sideDrawer.enabled && !state.terminalOnly {
+		return false
+	}
+	return true
+}
+
+// commandBarUsesUnifiedDrawer reports whether the side scripts placement is
+// hosted by the unified side drawer rather than the standalone side bar.
+func (state *State) commandBarUsesUnifiedDrawer() bool {
+	return state.sideDrawerActive() && state.commands.placement == commandsPlacementSide
+}
+
+// commandBarSwitchChecked reports the visible state represented by the snippet
+// picker's scripts visibility checkbox.
+func (state *State) commandBarSwitchChecked() bool {
+	if state.commandBarUsesUnifiedDrawer() {
+		return state.sideDrawerHosting(drawerTabCommands)
+	}
+	return state.commands.shown
 }
 
 // commandsDrawerHeight is the bottom space the bar reserves, subtracted from
@@ -268,6 +301,9 @@ func (state *State) commandsPlacementLabel(placement commandsPlacement) string {
 // The terminals keep their own minimum, so the bar cannot swallow the pane it
 // sits beside. Zero while the bar is docked at the bottom.
 func (state *State) commandsSidebarExtent(size gfx.Size) float32 {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return 0
+	}
 	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.placement != commandsPlacementSide {
 		return 0
 	}
@@ -572,6 +608,9 @@ func (state *State) commandDisplayOrder() []int {
 // paintCommandsDrawer draws the quick command bar where the user docked it.
 func (state *State) paintCommandsDrawer(canvas *gfx.Canvas) {
 	if state.commands.placement == commandsPlacementSide {
+		if state.sideDrawer.enabled && !state.terminalOnly {
+			return
+		}
 		state.paintCommandsSidebar(canvas)
 		return
 	}
@@ -733,6 +772,76 @@ func commandsSidebarHeaderButtons(bar gfx.Rect) (filter, order, add, move, close
 	return
 }
 
+func commandsEmbeddedHeaderButtons(bar gfx.Rect) (filter, order, add gfx.Rect) {
+	add = gfx.Rect{
+		X:      bar.X + bar.Width - commandsDrawerPadding - commandsIconSize,
+		Y:      bar.Y + (commandsHeaderHeight-commandsIconSize)/2,
+		Width:  commandsIconSize,
+		Height: commandsIconSize,
+	}
+	order = add
+	order.X -= commandsIconSize + commandsLeadGap
+	filter = order
+	filter.X -= commandsIconSize + commandsLeadGap
+	return
+}
+
+// paintCommandsEmbedded draws the scripts/commands list hosted inside the
+// unified terminal side drawer, without duplicate dock-move or close controls.
+func (state *State) paintCommandsEmbedded(canvas *gfx.Canvas, bar gfx.Rect) {
+	state.commands.embeddedBar = bar
+	state.commands.embeddedMaxOffset = 0
+	if bar.Width <= 0 || bar.Height <= 0 {
+		return
+	}
+	canvas.Fill(bar, state.pal.workspace)
+	m := state.messages.Tools
+	iconColor := state.pal.muted
+
+	filterBtn, sortBtn, addBtn := commandsEmbeddedHeaderButtons(bar)
+	title := gfx.Rect{
+		X:      bar.X + commandsDrawerPadding,
+		Y:      bar.Y,
+		Width:  filterBtn.X - bar.X - commandsDrawerPadding - commandsFilterGap,
+		Height: commandsHeaderHeight,
+	}
+	if title.Width > 24 {
+		canvas.Label(m.SnippetsTitle, title, gfx.TextStyle{
+			Size: state.Theme().Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text,
+		})
+	}
+	filterActive := state.commands.filterOpen || len(state.commands.hiddenGroups) > 0
+	state.paintCommandsLeadButton(canvas, filterBtn, hitCommandsFilter, iconSliders, m.CommandsFilter, filterActive)
+
+	sortActive := state.commands.sortOpen || state.commands.sort != commandsSortCreated
+	state.paintCommandsLeadButton(canvas, sortBtn, hitCommandsSort, iconArrowUpDown, m.CommandsSortRow, sortActive)
+
+	addColor := iconColor
+	if canvas.Hovered() == hitCommandsAdd {
+		addColor = state.pal.text
+	}
+	canvas.DrawIcon(lucideIcons[iconPlus], addBtn, addColor)
+	canvas.HitWithOptions(hitCommandsAdd, addBtn, m.CommandsAdd, gfx.HitOptions{Role: gfx.RoleButton})
+
+	list := gfx.Rect{
+		X:      bar.X + commandsDrawerPadding,
+		Y:      bar.Y + commandsHeaderHeight,
+		Width:  bar.Width - commandsDrawerPadding*2,
+		Height: bar.Height - commandsHeaderHeight - commandsDrawerPadding,
+	}
+	if list.Width <= 0 || list.Height <= 0 {
+		return
+	}
+	if len(state.commandSections()) == 0 {
+		state.commands.embeddedOffset = 0
+		canvas.Label(state.messages.SideDrawer.EmptyCommands, gfx.Rect{
+			X: list.X + 4, Y: list.Y + 8, Width: max(list.Width-8, 0), Height: 20,
+		}, gfx.TextStyle{Size: state.Theme().Metrics.FontSizeS, Color: state.pal.muted})
+		return
+	}
+	state.paintCommandChipsInto(canvas, list, &state.commands.embeddedOffset, &state.commands.embeddedMaxOffset, true)
+}
+
 // paintCommandsLeadButton draws one of the bar's two leading icon buttons: a
 // sliders glyph, and a sort glyph, each on a soft pill while its menu is open or
 // its setting differs from the default.
@@ -759,20 +868,25 @@ func (state *State) paintCommandsLeadButton(canvas *gfx.Canvas, rect gfx.Rect, i
 // group's heading, then its commands one to a row. A folded group shows only its
 // heading.
 func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
+	state.paintCommandChipsInto(canvas, bounds, &state.commands.offset, &state.commands.maxOffset, false)
+}
+
+func (state *State) paintCommandChipsInto(canvas *gfx.Canvas, bounds gfx.Rect, offset, maxOffset *float32, fromDrawer bool) {
 	sections := state.commandSections()
 	if len(sections) == 0 {
-		state.commands.offset = 0
+		*offset = 0
+		*maxOffset = 0
 		return
 	}
 	grouped := commandSectionsGrouped(sections)
 	// Lay the rows out twice: once to learn how far the list scrolls, once to
 	// paint what the scroll leaves in view.
 	extent := state.layoutCommandRows(sections, grouped, nil)
-	state.commands.maxOffset = max(extent-bounds.Height, 0)
-	state.commands.offset = min(max(state.commands.offset, 0), state.commands.maxOffset)
+	*maxOffset = max(extent-bounds.Height, 0)
+	*offset = min(max(*offset, 0), *maxOffset)
 	canvas.Clip(bounds)
 	state.layoutCommandRows(sections, grouped, func(section, index int, top, height float32) {
-		y := bounds.Y + top - state.commands.offset
+		y := bounds.Y + top - *offset
 		if y >= bounds.Y+bounds.Height || y+height <= bounds.Y {
 			return
 		}
@@ -784,7 +898,7 @@ func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
 		}
 		id := hitCommandsTag.At(index)
 		state.paintCommandTag(canvas, rect, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		state.openSnippetChipMenuOn(canvas, id, index, rect, fromDrawer)
 	})
 	canvas.Unclip()
 }
@@ -952,8 +1066,9 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 			return
 		}
 		id := hitCommandsTag.At(index)
-		state.paintCommandTag(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		chipRect := gfx.Rect{X: left, Y: y, Width: w, Height: chipH}
+		state.paintCommandTag(canvas, chipRect, state.snippets.list[index], id)
+		state.openSnippetChipMenuOn(canvas, id, index, chipRect, false)
 	})
 	canvas.Unclip()
 }
@@ -1037,6 +1152,20 @@ func commandsMenuHeading(label string) components.DropdownMenuItem {
 // bar itself is still painted by the window; the menu is an overlay of the
 // page, so its rows keep the page's own hit, focus and keyboard behaviour.
 func (state *State) declareCommandsMenus() {
+	if state.sideDrawerHosting(drawerTabCommands) {
+		bar := state.sideDrawer.bodyRect
+		if bar.Width <= 0 {
+			return
+		}
+		filterButton, sortButton, _ := commandsEmbeddedHeaderButtons(bar)
+		if state.commands.filterOpen {
+			state.declareCommandsFilterMenu(bar, filterButton)
+		}
+		if state.commands.sortOpen {
+			state.declareCommandsSortMenu(bar, sortButton)
+		}
+		return
+	}
 	if state.commands.placement == commandsPlacementBottom {
 		bar := state.commandsBarRect()
 		if bar.Width <= 0 {
@@ -1070,6 +1199,16 @@ func (state *State) declareCommandsMenus() {
 // declareCommandsMenu places a menu beside the sidebar header or above the
 // bottom bar, depending on where the bar is docked, and declares its rows.
 func (state *State) declareCommandsMenu(bar, trigger gfx.Rect, open *bool, width float32, rows func(*ui.MenuItems)) {
+	if state.sideDrawerHosting(drawerTabCommands) {
+		viewport := state.windowRect()
+		x := min(max(12, trigger.X), max(12, viewport.Width-12-width))
+		anchor := gfx.Rect{X: x, Y: bar.Y + commandsHeaderHeight}
+		ui.MenuAt(open, anchor, func(menu *ui.MenuItems) {
+			menu.WidthRange(width, width)
+			rows(menu)
+		})
+		return
+	}
 	if state.commands.placement == commandsPlacementSide {
 		var x float32
 		if state.commands.sidebarLeft {
@@ -1140,7 +1279,7 @@ func (state *State) declareCommandsFilterMenu(bar, trigger gfx.Rect) {
 	choose := func(id gfx.ID) {
 		ui.After(func() {
 			state.clickCommandsDrawer(id)
-			if state.commands.shown {
+			if state.commands.shown || state.sideDrawerHosting(drawerTabCommands) {
 				state.commands.filterOpen = true
 			}
 		})
@@ -1191,18 +1330,31 @@ func (state *State) declareCommandsSortMenu(bar, trigger gfx.Rect) {
 }
 
 // scrollCommandsBar moves the chips under a wheel that turns over the bar: to
-// the side on the bottom strip, down the sidebar.
+// the side on the bottom strip, down the sidebar or embedded drawer list.
 func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, bool) {
-	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.maxOffset <= 0 ||
-		state.commands.filterOpen || state.commands.sortOpen ||
+	if !state.commandsBarAvailable() || state.commands.filterOpen || state.commands.sortOpen {
+		return gfx.EventResult{}, false
+	}
+	if state.sideDrawerHosting(drawerTabCommands) && state.commands.embeddedMaxOffset > 0 &&
+		pointInRect(event.X, event.Y, state.commands.embeddedBar) {
+		delta := event.StepYIn(commandsScrollStep, state.commands.embeddedBar.Height)
+		if delta == 0 {
+			return gfx.EventResult{}, false
+		}
+		before := state.commands.embeddedOffset
+		state.commands.embeddedOffset = min(max(before+delta, 0), state.commands.embeddedMaxOffset)
+		return gfx.EventResult{Handled: true, Repaint: state.commands.embeddedOffset != before}, true
+	}
+	if !state.commands.shown || state.commands.maxOffset <= 0 ||
 		!pointInRect(event.X, event.Y, state.commands.bar) {
 		return gfx.EventResult{}, false
 	}
+	bottom := state.commands.placement == commandsPlacementBottom
 	extent := state.commands.bar.Height
-	if state.commands.placement == commandsPlacementBottom {
+	if bottom {
 		extent = state.commands.bar.Width
 	}
-	if state.commands.placement == commandsPlacementBottom && state.commands.wrapped {
+	if bottom && state.commands.wrapped {
 		// A tall bar lists its chips in rows, so the wheel moves it by rows.
 		delta := event.StepYIn(commandsRowPitch, state.commands.bar.Height)
 		if delta == 0 {
@@ -1213,7 +1365,7 @@ func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, b
 		return gfx.EventResult{Handled: true, Repaint: state.commands.offset != before}, true
 	}
 	delta := event.StepYIn(commandsScrollStep, extent)
-	if state.commands.placement == commandsPlacementBottom {
+	if bottom {
 		// A horizontal delta is the user's own sideways gesture; a plain wheel
 		// turns its vertical notches into the same sideways move, the way a tab
 		// strip does.
@@ -1299,6 +1451,13 @@ func (state *State) commandBarSwitchShown() bool {
 // not the query, scroll or selection — because the switch is not a list entry.
 // The choice is saved like the bar's other settings.
 func (state *State) toggleCommandBarFromPicker() {
+	if state.commandBarUsesUnifiedDrawer() {
+		state.commands.shown = false
+		state.commands.filterOpen = false
+		state.commands.sortOpen = false
+		state.toggleSideDrawerTab(drawerTabCommands)
+		return
+	}
 	state.commands.shown = !state.commands.shown
 	if !state.commands.shown {
 		state.commands.filterOpen = false
@@ -1327,6 +1486,24 @@ func (state *State) commandsPlacementChanged(previous commandsPlacement) {
 	state.commands.filterOpen = false
 	state.commands.sortOpen = false
 	state.commands.resizing = false
+	if state.sideDrawerActive() {
+		if state.commands.placement == commandsPlacementSide {
+			wasVisible := state.commands.shown
+			state.commands.shown = false
+			if wasVisible {
+				state.openSideDrawer(drawerTabCommands)
+				return
+			}
+			state.save()
+			return
+		}
+		if state.sideDrawerHosting(drawerTabCommands) {
+			state.closeSideDrawer()
+			state.commands.shown = true
+		}
+		state.save()
+		return
+	}
 	state.save()
 }
 
@@ -1334,7 +1511,8 @@ func (state *State) commandsPlacementChanged(previous commandsPlacement) {
 // when the id is not one of the bar's, so the central handler can try the next
 // candidate.
 func (state *State) clickCommandsDrawer(id gfx.ID) bool {
-	if !state.commandsBarAvailable() || !state.commands.shown || state.modal != modalNone {
+	hosted := state.sideDrawerHosting(drawerTabCommands)
+	if !state.commandsBarAvailable() || (!state.commands.shown && !hosted) || state.modal != modalNone {
 		return false
 	}
 	switch {
@@ -1356,6 +1534,7 @@ func (state *State) clickCommandsDrawer(id gfx.ID) bool {
 		if index := item(id); index >= 0 && index < len(settingsCommandsSortChoices) {
 			state.commands.sort = settingsCommandsSortChoices[index]
 			state.commands.offset = 0
+			state.commands.embeddedOffset = 0
 			state.commands.sortOpen = false
 			state.save()
 		}
