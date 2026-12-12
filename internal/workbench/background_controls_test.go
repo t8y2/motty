@@ -59,6 +59,11 @@ func TestBackgroundSettingsExposeSwitchAndDescription(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
+	state.bg.set = true
+	state.bg.disabled = false
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	hitOf(t, driver, hitBgHideApplication)
 	clickPaintedHit(t, driver, hitBgHideApplication)
 	if !state.bg.hideApplicationBackground {

@@ -528,8 +528,8 @@ func TestSearchFindsTheCloseWindowQuestion(t *testing.T) {
 			if state.settings.count != 1 || state.settings.results[0].label != state.messages.Tools.CloseWindowConfirmRow {
 				t.Fatalf("searching %q returned %+v", state.messages.Tools.CloseWindowConfirmRow, state.settings.results[:state.settings.count])
 			}
-			if category := state.settings.results[0].category; category != settingsTerminal {
-				t.Fatalf("the row is in category %d, want the terminal settings", category)
+			if category := state.settings.results[0].category; category != settingsGeneral {
+				t.Fatalf("the row is in category %d, want the general settings", category)
 			}
 		})
 	}

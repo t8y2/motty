@@ -55,9 +55,15 @@ func TestCursorThicknessControlMarksTheStoredStep(t *testing.T) {
 			state.setTerminalCursorThickness(step)
 			state.Click(hitSettings)
 			state.selectSettingsCategory(settingsTerminal)
+			row := state.messages.Tools.CursorThicknessRow
+			var blockCanvas gfx.Canvas
+			state.Paint(&blockCanvas, gfx.Size{Width: 1400, Height: 2400})
+			if _, ok := settingsChoiceInRow(&blockCanvas, row, state.settingsCursorThicknessLabel(step)); ok {
+				t.Fatal("cursor thickness row should stay hidden while block cursor is chosen")
+			}
+			state.terminalCursorStyle = cursorBar
 			var canvas gfx.Canvas
 			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
-			row := state.messages.Tools.CursorThicknessRow
 			for _, option := range []cursorThickness{cursorThin, cursorNormal, cursorThick} {
 				hit, ok := settingsChoiceInRow(&canvas, row, state.settingsCursorThicknessLabel(option))
 				if !ok {

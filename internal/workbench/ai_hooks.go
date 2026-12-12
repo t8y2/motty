@@ -45,6 +45,7 @@ func (state *State) aiEditor(hit gfx.ID) *text.Editor {
 // aiSettingsChanged tells the application an assistant setting was written, so
 // it can start or stop what depends on it (the MCP server).
 func (state *State) aiSettingsChanged() {
+	state.markSettingsModifiedDirty()
 	if state.options.AISettingsChanged != nil {
 		state.options.AISettingsChanged()
 	}

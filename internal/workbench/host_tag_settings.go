@@ -7,6 +7,8 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
 
 	"motty/internal/i18n"
 )
@@ -265,7 +267,11 @@ func (state *State) askDeleteHostTag(entry hostTagEntry) {
 func (state *State) clickHostTagSettings(id gfx.ID) bool {
 	switch {
 	case id == hitHostTagAddHits:
-		state.openAddHostTagForm()
+		if state.settings.hostTagsDrawerOpen && strings.TrimSpace(state.settings.hostTagInput.String()) != "" {
+			state.submitInlineHostTag()
+		} else {
+			state.openAddHostTagForm()
+		}
 	case id.Scope() == hitHostTagRenameList, id.Scope() == hitHostTagDeleteList:
 		entries := state.hostTagInventory()
 		index := item(id)
@@ -285,10 +291,126 @@ func (state *State) clickHostTagSettings(id gfx.ID) bool {
 
 // paintHostTagSettings is the Host tags group of Settings.
 func (state *State) paintHostTagSettings(page *settingsPage) {
-	m := state.messages.HostTags
+	page.group(state.messages.HostTags.Group, func() {
+		state.paintHostTagSummaryRow(page)
+	})
+}
+
+func (state *State) submitInlineHostTag() bool {
+	view := &state.settings
+	raw := strings.TrimSpace(view.hostTagInput.String())
+	if raw == "" {
+		return false
+	}
+	if errText := state.addHostTag(raw); errText != "" {
+		view.hostTagErr = errText
+		return false
+	}
+	view.hostTagInput = text.Editor{}
+	view.hostTagErr = ""
+	return true
+}
+
+func (state *State) hostTagInlineKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Release || event.Repeat {
+		return gfx.EventResult{}
+	}
+	switch event.Key {
+	case gfx.KeyEnter:
+		if strings.TrimSpace(state.settings.hostTagInput.String()) != "" {
+			state.submitInlineHostTag()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	case gfx.KeyEscape:
+		if state.settings.hostTagInput.RuneCount() > 0 || state.settings.hostTagErr != "" {
+			state.settings.hostTagInput = text.Editor{}
+			state.settings.hostTagErr = ""
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{}
+}
+
+func (state *State) paintHostTagSummaryRow(page *settingsPage) {
+	m, sec, pal := state.messages.HostTags, state.messages.Sections, state.pal
 	entries := state.hostTagInventory()
-	page.group(m.Group, func() {
-		for index, entry := range entries {
+	desc := m.Empty
+	if len(entries) > 0 {
+		desc = fmt.Sprintf(sec.HostTagsSummaryFmt, len(entries))
+	}
+	open := state.settings.hostTagsDrawerOpen
+	manageLabel := sec.HostTagsManage
+	if open {
+		manageLabel = sec.AdvancedCollapse
+	}
+	if !open && page.width >= 560 && len(entries) > 0 {
+		var buttonSlot ui.Box
+		page.lineWith(m.Group, desc, 0, func() {
+			ui.Row().Gap(6).Items(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
+				previewMax := min(len(entries), 3)
+				for i := 0; i < previewMax; i++ {
+					ui.Row().Height(22).PadX(8).Center().Radius(11).Background(pal.surfaceSoft).Border(1, withAlpha(pal.line, 0.65)).Children(func() {
+						ui.Text(entries[i].name).FontSize(metrics.FontSizeS).Color(pal.muted).MaxWidth(76).Ellipsis()
+					})
+				}
+				if len(entries) > previewMax {
+					ui.Row().Height(22).PadX(7).Center().Radius(11).Background(pal.surfaceSoft).Children(func() {
+						ui.Text(fmt.Sprintf("+%d", len(entries)-previewMax)).FontSize(metrics.FontSizeS).Color(pal.muted)
+					})
+				}
+				buttonSlot = ui.Row().Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
+			})
+		})
+		page.buttons(buttonSlot, false,
+			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
+		return
+	}
+	if open {
+		page.actionRow(m.Group, desc, false,
+			components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
+		state.paintHostTagInlinePanel(page, entries)
+		return
+	}
+	page.actionRow(m.Group, desc, false,
+		components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitHostTagManage, Label: manageLabel, Variant: components.ButtonDefault})
+}
+
+func (state *State) paintHostTagInlinePanel(page *settingsPage, entries []hostTagEntry) {
+	m, sec, pal := state.messages.HostTags, state.messages.Sections, state.pal
+	view := &state.settings
+	if !view.hostTagBound {
+		view.hostTagField.Bind(&view.hostTagInput)
+		view.hostTagBound = true
+	}
+	beforeText := view.hostTagInput.String()
+	page.separator()
+	ui.Column().FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			field := ui.TextField(&view.hostTagField, m.NameLabel, sec.HostTagsInlinePlaceholder, ui.WithID(hitHostTagInlineInput)).
+				Icon(lucideIcons[iconTags]).Grow(1).MinWidth(120).Height(32).OnKey(state.hostTagInlineKey)
+			if view.hostTagInput.RuneCount() > 0 {
+				field = field.Action(lucideIcons[iconClose], state.messages.SearchClear)
+				if field.ActionClicked() {
+					view.hostTagInput = text.Editor{}
+					view.hostTagErr = ""
+				}
+			}
+			page.button(hitHostTagAddHits, m.Add, aiButtonOutline, false).Shrink(0)
+		})
+		if view.hostTagInput.String() != beforeText {
+			view.hostTagErr = ""
+		}
+		if view.hostTagErr != "" {
+			ui.Text(view.hostTagErr).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(17)
+		}
+		if len(entries) == 0 {
+			ui.Text(m.Empty).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			return
+		}
+		renderCard := func(index int) {
+			entry := entries[index]
 			uses := m.UsedByNone
 			if entry.hosts > 0 {
 				uses = fmt.Sprintf(m.UsedByFmt, entry.hosts)
@@ -296,17 +418,43 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 			if entry.builtin != "" {
 				uses = m.BuiltIn + " · " + uses
 			}
-			page.actionRow(entry.name, uses, false,
-				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
+			card := ui.Row().FillWidth().MinHeight(52).PadSides(8, 10, 8, 12).Gap(8).Items(ui.Center).
+				Background(pal.surface).Radius(radius.control).Border(1, withAlpha(pal.line, 0.78))
+			page.matchAnchor(entry.name, card, 0)
+			card.Children(func() {
+				ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+					ui.Row().Gap(6).Items(ui.Center).Children(func() {
+						ui.Icon(lucideIcons[iconTags]).Size(13, 13).Color(pal.muted).Shrink(0)
+						ui.Text(entry.name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
+					})
+					ui.Text(uses).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+				})
+				ui.Row().Gap(5).Shrink(0).Items(ui.Center).Children(func() {
+					page.button(hitHostTagRenameList.At(index), m.Rename, aiButtonOutline, false)
+					page.button(hitHostTagDeleteList.At(index), m.Delete, aiButtonDanger, false)
+				})
+			})
 		}
-		// The way to a tag no host has yet. With nothing listed, the row also
-		// says so; the tags the hosts have are edited on the hosts.
-		label := ""
-		if len(entries) == 0 {
-			label = m.Empty
+		if page.width >= 540 && len(entries) > 1 {
+			ui.Column().FillWidth().Gap(8).Children(func() {
+				for i := 0; i < len(entries); i += 2 {
+					first := i
+					ui.Row().FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
+						ui.Column().Grow(1).Basis(0).Children(func() { renderCard(first) })
+						ui.Column().Grow(1).Basis(0).Children(func() {
+							if first+1 < len(entries) {
+								renderCard(first + 1)
+							}
+						})
+					})
+				}
+			})
+			return
 		}
-		page.actionRow(label, "", false,
-			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault})
+		ui.Column().FillWidth().Gap(6).Children(func() {
+			for i := range entries {
+				renderCard(i)
+			}
+		})
 	})
 }

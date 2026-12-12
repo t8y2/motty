@@ -4283,3 +4283,81 @@ var traditionalMux = MuxMessages{
 	WindowOne:       "1 個視窗", WindowsFmt: "%d 個視窗", AgeFmt: "%s前",
 	Attached: "已連線", Ended: "已結束",
 }
+
+var traditionalSettingsSections = SettingsSectionMessages{
+	CatLayout: "版面與分頁",
+
+	NavBasics:       "基礎與介面",
+	NavWorkbench:    "核心工作台",
+	NavIntelligence: "智慧與擴充",
+	NavSystem:       "安全與系統",
+
+	AdvancedExpand:   "展開",
+	AdvancedCollapse: "收合",
+
+	ModifiedPillFmt:  "已修改 %d",
+	ModifiedTitleFmt: "已修改的設定項 (%d)",
+	ModifiedBackFmt:  "返回「%s」",
+	ModifiedGroup:    "偏離初始預設值的設定",
+	ModifiedEmpty:    "所有設定均處於初始預設狀態。",
+	ModifiedJump:     "定位",
+	ModifiedReset:    "重設",
+	ModifiedResetAll: "全部恢復預設",
+
+	GeneralLanguageGroup:  "語言",
+	GeneralLifecycleGroup: "啟動與視窗關閉",
+	GeneralAdvancedGroup:  "進階系統選項",
+
+	LayoutModeGroup:        "工作台模式",
+	LayoutFullSub:          "包含主機、SFTP、監控、金鑰鏈、連接埠轉送與 AI 助手",
+	LayoutTerminalOnlySub:  "隱藏遠端管理導覽，專注極簡本機命令列與 AI 問答",
+	LayoutTabsGroup:        "工作階段分頁版面",
+	LayoutNavToolbarsGroup: "導覽列與工具列",
+	LayoutAdvancedGroup:    "分頁快捷鍵、分割畫面上限與通知位置",
+
+	AppearanceThemeGroup: "外觀主題",
+	AppearanceStyleGroup: "風格與介面排版",
+
+	TerminalLookGroup:      "終端機配色與背景",
+	TerminalTypeInputGroup: "字型、游標與互動",
+	TerminalShellGroup:     "本機 Shell 與智慧輔助",
+	TerminalAdvancedGroup:  "進階算繪、通訊協定與相容性",
+	FindSummaryRow:         "尋找醒目提示樣式",
+	FindCustomize:          "自訂…",
+
+	ConnDefaultsGroup:         "SSH 預設參數與重連保活",
+	ConnLifecycleGroup:        "工作階段生命週期與啟動",
+	ConnRoutingGroup:          "金鑰代理、網路路由與資產同步",
+	ConnAdvancedGroup:         "進階連線共用與通道瀏覽器",
+	HostTagsSummaryFmt:        "共 %d 個標籤",
+	HostTagsManage:            "管理標籤…",
+	HostTagsInlinePlaceholder: "輸入新標籤名，按 Enter 直接新增…",
+
+	FilesEditTransferGroup: "編輯、下載與並行傳輸",
+	FilesAdvancedGroup:     "清單欄設定、預覽上限與歸檔策略",
+
+	AIDefaultModelGroup:    "預設回答模型",
+	AIDefaultModelRow:      "新對話預設使用的模型",
+	AIDefaultModelDesc:     "下方可同時啟用多個供應商，其已開啟的模型都會出現在聊天輸入框的模型快速切換選單中。",
+	AIDefaultModelNone:     "尚無已啟用的模型",
+	AIDefaultModelSearchPH: "搜尋已啟用的模型…",
+	AIWorkbenchGroup:       "供應商與模型庫",
+	AIProviderActiveFmt:    "已啟用 %d 個模型",
+	AIProviderOff:          "已停用",
+	AIAdvancedGroup:        "代理步數、上下文行數與脫敏限制",
+
+	SyncServiceSwitch:       "切換或設定服務…",
+	SyncScopeSummaryAllFmt:  "全部開啟 (%d/%d)",
+	SyncScopeSummaryPartFmt: "已開啟 %d / %d 類",
+	SyncScopeManage:         "選擇內容…",
+	SyncScopeEnableAll:      "全部開啟",
+
+	ShortcutsGlobalGroup:    "全域與視窗",
+	ShortcutsTabsGroup:      "分頁與分割畫面窗格",
+	ShortcutsTerminalGroup:  "終端機編輯、尋找與補全",
+	ShortcutsToolsGroup:     "檔案、AI 助手與廣播輸入",
+	ShortcutsOnlyModified:   "僅看已修改",
+	ShortcutsShowAll:        "顯示全部",
+	ShortcutsModifiedEmpty:  "目前沒有已自訂的快捷鍵。",
+	ShortcutsCompletionHelp: "命令補全清單固定導覽鍵",
+}

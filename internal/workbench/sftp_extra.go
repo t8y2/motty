@@ -504,17 +504,17 @@ func (state *State) settingsSFTPOpenModeLabel(mode sftpOpenMode) string {
 }
 
 func (state *State) paintFilesSettings(page *settingsPage) {
-	m := state.messages.Tools
+	m, sec := state.messages.Tools, state.messages.Sections
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
 	page.groups(func() {
 		page.group(m.FilesPanelGroup, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
-			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
-			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
+			if !state.sftpFollowOff {
+				page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
+					components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
+			}
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
-			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
-				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
@@ -525,21 +525,9 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 		})
-		page.group(m.FilesCommonGroup, func() {
-			settingsChoiceRow(page, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
-				func() { state.save() }, nil)
-			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
-				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
-			mb := state.filePreviewMB
-			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
-				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
-					page.button(hitSettingsPreviewMinus, "−", aiButtonOutline, mb <= minFilePreviewMB)
-					state.declareFilePreviewField()
-					page.button(hitSettingsPreviewPlus, "+", aiButtonOutline, false)
-				})
-			})
+		page.group(sec.FilesEditTransferGroup, func() {
 			state.paintEditorSetting(page)
-			if state.customEditorSettingVisible() {
+			if state.defaultEditor == editorCustom {
 				path := state.customEditorPath
 				description := m.FilesCustomEditorNotSet
 				if !customEditorChoice() {
@@ -565,10 +553,27 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			if state.sftpDownloadDirectory != "" {
 				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
 			}
+			page.toggleRow(state.messages.SettingsFileRenameOnClick, state.messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
 			page.toggleRow(m.FilesSZOverwrite, m.FilesSZOverwriteDescription, state.szOverwrite, hitSettingsSZOverwrite)
-			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
+		})
+		page.advancedGroup(settingsAdvFiles, sec.FilesAdvancedGroup, func() {
+			settingsChoiceRow(page, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
+				func() { state.save() }, nil)
+			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
+				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
+			mb := state.filePreviewMB
+			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
+				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+					page.button(hitSettingsPreviewMinus, "−", aiButtonOutline, mb <= minFilePreviewMB)
+					state.declareFilePreviewField()
+					page.button(hitSettingsPreviewPlus, "+", aiButtonOutline, false)
+				})
+			})
+			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
+			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
+			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
 			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
 		})
