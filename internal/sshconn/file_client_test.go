@@ -1116,3 +1116,211 @@ func TestFileClientApplicationKeepAliveClosesSilentTransport(t *testing.T) {
 		t.Fatalf("primary connection phase = %v after auxiliary keepalive timeout, want PhaseConnected", st.Phase)
 	}
 }
+
+func TestRejectDedicatedFileClientLatchesFallbackAndClearsTransport(t *testing.T) {
+	srv := startFileTestServer(t, fileTestServerOpts{password: "secret"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	primary, err := conn.SessionClient(context.Background())
+	if err != nil {
+		t.Fatalf("SessionClient: %v", err)
+	}
+	dedicated, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+	if dedicated == primary {
+		t.Fatal("FileClient == primary, want dedicated")
+	}
+	if !conn.DedicatedFileActive() {
+		t.Fatal("DedicatedFileActive = false before reject")
+	}
+
+	acceptsBefore := srv.accepted.Load()
+	conn.RejectDedicatedFileClient(dedicated)
+
+	if conn.DedicatedFileActive() {
+		t.Fatal("DedicatedFileActive = true after reject")
+	}
+	if conn.FileClientAlive(dedicated) {
+		t.Fatal("FileClientAlive stayed true after RejectDedicatedFileClient")
+	}
+	next, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient after reject: %v", err)
+	}
+	if next != primary {
+		t.Fatal("FileClient did not stay on primary after RejectDedicatedFileClient")
+	}
+	if got := srv.accepted.Load(); got != acceptsBefore {
+		t.Fatalf("FileClient dialed again after reject: accepted %d -> %d", acceptsBefore, got)
+	}
+}
+
+func TestDedicatedFileEndpointReverifyTracksShellInput(t *testing.T) {
+	srv := startFileTestServer(t, fileTestServerOpts{password: "secret"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	dedicated, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+	sub := conn.NewFileSubsystem(dedicated, conn.ShellInputGen(), false, false)
+	if sub.NeedsReverify(true) || sub.NeedsReverify(false) {
+		t.Fatal("freshly opened dedicated subsystem should not need re-verify before shell input")
+	}
+
+	if !shell.Write([]byte("1\r")) {
+		t.Fatal("shell.Write returned false")
+	}
+	if !sub.NeedsReverify(false) || !sub.NeedsReverify(true) {
+		t.Fatal("dedicated subsystem should require re-verify after shell input")
+	}
+
+	unavailSub := conn.NewFileSubsystem(dedicated, conn.ShellInputGen(), true, false)
+	if !shell.Write([]byte("2\r")) {
+		t.Fatal("shell.Write returned false")
+	}
+	if unavailSub.NeedsReverify(false) || unavailSub.NeedsReverify(true) {
+		t.Fatal("dedicated subsystem with unavailable primary must not trigger re-verify on shell input")
+	}
+
+	switchedSub := conn.NewFileSubsystem(dedicated, conn.ShellInputGen(), false, false)
+	conn.RejectDedicatedFileClient(dedicated)
+	if !switchedSub.NeedsReverify(false) {
+		t.Fatal("dedicated subsystem whose transport was rejected should require re-verify")
+	}
+}
+
+func TestPrimaryFileReverifyTracksShellInput(t *testing.T) {
+	srv := startFileTestServer(t, fileTestServerOpts{password: "secret"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	primary, err := conn.SessionClient(context.Background())
+	if err != nil {
+		t.Fatalf("SessionClient: %v", err)
+	}
+	got, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+	if got != primary {
+		t.Fatal("FileClient should use primary when password is not marked reusable")
+	}
+
+	sub := conn.NewFileSubsystem(primary, conn.ShellInputGen(), false, true)
+	if sub.NeedsReverify(true) || sub.NeedsReverify(false) {
+		t.Fatal("primary subsystem should not need re-verify before shell input")
+	}
+	if !shell.Write([]byte("1\r")) {
+		t.Fatal("shell.Write returned false")
+	}
+	if sub.NeedsReverify(false) {
+		t.Fatal("primary subsystem outside initial home should not trigger re-verify on shell input")
+	}
+	if !sub.NeedsReverify(true) {
+		t.Fatal("primary subsystem at initial home should require re-verify after shell input")
+	}
+
+	newerSub := conn.NewFileSubsystem(primary, conn.ShellInputGen(), false, true)
+	if newerSub.NeedsReverify(true) {
+		t.Fatal("newer primary subsystem opened at current input gen should not need re-verify")
+	}
+	if !sub.NeedsReverify(true) {
+		t.Fatal("older primary subsystem must still require re-verify after another subsystem opened")
+	}
+}
+
+func TestMultipleFileSubsystemsTrackReverifyIndependently(t *testing.T) {
+	srv := startFileTestServer(t, fileTestServerOpts{password: "secret"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	dedicated, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+	primary, err := conn.SessionClient(context.Background())
+	if err != nil {
+		t.Fatalf("SessionClient: %v", err)
+	}
+
+	window1Sub := conn.NewFileSubsystem(dedicated, conn.ShellInputGen(), false, false)
+	if !shell.Write([]byte("alpha\r")) {
+		t.Fatal("shell.Write returned false")
+	}
+
+	// Second panel opens a newer subsystem (and even rejects the dedicated client)
+	// before the first panel refreshes.
+	conn.RejectDedicatedFileClient(dedicated)
+	window2Sub := conn.NewFileSubsystem(primary, conn.ShellInputGen(), false, true)
+	if window2Sub.NeedsReverify(true) {
+		t.Fatal("second panel subsystem opened after shell input should not need re-verify")
+	}
+	if !window1Sub.NeedsReverify(false) || !window1Sub.NeedsReverify(true) {
+		t.Fatal("first panel subsystem must still require re-verify after second panel opened a newer subsystem")
+	}
+}

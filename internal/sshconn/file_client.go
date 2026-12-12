@@ -436,6 +436,101 @@ func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	return matched
 }
 
+// ShellInputGen returns the interactive shell input generation on this
+// connection's underlying transport.
+func (conn *Conn) ShellInputGen() uint64 {
+	if conn == nil {
+		return 0
+	}
+	return conn.transport().shellInputGen.Load()
+}
+
+// FileSubsystem tracks the transport binding and interactive shell input
+// generation captured when a single file subsystem was opened on a Conn.
+// Keeping verification state per subsystem rather than sharing one generation on
+// Conn ensures that another panel or window opening a newer subsystem never
+// masks staleness in an older panel.
+type FileSubsystem struct {
+	conn               *Conn
+	client             *ssh.Client
+	inputGen           uint64
+	primaryUnavailable bool
+	usedPrimary        bool
+}
+
+// NewFileSubsystem records the verification snapshot captured when a file
+// subsystem opened over client at interactive shell input generation inputGen.
+func (conn *Conn) NewFileSubsystem(client *ssh.Client, inputGen uint64, primaryUnavailable, usedPrimary bool) *FileSubsystem {
+	if conn == nil || client == nil {
+		return nil
+	}
+	return &FileSubsystem{
+		conn:               conn,
+		client:             client,
+		inputGen:           inputGen,
+		primaryUnavailable: primaryUnavailable,
+		usedPrimary:        usedPrimary,
+	}
+}
+
+// NeedsReverify reports whether the interactive shell received input after this
+// subsystem opened, or whether a dedicated transport it relied on has since
+// been replaced or rejected. When this subsystem runs on the primary
+// connection directly (usedPrimary), re-verification is requested only while
+// atInitialHome is true so navigating inside normal folders does not reopen SFTP
+// on every shell command.
+func (s *FileSubsystem) NeedsReverify(atInitialHome bool) bool {
+	if s == nil || s.conn == nil || s.primaryUnavailable {
+		return false
+	}
+	owner := s.conn.transport()
+	shellChanged := s.inputGen != owner.shellInputGen.Load()
+	if s.usedPrimary {
+		return atInitialHome && shellChanged
+	}
+	if shellChanged {
+		return true
+	}
+	owner.fileMu.Lock()
+	switched := owner.fileFallback || owner.fileEntry == nil || owner.fileEntry.client != s.client || !owner.fileEntry.alive()
+	owner.fileMu.Unlock()
+	return switched
+}
+
+// RejectDedicatedFileClient drops stale if it is cached as this connection's
+// dedicated auxiliary file client, closes it synchronously, and latches
+// fileFallback so future file operations stay on the primary connection.
+func (conn *Conn) RejectDedicatedFileClient(stale *ssh.Client) {
+	if conn == nil || stale == nil {
+		return
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	owner.fileFallback = true
+	var entry *fileTransport
+	if owner.fileEntry != nil && owner.fileEntry.client == stale {
+		entry = owner.fileEntry
+		owner.fileEntry = nil
+	}
+	owner.fileMu.Unlock()
+	if entry != nil {
+		entry.close()
+	}
+}
+
+// DedicatedFileActive reports whether this connection currently caches an
+// active dedicated auxiliary file transport distinct from the primary client.
+func (conn *Conn) DedicatedFileActive() bool {
+	if conn == nil {
+		return false
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	active := !owner.fileFallback && owner.fileEntry != nil && owner.fileEntry.alive()
+	owner.fileMu.Unlock()
+	return active
+}
+
 func (conn *Conn) wantsDedicatedFileClient() bool {
 	if !conn.config.PrimaryShell && !conn.hasShell.Load() {
 		return false

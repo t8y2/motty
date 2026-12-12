@@ -46,6 +46,10 @@ type sftpSavedHistory struct {
 	// address, user or port changed while its tab stayed open connects somewhere
 	// else, and the old server's folders are not the new one's to restore.
 	endpoint string
+	// unverifiedEndpoint records the subsystem verifier captured when closing
+	// a remote panel on its initial directory so reopening checks staleness
+	// against that panel's own subsystem instead of a sibling window.
+	unverifiedEndpoint sftpclient.EndpointVerifier
 }
 
 // savedHistoryFor returns the history that belongs to the endpoint this session
