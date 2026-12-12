@@ -140,21 +140,8 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A list is an atomic value in a patch: it can only be written whole, so its
-	// Before must be the bytes the store actually holds. Encoding it through the
-	// typed projection re-encodes a list another build wrote differently (a
-	// field this build dropped, or a zero it now omits), and that phantom
-	// difference would be taken for a concurrent edit and refuse a save that
-	// changed the list on purpose. Keep the stored list bytes; the objects
-	// beside it still go through the typed projection, so the unknown fields
-	// another build wrote there survive.
-	var stored map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &stored); err == nil {
-		for name := range fields {
-			if kept, ok := stored[name]; ok && isJSONList(kept) {
-				fields[name] = kept
-			}
-		}
+	if err := keepLocalPatchLists(fields, raw); err != nil {
+		return nil, err
 	}
 	delete(fields, "recent_connections")
 	// Moving recognized toolbar fields to a shared record removes those fields,
@@ -166,9 +153,41 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// isJSONList reports whether raw is a JSON array, the one value kind a patch
-// cannot merge field by field.
-func isJSONList(raw []byte) bool {
-	raw = bytes.TrimSpace(raw)
-	return len(raw) > 0 && raw[0] == '['
+// Keep atomic lists as stored, including lists nested inside known objects.
+// Re-encoding a workspace can omit an explicit false from an older build.
+func keepLocalPatchLists(fields map[string]json.RawMessage, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return err
+	}
+	for name, projected := range fields {
+		value := stored[name]
+		if len(value) == 0 || bytes.Equal(value, projected) {
+			continue
+		}
+		switch value[0] {
+		case '[':
+			fields[name] = value
+		case '{':
+			if len(projected) == 0 || projected[0] != '{' {
+				continue
+			}
+			var nested map[string]json.RawMessage
+			if err := json.Unmarshal(projected, &nested); err != nil {
+				return err
+			}
+			if err := keepLocalPatchLists(nested, value); err != nil {
+				return err
+			}
+			updated, err := json.Marshal(nested)
+			if err != nil {
+				return err
+			}
+			fields[name] = updated
+		}
+	}
+	return nil
 }

@@ -84,6 +84,7 @@ var (
 	hitSnippetFolderMenuDismiss  = tree.ID(snippetsHits, "snippet-folder-menu-dismiss")
 	hitSnippetFolderMenuAdd      = tree.ID(snippetsHits, "snippet-folder-menu-add")
 	hitSnippetFolderMenuNewChild = tree.ID(snippetsHits, "snippet-folder-menu-new-child")
+	hitSnippetFolderMenuMove     = tree.ID(snippetsHits, "snippet-folder-menu-move")
 	hitSnippetFolderMenuRename   = tree.ID(snippetsHits, "snippet-folder-menu-rename")
 	hitSnippetFolderMenuDelete   = tree.ID(snippetsHits, "snippet-folder-menu-delete")
 	hitSnippetBlankMenuDismiss   = tree.ID(snippetsHits, "snippet-blank-menu-dismiss")
@@ -187,9 +188,11 @@ type snippetTreeEntry struct {
 
 // snippetFolderMenu is the context menu for a folder row in the Snippets tree.
 type snippetFolderMenu struct {
-	open  bool
-	group string
-	at    gfx.Point
+	canMove    bool
+	fromPicker bool
+	open       bool
+	group      string
+	at         gfx.Point
 }
 
 // snippetBlankMenu is the context menu opened by right-clicking the blank area
@@ -244,6 +247,7 @@ type snippetInlineEditor struct {
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
 	saveSeq        uint64
+	focusName      bool
 	lastFocus      gfx.ID
 }
 
@@ -396,8 +400,12 @@ func (state *State) clickSnippetDeleteDialog(id gfx.ID) {
 	case hitSnippetDeleteConfirm:
 		index := state.snippets.deleting - 1
 		state.snippets.deleting = 0
+		returnToPicker := state.commandPalette.returnToPicker
 		state.closeModal()
 		state.deleteSnippet(index)
+		if returnToPicker {
+			state.rebuildCommandPalette()
+		}
 	}
 }
 
@@ -420,13 +428,17 @@ func (state *State) moveSnippet(index, direction int) bool {
 	if target < 0 {
 		return false
 	}
+	state.swapSnippetOrder(index, target)
+	return true
+}
+
+func (state *State) swapSnippetOrder(index, target int) {
 	form := &state.snippets
 	form.list[index], form.list[target] = form.list[target], form.list[index]
 	form.selected = target
 	form.resetSnippetPreview()
 	state.refreshSnippets()
 	state.save()
-	return true
 }
 
 // sendSnippet types a snippet into the active terminal, and into the other panes
