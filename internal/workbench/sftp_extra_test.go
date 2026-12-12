@@ -297,6 +297,7 @@ func TestLocalDoubleClickSettingIsOptInAndSaved(t *testing.T) {
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
 	for _, action := range []string{localDoubleClickUpload, localDoubleClickSystem, ""} {
 		clickSettingsChoice(t, state, state.localDoubleClickLabel(action))
 		if got := newTestState(t, state.options).sftpLocalDoubleClick; got != action {

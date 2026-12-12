@@ -613,6 +613,7 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 		"output_log_timestamp":         {apply: func(_ *testing.T, s *State) { s.outputLogTimestamp = outputLogTimeSeconds }},
 		"terminal_blur":                {apply: func(_ *testing.T, s *State) { s.terminalBlur.Value = 25 }},
 		"sftp_default_sort":            {apply: func(_ *testing.T, s *State) { s.sftpDefaultSort = 1 }},
+		"sftp_local_double_click":      {apply: func(_ *testing.T, s *State) { s.sftpLocalDoubleClick = localDoubleClickUpload }},
 		"sz_overwrite":                 {apply: func(_ *testing.T, s *State) { s.szOverwrite = !s.szOverwrite }},
 		"desktop_command_ctrl_off":     {apply: func(_ *testing.T, s *State) { s.desktopCommandCtrlOff = !s.desktopCommandCtrlOff }},
 		"global_toggle_shortcut":       {apply: func(_ *testing.T, s *State) { s.setGlobalToggleChord(keymap.Chord{}) }},
