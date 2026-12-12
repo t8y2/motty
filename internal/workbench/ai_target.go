@@ -135,18 +135,42 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 	return target.Title + " · " + target.Address
 }
 
-// aiConnectionLabel names one connection in the target list and on the closed
-// selector. The session number comes first so two tabs with the same name stay
-// distinguishable, and it is the same number the assistant's tools use.
-func aiConnectionLabel(info gate.SessionInfo) string {
-	switch {
-	case info.ID == "":
-		return info.Title
-	case info.Title == "":
-		return info.ID
-	default:
-		return info.ID + ":" + info.Title
+// aiConnectionLabel uses the current tab position for display. The pane
+// position distinguishes connections that share a split tab.
+func (state *State) aiConnectionLabel(id uint32, title string, visualTabs []layoutcore.WorkspaceInfo) string {
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
+	if !ok {
+		return title
 	}
+	number := state.workspaceTabNumber(workspace, visualTabs)
+	if number != "" {
+		var scratch [layoutcore.MaxPanes]layoutcore.Pane
+		panes := state.deck.Panes(workspace, scratch[:0])
+		for index, candidate := range panes {
+			if candidate.ID == pane {
+				number = aiPaneNumber(number, index, len(panes))
+				break
+			}
+		}
+	}
+	return numberedAITarget(number, title)
+}
+
+func aiPaneNumber(number string, index, count int) string {
+	if number != "" && count > 1 {
+		return number + "." + strconv.Itoa(index+1)
+	}
+	return number
+}
+
+func numberedAITarget(number, title string) string {
+	if number == "" {
+		return title
+	}
+	if title == "" {
+		return number
+	}
+	return number + ":" + title
 }
 
 // aiCallTargetLabel names the connections a tool call operates on when they are
@@ -451,24 +475,11 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 func (state *State) aiTargetOptions() []components.SelectItem {
 	m := state.messages.AIPanel
 	selected := state.aiSelectedIDs()
+	visualTabs := state.visualWorkspaceTabs()
 	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0, Icon: lucideIcons[iconTerminal]}}
-	for _, tab := range state.workspaceTabs {
-		ids := state.aiTabTerminals(tab.ID)
-		if len(ids) < 2 {
-			continue
-		}
-		all := true
-		for _, id := range ids {
-			all = all && slices.Contains(selected, id)
-		}
-		options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
-			Label: fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids)), Selected: all,
-			Icon: lucideIcons[iconTerminal]})
-	}
-	for index := range state.sessions {
-		session := &state.sessions[index]
+	appendConnection := func(session *Session, number string) {
 		if session.term == nil {
-			continue
+			return
 		}
 		info := aiSessionInfo(session)
 		status := m.TargetConnected
@@ -476,9 +487,35 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 			status = m.TargetDisconnected
 		}
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
-			Label: aiConnectionLabel(info), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
+			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
 			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
+	}
+	var scratch [layoutcore.MaxPanes]layoutcore.Pane
+	for _, tab := range visualTabs {
+		number := state.workspaceTabNumber(tab.ID, visualTabs)
+		if ids := state.aiTabTerminals(tab.ID); len(ids) > 1 {
+			all := true
+			for _, id := range ids {
+				all = all && slices.Contains(selected, id)
+			}
+			label := fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids))
+			options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
+				Label: numberedAITarget(number, label), Selected: all, Icon: lucideIcons[iconTerminal]})
+		}
+		panes := state.deck.Panes(tab.ID, scratch[:0])
+		for index, pane := range panes {
+			if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
+				appendConnection(session, aiPaneNumber(number, index, len(panes)))
+			}
+		}
+	}
+	// A session without a tab can still be selected after the numbered tabs.
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if _, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); !ok {
+			appendConnection(session, "")
+		}
 	}
 	return options
 }
@@ -609,15 +646,16 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	if target.ID != "" {
 		status := m.TargetConnected
 		session, err := state.aiTargetSession()
+		value = target.Title
 		if err == nil {
 			icon = state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)
+			value = state.aiConnectionLabel(session.ID, target.Title, state.visualWorkspaceTabs())
 		}
 		if err != nil || !aiSessionInfo(session).Ready {
 			status = m.TargetDisconnected
 		} else if state.ai.run != nil {
 			status = m.TargetLocked
 		}
-		value = aiConnectionLabel(target)
 		hint = state.aiTargetLabel(target) + " · " + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
