@@ -443,6 +443,14 @@ type Options struct {
 	// ReleaseSchemeHandler puts back the handler a custom URL scheme had before
 	// Motty claimed it. Nil uses app.ReleaseSchemeHandler.
 	ReleaseSchemeHandler func(scheme, previous string) error
+	// SchemeSettings reports whether the platform provides a system settings
+	// screen to change custom URL scheme associations. Nil asks Viva for the
+	// capability.
+	SchemeSettings func() bool
+	// OpenSchemeSettings opens the system settings screen where the user can
+	// choose which app handles a custom URL scheme. Nil uses
+	// app.OpenSchemeSettings.
+	OpenSchemeSettings func(scheme string) error
 	// FileIcon returns the system's icon for a local file or folder at the given
 	// pixel size, as the file panel shows an application bundle with its own icon.
 	// Nil uses app.FileIcon.
@@ -646,6 +654,12 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ReleaseSchemeHandler == nil {
 		options.ReleaseSchemeHandler = app.ReleaseSchemeHandler
+	}
+	if options.SchemeSettings == nil {
+		options.SchemeSettings = func() bool { return app.Supports(app.CapabilitySchemeSettings) }
+	}
+	if options.OpenSchemeSettings == nil {
+		options.OpenSchemeSettings = app.OpenSchemeSettings
 	}
 	if options.PreferredLanguages == nil {
 		options.PreferredLanguages = app.PreferredLanguages

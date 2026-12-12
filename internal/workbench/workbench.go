@@ -1251,14 +1251,18 @@ type State struct {
 	// jmsHandlerQueried records that the system's jms:// handler was read;
 	// jmsHandlerFailed that the platform could not answer, so no switch is shown;
 	// jmsHandlerThisApp and jmsHandlerTarget are what it answered.
-	jmsHandlerQueried bool
-	jmsHandlerFailed  bool
-	jmsHandlerThisApp bool
-	jmsHandlerTarget  string
+	jmsHandlerQueried     bool
+	jmsHandlerFailed      bool
+	jmsHandlerThisApp     bool
+	jmsHandlerTarget      string
+	jmsHandlerAssociation string
+	jmsHandlerRouteErr    error
+	jmsHandlerFeedback    jmsHandlerFeedback
 	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
 	// turning the General setting off can put it back. It is this computer's own.
-	jmsHandlerPrevious string
-	sync               syncState
+	jmsHandlerPrevious        string
+	jmsHandlerPendingPrevious string
+	sync                      syncState
 	// syncScope is what this computer lets cloud sync exchange. It belongs to
 	// this device, so two computers may sync different sets of content.
 	syncScope syncScope

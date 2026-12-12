@@ -174,6 +174,9 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 	}
 	switch category {
 	case settingsGeneral:
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.jmsHandlerPendingPrevious = ""
+		state.jmsHandlerQueried = false
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}
