@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -586,6 +587,41 @@ func TestTerminalFindRegexpToggleReadsTheQueryAsAnExpression(t *testing.T) {
 	find.refresh(session.term.screen, state.messages, true)
 	if !find.invalid || find.count != state.messages.TerminalFindInvalidRegex {
 		t.Fatalf("invalid regexp: invalid=%t count=%q", find.invalid, find.count)
+	}
+}
+
+func TestTerminalFindHistoryRecordsNavigationWhileOpen(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("alpha beta gamma delta\r\nalpha beta gamma delta\r\n")
+	state.Wake()
+	session, find := openFindForTest(t, state)
+	typeTerminalFind(t, state, "alpha")
+	if len(state.terminalFindHistory) != 0 {
+		t.Fatal("typing should not record partial queries")
+	}
+	state.Key(gfx.KeyEvent{Target: hitTerminalFindField, Key: gfx.KeyEnter})
+	if !find.open || !slices.Equal(state.terminalFindHistory, []string{"alpha"}) {
+		t.Fatalf("after Enter: open = %t, history = %v", find.open, state.terminalFindHistory)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, ok := hitByID(&canvas, hitTerminalFindHistory); !ok || hit.Disabled {
+		t.Fatal("history button unavailable after the first search")
+	}
+	find.setQuery("beta")
+	state.Key(gfx.KeyEvent{Target: hitTerminalFindField, Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift})
+	find.setQuery("gamma")
+	state.clickTerminalFind(hitTerminalFindPrevious)
+	find.setQuery("delta")
+	state.clickTerminalFind(hitTerminalFindNext)
+	state.clickTerminalFind(hitTerminalFindNext)
+	want := []string{"delta", "gamma", "beta", "alpha"}
+	if !slices.Equal(state.terminalFindHistory, want) {
+		t.Fatalf("history while open = %v, want %v", state.terminalFindHistory, want)
+	}
+	state.closeTerminalFind(session)
+	if !slices.Equal(state.terminalFindHistory, want) {
+		t.Fatalf("history = %v, want %v", state.terminalFindHistory, want)
 	}
 }
 
