@@ -1043,26 +1043,26 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	page.groups(func() {
 		page.group(m.BackupGroupFile, func() {
 			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
 			)
 		})
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
 			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
-				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
 		})
 		page.group(m.SyncScopeGroup, func() {

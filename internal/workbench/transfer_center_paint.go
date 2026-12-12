@@ -47,8 +47,8 @@ func (state *State) declareTransferBatchDialog(batch *transferBatch, cancel, con
 		InitialFocusID: cancel, NoClose: true,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDanger},
 		)
 	})
 }

@@ -244,7 +244,7 @@ func (state *State) declareForwardDialog() {
 		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickForwardDialog(hitForwardDialogCancel) })
 		}
-		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submitLabel, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickForwardDialog(hitForwardDialogSubmit) })
 		}
 	})

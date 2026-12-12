@@ -219,7 +219,7 @@ func (state *State) declareCloseTabsDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }

@@ -186,7 +186,7 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		if action.ID == hitRemoteClose {
 			continue
 		}
-		if action.Variant == components.ButtonDestructive && emitted > 0 {
+		if action.Variant == components.ButtonDanger && emitted > 0 {
 			// The removal is the one action that destroys what the row names.
 			menu.Separator()
 		}
@@ -204,7 +204,7 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		if glyph, ok := remoteContainerActionIcon(action.ID); ok {
 			item = item.Icon(glyph)
 		}
-		if action.Variant == components.ButtonDestructive {
+		if action.Variant == components.ButtonDanger {
 			item = item.Destructive()
 		}
 		emitted++

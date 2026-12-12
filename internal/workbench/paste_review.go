@@ -238,8 +238,8 @@ func (state *State) declarePasteReviewDialog() {
 	dialog.Footer(func() {
 		disabled := !state.pasteReviewCanSend()
 		state.dialogActionFooter(components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonOutline, Disabled: disabled},
-			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonDefault, Disabled: disabled},
+			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonDefault, Disabled: disabled},
+			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonPrimary, Disabled: disabled},
 		)
 	})
 }

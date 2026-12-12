@@ -278,15 +278,15 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	}
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{
-			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
+			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonDefault},
+			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonDefault},
 		}
 		if canKeepBoth(entry) {
-			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonDefault})
 		}
 		actions = append(actions,
-			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonPrimary},
 		)
 		state.dialogActionFooterSmall(actions...)
 	})

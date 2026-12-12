@@ -244,7 +244,7 @@ func (state *State) declareDeleteRuleDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitRuleDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDanger},
 		)
 	})
 }

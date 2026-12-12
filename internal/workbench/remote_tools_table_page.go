@@ -553,7 +553,7 @@ func (state *State) declareRemoteTablePlaceholder(tab remoteTab) {
 			!session.sudoCommands && !session.isLocal() && commandSystem(session) != sshconn.SystemWindows {
 			// The engine is there but its socket refuses this user: the same
 			// switch as the toolbar's lock, offered where the refusal shows.
-			if ui.Button(state.messages.SudoCommandsEnable).Variant(components.ButtonOutline).MarginTop(theme.Metrics.GapItem * 2).Clicked() {
+			if ui.Button(state.messages.SudoCommandsEnable).Variant(components.ButtonDefault).MarginTop(theme.Metrics.GapItem * 2).Clicked() {
 				ui.After(func() { state.toggleSudoCommands(session, true) })
 			}
 		}

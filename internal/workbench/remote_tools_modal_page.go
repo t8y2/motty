@@ -342,7 +342,7 @@ func (state *State) declareRemoteToolActions() {
 	for index := 0; index < count; index++ {
 		action := actions[index]
 		button := ui.Button(action.Label).Shrink(0)
-		button = button.Variant(remoteToolsVariant(action.Variant))
+		button = remoteToolsButton(button, action.Variant)
 		if action.Disabled {
 			button = button.Disabled(true)
 		}
@@ -443,12 +443,12 @@ func stretchRemoteTableColumn(column *components.TableColumn, spare, most float3
 	return spare - gain
 }
 
-// remoteToolsVariant is the look of a remote tool's action: a destructive one
-// is an outline in the danger ink rather than a filled button, and every other
-// keeps its own, so the tool's actions read as one quiet row.
-func remoteToolsVariant(variant components.ButtonVariant) components.ButtonVariant {
-	if variant == components.ButtonDestructive {
-		return components.ButtonDestructiveOutline
+// remoteToolsButton applies a remote tool action's look: a danger action is an
+// outline in the danger ink rather than a filled button, and every other keeps
+// its own, so the tool's actions read as one quiet row.
+func remoteToolsButton(button ui.Box, variant components.ButtonVariant) ui.Box {
+	if variant == components.ButtonDanger {
+		return button.DangerOutline()
 	}
-	return variant
+	return button.Variant(variant)
 }

@@ -792,7 +792,7 @@ func (state *State) declareWorkspaceDraft() {
 		if ui.Button(m.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceDraft(hitWorkspaceDraftCancel) })
 		}
-		if ui.Button(submit).Shrink(0).Clicked() {
+		if ui.Button(submit).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceDraft(hitWorkspaceDraftSubmit) })
 		}
 	})

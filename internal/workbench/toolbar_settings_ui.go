@@ -111,7 +111,7 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 			state.toolbars.summaryCounts[group], state.toolbars.summarySizes[group] = enabled, len(entries)
 		}
 		page.actionRow(state.toolbarGroupName(group), state.toolbars.summary[group], false,
-			components.ButtonAction{ID: hitToolbarSettingsOpen[group], Label: m.Customize, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitToolbarSettingsOpen[group], Label: m.Customize, Variant: components.ButtonDefault})
 	}
 }
 
@@ -327,9 +327,9 @@ func (state *State) declareFloatingHostsSetting(height float32) {
 // declareToolbarSettingsFooter declares the dialog's actions in its footer.
 func (state *State) declareToolbarSettingsFooter() {
 	m := state.messages.Toolbars
-	state.dialogActionFooter(components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitToolbarDisableAll, Label: m.DisableAll, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitToolbarReset, Label: m.Reset, Variant: components.ButtonOutline},
+	state.dialogActionFooter(components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitToolbarDisableAll, Label: m.DisableAll, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitToolbarReset, Label: m.Reset, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitToolbarSettingsClose, Label: m.Close, Variant: components.ButtonSecondary},
 	)
 }

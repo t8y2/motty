@@ -38,8 +38,8 @@ type sessionLogsSettings struct {
 func (state *State) paintSessionLogSettingsGroup(page *settingsPage) {
 	m := state.messages.SessionLogs
 	actions := []components.ButtonAction{
-		{ID: hitSessionLogsSettingsClear, Label: m.ClearUnfavorited, Variant: components.ButtonOutline},
-		{ID: hitSessionLogsSettingsClearAll, Label: m.ClearAll, Variant: components.ButtonOutline},
+		{ID: hitSessionLogsSettingsClear, Label: m.ClearUnfavorited, Variant: components.ButtonDefault},
+		{ID: hitSessionLogsSettingsClearAll, Label: m.ClearAll, Variant: components.ButtonDefault},
 	}
 	page.group(m.SettingsGroup, func() {
 		page.toggleRow(m.SettingsCaptureRow, m.SettingsCaptureDescription, !state.sessionLogsOff, hitSessionLogsSettingsToggle)

@@ -135,7 +135,7 @@ func (state *State) declareSessionLinkDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDanger},
 		)
 	})
 }

@@ -103,7 +103,7 @@ func (state *State) declareAIProviderFormDialog() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormCancel) })
 		}
-		if ui.Button(submit).Shrink(0).Clicked() {
+		if ui.Button(submit).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormSubmit) })
 		}
 	})

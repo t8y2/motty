@@ -3719,8 +3719,12 @@ func dialogButton(label string, variant components.ButtonVariant, disabled bool)
 // DialogSpec's InitialFocusID names a hit. Their actions stay in the central
 // click dispatcher.
 func (state *State) dialogActionFooter(actions ...components.ButtonAction) {
-	for _, action := range actions {
-		dialogButton(action.Label, action.Variant, action.Disabled).Hit(action.ID, action.Label)
+	for index, action := range actions {
+		variant := action.Variant
+		if variant == components.ButtonDefault && (len(actions) == 1 || index == len(actions)-1) {
+			variant = components.ButtonPrimary
+		}
+		dialogButton(action.Label, variant, action.Disabled).Hit(action.ID, action.Label)
 	}
 }
 
@@ -3728,8 +3732,12 @@ func (state *State) dialogActionFooter(actions ...components.ButtonAction) {
 // alert dialogs and the old Dialog.Actions gave their footer buttons, so a
 // footer whose surface was measured with 28px buttons keeps them 28px high.
 func (state *State) dialogActionFooterSmall(actions ...components.ButtonAction) {
-	for _, action := range actions {
-		dialogButton(action.Label, action.Variant, action.Disabled).Small().Hit(action.ID, action.Label)
+	for index, action := range actions {
+		variant := action.Variant
+		if variant == components.ButtonDefault && (len(actions) == 1 || index == len(actions)-1) {
+			variant = components.ButtonPrimary
+		}
+		dialogButton(action.Label, variant, action.Disabled).Small().Hit(action.ID, action.Label)
 	}
 }
 
@@ -3937,7 +3945,7 @@ func (state *State) declareHostDialogFooter(cancel, submit string) {
 			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
 		}
 		chrome.hostCancelButton = ui.Button(cancel).Secondary().Hit(hitDialogCancel, cancel)
-		chrome.hostSubmitButton = ui.Button(submit).Hit(hitDialogSubmit, submit)
+		chrome.hostSubmitButton = ui.Button(submit).Primary().Hit(hitDialogSubmit, submit)
 	})
 }
 
@@ -4123,7 +4131,7 @@ func (state *State) declareHostFormBody(title string) {
 					})
 					ui.Row().Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
 						ui.Button(state.messages.SettingsVaultForgetAll).Small().
-							DestructiveOutline().
+							DangerOutline().
 							Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
 					})
 				}
@@ -4329,7 +4337,7 @@ func (state *State) declareDeleteHostDialog() {
 	dialog.Body(func() { state.declareDeleteHostBody() })
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitHostDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitHostDeleteConfirm, Label: state.messages.DeleteHostConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitHostDeleteConfirm, Label: state.messages.DeleteHostConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -4394,7 +4402,7 @@ func (state *State) declareMoveHostGroupDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupCancel) })
 		}
-		if dialogButton(submit, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submit, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupSubmit) })
 		}
 	})
@@ -4453,7 +4461,7 @@ func (state *State) declareHostGroupDeleteDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupCancel) })
 		}
-		if dialogButton(m.Delete, components.ButtonDestructive, false).Clicked() {
+		if dialogButton(m.Delete, components.ButtonDanger, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupSubmit) })
 		}
 	})
@@ -4659,9 +4667,9 @@ func (state *State) declareHostKeyDialog() {
 	dialog.Footer(func() {
 		actions := [...]components.ButtonAction{
 			{ID: hitHostKeyReject, Label: m.HostKeyReject, Variant: components.ButtonSecondary},
-			{ID: hitHostKeyOnce, Label: m.HostKeyOnce, Variant: components.ButtonOutline},
+			{ID: hitHostKeyOnce, Label: m.HostKeyOnce, Variant: components.ButtonDefault},
 			{ID: hitHostKeyTrust, Label: trustLabel},
-			{ID: hitHostKeyForget, Label: m.HostKeyForget, Variant: components.ButtonOutline},
+			{ID: hitHostKeyForget, Label: m.HostKeyForget, Variant: components.ButtonDefault},
 		}
 		count := 3
 		if canForgetServerIdentity(session) {
@@ -4733,7 +4741,7 @@ func (state *State) declarePasswordDialog() {
 		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickPassword(hitPasswordCancel) })
 		}
-		if dialogButton(m.Connect, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.Connect, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickPassword(hitPasswordSubmit) })
 		}
 	})

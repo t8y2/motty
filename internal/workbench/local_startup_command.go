@@ -330,7 +330,7 @@ func (state *State) declareLocalStartupCommandDialog() {
 	})
 	box.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitLocalStartupCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitLocalStartupSubmit, Label: messages.SettingsLocalStartupSave, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitLocalStartupSubmit, Label: messages.SettingsLocalStartupSave, Variant: components.ButtonPrimary},
 		)
 	})
 }
@@ -340,7 +340,7 @@ func (state *State) declareLocalStartupCommandDialog() {
 func (state *State) paintLocalStartupSetting(page *settingsPage) {
 	messages := state.messages
 	page.actionRow(messages.SettingsLocalStartupCommands, messages.SettingsLocalStartupDescription, false,
-		components.ButtonAction{ID: hitSettingsLocalStartupOpen, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitSettingsLocalStartupOpen, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
 }
 
 // clickLocalShellPickerSetup opens the dialog from the gear beside a shell in

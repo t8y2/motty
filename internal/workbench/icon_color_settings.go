@@ -20,7 +20,7 @@ var (
 func (state *State) paintIconColorSetting(page *settingsPage) {
 	m := state.messages
 	page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
-		components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonDefault})
 }
 
 func (state *State) openIconColorPicker() {
@@ -59,7 +59,7 @@ func (state *State) declareIconColorPicker() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitIconColorCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitIconColorConfirm, Label: m.ColorPickerApply, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitIconColorConfirm, Label: m.ColorPickerApply, Variant: components.ButtonPrimary},
 		)
 	})
 }

@@ -312,7 +312,7 @@ func (state *State) declareDevelopmentImport() {
 		if ui.Button(skip).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentEmpty) })
 		}
-		if ui.Button(m.DevelopmentImportAction).Shrink(0).AutoFocus().Clicked() {
+		if ui.Button(m.DevelopmentImportAction).Primary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentImport) })
 		}
 	})

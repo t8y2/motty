@@ -76,7 +76,7 @@ func (state *State) declareTerminalInputConfirm() {
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{{ID: hitInputCancel, Label: cancel, Variant: components.ButtonSecondary}}
 		if ask.locale == "" {
-			actions = append(actions, components.ButtonAction{ID: hitInputKeep, Label: m.Keep, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitInputKeep, Label: m.Keep, Variant: components.ButtonDefault})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitInputReplace, Label: confirm})
 		state.dialogActionFooter(actions...)

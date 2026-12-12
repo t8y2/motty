@@ -297,8 +297,8 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 				uses = m.BuiltIn + " · " + uses
 			}
 			page.actionRow(entry.name, uses, false,
-				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
 		// The way to a tag no host has yet. With nothing listed, the row also
 		// says so; the tags the hosts have are edited on the hosts.
@@ -307,6 +307,6 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 			label = m.Empty
 		}
 		page.actionRow(label, "", false,
-			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault})
 	})
 }

@@ -420,7 +420,7 @@ func (state *State) declareCredentialDialog() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickCredentialDialog(hitCredentialCancel) })
 		}
-		if ui.Button(m.Save).Shrink(0).Clicked() {
+		if ui.Button(m.Save).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickCredentialDialog(hitCredentialSubmit) })
 		}
 	})

@@ -1092,7 +1092,7 @@ func (state *State) declareFileTransferDialog() {
 			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
 		case saveFolder != "":
 			state.dialogActionFooter(decline,
-				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitTransferDownloads, Label: fmt.Sprintf(m.TransferToFolderFmt, elideMiddleRunes(downloadFolderLabel(saveFolder), 24))})
 		default:
 			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
