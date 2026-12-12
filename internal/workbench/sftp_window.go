@@ -45,6 +45,7 @@ type sftpWindow struct {
 	notices                     fileNotices
 	ui                          sftpWindowUI
 	drag                        sftpWindowDrag
+	marquee                     sftpMarquee
 	deferredListings            [2]func()
 	externalConflict            uint32
 	ownsConnection              bool

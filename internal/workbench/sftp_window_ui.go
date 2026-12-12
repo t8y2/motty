@@ -546,6 +546,9 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		}
 		canvas.LabelCenter(label, listBounds, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Color: theme.MutedForeground})
 	}
+	if w.marquee.folder == folder {
+		w.marquee.paintBand(canvas, listBounds, w.owner.pal.accent)
+	}
 }
 
 // declareSudoToggle declares the remote pane's sudo toggle as a page control. It is
