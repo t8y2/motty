@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -199,12 +198,12 @@ func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args stri
 		}
 		var out struct {
 			Result mcpHTTPTestResult `json:"result"`
-		}
-		if response.StatusCode != http.StatusOK || bytes.Contains(data, []byte(`"error":`)) {
-			done <- reply{err: fmt.Errorf("HTTP %d: %s", response.StatusCode, data)}
-			return
+			Error  json.RawMessage   `json:"error"`
 		}
 		err = json.Unmarshal(data, &out)
+		if err == nil && (response.StatusCode != http.StatusOK || len(out.Error) != 0) {
+			err = fmt.Errorf("HTTP %d: %s", response.StatusCode, data)
+		}
 		done <- reply{result: out.Result, err: err}
 	}()
 	deadline := time.NewTimer(6 * time.Second)

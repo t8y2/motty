@@ -40,8 +40,10 @@ const mcpDefaultPort = 17890
 // requests arrive on other goroutines and reach a window only by posting to its
 // inbox.
 type AIHub struct {
-	path    string // the AI database
-	outputs gate.OutputStore
+	path      string // the AI database
+	outputs   gate.OutputStore
+	fileRoots []agentTransferRoot
+	fileTasks []*desktopSFTPTask
 	// consent is the remote desktops whose screen the user agreed to send to
 	// an external client, for as long as the hub runs.
 	consent gate.Consent
@@ -97,7 +99,7 @@ func NewAIHub(path string) *AIHub {
 		path = filepath.Join(dir, buildinfo.DataName, "ai.db")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &AIHub{path: path, lifetime: ctx, cancel: cancel}
+	return &AIHub{path: path, lifetime: ctx, cancel: cancel, fileRoots: desktopTransferRoots()}
 }
 
 // Add lists a window's sessions to external agents. show brings the window
@@ -228,17 +230,21 @@ func mcpModeFromSetting(value string) gate.Mode {
 	}
 }
 
-// hubCatalog is what the server offers at an access level: the note library
+// catalog is what the server offers at an access level: the note library
 // can be edited only with full access.
-func hubCatalog(mode gate.Mode) []tools.Spec {
+func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
-	return append(catalog, desktopHostTools()...)
+	catalog = append(catalog, desktopHostTools()...)
+	if len(hub.fileRoots) != 0 && mode != gate.ModeObserve {
+		catalog = append(catalog, desktopSFTPTools()...)
+	}
+	return catalog
 }
 
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
 	server, err := mcp.New(mcp.Config{
 		Token: token, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
-		CallTimeout: mcpCallTimeout, Tools: hubCatalog(mode),
+		CallTimeout: mcpCallTimeout, Tools: hub.catalog(mode),
 	})
 	if err != nil {
 		return err
@@ -451,7 +457,7 @@ func (hub *AIHub) setLevel(mode gate.Mode) error {
 	server := hub.server
 	hub.mu.Unlock()
 	hub.stopEndedJobs(windows)
-	_, err := server.SetTools(hubCatalog(mode))
+	_, err := server.SetTools(hub.catalog(mode))
 	return err
 }
 
@@ -506,6 +512,10 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if name == mcpHostUpdate || name == mcpTerminalOpen {
 		defer cancel()
 		return hub.runDesktopHostTool(ctx, name, raw)
+	}
+	if isDesktopSFTPTool(name) {
+		defer cancel()
+		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
 	return hub.gate().Run(ctx, name, raw)
 }
