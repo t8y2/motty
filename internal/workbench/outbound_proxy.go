@@ -757,7 +757,7 @@ func (state *State) declareOutboundProxyDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickOutboundProxy(hitOutboundProxyCancel) })
 		}
-		if dialogButton(m.ProxySave, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.ProxySave, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickOutboundProxy(hitOutboundProxySubmit) })
 		}
 	})
@@ -815,7 +815,7 @@ func (state *State) paintHostProxyRow(canvas *gfx.Canvas) {
 func (state *State) paintOutboundProxyRow(page *settingsPage) {
 	m := state.messages.Tools
 	page.actionRow(m.ProxyRow, state.outboundProxyDescription(), false,
-		components.ButtonAction{ID: hitSettingsProxyConfigure, Label: m.ProxyConfigure, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitSettingsProxyConfigure, Label: m.ProxyConfigure, Variant: components.ButtonDefault})
 }
 
 // proxyWithPassword is the saved proxy with its password, as a connection is

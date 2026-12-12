@@ -132,7 +132,7 @@ func (state *State) declareImportAgent() {
 		if ui.Button(m.ImportAgentCopy).Secondary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickImportAgent(hitImportAgentCopy) })
 		}
-		if ui.Button(m.ImportAgentPaste).Shrink(0).Clicked() {
+		if ui.Button(m.ImportAgentPaste).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickImportAgent(hitImportAgentPaste) })
 		}
 	})

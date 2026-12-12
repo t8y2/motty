@@ -418,7 +418,7 @@ func (state *State) declareProxyBatchDialog() {
 		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.closeProxyBatchAssociate() })
 		}
-		if dialogButton(submitLabel, components.ButtonDefault, selCount == 0).Clicked() {
+		if dialogButton(submitLabel, components.ButtonPrimary, selCount == 0).Clicked() {
 			ui.After(func() { state.submitProxyBatchAssociate() })
 		}
 	})

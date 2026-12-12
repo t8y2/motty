@@ -479,7 +479,7 @@ func (d *fileDocument) declareComparisonWindow() {
 				if d.comparison.saving {
 					saveLabel = m.Saving
 				}
-				ui.Button(saveLabel).Small().Hit(hitDocumentConfirmUpload, saveLabel).Disabled(!d.canUploadComparison())
+				ui.Button(saveLabel).Primary().Small().Hit(hitDocumentConfirmUpload, saveLabel).Disabled(!d.canUploadComparison())
 			})
 		})
 	})
@@ -561,7 +561,7 @@ func (d *fileDocument) declareComparisonConfirmation() {
 		// The alert dialog these replace gave both actions a 72px least width
 		// and the small button height.
 		ui.Button(m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
-		ui.Button(m.Save).Small().MinWidth(72).Hit(hitDocumentUploadConfirm, m.Save)
+		ui.Button(m.Save).Primary().Small().MinWidth(72).Hit(hitDocumentUploadConfirm, m.Save)
 	})
 }
 
@@ -578,7 +578,7 @@ func (d *fileDocument) declareConfirmation() {
 			// The alert dialog this replaces gave both actions a 72px least width
 			// and the small button height.
 			ui.Button(m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
-			ui.Button(m.Discard).Small().Destructive().MinWidth(72).Hit(hitDocumentDiscard, m.Discard)
+			ui.Button(m.Discard).Small().Danger().MinWidth(72).Hit(hitDocumentDiscard, m.Discard)
 		})
 		return
 	}
@@ -588,7 +588,7 @@ func (d *fileDocument) declareConfirmation() {
 			Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 		})
 		dialog.Footer(func() {
-			d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonOutline},
+			d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitDocumentSaveDirect, Label: m.SaveDirect},
 			)
 		})
@@ -599,8 +599,8 @@ func (d *fileDocument) declareConfirmation() {
 		Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 	})
 	dialog.Footer(func() {
-		d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDestructive},
-			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonOutline},
+		d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
+			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitDocumentSaveClose, Label: m.SaveClose},
 		)
 	})

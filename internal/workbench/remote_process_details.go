@@ -262,11 +262,11 @@ func (state *State) declareRemoteProcessDetailsDialog(act func(gfx.ID)) {
 				})
 			}
 		}
-		action(hitRemoteTerminate, m.RemoteTerminate, components.ButtonOutline)
-		action(hitRemoteKill, m.RemoteForceKill, components.ButtonDestructive)
-		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonOutline)
-		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonOutline)
-		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonOutline)
+		action(hitRemoteTerminate, m.RemoteTerminate, components.ButtonDefault)
+		action(hitRemoteKill, m.RemoteForceKill, components.ButtonDanger)
+		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonDefault)
+		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonDefault)
+		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonDefault)
 		ui.Spacer()
 		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.closeRemoteProcessDetails() })
