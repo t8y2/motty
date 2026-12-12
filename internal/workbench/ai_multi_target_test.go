@@ -13,6 +13,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -255,6 +256,69 @@ func TestAIToolRoutingAfterTabReorderAndReopen(t *testing.T) {
 	}
 	if id, err := after.ResolveSession("session:" + sessionHandle(firstID)); err == nil {
 		t.Fatalf("closed session handle resolved to %q", id)
+	}
+}
+
+func TestAIEscalationRetryKeepsOriginalTabAndConnection(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		reconnect bool
+	}{
+		{name: "reorder"},
+		{name: "reorder and reconnect", reconnect: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			model := &scriptedModel{turn: func(index int, _ llm.Request) []llm.Event {
+				switch index {
+				case 0:
+					return toolTurn(tools.NameRequestAgentMode, `{"reason":"check hostname","command":"hostname"}`)
+				case 1:
+					return toolTurn(tools.NameTerminalExec, `{"session":"tab:1","command":"hostname"}`)
+				default:
+					return textTurn("done")
+				}
+			}}
+			state := targetTestWorld(t, model)
+			first, second := &state.sessions[0], &state.sessions[1]
+			shellA, shellB := first.term.shell.(*fakeShell), second.term.shell.(*fakeShell)
+			answerExec(shellA)
+			answerExec(shellB)
+			state.aiSetSelected([]uint32{first.ID, second.ID})
+			ask(state, "Run hostname on tab 1", agent.ModeAsk)
+			pumpUntil(t, state, "the switch confirmation", func() bool {
+				return state.ai.run == nil && len(state.ai.approvals) == 1
+			})
+			if approval := state.ai.approvals[0]; !approval.escalation || approval.request.Session != sessionHandle(first.ID) {
+				t.Fatalf("unexpected switch confirmation: %+v", approval)
+			}
+
+			secondTab, _, _ := state.deck.PaneForSession(layoutcore.SessionID(second.ID))
+			if err := state.deck.MoveWorkspace(secondTab, 0); err != nil {
+				t.Fatal(err)
+			}
+			state.rebuildTabOptions()
+			if number := state.aiConnectionNumber(second.ID, state.visualWorkspaceTabs()); number != "1" {
+				t.Fatalf("second connection moved to tab %q, want tab 1", number)
+			}
+			if scenario.reconnect {
+				first.term.shell = shellB
+				defer func() { first.term.shell = shellA }()
+			}
+
+			state.aiAnswerApproval(true)
+			pumpUntil(t, state, "the retried command and answer", func() bool {
+				return state.ai.run == nil
+			})
+			if len(model.requests) != 3 {
+				t.Fatalf("got %d model turns, want escalation, command and answer", len(model.requests))
+			}
+			if got := strings.Contains(shellA.typed(), "hostname"); got == scenario.reconnect {
+				t.Errorf("original shell executed hostname = %t, want %t", got, !scenario.reconnect)
+			}
+			if strings.Contains(shellB.typed(), "hostname") {
+				t.Error("the switch confirmation let hostname run on the other shell")
+			}
+		})
 	}
 }
 
