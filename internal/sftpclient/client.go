@@ -2,12 +2,14 @@
 package sftpclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -142,10 +144,63 @@ func IsChannelNoise(err error) bool {
 
 // Open starts one SFTP subsystem over an authenticated SSH connection.
 func Open(client *ssh.Client) (Remote, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return openWithContext(ctx, client)
+}
+
+// Only the new file channel belongs to this handshake. A gateway can leave
+// the channel request or SFTP version exchange unanswered while the same SSH
+// connection still carries a working terminal.
+func openWithContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
 	}
-	opened, err := sftp.NewClient(client)
+	type result struct {
+		client *sftp.Client
+		err    error
+	}
+	ready := make(chan result)
+	go func() {
+		session, err := client.NewSession()
+		var opened *sftp.Client
+		if err == nil {
+			if ctx.Err() != nil {
+				// The server accepted the channel after the caller left.
+				_ = session.Close()
+				return
+			}
+			stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+			opened, err = startSubsystem(session)
+			if !stop() {
+				// The deadline is already closing this channel. Do not let
+				// the resulting EOF look like a refusal and trigger SCP.
+				if opened != nil {
+					_ = opened.Close()
+				}
+				return
+			}
+			if err != nil {
+				_ = session.Close()
+			}
+		}
+		select {
+		case ready <- result{opened, err}:
+		case <-ctx.Done():
+			if opened != nil {
+				_ = session.Close()
+				_ = opened.Close()
+			}
+		}
+	}()
+	var opened *sftp.Client
+	var err error
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("sftp: start subsystem: %w", ctx.Err())
+	case r := <-ready:
+		opened, err = r.client, r.err
+	}
 	if err != nil {
 		// Any text ahead of the version packet reads as a length far past the
 		// limit, and the library reports only that: it keeps no unexported type
@@ -161,6 +216,26 @@ func Open(client *ssh.Client) (Remote, error) {
 		liveness.dead.Store(true)
 	}()
 	return remote{Client: opened, liveness: liveness}, nil
+}
+
+func startSubsystem(session *ssh.Session) (*sftp.Client, error) {
+	in, err := session.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	go io.Copy(io.Discard, stderr)
+	if err := session.RequestSubsystem("sftp"); err != nil {
+		return nil, err
+	}
+	return sftp.NewClientPipe(out, in)
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {
