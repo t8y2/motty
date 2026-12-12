@@ -530,7 +530,7 @@ func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry)
 			return false
 		}
 		w := view.detached
-		if view.worker == nil || view.localBusy || view.busy || view.path == "" || view.lfolder.path == "" || w != nil && !w.connected() {
+		if view.worker == nil || view.localBusy || view.path == "" || view.lfolder.path == "" || w != nil && (!w.connected() || view.busy) {
 			view.errorText = state.messages.SFTPUnavailable
 			return true
 		}

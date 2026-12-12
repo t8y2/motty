@@ -155,6 +155,10 @@ func TestLocalFileDoubleClickUsesSelectedAction(t *testing.T) {
 	}
 	opened = ""
 	state.sftpLocalDoubleClick = localDoubleClickUpload
+	state.listSFTP(view, view.path)
+	if !view.busy {
+		t.Fatal("remote refresh did not start")
+	}
 	doubleClick("report.txt")
 	if len(view.transfers) != 1 || opened != "" {
 		t.Fatalf("upload = %v, system open = %q", view.transfers, opened)
