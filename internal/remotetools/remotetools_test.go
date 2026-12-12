@@ -568,7 +568,7 @@ func TestLegacyResourceOptionalFieldsFallBackWithoutChangingKeys(t *testing.T) {
 				results = append(results, scriptedResult{output: `[{"Name":"app_default","Id":"4cb549b7e5e0` +
 					strings.Repeat("0", 52) + `","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`})
 			}
-			if test.kind == Images {
+			if test.kind == Images || test.kind == Volumes {
 				results = append(results, scriptedResult{output: ""})
 			}
 			runner := &scriptedRunner{results: results}
@@ -987,5 +987,112 @@ func TestImageInUsePreservesKnownCountsWhenDockerPsFails(t *testing.T) {
 	}
 	if !images[0].InUse || images[1].InUse || !images[2].InUse {
 		t.Fatalf("InUse = %v %v %v, want true false true", images[0].InUse, images[1].InUse, images[2].InUse)
+	}
+}
+
+func TestVolumeUsedByContainersFromInspect(t *testing.T) {
+	listing := "pgdata|local|local\n" +
+		"shared_cache|local|local\n" +
+		"unused_vol|local|local\n"
+	ids := "c11111111111\nc22222222222\nc33333333333\n"
+	// Typed inspect records only emit Type == "volume" mounts, so bind sources
+	// (even with commas like /srv/cache,pgdata) never appear here.
+	inspectOut := "motty-vol:/api|shared_cache,shared_cache,\n" +
+		"motty-vol:/worker|shared_cache,\n" +
+		"motty-vol:/db|pgdata,\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: inspectOut},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 3 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if len(runner.commands) != 3 {
+		t.Fatalf("expected 3 O(1) commands, got %d: %q", len(runner.commands), runner.commands)
+	}
+	if !strings.Contains(runner.commands[2], `eq .Type "volume"`) {
+		t.Fatalf("volume inspect command = %q", runner.commands[2])
+	}
+	if !volumes[0].InUse || len(volumes[0].Cells) != 4 || volumes[0].Cells[3] != "db" {
+		t.Fatalf("pgdata = %+v", volumes[0])
+	}
+	// shared_cache used by api and worker, deduplicated and sorted.
+	if !volumes[1].InUse || len(volumes[1].Cells) != 4 || volumes[1].Cells[3] != "api, worker" {
+		t.Fatalf("shared_cache = %+v", volumes[1])
+	}
+	// unused_vol remains unused with 3 cells.
+	if volumes[2].InUse || volumes[2].VolumeUsageError != nil || len(volumes[2].Cells) != 3 {
+		t.Fatalf("unused_vol = %+v", volumes[2])
+	}
+}
+
+func TestVolumeUsedByPartialInspectFailurePreservesSurvivors(t *testing.T) {
+	listing := "pgdata|local|local\n" +
+		"cache|local|local\n" +
+		"unverified|local|local\n"
+	ids := "c11111111111\nc99999999999\nc22222222222\n"
+	batchErr := "motty-vol:/web|pgdata,\nError: No such object: c99999999999\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: batchErr, err: errors.New("exit status 1")},
+		{err: context.DeadlineExceeded},
+		{output: "Error: No such object: c99999999999\n", err: errors.New("exit status 1")},
+		{output: "motty-vol:/worker|cache,\n"},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 3 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if !volumes[0].InUse || volumes[0].Cells[3] != "web" {
+		t.Fatalf("pgdata = %+v", volumes[0])
+	}
+	if !volumes[1].InUse || volumes[1].Cells[3] != "worker" {
+		t.Fatalf("cache = %+v", volumes[1])
+	}
+	if volumes[2].InUse || volumes[2].VolumeUsageError == nil {
+		t.Fatalf("unverified = %+v", volumes[2])
+	}
+}
+
+func TestVolumeUsedByBestEffortAndEmpty(t *testing.T) {
+	// Best effort: listing still succeeds when docker ps fails.
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: "pgdata|local|local\n"},
+		{output: "permission denied while trying to connect to the Docker daemon socket", err: errors.New("exit status 1")},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 1 || volumes[0].InUse || !errors.Is(volumes[0].VolumeUsageError, ErrContainerPermission) {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+
+	// Empty volume list does not query docker ps.
+	runner = &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	volumes, err = Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 0 || len(runner.commands) != 1 {
+		t.Fatalf("empty volumes = %+v, commands = %q, %v", volumes, runner.commands, err)
+	}
+}
+
+func TestVolumeUsageDistinguishesEmptyAndFailedLookup(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		results []scriptedResult
+		wantErr error
+	}{
+		{name: "no containers", results: []scriptedResult{{}}},
+		{name: "inspect timed out", results: []scriptedResult{{output: "c11111111111\n"}, {err: context.DeadlineExceeded}}, wantErr: context.DeadlineExceeded},
+		{name: "missing inspect row", results: []scriptedResult{{output: "c11111111111\n"}, {}}, wantErr: ErrMalformed},
+		{name: "truncated inspect row", results: []scriptedResult{{output: "c11111111111\n"}, {output: "motty-vol:/web|pgdat"}}, wantErr: ErrMalformed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := &scriptedRunner{results: append([]scriptedResult{{output: "pgdata|local|local\n"}}, test.results...)}
+			volumes, err := Resources(context.Background(), runner, Volumes)
+			if err != nil || len(volumes) != 1 || volumes[0].InUse || !errors.Is(volumes[0].VolumeUsageError, test.wantErr) {
+				t.Fatalf("volumes = %+v, error = %v, want usage error %v", volumes, err, test.wantErr)
+			}
+		})
 	}
 }

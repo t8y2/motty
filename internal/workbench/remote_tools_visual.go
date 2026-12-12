@@ -675,20 +675,37 @@ func (state *State) paintRemoteSingleCell(
 			return
 		}
 
-	case remoteVolumes, remoteNetworks:
+	case remoteVolumes:
+		switch col {
+		case 0:
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}, align, pad)
+			return
+		case 3:
+			label, fill, fg := m.RemoteUnused, rp.card, rp.muted
+			if record.usageUnknown {
+				label, fill, fg = textVal, rp.amberSoft, rp.amber
+			} else if record.inUse && textVal != "" {
+				label, fill, fg = textVal, rp.greenSoft, rp.green
+			}
+			paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-20)/2, 20, label,
+				gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
+				fill, gfx.Color{}, gfx.Color{}, false, max(cell.Width-pad*2, 0))
+			return
+		default:
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
+			return
+		}
+
+	case remoteNetworks:
 		switch col {
 		case 0:
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}, align, pad)
 			return
 		case 1:
-			if tab == remoteNetworks {
-				paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
-				return
-			}
-			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
 			return
 		default:
-			mono := tab == remoteNetworks && col == 2
+			mono := col == 2
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: mono}, align, pad)
 			return
 		}
@@ -1414,7 +1431,16 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			}
 			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse)
 
-		case remoteVolumes, remoteNetworks:
+		case remoteVolumes:
+			removeLabel := m.RemoteRemove
+			if record.usageUnknown {
+				removeLabel = m.RemoteVolumeUsageUnknown
+			} else if record.inUse {
+				removeLabel = m.RemoteVolumeInUseRemove
+			}
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse || record.usageUnknown)
+
+		case remoteNetworks:
 			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
 
 		case remoteProcesses:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,10 +25,11 @@ const (
 // what Remove addresses it by: an image's reference (or its ID when untagged), a
 // volume's name, a network's ID.
 type Resource struct {
-	Key      string
-	Cells    []string
-	Dangling bool // true for untagged (<none>:<none>) images
-	InUse    bool // true when at least one container uses this image
+	Key              string
+	Cells            []string
+	Dangling         bool  // true for untagged (<none>:<none>) images
+	InUse            bool  // true when at least one container uses this image or volume
+	VolumeUsageError error // the lookup could not establish that this volume is unused
 }
 
 // listingAttempt is one template to try: the command, the number of cells it
@@ -129,6 +131,9 @@ func Resources(ctx context.Context, runner Runner, kind Kind) ([]Resource, error
 	}
 	if kind == Images {
 		markImagesInUse(ctx, runner, list, attempt.pad > 0)
+	}
+	if kind == Volumes {
+		addVolumeUsers(ctx, runner, list)
 	}
 	if kind == Networks {
 		addNetworkSubnets(ctx, runner, list)
@@ -407,6 +412,163 @@ func addNetworkSubnets(ctx context.Context, runner Runner, list []Resource) {
 	for index := range list {
 		list[index].Cells[networkSubnetCell] = subnets[list[index].Key]
 	}
+}
+
+// addVolumeUsers records which containers mount each volume using typed mount
+// records from `docker inspect` filtered to `Type == "volume"`. This works
+// identically on Docker and Podman and avoids misinterpreting bind-mount paths
+// (including paths containing commas). Best-effort: listing still succeeds if
+// container lookup fails.
+func addVolumeUsers(ctx context.Context, runner Runner, volumes []Resource) {
+	if len(volumes) == 0 {
+		return
+	}
+	known := make(map[string]int, len(volumes))
+	for i := range volumes {
+		known[volumes[i].Key] = i
+	}
+	byVolume := make(map[string][]string)
+
+	lines, usageErr := readVolumeMountsViaInspect(ctx, runner)
+
+	seen := make(map[string]bool)
+	for _, line := range lines {
+		name, mounts, ok := strings.Cut(line, "|")
+		if !ok {
+			continue
+		}
+		container := strings.TrimPrefix(strings.TrimSpace(name), "/")
+		if container == "" || strings.TrimSpace(mounts) == "" {
+			continue
+		}
+		clear(seen)
+		for _, rawMount := range strings.Split(mounts, ",") {
+			vol := strings.TrimSpace(rawMount)
+			if vol == "" || seen[vol] {
+				continue
+			}
+			if _, exists := known[vol]; !exists {
+				continue
+			}
+			seen[vol] = true
+			byVolume[vol] = append(byVolume[vol], container)
+		}
+	}
+
+	for vol, containers := range byVolume {
+		idx, ok := known[vol]
+		if !ok || len(containers) == 0 {
+			continue
+		}
+		sort.Strings(containers)
+		containers = slices.Compact(containers)
+		volumes[idx].InUse = true
+		usedText := strings.Join(containers, ", ")
+		if len(volumes[idx].Cells) > 3 {
+			volumes[idx].Cells[3] = usedText
+		} else {
+			for len(volumes[idx].Cells) < 3 {
+				volumes[idx].Cells = append(volumes[idx].Cells, "")
+			}
+			volumes[idx].Cells = append(volumes[idx].Cells, usedText)
+		}
+	}
+	for i := range volumes {
+		if !volumes[i].InUse {
+			volumes[i].VolumeUsageError = usageErr
+		}
+	}
+}
+
+const volumeInspectPrefix = "motty-vol:"
+const volumeInspectFormat = `'` + volumeInspectPrefix + `{{.Name}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}'`
+
+func readVolumeMountsViaInspect(ctx context.Context, runner Runner) ([]string, error) {
+	idsOut, err := runner.RunCommand(ctx, "docker ps -a -q 2>&1", maxOutput)
+	if err != nil {
+		return nil, volumeLookupFailure(idsOut, err)
+	}
+	var ids []string
+	for _, line := range strings.Fields(string(idsOut)) {
+		if !containerIDPattern.MatchString(line) {
+			return nil, ErrMalformed
+		}
+		ids = append(ids, line)
+	}
+
+	const chunkSize = 64
+	var records []string
+	var lookupErr error
+	for start := 0; start < len(ids); start += chunkSize {
+		if err := ctx.Err(); err != nil {
+			return records, err
+		}
+		batch := ids[start:min(start+chunkSize, len(ids))]
+		found, err := inspectVolumeMounts(ctx, runner, batch)
+		records = append(records, found...)
+		if err == nil {
+			continue
+		}
+		if len(batch) == 1 {
+			lookupErr = err
+			continue
+		}
+		// Keep valid records from the batch. Retry individually because a
+		// container may have disappeared between the listing and inspection.
+		for _, id := range batch {
+			if err := ctx.Err(); err != nil {
+				return records, err
+			}
+			found, err := inspectVolumeMounts(ctx, runner, []string{id})
+			records = append(records, found...)
+			if err != nil {
+				lookupErr = err
+			}
+		}
+	}
+	return records, lookupErr
+}
+
+func inspectVolumeMounts(ctx context.Context, runner Runner, ids []string) ([]string, error) {
+	cmd := "docker inspect --format " + volumeInspectFormat + " " + strings.Join(ids, " ") + " 2>&1"
+	output, err := runner.RunCommand(ctx, cmd, maxOutput)
+	var records []string
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range strings.Split(string(output), "\n") {
+		record, ok := strings.CutPrefix(strings.TrimSpace(raw), volumeInspectPrefix)
+		if !ok {
+			continue
+		}
+		name, mounts, ok := strings.Cut(record, "|")
+		name = strings.TrimPrefix(name, "/")
+		if !ok || !referencePattern.MatchString(name) || seen[name] {
+			continue
+		}
+		// The template writes a trailing comma for every volume. A cut-off
+		// record cannot establish that the container has no other mounts.
+		if mounts != "" && !strings.HasSuffix(mounts, ",") {
+			continue
+		}
+		seen[name] = true
+		records = append(records, record)
+	}
+	if err != nil {
+		return records, volumeLookupFailure(output, err)
+	}
+	if len(records) != len(ids) {
+		return records, ErrMalformed
+	}
+	return records, nil
+}
+
+func volumeLookupFailure(output []byte, err error) error {
+	for _, raw := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(raw)
+		if line != "" && !strings.HasPrefix(line, volumeInspectPrefix) {
+			return &Failure{Message: line, Err: err}
+		}
+	}
+	return err
 }
 
 var anonymousVolumePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
