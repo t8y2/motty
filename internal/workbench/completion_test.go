@@ -1402,6 +1402,28 @@ func TestAQuickCommandKeepsItsChosenIconInTheList(t *testing.T) {
 	if rows != 2 {
 		t.Fatalf("listed %d quick commands, want 2: %v", rows, listTexts(w))
 	}
+
+	// A command that cannot be typed as one line has a send row of its own; it
+	// wears the command's icon too.
+	sending := newCompletionWorld(t)
+	sending.state.history.inlineOff = true
+	sending.state.snippets.list = []snippet{{Name: "deploy all", Command: "echo one\necho two", Icon: snippetIconServer}}
+	sending.type_("deplo")
+	sending.state.openCompletions()
+	sendRows := 0
+	for index := range sending.state.completion.list.candidates {
+		candidate := &sending.state.completion.list.candidates[index]
+		if !candidate.SnippetSend {
+			continue
+		}
+		sendRows++
+		if got, want := sending.state.completionRowIcon(candidate), sending.state.snippetIconArt(snippetIconServer); !reflect.DeepEqual(got, want) {
+			t.Fatalf("send row %q does not wear the glyph its editor gave it", candidate.Text)
+		}
+	}
+	if sendRows != 1 {
+		t.Fatalf("listed %d send rows, want 1: %v", sendRows, listTexts(sending))
+	}
 }
 
 // A quick command is also recognised by the name the user gave it, as other
