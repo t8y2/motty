@@ -21,7 +21,7 @@ func TestBuiltinMatchesItsSourceManifest(t *testing.T) {
 	}
 	fields := make(map[string]string)
 	for _, line := range strings.Split(string(manifest), "\n") {
-		key, value, ok := strings.Cut(line, ": ")
+		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), ": ")
 		if ok {
 			fields[key] = value
 		}

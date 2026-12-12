@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/shellkind"
@@ -129,6 +130,42 @@ func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	}
 	if session.Write([]byte("x")) {
 		t.Fatal("a closed session took input")
+	}
+}
+
+func TestSessionWakesWhenRejectedInputCanBeRetried(t *testing.T) {
+	for _, limit := range []struct {
+		name  string
+		slots int
+		size  int
+	}{
+		{"bytes", 2, maxPendingInput},
+		{"slots", 1, 1},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				port := newFakePort()
+				wakes := 0
+				session := &Session{
+					port: port, notify: func() { wakes++ },
+					input: make(chan []byte, limit.slots), done: make(chan struct{}),
+				}
+				defer close(session.done)
+				report := []byte("\x1b[O")
+				if !session.Write(make([]byte, limit.size)) || session.Write(report) || wakes != 0 {
+					t.Fatal("full queue should reject the focus report without waking")
+				}
+				go session.writeLoop()
+				synctest.Wait()
+				if wakes != 1 || !session.Write(report) {
+					t.Fatalf("queue freed space with %d wake(s)", wakes)
+				}
+				synctest.Wait()
+				if !bytes.Equal(port.fromHost.Bytes()[limit.size:], report) || wakes != 1 {
+					t.Fatalf("device received %d bytes, wakes = %d", port.received(), wakes)
+				}
+			})
+		})
 	}
 }
 

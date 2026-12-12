@@ -304,6 +304,10 @@ type terminal struct {
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
 	// would queue behind the backlog anyway, and a frame takes the rest.
 	takeOutput func()
+	// focusKnown and focusReported track the last xterm focus state reported to
+	// this terminal so CSI I / CSI O are sent only when focus actually changes.
+	focusKnown    bool
+	focusReported bool
 	// completionFeed says whether the recorder must follow typing for command
 	// completion even when the history itself is not wanted: the built-in
 	// catalog is public data and works with learning off.
@@ -2181,6 +2185,52 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 		return nil, false
 	}
 	return session, true
+}
+
+// syncTerminalFocus reports xterm focus events (DECSET 1004) whenever the
+// visible active terminal changes due to window activation, tab or pane
+// switches, section switches, or application lock transitions.
+func (state *State) syncTerminalFocus() {
+	var focusedID uint32
+	if !state.windowInactive && !state.appAccessBlocked() {
+		if session, ok := state.terminalSideRailSession(); ok {
+			focusedID = session.ID
+		}
+	}
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		t := session.term
+		if t == nil || t.shell == nil || t.ended {
+			continue
+		}
+		want := session.ID == focusedID
+		if !t.focusKnown {
+			t.focusKnown = true
+			t.focusReported = want
+			continue
+		}
+		if t.focusReported == want || t.transferHoldsInput || session.transfer.ownsRead {
+			continue
+		}
+		// A bounded pump can leave part of the mode change in rx or in the shell.
+		backlogged := len(t.rx) >= maxPumpBacklog
+		if t.takeOutput != nil {
+			t.takeOutput()
+		}
+		if t.ended || t.transferHoldsInput || session.transfer.ownsRead || backlogged || len(t.rx) > 0 {
+			continue
+		}
+		if t.screen.Modes().FocusReporting {
+			report := "\x1b[O"
+			if want {
+				report = "\x1b[I"
+			}
+			if !t.sendProtocol([]byte(report)) {
+				continue // Leave the transition pending for the next Wake.
+			}
+		}
+		t.focusReported = want
+	}
 }
 
 // paneIsInactive reports a pane that shares its workspace without being the

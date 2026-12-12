@@ -3,7 +3,9 @@ package et
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,6 +18,27 @@ func dialFake(t *testing.T, s *fakeServer) *Client {
 	}
 	t.Cleanup(func() { c.finish(nil) })
 	return c
+}
+
+func TestReconnectWakesForRejectedInputBeforeLossNotice(t *testing.T) {
+	wakes := make(chan struct{}, 1)
+	client := &Client{cfg: Config{Notify: func() { wakes <- struct{}{} }}, buffered: maxBuffered}
+	client.cond = sync.NewCond(&client.mu)
+	if client.Write([]byte("\x1b[O")) {
+		t.Fatal("the offline queue accepted input beyond its limit")
+	}
+	local, peer := net.Pipe()
+	defer local.Close()
+	defer peer.Close()
+	client.mu.Lock()
+	client.goLiveLocked(local)
+	client.keepTimer.Stop()
+	client.mu.Unlock()
+	select {
+	case <-wakes:
+	case <-time.After(time.Second):
+		t.Fatal("reconnect did not wake the owner to retry rejected input")
+	}
 }
 
 func TestSessionCarriesInputAndOutput(t *testing.T) {

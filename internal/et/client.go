@@ -102,12 +102,13 @@ type Client struct {
 	// Writer state. backup holds every sealed packet not yet known to have
 	// arrived, oldest first; pending is how many of the newest have not been
 	// written to the current connection.
-	writer      *cipher
-	wseq        int64
-	backup      [][]byte
-	backupBytes int
-	pending     int
-	buffered    int
+	writer       *cipher
+	wseq         int64
+	backup       [][]byte
+	backupBytes  int
+	pending      int
+	buffered     int
+	inputBlocked bool
 
 	waitingAlive bool
 	keepTimer    *time.Timer
@@ -284,7 +285,11 @@ func (c *Client) Write(p []byte) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended || c.closing || !c.roomLocked(len(p)) {
+	if c.ended || c.closing {
+		return false
+	}
+	if !c.roomLocked(len(p)) {
+		c.inputBlocked = true
 		return false
 	}
 	for len(p) > 0 {
@@ -809,15 +814,15 @@ func (c *Client) goLiveLocked(conn net.Conn) {
 	c.conn = conn
 	c.gen++
 	c.waitingAlive = false
-	wasLost := c.lost
-	c.lost = false
+	wake := c.lost || c.inputBlocked
+	c.lost, c.inputBlocked = false, false
 	if c.lostTimer != nil {
 		c.lostTimer.Stop()
 	}
 	c.trimLocked()
 	c.armKeepAliveLocked()
 	c.cond.Broadcast()
-	if wasLost {
+	if wake {
 		go c.notify()
 	}
 }
