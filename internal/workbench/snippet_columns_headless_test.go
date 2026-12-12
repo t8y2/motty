@@ -70,6 +70,54 @@ func TestSnippetsTreeWorkspaceLayoutStaysCleanWithLongCommands(t *testing.T) {
 	}
 }
 
+// Once the first snippet replaces the empty page, adding another must not
+// require finding and reopening the directory tree (#2952).
+func TestSnippetsAddAnotherWithOrWithoutTree(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		width     int
+		collapsed bool
+		drawer    bool
+	}{
+		{"narrow", 680, false, false},
+		{"collapsed", 1200, true, false},
+		{"expanded", 1200, false, false},
+		{"drawer", 680, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := snippetTestState(t, snippet{Name: "First", Command: "echo first"})
+			state.snippets.treeCollapsed = tc.collapsed
+			state.snippets.treeDrawer = tc.drawer
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Width: tc.width, Height: 900, Tree: Tree(), Paint: state.Paint,
+				OnKey: state.Key, OnPointer: state.Pointer,
+			}), nil, headless.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			var buttons int
+			for _, hit := range view.Snapshot().Hits {
+				if hit.ID == hitSnippetAdd && !hit.IsLabel {
+					buttons++
+				}
+			}
+			if buttons != 1 {
+				t.Fatalf("got %d add buttons, want one", buttons)
+			}
+			if err := view.ClickLabel(state.messages.Tools.SnippetAdd); err != nil {
+				t.Fatal(err)
+			}
+			if !state.snippets.inline.draft || state.snippets.treeDrawer {
+				t.Fatal("Add did not open a new snippet in the editor")
+			}
+		})
+	}
+}
+
 // Right-clicking anywhere on the empty Snippets page or when the directory tree
 // is not mounted (collapsed / narrow without drawer) must not panic by reading
 // an unmounted or stale ui.Box (#1719).
