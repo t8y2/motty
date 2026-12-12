@@ -227,8 +227,9 @@ func TestLatencyToggleThroughSettings(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
 	var texts []string
 	for _, text := range canvas.Texts() {
 		texts = append(texts, text.Value)

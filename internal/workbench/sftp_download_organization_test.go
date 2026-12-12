@@ -155,6 +155,7 @@ func TestSFTPDownloadByHostDateSettings(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
 	id := hitSettingsDownloadByHostDate
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2000})

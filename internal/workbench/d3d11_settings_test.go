@@ -24,6 +24,7 @@ func TestD3D11LowMemoryUploadsForNewWindows(t *testing.T) {
 		driver := paneDriver(t, first, gfx.Size{Width: 1200, Height: 1000})
 		clickPaintedHit(t, driver, hitWindowSettings)
 		clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsGeneral)))
+		clickPaintedHit(t, driver, hitSettingsAdvancedGroup.At(int(settingsAdvGeneral)))
 		clickPaintedHit(t, driver, hitD3D11LowMemoryUploads)
 
 		// Open a child from a window that was already open when the setting changed.
@@ -72,14 +73,15 @@ func TestD3D11SettingVisibility(t *testing.T) {
 			}
 			s.setActiveSection(sectionSettings)
 			s.selectSettingsCategory(settingsGeneral)
+			s.settings.advOpen[settingsAdvGeneral] = true
 			var canvas gfx.Canvas
 			s.Paint(&canvas, gfx.Size{Width: 1200, Height: 1800})
 			toggle, shown := hitByID(&canvas, hitD3D11LowMemoryUploads)
 			if shown {
 				login, hasLogin := hitByID(&canvas, hitSettingsLoginToggle)
 				tray, hasTray := hitByID(&canvas, hitSettingsTrayIconToggle)
-				if !hasLogin || !hasTray || login.Bounds.Y >= toggle.Bounds.Y || toggle.Bounds.Y >= tray.Bounds.Y {
-					t.Fatal("the D3D11 toggle should sit between start at login and the tray icon")
+				if !hasLogin || !hasTray || login.Bounds.Y >= tray.Bounds.Y || tray.Bounds.Y >= toggle.Bounds.Y {
+					t.Fatal("the D3D11 toggle should sit in the advanced group below start at login and the tray icon")
 				}
 			}
 			searchSettings(t, s, "GPU")

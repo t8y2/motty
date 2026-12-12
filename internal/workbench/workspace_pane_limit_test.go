@@ -95,7 +95,8 @@ func TestMovingWorkspaceAboveLoweredLimit(t *testing.T) {
 func TestWorkspacePanesSettingRowStepsAndSaves(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	state.selectSettingsCategory(settingsGeneral)
+	state.selectSettingsCategory(settingsLayout)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvLayout)))
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 8000})
 	if _, ok := hitByID(&canvas, hitSettingsWorkspacePanesValue); !ok {

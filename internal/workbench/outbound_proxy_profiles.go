@@ -446,21 +446,25 @@ func (state *State) deleteProxyProfile(id string) {
 }
 
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
-	m := state.messages.ProxyProfiles
-	page.group(m.Group, func() {
-		for index, entry := range state.proxyProfiles {
-			uses := m.UsedByNone
-			if count := state.proxyProfileUses(entry.ID); count > 0 {
-				uses = fmt.Sprintf(m.UsedByFmt, count)
-			}
-			summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + " · " + uses
-			page.actionRow(entry.Name, summary, false,
-				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
-		}
-		page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
-			components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
+	page.group(state.messages.ProxyProfiles.Group, func() {
+		state.paintProxyProfileRows(page)
 	})
+}
+
+func (state *State) paintProxyProfileRows(page *settingsPage) {
+	m := state.messages.ProxyProfiles
+	for index, entry := range state.proxyProfiles {
+		uses := m.UsedByNone
+		if count := state.proxyProfileUses(entry.ID); count > 0 {
+			uses = fmt.Sprintf(m.UsedByFmt, count)
+		}
+		summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + " · " + uses
+		page.actionRow(entry.Name, summary, false,
+			components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
+	}
+	page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
+		components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
 }
 
 // clickProxyProfileSettings handles the Settings group's buttons.
@@ -500,7 +504,7 @@ func (state *State) declareProxyProfileDialog() {
 		description = m.LegacyReview
 	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Description: description, Width: 560, Layer: dialogLayer, BodyHeight: bodyHeight,
+		Title: title, Description: description, Width: formWidth, Layer: dialogLayer, BodyHeight: bodyHeight,
 		Scope: dialogScope, CloseID: hitProxyProfileClose, InitialFocusID: hitProxyProfileName,
 	})
 	dialog.Body(func() {

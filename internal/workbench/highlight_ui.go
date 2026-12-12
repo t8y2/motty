@@ -668,12 +668,18 @@ func (state *State) paintHelpIcon(canvas *gfx.Canvas, id gfx.ID, hint string, bo
 // switch for all of it and the way to its rules, where they are added, edited,
 // ordered and imported.
 func (state *State) paintHighlightSettings(page *settingsPage) {
+	page.group(state.messages.Tools.HighlightGroup, func() {
+		state.paintHighlightRows(page)
+	})
+}
+
+func (state *State) paintHighlightRows(page *settingsPage) {
 	m := state.messages.Tools
-	page.group(m.HighlightGroup, func() {
-		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
+	page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
+	if !state.highlighting.off {
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
 			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
-	})
+	}
 }
 
 // restoreHighlightRules rebuilds the list from a saved state. The saved rules
