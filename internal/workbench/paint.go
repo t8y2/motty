@@ -953,6 +953,7 @@ func (state *State) declareShell() {
 	if session := state.fullscreenDesktop(); session != nil {
 		state.declareDesktopBody(session, gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height})
 		state.declareTransferProgressCards()
+		state.declareAIApprovalPopup()
 		state.declareDashboardDialog()
 		state.declareAgentHostsDialog()
 		state.declareDashboardAddMenu()
@@ -1021,6 +1022,7 @@ func (state *State) declareShell() {
 		state.declareSettingsWorkspace()
 	}
 	state.declareAIPanel()
+	state.declareAIApprovalPopup()
 	// The command palette is a dialog of the window's own page: its search field,
 	// its list and its sort switch are page elements.
 	state.declareCommandPalette()

@@ -64,7 +64,12 @@ func (state *State) declareIndependentMonitor() {
 		if side == ui.DrawerBottom {
 			drawerSize = base.Height
 		}
-		ui.Drawer(&open, "", ui.DrawerSpec{Side: side, Size: drawerSize, InitialFocus: hitMonitorClose}, func() {
+		ui.Drawer(&open, "", ui.DrawerSpec{
+			Side:         side,
+			Size:         drawerSize,
+			NonModal:     state.aiApprovalPopupVisible(),
+			InitialFocus: hitMonitorClose,
+		}, func() {
 			ui.Column().Fill().Draw(func(d *ui.DrawContext) {
 				// The drawer's content is the panel: its own header, body and
 				// footer, not the chrome and padding the drawer adds beside it.
