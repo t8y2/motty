@@ -367,6 +367,15 @@ unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open termin
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
 
+The desktop HTTP server can also update an authorized SSH profile's label or
+login with `host_update` and open a fresh interactive terminal with
+`terminal_open`. Both tools take a `host_id` from `list_hosts` and follow the HTTP
+MCP access level: Observe denies them, Ask requests desktop approval, and Allow
+All runs them without that approval. They still require an authorized host, and
+normal SSH authentication still applies. The saved profile updates immediately;
+terminals already connected keep their SSH connection. Use the `session_id` returned
+by `terminal_open` once `list_sessions` shows it is ready.
+
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,

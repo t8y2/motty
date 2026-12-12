@@ -231,7 +231,8 @@ func mcpModeFromSetting(value string) gate.Mode {
 // hubCatalog is what the server offers at an access level: the note library
 // can be edited only with full access.
 func hubCatalog(mode gate.Mode) []tools.Spec {
-	return append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	return append(catalog, desktopHostTools()...)
 }
 
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
@@ -501,7 +502,12 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	// is typing is interrupted with it.
 	ctx, cancel := context.WithCancel(ctx)
 	defer context.AfterFunc(calls, cancel)()
-	return hub.gate().Run(context.WithValue(ctx, hubCallsKey{}, calls), name, raw)
+	ctx = context.WithValue(ctx, hubCallsKey{}, calls)
+	if name == mcpHostUpdate || name == mcpTerminalOpen {
+		defer cancel()
+		return hub.runDesktopHostTool(ctx, name, raw)
+	}
+	return hub.gate().Run(ctx, name, raw)
 }
 
 // gate is the Gate for the next request: the hub's backend over all windows, an
@@ -607,6 +613,7 @@ func (b hubBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 		}
 		for _, session := range sessions {
 			session.ID = hubHandle(window.id, session.ID)
+			session.Address = mcpDisplayAddress(session.Address)
 			all = append(all, session)
 		}
 	}
@@ -625,7 +632,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 			for _, host := range window.state.agentHostList() {
 				result = append(result, gate.HostInfo{
 					ID: host.CatalogID, Title: host.Label,
-					Address: window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
 				})
 			}
 			return result, nil
