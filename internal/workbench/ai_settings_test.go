@@ -783,13 +783,16 @@ func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
 	state := world.state
 	db := world.db(t)
 	current := store.Provider{ID: "current", Name: "Current", Kind: store.KindOpenAI, Enabled: true}
-	other := store.Provider{ID: "other", Name: "Other", Kind: store.KindOpenAI, Enabled: true, BaseURL: "https://old.example"}
+	other := store.Provider{ID: "other", Name: "Other", Kind: store.KindOpenAI, Enabled: true, BaseURL: "https://old.example", HasKey: true}
 	for _, provider := range []store.Provider{current, other} {
 		if err := db.SaveProvider(provider); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.SaveModelCatalog(other.ID, nil, time.Now()); err != nil {
+	if err := state.secrets.vault.Set(aiKeySecretName(other.ID), testSecretKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModelCatalog(other.ID, []store.Model{{Name: "old-model", Enabled: true}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	otherAttempt := state.aiAutoRefreshKey(other.ID)
@@ -811,7 +814,7 @@ func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
 	}
 	saved, _ := state.aiProviderByID(other.ID)
 	_, attempted := aiAutoRefreshAttempted.Load(otherAttempt)
-	if saved.BaseURL != "https://old.example/new" || !saved.ModelsRefreshedAt.IsZero() || attempted {
+	if saved.BaseURL != "https://old.example/new" || !saved.ModelsRefreshedAt.IsZero() || !saved.ModelsInvalidated || attempted {
 		t.Fatal("saving the other connection did not invalidate its catalog refresh")
 	}
 
@@ -820,6 +823,22 @@ func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
 	models := state.aiModelList(current.ID)
 	if len(models) != 1 || models[0].Name != "gpt-current" {
 		t.Fatalf("the pending refresh stored %v, want gpt-current", models)
+	}
+	state.aiSelectProvider(1)
+	if state.ai.cfg.fetch == nil || state.ai.cfg.fetch.providerID != other.ID {
+		t.Fatal("selecting the edited provider did not refresh its cached catalog")
+	}
+	pumpSettings(t, state, "the edited provider's refresh", func() bool { return state.ai.cfg.fetch == nil })
+	saved, _ = state.aiProviderByID(other.ID)
+	if saved.ModelsInvalidated || saved.ModelsRefreshedAt.IsZero() {
+		t.Fatal("a successful refresh did not clear the catalog invalidation")
+	}
+	found := false
+	for _, model := range state.aiModelList(other.ID) {
+		found = found || model.Name == "gpt-current"
+	}
+	if !found {
+		t.Fatal("the edited provider did not receive its refreshed catalog")
 	}
 }
 

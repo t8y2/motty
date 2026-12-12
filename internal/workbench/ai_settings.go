@@ -306,7 +306,7 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentPreviewConfig = ""
 	}
 	if state.settingsCategory == settingsAssistant {
-		state.aiAutoFetchModels(false)
+		state.aiAutoFetchModels()
 	}
 }
 
@@ -325,14 +325,14 @@ func (state *State) aiAutoRefreshKey(providerID string) [2]string {
 
 // aiAutoFetchModels tries discovery once for an enabled provider with a missing
 // or invalidated catalog and only uses credentials that are already available.
-func (state *State) aiAutoFetchModels(refreshExistingCatalog bool) {
+func (state *State) aiAutoFetchModels() {
 	provider, ok := state.aiSelectedProvider()
 	if !ok || !provider.Enabled || state.ai.storeErr != nil ||
 		state.ai.cfg.fetch != nil || !provider.ModelsRefreshedAt.IsZero() {
 		return
 	}
 	isCLI := store.IsCLIKind(provider.Kind)
-	if !refreshExistingCatalog {
+	if !provider.ModelsInvalidated {
 		for _, model := range state.ai.models {
 			if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
 				return
@@ -978,7 +978,7 @@ func (state *State) aiSelectProvider(index int) {
 		return
 	}
 	state.aiInspectProvider(state.ai.providers[index].ID)
-	state.aiAutoFetchModels(false)
+	state.aiAutoFetchModels()
 }
 
 // aiUseProvider makes its saved model the default for new conversations.
@@ -1267,7 +1267,7 @@ func (state *State) aiSubmitProvider() {
 	state.aiWrote()
 	if selected, ok := state.aiSelectedProvider(); ok && selected.ID == provider.ID {
 		// A connection edit cleared the refresh time while keeping the model rows.
-		state.aiAutoFetchModels(connectionChanged)
+		state.aiAutoFetchModels()
 	}
 }
 

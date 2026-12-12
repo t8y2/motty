@@ -78,7 +78,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 13
+const schemaVersion = 14
 
 var migrations = [...]string{
 	// version 1
@@ -166,6 +166,8 @@ var migrations = [...]string{
 		SELECT id,'default',1 FROM providers WHERE kind LIKE '%-cli';`,
 	// version 13: last successful model catalog refresh.
 	`ALTER TABLE providers ADD COLUMN models_refreshed_at INTEGER NOT NULL DEFAULT 0;`,
+	// version 14: a connection edit invalidates even a nonempty cached catalog.
+	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -407,6 +409,7 @@ type Provider struct {
 	// historical meaning: Chat Completions. Anthropic providers have none.
 	APIFormat         string
 	ModelsRefreshedAt time.Time
+	ModelsInvalidated bool
 }
 
 func (p Provider) redacted() string {
@@ -431,7 +434,7 @@ func (s *Store) SaveProvider(p Provider) error {
 	return s.saveProvider(p, false)
 }
 
-// UpdateProviderConnection saves a provider and invalidates its catalog timestamp.
+// UpdateProviderConnection saves a provider and invalidates its cached catalog.
 func (s *Store) UpdateProviderConnection(p Provider) error {
 	return s.saveProvider(p, true)
 }
@@ -471,8 +474,9 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
 		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
-		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END`,
-			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog)
+		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
+		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog, invalidateCatalog)
 		if err == nil && IsCLIKind(p.Kind) {
 			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
 		}
@@ -482,7 +486,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -490,9 +494,9 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		var hk, hpk, en int
+		var hk, hpk, en, invalidated int
 		var refreshedAt int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated); err != nil {
 			return nil, wrapDB(err)
 		}
 		if refreshedAt != 0 {
@@ -501,6 +505,7 @@ func (s *Store) Providers() ([]Provider, error) {
 		p.HasKey = hk != 0
 		p.HasProxyPassword = hpk != 0
 		p.Enabled = en != 0
+		p.ModelsInvalidated = invalidated != 0
 		out = append(out, p)
 	}
 	return out, wrapDB(rows.Err())
@@ -627,7 +632,10 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 func (s *Store) SaveModelCatalog(providerID string, models []Model, refreshedAt time.Time) error {
 	return s.tx(func(tx *sql.Tx) error {
 		var kind string
-		if err := tx.QueryRow(`SELECT kind FROM providers WHERE id=?`, providerID).Scan(&kind); err != nil {
+		var selectedExisted bool
+		if err := tx.QueryRow(`SELECT kind, EXISTS(
+			SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
+		) FROM providers WHERE id=?`, providerID).Scan(&kind, &selectedExisted); err != nil {
 			return wrapDB(err)
 		}
 		// The reasoning declaration belongs to the user or cached configuration,
@@ -695,8 +703,19 @@ func (s *Store) SaveModelCatalog(providerID string, models []Model, refreshedAt 
 				return wrapDB(err)
 			}
 		}
+		// Older databases can have a selected model without a catalog row.
+		// Only clear a selection when this replacement actually removed it.
+		if selectedExisted {
+			_, err := tx.Exec(`UPDATE providers SET selected_model=''
+				WHERE id=? AND NOT EXISTS (
+					SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
+				)`, providerID)
+			if err != nil {
+				return wrapDB(err)
+			}
+		}
 		if !refreshedAt.IsZero() {
-			_, err := tx.Exec(`UPDATE providers SET models_refreshed_at=? WHERE id=?`, refreshedAt.UnixNano(), providerID)
+			_, err := tx.Exec(`UPDATE providers SET models_refreshed_at=?, models_invalidated=0 WHERE id=?`, refreshedAt.UnixNano(), providerID)
 			return wrapDB(err)
 		}
 		return nil
