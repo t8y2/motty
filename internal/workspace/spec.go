@@ -138,6 +138,9 @@ func NewLayout(sessions []SessionID, spec LayoutSpec) (Layout, error) {
 		}
 		dto := DTO{Version: spec.Tree.Version, Root: spec.Tree.Root, Nodes: append([]NodeDTO(nil), spec.Tree.Nodes...)}
 		for index := range dto.Nodes {
+			if !spec.Tabbed() {
+				dto.Nodes[index].InTab = false
+			}
 			if dto.Nodes[index].Kind == KindLeaf {
 				dto.Nodes[index].Session = sessions[dto.Nodes[index].Session-1]
 			}
@@ -156,15 +159,24 @@ func NewLayout(sessions []SessionID, spec LayoutSpec) (Layout, error) {
 // Spec expresses the layout as a custom spec. Its leaves are numbered by
 // position in reading order, whatever sessions they hold now.
 func (layout *Layout) Spec() LayoutSpec {
+	return layout.spec(LayoutCustom)
+}
+
+func (layout *Layout) spec(kind LayoutKind) LayoutSpec {
 	dto := layout.DTO()
 	next := SessionID(1)
 	for index := range dto.Nodes {
+		// Docking a card converts tabs into a custom layout. Keep the
+		// dividers, but each pane must now be a separate split target.
+		if kind != LayoutTabs {
+			dto.Nodes[index].InTab = false
+		}
 		if dto.Nodes[index].Kind == KindLeaf {
 			dto.Nodes[index].Session = next
 			next++
 		}
 	}
-	return LayoutSpec{Kind: LayoutCustom, Tree: dto}
+	return LayoutSpec{Kind: kind, Tree: dto}
 }
 
 func buildMain(sessions []SessionID, kind LayoutKind) *gridNode {

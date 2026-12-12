@@ -79,3 +79,53 @@ func TestSplitTabTemplateRoundTripAndRetain(t *testing.T) {
 		t.Fatalf("removing a missing host changed tab boundaries: %+v", kept)
 	}
 }
+
+func TestTabFocusFollowsPaneWhenLayoutIsRebuilt(t *testing.T) {
+	deck, ids, _ := deckWith(t, 2)
+	id := ids[0]
+	panes := deck.Panes(id, nil)
+	first, other := panes[0].ID, panes[1].ID
+	right, err := deck.SplitInTab(id, first, Horizontal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deck.ActivatePane(id, other) {
+		t.Fatal("could not switch tabs")
+	}
+	layout, _ := deck.Layout(id)
+	// Reordering the two panes must not transfer focus to the old position.
+	if err := deck.SetLayout(id, []PaneID{right, first, other}, layout.TabSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if got := layout.TabFocus(SessionID(first)); got != SessionID(right) {
+		t.Fatalf("remembered pane = %d, want %d", got, right)
+	}
+}
+
+func TestCustomLayoutDropsTabBoundaries(t *testing.T) {
+	deck, ids, _ := deckWith(t, 1)
+	id := ids[0]
+	if _, err := deck.SplitInTab(id, deck.ActivePane(id), Horizontal); err != nil {
+		t.Fatal(err)
+	}
+	layout, _ := deck.Layout(id)
+	tabbed := layout.TabSpec()
+	custom := layout.Spec()
+	if custom.Tree.Nodes[0].InTab || !tabbed.Tree.Nodes[0].InTab {
+		t.Fatal("only the tabbed spec should group the panes")
+	}
+
+	// Older custom trees may still contain the original tab markers.
+	custom.Tree = tabbed.Tree
+	restored, err := NewLayout([]SessionID{10, 20}, custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Split(10, 30, Vertical, .5, After); err != nil {
+		t.Fatal(err)
+	}
+	assertSessions(t, &restored, 10, 30, 20)
+	if !tabbed.Tree.Nodes[0].InTab {
+		t.Fatal("loading the custom layout modified the saved tabbed tree")
+	}
+}

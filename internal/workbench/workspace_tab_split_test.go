@@ -6,9 +6,9 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-func openTwoWorkspaceTabs(t *testing.T, state *State) {
+func openWorkspaceTabs(t *testing.T, state *State, hosts ...int) {
 	t.Helper()
-	launchTemporaryWorkspace(t, state, 0, 1)
+	launchTemporaryWorkspace(t, state, hosts...)
 	state.Resize(gfx.Size{Width: 1400, Height: 900})
 	state.Click(hitWorkspaceHeaderLayout)
 	state.Click(hitWorkspaceHeaderPresets.At(5))
@@ -19,7 +19,7 @@ func openTwoWorkspaceTabs(t *testing.T, state *State) {
 func TestTabbedWorkspaceSplitStaysInSelectedTab(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	before := state.Panes(nil)
 	state.Click(hitPaneSplitHorizontal)
 	panes := state.Panes(nil)
@@ -56,7 +56,7 @@ func TestTabbedWorkspaceSplitStaysInSelectedTab(t *testing.T) {
 func TestTabbedWorkspaceRestoresNestedSplitsAndRatios(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	state.Click(hitPaneSplitHorizontal)
 	state.Click(hitPaneSplitVertical)
 	splits := state.PaneSplits(nil)
@@ -73,6 +73,9 @@ func TestTabbedWorkspaceRestoresNestedSplitsAndRatios(t *testing.T) {
 		t.Fatalf("restored second tab: %+v", got)
 	}
 	restored.Click(hitWorkspacePaneTabs.At(0))
+	if panes := restored.Panes(nil); !panes[2].Active {
+		t.Fatalf("restored first tab lost focus on its lower right pane: %+v", panes)
+	}
 	if got := restored.PaneSplits(nil); len(got) != 2 || got[0].Ratio != .375 || got[1].Bounds != (FractionBounds{X: .375, Width: .625, Height: 1}) {
 		t.Fatalf("restored first tab: %+v", got)
 	}
@@ -81,7 +84,7 @@ func TestTabbedWorkspaceRestoresNestedSplitsAndRatios(t *testing.T) {
 func TestTabbedWorkspaceCloseKeepsFocusInsideTab(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	before := state.Panes(nil)
 	state.Click(hitPaneSplitHorizontal)
 	state.Click(hitPaneClose)
@@ -97,7 +100,7 @@ func TestTabbedWorkspaceCloseKeepsFocusInsideTab(t *testing.T) {
 func TestTabbedWorkspaceTemplateKeepsSplitWithRepeatedSSHHost(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	state.Click(hitPaneSplitHorizontal)
 	state.Click(hitWorkspaceHeaderSave)
 	state.Click(hitWorkspaceSaveSubmit)
@@ -118,7 +121,7 @@ func TestTabbedWorkspaceTemplateKeepsSplitWithRepeatedSSHHost(t *testing.T) {
 func TestTabbedWorkspaceReturnsToFocusedPaneAfterDuplicateAndClose(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	state.Click(hitPaneSplitHorizontal)
 	panes := state.Panes(nil)
 	left, right := panes[0], panes[1]
@@ -146,7 +149,7 @@ func TestTabbedWorkspaceReturnsToFocusedPaneAfterDuplicateAndClose(t *testing.T)
 func TestTabbedWorkspaceEditKeepsOtherTabsSplit(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	openTwoWorkspaceTabs(t, state)
+	openWorkspaceTabs(t, state, 0, 1)
 	state.Click(hitPaneSplitHorizontal)
 	if err := state.SetPaneRatio(state.PaneSplits(nil)[0].NodeID, .375); err != nil {
 		t.Fatal(err)
@@ -186,5 +189,79 @@ func TestTabbedWorkspaceEditKeepsOtherTabsSplit(t *testing.T) {
 				t.Fatalf("edited template changed split: %+v", panes)
 			}
 		})
+	}
+}
+
+func TestCustomLayoutSplitTargetsOnlyTheSelectedPane(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openWorkspaceTabs(t, state, 0, 1, 2)
+	state.Click(hitPaneSplitHorizontal)
+
+	// Dock C beside B, leaving the first tab's two panes in the top row.
+	state.Click(hitWorkspaceHeaderLayout)
+	state.dockWorkspaceCard(workspaceCardRegion{view: workspaceCardsRuntime, index: 3}, 2, zoneRight)
+	state.Click(hitWorkspaceHeaderLayoutDismiss)
+	before := state.Panes(nil)
+	if state.workspaceTabbed(state.deck.ActiveWorkspace()) || len(before) != 4 || before[1].Bounds.Width != .5 {
+		t.Fatalf("custom layout: %+v", before)
+	}
+	state.ActivatePane(before[0].SessionID)
+	state.Click(hitPaneSplitHorizontal)
+	after := state.Panes(nil)
+	if len(after) != 5 || after[0].ID != before[0].ID || !after[1].Active ||
+		after[0].Bounds.Width != .25 || after[1].Bounds.Width != .25 ||
+		after[2].ID != before[1].ID || after[2].Bounds != before[1].Bounds {
+		t.Fatalf("splitting the top left pane moved its neighbour: %+v", after)
+	}
+}
+
+func TestTabbedWorkspaceFocusSurvivesReorderingOtherTabs(t *testing.T) {
+	for _, mode := range []string{"layout cards", "maximized tabs"} {
+		t.Run(mode, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			openWorkspaceTabs(t, state, 0, 1, 2)
+			state.Click(hitPaneSplitHorizontal)
+			before := state.Panes(nil)
+			state.Click(hitWorkspacePaneTabs.At(1))
+			if mode == "maximized tabs" {
+				state.togglePaneMaximized(0)
+				state.reorderWorkspaceFocusTab(state.deck.ActiveWorkspace(), before[3].ID, 2)
+				state.togglePaneMaximized(0)
+			} else {
+				state.Click(hitWorkspaceHeaderLayout)
+				state.moveWorkspaceCard(workspaceCardRegion{view: workspaceCardsRuntime, index: 3}, 2)
+				state.Click(hitWorkspaceHeaderLayoutDismiss)
+			}
+			if panes := state.Panes(nil); len(panes) != 4 || panes[2].ID != before[3].ID || panes[3].ID != before[2].ID {
+				t.Fatalf("other tabs did not swap: %+v", panes)
+			}
+			state.Click(hitWorkspacePaneTabs.At(0))
+			if panes := state.Panes(nil); !panes[1].Active || panes[1].Bounds.Width != .5 || panes[1].ID != before[1].ID {
+				t.Fatalf("lost focus on the right pane: %+v", panes)
+			}
+		})
+	}
+}
+
+func TestTabbedWorkspaceFocusFollowsPaneToAnotherWindow(t *testing.T) {
+	source := newTestState(t, testOptions(t))
+	openWorkspaceTabs(t, source, 0, 1)
+	source.Click(hitPaneSplitHorizontal)
+	source.Click(hitWorkspacePaneTabs.At(1))
+	before := source.Panes(nil)
+
+	// Occupy the original IDs so that every imported pane gets a different ID.
+	target := newTestState(t, testOptions(t))
+	launchTemporaryWorkspace(t, target, 0, 1, 2)
+	payload, ok := source.detachWorkspace(source.deck.ActiveWorkspace())
+	if !ok || !target.attachPayload(payload, tabDrop{kind: dropReorder}) {
+		t.Fatal("workspace transfer failed")
+	}
+	if panes := target.Panes(nil); len(panes) != 3 || !panes[2].Active || panes[1].ID == before[1].ID {
+		t.Fatalf("transferred workspace: %+v", panes)
+	}
+	target.Click(hitWorkspacePaneTabs.At(0))
+	if panes := target.Panes(nil); !panes[1].Active || panes[1].Bounds.Width != .5 {
+		t.Fatalf("transferred tab lost focus on the right pane: %+v", panes)
 	}
 }

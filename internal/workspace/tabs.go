@@ -27,6 +27,11 @@ func (layout *Layout) TabFocus(fallback SessionID) SessionID {
 	return fallback
 }
 
+func (layout *Layout) hasTabFocus(session SessionID) bool {
+	node, ok := layout.slot(layout.TabRoot(session))
+	return ok && node.tabFocus == session
+}
+
 func (layout *Layout) rememberTabFocus(session SessionID) {
 	if root := layout.TabRoot(session); root != 0 {
 		if node := layout.mustSlot(root); node.inTab {
@@ -59,7 +64,7 @@ func (layout *Layout) focusAfterClose(visual []SessionID, at int) SessionID {
 func (layout *Layout) TabSpec() LayoutSpec {
 	for _, node := range layout.slots {
 		if node.inTab {
-			return LayoutSpec{Kind: LayoutTabs, Tree: layout.Spec().Tree}
+			return layout.spec(LayoutTabs)
 		}
 	}
 	return LayoutSpec{Kind: LayoutTabs}
