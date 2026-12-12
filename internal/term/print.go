@@ -294,6 +294,35 @@ func (t *Terminal) startHardLine() {
 	// replacing it.
 	if t.promptActive && !t.onAlt {
 		if row := t.promptRow(); row >= 0 && row <= t.cy {
+			// The line editor redraws a wrapped input row it erased from column
+			// zero with explicit cursor moves, so the terminal never auto-wraps
+			// it again and the mark eraseLine2 cleared is not put back on its
+			// own. When the row above fills the last column and was not ended by
+			// a line feed (a real newline in a multi-line buffer sets hardEnd and
+			// must keep the break), the two are one soft-wrapped line: keep them,
+			// so a copy joins them instead of splicing a newline at the wrap
+			// (#2878). Text above the input start, like a multi-line or
+			// full-width prompt, is left alone.
+			if t.cy > row && t.inputStartSet {
+				start := int(t.inputStart.Line) - 1 - int(t.scrolled)
+				if prev := t.scr.lines[t.cy-1]; prev != nil && t.cy-1 >= start &&
+					!prev.wrapped && !prev.hardEnd && prev.fillsToEdge(t.cols) {
+					prev.wrapped = true
+					prev.version++
+					if l := t.scr.lines[t.cy]; l.logical != prev.logical {
+						l.logical = prev.logical
+						// The rows below that carry this join on as a soft wrap
+						// must share the same logical line too, or the identity
+						// walk splits a run still joined by wrapped.
+						for k := t.cy; k+1 < len(t.scr.lines) && t.scr.lines[k].wrapped; k++ {
+							t.scr.lines[k+1].logical = prev.logical
+						}
+					}
+					// Flipping the wrap moves where a logical line starts, so
+					// every number from this row down is stale.
+					t.logicalNumbers.valid = false
+				}
+			}
 			return
 		}
 	}
@@ -311,6 +340,23 @@ func (t *Terminal) startHardLine() {
 	t.nextLogical++
 	l.logical = t.nextLogical
 	t.logicalNumbers.valid = false
+}
+
+// fillsToEdge reports whether l's last column holds text: a character, a space
+// the program wrote, or the tail of a wide character. A row whose last cell is
+// empty was not written across, so the row below it does not continue it.
+func (l *line) fillsToEdge(cols int) bool {
+	if cols <= 0 || len(l.cells) < cols {
+		return false
+	}
+	c := l.cells[cols-1]
+	if c.R != 0 || c.Attr&WideTail != 0 {
+		return true
+	}
+	// A double-width character with no room for both halves leaves the last
+	// cell empty and starts the next row with its head (see print), so the row
+	// was still written to the edge even though its final cell is blank.
+	return l.used >= cols-1
 }
 
 // promptRow is the screen row the shell's current prompt starts on, or -1 when

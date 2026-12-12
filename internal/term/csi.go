@@ -11,9 +11,13 @@ func (t *Terminal) escDispatch(b byte) {
 		t.restoreCursor()
 	case 'D':
 		t.pend = false
+		t.scr.lines[t.cy].hardEnd = true
+		t.scr.lines[t.cy].wrapped = false
 		t.index()
 	case 'E':
 		t.pend = false
+		t.scr.lines[t.cy].hardEnd = true
+		t.scr.lines[t.cy].wrapped = false
 		t.cx = 0
 		t.index()
 	case 'H':
