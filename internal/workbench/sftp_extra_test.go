@@ -303,6 +303,12 @@ func TestLocalDoubleClickSettingIsOptInAndSaved(t *testing.T) {
 			t.Fatalf("restored local double-click action = %q, want %q", got, action)
 		}
 	}
+	clickSettingsChoice(t, state, state.localDoubleClickLabel(localDoubleClickUpload))
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.sftpLocalDoubleClick != "" || newTestState(t, state.options).sftpLocalDoubleClick != "" {
+		t.Fatal("restoring Files defaults must return local double-click to the built-in viewer")
+	}
 }
 
 func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
