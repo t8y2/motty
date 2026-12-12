@@ -268,6 +268,7 @@ var (
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
+	hitSettingsSSHDebugToggle           = tree.ID(settingsHits, "settings-ssh-debug")
 	hitSettingsVaultForget              = tree.ID(settingsHits, "settings-vault-forget")
 	hitSettingsVaultConvert             = tree.ID(settingsHits, "settings-vault-convert")
 )
@@ -587,6 +588,7 @@ type State struct {
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
 	horizontalTabWidth     int
+	horizontalTabWidthMode horizontalTabWidthMode
 	tabDoubleClick         tabDoubleClickAction
 	tabNumbers             bool // each tab shows its place number next to the name
 	numberDuplicateTabs    bool
@@ -770,23 +772,24 @@ type State struct {
 
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
-	pendingFocus      gfx.ID
-	tabsClose         tabsClose
-	sessionLink       sessionLink
-	hostDialogMode    hostDialogMode
-	hostDialogID      uint32
-	ruleDelete        ruleDelete
-	ruleManager       ruleManagerUI
-	hostTest          hostTest
-	hostDialogText    string
-	identityCountText string
-	forwardCountText  string
-	forwardStarts     chan forwardStartResult
-	proxyCountText    string
-	hostImportResult  hostImportResult
-	sessionImport     sessionImportPreview
-	mobaEncoding      mobaEncodingPrompt
-	knownHosts        knownHostsView
+	pendingFocus       gfx.ID
+	tabsClose          tabsClose
+	sessionLink        sessionLink
+	hostDialogMode     hostDialogMode
+	hostDialogID       uint32
+	hostDialogOriginal *Host
+	ruleDelete         ruleDelete
+	ruleManager        ruleManagerUI
+	hostTest           hostTest
+	hostDialogText     string
+	identityCountText  string
+	forwardCountText   string
+	forwardStarts      chan forwardStartResult
+	proxyCountText     string
+	hostImportResult   hostImportResult
+	sessionImport      sessionImportPreview
+	mobaEncoding       mobaEncodingPrompt
+	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -946,12 +949,17 @@ type State struct {
 	// asks for through ConPTY does not cover spaces and backspaced cells.
 	terminalCursorProgram bool
 	connectionReconnect   reconnectPolicy
-	defaultSSHPort        int
-	sshPortEdit           numberStepperEdit
-	defaultSSHUsername    string
-	sshUsernameField      ui.Field
-	closeOnEnd            closeOnEndPolicy
-	restoreConnect        restoreConnectPolicy
+	sshDebugLog           atomic.Bool
+	// sshDebugLogProcess is shared by every window of the process, so a
+	// connection's runtime check always reads the same switch even when the
+	// window that opened it reloaded or closed.
+	sshDebugLogProcess *atomic.Bool
+	defaultSSHPort     int
+	sshPortEdit        numberStepperEdit
+	defaultSSHUsername string
+	sshUsernameField   ui.Field
+	closeOnEnd         closeOnEndPolicy
+	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
@@ -1572,6 +1580,9 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	if options.Group != nil {
+		state.sshDebugLogProcess = &options.Group.sshDebugLog
+	}
 	state.localShellMenu.defaultWSLDistro = localshell.DefaultWSLDistro()
 	state.localShellMenu.discover = options.InstalledShells
 	state.fonts.symbol = state.options.TerminalSymbolFont
@@ -1641,6 +1652,10 @@ func (state *State) loadApplicationProfile() {
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
+	// The detailed SSH log is a process-wide runtime switch: a second window
+	// opened while it is on must still restore its own page to the default off
+	// state, not capture the shared value as that window's default.
+	state.pristine.ConnectionDebugLog = false
 	state.configDefaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase
@@ -3030,6 +3045,7 @@ func (state *State) openHostDialog() {
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 }

@@ -33,10 +33,10 @@ func (state *State) schemeCategoryLabel(category schemeCategory) string {
 	}
 }
 
-func (state *State) declareSchemeCategoryFilter(c ui.C) {
-	ui.Grid(c, 128).FillWidth().Gap(6).MarginBottom(10).Children(func() {
+func (state *State) declareSchemeCategoryFilter() {
+	ui.Grid(128).FillWidth().Gap(6).MarginBottom(10).Children(func() {
 		for category := schemeFilterAll; category <= schemeFilterMine; category++ {
-			button := ui.Button(c, state.schemeCategoryLabel(category)).FillWidth()
+			button := ui.Button(state.schemeCategoryLabel(category)).FillWidth()
 			if state.scheme.category == category {
 				button.Secondary()
 			} else {

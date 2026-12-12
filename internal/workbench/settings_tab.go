@@ -98,9 +98,9 @@ func settingsTabHit(id gfx.ID) bool {
 // the look of the file-manager tabs beside it: the same fill, edge, number and
 // close button. With probe set only the place is declared, for the bar's
 // geometry.
-func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry, index int, first, scroll float32) barTab {
+func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index int, first, scroll float32) barTab {
 	if probe {
-		return state.declareWindowTabProbe(c, geometry, index)
+		return state.declareWindowTabProbe(geometry, index)
 	}
 	m, pal := state.messages, state.pal
 	entry := barTab{settings: true, id: hitSettingsTab, closeID: hitSettingsTabClose}
@@ -108,7 +108,7 @@ func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry,
 		entry.number = tabNumber(index + 1)
 	}
 	active := state.settingsTabActive()
-	hovered := c.Canvas().Hovered() == hitSettingsTab || c.Canvas().Hovered() == hitSettingsTabClose
+	hovered := ui.Canvas().Hovered() == hitSettingsTab || ui.Canvas().Hovered() == hitSettingsTabClose
 	foreground := pal.muted
 	fill, edge := pal.tab, pal.line
 	switch {
@@ -121,29 +121,29 @@ func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry,
 	label := m.NavSettings
 	entry.label = label
 	entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-	entry.box = ui.Row(c).Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 		HitWith(hitSettingsTab, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
-		entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
+		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
 		if entry.number != "" {
-			ui.Text(c, entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
+			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
-		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-		ui.Spacer(c)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+		ui.Spacer()
 		if !active && !hovered {
-			ui.Slot(c).Size(20, 20)
+			ui.Slot().Size(20, 20)
 			return
 		}
 		var closeFill gfx.Color
-		if c.Canvas().Hovered() == hitSettingsTabClose {
+		if ui.Canvas().Hovered() == hitSettingsTabClose {
 			closeFill = pal.line
 			if active {
 				closeFill = pal.tabCloseHot
 			}
 		}
-		ui.Row(c).Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 			HitWith(hitSettingsTabClose, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
-			ui.Icon(c, lucideIcons[iconClose]).Size(14, 14).Color(foreground)
+			ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 		})
 	})
 	return entry

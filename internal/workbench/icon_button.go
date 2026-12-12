@@ -43,11 +43,11 @@ func (state *State) iconButtonAppearance(style iconButtonStyle) iconButtonLook {
 // in the page's hit and Tab order. The caller sizes and margins it. The hint is
 // both what assistive technology reads and the tooltip that appears when the
 // pointer rests on it: an icon alone does not say what it does.
-func (state *State) declareIconButton(c ui.C, id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
-	return state.declareIconButtonWithOptions(c, id, icon, hint, disabled, style, 0, gfx.HitOptions{})
+func (state *State) declareIconButton(id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+	return state.declareIconButtonWithOptions(id, icon, hint, disabled, style, 0, gfx.HitOptions{})
 }
 
-func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle, iconSize float32, options gfx.HitOptions) ui.Box {
+func (state *State) declareIconButtonWithOptions(id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle, iconSize float32, options gfx.HitOptions) ui.Box {
 	pal := state.pal
 	look := state.iconButtonAppearance(style)
 	foreground, soft := look.foreground, look.soft
@@ -56,7 +56,7 @@ func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, 
 		soft.Alpha *= 0.4
 	}
 	options.Role, options.Disabled, options.Hint = gfx.RoleButton, disabled, hint
-	button := ui.ButtonBase(c, hint).Radius(look.shape).Shrink(0)
+	button := ui.ButtonBase(hint).Radius(look.shape).Shrink(0)
 	if soft.Alpha > 0 {
 		button = button.Background(soft)
 	}
@@ -82,7 +82,7 @@ func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, 
 		if style == iconButtonUpdate {
 			glyphIcon = updateIcon
 		}
-		glyph := ui.Icon(c, glyphIcon).Color(foreground)
+		glyph := ui.Icon(glyphIcon).Color(foreground)
 		if iconSize > 0 {
 			glyph.Size(iconSize, iconSize)
 		}

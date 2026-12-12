@@ -21,11 +21,14 @@ import (
 //	type (3 or 6), 3 bytes padding, S32 -(4+n), U32 flags, n bytes
 //
 // The flags carry one action in the top byte and the formats it concerns in
-// the low 16 bits. Caps lists the actions and formats the sender supports, with
-// a U32 size limit per format. Notify announces that formats are available,
-// Request asks for them and Provide sends them: a zlib stream of one U32 length
-// and the data per format, in ascending format bit. Peek asks for a Notify.
-// Text is UTF-8 with CRLF line ends and a terminating NUL.
+// the low 16 bits. Caps says what its sender is willing to receive: the
+// formats and actions, with a U32 size limit per format. So a server whose caps
+// list request and provide (as libvncserver sends, without notify) takes our
+// Provide and answers our Request; notify is what it sends, not what it
+// receives. Notify announces that formats are available, Request asks for them
+// and Provide sends them: a zlib stream of one U32 length and the data per
+// format, in ascending format bit. Peek asks for a Notify. Text is UTF-8 with
+// CRLF line ends and a terminating NUL.
 const encodingExtendedClipboard int32 = -1063131698 // 0xC0A1E5CE
 
 const (
@@ -113,7 +116,7 @@ func (client *Client) extendedCutText(sink Sink, length uint32) error {
 		if len(payload) < 4*bits.OnesCount32(flags&clipFormats) {
 			return fmt.Errorf("%w: truncated extended clipboard capabilities", ErrProtocol)
 		}
-		return client.clipboardCaps(flags)
+		return client.clipboardCaps(flags, payload)
 	case flags&clipProvide != 0:
 		return client.clipboardProvided(sink, flags, payload)
 	case flags&clipRequest != 0:
@@ -128,21 +131,36 @@ func (client *Client) extendedCutText(sink Sink, length uint32) error {
 	return nil
 }
 
-// clipboardCaps takes the server's capabilities. A server that can announce,
-// request and provide UTF-8 text gets ours in return, which it waits for before
-// it uses the extended clipboard; from then on SendClipboard sends UTF-8. The
-// size limit given for text is 0, which the protocol recommends: the server then
+// clipboardCaps takes the server's capabilities. A server that takes our
+// Provide and answers our Request for UTF-8 text gets ours in return, which it
+// waits for before it uses the extended clipboard; from then on SendClipboard
+// sends UTF-8. Notify is not required: it is a message the server sends, not
+// one it receives, and libvncserver advertises text|request|peek|provide
+// without it. A server that takes a Notify asks for the text; one that does not
+// is handed the text as an unsolicited Provide. The size limit given for text
+// in our own caps is 0, which the protocol recommends: the server then
 // announces every change with a Notify and the client asks for the text, so a
 // Provide is never in doubt about what it replaces.
-func (client *Client) clipboardCaps(flags uint32) error {
-	const needed = clipRequest | clipNotify | clipProvide
+func (client *Client) clipboardCaps(flags uint32, payload []byte) error {
+	const needed = clipRequest | clipProvide
 	if flags&clipUTF8 == 0 || flags&needed != needed {
 		return client.settleClipboard()
 	}
+	// Text is format bit 0, so its size is the first U32 and the largest text
+	// the server takes unsolicited. Zero means it only wants a Notify first.
+	maxUnsolicited := MaxClipboard
+	if len(payload) >= 4 {
+		if size := binary.BigEndian.Uint32(payload); int(size) < MaxClipboard {
+			maxUnsolicited = int(size)
+		}
+	}
 	client.mu.Lock()
 	client.extClipboard = true
+	client.clipWantNotify = flags&clipNotify != 0
+	client.clipMax = maxUnsolicited
 	client.mu.Unlock()
-	if err := client.write(extendedMessage(clipCaps|needed|clipUTF8, binary.BigEndian.AppendUint32(nil, 0))); err != nil {
+	const advertise = clipRequest | clipNotify | clipProvide
+	if err := client.write(extendedMessage(clipCaps|advertise|clipUTF8, binary.BigEndian.AppendUint32(nil, 0))); err != nil {
 		return err
 	}
 	return client.settleClipboard()
@@ -225,10 +243,22 @@ func (client *Client) clipboardPeeked() error {
 	return client.write(extendedMessage(flags, nil))
 }
 
-// sendExtendedClipboard keeps text for the server's Request and announces it.
+// sendExtendedClipboard keeps text for the server's Request and hands it over.
+// A server that takes a Notify is told the text changed and sends the Request;
+// one that does not (libvncserver) gets the text as an unsolicited Provide right
+// away, which the spec allows up to its advertised size.
 func (client *Client) sendExtendedClipboard(text string) error {
+	wire := clipboardWire(text)
 	client.mu.Lock()
-	client.clip = clipboardWire(text)
+	client.clip = wire
+	notify, maxUnsolicited := client.clipWantNotify, client.clipMax
 	client.mu.Unlock()
+	if !notify && (maxUnsolicited == 0 || len(wire) <= maxUnsolicited) {
+		message, err := provideMessage(wire)
+		if err != nil {
+			return err
+		}
+		return client.write(message)
+	}
 	return client.write(extendedMessage(clipNotify|clipUTF8, nil))
 }

@@ -191,6 +191,41 @@ func TestXshellFolderRecursesAndKeepsGroups(t *testing.T) {
 	}
 }
 
+// An RDP session saved in an Xshell Sessions folder is a host Motty can open,
+// so it must come through the folder import like an SSH or Telnet one instead of
+// being counted as skipped. Its saved port is kept, and a session that names
+// none falls back to RDP's default 3389.
+func TestXshellFolderImportsRDPSessions(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"desktop.xsh": "[SessionInfo]\r\nVersion=7.1\r\nDescription=Xshell session file\r\n" +
+			"[CONNECTION]\r\nHost=10.1.1.1\r\nPort=53389\r\nProtocol=RDP\r\n" +
+			"[CONNECTION:AUTHENTICATION]\r\nUserName=Administrator\r\nPassword=ENCRYPTED\r\n",
+		"default-port.xsh": "[CONNECTION]\r\nHost=win.example.test\r\nProtocol=RDP\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), utf16le(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := ParseXshell(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 2 || result.Skipped != 0 {
+		t.Fatalf("entries = %+v, skipped = %d", result.Entries, result.Skipped)
+	}
+	byName := map[string]Entry{}
+	for _, entry := range result.Entries {
+		byName[entry.Name] = entry
+	}
+	if got := byName["desktop"]; got.Protocol != RDP || got.Host != "10.1.1.1" || got.Port != 53389 || got.User != "Administrator" {
+		t.Fatalf("RDP entry = %+v", got)
+	}
+	if got := byName["default-port"]; got.Protocol != RDP || got.Port != 3389 {
+		t.Fatalf("RDP entry without a port = %+v", got)
+	}
+}
+
 func TestXshellArchiveReadsLegacyChineseMemberNames(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "sessions.xts")
 	file, err := os.Create(archive)

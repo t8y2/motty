@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -531,6 +532,78 @@ func TestCompletionTabStepsThroughCandidates(t *testing.T) {
 	}
 }
 
+// The "accept completion" key (Right by default) takes the list's row too, so
+// the key works in the automatic-list mode that is the fresh default. Nothing is
+// highlighted there, so the first (best) candidate is taken.
+func TestTheAcceptKeyTakesTheFirstListRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("git s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		t.Fatalf("list active=%v candidates=%d", list.active, len(list.candidates))
+	}
+	if list.selected != -1 {
+		t.Fatalf("the automatic list preselected row %d", list.selected)
+	}
+	insert := list.candidates[0].Insert
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: terminalHit(w.state, 0)})
+	if got := w.shell.typed(); got != before+insert {
+		t.Fatalf("Right typed %q, want %q", got, before+insert)
+	}
+	if w.state.completion.list.active {
+		t.Fatal("the list stayed open after the accept key took its row")
+	}
+}
+
+// Once the arrows have highlighted a row, the accept key takes that row rather
+// than the first one.
+func TestTheAcceptKeyTakesTheHighlightedListRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("docker s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) < 2 {
+		t.Fatalf("docker s offered %d candidates", len(list.candidates))
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	list = &w.state.completion.list
+	if list.selected != 1 {
+		t.Fatalf("highlighted row %d, want 1", list.selected)
+	}
+	insert := list.candidates[1].Insert
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: terminalHit(w.state, 0)})
+	if got := w.shell.typed(); got != before+insert {
+		t.Fatalf("Right typed %q, want the highlighted row %q", got, before+insert)
+	}
+}
+
+// The accept key must not take over the list's Enter job: with the automatic
+// list open and nothing highlighted, Enter still runs the line the user typed
+// (#688).
+func TestEnterStillRunsTheLineWithTheAutomaticListOpen(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("git s")
+	waitCompletionList(t, w)
+	if w.state.completion.list.selected != -1 {
+		t.Fatalf("the automatic list preselected row %d", w.state.completion.list.selected)
+	}
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	if w.state.completion.list.active {
+		t.Fatal("Enter left the list open")
+	}
+	if got := w.shell.typed(); got != before+"\r" {
+		t.Fatalf("Enter typed %q, want the typed line to run", got[len(before):])
+	}
+}
+
 // Shift+Tab starts the cycle at the last row when no row is on the line yet.
 func TestCompletionShiftTabStartsAtTheLastCandidate(t *testing.T) {
 	w := newCompletionWorld(t)
@@ -659,10 +732,10 @@ func TestCompletionClickAfterTabOnASendRowOpensTheSendFlow(t *testing.T) {
 	}
 }
 
-// A quick command that cannot be typed as one line still brings its own code
-// out: accepting the row pastes the command onto the prompt, where the user can
-// read it before pressing Enter. The list itself runs nothing (issue #2781).
-func TestAQuickCommandTooLongForOneLineIsPastedOnThePrompt(t *testing.T) {
+// Selecting a multi-line quick command with Tab and pressing Enter pastes and
+// runs it immediately, matching how Tab + Enter executes a single-line quick
+// command (issue #2781).
+func TestAQuickCommandTooLongForOneLineRunsAfterTabAndEnter(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.state.history.inlineOff = true // automatic-list mode
 	w.shell.say("\x1b[?2004h")       // the shell enabled bracketed paste
@@ -671,15 +744,18 @@ func TestAQuickCommandTooLongForOneLineIsPastedOnThePrompt(t *testing.T) {
 		t.Fatal("the test shell did not enable bracketed paste")
 	}
 	const command = "read -p \"输入文件名称: \" file_name\ndu -sh $file_name"
-	w.state.snippets.list = []snippet{{Name: "清空文件内容", Command: command}}
+	w.state.snippets.list = []snippet{
+		{Name: "清空文件内容", Command: command},
+		{Name: "清空日志", Command: "truncate -s 0 app.log"},
+	}
 	w.type_("清空")
 	waitCompletionList(t, w)
 	list := &w.state.completion.list
-	if len(list.candidates) != 1 || !list.candidates[0].SnippetSend {
-		t.Fatalf("candidates = %+v, want one send row", list.candidates)
+	if len(list.candidates) != 2 || !list.candidates[0].SnippetSend || list.candidates[1].SnippetSend {
+		t.Fatalf("candidates = %+v, want multi-line send row then single-line row", list.candidates)
 	}
-	// Tab steps onto the row and leaves the typed label; Enter then pastes the
-	// command, which is exactly the code the bare label used to hide.
+	// Tab steps onto the multi-line row and leaves the typed label; Enter then
+	// pastes and executes the command in one step, just like the single-line row.
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
 	w.state.Wake()
 	if got := w.line(t); got != "清空" {
@@ -688,15 +764,115 @@ func TestAQuickCommandTooLongForOneLineIsPastedOnThePrompt(t *testing.T) {
 	before := w.shell.typed()
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
 	w.state.Wake()
+	want := before + "\x15" + string(term.EncodePaste(command, true)) + "\r"
+	if got := w.shell.typed(); got != want {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+	if list.active {
+		t.Fatal("the completion list stayed open")
+	}
+}
+
+func TestTabEnterRunsMultilineQuickCommandLineByLine(t *testing.T) {
+	for _, bracketed := range []bool{false, true} {
+		for _, autoEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("bracketed=%t/autoEnter=%t", bracketed, autoEnter), func(t *testing.T) {
+				w := newCompletionWorld(t)
+				w.state.history.inlineOff = true
+				if bracketed {
+					w.shell.say("\x1b[?2004h")
+					w.state.Wake()
+				}
+				w.state.snippets.list = []snippet{{
+					Name: "Deploy multi", Command: "echo first\necho second", Lines: true, Run: autoEnter,
+				}}
+				w.type_("Deploy")
+				waitCompletionList(t, w)
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+				w.state.Wake()
+				before := w.shell.typed()
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+				if got, want := w.shell.typed(), before+"\x15echo first\r"; got != want {
+					t.Fatalf("first line typed %q, want %q", got, want)
+				}
+				w.clock += pasteLineGap
+				w.state.Wake()
+				if got, want := w.shell.typed(), before+"\x15echo first\recho second\r"; got != want {
+					t.Fatalf("completed command typed %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Highlighting a multi-line quick command with the arrows (without a Tab cycle)
+// or accepting it with the accept key still only pastes it onto the prompt
+// without running it, matching a single-line quick command.
+func TestAQuickCommandTooLongForOneLineIsPastedWithoutRunningOnArrowEnter(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.shell.say("\x1b[?2004h")       // the shell enabled bracketed paste
+	w.state.Wake()
+	if !w.session.term.screen.Modes().BracketedPaste {
+		t.Fatal("the test shell did not enable bracketed paste")
+	}
+	const command = "read -p \"输入文件名称: \" file_name\ndu -sh $file_name"
+	w.state.snippets.list = []snippet{{Name: "清空文件内容", Command: command, Lines: true}}
+	w.type_("清空")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) != 1 || !list.candidates[0].SnippetSend {
+		t.Fatalf("candidates = %+v, want one send row", list.candidates)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
 	want := before + "\x15" + string(term.EncodePaste(command, true))
 	if got := w.shell.typed(); got != want {
 		t.Fatalf("typed %q, want %q", got, want)
 	}
 	if strings.HasSuffix(w.shell.typed(), "\r") {
-		t.Fatal("accepting the row ran the command")
+		t.Fatal("arrow + Enter ran the command instead of pasting it")
 	}
 	if list.active {
 		t.Fatal("the completion list stayed open")
+	}
+}
+
+// Stepping back onto a multi-line quick command from a single-line row during a
+// Tab cycle and pressing Enter also pastes and runs it immediately.
+func TestAQuickCommandTooLongForOneLineRunsWhenTabCyclesBackOntoIt(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.shell.say("\x1b[?2004h")       // the shell enabled bracketed paste
+	w.state.Wake()
+	const command = "echo first\necho second"
+	w.state.snippets.list = []snippet{
+		{Name: "Deploy prod", Command: "deploy --now"},
+		{Name: "Deploy multi", Command: command},
+	}
+	w.type_("Deploy")
+	waitCompletionList(t, w)
+	// First Tab fills the single-line command; second Tab steps onto the
+	// multi-line row (restoring the label); Enter runs the multi-line command.
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "deploy --now" {
+		t.Fatalf("line %q after first Tab, want single-line command", got)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "Deploy" {
+		t.Fatalf("line %q after second Tab, want restored label", got)
+	}
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	want := before + "\x15" + string(term.EncodePaste(command, true)) + "\r"
+	if got := w.shell.typed(); got != want {
+		t.Fatalf("typed %q, want %q", got, want)
 	}
 }
 

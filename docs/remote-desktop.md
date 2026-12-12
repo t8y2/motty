@@ -219,9 +219,9 @@ DesktopSize; pointer, key and cut-text messages.
 * Clipboard: per host, default off, text only. Remote to local is applied at
   once; local to remote is sent when the pointer is pressed or a paste chord is
   typed, if it changed. Servers that speak the Extended Clipboard
-  pseudo-encoding (TigerVNC and compatible) get UTF-8; for any other, RFB
-  carries only Latin-1 and other characters go as `?`. Pasting with the system
-  paste shortcut types the clipboard on the remote instead.
+  pseudo-encoding (TigerVNC, libvncserver and compatible) get UTF-8; for any
+  other, RFB carries only Latin-1 and other characters go as `?`. Pasting with
+  the system paste shortcut types the clipboard on the remote instead.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format
@@ -241,8 +241,8 @@ DesktopSize; pointer, key and cut-text messages.
   extension (RealVNC, TigerVNC), whose server requests are answered in any case,
   or UltraVNC's one-byte KeepAlive. One is sent every 15 seconds while the
   connection is up. A server that offers neither is sent nothing it might refuse.
-* Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG,
-  extended clipboard, images in the clipboard, audio, file transfer, changing
+* Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG, the other
+  extended clipboard formats (RTF, HTML, images), audio, file transfer, changing
   the remote resolution, multiple screens.
 * macOS Screen Sharing: Apple Remote Desktop authentication (security type 30)
   signs in with the Mac's own account and password, so the server needs no
@@ -444,8 +444,9 @@ follow the pane) at the scale it is scaled by.
 ### The keyboard
 
 On macOS, Command is sent as the Windows key, except for the chords below, which
-reach the remote as the Ctrl chord of the same letter, as they do in Microsoft's
-own clients:
+reach the remote as the Ctrl chord of the same letter, Shift kept. The editing,
+find and undo chords are the ones Microsoft's own clients translate. Save, open,
+new and redo mean the same on Windows and are translated the same way.
 
 | Mac chord | Reaches the remote as | Function |
 | --- | --- | --- |
@@ -454,7 +455,12 @@ own clients:
 | Command+V | Ctrl+V | Paste |
 | Command+A | Ctrl+A | Select all |
 | Command+Z | Ctrl+Z | Undo |
+| Command+Shift+Z | Ctrl+Shift+Z | Redo |
+| Command+Y | Ctrl+Y | Redo |
 | Command+F | Ctrl+F | Find |
+| Command+S | Ctrl+S | Save |
+| Command+O | Ctrl+O | Open |
+| Command+N | Ctrl+N | New |
 
 Every other chord keeps Command as the Windows key, so Command+R and Command+E
 still open Run and Explorer, and Command+W closes the Motty tab as in the rest

@@ -127,6 +127,16 @@ func appendConnectionLog(dst []byte, session *Session) []byte {
 	for _, event := range session.connectionStory {
 		dst = fmt.Appendf(dst, "[%s] %s\n", clockText(int64(max(event.at-origin, 0)/time.Second)), connectionEventText(event))
 	}
+	if tracer, ok := session.conn.(debugTracer); ok {
+		if trace := tracer.DebugTrace(); len(trace) > 0 {
+			dst = append(dst, "\nDetailed SSH stages:\n"...)
+			for _, line := range trace {
+				dst = append(dst, "  "...)
+				dst = append(dst, line...)
+				dst = append(dst, '\n')
+			}
+		}
+	}
 	if trace := session.transferTrace(); len(trace) > 0 {
 		dst = append(dst, "\nLast ZMODEM transfer:\n"...)
 		for _, line := range trace {

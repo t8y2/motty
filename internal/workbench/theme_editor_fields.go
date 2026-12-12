@@ -8,10 +8,10 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-func (state *State) declareThemeColorFields(c ui.C) {
+func (state *State) declareThemeColorFields() {
 	e := &state.themeEditor
-	ui.Row(c).Gap(6).Children(func() {
-		hex := state.themeColorField(c, &e.hex, "HEX", "#RRGGBB", 2)
+	ui.Row().Gap(6).Children(func() {
+		hex := state.themeColorField(&e.hex, "HEX", "#RRGGBB", 2)
 		if hex.Changed() {
 			color, ok := components.ParseColorHex(strings.TrimSpace(e.hex.Text()), false)
 			if ok && len(strings.TrimSpace(e.hex.Text())) == 7 {
@@ -29,7 +29,7 @@ func (state *State) declareThemeColorFields(c ui.C) {
 		}
 		changed := false
 		for i, field := range []*ui.Field{&e.red, &e.green, &e.blue} {
-			box := state.themeColorField(c, field, []string{"R", "G", "B"}[i], "0–255", 1)
+			box := state.themeColorField(field, []string{"R", "G", "B"}[i], "0–255", 1)
 			changed = box.Changed() || changed
 		}
 		if changed {
@@ -54,11 +54,11 @@ func (state *State) declareThemeColorFields(c ui.C) {
 	})
 }
 
-func (state *State) themeColorField(c ui.C, field *ui.Field, label, placeholder string, grow float32) ui.Box {
+func (state *State) themeColorField(field *ui.Field, label, placeholder string, grow float32) ui.Box {
 	var box ui.Box
-	ui.Column(c).Grow(grow).Basis(0).Gap(4).Children(func() {
-		ui.Text(c, label).Color(state.pal.muted).FontSize(11)
-		box = ui.TextField(c, field, label, placeholder).FillWidth()
+	ui.Column().Grow(grow).Basis(0).Gap(4).Children(func() {
+		ui.Text(label).Color(state.pal.muted).FontSize(11)
+		box = ui.TextField(field, label, placeholder).FillWidth()
 	})
 	return box
 }

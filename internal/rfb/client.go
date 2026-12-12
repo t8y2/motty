@@ -218,6 +218,14 @@ type Client struct {
 	clipSettled bool
 	clipPending string
 	clipWaiting bool
+	// clipWantNotify is set when the server's capabilities say it accepts a
+	// Notify and answers it with a Request, so text follows the request. A
+	// server that does not (libvncserver advertises text|request|peek|provide
+	// without notify) is handed the text as an unsolicited Provide instead.
+	clipWantNotify bool
+	// clipMax is the largest unsolicited text the server said it takes; zero
+	// means every change it wants announced with a Notify.
+	clipMax int
 
 	// fence and ultraKeepAlive report the idle keepalive the server offered.
 	// keepAliveEvery is how often it is sent (zero means keepAliveInterval;
@@ -651,9 +659,9 @@ func (client *Client) ClearClipboard() {
 }
 
 // SendClipboard gives the server text for its clipboard. A server that speaks
-// the extended clipboard gets UTF-8, handed over when it asks for it; any other
-// gets Latin-1, the only text RFC 6143 carries, with the characters it cannot
-// hold sent as '?'. Text beyond MaxClipboard bytes is cut.
+// the extended clipboard gets UTF-8; any other gets Latin-1, the only text RFC
+// 6143 carries, with the characters it cannot hold sent as '?'. Text beyond
+// MaxClipboard bytes is cut.
 //
 // Which of the two the server speaks is known once the connection has started:
 // a server that offers the extended clipboard does so before its first update.

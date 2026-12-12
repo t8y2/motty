@@ -40,34 +40,34 @@ func (state *State) catalogSectionBounds() gfx.Rect {
 // declareCatalogDescription declares a catalog page's description paragraph.
 // It always reserves two lines, so a one-line and a two-line description leave
 // the same header height and switching tabs does not shift the body (#1059).
-func (state *State) declareCatalogDescription(c ui.C, text string) ui.Box {
+func (state *State) declareCatalogDescription(text string) ui.Box {
 	line := metrics.FontSizeS + 7
-	return ui.Paragraph(c, text, 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(line).Height(2 * line)
+	return ui.Paragraph(text, 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(line).Height(2 * line)
 }
 
 // declareCatalogSection declares the active catalog section's body in the
 // workbench page's workspace slot. The sections are exclusive; a section that
 // does not use this path (hosts, the dashboard and notes) declares itself.
-func (state *State) declareCatalogSection(c ui.C) {
+func (state *State) declareCatalogSection() {
 	switch state.activeSection {
 	case sectionWorkspaces:
-		state.declareWorkspaceLibrary(c)
+		state.declareWorkspaceLibrary()
 	case sectionKeys:
-		state.declareKeysWorkspace(c)
+		state.declareKeysWorkspace()
 	case sectionForwards:
-		state.declareForwardsWorkspace(c)
+		state.declareForwardsWorkspace()
 	case sectionProxies:
-		state.declareProxiesWorkspace(c)
+		state.declareProxiesWorkspace()
 	case sectionKnownHosts:
-		state.declareKnownHostsWorkspace(c)
+		state.declareKnownHostsWorkspace()
 	case sectionSnippets:
-		state.declareSnippetsWorkspace(c)
+		state.declareSnippetsWorkspace()
 	case sectionSessionLogs:
-		state.declareSessionLogsWorkspace(c)
+		state.declareSessionLogsWorkspace()
 	case sectionDashboard:
-		state.declareDashboardWorkspace(c)
+		state.declareDashboardWorkspace()
 	case sectionNotes:
-		state.declareNotesWorkspace(c)
+		state.declareNotesWorkspace()
 	}
 }
 
@@ -92,45 +92,45 @@ type emptyStateUI struct {
 // followed by one title, one description and, when add is not empty, one
 // primary action, which is a page button. The caller paints the icon once the
 // body has laid out, with drawReservedEmptyPage.
-func (state *State) reserveEmptyPage(c ui.C, bounds gfx.Rect, title, sub, add string, action gfx.ID, icon uint8, enabled bool) ui.Box {
-	return state.reserveEmptyPageWithColor(c, bounds, title, sub, add, state.pal.muted, action, icon, enabled)
+func (state *State) reserveEmptyPage(bounds gfx.Rect, title, sub, add string, action gfx.ID, icon uint8, enabled bool) ui.Box {
+	return state.reserveEmptyPageWithColor(bounds, title, sub, add, state.pal.muted, action, icon, enabled)
 }
 
-func (state *State) reserveEmptyPageWithColor(c ui.C, bounds gfx.Rect, title, sub, add string, descriptionColor gfx.Color, action gfx.ID, icon uint8, enabled bool) ui.Box {
+func (state *State) reserveEmptyPageWithColor(bounds gfx.Rect, title, sub, add string, descriptionColor gfx.Color, action gfx.ID, icon uint8, enabled bool) ui.Box {
 	state.prepareEmptyPage(bounds, title, sub, add, descriptionColor, action, icon, enabled)
 	body := max(0, bounds.Height-142)
-	column := ui.Column(c).Grow(1).FillWidth().MarginSides(0, 0, 9, 0).
+	column := ui.Column().Grow(1).FillWidth().MarginSides(0, 0, 9, 0).
 		PadSides(max(20, body*0.40-48), 0, 0, 0).Items(ui.Center)
-	column.Children(func() { state.declareEmptyPageContent(c) })
+	column.Children(func() { state.declareEmptyPageContent() })
 	return column
 }
 
 // declareEmptyPageRegion declares the empty state over a region that holds
 // nothing else, at the region's own origin. The caller paints the icon once the
 // page has laid out, with paintEmptyPage.
-func (state *State) declareEmptyPageRegion(c ui.C, bounds gfx.Rect, title, sub, add string, descriptionColor gfx.Color, action gfx.ID, icon uint8, enabled bool) ui.Box {
+func (state *State) declareEmptyPageRegion(bounds gfx.Rect, title, sub, add string, descriptionColor gfx.Color, action gfx.ID, icon uint8, enabled bool) ui.Box {
 	state.prepareEmptyPage(bounds, title, sub, add, descriptionColor, action, icon, enabled)
 	body := max(0, bounds.Height-142)
-	column := ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
+	column := ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		MarginSides(0, 0, 9, 0).PadSides(max(20, body*0.40-48), 0, 0, 0).Items(ui.Center)
-	column.Children(func() { state.declareEmptyPageContent(c) })
+	column.Children(func() { state.declareEmptyPageContent() })
 	return column
 }
 
 // declareEmptyPageContent declares the empty state's icon tile, title,
 // description and, when there is one, its action, inside the region
 // reserveEmptyPage returned.
-func (state *State) declareEmptyPageContent(c ui.C) {
+func (state *State) declareEmptyPageContent() {
 	e := &state.empty
 	pal := state.pal
 	contentWidth := min(max(e.bounds.Width-44, 0), 560)
-	ui.Column(c).Size(emptyStateTileSize, emptyStateTileSize).Center().Radius(cornerPx(emptyStateTileRadius)).Background(pal.surface).Children(func() {
-		e.iconBox = ui.Slot(c).Size(emptyStateIconSize, emptyStateIconSize)
+	ui.Column().Size(emptyStateTileSize, emptyStateTileSize).Center().Radius(cornerPx(emptyStateTileRadius)).Background(pal.surface).Children(func() {
+		e.iconBox = ui.Slot().Size(emptyStateIconSize, emptyStateIconSize)
 	})
-	ui.Text(c, e.title).FontSize(emptyStateTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Width(contentWidth).TextCenter().Ellipsis().MarginSides(20, 0, 0, 0)
-	ui.Paragraph(c, e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
+	ui.Text(e.title).FontSize(emptyStateTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Width(contentWidth).TextCenter().Ellipsis().MarginSides(20, 0, 0, 0)
+	ui.Paragraph(e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
 	if e.add != "" {
-		e.button = state.declareButtonSized(c, e.action, e.add, iconPlus, true, false, e.enabled, toolbarFont, false).
+		e.button = state.declareButtonSized(e.action, e.add, iconPlus, true, false, e.enabled, toolbarFont, false).
 			Size(emptyStateActionWidth, toolbarHeight).MarginSides(20, 0, 0, 0)
 	}
 }

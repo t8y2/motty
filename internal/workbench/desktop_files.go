@@ -13,7 +13,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 
 	"motty/internal/desktop"
 )
@@ -194,7 +193,7 @@ func (state *State) pressPasteWhenOffered(view *desktopView) bool {
 
 // pasteChord presses Ctrl+V on the remote side and lets go of it.
 func (view *desktopView) pasteChord() {
-	view.remoteControlChord('v')
+	view.remoteControlChord('v', false)
 }
 
 // offerDesktopFiles makes the list of files and gives it to the remote on a
@@ -305,10 +304,10 @@ func (state *State) pumpReceivingFiles(view *desktopView, receiver desktop.FileR
 
 // declareDesktopReceiveCard is the progress card of files the remote copied
 // that are being saved here, before they are put on this computer's clipboard.
-func (state *State) declareDesktopReceiveCard(c ui.C, session *Session, slot int) {
+func (state *State) declareDesktopReceiveCard(session *Session, slot int) {
 	files := &session.desk.files
 	progress := files.receiving
-	state.declareProgressCard(c, slot, progressCard{
+	state.declareProgressCard(slot, progressCard{
 		title: state.messages.Tools.TransferReceiveTitle, address: session.Address, name: progress.Name,
 		line: files.receiveText.format(progress.Done, progress.Size), fraction: progressFraction(progress.Done, progress.Size),
 		cancel: hitDesktopReceiveCancelFor.At(int(session.ID)),
@@ -481,14 +480,14 @@ func (state *State) dropPendingRemoteFiles(view *desktopView) {
 
 // declareDesktopPendingCard is the card of files the remote copied that are
 // waiting to be received: what they are, and the button that saves them.
-func (state *State) declareDesktopPendingCard(c ui.C, session *Session, slot int) {
+func (state *State) declareDesktopPendingCard(session *Session, slot int) {
 	m := state.messages.Tools
 	pending := session.desk.files.pending
 	name := fmt.Sprintf(m.DesktopFilesPendingUnknownFmt, pending.count)
 	if pending.sizeKnown {
 		name = fmt.Sprintf(m.DesktopFilesPendingFmt, pending.count, formatBytes(pending.bytes))
 	}
-	state.declareProgressCard(c, slot, progressCard{
+	state.declareProgressCard(slot, progressCard{
 		title: m.DesktopFilesTitle, address: session.Address, name: name,
 		cancel:      hitDesktopReceiveCancelFor.At(int(session.ID)),
 		accept:      hitDesktopReceiveAcceptFor.At(int(session.ID)),

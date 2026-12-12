@@ -40,7 +40,7 @@ func (w *sftpWindow) paintConnectingDetails(canvas *gfx.Canvas) {
 
 // declareConnecting declares the window's loading page: what it is connecting
 // to, what happened, and the one action it can offer.
-func (w *sftpWindow) declareConnecting(c ui.C) {
+func (w *sftpWindow) declareConnecting() {
 	state, s := w.owner, &w.session
 	m, pal := state.messages, state.pal
 	size := w.ui.size
@@ -56,23 +56,23 @@ func (w *sftpWindow) declareConnecting(c ui.C) {
 			detail = s.err.Error()
 		}
 	}
-	ui.Column(c).Fill().Center().Pad(20).Children(func() {
-		ui.Column(c).Width(min(480, max(size.Width-40, 0))).Gap(12).Items(ui.Center).Children(func() {
-			w.ui.connect.badge = ui.Slot(c).Size(72, 72)
-			ui.Text(c, title).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(26)
-			ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth().Ellipsis().TextCenter().LineHeight(22)
-			ui.Row(c).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-				closeButton := ui.Button(c, m.ConnClose).Outline()
+	ui.Column().Fill().Center().Pad(20).Children(func() {
+		ui.Column().Width(min(480, max(size.Width-40, 0))).Gap(12).Items(ui.Center).Children(func() {
+			w.ui.connect.badge = ui.Slot().Size(72, 72)
+			ui.Text(title).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(26)
+			ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth().Ellipsis().TextCenter().LineHeight(22)
+			ui.Row().Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
+				closeButton := ui.Button(m.ConnClose).Outline()
 				if closeButton.Clicked() {
 					w.closeHostNow()
 				}
 				if failed {
-					retry := ui.Button(c, m.ConnRetry)
+					retry := ui.Button(m.ConnRetry)
 					if retry.Clicked() && (w.session.failed() || w.session.phase == sshconn.PhaseClosed) {
 						w.connect()
 					}
 				} else if waiting {
-					authenticate := ui.Button(c, m.SFTPWindow.Authenticate)
+					authenticate := ui.Button(m.SFTPWindow.Authenticate)
 					if authenticate.Clicked() {
 						w.owner.raiseSFTPAuthentication(&w.session)
 					}

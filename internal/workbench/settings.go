@@ -185,10 +185,10 @@ func (edit *numberStepperEdit) bind(digits int) {
 
 // declare paints the number between a stepper's − and + buttons, showing the
 // stored value unless an edit is open.
-func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width float32, value, digits int) ui.Box {
+func (edit *numberStepperEdit) declare(id gfx.ID, label string, width float32, value, digits int) ui.Box {
 	edit.bind(digits)
 	focused := false
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		focused = canvas.Focused() == id
 	}
 	if focused {
@@ -202,7 +202,7 @@ func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width fl
 			edit.input.Insert(stored)
 		}
 	}
-	return ui.TextField(c, &edit.field, label, "", ui.WithID(id)).Size(width, 32)
+	return ui.TextField(&edit.field, label, "", ui.WithID(id)).Size(width, 32)
 }
 
 // The scrollback setting is a count of lines a terminal keeps above its screen.
@@ -797,6 +797,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		} else {
 			changed = state.setShareConnections(shareConnectionsOff)
 		}
+	case hitSettingsSSHDebugToggle:
+		state.setSSHDebugLog(!state.sshDebugLogEnabled())
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -844,17 +847,18 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices        = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
-	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
-	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
-	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
-	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
-	settingsInterfaceChoices       = [...]bool{false, true}
-	settingsTabDoubleClickChoices  = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
-	settingsCloseChoices           = [...]closeAction{closeToTray, closeQuits}
-	settingsKeepWindowsChoices     = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
-	settingsRelaunchChoices        = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
-	settingsUpdateSourceChoices    = [...]update.Source{update.SourceOfficial, update.SourceCNB}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
+	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
+	settingsToolbarPositionChoices        = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
+	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
+	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
+	settingsInterfaceChoices              = [...]bool{false, true}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
+	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
+	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
+	settingsUpdateSourceChoices           = [...]update.Source{update.SourceOfficial, update.SourceCNB}
 )
 
 // settingsUpdateSourceLabel names an update source for its choice row.
@@ -913,6 +917,13 @@ func (state *State) settingsTabOrientationLabel(orientation tabOrientation) stri
 		return state.messages.SettingsTabsVertical
 	}
 	return state.messages.SettingsTabsHorizontal
+}
+
+func (state *State) settingsHorizontalTabWidthModeLabel(mode horizontalTabWidthMode) string {
+	if mode == tabWidthUniform {
+		return state.messages.SettingsTabsWidthUniform
+	}
+	return state.messages.SettingsTabsWidthAdaptive
 }
 
 func (state *State) horizontalTabWidthLabel() string {

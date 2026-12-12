@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -252,6 +253,7 @@ func (state *State) openEditHostID(id uint32) {
 	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.otpSaved || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
 	state.hostDialogID = host.ID
+	state.hostDialogOriginal = &host
 	state.dialogError = ""
 	state.modal = modalNewHost
 	state.prefillHostSecrets()
@@ -283,6 +285,7 @@ func (state *State) openCopyHostID(id uint32) {
 	state.editor.label.Insert(fmt.Sprintf(state.messages.HostCopyLabelFmt, host.Label))
 	state.hostDialogMode = hostDialogCopy
 	state.hostDialogID = host.ID
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 	state.prefillHostSecrets()
@@ -299,6 +302,13 @@ func (state *State) singleHostAction() (Host, bool) {
 }
 
 func (state *State) submitHostDialog() {
+	if original := state.hostDialogOriginal; state.hostDialogMode == hostDialogEdit && original != nil {
+		current, found := state.hostByID(state.hostDialogID)
+		if !found || !reflect.DeepEqual(*original, current) {
+			state.dialogError = state.messages.HostEditConflict
+			return
+		}
+	}
 	if !state.commitHostGroupQuery() {
 		return
 	}
@@ -432,14 +442,16 @@ func (state *State) submitHostDialog() {
 			commitErr = vaultFile.ApplyWithCommit(changes, func() error {
 				return state.saveEditedHost(candidate, *previous, false)
 			})
-			if commitErr != nil && errors.Is(commitErr, configstore.ErrConflict) {
-				if refreshErr := state.refreshShared(); refreshErr != nil {
-					commitErr = errors.Join(commitErr, fmt.Errorf("reload configuration after conflict: %w", refreshErr))
-				}
-			}
 		}
 		if commitErr != nil {
 			rollbackAgentAccess()
+			if errors.Is(commitErr, configstore.ErrConflict) {
+				// Roll back staged values and release any vault lock before reading
+				// the winning configuration. Leave the form and its draft open.
+				_ = state.refreshShared()
+				state.dialogError = state.messages.HostEditConflict
+				return
+			}
 			var saveErr *hostConfigCommitError
 			switch {
 			case errors.As(commitErr, &saveErr):
@@ -604,22 +616,17 @@ func (state *State) hostDialogCandidateIndex(candidate Host) int {
 // that refuses the write puts the host and everything that followed it back, so
 // that the dialog can stay open rather than claim an edit the next start would
 // not have.
-func (state *State) saveEditedHost(updated, previous Host, refreshConflict bool) error {
+func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	index := state.hostIndex(previous.ID)
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
 	state.replaceHost(index, previous, updated)
-	save := state.saveWithResult
-	if !refreshConflict {
-		save = state.saveWithResultWithoutRefresh
-	}
-	if err := save(); err != nil {
-		// A conflict recovery may already have replaced this window with what
-		// reached the store first; only the staged host is put back.
-		if at := state.hostIndex(previous.ID); at >= 0 && state.hosts[at].CatalogID == updated.CatalogID && sameHost(state.hosts[at], updated) {
-			state.replaceHost(at, updated, previous)
-		}
+	// A host edit must not report success after dropping a conflicting shared
+	// change. Check the saved record in the same transaction, even for a no-op.
+	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
+	if err := state.saveWithResultModeRecovery(notify, false, notify, key); err != nil {
+		state.replaceHost(index, updated, previous)
 		return &hostConfigCommitError{err: err}
 	}
 	state.status = state.messages.HostUpdated + updated.Label
