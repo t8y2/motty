@@ -41,10 +41,9 @@ var (
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
 )
 
-// errEditOwnerUnpreserved marks a save that cannot give the replacement the
-// original file's owner. The caller then writes in place, which keeps the
-// original inode instead of replacing it with one owned by the session account.
-var errEditOwnerUnpreserved = errors.New("sftp: cannot preserve the file owner")
+// An editor save can fall back to writing in place. An upload must leave
+// the existing file intact if it cannot preserve its owner.
+var errOwnerUnpreserved = errors.New("sftp: cannot preserve the file owner")
 
 var utf8ByteOrderMark = []byte{0xef, 0xbb, 0xbf}
 
@@ -107,7 +106,7 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 		return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
 	}
 	err = worker.replaceDocumentAtomically(client, advanced, remotePath, content, revision, limit, info, generation)
-	if !errors.Is(err, errEditOwnerUnpreserved) && !errors.Is(err, os.ErrPermission) {
+	if !errors.Is(err, errOwnerUnpreserved) && !errors.Is(err, os.ErrPermission) {
 		return err
 	}
 	// Nothing was changed: the temporary file could not be created or given the
@@ -168,7 +167,7 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 		return err
 	}
 	closed = true
-	if err = preserveDocumentOwner(client, advanced, target, original); err != nil {
+	if err = preserveReplacementOwner(advanced, target, original); err != nil {
 		return err
 	}
 	if err = advanced.Chmod(target, original.Mode().Perm()); err != nil {
@@ -243,50 +242,60 @@ func replaceDocumentAside(client transferRemote, staged, final string, atomicErr
 	return nil
 }
 
-// preserveDocumentOwner gives the staged replacement the original file's owner
-// and group before the rename publishes it. A save replaces the inode, so
-// without this the file would end up owned by the account the session runs as.
-// A server that does not report ownership has no claim the save could break;
-// one that refuses the change (not root, or a group the account may not use) is
-// reported, so the caller writes in place and keeps the original inode.
-func preserveDocumentOwner(client Remote, advanced transferRemote, staged string, original os.FileInfo) error {
-	wanted, ok := documentOwner(original)
-	if !ok {
+// preserveReplacementOwner gives the staged file the original's owner and
+// group before chmod and rename, when the server reports both identities.
+func preserveReplacementOwner(client transferRemote, staged string, original os.FileInfo) error {
+	wanted, confirmed := documentOwner(original)
+	if wanted == nil {
 		return nil
 	}
-	stagedInfo, exists, err := remoteLstat(advanced, staged)
+	stagedInfo, exists, err := remoteLstat(client, staged)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return fmt.Errorf("sftp: staged file disappeared: %s", staged)
 	}
-	current, ok := documentOwner(stagedInfo)
-	if !ok {
+	current, _ := documentOwner(stagedInfo)
+	if current == nil {
 		return nil
 	}
 	if current.UID == wanted.UID && current.GID == wanted.GID {
 		return nil
 	}
+	// pkg/sftp drops the UID/GID presence bit. Even LSTAT cannot prove
+	// that a pair of zeros means root:root. When the staged owner differs,
+	// keep the original rather than chown to an unconfirmed identity.
+	if !confirmed {
+		return fmt.Errorf("%w: the server did not confirm the original owner", errOwnerUnpreserved)
+	}
 	changer, ok := client.(interface {
 		Chown(string, uint32, uint32) error
 	})
 	if !ok {
-		return fmt.Errorf("%w: the server cannot change ownership", errEditOwnerUnpreserved)
+		return fmt.Errorf("%w: the server cannot change ownership", errOwnerUnpreserved)
 	}
 	if err := changer.Chown(staged, wanted.UID, wanted.GID); err != nil {
-		return fmt.Errorf("%w: %w", errEditOwnerUnpreserved, err)
+		return fmt.Errorf("%w: %w", errOwnerUnpreserved, err)
 	}
 	return nil
 }
 
-// documentOwner returns the numeric owner the server reported, if it did.
+// documentOwner keeps the raw IDs for comparison and reports separately
+// whether they identify a confirmed owner. An explicit UID/GID accessor
+// can report root:root, whereas pkg/sftp also decodes an absent pair as 0:0.
 func documentOwner(info os.FileInfo) (*sftp.FileStat, bool) {
+	if info == nil {
+		return nil, false
+	}
+	if ids, ok := info.(sftp.FileInfoUidGid); ok {
+		return &sftp.FileStat{UID: ids.Uid(), GID: ids.Gid()}, true
+	}
 	stat, ok := info.Sys().(*sftp.FileStat)
 	if !ok || stat == nil {
 		return nil, false
 	}
-	return stat, true
+	return stat, stat.UID != 0 || stat.GID != 0
 }
 
 // replaceDocumentInPlace truncates and rewrites the file itself. The revision is
