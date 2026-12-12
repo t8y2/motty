@@ -522,3 +522,50 @@ func TestIdentitiesTabSteadyStatePaintDoesNotAllocate(t *testing.T) {
 		t.Fatalf("identities steady-state paint allocations = %v", allocations)
 	}
 }
+
+// TestKeyIdentitySharesKeyAndLogin guards the point of a key identity: a host
+// that names it signs in with the identity's key and login name, even though its
+// own login field is empty.
+func TestKeyIdentitySharesKeyAndLogin(t *testing.T) {
+	const fingerprint = "SHA256:test-key"
+	catalog := hostCatalog{
+		identities: []identityRecord{{ID: 1, Path: "/keys/id_ed25519", Name: "Work", Fingerprint: fingerprint}},
+		credentials: []credential{{
+			ID: "cred_key", Name: "Deploy", User: "deploy", Auth: authPrivateKey, Key: fingerprint,
+		}},
+	}
+	host := Host{Auth: authPrivateKey, Credential: "cred_key"}
+	if got := catalog.login(host); got != "deploy" {
+		t.Fatalf("login = %q, want the identity's login name", got)
+	}
+	authentication := catalog.authenticationFor(host)
+	if len(authentication.IdentityFiles) != 1 || authentication.IdentityFiles[0] != "/keys/id_ed25519" {
+		t.Fatalf("identity files = %v, want the identity's key", authentication.IdentityFiles)
+	}
+}
+
+// TestCredentialKeyIdentityRoundTrip guards the state file: a key identity keeps
+// its key reference, a password identity writes no key fields, and a record without a
+// method stays a password identity.
+func TestCredentialKeyIdentityRoundTrip(t *testing.T) {
+	saved := []savedCredential{
+		{ID: "c1", Name: "Key", User: "deploy", Auth: "key", Key: "SHA256:abc"},
+		{ID: "c2", Name: "Pw", User: "root"},
+	}
+	decoded := decodeCredentials(saved)
+	if len(decoded) != 2 {
+		t.Fatalf("decoded %d identities, want 2", len(decoded))
+	}
+	if !decoded[0].usesKey() || decoded[0].Key != "SHA256:abc" || decoded[0].User != "deploy" {
+		t.Fatalf("key identity decoded as %+v", decoded[0])
+	}
+	if decoded[1].usesKey() {
+		t.Fatalf("an identity without a key decoded as a key identity")
+	}
+	if back := decoded[0].saved(); back.Auth != "key" || back.Key != "SHA256:abc" || back.User != "deploy" {
+		t.Fatalf("key identity saved as %+v", back)
+	}
+	if record := decoded[1].saved(); record.Auth != "" || record.Key != "" {
+		t.Fatalf("a password identity wrote key fields: %+v", record)
+	}
+}

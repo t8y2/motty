@@ -496,6 +496,8 @@ func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight flo
 			form.authBox = ui.Select(&editor.auth, choices[:count], state.authLabel).Label(label)
 			if form.authBox.Changed() {
 				editor.identityOpen, editor.credentialOpen = false, false
+				// The old method's identity and key do not belong to the new one.
+				editor.identity, editor.credential = "", ""
 				state.dialogError = ""
 				ui.After(func() { state.prefillKeyPassphrase() })
 			}

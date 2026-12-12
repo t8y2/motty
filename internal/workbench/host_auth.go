@@ -34,6 +34,9 @@ var (
 	hitDialogIdentityHelp     = tree.ID(hostAuthUiHits, "dialog-identity-help")
 	hitDialogIdentityImport   = tree.ID(hostAuthUiHits, "dialog-identity-import")
 	hitDialogIdentityItemList = tree.Sub(hostAuthUiHits, tree.Name("dialog-identity-item"))
+	// hitDialogIdentityCredList names the key identities: a saved login name and
+	// key a host can share, listed above the raw keys the key library holds.
+	hitDialogIdentityCredList = tree.Sub(hostAuthUiHits, tree.Name("dialog-identity-cred"))
 )
 
 func (authentication hostAuth) usesPassword() bool {
@@ -104,7 +107,9 @@ func (state *State) paintHostAgentHelp(canvas *gfx.Canvas, bounds gfx.Rect) {
 func (state *State) paintHostIdentityChoice(canvas *gfx.Canvas, bounds gfx.Rect) {
 	editor, theme := &state.editor, state.Theme()
 	value := state.messages.AuthAllKeys
-	if editor.identity != "" {
+	if entry, ok := state.credentialByID(editor.credential); ok && entry.usesKey() {
+		value = entry.Name
+	} else if editor.identity != "" {
 		value = state.messages.AuthKeyUnavailable
 		if identity, ok := state.identityForFingerprint(editor.identity); ok {
 			value = identity.Name
@@ -121,7 +126,13 @@ func (state *State) paintHostIdentityChoice(canvas *gfx.Canvas, bounds gfx.Rect)
 	state.rememberHostControl(hitDialogIdentity, content)
 	portal := state.beginHostFormPopup(canvas, editor.identityOpen)
 	defer state.endHostFormPopup(canvas, portal)
-	rows := min(len(state.identities)+2, 6)
+	keyIdentities := 0
+	for _, entry := range state.credentials {
+		if entry.usesKey() {
+			keyIdentities++
+		}
+	}
+	rows := min(len(state.identities)+keyIdentities+2, 8)
 	list := state.hostAuthListBounds(content, rows)
 	var scroll *components.MenuScroll
 	if editor.identityOpen {
@@ -135,14 +146,26 @@ func (state *State) paintHostIdentityChoice(canvas *gfx.Canvas, bounds gfx.Rect)
 	})
 	defer selectControl.End()
 	selectControl.AddItem(components.SelectItem{
-		ID: hitDialogIdentityAll, Label: state.messages.AuthAllKeys, Selected: editor.identity == "",
+		ID: hitDialogIdentityAll, Label: state.messages.AuthAllKeys, Selected: editor.credential == "" && editor.identity == "",
 	})
+	// Key identities first: they bring a login name and a key the user named,
+	// where a raw key only pins the key and leaves the login to the host.
+	for index, entry := range state.credentials {
+		if !entry.usesKey() {
+			continue
+		}
+		_, keyKnown := state.identityForFingerprint(entry.Key)
+		selectControl.AddItem(components.SelectItem{
+			ID: hitDialogIdentityCredList.At(index), Label: entry.Name,
+			Selected: entry.ID == editor.credential, Disabled: !keyKnown,
+		})
+	}
 	for _, identity := range state.identities {
 		selectControl.AddItem(components.SelectItem{
 			ID: hitDialogIdentityItemList.At(int(identity.ID)), Label: identity.Name,
 			// A key whose fingerprint is unknown until it is unlocked (an encrypted
 			// PKCS#8 or old PEM file) cannot be told apart from "any key" here.
-			Selected: identity.Fingerprint != "" && editor.identity == identity.Fingerprint,
+			Selected: editor.credential == "" && identity.Fingerprint != "" && editor.identity == identity.Fingerprint,
 			Disabled: identity.Error != "" || identity.Fingerprint == "",
 		})
 	}
@@ -164,7 +187,7 @@ func (state *State) clickHostAuthentication(id gfx.ID) bool {
 	case id == hitDialogIdentityDismiss:
 		editor.identityOpen = false
 	case id == hitDialogIdentityAll:
-		editor.identity = ""
+		editor.identity, editor.credential = "", ""
 		editor.identityOpen = false
 	case id == hitDialogIdentityImport:
 		before := len(state.identities)
@@ -174,6 +197,21 @@ func (state *State) clickHostAuthentication(id gfx.ID) bool {
 				editor.identity = identity.Fingerprint
 			}
 		}
+		editor.credential = ""
+		editor.identityOpen = false
+	case id.Scope() == hitDialogIdentityCredList:
+		index := item(id)
+		if index < 0 || index >= len(state.credentials) {
+			return false
+		}
+		entry := state.credentials[index]
+		if !entry.usesKey() {
+			return false
+		}
+		if _, ok := state.identityForFingerprint(entry.Key); !ok {
+			return false
+		}
+		editor.credential, editor.identity = entry.ID, entry.Key
 		editor.identityOpen = false
 	case id.Scope() == hitDialogIdentityItemList:
 		identity, ok := state.identityByID(uint32(item(id)))
@@ -181,6 +219,7 @@ func (state *State) clickHostAuthentication(id gfx.ID) bool {
 			return false
 		}
 		editor.identity = identity.Fingerprint
+		editor.credential = ""
 		editor.identityOpen = false
 	default:
 		return false

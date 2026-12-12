@@ -330,7 +330,14 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 			Methods:          sshconn.AuthPublicKey | sshconn.AuthKeyboardInteractive,
 			RequirePublicKey: true,
 		}
-		if fingerprint := strings.TrimSpace(host.Identity); fingerprint != "" {
+		// A key identity names the key to use when the host itself does not.
+		fingerprint := strings.TrimSpace(host.Identity)
+		if fingerprint == "" {
+			if entry, ok := catalog.credentialByID(host.Credential); ok && entry.usesKey() {
+				fingerprint = entry.Key
+			}
+		}
+		if fingerprint != "" {
 			authentication.IdentityFiles = []string{}
 			if identity, ok := catalog.identityForFingerprint(fingerprint); ok {
 				authentication.IdentityFiles = []string{identity.Path}
