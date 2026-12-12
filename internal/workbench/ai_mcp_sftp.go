@@ -24,6 +24,7 @@ type desktopSFTPTarget struct {
 	connection    Connection
 	done          <-chan struct{}
 	hostID, title string
+	grant         *desktopSFTPHostGrant
 }
 
 type desktopSFTPTask struct {
@@ -31,6 +32,40 @@ type desktopSFTPTask struct {
 	owner, hostID string
 	period        context.Context
 	scope         *desktopSFTPScope
+}
+
+type desktopSFTPHostGrant struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (hub *AIHub) desktopSFTPHostGrant(id string) *desktopSFTPHostGrant {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if hub.fileHostGrants == nil {
+		hub.fileHostGrants = make(map[string]*desktopSFTPHostGrant)
+	}
+	grant := hub.fileHostGrants[id]
+	if grant == nil {
+		ctx, cancel := context.WithCancel(hub.lifetime)
+		grant = &desktopSFTPHostGrant{ctx, cancel}
+		hub.fileHostGrants[id] = grant
+	}
+	return grant
+}
+
+// Host access is shared across desktop windows. A committed catalog change
+// or reload from any of them invalidates the old grant, including in-flight
+// transfers and approvals. Granting access again cannot revive old work.
+func (hub *AIHub) revokeDesktopSFTPHostGrants(state *State) {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	for id, grant := range hub.fileHostGrants {
+		if _, err := state.desktopMCPHost(id); err != nil {
+			grant.cancel()
+			delete(hub.fileHostGrants, id)
+		}
+	}
 }
 
 type desktopSFTPScope struct {
@@ -90,7 +125,7 @@ func (hub *AIHub) desktopSFTPTarget(ctx context.Context, handle string) (desktop
 		if _, err := state.desktopMCPHost(id); err != nil {
 			return desktopSFTPTarget{}, err
 		}
-		return desktopSFTPTarget{s.conn, s.term.shell.Done(), id, s.Title}, nil
+		return desktopSFTPTarget{s.conn, s.term.shell.Done(), id, s.Title, hub.desktopSFTPHostGrant(id)}, nil
 	})
 }
 
@@ -124,6 +159,7 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	if err != nil {
 		return desktopHostFailure(err)
 	}
+	defer context.AfterFunc(target.grant.ctx, cancel)()
 	upload := name == tools.NameSFTPUpload
 	args.LocalPath, err = resolveTransferPath([]agentTransferRoot{scope.root}, args.LocalPath, upload, false)
 	if err != nil {
@@ -148,7 +184,7 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	if current.done != target.done || current.hostID != target.hostID {
+	if current.done != target.done || current.grant != target.grant {
 		return desktopHostFailure(errors.New("target connection changed during approval; start a new transfer"))
 	}
 	if callEnded(ctx) {
@@ -219,7 +255,7 @@ func (hub *AIHub) queueDesktopSFTP(ctx context.Context, scope *desktopSFTPScope,
 	period, _ := ctx.Value(hubCallsKey{}).(context.Context)
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	if period == nil || period != hub.calls || scope != hub.fileScope || callEnded(ctx) {
+	if period == nil || period != hub.calls || scope != hub.fileScope || target.grant.ctx.Err() != nil || callEnded(ctx) {
 		return gate.Transfer{}, context.Canceled
 	}
 	active, oldestDone := 0, -1
@@ -258,12 +294,15 @@ func (hub *AIHub) queueDesktopSFTP(ctx context.Context, scope *desktopSFTPScope,
 	if err := hub.auditDesktopSFTP(target, value, "transfer_queued", store.AuditOK); err != nil {
 		return gate.Transfer{}, fmt.Errorf("cannot audit transfer; nothing was started: %w", err)
 	}
-	workCtx, cancel := context.WithCancel(period)
+	workCtx, cancel := context.WithCancel(target.grant.ctx)
+	stopPeriod := context.AfterFunc(period, cancel)
+	stopScope := context.AfterFunc(scope.ctx, cancel)
 	task := &desktopSFTPTask{agentTransfer: &agentTransfer{value: value}, owner: gate.OutputOwner(ctx), hostID: target.hostID, period: period, scope: scope}
 	hub.fileTasks = append(hub.fileTasks, task)
 	go func() {
 		defer cancel()
-		defer context.AfterFunc(scope.ctx, cancel)()
+		defer stopPeriod()
+		defer stopScope()
 		// An active transfer retains its authorized connection, never a reconnect.
 		go func() {
 			select {
@@ -279,8 +318,8 @@ func (hub *AIHub) queueDesktopSFTP(ctx context.Context, scope *desktopSFTPScope,
 		switch {
 		case err == nil:
 			task.value.State = "completed"
-		case workCtx.Err() != nil:
-			task.value.State, task.value.Error = "canceled", workCtx.Err().Error()
+		case workCtx.Err() != nil || errors.Is(err, context.Canceled):
+			task.value.State, task.value.Error = "canceled", context.Canceled.Error()
 		default:
 			task.value.State, task.value.Error = "failed", err.Error()
 		}
@@ -306,8 +345,16 @@ func (hub *AIHub) auditDesktopSFTP(t desktopSFTPTarget, value gate.Transfer, too
 		Summary: fmt.Sprintf("%s %s %s <-> %s [%s]", value.ID, value.Direction, value.LocalPath, value.RemotePath, value.State), Outcome: outcome})
 }
 
+func (conn realConn) openDesktopSFTP(ctx context.Context) (sftpclient.Remote, error) {
+	client, err := conn.Conn.SessionClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return sftpclient.OpenContext(ctx, client)
+}
+
 func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, target desktopSFTPTarget, args tools.TransferArgs, upload bool) error {
-	if err := task.scope.ctx.Err(); err != nil {
+	if err := errors.Join(ctx.Err(), task.scope.ctx.Err(), task.period.Err()); err != nil {
 		return err
 	}
 	task.mu.Lock()
@@ -321,12 +368,10 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	var remote sftpclient.Remote
 	var err error
 	switch conn := target.connection.(type) {
-	case realConn:
-		client, clientErr := conn.Conn.SessionClient(ctx)
-		if clientErr != nil {
-			return clientErr
-		}
-		remote, err = sftpclient.Open(client)
+	case interface {
+		openDesktopSFTP(context.Context) (sftpclient.Remote, error)
+	}:
+		remote, err = conn.openDesktopSFTP(ctx)
 	default:
 		remote, err = target.connection.OpenSFTP()
 	}
@@ -342,10 +387,10 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	if err != nil {
 		return err
 	}
-	if current.done != target.done || current.hostID != target.hostID {
+	if current.done != target.done || current.grant != target.grant {
 		return errors.New("target connection changed before the transfer started")
 	}
-	if err := errors.Join(ctx.Err(), task.scope.ctx.Err()); err != nil {
+	if err := errors.Join(ctx.Err(), task.scope.ctx.Err(), task.period.Err()); err != nil {
 		return err
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)

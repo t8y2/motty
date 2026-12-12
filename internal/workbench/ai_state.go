@@ -146,6 +146,7 @@ func defaultAISettings() aiSettings {
 // aiState is everything the assistant keeps in a window. It costs nothing until
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
+	desktopMCPHub         *AIHub
 	noteMentions          []aiNoteReference
 	requestNoteReferences []aiNoteReference
 	targetNamespace       string // distinguishes stored context across window lifetimes

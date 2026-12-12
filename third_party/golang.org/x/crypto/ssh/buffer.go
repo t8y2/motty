@@ -19,7 +19,8 @@ type buffer struct {
 	head *element // the buffer that will be read first
 	tail *element // the buffer that will be read last
 
-	closed bool
+	closed    bool
+	discarded bool
 }
 
 // An element represents a single link in a linked list.
@@ -43,6 +44,10 @@ func newBuffer() *buffer {
 // buf must not be modified after the call to write.
 func (b *buffer) write(buf []byte) {
 	b.Cond.L.Lock()
+	if b.discarded {
+		b.Cond.L.Unlock()
+		return
+	}
 	e := &element{buf: buf}
 	b.tail.next = e
 	b.tail = e
@@ -56,6 +61,16 @@ func (b *buffer) eof() {
 	b.Cond.L.Lock()
 	b.closed = true
 	b.Cond.Signal()
+	b.Cond.L.Unlock()
+}
+
+// discard drops unread data and wakes reads on an abandoned channel.
+func (b *buffer) discard() {
+	b.Cond.L.Lock()
+	head := new(element)
+	b.head, b.tail = head, head
+	b.closed, b.discarded = true, true
+	b.Cond.Broadcast()
 	b.Cond.L.Unlock()
 }
 

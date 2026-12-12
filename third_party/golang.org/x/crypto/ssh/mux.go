@@ -5,7 +5,9 @@
 package ssh
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,13 +20,18 @@ import (
 const debugMux = false
 
 // chanList is a thread safe channel list.
+// Bound the IDs held by canceled contextual channels when an unresponsive
+// peer will not answer open or close. Ordinary SSH channels are unaffected.
+const maxContextualChannels = 16
+
 type chanList struct {
 	// protects concurrent access to chans
 	sync.Mutex
 
 	// chans are indexed by the local id of the channel, which the
 	// other side should send in the PeersId field.
-	chans []*channel
+	chans      []*channel
+	contextual int
 
 	// This is a debugging aid: it offsets all IDs by this
 	// amount. This helps distinguish otherwise identical
@@ -38,23 +45,29 @@ type chanList struct {
 // add stores the given channel and assigns its localId while holding the
 // lock, so that getChan can never return a channel whose localId is not yet
 // initialized. Once dropAll has been called, add leaves the channel
-// unregistered and returns false.
-func (c *chanList) add(ch *channel) bool {
+// unregistered and returns an error.
+func (c *chanList) add(ch *channel) error {
 	c.Lock()
 	defer c.Unlock()
 	if c.closed {
-		return false
+		return io.EOF
+	}
+	if ch.contextual {
+		if c.contextual >= maxContextualChannels {
+			return errors.New("ssh: too many contextual channels awaiting peer")
+		}
+		c.contextual++
 	}
 	for i := range c.chans {
 		if c.chans[i] == nil {
 			c.chans[i] = ch
 			ch.localId = uint32(i) + c.offset
-			return true
+			return nil
 		}
 	}
 	c.chans = append(c.chans, ch)
 	ch.localId = uint32(len(c.chans)-1) + c.offset
-	return true
+	return nil
 }
 
 // getChan returns the channel for the given ID.
@@ -73,6 +86,9 @@ func (c *chanList) remove(id uint32) {
 	id -= c.offset
 	c.Lock()
 	if id < uint32(len(c.chans)) {
+		if ch := c.chans[id]; ch != nil && ch.contextual {
+			c.contextual--
+		}
 		c.chans[id] = nil
 	}
 	c.Unlock()
@@ -92,15 +108,9 @@ func (c *chanList) dropAll() []*channel {
 		r = append(r, ch)
 	}
 	c.chans = nil
+	c.contextual = 0
 	c.closed = true
 	return r
-}
-
-// isClosed reports whether dropAll has been called.
-func (c *chanList) isClosed() bool {
-	c.Lock()
-	defer c.Unlock()
-	return c.closed
 }
 
 // mux represents the state for the SSH connection protocol, which
@@ -370,7 +380,10 @@ func (m *mux) handleChannelOpen(packet []byte) error {
 		return m.sendMessage(failMsg)
 	}
 
-	c := m.newChannel(msg.ChanType, channelInbound, msg.TypeSpecificData)
+	c, err := m.newChannel(msg.ChanType, channelInbound, msg.TypeSpecificData, false)
+	if err != nil {
+		return err
+	}
 	c.remoteId = msg.PeersID
 	c.maxRemotePayload = msg.MaxPacketSize
 	c.remoteWin.add(msg.PeersWindow)
@@ -379,7 +392,7 @@ func (m *mux) handleChannelOpen(packet []byte) error {
 }
 
 func (m *mux) OpenChannel(chanType string, extra []byte) (Channel, <-chan *Request, error) {
-	ch, err := m.openChannel(chanType, extra)
+	ch, err := m.openChannel(context.Background(), chanType, extra, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -387,10 +400,13 @@ func (m *mux) OpenChannel(chanType string, extra []byte) (Channel, <-chan *Reque
 	return ch, ch.incomingRequests, nil
 }
 
-func (m *mux) openChannel(chanType string, extra []byte) (*channel, error) {
-	ch := m.newChannel(chanType, channelOutbound, extra)
-	if m.chanList.isClosed() {
-		return nil, io.EOF
+func (m *mux) openChannel(ctx context.Context, chanType string, extra []byte, contextual bool) (*channel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ch, err := m.newChannel(chanType, channelOutbound, extra, contextual)
+	if err != nil {
+		return nil, err
 	}
 
 	open := channelOpenMsg{
@@ -404,7 +420,23 @@ func (m *mux) openChannel(chanType string, extra []byte) (*channel, error) {
 		return nil, err
 	}
 
-	msg, ok := <-ch.msg
+	var msg interface{}
+	var ok bool
+	select {
+	case msg, ok = <-ch.msg:
+	case <-ctx.Done():
+		// We cannot remove the ID until the peer replies: a late response
+		// would be for an unknown (or even reused) channel. Let the mux
+		// close any late confirmation without retaining a waiting goroutine.
+		if !ch.openReply.CompareAndSwap(openWaiting, openAbandoned) {
+			if msg := <-ch.msg; msg != nil {
+				if _, confirmed := msg.(*channelOpenConfirmMsg); confirmed {
+					ch.Abort()
+				}
+			}
+		}
+		return nil, ctx.Err()
+	}
 	if !ok {
 		return nil, io.EOF
 	}

@@ -40,10 +40,11 @@ const mcpDefaultPort = 17890
 // requests arrive on other goroutines and reach a window only by posting to its
 // inbox.
 type AIHub struct {
-	path      string // the AI database
-	outputs   gate.OutputStore
-	fileScope *desktopSFTPScope
-	fileTasks []*desktopSFTPTask
+	path           string // the AI database
+	outputs        gate.OutputStore
+	fileScope      *desktopSFTPScope
+	fileTasks      []*desktopSFTPTask
+	fileHostGrants map[string]*desktopSFTPHostGrant
 	// consent is the remote desktops whose screen the user agreed to send to
 	// an external client, for as long as the hub runs.
 	consent gate.Consent
@@ -110,6 +111,7 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
 	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
+	state.ai.desktopMCPHub = hub
 	state.setMCPEndpoint(addr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
@@ -120,6 +122,9 @@ func (hub *AIHub) Remove(state *State) {
 	defer hub.mu.Unlock()
 	for index, window := range hub.windows {
 		if window.state == state {
+			if state.ai.desktopMCPHub == hub {
+				state.ai.desktopMCPHub = nil
+			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
 			return
 		}

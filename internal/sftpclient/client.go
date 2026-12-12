@@ -2,6 +2,7 @@
 package sftpclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -146,6 +147,102 @@ func Open(client *ssh.Client) (Remote, error) {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
 	}
 	opened, err := sftp.NewClient(client)
+	return openedRemote(opened, err)
+}
+
+// OpenContext starts an independent SFTP channel on an existing SSH
+// connection. Canceling startup ends only that channel, not the SSH transport.
+func OpenContext(ctx context.Context, client *ssh.Client) (Remote, error) {
+	if client == nil {
+		return nil, fmt.Errorf("sftp: SSH client is not connected")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The shared transport can itself be blocked writing or rekeying. Do not
+	// keep the caller's transfer slot waiting for that write to return. The
+	// SSH mux bounds outstanding contextual channels, even after cancellation.
+	type result struct {
+		remote Remote
+		err    error
+	}
+	ready := make(chan result)
+	go func() {
+		remote, err := openContext(ctx, client)
+		select {
+		case ready <- result{remote, err}:
+		case <-ctx.Done():
+			if remote != nil {
+				_ = remote.Close()
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ready:
+		if err := ctx.Err(); err != nil {
+			if r.remote != nil {
+				_ = r.remote.Close()
+			}
+			return nil, err
+		}
+		return r.remote, r.err
+	}
+}
+
+func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
+	channel, requests, err := client.OpenChannelContext(ctx, "session", nil)
+	if err != nil {
+		return openedRemote(nil, err)
+	}
+	stop := context.AfterFunc(ctx, channel.Abort)
+	defer stop()
+	go func() {
+		for {
+			select {
+			case <-channel.Aborted():
+				return
+			case request, ok := <-requests:
+				if !ok {
+					return
+				}
+				_ = request.Reply(false, nil)
+			}
+		}
+	}()
+	go io.Copy(io.Discard, channel.Stderr())
+
+	if err := ctx.Err(); err != nil {
+		channel.Abort()
+		return nil, err
+	}
+	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+	if err == nil && !ok {
+		err = errors.New("SSH server refused SFTP")
+	}
+	var opened *sftp.Client
+	if err == nil {
+		opened, err = sftp.NewClientPipe(channel, sftpChannelWriter{channel})
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		channel.Abort()
+		return nil, canceled
+	}
+	if err != nil {
+		channel.Abort()
+	}
+	return openedRemote(opened, err)
+}
+
+type sftpChannelWriter struct{ ssh.AbortableChannel }
+
+func (ch sftpChannelWriter) Close() error {
+	ch.Abort()
+	return nil
+}
+
+func openedRemote(opened *sftp.Client, err error) (Remote, error) {
 	if err != nil {
 		// Any text ahead of the version packet reads as a length far past the
 		// limit, and the library reports only that: it keeps no unexported type

@@ -116,8 +116,10 @@ a sibling name during replacement.
 
 The response contains a `transfer_id`; call `transfer_status` with that ID
 from the same MCP client session. Only `completed` means the copy succeeded.
-Keep the terminal open while it runs. The text tools and standalone
-transfer configuration are unchanged.
+Keep the terminal open while it runs. Revoking the host or local directory
+authorization, or lowering the HTTP access level, cancels active transfers
+without disconnecting the terminal. The text tools and standalone transfer
+configuration are unchanged.
 
 Desktop HTTP `terminal_exec` still returns a bounded head-and-tail preview (about
 64 KiB). When a complete result was retained, its response includes an

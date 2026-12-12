@@ -6,6 +6,7 @@ package ssh
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -166,6 +167,28 @@ func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) e
 	}
 
 	return hostKey.Verify(result.H, sig)
+}
+
+// AbortableChannel can stop local I/O without waiting for its peer.
+type AbortableChannel interface {
+	Channel
+	Aborted() <-chan struct{}
+	Abort()
+}
+
+// OpenChannelContext opens a channel on a native SSH transport. Canceling the
+// open does not close the transport; a late confirmation closes just that
+// channel. Once returned, the caller is responsible for aborting it if needed.
+func (c *Client) OpenChannelContext(ctx context.Context, name string, data []byte) (AbortableChannel, <-chan *Request, error) {
+	conn, ok := c.Conn.(*connection)
+	if !ok {
+		return nil, nil, errors.New("ssh: contextual channel open requires a native connection")
+	}
+	ch, err := conn.openChannel(ctx, name, data, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ch, ch.incomingRequests, nil
 }
 
 // NewSession opens a new Session for this client. (A session is a remote

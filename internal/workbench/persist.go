@@ -1175,6 +1175,11 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
+	if hub := state.ai.desktopMCPHub; hub != nil && slices.ContainsFunc(changes, func(change savedFieldChange) bool {
+		return change.name == "hosts" || change.name == "agent_hosts" || change.name == "agent_host_mode"
+	}) {
+		hub.revokeDesktopSFTPHostGrants(state)
+	}
 	if shared && flushSync {
 		state.scheduleSync()
 	}
@@ -1651,6 +1656,9 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	if toolbarChanged {
 		state.refitToolbarDock()
+	}
+	if hub := state.ai.desktopMCPHub; hub != nil {
+		hub.revokeDesktopSFTPHostGrants(state)
 	}
 	// The cell follows the font and the line-spacing choice together; the next paint
 	// measures it, and refits open terminals when a synced setting changed it.

@@ -2,11 +2,13 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/vivaui/viva/app"
 
 	"motty/internal/ai/gate"
+	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
 
@@ -30,6 +33,72 @@ func (r *desktopSFTPTestRemote) Rename(oldPath, newPath string) error {
 }
 func (r *desktopSFTPTestRemote) PosixRename(oldPath, newPath string) error {
 	return r.Rename(oldPath, newPath)
+}
+
+type revocableDesktopSFTPRemote struct {
+	*workbenchSFTPRemote
+	started, closed      chan struct{}
+	startOnce, closeOnce sync.Once
+}
+
+func (r *revocableDesktopSFTPRemote) Lstat(name string) (os.FileInfo, error) {
+	r.startOnce.Do(func() { close(r.started) })
+	<-r.closed
+	return nil, os.ErrClosed
+}
+
+func (r *revocableDesktopSFTPRemote) Close() error {
+	r.closeOnce.Do(func() { close(r.closed) })
+	return r.workbenchSFTPRemote.Close()
+}
+
+type desktopSFTPStalledConnection struct {
+	Connection
+	started chan struct{}
+}
+
+func (c desktopSFTPStalledConnection) openDesktopSFTP(ctx context.Context) (sftpclient.Remote, error) {
+	close(c.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func waitDesktopSFTPStarted(t *testing.T, state *State, started <-chan struct{}) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		state.Wake()
+		select {
+		case <-started:
+			return
+		case <-deadline:
+			t.Fatal("SFTP task did not reach the expected stage")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+func waitDesktopSFTPCanceled(t *testing.T, hub *AIHub) {
+	t.Helper()
+	hub.mu.Lock()
+	task := hub.fileTasks[len(hub.fileTasks)-1]
+	hub.mu.Unlock()
+	for deadline := time.Now().Add(time.Second); ; {
+		task.mu.Lock()
+		done, state := task.done, task.value.State
+		task.mu.Unlock()
+		if done {
+			if state != "canceled" {
+				t.Fatalf("revoked task state = %q", state)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("revoked task retained its slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestMCPHTTPBinarySFTP(t *testing.T) {
@@ -194,6 +263,74 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 	if scpOpens != 0 {
 		t.Fatal("transfer fell back to SCP")
 	}
+	for _, revoke := range []string{"directory", "level"} {
+		t.Run("revoke "+revoke+" during startup", func(t *testing.T) {
+			stalled := desktopSFTPStalledConnection{Connection: conn, started: make(chan struct{})}
+			state.sessions[0].conn = stalled
+			defer func() { state.sessions[0].conn = conn }()
+			if r := call("sftp_upload", args(src, "/never-started.zip")); r.IsError {
+				t.Fatal(r.Content[0].Text)
+			}
+			waitDesktopSFTPStarted(t, state, stalled.started)
+			switch revoke {
+			case "directory":
+				state.Click(hitAISetMCPTransferClear)
+			case "level":
+				clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeObserve)
+			}
+			state.Wake()
+			waitDesktopSFTPCanceled(t, hub)
+			select {
+			case <-conn.shell(t).Done():
+				t.Fatal("revocation closed the SSH shell")
+			default:
+			}
+			switch revoke {
+			case "directory":
+				state.Click(hitAISetMCPTransferChoose)
+			case "level":
+				clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
+				state.Click(hitAISetConfirmAction)
+			}
+			state.Wake()
+		})
+	}
+
+	t.Run("revoke host during transfer", func(t *testing.T) {
+		blocked := &revocableDesktopSFTPRemote{workbenchSFTPRemote: remote.workbenchSFTPRemote,
+			started: make(chan struct{}), closed: make(chan struct{})}
+		t.Cleanup(func() { _ = blocked.Close() })
+		conn.mu.Lock()
+		conn.sftp, conn.sftpErr = blocked, nil
+		conn.mu.Unlock()
+		blockedDst := filepath.Join(root, "canceled.zip")
+		r := call("sftp_download", args(blockedDst, "/bundle.zip"))
+		if r.IsError {
+			t.Fatal(r.Content[0].Text)
+		}
+		var value gate.Transfer
+		if err := json.Unmarshal([]byte(r.Content[0].Text), &value); err != nil {
+			t.Fatal(err)
+		}
+		waitDesktopSFTPStarted(t, state, blocked.started)
+		state.applyAgentHostMode(agentHostModeNone)
+		if state.agentHosts["test-sftp-host"] {
+			t.Fatal("host grant was not removed")
+		}
+		select {
+		case <-blocked.closed:
+		case <-time.After(time.Second):
+			t.Fatal("revocation left the active SFTP connection open")
+		}
+		waitDesktopSFTPCanceled(t, hub)
+		if _, err := os.Stat(blockedDst); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("revoked download left a destination: %v", err)
+		}
+		if r := call("transfer_status", map[string]string{"transfer_id": value.ID}); !r.IsError {
+			t.Fatal("revoked task status is still visible")
+		}
+	})
+
 	hub.mu.Lock()
 	previous := hub.fileScope
 	hub.mu.Unlock()
