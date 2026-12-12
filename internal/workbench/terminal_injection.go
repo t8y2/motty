@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -365,6 +366,21 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 func (state *State) beginInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
+	if injection.probe.directoryOnly {
+		if session.host.System == sshconn.SystemWindows {
+			state.failInjection(session)
+			return
+		}
+		if kind, ok := screenShowsNonPOSIXShell(t.screen); ok {
+			if !injection.subshellActive && kind != shellkind.Unknown {
+				if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+					setter.SetKind(kind)
+				}
+			}
+			state.failInjection(session)
+			return
+		}
+	}
 	if !injection.subshellActive {
 		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
 			setter.SetKind(injection.probe.kind)
@@ -488,6 +504,33 @@ func screenShowsNushell(screen *term.Terminal) bool {
 		return false
 	}
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
+}
+
+var (
+	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
+	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
+)
+
+// screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
+// banner (such as OsmSSH) did not identify the target OS or shell: if the
+// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
+// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
+	if screen == nil {
+		return shellkind.Unknown, false
+	}
+	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
+	switch {
+	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
+		return shellkind.Unknown, true
+	case windowsPowerShellPrompt.MatchString(row):
+		return shellkind.PowerShell, true
+	case windowsCmdPrompt.MatchString(row):
+		return shellkind.Cmd, true
+	case strings.HasSuffix(row, ">") && bytes.Contains(screen.AppendRetainedText(nil), []byte("Windows PowerShell")):
+		return shellkind.PowerShell, true
+	}
+	return shellkind.Unknown, false
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the

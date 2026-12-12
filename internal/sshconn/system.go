@@ -150,7 +150,13 @@ var singleChannelSoftware = [...]string{"bhostssh", "term-sshd", "cloudbility", 
 // gatewaySoftware names SSH bastion/proxy implementations that multiplex
 // channels (such as JumpServer KoKo and Teleport) and may accept an exec
 // channel only to print an interactive menu or stall waiting for user input.
-var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion"}
+var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion", "osmssh"}
+
+// ptyShellSoftware names direct-session bastion proxies (such as OsmSSH) whose
+// banner is not a standard OS SSH server—so optional env requests and
+// auxiliary exec probes are withheld—yet whose PTY runs the target host's login
+// shell directly and accepts the self-contained POSIX directory hook.
+var ptyShellSoftware = [...]string{"osmssh"}
 
 func bannerSoftwareVersion(banner string) (string, bool) {
 	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
@@ -174,17 +180,25 @@ func hasSoftwareToken(software, token string) bool {
 	return false
 }
 
-func singleChannelBanner(banner string) bool {
+func bannerHasSoftware(banner string, tokens []string) bool {
 	software, ok := bannerSoftwareVersion(banner)
 	if !ok {
 		return false
 	}
-	for _, token := range singleChannelSoftware {
+	for _, token := range tokens {
 		if hasSoftwareToken(software, token) {
 			return true
 		}
 	}
 	return false
+}
+
+func singleChannelBanner(banner string) bool {
+	return bannerHasSoftware(banner, singleChannelSoftware[:])
+}
+
+func ptyShellImplementation(banner string) bool {
+	return standardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
 }
 
 // InteractiveOnlyBanner reports whether the server's identification string
@@ -205,12 +219,7 @@ func GatewayBanner(banner string) bool {
 	if strings.EqualFold(software, "go") {
 		return true
 	}
-	for _, token := range gatewaySoftware {
-		if hasSoftwareToken(software, token) {
-			return true
-		}
-	}
-	return false
+	return bannerHasSoftware(banner, gatewaySoftware[:])
 }
 
 // classifyBanner is what the server's identification string alone says. A
