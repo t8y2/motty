@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
@@ -240,7 +241,6 @@ type completionPopup struct {
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
 	open        bool
-	c           ui.C
 	body        func()
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
@@ -1122,6 +1122,13 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
+	// The accept-suggestion key takes the highlighted row, or the first row when
+	// none is highlighted, so the one "accept completion" key works in the list
+	// mode just as it does for the inline suggestion. The list's own keys keep
+	// their meaning even when one of them is bound as the accept key.
+	if state.acceptListSuggestion(event, session) {
+		return handled, true
+	}
 	if len(list.candidates) == 0 {
 		// A loading row has nothing to choose. Enter still runs the line; the
 		// other keys leave the terminal alone.
@@ -1153,7 +1160,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if list.cycle.active {
 			if list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend {
 				session.term.noteAcceptedKey(event)
-				state.acceptCompletion(session)
+				state.acceptCompletionWith(session, true)
 				return handled, true
 			}
 			// Tab has already put a completion on the line (or queued a
@@ -1252,6 +1259,43 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptListSuggestion takes the highlighted candidate when the user presses the
+// accept-suggestion key (Right by default), or the list's first candidate when
+// none is highlighted, so the one "accept completion" key works in the list
+// mode as it does for the inline suggestion. A candidate that is not on the
+// first row is taken after the arrows or Tab have moved the selection to it.
+// The keys the list itself defines — Enter, Tab, the arrows, PageUp/PageDown,
+// Home/End and Escape — keep their meaning even when the user binds one of them
+// as the accept key, because those are the list's own controls.
+func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) bool {
+	if event.Release || event.Repeat {
+		return false
+	}
+	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
+	if !accept.Valid() {
+		return false
+	}
+	chord, ok := keymap.FromEvent(event)
+	if !ok || chord != accept {
+		return false
+	}
+	switch event.Key {
+	case gfx.KeyEnter, gfx.KeyTab, gfx.KeyUp, gfx.KeyDown,
+		gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyEscape:
+		return false
+	}
+	list := &state.completion.list
+	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 || list.selected >= len(list.candidates) {
+		list.selected = 0
+	}
+	session.term.noteAcceptedKey(event)
+	state.acceptCompletion(session)
+	return true
 }
 
 func (list *completionPopup) clamp() {
@@ -1532,6 +1576,10 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
+	state.acceptCompletionWith(session, false)
+}
+
+func (state *State) acceptCompletionWith(session *Session, runQuickCommand bool) {
 	list := state.completion.list
 	if !list.active {
 		return
@@ -1570,12 +1618,13 @@ func (state *State) acceptCompletion(session *Session) {
 				return
 			}
 			owner.term.suggestionPending = nil
-			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex)
+			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex, runQuickCommand)
 			state.completionHold(owner, list.auto)
 			return
 		}
 		// A send row has no text of its own: the ordinary acceptance below puts
-		// the quick command on the prompt.
+		// the quick command on the prompt (and runs it when Enter finished a
+		// Tab cycle, matching a single-line quick command).
 	}
 	selected := list.selected
 	hasCandidate := selected >= 0 && selected < len(list.candidates)
@@ -1601,11 +1650,12 @@ func (state *State) acceptCompletion(session *Session) {
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
 		// The quick command cannot be typed into the prompt as the user's own
-		// keys, so it is pasted as text instead: the command appears on the
-		// line, ready to review, and the list still runs nothing. A template
-		// has no value yet and a line break may not be pasteable, so those stay
-		// with the flows that ask before sending.
-		state.typeQuickCommand(session, candidate.SnippetIndex)
+		// keys, so it is pasted as text instead. When Enter finishes a Tab
+		// cycle, run it immediately so it matches a single-line quick command
+		// in the same cycle; arrow-selection, Right, and click only paste it.
+		// A template has no value yet and a line break may not be pasteable, so
+		// those stay with the flows that ask before sending.
+		state.typeQuickCommand(session, candidate.SnippetIndex, runQuickCommand)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:
@@ -1661,7 +1711,7 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 // declareCompletionList declares the open list as a page Popover over the grid,
 // anchored to the cursor cell and flipped above it when the terminal has no room
 // below. The rows themselves stay hand-painted in the popover's body slot.
-func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.Rect, geometry terminalGeometry) {
+func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	list := &state.completion.list
 	if !list.active || list.sessionID != session.ID || state.modal != modalNone {
 		list.open = false
@@ -1681,20 +1731,20 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(c.Canvas())
+	width := state.completionWidth(ui.Canvas())
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
 	list.visibleRows = visible
 	list.slotHeight = float32(max(visible, 1))*completionRowHeight + 4 - 2
-	list.c = c
+
 	if list.body == nil {
 		list.body = state.declareCompletionListBody
 	}
 	if list.draw == nil {
 		list.draw = state.drawCompletionListBody
 	}
-	anchor := ui.Slot(c).Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
+	anchor := ui.Slot().Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
 		Size(anchorRect.Width, anchorRect.Height)
 	list.open = true
 	spec := ui.PopoverSpec{
@@ -1710,7 +1760,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 		// play its entrance.
 		Instant: true,
 	}
-	if ui.Popover(c, anchor, &list.open, spec, list.body) {
+	if ui.Popover(anchor, &list.open, spec, list.body) {
 		list.open = false
 	}
 }
@@ -1718,7 +1768,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 // declareCompletionListBody declares the one slot that paints the list's rows.
 func (state *State) declareCompletionListBody() {
 	list := &state.completion.list
-	ui.Slot(list.c).FillWidth().Height(list.slotHeight).Draw(list.draw)
+	ui.Slot().FillWidth().Height(list.slotHeight).Draw(list.draw)
 }
 
 // drawCompletionListBody paints the rows into the old popover's body box. The

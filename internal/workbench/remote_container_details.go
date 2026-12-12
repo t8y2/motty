@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"strings"
 
+	"motty/internal/i18n"
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/i18n"
-	"motty/internal/remotetools"
 )
 
 var (
@@ -280,7 +281,7 @@ func (state *State) loadRemoteContainerProcesses() {
 	request := details.processesRequest
 	details.processesLoading, details.processesFailed = true, false
 	details.processesStatus = state.messages.Tools.RemoteContainerProcessesLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.processesCancel = cancel
 	go func() {
@@ -334,7 +335,7 @@ func (state *State) loadRemoteContainerEnvironment() {
 	details.environmentRequest++
 	request := details.environmentRequest
 	details.loading, details.failed, details.status = true, false, ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.environmentCancel = cancel
 	go func() {
@@ -402,7 +403,7 @@ func (state *State) loadRemoteContainerInspect() {
 	request := details.inspectRequest
 	details.inspectLoading, details.inspectFailed = true, false
 	details.inspectStatus = ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.inspectCancel = cancel
 	go func() {
@@ -661,7 +662,7 @@ func (state *State) containerOverviewItems(container remotetools.Container) []co
 	return items
 }
 
-func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
+func (state *State) declareRemoteContainerDetailsDialog() {
 	details := &state.remote.containerDetails
 	if !details.open {
 		return
@@ -669,7 +670,7 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 	m := state.messages.Tools
 	rp := state.remoteColors()
 	ct := details.container
-	viewport := c.Bounds()
+	viewport := ui.PageBounds()
 	// Compact, well-proportioned dialog so the main window stays visible around it.
 	contentWidth := min(float32(760), max(viewport.Width-48, 380))
 	bodyHeight := min(float32(490), max(viewport.Height-150, 280))
@@ -678,16 +679,16 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 		shortID = shortID[:12]
 	}
 	subtitle := ct.Name + " · " + ct.Image + " · " + shortID
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), contentWidth, subtitle, bodyHeight) - smallDialogFooterAdjust(*c.Theme())
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, subtitle, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteContainerDetailsTitle, Description: subtitle, Width: contentWidth,
 		Height: height, Layer: dialogLayer + 2, Scope: dialogScope,
 		DismissID: hitRemoteContainerDetailsDismiss, CloseID: hitRemoteContainerDetailsClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadSides(4, 6, 4, 6).Gap(10).Children(func() {
+		ui.Column().Fill().PadSides(4, 6, 4, 6).Gap(10).Children(func() {
 			// Row 1: Status pill + Compose badge + Quick lifecycle actions
-			ui.Row(c).Height(28).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
+			ui.Row().Height(28).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
 				statusLbl := state.remoteStatusLabel(ct.State, ct.State)
 				var fill, border, fg, dot gfx.Color
 				switch ct.State {
@@ -698,43 +699,43 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 				default:
 					fill, border, fg, dot = rp.recessed, rp.border, rp.muted, rp.muted
 				}
-				ui.Slot(c).Width(84).Height(22).Shrink(0).Draw(func(d *ui.DrawContext) {
+				ui.Slot().Width(84).Height(22).Shrink(0).Draw(func(d *ui.DrawContext) {
 					paintRemotePill(d.Canvas, d.Rect.X, d.Rect.Y, d.Rect.Height, statusLbl,
 						gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
 						fill, border, dot, true, d.Rect.Width)
 				})
 				if ct.ComposeProject != "" {
 					projText := "Compose: " + ct.ComposeProject
-					ui.Row(c).Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.blueSoft).Items(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, projText).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
+					ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.blueSoft).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(projText).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
 					})
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 				if ct.Running() {
-					if ui.Button(c, m.RemoteRestart).Outline().Small().Shrink(0).Clicked() {
-						c.After(func() {
+					if ui.Button(m.RemoteRestart).Outline().Small().Shrink(0).Clicked() {
+						ui.After(func() {
 							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteRestart)
 						})
 					}
-					if ui.Button(c, m.RemoteStop).Outline().Small().Shrink(0).Clicked() {
-						c.After(func() {
+					if ui.Button(m.RemoteStop).Outline().Small().Shrink(0).Clicked() {
+						ui.After(func() {
 							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteStop)
 						})
 					}
-					if ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Disabled(!state.remoteShellSupported()).Clicked() {
-						c.After(func() {
+					if ui.Button(m.RemoteEnterShell).Small().Shrink(0).Disabled(!state.remoteShellSupported()).Clicked() {
+						ui.After(func() {
 							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteShell)
 						})
 					}
 				} else {
-					if ui.Button(c, m.RemoteStart).Small().Shrink(0).Clicked() {
-						c.After(func() {
+					if ui.Button(m.RemoteStart).Small().Shrink(0).Clicked() {
+						ui.After(func() {
 							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteStart)
@@ -745,7 +746,7 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 
 			// Row 2: Main-window-matched recessed pill tab bar with counts
 			activeTab := state.remoteContainerDetailTab()
-			ui.Row(c).Height(32).PadSides(2, 3, 2, 3).Radius(8).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Row().Height(32).PadSides(2, 3, 2, 3).Radius(8).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
 				}).Children(func() {
@@ -758,7 +759,7 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 					} else if tabID == hitRemoteContainerDetailsEnvironment && details.environmentLoaded {
 						countText = fmt.Sprintf("%d", len(details.environment))
 					}
-					btn := ui.ButtonBase(c, lbl).Height(26).PadX(10).Gap(5).Radius(6).Ghost().Shrink(0).
+					btn := ui.ButtonBase(lbl).Height(26).PadX(10).Gap(5).Radius(6).Ghost().Shrink(0).
 						HitWith(tabID, lbl, gfx.HitOptions{Role: gfx.RoleTab, Selected: active})
 					if active {
 						btn = btn.Draw(func(d *ui.DrawContext) {
@@ -770,12 +771,12 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 						if active {
 							fg, weight = rp.text, gfx.WeightSemibold
 						}
-						ui.Text(c, lbl).FontSize(12).Weight(weight).Color(fg).Shrink(0)
+						ui.Text(lbl).FontSize(12).Weight(weight).Color(fg).Shrink(0)
 						if countText != "" {
-							ui.Text(c, countText).FontSize(11).Color(rp.faint).Shrink(0)
+							ui.Text(countText).FontSize(11).Color(rp.faint).Shrink(0)
 						}
 					})
-					if btn.Clicked() || c.Canvas().Clicked(tabID) {
+					if btn.Clicked() || ui.Canvas().Clicked(tabID) {
 						state.selectRemoteContainerDetailTab(tabID)
 					}
 				}
@@ -784,25 +785,25 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 			// Row 3: Tab content
 			switch activeTab {
 			case hitRemoteContainerDetailsOverview:
-				state.declareContainerOverviewTab(c, rp, details, ct)
+				state.declareContainerOverviewTab(rp, details, ct)
 			case hitRemoteContainerDetailsProcesses:
-				state.declareContainerProcessesTab(c, rp, details, ct, shortID)
+				state.declareContainerProcessesTab(rp, details, ct, shortID)
 			default:
-				state.declareContainerEnvironmentTab(c, rp, details, contentWidth-28)
+				state.declareContainerEnvironmentTab(rp, details, contentWidth-28)
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if dialogButton(c, m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
-			c.After(func() { state.closeRemoteContainerDetails() })
+		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.closeRemoteContainerDetails() })
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(func() { state.closeRemoteContainerDetails() })
+		ui.After(func() { state.closeRemoteContainerDetails() })
 	}
 }
 
-func (state *State) declareContainerOverviewTab(c ui.C, rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container) {
+func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container) {
 	m := state.messages.Tools
 	cpuVal, memVal, netVal, pidsVal := "—", "—", "—", "—"
 	if details.usageKnown {
@@ -812,25 +813,25 @@ func (state *State) declareContainerOverviewTab(c ui.C, rp remoteVisualColors, d
 		pidsVal = details.usage.PIDs
 	}
 	// 4 compact Monitor-style metric cards
-	ui.Row(c).Height(60).FillWidth().Shrink(0).Gap(8).Children(func() {
-		ui.Slot(c).Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
+	ui.Row().Height(60).FillWidth().Shrink(0).Gap(8).Children(func() {
+		ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
 			paintRemoteMetricCard(d.Canvas, d.Rect, rp, m.RemoteProcessCPU, cpuVal, "", gfx.Color{})
 		})
-		ui.Slot(c).Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
+		ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
 			paintRemoteMetricCard(d.Canvas, d.Rect, rp, m.RemoteProcessMemory, memVal, "", gfx.Color{})
 		})
-		ui.Slot(c).Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
+		ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
 			paintRemoteMetricCard(d.Canvas, d.Rect, rp, m.RemoteContainerNetworkIO, netVal, "", gfx.Color{})
 		})
-		ui.Slot(c).Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
+		ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(d *ui.DrawContext) {
 			paintRemoteMetricCard(d.Canvas, d.Rect, rp, m.RemoteContainerPIDs, pidsVal, "", gfx.Color{})
 		})
 	})
 
 	// Structured rounded key-value details card
 	items := state.containerOverviewItems(ct)
-	ui.Column(c).Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
-		ui.List(c, &details.overviewList, len(items), func(row ui.ListRow) {
+	ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
+		ui.List(&details.overviewList, len(items), func(row ui.ListRow) {
 			if row.Index < 0 || row.Index >= len(items) {
 				return
 			}
@@ -842,8 +843,8 @@ func (state *State) declareContainerOverviewTab(c ui.C, rp remoteVisualColors, d
 				el = el.Hover(ui.Look{}.Background(rp.rowHover))
 			}
 			el.Children(func() {
-				ui.Text(row.C, it.label).Width(92).FontSize(11.5).Color(rp.muted).Ellipsis().Shrink(0)
-				ui.Slot(row.C).Grow(1).FillHeight().Draw(func(d *ui.DrawContext) {
+				ui.Text(it.label).Width(92).FontSize(11.5).Color(rp.muted).Ellipsis().Shrink(0)
+				ui.Slot().Grow(1).FillHeight().Draw(func(d *ui.DrawContext) {
 					canvas, rect := d.Canvas, d.Rect
 					canvas.Clip(rect)
 					switch it.kind {
@@ -885,40 +886,40 @@ func (state *State) declareContainerOverviewTab(c ui.C, rp remoteVisualColors, d
 					canvas.Unclip()
 				})
 				if it.value != "" && it.value != "—" {
-					copyBtn := ui.ButtonBase(row.C, state.messages.MenuCopy).Size(22, 22).Radius(5).Ghost().Shrink(0)
+					copyBtn := ui.ButtonBase(state.messages.MenuCopy).Size(22, 22).Radius(5).Ghost().Shrink(0)
 					copyBtn.Children(func() {
-						ui.Icon(row.C, lucideIcons[iconCopy]).Size(12, 12).Color(rp.faint).Shrink(0)
+						ui.Icon(lucideIcons[iconCopy]).Size(12, 12).Color(rp.faint).Shrink(0)
 					})
 					if copyBtn.Clicked() {
 						val := it.value
-						row.C.After(func() { state.copyRemoteProcessValue(val) })
+						ui.After(func() { state.copyRemoteProcessValue(val) })
 					}
 				}
 				if row.Index+1 < len(items) {
-					ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
+					ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
 				}
 			})
 		}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteContainerOverview)
-		ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 }
 
-func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container, shortID string) {
+func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container, shortID string) {
 	m := state.messages.Tools
 	hintText := "Container-only processes (isolated from host)"
 	if state.isRemoteChinese() {
 		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
 	}
 	bannerText := fmt.Sprintf("docker top %s — %s", shortID, hintText)
-	ui.Row(c).Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
+	ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.blueBorder, rp.blueSoft)
 		}).Children(func() {
-		ui.Text(c, bannerText).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
-		if ui.Button(c, m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.processesLoading).Clicked() {
-			c.After(func() {
+		ui.Text(bannerText).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
+		if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.processesLoading).Clicked() {
+			ui.After(func() {
 				details.processesLoaded = false
 				state.loadRemoteContainerProcesses()
 			})
@@ -926,17 +927,17 @@ func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, 
 	})
 
 	// Real structured table card (strict column alignment, zero wrap collision)
-	ui.Column(c).Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
+	ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
 		// Header strip
-		ui.Row(c).Height(30).FillWidth().Shrink(0).Background(rp.shell).PadSides(0, 10, 0, 10).Items(ui.Center).Children(func() {
-			ui.Text(c, m.RemoteColPID).Width(68).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
-			ui.Text(c, m.RemoteColUser).Width(92).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 12).Shrink(0)
-			ui.Text(c, m.RemoteColCPU).Width(58).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
-			ui.Text(c, m.RemoteColMemory).Width(58).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
-			ui.Text(c, m.RemoteColTime).Width(88).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 12).Shrink(0)
-			ui.Text(c, m.RemoteColCommand).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 6).Grow(1)
+		ui.Row().Height(30).FillWidth().Shrink(0).Background(rp.shell).PadSides(0, 10, 0, 10).Items(ui.Center).Children(func() {
+			ui.Text(m.RemoteColPID).Width(68).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
+			ui.Text(m.RemoteColUser).Width(92).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 12).Shrink(0)
+			ui.Text(m.RemoteColCPU).Width(58).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
+			ui.Text(m.RemoteColMemory).Width(58).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().Shrink(0)
+			ui.Text(m.RemoteColTime).Width(88).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 12).Shrink(0)
+			ui.Text(m.RemoteColCommand).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 6).Grow(1)
 		})
-		ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+		ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 
 		empty := ""
 		if !ct.Running() {
@@ -946,18 +947,18 @@ func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, 
 		}
 		notice, _ := state.remoteDetailNotice(details.processesLoading, details.processesFailed, details.processesStatus, empty)
 		if notice != "" {
-			ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Children(func() {
+			ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Children(func() {
 				if details.processesLoading {
-					ui.Spinner(c).Size(16, 16)
+					ui.Spinner().Size(16, 16)
 				}
 				fg := rp.muted
 				if details.processesFailed {
 					fg = rp.red
 				}
-				ui.Wrap(c, notice).FontSize(12).Color(fg).TextCenter().MaxWidth(400)
+				ui.Wrap(notice).FontSize(12).Color(fg).TextCenter().MaxWidth(400)
 			})
 		} else {
-			ui.List(c, &details.processesList, len(details.processes), func(row ui.ListRow) {
+			ui.List(&details.processesList, len(details.processes), func(row ui.ListRow) {
 				if row.Index < 0 || row.Index >= len(details.processes) {
 					return
 				}
@@ -969,7 +970,7 @@ func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, 
 					el = el.Hover(ui.Look{}.Background(rp.rowHover))
 				}
 				el.Children(func() {
-					ui.Slot(row.C).Fill().Draw(func(d *ui.DrawContext) {
+					ui.Slot().Fill().Draw(func(d *ui.DrawContext) {
 						canvas, rect := d.Canvas, d.Rect
 						x := rect.X
 						pidStr := "—"
@@ -993,12 +994,12 @@ func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, 
 						paintCell(rem, processText(p.Command), gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true}, gfx.AlignStart, 6, 14)
 					})
 					if row.Index+1 < len(details.processes) {
-						ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
+						ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
 					}
 				})
 			}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteContainerProcesses)
 		}
-		ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
@@ -1014,21 +1015,21 @@ func (state *State) declareContainerProcessesTab(c ui.C, rp remoteVisualColors, 
 		if state.isRemoteChinese() {
 			copyLbl = "复制命令"
 		}
-		ui.Row(c).Height(42).FillWidth().Shrink(0).PadSides(0, 10, 0, 12).Radius(8).Items(ui.Center).Gap(10).
+		ui.Row().Height(42).FillWidth().Shrink(0).PadSides(0, 10, 0, 12).Radius(8).Items(ui.Center).Gap(10).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
 			}).Children(func() {
-			ui.Text(c, cmd).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
-			if ui.Button(c, copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
-				c.After(func() { state.copyRemoteProcessValue(cmd) })
+			ui.Text(cmd).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
+			if ui.Button(copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
+				ui.After(func() { state.copyRemoteProcessValue(cmd) })
 			}
 		})
 	}
 }
 
-func (state *State) declareContainerEnvironmentTab(c ui.C, rp remoteVisualColors, details *remoteContainerDetails, width float32) {
+func (state *State) declareContainerEnvironmentTab(rp remoteVisualColors, details *remoteContainerDetails, width float32) {
 	m := state.messages.Tools
-	ui.Column(c).Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Pad(4).Children(func() {
+	ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Pad(4).Children(func() {
 		empty := ""
 		if len(details.environment) == 0 {
 			empty = m.RemoteContainerEnvironmentEmpty
@@ -1043,18 +1044,18 @@ func (state *State) declareContainerEnvironmentTab(c ui.C, rp remoteVisualColors
 			spec.columns, spec.header, spec.rows = remoteEnvironmentTable(details.environment,
 				[2]string{m.RemoteProcessEnvironmentName, m.RemoteProcessEnvironmentValue})
 		}
-		state.declareRemoteDetail(c, &details.text, spec)
-		ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
+		state.declareRemoteDetail(&details.text, spec)
+		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 }
 
-func (state *State) declareRemoteContainerDetailsText(c ui.C, width float32) {
+func (state *State) declareRemoteContainerDetailsText(width float32) {
 	details, m := &state.remote.containerDetails, state.messages.Tools
 	activeTab := state.remoteContainerDetailTab()
 	if activeTab == hitRemoteContainerDetailsOverview {
-		state.declareRemoteDetail(c, &details.text, remoteDetailSpec{
+		state.declareRemoteDetail(&details.text, remoteDetailSpec{
 			textID: hitRemoteContainerDetailsText, textIDLabel: m.RemoteContainerDetailsTitle,
 			scrollbarID: hitRemoteContainerDetailsScroll, scrollbarLabel: m.RemoteContainerDetailsTitle,
 			source: remoteDetailSource(state.remoteContainerOverviewBody(details.container)), width: width,
@@ -1077,7 +1078,7 @@ func (state *State) declareRemoteContainerDetailsText(c ui.C, width float32) {
 		if notice == "" {
 			spec.source = remoteDetailSource(state.remoteContainerProcessesBody(details.processes))
 		}
-		state.declareRemoteDetail(c, &details.text, spec)
+		state.declareRemoteDetail(&details.text, spec)
 		return
 	}
 	empty := ""
@@ -1094,7 +1095,7 @@ func (state *State) declareRemoteContainerDetailsText(c ui.C, width float32) {
 		spec.columns, spec.header, spec.rows = remoteEnvironmentTable(details.environment,
 			[2]string{m.RemoteProcessEnvironmentName, m.RemoteProcessEnvironmentValue})
 	}
-	state.declareRemoteDetail(c, &details.text, spec)
+	state.declareRemoteDetail(&details.text, spec)
 }
 
 func (state *State) remoteContainerProcessesBody(procs []remotetools.ContainerProcess) string {

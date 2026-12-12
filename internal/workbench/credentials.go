@@ -303,7 +303,7 @@ func (state *State) deleteCredential(id string) {
 // declareCredentialDialog declares the shared-password dialog in the window
 // page. The page names its two fields and their buttons, so typing, focus and
 // the initial focus are the page's; the dialog keeps no body page of its own.
-func (state *State) declareCredentialDialog(c ui.C) {
+func (state *State) declareCredentialDialog() {
 	if state.modal != modalCredential {
 		return
 	}
@@ -315,22 +315,22 @@ func (state *State) declareCredentialDialog(c ui.C) {
 	const width float32 = 520
 	bodyHeight := withError(float32(68*3+8), form.dialogError)
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: width, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitCredentialClose, InitialFocusID: hitCredentialName,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
-			state.credentialField(c, hitCredentialName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
-			state.credentialField(c, hitCredentialUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
+		ui.Column().Height(bodyHeight).PadSides(2, 4, 0, 4).Children(func() {
+			state.credentialField(hitCredentialName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
+			state.credentialField(hitCredentialUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
 			placeholder := ""
 			if form.editing != "" {
 				placeholder = m.PasswordKeep
 			}
-			state.credentialField(c, hitCredentialPassword, &form.passwordField, m.Password, placeholder, 62, true)
+			state.credentialField(hitCredentialPassword, &form.passwordField, m.Password, placeholder, 62, true)
 			if form.dialogError != "" {
-				ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-					ui.Text(c, form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+				ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+					ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 						Color(state.pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
 				})
 			}
@@ -339,11 +339,11 @@ func (state *State) declareCredentialDialog(c ui.C) {
 	dialog.Footer(func() {
 		// The page owns its buttons; the window's dispatch runs after the paint,
 		// as it did when the dialog was painted by hand.
-		if ui.Button(c, state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickCredentialDialog(hitCredentialCancel) })
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickCredentialDialog(hitCredentialCancel) })
 		}
-		if ui.Button(c, m.Save).Shrink(0).Clicked() {
-			c.After(func() { state.clickCredentialDialog(hitCredentialSubmit) })
+		if ui.Button(m.Save).Shrink(0).Clicked() {
+			ui.After(func() { state.clickCredentialDialog(hitCredentialSubmit) })
 		}
 	})
 	if dialog.Dismissed() {
@@ -354,15 +354,15 @@ func (state *State) declareCredentialDialog(c ui.C) {
 // credentialField declares one labelled field of the shared-password dialog in
 // the same row rhythm components.BeginField gives it. A secret field gets the
 // eye button that swaps bullets for text.
-func (state *State) credentialField(c ui.C, id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
-	theme := c.Theme()
+func (state *State) credentialField(id gfx.ID, field *ui.Field, title, placeholder string, height float32, secret bool) {
+	theme := ui.PageTheme()
 	m := theme.Metrics
 	gap := m.GapItem / 2
 	form := &state.credentialForm
 	field.Secure = secret && !form.passwordShown
-	ui.Column(c).Height(height).MarginSides(0, 0, 6, 0).Children(func() {
-		ui.Text(c, title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
-		box := ui.TextField(c, field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
+	ui.Column().Height(height).MarginSides(0, 0, 6, 0).Children(func() {
+		ui.Text(title).FontSize(m.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(m.FontSizeM + 4).Ellipsis()
+		box := ui.TextField(field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
 		if secret {
 			icon, label := lucideIcons[iconEye], state.messages.ShowSecret
 			if form.passwordShown {
@@ -488,7 +488,7 @@ func (state *State) paintHostPasswordWithCredential(canvas *gfx.Canvas, content 
 
 // declareHostCredentialMenu declares the list of shared passwords under the
 // password field as a page menu.
-func (state *State) declareHostCredentialMenu(c ui.C) {
+func (state *State) declareHostCredentialMenu() {
 	editor, m := &state.editor, state.messages.Credentials
 	if !editor.credentialOpen || !state.hostOffersCredential() {
 		return
@@ -508,10 +508,10 @@ func (state *State) declareHostCredentialMenu(c ui.C) {
 		})
 	}
 	rows.add(components.ContextMenuItem{ID: hitDialogCredentialNew, Label: m.Add})
-	ui.PopupLayer(c, dialogLayer)
-	ui.MenuAt(c, &editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.MenuAt(&editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(c, menu, state.chooseHostCredential)
+		rows.declare(menu, state.chooseHostCredential)
 	})
 }
 

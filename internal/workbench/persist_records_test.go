@@ -31,9 +31,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 
 		// Which host an update is downloaded from depends on the network this
 		// computer is on, like its proxy: another device picks its own.
-		"update_source":    true,
-		"ssh_browser":      true,
-		"sftp_panel_width": true, "monitor_panel_width": true,
+		"update_source":        true,
+		"ssh_browser":          true,
+		"connection_debug_log": true,
+		"sftp_panel_width":     true, "monitor_panel_width": true,
 		// The edge each side panel docks to and its height at the bottom are
 		// this window's layout, like the panel widths.
 		"panel_docks": true,
@@ -129,6 +130,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The handler jms:// had before Motty claimed it is an application of this
 		// computer; another device has its own to hand the scheme back to.
 		"jms_handler_previous": true,
+		// What was searched for in this computer's terminals, like its shell
+		// history: the strings can name hosts, paths or secrets, and another
+		// device keeps its own.
+		"terminal_find_history": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
@@ -588,7 +593,7 @@ func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(t.TempDir(), "config.db")
 	state := newTestState(t, options)
-	if !state.createSnippetGroup("Ops/Deploy") {
+	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")
 	}
 

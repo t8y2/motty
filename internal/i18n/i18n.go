@@ -421,6 +421,8 @@ type Messages struct {
 	SettingsConnectionReconnectOff         string
 	SettingsConnectionReconnectThree       string
 	SettingsConnectionReconnectForever     string
+	SettingsSSHDebugLog                    string
+	SettingsSSHDebugLogDescription         string
 	SettingsCloseOnEnd                     string
 	SettingsCloseOnEndKeep                 string
 	SettingsCloseOnEndClean                string
@@ -541,6 +543,10 @@ type Messages struct {
 	ShortcutsDesktopCommandCtrlSelectAll string
 	ShortcutsDesktopCommandCtrlUndo      string
 	ShortcutsDesktopCommandCtrlFind      string
+	ShortcutsDesktopCommandCtrlRedo      string
+	ShortcutsDesktopCommandCtrlSave      string
+	ShortcutsDesktopCommandCtrlOpen      string
+	ShortcutsDesktopCommandCtrlNew       string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string
@@ -717,6 +723,12 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
+	IconCode                             string
+	IconPlay                             string
+	IconFile                             string
+	IconFolder                           string
+	IconArchive                          string
+	IconWrench                           string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
@@ -977,6 +989,7 @@ type Messages struct {
 	StatusHostAdded       string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
+	HostEditConflict      string
 	HostEditSaveFailedFmt string
 	StatusEditCanceled    string
 

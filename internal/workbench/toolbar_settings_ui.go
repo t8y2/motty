@@ -35,7 +35,6 @@ type toolbarSettingsUI struct {
 	// declare with. They are made once, when the editor opens, so a paint does
 	// not allocate them again; current is only read while the page declares.
 	body, footer func()
-	current      ui.C
 	rowDecl      func(ui.ListRow)
 	// zones holds each entry's dock zone for its Select to write, and zoneLabel
 	// names a zone. A Select keeps its open list by the address of its value, so
@@ -69,22 +68,22 @@ func toolbarEntryIndex(group toolbarGroup, key string) int {
 
 // reorderHandle draws the six-dot grip a reorder row starts with: a 28px
 // button at the row's left, as the painted ReorderList's handle was.
-func reorderHandle(c ui.C, id gfx.ID, label string, disabled bool, height float32) ui.Box {
-	color := c.Theme().MutedForeground
+func reorderHandle(id gfx.ID, label string, disabled bool, height float32) ui.Box {
+	color := ui.PageTheme().MutedForeground
 	if disabled {
 		color.Alpha *= .5
 	}
 	// The grip is drawn from elements rather than a Draw callback: a callback
 	// made for each row in each paint allocates.
-	handle := ui.Slot(c).Size(28, max(height-8, 0)).Shrink(0).
+	handle := ui.Slot().Size(28, max(height-8, 0)).Shrink(0).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Disabled: disabled}).
-		Focus(ui.Look{}.Ring(1, c.Theme().Ring))
+		Focus(ui.Look{}.Ring(1, ui.PageTheme().Ring))
 	handle.Children(func() {
-		ui.Column(c).Fill().Gap(2).Items(ui.Center).Justify(ui.Center).Children(func() {
+		ui.Column().Fill().Gap(2).Items(ui.Center).Justify(ui.Center).Children(func() {
 			for range 3 {
-				ui.Row(c).Gap(2).Children(func() {
-					ui.Slot(c).Size(2, 2).Radius(1).Background(color)
-					ui.Slot(c).Size(2, 2).Radius(1).Background(color)
+				ui.Row().Gap(2).Children(func() {
+					ui.Slot().Size(2, 2).Radius(1).Background(color)
+					ui.Slot().Size(2, 2).Radius(1).Background(color)
 				})
 			}
 		})
@@ -119,8 +118,8 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor := &state.toolbarEditor
 	*editor = toolbarSettingsUI{group: group}
-	editor.body = func() { state.declareToolbarSettingsBody(editor.current) }
-	editor.footer = func() { state.declareToolbarSettingsFooter(editor.current) }
+	editor.body = func() { state.declareToolbarSettingsBody() }
+	editor.footer = func() { state.declareToolbarSettingsFooter() }
 	editor.rowDecl = state.declareToolbarEntry
 	editor.zoneLabel = state.toolbarDockZoneLabel
 	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
@@ -256,11 +255,11 @@ func (state *State) toolbarSizeLabel(size terminalToolbarSize) string {
 
 // declareToolbarSize declares the terminal toolbar's size switch in the dialog
 // body. It is a page Choice, so its arrows move between the options.
-func (state *State) declareToolbarSize(c ui.C, bodyWidth float32) {
-	theme := c.Theme()
+func (state *State) declareToolbarSize(bodyWidth float32) {
+	theme := ui.PageTheme()
 	labelWidth := min(200, bodyWidth/2)
-	ui.Text(c, state.messages.SettingsToolbarSize).Width(labelWidth).FontSize(theme.Metrics.FontSizeM).Color(theme.MutedForeground).Ellipsis()
-	if ui.Choice(c, &state.terminalToolbarSize, toolbarSizeChoices[:], state.toolbarSizeLabel).Grow(1).Height(32).Changed() {
+	ui.Text(state.messages.SettingsToolbarSize).Width(labelWidth).FontSize(theme.Metrics.FontSizeM).Color(theme.MutedForeground).Ellipsis()
+	if ui.Choice(&state.terminalToolbarSize, toolbarSizeChoices[:], state.toolbarSizeLabel).Grow(1).Height(32).Changed() {
 		state.applyTerminalToolbarSize()
 	}
 }
@@ -268,7 +267,7 @@ func (state *State) declareToolbarSize(c ui.C, bodyWidth float32) {
 // declareToolbarSettings declares the toolbar editor as a dialog of the
 // workbench page: the size switch is a page Choice and the reorder list is
 // painted into the room the page leaves for it.
-func (state *State) declareToolbarSettings(c ui.C) {
+func (state *State) declareToolbarSettings() {
 	if state.modal != modalToolbarSettings {
 		return
 	}
@@ -281,12 +280,12 @@ func (state *State) declareToolbarSettings(c ui.C) {
 	} else if editor.group == toolbarWindow {
 		editor.controlsHeight = 68
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
 	editor.bodyHeight = bodyHeight
-	editor.bodyWidth = 560 - 2*c.Theme().Metrics.PadSurface
-	editor.current = c
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	editor.bodyWidth = 560 - 2*ui.PageTheme().Metrics.PadSurface
+
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.toolbarGroupName(editor.group), Description: m.Hint,
 		Width: 560, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitToolbarSettingsDismiss, CloseID: hitToolbarSettingsClose,
@@ -297,39 +296,38 @@ func (state *State) declareToolbarSettings(c ui.C) {
 
 // declareToolbarSettingsBody declares the dialog's body: the terminal size
 // switch over the room the reorder list is painted into.
-func (state *State) declareToolbarSettingsBody(c ui.C) {
+func (state *State) declareToolbarSettingsBody() {
 	editor := &state.toolbarEditor
-	ui.Column(c).FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+	ui.Column().FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
 		if editor.group == toolbarTerminal {
-			ui.Row(c).Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
-				state.declareToolbarSize(c, editor.bodyWidth)
+			ui.Row().Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
+				state.declareToolbarSize(editor.bodyWidth)
 			})
 		} else if editor.group == toolbarWindow {
-			state.declareFloatingHostsSetting(c, editor.controlsHeight)
+			state.declareFloatingHostsSetting(editor.controlsHeight)
 		}
 		entries := state.toolbars.entries(editor.group)
-		editor.list = ui.List(c, &editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
+		editor.list = ui.List(&editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.toolbarGroupName(editor.group))
 	})
 }
 
-func (state *State) declareFloatingHostsSetting(c ui.C, height float32) {
-	m, theme := state.messages.HostsPanel, c.Theme()
-	ui.Row(c).FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-			ui.Paragraph(c, m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
+func (state *State) declareFloatingHostsSetting(height float32) {
+	m, theme := state.messages.HostsPanel, ui.PageTheme()
+	ui.Row().FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
+		ui.Column().Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
+			ui.Paragraph(m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
 		})
-		ui.Switch(c, state.pageFlag(state.rdpFloatingHosts), "").Hit(hitSettingsRDPFloatingHosts, m.FloatRDP).Shrink(0)
+		ui.Switch(state.pageFlag(state.rdpFloatingHosts), "").Hit(hitSettingsRDPFloatingHosts, m.FloatRDP).Shrink(0)
 	})
 }
 
 // declareToolbarSettingsFooter declares the dialog's actions in its footer.
-func (state *State) declareToolbarSettingsFooter(c ui.C) {
+func (state *State) declareToolbarSettingsFooter() {
 	m := state.messages.Toolbars
-	state.dialogActionFooter(c,
-		components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonOutline},
+	state.dialogActionFooter(components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarDisableAll, Label: m.DisableAll, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarReset, Label: m.Reset, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarSettingsClose, Label: m.Close, Variant: components.ButtonSecondary},
@@ -339,7 +337,7 @@ func (state *State) declareToolbarSettingsFooter(c ui.C) {
 // declareToolbarEntry declares one entry of the editor's list: its icon, name, dock
 // position and switch, in a row that is dragged to move it.
 func (state *State) declareToolbarEntry(row ui.ListRow) {
-	c, editor, theme := row.C, &state.toolbarEditor, state.Theme()
+	editor, theme := &state.toolbarEditor, state.Theme()
 	entry := state.toolbars.entries(editor.group)[row.Index]
 	spec, _ := toolbarSpecFor(editor.group, entry.Key)
 	label := state.toolbarLabel(spec.id)
@@ -351,23 +349,23 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 	// The List measures the element it declares. Give it the card and the gap as
 	// one row so scrolling reaches the card's whole height at the end.
 	row.Element.Height(toolbarEntryHeight).Children(func() {
-		ui.Row(c).FillWidth().Height(toolbarEntryCardHeight).MarginBottom(toolbarEntryGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
+		ui.Row().FillWidth().Height(toolbarEntryCardHeight).MarginBottom(toolbarEntryGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
 			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
 			// The handle is named by its row: the list starts a drag from the handle
 			// the row's index names (ListState.Handle).
-			reorderHandle(c, hitToolbarHandles.At(row.Index), label, false, toolbarEntryCardHeight)
-			ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
-				ui.Icon(c, lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
-				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
+			reorderHandle(hitToolbarHandles.At(row.Index), label, false, toolbarEntryCardHeight)
+			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
+				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
 				if editor.group <= toolbarTerminal {
-					state.declareToolbarEntryZone(c, spec, label, index)
+					state.declareToolbarEntryZone(spec, label, index)
 				}
 				checked := entry.Enabled
 				if editor.group == toolbarTerminal && entry.Key == "latency" {
 					// This switch is the same preference as Settings > Show latency.
 					checked = state.terminalShowLatency
 				}
-				ui.Switch(c, state.pageFlag(checked), "").Hit(hitToolbarToggles.At(index), label).Shrink(0)
+				ui.Switch(state.pageFlag(checked), "").Hit(hitToolbarToggles.At(index), label).Shrink(0)
 			})
 		})
 	})
@@ -385,13 +383,13 @@ var toolbarZoneChoices = [...]toolbarDockZone{
 // declareToolbarEntryZone declares the dropdown that places one entry. The
 // entry keeps its row in the list, so what the reader just moved stays where
 // they are looking (#1854).
-func (state *State) declareToolbarEntryZone(c ui.C, spec toolbarSpec, label string, index int) {
+func (state *State) declareToolbarEntryZone(spec toolbarSpec, label string, index int) {
 	editor := &state.toolbarEditor
 	// index counts the entries of the groups before this one, so it is unique.
 	zone := &editor.zones[index]
 	*zone = state.toolbarDockZoneFor(editor.group, spec.key)
-	if ui.Select(c, zone, toolbarZoneChoices[:], editor.zoneLabel).Small().Width(150).Shrink(0).Label(label).Changed() {
+	if ui.Select(zone, toolbarZoneChoices[:], editor.zoneLabel).Small().Width(150).Shrink(0).Label(label).Changed() {
 		target := *zone
-		c.After(func() { state.moveToolbarDockTool(spec.id, target, gfx.ID{}, false) })
+		ui.After(func() { state.moveToolbarDockTool(spec.id, target, gfx.ID{}, false) })
 	}
 }

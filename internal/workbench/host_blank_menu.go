@@ -4,7 +4,6 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
 // hostBlankMenuHits is the place of the rows the empty part of the session
@@ -31,7 +30,7 @@ func (state *State) openHostBlankMenu(at gfx.Point) {
 	state.hostBlankMenu = hostBlankMenu{open: true, at: at}
 }
 
-func (state *State) declareHostBlankMenu(c ui.C) {
+func (state *State) declareHostBlankMenu() {
 	menu := &state.hostBlankMenu
 	if !menu.open {
 		return
@@ -46,7 +45,7 @@ func (state *State) declareHostBlankMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostBlankNewGroup, Label: messages.NewGroup, Icon: lucideIcons[iconFolderOpen]})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostBlankPaste, Label: messages.PasteHost, Icon: lucideIcons[iconCopy], Disabled: len(state.hostClipboard) == 0})
-	state.declareRowsMenu(c, &menu.open, menu.at, hitHostBlankDismiss, &rows, state.chooseHostBlankMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitHostBlankDismiss, &rows, state.chooseHostBlankMenu)
 }
 
 // chooseHostBlankMenu runs a choice of the menu, which closed with it.

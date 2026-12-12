@@ -90,8 +90,10 @@ func hitByIDSnapshot(hits []gfx.Hit, id gfx.ID) (gfx.Hit, bool) {
 		}
 		return gfx.Hit{}, false
 	}
+	// A control scrolled out of view is a stop of the keyboard with no area the
+	// pointer reaches (Hit.Offscreen): the pointer's target is the one that shows.
 	for index := len(hits) - 1; index >= 0; index-- {
-		if hits[index].ID == id {
+		if hits[index].ID == id && !hits[index].Offscreen {
 			return hits[index], true
 		}
 	}

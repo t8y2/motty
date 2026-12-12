@@ -693,8 +693,17 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	// Plain and Alt/Shift bindings must leave ordinary text editing usable.
+	// The assistant toggle is the one exception: opening the panel puts the
+	// keyboard in its message box, and on Windows and Linux the default chord
+	// (Alt+Shift+A) has no Control/Command, so this guard would swallow the
+	// very chord that opened the panel. Only the bound toggle, only its Alt
+	// chord, and only over the assistant's own text inputs pass; a plain or
+	// Shift-only binding still types into the box, and every other field keeps
+	// Alt/Shift chords for text.
 	if chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 && state.shortcutTextInput(event.Target) {
-		return gfx.EventResult{}
+		if !(action == shortcutAssistant && chord.Modifiers&gfx.ModifierAlt != 0 && inAIPanel(event.Target)) {
+			return gfx.EventResult{}
+		}
 	}
 	if result := state.remoteSearchShortcut(event); result.Handled {
 		return result
@@ -1008,7 +1017,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutFind:
 		if hasSession && session.desk != nil {
 			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
-				session.desk.remoteControlChord('f')
+				session.desk.remoteControlChord('f', false)
 			}
 			break
 		}

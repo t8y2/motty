@@ -6,25 +6,25 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-func (state *State) declareThemeEditor(c ui.C) {
+func (state *State) declareThemeEditor() {
 	e := &state.themeEditor
-	width := min(float32(1120), c.Bounds().Width-32)
-	height := min(float32(760), c.Bounds().Height-40)
+	width := min(float32(1120), ui.PageBounds().Width-32)
+	height := min(float32(760), ui.PageBounds().Height-40)
 	if e.maximized {
-		width, height = c.Bounds().Width-32, c.Bounds().Height-32
+		width, height = ui.PageBounds().Width-32, ui.PageBounds().Height-32
 	}
 	title := state.messages.Themes.ThemeEditor
 	if e.deleting {
 		title = state.messages.Themes.DeleteTheme
 		width, height = min(width, 520), 230
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{Title: title, Width: width, Height: height,
+	dialog := ui.Dialog(ui.DialogSpec{Title: title, Width: width, Height: height,
 		Layer: dialogLayer, Scope: dialogScope, CloseID: hitThemeClose, NoClose: !e.deleting, InitialFocusID: hitThemeName})
 	if !e.deleting {
 		dialog.Header(func() {
 			// 标题栏按钮以外框为基准，不继承表单内容的内边距。
-			padding := c.Theme().Metrics.PadSurface + c.Theme().Metrics.GapItem
-			ui.Row(c).Absolute().Top(4 - padding).Right(4 - padding).Height(36).Children(func() {
+			padding := ui.PageTheme().Metrics.PadSurface + ui.PageTheme().Metrics.GapItem
+			ui.Row().Absolute().Top(4 - padding).Right(4 - padding).Height(36).Children(func() {
 				label := state.messages.Themes.Maximize
 				if e.maximized {
 					label = state.messages.Themes.Restore
@@ -33,41 +33,41 @@ func (state *State) declareThemeEditor(c ui.C) {
 				if e.maximized {
 					mark = themeRestoreIcon
 				}
-				ui.Button(c, label).Icon(mark).IconOnly().Ghost().Size(36, 36).Hit(hitThemeMaximize, label)
+				ui.Button(label).Icon(mark).IconOnly().Ghost().Size(36, 36).Hit(hitThemeMaximize, label)
 				closeLabel := state.messages.Themes.Close
-				ui.Button(c, closeLabel).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(36, 36).Hit(hitThemeClose, closeLabel)
+				ui.Button(closeLabel).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(36, 36).Hit(hitThemeClose, closeLabel)
 			})
 		})
 	}
 	dialog.Body(func() {
 		if e.deleting {
-			ui.Paragraph(c, state.messages.Themes.DeleteDescription, 3).Color(state.pal.text)
-			ui.Text(c, e.draft.name).Color(state.pal.muted).MarginSides(12, 0, 0, 0)
+			ui.Paragraph(state.messages.Themes.DeleteDescription, 3).Color(state.pal.text)
+			ui.Text(e.draft.name).Color(state.pal.muted).MarginSides(12, 0, 0, 0)
 			if e.error != "" {
-				state.problemWrapC(c, e.error)
+				state.problemWrapC(e.error)
 			}
 			return
 		}
-		ui.Column(c).Fill().Gap(12).Children(func() {
+		ui.Column().Fill().Gap(12).Children(func() {
 			narrow := width < 820
 			if narrow && !e.expanded {
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, state.messages.Themes.Edit).Outline().Clicked() {
+				ui.Row().Gap(8).Children(func() {
+					if ui.Button(state.messages.Themes.Edit).Outline().Clicked() {
 						e.previewOnly = false
 					}
-					if ui.Button(c, state.messages.Themes.Preview).Outline().Clicked() {
+					if ui.Button(state.messages.Themes.Preview).Outline().Clicked() {
 						e.previewOnly = true
 					}
 				})
 			}
-			ui.Row(c).Grow(1).Basis(0).Gap(20).Children(func() {
+			ui.Row().Grow(1).Basis(0).Gap(20).Children(func() {
 				if !e.expanded && (!narrow || !e.previewOnly) {
-					ui.Scroll(c).Grow(1).Basis(0).Scrollbars().Children(func() {
-						ui.Column(c).FillWidth().Gap(14).PadRight(10).Children(func() { state.declareThemeEditorForm(c) })
+					ui.Scroll().Grow(1).Basis(0).Scrollbars().Children(func() {
+						ui.Column().FillWidth().Gap(14).PadRight(10).Children(func() { state.declareThemeEditorForm() })
 					})
 				}
 				if e.expanded || !narrow || e.previewOnly {
-					ui.Scroll(c).Grow(1).Basis(0).Scrollbars().Children(func() { state.declareThemePreview(c) })
+					ui.Scroll().Grow(1).Basis(0).Scrollbars().Children(func() { state.declareThemePreview() })
 				}
 			})
 		})
@@ -84,37 +84,37 @@ func (state *State) declareThemeEditor(c ui.C) {
 			variant = components.ButtonDestructive
 		}
 		actions = append(actions, components.ButtonAction{ID: hitThemeApply, Label: label, Variant: variant})
-		state.dialogActionFooter(c, actions...)
+		state.dialogActionFooter(actions...)
 	})
 }
 
-func (state *State) declareThemeEditorForm(c ui.C) {
+func (state *State) declareThemeEditorForm() {
 	e := &state.themeEditor
 	label := state.messages.Themes.ThemeName
-	ui.Text(c, label).Color(state.pal.text).FontSize(13)
-	ui.TextField(c, &e.name, label, label, ui.WithID(hitThemeName)).FillWidth()
+	ui.Text(label).Color(state.pal.text).FontSize(13)
+	ui.TextField(&e.name, label, label, ui.WithID(hitThemeName)).FillWidth()
 	if e.draft.id == "" {
-		ui.Row(c).Gap(8).Children(func() {
+		ui.Row().Gap(8).Children(func() {
 			for _, look := range []appearance{appearanceDark, appearanceLight} {
 				label := state.messages.Themes.DarkTemplate
 				if look == appearanceLight {
 					label = state.messages.Themes.LightTemplate
 				}
-				if ui.Button(c, label).Outline().Clicked() {
+				if ui.Button(label).Outline().Clicked() {
 					e.useTemplate(look)
 				}
 			}
 		})
 	}
-	state.declareThemeColors(c)
-	ui.Row(c).Gap(8).Children(func() {
+	state.declareThemeColors()
+	ui.Row().Gap(8).Children(func() {
 		reset := state.messages.Themes.ResetChanges
-		ui.Button(c, reset).Outline().Hit(hitThemeReset, reset)
+		ui.Button(reset).Outline().Hit(hitThemeReset, reset)
 		preview := state.messages.Themes.ExpandPreview
-		ui.Button(c, preview).Outline().Hit(hitThemePreview, preview)
+		ui.Button(preview).Outline().Hit(hitThemePreview, preview)
 	})
 	if e.error != "" {
-		ui.Paragraph(c, e.error, 3).FontSize(12).Color(state.pal.danger).LineHeight(18)
+		ui.Paragraph(e.error, 3).FontSize(12).Color(state.pal.danger).LineHeight(18)
 	}
 }
 

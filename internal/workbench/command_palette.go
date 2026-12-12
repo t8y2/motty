@@ -110,7 +110,6 @@ type commandPalette struct {
 	returnToPicker bool
 	// ctx is the workbench page's declaration context of the last paint; body
 	// declares the dialog into it, kept so a paint makes no closure.
-	ctx  ui.C
 	body func()
 	// listOver records the list's rectangle and chromeOver paints the send
 	// form after the page laid the boxes they use out. They are kept so a paint

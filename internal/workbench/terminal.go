@@ -2424,8 +2424,8 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	}
 	geometry := state.layoutForSession(session.ID)
 	cursor := t.screen.Cursor()
-	if _, cells, ok := t.prediction.overlay(state.now()); ok {
-		cursor.X += cells
+	if caretX, ok := t.prediction.caretX(state.now()); ok {
+		cursor.X = caretX
 	}
 	cells := 1
 	if t.preedit.Composing {
@@ -2441,9 +2441,10 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	t.input.Color = state.termPal.termFG
 	t.input.State = t.preedit
 	t.input.AltSendsEscape = state.terminalOption == terminalOptionMeta
-	// A program that asked for kitty keyboard enhancements needs presses,
-	// releases and raw printable keys, which Viva only delivers when the
-	// terminal asks for key releases.
+	// A program that asked for kitty keyboard enhancements, xterm
+	// modifyOtherKeys or win32 input records needs presses, releases and raw
+	// printable keys, which Viva only delivers when the terminal asks for key
+	// releases.
 	t.input.KeyReleases = t.keyReleases()
 	if t.input.OnEvent == nil {
 		// Closing or moving a tab shifts the session slice. Keep the identity,
@@ -2612,10 +2613,11 @@ type acceptedKey struct {
 	text string
 }
 
-// keyReleases reports whether the terminal expects both key presses and key
-// releases from the platform (either kitty keyboard flags or win32 input mode).
+// keyReleases reports whether the terminal expects raw key presses and
+// releases from the platform (kitty keyboard flags, xterm modifyOtherKeys,
+// or win32 input mode).
 func (t *terminal) keyReleases() bool {
-	return t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input
+	return t.screen.KeyboardFlags() != 0 || t.screen.ModifyOtherKeys() != 0 || t.screen.Modes().Win32Input
 }
 
 func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
@@ -2811,14 +2813,31 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		handled.Repaint = t.prepareTypedKey(logical)
+		scrolled := t.screen.ViewOffset() > 0
+		proof := t.inputLine && !session.isLocal()
+		var accepted bool
 		if win32Key {
-			state.typedWin32Key(session, bytes, logical, true)
+			accepted = state.typedWin32Key(session, bytes, logical, true)
 		} else {
-			state.typed(session, bytes)
+			accepted = state.typed(session, bytes)
+		}
+		if accepted {
+			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
+		} else {
+			handled.Repaint = scrolled
 		}
 	}
 	return handled
+}
+
+// applyTypedKeyPrediction updates the prediction overlay after a key was
+// accepted by the shell: editing/cursor keys are predicted locally, Tab/Enter
+// seal an existing guess, and all other keys reset it.
+func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, proof bool) bool {
+	if handled, redraw := t.prediction.key(t.screen, logical, now, proof, t.lastInputID); handled {
+		return redraw
+	}
+	return t.prepareTypedKey(logical)
 }
 
 // prepareTypedKey reports whether typing will change the view or its prediction.
@@ -2837,7 +2856,7 @@ func (t *terminal) encodeTerminalKey(event gfx.KeyEvent) ([]byte, bool) {
 			return packet, true
 		}
 	}
-	return term.EncodeKeyEvent(event, t.screen.KeyboardFlags(), modes.AppCursorKeys, t.backspace.byte()), false
+	return term.EncodeKeyEventWithModifyOtherKeys(event, t.screen.KeyboardFlags(), t.screen.ModifyOtherKeys(), modes.AppCursorKeys, t.backspace.byte()), false
 }
 
 // Each pane encodes a physical Enter for its own host and keyboard protocol.

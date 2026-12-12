@@ -9,7 +9,6 @@ type snippetPickerTree struct {
 	state   ui.TreeState
 	focus   gfx.ID
 	rows    []snippetTreeEntry
-	context ui.C
 	label   func(int) string
 	content func(int)
 }
@@ -39,11 +38,10 @@ func (palette *commandPalette) rowIndex(id gfx.ID) (int, bool) {
 	return 0, false
 }
 
-func (state *State) declareSnippetPickerTree(c ui.C) {
+func (state *State) declareSnippetPickerTree() {
 	palette := &state.commandPalette
 	picker := &palette.snippetTree
-	picker.context = c
-	if focused := c.Canvas().FocusVisible(); focused != picker.focus {
+	if focused := ui.Canvas().FocusVisible(); focused != picker.focus {
 		if row, ok := palette.rowIndex(focused); ok {
 			palette.selected = row
 		}
@@ -89,7 +87,7 @@ func (state *State) declareSnippetPickerTree(c ui.C) {
 		picker.state.RowHeight, picker.state.Indent = commandPaletteRowStep, snippetTreeIndent
 	}
 	picker.state.Select(palette.selected)
-	ui.Tree(c, &picker.state, len(picker.rows), picker.label, picker.content).
+	ui.Tree(&picker.state, len(picker.rows), picker.label, picker.content).
 		Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
 		Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).
 		PadSides(0, commandPaletteBarGap+commandPaletteBarWidth, 0, 0).

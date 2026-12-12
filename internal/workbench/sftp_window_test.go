@@ -25,6 +25,12 @@ import (
 type sftpNativeHost struct {
 	windows []*sftpNativeWindow
 	scale   float64
+	// loop makes Post queue its work for drain, which the test calls from its
+	// own goroutine as an event loop runs posted work on its thread; without
+	// it, Post runs the work at once, on the goroutine that posts.
+	loop   bool
+	mu     sync.Mutex
+	posted []func()
 	// referenceText lays the window out with the reference text metrics, which
 	// a paint golden needs so its snapshot does not depend on the platform's
 	// font engine.
@@ -89,7 +95,7 @@ func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*Stat
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
 		return nil
@@ -126,7 +132,7 @@ func TestDetachedWindowTransferWakesTheMainWindow(t *testing.T) {
 	var mainWakes atomic.Int32
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.options.Invalidate = func() { mainWakes.Add(1) }
 		state.openSFTPWindow(source)
 		w = state.sftpWindows[source.ID]
@@ -1026,7 +1032,29 @@ func TestSFTPWindowListDropTargetMapsRows(t *testing.T) {
 }
 
 func (h *sftpNativeHost) Post(fn func()) {
-	if fn != nil {
+	if fn == nil {
+		return
+	}
+	if !h.loop {
+		fn()
+		return
+	}
+	h.mu.Lock()
+	h.posted = append(h.posted, fn)
+	h.mu.Unlock()
+}
+
+// drain runs the work Post queued, on the calling goroutine, until none waits.
+func (h *sftpNativeHost) drain() {
+	for {
+		h.mu.Lock()
+		if len(h.posted) == 0 {
+			h.mu.Unlock()
+			return
+		}
+		fn := h.posted[0]
+		h.posted = h.posted[1:]
+		h.mu.Unlock()
 		fn()
 	}
 }
@@ -1174,7 +1202,7 @@ func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
 		t.Helper()
 		var w *sftpWindow
 		if err := app.RunApplication(func(application *app.Application) error {
-			state.options.OpenContentWindow = application.OpenContentWindow
+			useTestApplication(state, application)
 			state.openSFTPWindow(session)
 			w = state.sftpWindows[session.ID]
 			return nil

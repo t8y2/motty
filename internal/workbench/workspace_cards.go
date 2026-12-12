@@ -230,7 +230,7 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 // menu, dialog and popover. A card drag that lives in a dialog is visible from
 // inside it; a dialog or menu opening over a drag cancels the drag instead (see
 // State.reconcileDragHosts and the paint guard in Paint).
-func (state *State) declareWorkspaceCardDragOverlay(c ui.C) {
+func (state *State) declareWorkspaceCardDragOverlay() {
 	if !state.workspaceCardDrag.active {
 		return
 	}
@@ -238,8 +238,8 @@ func (state *State) declareWorkspaceCardDragOverlay(c ui.C) {
 	if chrome.workspaceCardDragDraw == nil {
 		chrome.workspaceCardDragDraw = state.drawWorkspaceCardDrag
 	}
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
-		ui.Slot(c).Absolute().Inset(0).Draw(chrome.workspaceCardDragDraw)
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
+		ui.Slot().Absolute().Inset(0).Draw(chrome.workspaceCardDragDraw)
 	})
 }
 

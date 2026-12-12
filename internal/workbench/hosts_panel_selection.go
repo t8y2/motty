@@ -95,7 +95,7 @@ func (state *State) selectHostsPanelGroup(group string) {
 	state.sortHostIndexes(indexes)
 	ids := make([]uint32, 0, len(indexes))
 	if len(state.hostGroups) > 0 {
-		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true })
+		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, true)
 		for _, row := range rows {
 			if row.Kind == hostTreeHost {
 				ids = append(ids, state.hosts[row.HostIndex].ID)
@@ -206,7 +206,7 @@ func (state *State) pruneHostsPanelBatch() {
 	}
 }
 
-func (state *State) declareHostsPanelActions(c ui.C) {
+func (state *State) declareHostsPanelActions() {
 	m := state.messages
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelOpenTabs, Label: m.HostsPanel.OpenSelectedTabs})
@@ -218,7 +218,7 @@ func (state *State) declareHostsPanelActions(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: m.MoveHostGroup})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: m.CopyHostTo})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: m.DeleteHost, Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
+	state.declareRowsMenu(&state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
 }
 
 func (state *State) chooseHostsPanelAction(id gfx.ID) {
@@ -323,24 +323,24 @@ func (state *State) showHostsPanelBatchResult(title string, count int, failures 
 	state.showActionInfo(title, message)
 }
 
-func (state *State) declareHostsPanelBatch(c ui.C) {
+func (state *State) declareHostsPanelBatch() {
 	panel := &state.hostsPanel
 	m := state.messages
 	count := fmt.Sprintf(m.HostSelectionFmt, len(panel.batch.ids))
 	label := m.HostGroupActions.Actions
-	ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 6, 0, 8).Gap(4).Items(ui.Center).Children(func() {
-		ui.Text(c, count).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
-		actions := ui.Button(c, label).Hit(hitHostsPanelActions, label).Icon(lucideIcons[iconEllipsis]).
+	ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 6, 0, 8).Gap(4).Items(ui.Center).Children(func() {
+		ui.Text(count).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		actions := ui.Button(label).Hit(hitHostsPanelActions, label).Icon(lucideIcons[iconEllipsis]).
 			IconOnly().Ghost().Size(28, 28).Tooltip(label)
 		if actions.Clicked() {
-			c.After(func() {
+			ui.After(func() {
 				rect := actions.Rect()
 				state.hostMenu = hostMenu{open: true, panelBatch: true, at: gfx.Point{X: rect.X, Y: rect.Bottom()}}
 			})
 		}
-		if ui.Button(c, m.ProxyBatchUncheckAll).Hit(hitHostsPanelClear, m.ProxyBatchUncheckAll).Icon(lucideIcons[iconClose]).
+		if ui.Button(m.ProxyBatchUncheckAll).Hit(hitHostsPanelClear, m.ProxyBatchUncheckAll).Icon(lucideIcons[iconClose]).
 			IconOnly().Ghost().Size(28, 28).Tooltip(m.ProxyBatchUncheckAll).Clicked() {
-			c.After(func() { panel.chooseOne(0) })
+			ui.After(func() { panel.chooseOne(0) })
 		}
 	})
 }

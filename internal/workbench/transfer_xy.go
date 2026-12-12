@@ -68,22 +68,21 @@ const xyDialogBodyHeight = 138
 
 // declareXYDialog declares the setup dialog in the workbench page, whose
 // choices take the window's keys and pointer as any other page control does.
-func (state *State) declareXYDialog(c ui.C) {
+func (state *State) declareXYDialog() {
 	m := state.messages.Tools
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.XYTitle, Description: m.XYDescription, Width: 540,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitXYDismiss, CloseID: hitXYClose, InitialFocusID: hitXYStart,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(xyDialogBodyHeight).PadSides(4, 4, 0, 4).Gap(8).Children(func() {
-			hostFormChoice(c, m.XYProtocol, 62, &state.xy.mode, xyModeChoices[:], state.xyModeChoiceLabel)
-			hostFormChoice(c, m.XYDirection, 62, &state.xy.sending, xyDirectionChoices[:], state.xyDirectionChoiceLabel)
+		ui.Column().Height(xyDialogBodyHeight).PadSides(4, 4, 0, 4).Gap(8).Children(func() {
+			hostFormChoice(m.XYProtocol, 62, &state.xy.mode, xyModeChoices[:], state.xyModeChoiceLabel)
+			hostFormChoice(m.XYDirection, 62, &state.xy.sending, xyDirectionChoices[:], state.xyDirectionChoiceLabel)
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitXYCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitXYCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitXYStart, Label: m.XYStart},
 		)
 	})

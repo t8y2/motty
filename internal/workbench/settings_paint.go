@@ -75,7 +75,6 @@ type settingsControl struct {
 // by paintSettingsControls after the page has ended.
 type settingsPage struct {
 	state *State
-	c     ui.C
 	// scroll is the column of groups, whose content height the wheel clamps to.
 	scroll ui.Box
 	// width is the width of a group's card.
@@ -137,9 +136,9 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 // the category list on the left and the scrolling column of groups on the right,
 // inside a container the page names by Part at the workspace slot. The page then
 // owns the scrolls, the Choices and the controls they name.
-func (state *State) declareSettingsWorkspace(c ui.C) {
+func (state *State) declareSettingsWorkspace() {
 	view := &state.settings
-	bounds := state.settingsWorkspaceBounds(c.Bounds())
+	bounds := state.settingsWorkspaceBounds(ui.PageBounds())
 	view.pageView = bounds.Height
 	maxScroll := max(state.settingsContent-bounds.Height, 0)
 	if clamped := min(max(state.settingsScroll, 0), maxScroll); clamped != state.settingsScroll {
@@ -153,7 +152,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	// paint lands at once. Without a frame clock (tests, static previews)
 	// Animate returns the target, so those paint the settled position.
 	pageShown := state.settingsScroll
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		pageShown = canvas.Animate(hitSettingsPageScroll, 0, state.settingsScroll, view.pageMotion)
 	}
 	view.pageShown = min(pageShown, maxScroll)
@@ -165,23 +164,23 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
 	margin := settingsPageMargin(areaWidth)
-	page := settingsPage{state: state, c: c, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
+	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
-	c.Part(settingsWorkspacePart)
-	ui.Stack(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Clip().Children(func() {
-		ui.Row(c).Fill().Children(func() {
+	ui.Part(settingsWorkspacePart)
+	ui.Stack().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Clip().Children(func() {
+		ui.Row().Fill().Children(func() {
 			page.nav(navWidth)
-			ui.Column(c).Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
+			ui.Column().Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
 			// The page draws its own bar, and the press on the page's empty room
 			// is the viewport's: the arrows and Home/End page it from there.
-			page.scroll = ui.ScrollAt(c, view.pageShown).Grow(1).Basis(0).Items(ui.Center).
+			page.scroll = ui.ScrollAt(view.pageShown).Grow(1).Basis(0).Items(ui.Center).
 				Scrollbars().ScrollbarSize(catalogBarGutter).
 				ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "").
 				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
 			page.scroll.Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
+				ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
 					page.header(title)
 					state.paintSettingsCategory(&page)
 				})
@@ -192,7 +191,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
 	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
-		state.declareSchemeDrawer(c)
+		state.declareSchemeDrawer()
 	}
 }
 
@@ -289,10 +288,10 @@ func (state *State) paintSettingsControls(canvas *gfx.Canvas) {
 // header is the page's title and, for a category with a page-wide action, that
 // action against the right edge.
 func (page *settingsPage) header(title string) {
-	c, pal := page.c, page.state.pal
-	row := ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
+	pal := page.state.pal
+	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
 	row.Children(func() {
-		ui.Text(c, title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
+		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
@@ -311,13 +310,13 @@ func (page *settingsPage) header(title string) {
 // like a row's buttons, so the keyboard reaches them and the page paints them in
 // place.
 func (page *settingsPage) headerButtons(actions ...components.ButtonAction) {
-	slot := ui.Row(page.c).Height(34).Shrink(0).Items(ui.Center).Justify(ui.End)
+	slot := ui.Row().Height(34).Shrink(0).Items(ui.Center).Justify(ui.End)
 	page.buttons(slot, false, actions...)
 }
 
 // canvas is the page's canvas: a control paints from it and a label is measured
 // with it. Reading it from the Frame is not declaring layout.
-func (page *settingsPage) canvas() *gfx.Canvas { return page.c.Canvas() }
+func (page *settingsPage) canvas() *gfx.Canvas { return ui.Canvas() }
 
 func (state *State) paintSettingsCategory(page *settingsPage) {
 	switch state.settingsCategory {
@@ -463,16 +462,16 @@ func (state *State) paintAppearanceMode(page *settingsPage) {
 	}
 
 	page.separator()
-	c := page.c
-	row := ui.Column(c).PadSides(12, 18, 12, 18).Gap(6)
+
+	row := ui.Column().PadSides(12, 18, 12, 18).Gap(6)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
-		ui.RadioGroup(c).Gap(0).Children(func() {
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
+		ui.RadioGroup().Gap(0).Children(func() {
 			for _, options := range [][]appearanceMode{choices[:3], choices[3:]} {
-				ui.Row(c).Gap(16).Children(func() {
+				ui.Row().Gap(16).Children(func() {
 					for _, option := range options {
-						ui.Radio(c, mode, option, name(option))
+						ui.Radio(mode, option, name(option))
 					}
 				})
 			}
@@ -484,20 +483,20 @@ func (state *State) paintAppearanceMode(page *settingsPage) {
 }
 
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
-	c, slider := page.c, &state.terminalTransparency
+	slider := &state.terminalTransparency
 	label := state.messages.SettingsTransparency
 	// No label association: a slider is dragged, so the row's blank space must not press it.
 	page.lineFor(gfx.ID{}, label, state.messages.SettingsTransparencyDescription, 182, func() {
-		ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()
-			control := ui.Slider(c, slider).Range(0, 100).Step(1).Label(label).Hit(hitTerminalTransparency, label).Grow(1).Shrink(1)
+			control := ui.Slider(slider).Range(0, 100).Step(1).Label(label).Hit(hitTerminalTransparency, label).Grow(1).Shrink(1)
 			// The page routes slider keys by the state ID; match the explicit row hit.
 			slider.ID = hitTerminalTransparency
 			changed := control.Changed()
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(c, strconv.Itoa(int(slider.Value))+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 }
@@ -514,19 +513,19 @@ func (state *State) paintTerminalBlurSetting(page *settingsPage) {
 	if !state.options.WindowBlur {
 		return
 	}
-	m, c := state.messages, page.c
+	m := state.messages
 	if state.options.WindowBlurRadius {
 		page.lineFor(gfx.ID{}, m.SettingsTerminalBlur, "", 182, func() {
-			ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 				slider := &state.terminalBlur
 				wasDragging := slider.Dragging()
-				control := ui.Slider(c, slider).Range(0, app.BlurRadiusMax).Step(1).Label(m.SettingsTerminalBlur).Hit(hitTerminalBlur, m.SettingsTerminalBlur).Grow(1).Shrink(1)
+				control := ui.Slider(slider).Range(0, app.BlurRadiusMax).Step(1).Label(m.SettingsTerminalBlur).Hit(hitTerminalBlur, m.SettingsTerminalBlur).Grow(1).Shrink(1)
 				slider.ID = hitTerminalBlur
 				changed := control.Changed()
 				if !slider.Dragging() && (wasDragging || changed) {
 					state.save()
 				}
-				ui.Text(c, strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 			})
 		})
 		return
@@ -621,7 +620,7 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 	if canvas := page.canvas(); !canvas.NativeTextMenu() && state.containerShellMode == containerShellCustom {
 		if _, clicked := canvas.ClickTarget(); clicked {
 			before := state.containerShellField.Text()
-			page.c.After(func() {
+			ui.After(func() {
 				if value := state.containerShellField.Text(); value != before {
 					state.saveContainerShellCommand(value)
 				}
@@ -634,7 +633,7 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 		func() { state.save() })
 	if state.containerShellMode == containerShellCustom {
 		page.lineFor(hitSettingsContainerShellCommand, m.ContainerShellCustomRow, m.ContainerShellCustomDescription, 220, func() {
-			ui.TextField(page.c, &state.containerShellField, m.ContainerShellCustomRow, m.RemoteShellCustomPlaceholder, ui.WithID(hitSettingsContainerShellCommand)).
+			ui.TextField(&state.containerShellField, m.ContainerShellCustomRow, m.RemoteShellCustomPlaceholder, ui.WithID(hitSettingsContainerShellCommand)).
 				FillWidth().Height(32)
 		})
 	}
@@ -648,7 +647,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 	if canvas := page.canvas(); !canvas.NativeTextMenu() {
 		if _, clicked := canvas.ClickTarget(); clicked {
 			before := state.sshUsernameField.Text()
-			page.c.After(func() {
+			ui.After(func() {
 				if value := state.sshUsernameField.Text(); value != before {
 					state.saveDefaultSSHUsername(value)
 				}
@@ -661,12 +660,13 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
 			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
-				state.sshPortEdit.declare(page.c, hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
+				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
 			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
 				func() { state.applyReconnectPolicy(); state.save() }, nil)
+			page.toggleRow(messages.SettingsSSHDebugLog, messages.SettingsSSHDebugLogDescription, state.sshDebugLogEnabled(), hitSettingsSSHDebugToggle)
 			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
 				func() { state.save() }, nil)
 			page.toggleRow(messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
@@ -679,7 +679,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
 			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
-				ui.TextField(page.c, &state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
+				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)
 			})
 		})
@@ -691,28 +691,28 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 
 // groups declares the groups of a category, a column with room between them.
 func (page *settingsPage) groups(children func()) {
-	ui.Column(page.c).Gap(settingsGroupGap).Children(children)
+	ui.Column().Gap(settingsGroupGap).Children(children)
 }
 
 // group declares a titled card whose rows children declares. The card is a
 // rounded, bordered column; the box inside it takes back the border's room, so a
 // row spans the whole card and a hairline the card less its border.
 func (page *settingsPage) group(title string, rows func()) {
-	c, pal := page.c, page.state.pal
+	pal := page.state.pal
 	shift := float32(0)
 	if page.opened > 0 {
 		shift = settingsGroupGap
 	}
 	page.opened++
 	page.rows = 0
-	wrapper := ui.Column(c)
+	wrapper := ui.Column()
 	page.matchAnchor(title, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
-			ui.Text(c, title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
+			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
 		}
-		ui.Column(c).Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
-			ui.Column(c).Margin(-1).Children(rows)
+		ui.Column().Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
+			ui.Column().Margin(-1).Children(rows)
 		})
 	})
 }
@@ -735,7 +735,7 @@ func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
 // no room: the row starts where the line does.
 func (page *settingsPage) separator() {
 	if page.rows > 0 {
-		ui.Column(page.c).Height(1).MarginSides(0, 1, -1, 1).Background(withAlpha(page.state.pal.line, 0.7))
+		ui.Column().Height(1).MarginSides(0, 1, -1, 1).Background(withAlpha(page.state.pal.line, 0.7))
 	}
 	page.rows++
 }
@@ -743,7 +743,7 @@ func (page *settingsPage) separator() {
 // rowOf opens a row of a card of the given height.
 func (page *settingsPage) rowOf(height float32) ui.Box {
 	page.separator()
-	return ui.Row(page.c).Height(height).Items(ui.Center)
+	return ui.Row().Height(height).Items(ui.Center)
 }
 
 // growRow opens a row of a card that is at least as tall as a normal row but
@@ -752,14 +752,14 @@ func (page *settingsPage) rowOf(height float32) ui.Box {
 // and below it that a normal row's lines have.
 func (page *settingsPage) growRow() ui.Box {
 	page.separator()
-	return ui.Row(page.c).MinHeight(page.rowHeight).Items(ui.Center).PadY(6)
+	return ui.Row().MinHeight(page.rowHeight).Items(ui.Center).PadY(6)
 }
 
 // hintRow is words that explain the rows around them, with no control of their
 // own. It grows with the text rather than clipping it.
 func (page *settingsPage) hintRow(description string) {
 	page.growRow().PadX(18).Children(func() {
-		ui.Paragraph(page.c, description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted).LineHeight(15)
+		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted).LineHeight(15)
 	})
 }
 
@@ -809,7 +809,7 @@ func (page *settingsPage) lineForLines(labelFor gfx.ID, label, description strin
 // control takes, and the row grows with it. The slot keeps its width, which is
 // what a wrapping control measures itself against.
 func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, wrapping bool, inside func()) ui.Box {
-	c, pal := page.c, page.state.pal
+	pal := page.state.pal
 	const padX, gap = float32(18), float32(24)
 	inner := max(page.width-2*padX, 0)
 	// A control that leaves the name less than settingsWordsMin goes under the
@@ -823,11 +823,11 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var control ui.Box
 	var row ui.Box
 	words := func() {
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-		ui.Paragraph(c, description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+		ui.Paragraph(description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
 	}
 	slot := func(limit float32) {
-		control = ui.Row(c).Shrink(0).Justify(ui.End).Items(ui.Center)
+		control = ui.Row().Shrink(0).Justify(ui.End).Items(ui.Center)
 		if wrapping {
 			control.MinHeight(34)
 		} else {
@@ -841,10 +841,10 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	}
 	if stacked {
 		page.separator()
-		row = ui.Column(c).MinHeight(page.rowHeight).PadSides(8, padX, 8, padX).Gap(6)
+		row = ui.Column().MinHeight(page.rowHeight).PadSides(8, padX, 8, padX).Gap(6)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
-			text := ui.Column(c).FillWidth().Children(words)
+			text := ui.Column().FillWidth().Children(words)
 			page.labels(labelFor, text, label, false)
 			slot(inner)
 			control.FillWidth()
@@ -862,7 +862,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	}
 	page.matchAnchor(label, row, 0)
 	row.PadX(padX).Gap(gap).Children(func() {
-		text := ui.Column(c).Grow(1).Children(words)
+		text := ui.Column().Grow(1).Children(words)
 		page.labels(labelFor, text, label, false)
 		slot(page.width * 0.6)
 		if inside != nil {
@@ -907,7 +907,7 @@ func settingsChoiceRow[T comparable](page *settingsPage, label, description stri
 	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), need)
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(label, description, controlWidth, func() {
-		choice := ui.Choice(page.c, value, choices, name).Width(controlWidth)
+		choice := ui.Choice(value, choices, name).Width(controlWidth)
 		if choice.Changed() {
 			changed()
 			return
@@ -928,12 +928,12 @@ func settingsSelectRow[T comparable](page *settingsPage, label, description stri
 	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), 0)
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(label, description, controlWidth, func() {
-		selector := ui.Select(page.c, value, choices, name).Label(label).Width(controlWidth)
+		selector := ui.Select(value, choices, name).Label(label).Width(controlWidth)
 		if dress != nil {
 			selector = dress(selector)
 		}
 		if selector.Changed() && changed != nil {
-			page.c.After(changed)
+			ui.After(changed)
 		}
 	})
 }
@@ -988,9 +988,9 @@ func (page *settingsPage) valueActionRow(label, description, value string, disab
 	valueWidth := min(canvas.TextWidthWeight(value, metrics.FontSizeM, gfx.WeightMedium), settingsValueMax)
 	var buttons ui.Box
 	page.lineWith(label, description, page.controlWidth, func() {
-		ui.Text(page.c, value).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.muted).
+		ui.Text(value).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.muted).
 			Ellipsis().MaxWidth(valueWidth).Grow(1).TextEnd().MarginSides(0, gap, 0, 0)
-		buttons = ui.Row(page.c).Height(34).Shrink(0).Justify(ui.End).Items(ui.Center)
+		buttons = ui.Row().Height(34).Shrink(0).Justify(ui.End).Items(ui.Center)
 	})
 	page.buttons(buttons, disabled, actions...)
 }
@@ -1013,9 +1013,9 @@ func (page *settingsPage) add(control settingsControl) {
 // slot, in the order given, so the last one sits at the corner. They keep the
 // application's identities: a press is the central click handler's.
 func (page *settingsPage) buttons(slot ui.Box, disabled bool, actions ...components.ButtonAction) {
-	c := page.c
+
 	slot.Children(func() {
-		ui.Row(c).Gap(page.state.Theme().Metrics.GapItem).Items(ui.Center).Children(func() {
+		ui.Row().Gap(page.state.Theme().Metrics.GapItem).Items(ui.Center).Children(func() {
 			page.smallButtons(disabled, actions)
 		})
 	})
@@ -1025,10 +1025,10 @@ func (page *settingsPage) buttons(slot ui.Box, disabled bool, actions ...compone
 // slot too narrow for all of them; the slot must be as tall as they are then
 // (page.lineSlot with wrapping), which is what tells the row to grow.
 func (page *settingsPage) flowButtons(slot ui.Box, disabled bool, actions ...components.ButtonAction) {
-	c := page.c
+
 	slot.Children(func() {
 		gap := page.state.Theme().Metrics.GapItem
-		ui.Flow(c).Gap(gap).LineGap(gap).FillWidth().Items(ui.Center).Justify(ui.End).Children(func() {
+		ui.Flow().Gap(gap).LineGap(gap).FillWidth().Items(ui.Center).Justify(ui.End).Children(func() {
 			page.smallButtons(disabled, actions)
 		})
 	})
@@ -1036,9 +1036,9 @@ func (page *settingsPage) flowButtons(slot ui.Box, disabled bool, actions ...com
 
 // smallButtons declares the page's small buttons one after another.
 func (page *settingsPage) smallButtons(disabled bool, actions []components.ButtonAction) {
-	c := page.c
+
 	for _, action := range actions {
-		button := ui.Button(c, action.Label).Small().Hit(action.ID, action.Label)
+		button := ui.Button(action.Label).Small().Hit(action.ID, action.Label)
 		button = button.Variant(action.Variant)
 		button.Disabled(disabled || action.Disabled)
 	}
@@ -1046,12 +1046,12 @@ func (page *settingsPage) smallButtons(disabled bool, actions []components.Butto
 
 // switchSlot declares a switch with the application's identity and returns it.
 func (page *settingsPage) switchSlot(id gfx.ID, on, disabled bool, label string) ui.Box {
-	return ui.Switch(page.c, page.state.pageFlag(on), "").Label(label).Hit(id, label).Disabled(disabled).Shrink(0)
+	return ui.Switch(page.state.pageFlag(on), "").Label(label).Hit(id, label).Disabled(disabled).Shrink(0)
 }
 
 // button declares a small button with the application's identity and returns it.
 func (page *settingsPage) button(id gfx.ID, label string, style aiButtonStyle, disabled bool) ui.Box {
-	button := ui.Button(page.c, label).Small().Hit(id, label)
+	button := ui.Button(label).Small().Hit(id, label)
 	switch style {
 	case aiButtonPrimary:
 	case aiButtonDanger:

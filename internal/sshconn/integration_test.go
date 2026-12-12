@@ -399,3 +399,55 @@ func TestBashIntegrationGuardsDuplicatePromptCommandAndPS0(t *testing.T) {
 		t.Fatalf("bashHooks must guard against duplicate PS0 prefixing")
 	}
 }
+
+// OsmSSH is a bastion proxy banner (issue #2844): optional env requests and
+// auxiliary exec channels are withheld so a strict gateway cannot drop the
+// session, while PtyShellIntegration still offers the self-contained OSC 7
+// directory hook unless the host is interactive-only or Windows.
+func TestOsmSSHBastionOffersPtyIntegrationWithoutEnvOrExec(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		interactiveOnly bool
+		wantLine        bool
+	}{
+		{name: "direct session", wantLine: true},
+		{name: "interactive only", interactiveOnly: true, wantLine: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(server *testServer) {
+				server.password = "secret"
+				server.version = "SSH-2.0-OsmSSH"
+				server.envFatal = true
+				server.execFatal = true
+				server.shell = echoShell
+			})
+			h := dial(t, server, func(config *Config) {
+				config.InteractiveOnly = tc.interactiveOnly
+			})
+			h.phase(PhaseHostKeyPrompt)
+			h.conn.TrustHostKey(false)
+			h.phase(PhasePasswordPrompt)
+			h.conn.SubmitPassword("secret")
+			h.phase(PhaseConnected)
+
+			w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, IntegrateShell: true, IntegrationToken: "osm-token"})
+			w.until("shell greeting", func(output string) bool { return strings.Contains(output, "welcome\r\n$ ") })
+
+			if _, _, err := h.conn.ProbeShellResult(context.Background()); !errors.Is(err, ErrIntegrationUnavailable) {
+				t.Fatalf("ProbeShellResult err = %v, want ErrIntegrationUnavailable", err)
+			}
+			line, ok := h.conn.PtyShellIntegration("osm-token", "")
+			if tc.wantLine && (!ok || !strings.Contains(line, "motty-ready;osm-token")) {
+				t.Fatalf("PtyShellIntegration = (%q, %v), want directory hook", line, ok)
+			}
+			if !tc.wantLine && (ok || line != "") {
+				t.Fatalf("interactive-only OsmSSH offered pty hook (%q, %v)", line, ok)
+			}
+			if status := h.conn.Status(); status.Phase != PhaseConnected {
+				t.Fatalf("connection phase = %v, want PhaseConnected", status.Phase)
+			}
+			w.shell.Write([]byte("exit\r"))
+			w.waitDone()
+		})
+	}
+}
