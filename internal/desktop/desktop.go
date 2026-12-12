@@ -117,8 +117,9 @@ const (
 // Typed is the character the press types with the modifiers held ("A" for Shift
 // and a, "!" for Shift and 1 on a US layout), zero when it is the Rune or the
 // system cannot say. A backend that names characters (VNC) sends it instead of
-// the Rune; a backend that names keys (RDP) ignores it, the remote applies the
-// modifiers itself.
+// the Rune. A backend that names keys (RDP) sends a scancode for a character
+// that has a key of its own and leaves the modifiers to the remote, and Typed
+// for a character it sends as a Unicode event, which the remote types as it is.
 //
 // Repeat marks a press that repeats a key the remote already has down: the
 // local system's auto-repeat. A backend whose server repeats a held key by
