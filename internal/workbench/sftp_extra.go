@@ -29,6 +29,7 @@ import (
 // The panel's ids live in the file panel's range, which clickSFTP serves.
 var (
 	hitSFTPNewLink           = tree.ID(sftpHits, "sftp-new-link")
+	hitSFTPSaveLinkAs        = tree.ID(sftpHits, "sftp-save-link-as")
 	hitSFTPBookmarkToggle    = tree.ID(sftpHits, "sftp-bookmark-toggle")
 	hitSFTPBookmarkList      = tree.ID(sftpHits, "sftp-bookmark-list")
 	hitSFTPBookmarkDismiss   = tree.ID(sftpHits, "sftp-bookmark-dismiss")
@@ -111,6 +112,8 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.downloadHere(view)
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
+	case id == hitSFTPSaveLinkAs && !view.busy:
+		state.openSFTPSaveLinkAs(view)
 	case id == hitSFTPBookmarkToggle:
 		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(false)
 	case id == hitSFTPLocalStar:
@@ -136,6 +139,7 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
+	view.linkSourcePath = ""
 	view.dialogError = ""
 	if entry, ok := state.selectedSFTPEntry(view); ok {
 		view.dialogEditor2.Insert(view.displayFilename(entry.Name)) // a link to what is selected is the usual wish
@@ -143,10 +147,45 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialog = sftpDialogSymlink
 }
 
+func (state *State) openSFTPSaveLinkAs(view *sftpView) {
+	entry, ok := state.selectedSFTPEntry(view)
+	if !ok || view.local || view.approximate || !entry.IsLink() || view.worker == nil {
+		return
+	}
+	// A directory listing need not have resolved this link yet.
+	if !view.worker.ReadLink(path.Join(view.path, entry.Name)) {
+		view.errorText = state.messages.SFTPUnavailable
+		return
+	}
+	view.busy, view.operation = true, sftpclient.OperationReadLink
+}
+
+func (state *State) showSFTPSaveLinkAs(view *sftpView, result sftpclient.Result) {
+	entry, ok := state.selectedSFTPEntry(view)
+	if !ok || view.local || view.dialog != sftpDialogNone || !entry.IsLink() || path.Join(view.path, entry.Name) != result.Path {
+		return
+	}
+	entry.LinkTarget = result.Destination
+	view.dialogEntry = entry
+	view.linkSourcePath = result.Path
+	view.dialogEditor = *text.NewEditor(view.displayFilename(entry.Name))
+	view.dialogEditor2 = *text.NewEditor(view.displayFilename(entry.LinkTarget))
+	view.dialogError = ""
+	view.dialog = sftpDialogSymlink
+}
+
 func (state *State) submitSFTPLink(view *sftpView) bool {
 	m := state.messages.Tools
 	name := strings.TrimSpace(view.dialogEditor.String())
 	target := strings.TrimSpace(view.dialogEditor2.String())
+	savingAs := view.linkSourcePath != ""
+	if savingAs {
+		name, target = view.dialogEditor.String(), view.dialogEditor2.String()
+		if !validRemoteBaseName(name) {
+			view.dialogError = m.LinkErrorName
+			return false
+		}
+	}
 	switch {
 	case name == "":
 		view.dialogError = m.LinkErrorName
@@ -158,24 +197,37 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 		view.dialogError = m.LinkErrorTarget
 		return false
 	}
-	remoteName, err := view.remoteFilename(name)
+	remoteName, err := view.remoteFilenameFromInput(name, view.dialogEntry.Name)
 	if err != nil {
 		view.dialogError = state.sftpNameEncodingError(view, name)
 		return false
 	}
-	remoteTarget, err := view.remoteFilename(target)
+	if savingAs && remoteName == view.dialogEntry.Name {
+		view.dialogError = m.LinkErrorSameName
+		return false
+	}
+	remoteTarget, err := view.remoteFilenameFromInput(target, view.dialogEntry.LinkTarget)
 	if err != nil {
 		view.dialogError = state.sftpNameEncodingError(view, target)
 		return false
 	}
 	linkPath := sftpRemotePath(view.path, remoteName)
-	if !view.worker.Symlink(linkPath, remoteTarget) {
+	var queued bool
+	op := sftpclient.OperationSymlink
+	if savingAs {
+		op = sftpclient.OperationSaveLinkAs
+		linkPath = path.Join(path.Dir(view.linkSourcePath), remoteName)
+		queued = view.worker.SaveLinkAs(linkPath, remoteTarget)
+	} else {
+		queued = view.worker.Symlink(linkPath, remoteTarget)
+	}
+	if !queued {
 		view.dialogError = state.messages.SFTPUnavailable
 		return false
 	}
 	state.closeSFTPDialog(view)
 	view.busy = true
-	view.operation = sftpclient.OperationSymlink
+	view.operation = op
 	view.status = fmt.Sprintf(m.LinkCreatingFmt, name, target)
 	view.errorText = ""
 	return true

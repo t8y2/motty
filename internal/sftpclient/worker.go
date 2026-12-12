@@ -108,6 +108,8 @@ const (
 	// OperationChmodSelection changes permissions on selected paths, and can
 	// also walk every folder below a selected directory.
 	OperationChmodSelection
+	OperationReadLink
+	OperationSaveLinkAs
 )
 
 // ExistingPolicy controls what a transfer does when its final destination or
@@ -730,6 +732,17 @@ func (worker *Worker) noteRemoved() {
 // and other requests asked for meanwhile must not wait behind it.
 func isRemoval(operation Operation) bool {
 	return operation == OperationRemoveFile || operation == OperationRemoveDirectory
+}
+
+// ReadLink fetches the stored target, including for a dangling link.
+func (worker *Worker) ReadLink(name string) bool {
+	return worker.enqueue(request{operation: OperationReadLink, remote: name})
+}
+
+// SaveLinkAs creates a fresh link at name using the target shown in the dialog.
+// A shell backend's ln may interpret an occupied directory as a destination folder.
+func (worker *Worker) SaveLinkAs(name, target string) bool {
+	return worker.enqueue(request{operation: OperationSaveLinkAs, remote: name, destination: target})
 }
 
 // Symlink creates a symbolic link at linkPath that points at target.
@@ -1911,8 +1924,18 @@ func (worker *Worker) execute(next request) Result {
 		result.Files, result.Failures, result.Err = worker.chmodSelection(client, next.sources, next.mode, next.recursive, generation)
 	case OperationChown:
 		result.Err = worker.chown(client, next.remote, next.owner, next.group, generation)
-	case OperationSymlink:
-		result.Err = symlink(client, next.remote, next.destination)
+	case OperationSymlink, OperationSaveLinkAs:
+		if next.operation == OperationSaveLinkAs && IsApproximate(client) {
+			result.Err = ErrUnsupported
+		} else {
+			result.Err = symlink(client, next.remote, next.destination)
+		}
+	case OperationReadLink:
+		if links, ok := client.(remoteLinks); ok {
+			result.Destination, result.Err = links.ReadLink(next.remote)
+		} else {
+			result.Err = ErrUnsupported
+		}
 	case OperationOpenText:
 		result.Document, result.Err = worker.openText(client, next.remote, generation)
 	case OperationSaveText:
