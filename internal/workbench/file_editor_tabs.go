@@ -492,7 +492,8 @@ func declareDocumentActionButton(pal *palette, id gfx.ID, icon gfx.Icon, label s
 	case canvas != nil && canvas.Hovered() == id:
 		fill, foreground = pal.tabHover, pal.text
 	}
-	ui.Row().Size(size, size).Shrink(0).Center().Radius(radius.item).Background(fill).
+	ui.ButtonBase(label).Size(size, size).Shrink(0).Center().Radius(radius.item).
+		Background(fill).Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5))).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled}).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(foreground)
 	})

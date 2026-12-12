@@ -53,7 +53,31 @@ func openMainDocumentTabWindow(t *testing.T, state *State, width, height int) *h
 }
 
 func findHitInView(view *headless.Session, id gfx.ID) (gfx.Hit, bool) {
-	for _, hit := range view.Snapshot().Hits {
+	return findHitInSnapshot(view.Snapshot(), id)
+}
+
+func snapshotShowsFocusRing(snapshot app.Snapshot, id gfx.ID, color gfx.Color) bool {
+	hit, ok := findHitInSnapshot(snapshot, id)
+	if !ok {
+		return false
+	}
+	margin := min(hit.Bounds.Width, hit.Bounds.Height) / 2
+	area := gfx.Rect{
+		X: hit.Bounds.X - margin, Y: hit.Bounds.Y - margin,
+		Width: hit.Bounds.Width + margin*2, Height: hit.Bounds.Height + margin*2,
+	}
+	for _, primitive := range snapshot.Primitives {
+		bounds := primitive.Bounds
+		if primitive.Color == color && bounds.X < area.Right() && bounds.Right() > area.X &&
+			bounds.Y < area.Bottom() && bounds.Bottom() > area.Y {
+			return true
+		}
+	}
+	return false
+}
+
+func findHitInSnapshot(snapshot app.Snapshot, id gfx.ID) (gfx.Hit, bool) {
+	for _, hit := range snapshot.Hits {
 		if hit.ID == id {
 			return hit, true
 		}
@@ -440,6 +464,9 @@ func TestDocumentMoveAndPopOutButtonsAreKeyboardAccessible(t *testing.T) {
 		if !reached {
 			t.Fatalf("Tab navigation did not reach move-to-tab button (focused=%v)", popupView.Snapshot().Focused)
 		}
+		if !snapshotShowsFocusRing(popupView.Snapshot(), hitDocumentMoveToTab, withAlpha(state.pal.focus, 0.5)) {
+			t.Fatal("move-to-tab button has no visible keyboard focus ring")
+		}
 		if err := popupView.Driver().Key(gfx.KeyEnter, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -465,6 +492,9 @@ func TestDocumentMoveAndPopOutButtonsAreKeyboardAccessible(t *testing.T) {
 		}
 		if !reached {
 			t.Fatalf("Tab navigation did not reach pop-out button (focused=%v)", mainView.Snapshot().Focused)
+		}
+		if !snapshotShowsFocusRing(mainView.Snapshot(), hitDocumentPopOut, withAlpha(state.pal.focus, 0.5)) {
+			t.Fatal("pop-out button has no visible keyboard focus ring")
 		}
 		if err := mainView.Driver().Key(gfx.KeySpace, 0); err != nil {
 			t.Fatal(err)
