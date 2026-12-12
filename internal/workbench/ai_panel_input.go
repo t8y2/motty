@@ -787,12 +787,13 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 		}
 		entry := aiMenuProvider{id: provider.ID, name: provider.Name, icon: aiProviderIcon(provider)}
 		selected := ai.modelProvider == provider.ID && ai.modelName != ""
+		providerModel := state.aiProviderModel(provider)
 		listed := false
 		for _, model := range ai.models {
 			if model.ProviderID != provider.ID || len(entry.models) >= aiMenuModels {
 				continue
 			}
-			if !model.Enabled && !state.aiIsDefault(provider.ID, model.Name) {
+			if !model.Enabled && model.Name != providerModel {
 				continue
 			}
 			current := selected && model.Name == ai.modelName

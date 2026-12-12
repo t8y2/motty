@@ -87,6 +87,13 @@ func (state *State) declareSnippetPickerTree() {
 		picker.state.RowHeight, picker.state.Indent = commandPaletteRowStep, snippetTreeIndent
 	}
 	picker.state.Select(palette.selected)
+	// The selected row is the picker's own accent pill, the one the flat list
+	// paints: the row content inks its label with onAccent, which is chosen
+	// against that pill rather than against the component theme's neutral
+	// selection fill. Without this the label turns dark on a dark wash, and the
+	// group chevron keeps an ink meant for the dark fill behind it.
+	picker.state.SelectedColor = state.pal.accent
+	picker.state.SelectedForeground = state.pal.onAccent
 	ui.Tree(&picker.state, len(picker.rows), picker.label, picker.content).
 		Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
 		Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).

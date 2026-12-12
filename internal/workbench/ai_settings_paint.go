@@ -19,13 +19,15 @@ import (
 // Heights of the rows the assistant's section adds to the page. The page's own
 // rows are settingsRowHeight tall.
 const (
-	aiProviderRowHeight = float32(58)
-	aiFooterRowHeight   = float32(56)
-	aiModelRowHeight    = float32(44)
-	aiStatusRowHeight   = float32(34)
-	aiPagerRowHeight    = float32(40)
-	aiAddRowHeight      = float32(58)
+	aiProviderRowHeight    = float32(58)
+	aiFooterRowHeight      = float32(56)
+	aiModelRowHeight       = float32(44)
+	aiStatusRowHeight      = float32(34)
+	aiModelExpandRowHeight = float32(40)
+	aiAddRowHeight         = float32(58)
 )
+
+var hitAISetModelSort = tree.ID(aiSettingsHits, "ai-set-model-sort")
 
 // The roots name the controls of the assistant's dialogs in the window's Tree.
 // A dialog's choices are declared in a Page of its own, so a click and the arrow
@@ -54,9 +56,8 @@ var (
 	aiFormFormatChoices      = [...]string{"", store.APIFormatResponses}
 	aiModelFilterChoices     = [...]aiModelFilter{
 		aiModelFilterAll,
-		aiModelFilterAvailable,
-		aiModelFilterFailed,
 		aiModelFilterEnabled,
+		aiModelFilterInUse,
 	}
 	aiModelSortChoices = [...]aiModelSort{
 		aiModelSortDefault,
@@ -277,20 +278,14 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 	cfg := &state.ai.cfg
 	options := cfg.defaultModelOptions[:0]
 	keys := cfg.defaultModelKeys[:0]
-	currentIdx := -1
+	activeProvider, activeModel := state.aiDefaultModel()
 	for _, provider := range state.ai.providers {
+		if !provider.Enabled {
+			continue
+		}
 		isCLI := store.IsCLIKind(provider.Kind)
-		for _, model := range state.ai.models {
-			if model.ProviderID != provider.ID {
-				continue
-			}
-			isDef := state.aiIsDefault(provider.ID, model.Name)
-			if (!provider.Enabled || !model.Enabled) && !isDef {
-				continue
-			}
-			if isDef {
-				currentIdx = len(options)
-			}
+		selected := state.aiProviderModel(provider)
+		addModel := func(model store.Model) {
 			fullLabel := state.aiModelLabel(isCLI, model)
 			primary, groupSuffix, hasGroup := strings.Cut(fullLabel, " · ")
 			detail := provider.Name
@@ -310,6 +305,17 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 				search:     provider.Name + " " + model.Name + " " + fullLabel,
 			})
 		}
+		listed := false
+		for _, model := range state.ai.models {
+			if model.ProviderID != provider.ID || (!model.Enabled && model.Name != selected) || !state.aiOffersModel(provider.ID, model.Name) {
+				continue
+			}
+			listed = listed || model.Name == selected
+			addModel(model)
+		}
+		if selected != "" && !listed {
+			addModel(store.Model{Name: selected})
+		}
 	}
 	cfg.defaultModelOptions = options
 	cfg.defaultModelKeys = keys
@@ -321,10 +327,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 			})
 			return
 		}
-		if currentIdx < 0 {
-			currentIdx = 0
-		}
-		cfg.defaultModelChoice = options[currentIdx].key
+		cfg.defaultModelChoice = activeProvider + "\x00" + activeModel
 		page.lineWith(sec.AIDefaultModelRow, sec.AIDefaultModelDesc, controlWidth, func() {
 			combo := ui.Combobox(&cfg.defaultModelChoice, cfg.defaultModelKeys, nil, sec.AIDefaultModelRow).
 				Describe(func(i int) ui.ComboboxOption {
@@ -349,6 +352,7 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 	providers := state.ai.providers
 	count := min(len(providers), aiMaxProviderRows)
 	selected, hasSelected := state.aiSelectedProvider()
+	activeProvider, _ := state.aiDefaultModel()
 	const (
 		masterWidth       = float32(248)
 		splitHeaderHeight = float32(52)
@@ -406,15 +410,10 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 									ui.Text(provider.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(nameColor).LineHeight(19).Ellipsis()
 									ui.Text(sub).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
 								})
-								page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
 							})
-							if isSelected {
-								ui.Column().Height(1).Background(withAlpha(pal.line, 0.45))
-								ui.Row().FillWidth().Gap(6).PadSides(2, 0, 0, 0).Justify(ui.End).Items(ui.Center).Children(func() {
-									page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false)
-									page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false)
-								})
-							}
+							ui.Row().FillWidth().Gap(8).Justify(ui.End).Items(ui.Center).Children(func() {
+								state.paintAIProviderActions(page, index, provider, provider.ID == activeProvider)
+							})
 						})
 					}
 				})
@@ -493,6 +492,26 @@ func (state *State) paintAISettingsHead(page *settingsPage) {
 	}
 }
 
+func (state *State) paintAIProviderActions(page *settingsPage, index int, provider store.Provider, inUse bool) {
+	const actionWidth, actionHeight = 32, 26
+	m := state.messages.AISettings
+	page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false).
+		Icon(lucideIcons[iconPencil]).IconOnly().Size(actionWidth, actionHeight).Tooltip(m.ProviderEdit)
+	useLabel, useStyle := m.ProviderUse, aiButtonOutline
+	if inUse {
+		useLabel, useStyle = m.ProviderInUse, aiButtonPrimary
+	}
+	disabled := !provider.Enabled || state.aiProviderModel(provider) == "" ||
+		(inUse && provider.ID == state.ai.settings.defaultProvider)
+	useID := hitAISetProviderUse.At(index)
+	page.button(useID, useLabel, useStyle, disabled).
+		HitWith(useID, useLabel, gfx.HitOptions{Role: gfx.RoleButton, Selected: inUse, Disabled: disabled}).
+		Icon(lucideIcons[iconCheck]).IconOnly().Size(actionWidth, actionHeight).Tooltip(useLabel)
+	page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false).
+		Icon(lucideIcons[iconTrash]).IconOnly().Size(actionWidth, actionHeight).Tooltip(m.ProviderDelete)
+	page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
+}
+
 func (state *State) paintAIProviders(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	providers := state.ai.providers
@@ -504,6 +523,7 @@ func (state *State) paintAIProviders(page *settingsPage) {
 	}
 	count := min(len(providers), aiMaxProviderRows)
 	selected, hasSelected := state.aiSelectedProvider()
+	activeProvider, _ := state.aiDefaultModel()
 	page.group(m.ProvidersTitle, func() {
 		for index := 0; index < count; index++ {
 			provider := providers[index]
@@ -517,8 +537,8 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				nameColor = pal.muted
 			}
 			page.separator()
-			// The row is the pointer target of its own area, but the switch and the
-			// edit and delete buttons sit inside it: its hit is declared on the row
+			// The row is the pointer target of its own area, but its controls sit
+			// inside it: its hit is declared on the row
 			// itself, before its children paint, so a press on one of them is theirs
 			// (a later hit wins at a point). A deferred page hit would be painted over
 			// them and swallow their presses.
@@ -533,12 +553,8 @@ func (state *State) paintAIProviders(page *settingsPage) {
 							ui.Text(state.aiProviderMeta(provider)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 						})
 					})
-					ui.Row().Gap(12).Items(ui.Center).Shrink(0).Children(func() {
-						page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
-						ui.Row().Gap(8).Children(func() {
-							page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false)
-							page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false)
-						})
+					ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+						state.paintAIProviderActions(page, index, provider, provider.ID == activeProvider)
 					})
 				})
 			})
@@ -602,7 +618,7 @@ func (state *State) aiModelsStatus() (string, bool) {
 	case cfg.fetched && cfg.fetchUnsupported:
 		return m.CLIModelsUnsupported, false
 	case cfg.fetched:
-		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) && provider.Kind != store.KindCodexCLI {
+		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) {
 			if cfg.fetchCount > 0 {
 				return fmt.Sprintf(m.CLIModelsFetchedFmt, cfg.fetchCount), false
 			}
@@ -611,14 +627,6 @@ func (state *State) aiModelsStatus() (string, bool) {
 		return fmt.Sprintf(m.ModelsFetchedFmt, cfg.fetchCount), false
 	}
 	return "", false
-}
-
-// Codex retains the inference probes added upstream; other CLI catalogs are metadata.
-func aiModelChoices(kind string) ([]aiModelFilter, []aiModelSort) {
-	if store.IsCLIKind(kind) && !aiCanProbeModels(kind) {
-		return []aiModelFilter{aiModelFilterAll, aiModelFilterEnabled}, []aiModelSort{aiModelSortDefault, aiModelSortNameAsc}
-	}
-	return aiModelFilterChoices[:], aiModelSortChoices[:]
 }
 
 func (state *State) paintAIModels(page *settingsPage) {
@@ -640,13 +648,11 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 	cfg := &state.ai.cfg
 	total, enabled := state.aiModelsOf(provider.ID)
 	status, failed := state.aiModelsStatus()
-	fetchLabel := m.ModelsFetch
-	if provider.Kind == store.KindCodexCLI {
-		fetchLabel = m.CodexModelsRefresh
-	} else if store.IsCLIKind(provider.Kind) {
-		fetchLabel = m.CLIModelsCheck
-	}
+	fetchLabel := m.ModelsRefresh
 	description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
+	if !provider.ModelsRefreshedAt.IsZero() {
+		description = fmt.Sprintf(m.ModelsDescRefreshedFmt, total, enabled, provider.ModelsRefreshedAt.Local().Format("2006-01-02 15:04:05"))
+	}
 	if cfg.fetch != nil {
 		fetchLabel, description = m.ModelsCancel, m.ModelsFetching
 	} else if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
@@ -656,19 +662,15 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 	if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
 		probeLabel = m.ModelsProbeCancel
 	}
-	probeable := aiCanProbeModels(provider.Kind)
 	headTitle := fmt.Sprintf(m.ModelsOfFmt, provider.Name)
 	if inSplit {
 		headTitle = m.ModelsTitle
-		if status != "" && !failed && cfg.fetch == nil {
-			description += "  ·  " + status
-			status = ""
-		}
 	}
 	page.aiFrame(settingsRowHeight, headTitle, description, pal.muted, func() {
 		ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-			if probeable {
-				page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
+			probeButton := page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
+			if probeLabel == m.ModelsProbeAll {
+				probeButton.Tooltip(m.ModelsProbeTip)
 			}
 			page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, false)
 		})
@@ -689,19 +691,16 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 		})
 		if query := state.aiModelSearchQuery(); query != cfg.modelSearchLast {
 			cfg.modelSearchLast = query
-			cfg.page = 0
+			cfg.modelsExpanded = false
 		}
-		state.aiClampModelPage()
 
-		totalCnt, availCnt, failCnt, _ := state.aiModelCounts(provider.ID)
+		totalCnt, enabledCnt := state.aiModelCounts(provider.ID)
 		filterName := func(filter aiModelFilter) string {
 			switch filter {
-			case aiModelFilterAvailable:
-				return fmt.Sprintf("%s (%d)", m.ModelFilterAvailable, availCnt)
-			case aiModelFilterFailed:
-				return fmt.Sprintf("%s (%d)", m.ModelFilterFailed, failCnt)
 			case aiModelFilterEnabled:
-				return m.ModelFilterEnabled
+				return fmt.Sprintf("%s (%d)", m.ModelFilterEnabled, enabledCnt)
+			case aiModelFilterInUse:
+				return m.ModelDefault
 			default:
 				return fmt.Sprintf("%s (%d)", m.ModelFilterAll, totalCnt)
 			}
@@ -719,8 +718,11 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 			}
 		}
 
-		const filterSortGap = 12
-		filterChoices, sortChoices := aiModelChoices(provider.Kind)
+		// Both controls keep the room their labels need. The sort select's natural
+		// width is its widest value plus the select's own chrome. When the two do
+		// not fit on one row they stack, instead of one squeezing the other.
+		const filterSortGap, sortLabelGap = 12, 6
+		filterChoices, sortChoices := aiModelFilterChoices[:], aiModelSortChoices[:]
 		availWidth := max(page.width-36, 0)
 		filterWidth := min(settingsChoiceWidth(page, filterChoices, filterName), availWidth)
 		canvas := page.canvas()
@@ -728,24 +730,28 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 		for _, s := range sortChoices {
 			widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
 		}
-		sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), availWidth)
+		sortLabelWidth := canvas.TextWidthWeight(m.ModelSortLabel, metrics.FontSizeM, gfx.WeightRegular)
+		sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), max(availWidth-sortLabelWidth-sortLabelGap, 0))
 
 		declareFilter := func() {
 			choice := ui.Choice(&cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
 			if choice.Changed() {
-				cfg.page = 0
+				cfg.modelsExpanded = false
 				state.aiSettingsChanged()
 			}
 		}
 		declareSort := func() {
-			sortSel := ui.Select(&cfg.modelSort, sortChoices, sortName).
-				Label(m.ModelSortLabel).Width(sortWidth)
-			if sortSel.Changed() {
-				cfg.page = 0
-				state.aiSettingsChanged()
-			}
+			ui.Row().Gap(sortLabelGap).Items(ui.Center).Children(func() {
+				ui.Text(m.ModelSortLabel).FontSize(metrics.FontSizeM).Color(pal.muted).Shrink(0).
+					LabelFor(hitAISetModelSort)
+				sortSel := ui.Select(&cfg.modelSort, sortChoices, sortName, ui.WithID(hitAISetModelSort)).
+					Label(m.ModelSortLabel).Width(sortWidth)
+				if sortSel.Changed() {
+					state.aiSettingsChanged()
+				}
+			})
 		}
-		if filterWidth+filterSortGap+sortWidth <= availWidth {
+		if filterWidth+filterSortGap+sortLabelWidth+sortLabelGap+sortWidth <= availWidth {
 			page.rowOf(46).PadX(18).Gap(10).Children(func() {
 				ui.Row().Grow(1).Gap(filterSortGap).Items(ui.Center).Children(func() {
 					declareFilter()
@@ -760,7 +766,10 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 	}
 	filteredModels := state.aiFilteredModels(provider.ID)
 	filteredTotal := len(filteredModels)
-	shown := min(max(filteredTotal-cfg.page*aiModelPageSize, 0), aiModelPageSize)
+	shown := filteredTotal
+	if !cfg.modelsExpanded {
+		shown = min(shown, aiModelPreviewSize)
+	}
 	if filteredTotal == 0 && total > 0 {
 		emptyText := m.ModelsEmpty
 		if cfg.modelSearchLast != "" {
@@ -768,15 +777,11 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 		}
 		page.aiText(aiModelRowHeight, emptyText, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 	}
-	defaultColWidth := float32(76)
-	probeColWidth := float32(92)
-	if inSplit {
-		defaultColWidth = 68
-		probeColWidth = 80
-	}
+	const modelActionWidth, modelActionHeight = 32, 26
+	selectedModel := state.aiProviderModel(provider)
 	for row := 0; row < shown; row++ {
-		model := filteredModels[cfg.page*aiModelPageSize+row]
-		isDefault := state.aiIsDefault(provider.ID, model.Name)
+		model := filteredModels[row]
+		isDefault := model.Name == selectedModel
 		nameColor := pal.text
 		nameWeight := gfx.WeightRegular
 		if isDefault {
@@ -787,10 +792,18 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 		res, hasRes := state.aiGetProbeResult(provider.ID, model.Name)
 		isProbing := state.aiIsProbing(provider.ID, model.Name)
 
-		page.rowOf(aiModelRowHeight).PadX(16).Gap(8).Children(func() {
+		page.rowOf(aiModelRowHeight).PadX(18).Gap(10).Children(func() {
 			label := state.aiModelLabel(store.IsCLIKind(provider.Kind), model)
-			ui.Row().Grow(1).Shrink(1).Gap(6).Items(ui.Center).Children(func() {
-				ui.Text(label).FontSize(metrics.FontSizeM).Weight(nameWeight).Color(nameColor).Shrink(1).Ellipsis().MarginSides(0, 2, 0, 0)
+			description := ""
+			if provider.Kind == store.KindClaudeCLI && model.DisplayName != "" && !strings.EqualFold(model.Name, label) {
+				description, label = label, model.Name
+			}
+			// Name and reasoning chip (left-aligned, clickable to configure reasoning effort)
+			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(label).FontSize(metrics.FontSizeM).Weight(nameWeight).Color(nameColor).Ellipsis().EllipsisTooltip(true).Shrink(1).MarginSides(0, 4, 0, 0)
+				if description != "" {
+					ui.Text(description).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Shrink(1)
+				}
 				_, _, isReasoning, isOverride, isDisabled := state.aiModelReasoningInfo(&model)
 				var (
 					chipText      string
@@ -817,80 +830,76 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 					chipBg = pal.surfaceSoft
 					chipTextColor = pal.muted
 				}
-				reasoningBox := ui.Row().Height(20).PadX(7).Center().Radius(10).Background(chipBg).Shrink(0)
+				reasoningBox := ui.Row().Height(20).PadX(8).Center().Radius(10).Background(chipBg)
 				page.hitOn(reasoningBox, hitAISetModelReasoning.At(row), chipText, gfx.HitOptions{Role: gfx.RoleButton})
 				reasoningBox.Children(func() {
 					ui.Text(chipText).FontSize(metrics.FontSizeS).Color(chipTextColor).Weight(chipWeight)
 				})
 			})
 
-			if !probeable {
-				if !inSplit {
-					ui.Row().Width(probeColWidth).Shrink(0)
-				}
-			} else if isProbing {
-				ui.Row().Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
-					ui.Text(m.ModelProbing).FontSize(metrics.FontSizeS).Color(pal.muted)
-				})
-			} else if hasRes {
-				switch res.Status {
-				case probe.StatusSuccess:
+			ui.Row().Gap(6).Items(ui.Center).Shrink(0).Children(func() {
+				probeText, probeColor := "", pal.muted
+				switch {
+				case isProbing:
+					probeText = m.ModelProbing
+				case hasRes && res.Status == probe.StatusSuccess:
 					ms := res.Latency.Milliseconds()
-					badgeText := fmt.Sprintf("%dms", ms)
-					textColor := pal.success
-					if ms >= 800 && ms < 2500 {
-						textColor = pal.warning
-					} else if ms >= 2500 {
-						textColor = pal.danger
+					probeText, probeColor = fmt.Sprintf("✓ %dms", ms), pal.success
+					if ms >= 2500 {
+						probeColor = pal.danger
+					} else if ms >= 800 {
+						probeColor = pal.warning
 					}
-					box := ui.Row().Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
-					page.hitOn(box, hitAISetModelProbe.At(row), badgeText, gfx.HitOptions{Role: gfx.RoleButton})
-					box.Children(func() {
-						ui.Text("✓ " + badgeText).FontSize(metrics.FontSizeS).Color(textColor).Weight(gfx.WeightMedium)
-					})
-				case probe.StatusFailed:
-					box := ui.Row().Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
-					page.hitOn(box, hitAISetModelProbe.At(row), m.ModelProbeFailed, gfx.HitOptions{Role: gfx.RoleButton})
-					box.Children(func() {
-						ui.Text("✗ " + m.ModelProbeFailed).FontSize(metrics.FontSizeS).Color(pal.danger).Weight(gfx.WeightMedium)
-					})
-				case probe.StatusSkipped:
-					ui.Row().Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
-						ui.Text(m.ModelProbeSkipped).FontSize(metrics.FontSizeS).Color(pal.muted)
-					})
-				default:
-					ui.Row().Width(probeColWidth).Center().Shrink(0).Children(func() {
-						page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, false)
-					})
+				case hasRes && res.Status == probe.StatusFailed:
+					probeText, probeColor = "✗ "+m.ModelProbeFailed, pal.danger
+				case hasRes && res.Status == probe.StatusSkipped:
+					probeText = m.ModelProbeSkipped
 				}
-			} else {
-				ui.Row().Width(probeColWidth).Center().Shrink(0).Children(func() {
-					page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, false)
-				})
-			}
-
-			ui.Row().Width(defaultColWidth).Center().Shrink(0).Children(func() {
+				if probeText != "" {
+					ui.Text(probeText).FontSize(metrics.FontSizeS).Color(probeColor)
+				}
+				page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, isProbing).
+					Icon(lucideIcons[iconGauge]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelProbeTip)
 				if isDefault {
-					ui.Row().Height(20).PadX(8).Center().Background(pal.accentSoft).Radius(10).Children(func() {
-						ui.Text(m.ModelDefault).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.accent)
-					})
+					page.button(hitAISetModelUse.At(row), m.ModelDefault, aiButtonPrimary, true).
+						HitWith(hitAISetModelUse.At(row), m.ModelDefault, gfx.HitOptions{Role: gfx.RoleButton, Disabled: true, Selected: true}).
+						Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelDefault)
 				} else {
-					page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false)
+					page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false).
+						Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelUse)
+				}
+				deleteHint := m.ModelDelete
+				switch {
+				case !model.Manual:
+					deleteHint = m.ModelDeleteManualOnly
+				case isDefault:
+					deleteHint = m.ModelDeleteInUse
+				}
+				deleteDisabled := !model.Manual || isDefault || isProbing
+				deleteStyle := aiButtonDanger
+				if deleteDisabled {
+					deleteStyle = aiButtonOutline
+				}
+				deleteButton := page.button(hitAISetModelDelete.At(row), m.ModelDelete, deleteStyle, deleteDisabled).
+					Icon(lucideIcons[iconTrash]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(deleteHint)
+				if deleteDisabled {
+					deleteButton.Opacity(0.6)
 				}
 			})
-			page.switchSlot(hitAISetModelSwitch.At(row), model.Enabled, isDefault, m.ModelEnabled+" "+model.Name)
+			page.switchSlot(hitAISetModelSwitch.At(row), model.Enabled || isDefault, isDefault, m.ModelEnabled+" "+model.Name)
 		})
 	}
-	if filteredTotal > aiModelPageSize {
-		first := cfg.page*aiModelPageSize + 1
-		page.rowOf(aiPagerRowHeight).PadX(18).Gap(8).Children(func() {
-			ui.Text(fmt.Sprintf(m.ModelPageFmt, first, first+shown-1, filteredTotal)).FontSize(metrics.FontSizeS).Color(pal.muted)
-			ui.Spacer()
-			page.button(hitAISetModelPrev, m.ModelPrev, aiButtonOutline, cfg.page == 0)
-			page.button(hitAISetModelNext, m.ModelNext, aiButtonOutline, first+shown-1 >= filteredTotal)
+	if filteredTotal > aiModelPreviewSize {
+		label, glyph := m.ModelExpandAll, iconChevronDown
+		if cfg.modelsExpanded {
+			label, glyph = m.ModelCollapse, iconChevronUp
+		}
+		page.rowOf(aiModelExpandRowHeight).PadX(18).Center().Children(func() {
+			page.button(hitAISetModelsExpand, label, aiButtonOutline, false).Icon(lucideIcons[glyph])
 		})
 	}
 
+	// A model can be added by name, for providers that do not list theirs.
 	page.rowOf(aiAddRowHeight).PadX(18).Gap(10).Children(func() {
 		state.declareAIModelField()
 		page.button(hitAISetModelAdd, m.ModelAdd, aiButtonOutline, false)
@@ -938,7 +947,7 @@ func (state *State) declareAIModelSearchField() ui.Box {
 		if field.ActionClicked() {
 			cfg.modelSearch = newModelSearch()
 			cfg.modelSearchLast = ""
-			cfg.page = 0
+			cfg.modelsExpanded = false
 		}
 	}
 	return field
