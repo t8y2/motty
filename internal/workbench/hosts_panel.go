@@ -106,8 +106,6 @@ type hostsPanel struct {
 	key     func(int) int
 	content func(int)
 	canDrop func(int, int, ui.TreeDrop) bool
-	// c is the declaration in progress while the Tree asks for its rows.
-	c       ui.C
 	drawers []*hostsPanelRowDrawer
 	next    int
 }
@@ -182,7 +180,8 @@ func (state *State) hostsPanelRowMetrics() (height, reveal float32) {
 	if panel.detailed {
 		target = hostsPanelHostRowDetailed
 	}
-	if panel.c == nil || panel.c.Canvas() == nil {
+	canvas := ui.Canvas()
+	if canvas == nil {
 		// A preview or a test has no frame clock: the mode shows where it is.
 		reveal = 0
 		if panel.detailed {
@@ -190,7 +189,7 @@ func (state *State) hostsPanelRowMetrics() (height, reveal float32) {
 		}
 		return target, reveal
 	}
-	height = panel.c.Canvas().Animate(hitHostsPanelRows, 0, target, hostsPanelRowMotion)
+	height = canvas.Animate(hitHostsPanelRows, 0, target, hostsPanelRowMotion)
 	return height, min(max((height-hostsPanelHostRow)/(hostsPanelHostRowDetailed-hostsPanelHostRow), 0), 1)
 }
 
@@ -387,6 +386,12 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 	userHidden, addressHidden := state.hostPrivacy.userHidden(), state.hostPrivacy.addressHidden()
 	switch {
 	case host.isWSL():
+		if userHidden && host.User != "" {
+			host.User = hidden
+		}
+		if addressHidden {
+			host.Address = hidden
+		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
 	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB:
 		if addressHidden {
@@ -415,9 +420,9 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 // badge and the light are painted into their slots by the row's drawer.
 func (state *State) hostsPanelDeclareRow(i int) {
 	panel := &state.hostsPanel
-	c := panel.c
+
 	entry, ok := state.hostsPanelEntry(i)
-	if c == nil || !ok {
+	if !ok {
 		return
 	}
 	pal := state.pal
@@ -427,14 +432,14 @@ func (state *State) hostsPanelDeclareRow(i int) {
 		if group.Name == "" {
 			label = state.messages.HostGroupDefault
 		}
-		ui.Row(c).Fill().Gap(6).Items(ui.Center).Children(func() {
+		ui.Row().Fill().Gap(6).Items(ui.Center).Children(func() {
 			folder := lucideIcons[iconFolderSolid]
 			if panel.groups.expanded(group) {
 				folder = lucideIcons[iconFolderSolidOpen]
 			}
-			ui.Icon(c, folder).Size(16, 16).Shrink(0)
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Shrink(1)
-			ui.Text(c, group.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Shrink(0)
+			ui.Icon(folder).Size(16, 16).Shrink(0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Shrink(1)
+			ui.Text(group.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Shrink(0)
 		})
 		return
 	}
@@ -444,17 +449,17 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	// centered in the row however the fonts measure their own glyphs: the name
 	// stays at the padding in both modes, the connection fills what is left.
 	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
-	ui.Row(c).Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, 4).Draw(d.fn).Children(func() {
-		ui.Slot(c).Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, 4).Draw(d.fn).Children(func() {
+		ui.Slot().Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
+		ui.Column().Grow(1).MinWidth(0).Children(func() {
+			ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 				Color(pal.text).Height(hostsPanelNameLine).LineHeight(hostsPanelNameLine).Ellipsis()
 			if detail > 0.01 {
-				ui.Text(c, state.hostsPanelDetailLine(host)).FontSize(metrics.FontSizeS).
+				ui.Text(state.hostsPanelDetailLine(host)).FontSize(metrics.FontSizeS).
 					Color(withAlpha(pal.muted, detail)).Height(hostsPanelDetailLine).LineHeight(hostsPanelDetailLine).Ellipsis()
 			}
 		})
-		ui.Slot(c).Size(hostsPanelLight, hostsPanelLight).Shrink(0)
+		ui.Slot().Size(hostsPanelLight, hostsPanelLight).Shrink(0)
 	})
 }
 
@@ -503,19 +508,19 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 // its tool is on: a header with its actions, the search box and the host tree,
 // then the divider the user drags to size it. The terminals are declared before
 // it, so the divider's strip takes the presses that fall on it.
-func (state *State) declareHostsPanel(c ui.C) {
+func (state *State) declareHostsPanel() {
 	if state.hostsPanel.open && state.rdpWorkspaceHostsOverlay() {
-		ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: c.Bounds()}).Children(func() {
-			state.declareHostsPanelBodyAtDock(c, true)
+		ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: ui.PageBounds()}).Children(func() {
+			state.declareHostsPanelBodyAtDock(true)
 		})
 		return
 	}
-	state.declareHostsPanelBodyAtDock(c, false)
+	state.declareHostsPanelBodyAtDock(false)
 }
 
 var hitFloatingHostsSurface = tree.ID(hostsPanelHits, "floating-surface")
 
-func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
+func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 	panel := state.hostsPanelFns()
 	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
@@ -525,21 +530,21 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 	m, pal := state.messages, state.pal
 	x, y, width, height := placement.Panel.X, placement.Panel.Y, placement.Panel.Width, placement.Panel.Height
 	if floating {
-		ui.Slot(c).Absolute().Left(x).Top(y).Size(width, height).HitWith(hitFloatingHostsSurface, m.NavHosts,
+		ui.Slot().Absolute().Left(x).Top(y).Size(width, height).HitWith(hitFloatingHostsSurface, m.NavHosts,
 			gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	}
-	state.declareDockHandle(c, sidePanelHosts, placement.Panel, hostsPanelHeader)
-	c.Part("hosts-panel")
-	ui.Column(c).Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
-		ui.Row(c).Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
-			ui.Text(c, m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
-			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
-				c.After(state.openHostDialog)
+	state.declareDockHandle(sidePanelHosts, placement.Panel, hostsPanelHeader)
+	ui.Part("hosts-panel")
+	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
+		ui.Row().Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
+			ui.Text(m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
+			if ui.Button(m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
+				ui.After(state.openHostDialog)
 			}
 			// The press is taken by the click path through the button's own
 			// identity, the way the page's toolbar buttons are: a second
 			// handler here would open the dialog twice for one press.
-			ui.Button(c, m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
+			ui.Button(m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
 			// The mode switch sits between the group action and the catalog's own:
 			// its glyph shows a row turning into a two-part panel when the list is
 			// compact, and back into a plain list when it is not.
@@ -547,19 +552,20 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 			if state.hostsPanel.detailed {
 				detailIcon, detailHint, detailStyle = iconListTree, m.HostsPanel.ShowCompact, iconButtonActive
 			}
-			state.declareIconButton(c, hitHostsPanelDetailed, detailIcon, detailHint, false, detailStyle).Size(28, 28)
-			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
-				c.After(state.manageHostsFromPanel)
+			state.declareIconButton(hitHostsPanelDetailed, detailIcon, detailHint, false, detailStyle).Size(28, 28)
+			if ui.Button(m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
+				ui.After(state.manageHostsFromPanel)
 			}
-			if ui.Button(c, m.HostsPanel.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Close).Clicked() {
-				c.After(func() {
+			if ui.Button(m.HostsPanel.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Close).Clicked() {
+				canvas := ui.Canvas()
+				ui.After(func() {
 					state.toggleHostsPanel()
-					c.Canvas().RequestFocus(state.activeTerminalFocusHit())
+					canvas.RequestFocus(state.activeTerminalFocusHit())
 				})
 			}
 		})
-		ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
-			input := ui.TextField(c, &panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
 				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
 			if panel.search.Text() != "" {
 				input = input.Action(lucideIcons[iconClose], m.SearchClear)
@@ -572,11 +578,11 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 				panel.stale = true
 			}
 			if input.Submitted() && len(panel.rows) > 0 {
-				c.Canvas().RequestFocus(panel.tree.RowID(0))
+				ui.Canvas().RequestFocus(panel.tree.RowID(0))
 			}
 		})
-		ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
-			if state.hostTypeSelect(c, &panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
 			}
 			// The rows follow this frame's search before the buttons ask whether
@@ -585,13 +591,13 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 				state.rebuildHostsPanelRows()
 			}
 			expand, collapse := state.hostsPanelExpansionActions()
-			if ui.Button(c, m.HostGroupActions.ExpandAll).Hit(hitHostsPanelExpand, m.HostGroupActions.ExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Ghost().Size(28, 28).Shrink(0).
+			if ui.Button(m.HostGroupActions.ExpandAll).Hit(hitHostsPanelExpand, m.HostGroupActions.ExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Ghost().Size(28, 28).Shrink(0).
 				Tooltip(m.HostGroupActions.ExpandAll).Disabled(!expand).Clicked() {
-				c.After(func() { state.setHostsPanelGroupsExpanded(true) })
+				ui.After(func() { state.setHostsPanelGroupsExpanded(true) })
 			}
-			if ui.Button(c, m.HostGroupActions.CollapseAll).Hit(hitHostsPanelCollapse, m.HostGroupActions.CollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Ghost().Size(28, 28).Shrink(0).
+			if ui.Button(m.HostGroupActions.CollapseAll).Hit(hitHostsPanelCollapse, m.HostGroupActions.CollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Ghost().Size(28, 28).Shrink(0).
 				Tooltip(m.HostGroupActions.CollapseAll).Disabled(!collapse).Clicked() {
-				c.After(func() { state.setHostsPanelGroupsExpanded(false) })
+				ui.After(func() { state.setHostsPanelGroupsExpanded(false) })
 			}
 		})
 		panel.bounds = placement.Panel
@@ -602,38 +608,36 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 		if len(panel.batch.ids) != 0 {
 			panel.body.Height = max(0, panel.body.Height-hostsPanelSearch)
 		}
-		state.declareHostsPanelBody(c, panel)
+		state.declareHostsPanelBody(panel)
 		if len(panel.batch.ids) != 0 {
-			state.declareHostsPanelBatch(c)
+			state.declareHostsPanelBatch()
 		}
 	})
-	state.declareDockPlacement(c, sidePanelHosts, m.HostsPanel.Resize, placement)
+	state.declareDockPlacement(sidePanelHosts, m.HostsPanel.Resize, placement)
 }
 
 // declareHostsPanelBody declares the host tree, or what stands in its place
 // while the catalog is empty or the search finds nothing.
-func (state *State) declareHostsPanelBody(c ui.C, panel *hostsPanel) {
+func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
 		text := m.NoMatches
 		if len(state.hosts) == 0 {
 			text = m.HostsEmpty
 		}
-		ui.Column(c).Grow(1).FillWidth().Items(ui.Center).PadSides(24, 16, 0, 16).Children(func() {
-			ui.Text(c, text).FontSize(metrics.FontSizeS).Color(pal.muted)
+		ui.Column().Grow(1).FillWidth().Items(ui.Center).PadSides(24, 16, 0, 16).Children(func() {
+			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
 		return
 	}
 	panel.next = 0
-	panel.c = c
 	// The row height is read before the rows are declared: the mode's transition
 	// gives it, and every host row takes it for this paint.
 	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
-	ui.Tree(c, &panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
-	panel.c = nil
-	state.hostsPanelChanges(c, panel)
+	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	state.hostsPanelChanges(panel)
 }
 
 // hostsPanelChanges applies what the user did to the tree in this declaration:
@@ -641,25 +645,25 @@ func (state *State) declareHostsPanelBody(c ui.C, panel *hostsPanel) {
 // selects it. Connecting is a double click or Enter, handled with the pointer
 // and the keys, so a stray click never starts a connection. The changes that
 // rearrange the rows run after the paint that declared them.
-func (state *State) hostsPanelChanges(c ui.C, panel *hostsPanel) {
+func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Toggled(); ok {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
 			group := entry.GroupIndex
-			c.After(func() { state.toggleHostsPanelGroup(group) })
+			ui.After(func() { state.toggleHostsPanelGroup(group) })
 		}
 	}
 	if i, ok := panel.tree.Chosen(); ok {
 		if entry, found := state.hostsPanelEntry(i); found {
 			if entry.Kind == hostTreeGroup {
 				group := entry.GroupIndex
-				c.After(func() { state.toggleHostsPanelGroup(group) })
+				ui.After(func() { state.toggleHostsPanelGroup(group) })
 			} else {
 				panel.chooseOne(state.hosts[entry.HostIndex].ID)
 			}
 		}
 	}
 	if move, ok := panel.tree.Dropped(); ok {
-		state.hostsPanelDrop(c, panel, move)
+		state.hostsPanelDrop(panel, move)
 	}
 }
 
@@ -712,7 +716,7 @@ func (state *State) hostsPanelCanDrop(from, to int, where ui.TreeDrop) bool {
 // hostsPanelDrop applies a drop to the catalog after the paint that declared
 // the rows: the row indices and the hosts are read before the move, which may
 // rebuild them.
-func (state *State) hostsPanelDrop(c ui.C, panel *hostsPanel, move ui.TreeMove) {
+func (state *State) hostsPanelDrop(panel *hostsPanel, move ui.TreeMove) {
 	source, sourceOK := state.hostsPanelEntry(move.From)
 	target, targetOK := state.hostsPanelEntry(move.To)
 	if !sourceOK || !targetOK {
@@ -726,7 +730,7 @@ func (state *State) hostsPanelDrop(c ui.C, panel *hostsPanel, move ui.TreeMove) 
 		parent := state.hostGroups[target.GroupIndex].Name
 		switch move.Where {
 		case ui.TreeDropInside:
-			c.After(func() {
+			ui.After(func() {
 				if !state.hostsPanelLive() {
 					return
 				}
@@ -736,7 +740,7 @@ func (state *State) hostsPanelDrop(c ui.C, panel *hostsPanel, move ui.TreeMove) 
 			})
 		case ui.TreeDropBefore, ui.TreeDropAfter:
 			after := move.Where == ui.TreeDropAfter
-			c.After(func() {
+			ui.After(func() {
 				if !state.hostsPanelLive() {
 					return
 				}
@@ -753,7 +757,7 @@ func (state *State) hostsPanelDrop(c ui.C, panel *hostsPanel, move ui.TreeMove) 
 	case hostTreeGroup:
 		group := state.hostGroups[target.GroupIndex].Name
 		ids := panel.selectedBatchFor(hostID)
-		c.After(func() {
+		ui.After(func() {
 			if !state.hostsPanelLive() {
 				return
 			}
@@ -766,7 +770,7 @@ func (state *State) hostsPanelDrop(c ui.C, panel *hostsPanel, move ui.TreeMove) 
 	case hostTreeHost:
 		targetID := state.hosts[target.HostIndex].ID
 		after := move.Where == ui.TreeDropAfter
-		c.After(func() {
+		ui.After(func() {
 			if !state.hostsPanelLive() {
 				return
 			}

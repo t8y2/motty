@@ -238,7 +238,7 @@ func TestASlowDocumentDoesNotTakeOverTheTabOpenedAfterIt(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state := newTestState(t, testOptions(t))
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		manager := &state.fileWindows
 		slow := &fileDocument{owner: state, cacheKey: "1:false:/slow.txt", location: "/slow.txt", name: "slow.txt"}
 		fast := &fileDocument{owner: state, cacheKey: "1:false:/fast.txt", location: "/fast.txt", name: "fast.txt"}

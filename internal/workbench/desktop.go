@@ -1595,11 +1595,11 @@ func (view *desktopView) typeLoginPassword() {
 // title and state over the picture, the controls that act on it, and the strip
 // that names the escape chord under it. The picture itself is a slot the page
 // paints, so the controls declared over it are page elements too.
-func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect) {
+func (state *State) declareDesktopBody(session *Session, bounds gfx.Rect) {
 	view, s := session.desk, state.paneBody(session)
 	s.declared = true
 	pal := state.pal
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	view.present()
 	view.pixelScale = canvas.PixelScale()
 	view.area = view.layout(bounds).area
@@ -1627,72 +1627,72 @@ func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect
 		}
 	}
 	if view.chromeless || view.fullscreen {
-		ui.Stack(c).Fill().Background(pal.workspace).Children(func() {
-			state.declareDesktopInfoBar(c, session, view, s, bounds, title, status, showStatus, false)
-			state.declareDesktopStrip(c, session, view, s, true)
-			ui.Slot(c).Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
+		ui.Stack().Fill().Background(pal.workspace).Children(func() {
+			state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, false)
+			state.declareDesktopStrip(session, view, s, true)
+			ui.Slot().Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
 				Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
-			state.declareDesktopEnded(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
-			state.declareDesktopAI(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
+			state.declareDesktopEnded(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
+			state.declareDesktopAI(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			if view.fullscreen {
-				state.declareDesktopFullscreenControls(c, view, session)
+				state.declareDesktopFullscreenControls(view, session)
 			}
 		})
 		return
 	}
-	ui.Column(c).Fill().Background(pal.workspace).Children(func() {
-		state.declareDesktopInfoBar(c, session, view, s, bounds, title, status, showStatus, true)
-		ui.Stack(c).Grow(1).Children(func() {
-			ui.Slot(c).Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
-			state.declareDesktopEnded(c, session, 0, 0)
-			state.declareDesktopAI(c, session, 0, 0)
+	ui.Column().Fill().Background(pal.workspace).Children(func() {
+		state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, true)
+		ui.Stack().Grow(1).Children(func() {
+			ui.Slot().Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
+			state.declareDesktopEnded(session, 0, 0)
+			state.declareDesktopAI(session, 0, 0)
 		})
-		state.declareDesktopStrip(c, session, view, s, false)
+		state.declareDesktopStrip(session, view, s, false)
 	})
 }
 
 // declareDesktopInfoBar declares the line over the picture: the light, the
 // title and state, the controls that act on the desktop, and the keyboard
 // switch. withTools is off where the view shows the picture alone.
-func (state *State) declareDesktopInfoBar(c ui.C, session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus, withTools bool) {
+func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus, withTools bool) {
 	pal, m := state.pal, state.messages
-	canvas := c.Canvas()
-	bar := ui.Stack(c).Height(infoBarHeight).Shrink(0).Background(pal.workspace)
+	canvas := ui.Canvas()
+	bar := ui.Stack().Height(infoBarHeight).Shrink(0).Background(pal.workspace)
 	if !withTools {
 		bar = bar.Absolute().Left(0).Right(0).Top(0)
 	}
 	bar.Children(func() {
-		ui.Row(c).Fill().PadSides(0, termPadX, 0, termPadX-2).Items(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).Gap(8).MarginSides(0, 10, 0, 0).Items(ui.Center).Children(func() {
-				s.light = ui.Slot(c).Size(16, 16)
+		ui.Row().Fill().PadSides(0, termPadX, 0, termPadX-2).Items(ui.Center).Children(func() {
+			ui.Row().Grow(1).Gap(8).MarginSides(0, 10, 0, 0).Items(ui.Center).Children(func() {
+				s.light = ui.Slot().Size(16, 16)
 				if withTools && session.busy {
 					// The page's spinner paints the light's place while the
 					// connection is busy and asks for frames itself.
-					s.light = s.light.Children(func() { ui.Spinner(c).Size(16, 16) })
+					s.light = s.light.Children(func() { ui.Spinner().Size(16, 16) })
 				}
-				ui.Text(c, title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).
+				ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).
 					Width(canvas.TextWidthWeight(title, barTitleSize, gfx.WeightSemibold)+2).Ellipsis().MarginSides(0, 4, 0, 0)
 				if showStatus {
-					ui.Text(c, status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).
+					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).
 						Width(canvas.TextWidthWeight(status, metrics.FontSizeS, gfx.WeightMedium) + 2)
 				}
 			})
-			ui.Row(c).Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
+			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
 				if withTools {
-					state.declareDesktopTools(c, session, view, bounds)
+					state.declareDesktopTools(session, view, bounds)
 					captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
 					if view.released {
 						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
 					}
-					s.capture = state.declareIconButton(c, state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
+					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
 				if withTools && state.paneInSplit(session.ID) {
-					state.declareSessionMaximizeButton(c, session)
-					state.declarePaneBarClose(c, session)
+					state.declareSessionMaximizeButton(session)
+					state.declarePaneBarClose(session)
 				}
 			})
 		})
-		ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(pal.line)
+		ui.Row().FillWidth().Height(1).Self(ui.End).Background(pal.line)
 	})
 }
 
@@ -1700,53 +1700,53 @@ func (state *State) declareDesktopInfoBar(c ui.C, session *Session, view *deskto
 // has room for it, and the keyboard switch along the right of the info bar. The
 // row sizes itself to its labels; the app's identities are kept, so the central
 // click handler still runs the actions.
-func (state *State) declareDesktopTools(c ui.C, session *Session, view *desktopView, bounds gfx.Rect) {
+func (state *State) declareDesktopTools(session *Session, view *desktopView, bounds gfx.Rect) {
 	m := state.messages.Desktop
-	ui.Row(c).Gap(state.theme.Metrics.GapItem).Shrink(0).Items(ui.Center).Children(func() {
+	ui.Row().Gap(state.theme.Metrics.GapItem).Shrink(0).Items(ui.Center).Children(func() {
 		if bounds.Width >= 760 {
-			state.declareDesktopTool(c, session, view, hitDesktopCtrlAltDel, m.CtrlAltDel)
+			state.declareDesktopTool(session, view, hitDesktopCtrlAltDel, m.CtrlAltDel)
 			if view.account != nil {
 				// A server that signs the account in but runs its own login window
 				// (macOS Screen Sharing) needs that password typed there.
-				state.declareDesktopTool(c, session, view, hitDesktopLogin, m.TypeLoginPassword)
+				state.declareDesktopTool(session, view, hitDesktopLogin, m.TypeLoginPassword)
 			}
 		}
 		fitLabel, actualLabel, fullscreenLabel := m.Fit, m.Actual, m.Fullscreen
-		fit := ui.Button(c, fitLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopFit), fitLabel)
+		fit := ui.Button(fitLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopFit), fitLabel)
 		if view.fit {
 			fit = fit.Secondary()
 		}
-		actual := ui.Button(c, actualLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopActual), actualLabel)
+		actual := ui.Button(actualLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopActual), actualLabel)
 		if !view.fit {
 			actual = actual.Secondary()
 		}
 		var resolution ui.Box
 		rdpBar := session.host.Protocol == protocolRDP
 		if rdpBar {
-			resolution = ui.Button(c, m.Resolution).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopResolution), m.Resolution)
+			resolution = ui.Button(m.Resolution).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopResolution), m.Resolution)
 			if view.ended {
 				resolution = resolution.Disabled(true)
 			}
 		}
-		fullscreen := ui.Button(c, fullscreenLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopFullscreen), fullscreenLabel)
+		fullscreen := ui.Button(fullscreenLabel).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopFullscreen), fullscreenLabel)
 		if view.ended {
 			fullscreen = fullscreen.Disabled(true)
 		}
-		quality := ui.Button(c, m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
+		quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
 		if view.ended {
 			quality = quality.Disabled(true)
 		}
-		state.declareDesktopQualityMenu(c, session, view, quality)
+		state.declareDesktopQualityMenu(session, view, quality)
 		if rdpBar {
-			state.declareDesktopResolutionMenu(c, session, view, resolution)
+			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
 	})
 }
 
 // declareDesktopTool declares one text button of the desktop bar, disabled once
 // the connection has ended.
-func (state *State) declareDesktopTool(c ui.C, session *Session, view *desktopView, id gfx.ID, label string) {
-	button := ui.Button(c, label).XSmall().Ghost().Hit(state.paneIdentity(session, id), label)
+func (state *State) declareDesktopTool(session *Session, view *desktopView, id gfx.ID, label string) {
+	button := ui.Button(label).XSmall().Ghost().Hit(state.paneIdentity(session, id), label)
 	if view.ended {
 		button = button.Disabled(true)
 	}
@@ -1758,7 +1758,7 @@ const (
 	desktopEndedCardPad    = float32(20)
 )
 
-func (state *State) declareDesktopEnded(c ui.C, session *Session, left, top float32) {
+func (state *State) declareDesktopEnded(session *Session, left, top float32) {
 	view := session.desk
 	if !view.ended {
 		return
@@ -1772,29 +1772,29 @@ func (state *State) declareDesktopEnded(c ui.C, session *Session, left, top floa
 	if session.err != nil && reason == "" {
 		reason = session.err.Error()
 	}
-	ui.Stack(c).Absolute().Left(left).Top(top).Width(area.Width).Height(area.Height).Clip().
+	ui.Stack().Absolute().Left(left).Top(top).Width(area.Width).Height(area.Height).Clip().
 		Background(withAlpha(pal.shell, 0.78)).Children(func() {
-		ui.Slot(c).Fill().Draw(func(d *ui.DrawContext) { d.Canvas.Block(d.Rect) })
-		ui.Stack(c).Absolute().Left((area.Width-cardWidth)/2).Top((area.Height-cardHeight)/2).
+		ui.Slot().Fill().Draw(func(d *ui.DrawContext) { d.Canvas.Block(d.Rect) })
+		ui.Stack().Absolute().Left((area.Width-cardWidth)/2).Top((area.Height-cardHeight)/2).
 			Width(cardWidth).Height(cardHeight).Background(pal.surface).Radius(radius.popup).
 			Border(1, pal.line).Shadow(gfx.ShadowMD).Clip().Children(func() {
-			ui.Column(c).Fill().Pad(pad).Children(func() {
+			ui.Column().Fill().Pad(pad).Children(func() {
 				if cardHeight >= 52 {
-					ui.Text(c, m.Disconnected).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(24).Shrink(0).Ellipsis()
+					ui.Text(m.Disconnected).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(24).Shrink(0).Ellipsis()
 				}
 				if reason != "" {
-					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
-						ui.Wrap(c, fmt.Sprintf(m.DisconnectedFmt, reason)).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+					ui.Scroll().Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
+						ui.Wrap(fmt.Sprintf(m.DisconnectedFmt, reason)).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 					})
 				} else {
-					ui.Slot(c).Grow(1).MinHeight(0)
+					ui.Slot().Grow(1).MinHeight(0)
 				}
 				if state.canReconnect(session) {
-					ui.Row(c).FillWidth().Height(28).Shrink(0).Items(ui.Center).Justify(ui.End).Children(func() {
-						ui.Button(c, m.Reconnect).Small().Hit(state.paneIdentity(session, hitDesktopReconnect), m.Reconnect)
+					ui.Row().FillWidth().Height(28).Shrink(0).Items(ui.Center).Justify(ui.End).Children(func() {
+						ui.Button(m.Reconnect).Small().Hit(state.paneIdentity(session, hitDesktopReconnect), m.Reconnect)
 					})
 					if cardHeight >= 140 {
-						ui.Text(c, m.ReconnectHint).FontSize(metrics.FontSizeS).Color(pal.faint).LineHeight(18).Shrink(0).Ellipsis()
+						ui.Text(m.ReconnectHint).FontSize(metrics.FontSizeS).Color(pal.faint).LineHeight(18).Shrink(0).Ellipsis()
 					}
 				}
 			})
@@ -1805,19 +1805,19 @@ func (state *State) declareDesktopEnded(c ui.C, session *Session, left, top floa
 // declareDesktopAI declares the banner over the top of the picture while the
 // assistant works the desktop: what is going on, and Stop. The picture around
 // it still takes the user's pointer, which takes the desktop back as well.
-func (state *State) declareDesktopAI(c ui.C, session *Session, left, top float32) {
+func (state *State) declareDesktopAI(session *Session, left, top float32) {
 	view := session.desk
 	if view.ai == nil || view.ended {
 		return
 	}
-	pal, m, canvas := state.pal, state.messages.Desktop, c.Canvas()
+	pal, m, canvas := state.pal, state.messages.Desktop, ui.Canvas()
 	const bannerHeight, bannerMargin = 32, 8
-	ui.Row(c).Absolute().Left(left).Top(top + bannerMargin).Width(view.area.Width).Height(bannerHeight).Justify(ui.Center).Children(func() {
-		ui.Row(c).Height(bannerHeight).PadSides(0, 6, 0, 12).Gap(10).Shrink(1).Items(ui.Center).
+	ui.Row().Absolute().Left(left).Top(top + bannerMargin).Width(view.area.Width).Height(bannerHeight).Justify(ui.Center).Children(func() {
+		ui.Row().Height(bannerHeight).PadSides(0, 6, 0, 12).Gap(10).Shrink(1).Items(ui.Center).
 			Background(pal.surface).Border(1, pal.accent).Radius(radius.popup).Shadow(gfx.ShadowMD).Children(func() {
-			ui.Text(c, m.AIControlling).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).
+			ui.Text(m.AIControlling).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).
 				Width(canvas.TextWidthWeight(m.AIControlling, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(1).Ellipsis()
-			ui.Button(c, m.AIStop).Small().Hit(state.paneIdentity(session, hitDesktopAIStop), m.AIStop).Shrink(0)
+			ui.Button(m.AIStop).Small().Hit(state.paneIdentity(session, hitDesktopAIStop), m.AIStop).Shrink(0)
 		})
 	})
 }
@@ -1846,28 +1846,28 @@ func (state *State) paintDesktopAI(canvas *gfx.Canvas, view *desktopView, area g
 // declareDesktopStrip declares the status line under the picture: what the
 // picture shows, the escape chord, and the latency badge. absolute puts it on
 // the bottom edge of the stack that holds the picture, for a fullscreen view.
-func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopView, s *sessionPaneUI, absolute bool) {
+func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *sessionPaneUI, absolute bool) {
 	pal, m := state.pal, state.messages
-	canvas := c.Canvas()
-	strip := ui.Stack(c).Height(desktopStripHeight).Shrink(0).Background(pal.workspace)
+	canvas := ui.Canvas()
+	strip := ui.Stack().Height(desktopStripHeight).Shrink(0).Background(pal.workspace)
 	if absolute {
 		strip = strip.Absolute().Left(0).Right(0).Bottom(0)
 	}
 	strip.Children(func() {
-		ui.Row(c).FillWidth().Height(1).Self(ui.Start).Background(pal.line)
-		ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
+		ui.Row().FillWidth().Height(1).Self(ui.Start).Background(pal.line)
+		ui.Row().Fill().PadX(termPadX).Items(ui.Center).Children(func() {
 			// The facts take what room the chord leaves; the clipboard switch
 			// keeps its room and follows them, where a host that does not share
 			// shows the copy this opens.
-			ui.Row(c).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
-					ui.Text(c, facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
-					ui.Text(c, " · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
+					ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
+					ui.Text(" · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
 				}
-				state.declareDesktopClipboardSwitch(c, session, view)
+				state.declareDesktopClipboardSwitch(session, view)
 			})
 			if s.latencyShown {
-				s.latency = ui.Slot(c).Size(s.latencyBadge.width+12, 16).MarginSides(0, 8, 0, 0).Shrink(0)
+				s.latency = ui.Slot().Size(s.latencyBadge.width+12, 16).MarginSides(0, 8, 0, 0).Shrink(0)
 			}
 			chordText := m.Desktop.StripCaptured
 			colour := pal.muted
@@ -1875,7 +1875,7 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 				chordText, colour = m.Desktop.StripReleased, pal.accent
 			}
 			chordText = fmt.Sprintf(chordText, desktopEscapeChord)
-			ui.Text(c, chordText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).
+			ui.Text(chordText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).
 				Width(canvas.TextWidthWeight(chordText, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(0)
 		})
 	})
@@ -1885,7 +1885,7 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 // shows the state the session is in; when the host does not share, it offers
 // to, and a click turns the exchange on or off while the desktop runs, saving
 // the choice with the host.
-func (state *State) declareDesktopClipboardSwitch(c ui.C, session *Session, view *desktopView) {
+func (state *State) declareDesktopClipboardSwitch(session *Session, view *desktopView) {
 	pal, m := state.pal, state.messages.Desktop
 	id := state.paneIdentity(session, hitDesktopClipboard)
 	label, colour := m.StripClipboardShare, pal.accent
@@ -1895,10 +1895,10 @@ func (state *State) declareDesktopClipboardSwitch(c ui.C, session *Session, view
 	if view.ended {
 		colour = pal.faint
 	}
-	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == id && !view.ended {
+	if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == id && !view.ended {
 		colour = pal.accent
 	}
-	ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).Shrink(0).
+	ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).Shrink(0).
 		HitWith(id, m.ShareClipboard, gfx.HitOptions{
 			Role: gfx.RoleCheckbox, Checked: view.clipboard, Disabled: view.ended,
 			Cursor: gfx.PointerCursorHand, Hint: m.ShareClipboard,

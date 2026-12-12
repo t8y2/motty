@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	_ "modernc.org/sqlite"
 )
@@ -772,7 +771,7 @@ func TestSavedSpacedGroupPathReadsBackAsOneGroup(t *testing.T) {
 func TestSessionImportDialogsReadTheirButtonsInThePage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.modal = modalImportSessions
-	view := func(c ui.C) { state.declareImportSessions(c) }
+	view := func() { state.declareImportSessions() }
 	page, canvas := drawDialogPage(t, state, view)
 	cancel := pageHitByLabel(t, canvas, state.messages.Cancel)
 	if cancel.ID.IsZero() {
@@ -785,7 +784,7 @@ func TestSessionImportDialogsReadTheirButtonsInThePage(t *testing.T) {
 
 	state.modal = modalSessionImportPreview
 	state.sessionImport = sessionImportPreview{plan: hostImportPlan{}}
-	view = func(c ui.C) { state.declareSessionImportPreview(c) }
+	view = func() { state.declareSessionImportPreview() }
 	page, canvas = drawDialogPage(t, state, view)
 	cancel = pageHitByLabel(t, canvas, state.messages.Cancel)
 	clickPageHit(t, state, page, canvas, view, cancel)
@@ -892,6 +891,49 @@ func TestImportingXshellSessionsFolderRecursesAndKeepsGroups(t *testing.T) {
 	}
 	if !strings.Contains(state.hostImportResult.summary, "Xshell") {
 		t.Fatalf("summary = %q", state.hostImportResult.summary)
+	}
+}
+
+// An Xshell Sessions folder can hold RDP sessions next to terminal ones. Those
+// are hosts Motty can open, so importing the folder must create an RDP host for
+// them rather than counting them as skipped; issue #2868.
+func TestImportingXshellSessionsFolderIncludesRDPSessions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Sessions")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"box.xsh":  "[CONNECTION]\r\nHost=box.example.test\r\nProtocol=SSH\r\n",
+		"desk.xsh": "[SessionInfo]\r\nVersion=7.1\r\n[CONNECTION]\r\nHost=win.example.test\r\nPort=53389\r\nProtocol=RDP\r\n[CONNECTION:AUTHENTICATION]\r\nUserName=Administrator\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options := freshOptions(t)
+	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "state.json")
+	options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return root, nil }
+	state := newTestState(t, options)
+
+	state.Click(hitImportSessions)
+	state.Click(hitImportXshellFolder)
+	if state.modal != modalHostImportResult || len(state.hosts) != 2 {
+		t.Fatalf("modal %d, hosts %d: %+v", state.modal, len(state.hosts), state.hosts)
+	}
+	byName := map[string]Host{}
+	for _, host := range state.hosts {
+		byName[host.Label] = host
+	}
+	desk := byName["desk"]
+	if desk.Protocol != protocolRDP || desk.Address != "win.example.test" || desk.Port != 53389 || desk.User != "Administrator" {
+		t.Fatalf("RDP host = %+v", desk)
+	}
+	if box := byName["box"]; box.Protocol != protocolSSH {
+		t.Fatalf("SSH host = %+v", box)
+	}
+	warnings := strings.Join(state.hostImportResult.warnings[:state.hostImportResult.visible], "\n")
+	if strings.Contains(warnings, "are of a kind that is not imported") {
+		t.Fatalf("RDP session was reported skipped: %q", warnings)
 	}
 }
 

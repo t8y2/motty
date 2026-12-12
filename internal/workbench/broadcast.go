@@ -9,7 +9,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 // Broadcast input: while a tab is broadcasting, what the user types into one of
@@ -406,7 +405,7 @@ func (state *State) openBroadcastMenu() {
 	}
 }
 
-func (state *State) declareBroadcastMenu(c ui.C) {
+func (state *State) declareBroadcastMenu() {
 	menu := &state.broadcastMenu
 	if !menu.open {
 		return
@@ -468,7 +467,7 @@ func (state *State) declareBroadcastMenu(c ui.C) {
 		}
 		switchControl.Paint()
 	})
-	state.declareMenuAt(c, &menu.open, menu.anchor, false, &rows, func(id gfx.ID) { state.clickBroadcastMenu(id) })
+	state.declareMenuAt(&menu.open, menu.anchor, false, &rows, func(id gfx.ID) { state.clickBroadcastMenu(id) })
 }
 
 // clickBroadcastMenu handles the menu's rows: a pane's checkbox, which leaves

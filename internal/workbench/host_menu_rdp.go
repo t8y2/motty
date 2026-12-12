@@ -64,10 +64,10 @@ func (state *State) rdpHostMenuSessions(host Host) (live []rdpMenuTarget, busy b
 	return
 }
 
-func (state *State) addRDPDisconnectRow(c ui.C, rows *menuRows, live []rdpMenuTarget, several bool) {
+func (state *State) addRDPDisconnectRow(rows *menuRows, live []rdpMenuTarget, several bool) {
 	// A desktop can disconnect in another window while this menu stays open.
 	if group := state.options.Group; group != nil && len(group.windows()) > 1 {
-		c.Canvas().RequestFrameIn(time.Second)
+		ui.Canvas().RequestFrameIn(time.Second)
 	}
 	item := components.ContextMenuItem{ID: hitHostMenuDisconnect, Label: state.messages.MenuDisconnect, Icon: lucideIcons[iconPlug], Disabled: several || len(live) == 0}
 	if several || len(live) < 2 {
@@ -84,7 +84,7 @@ func (state *State) addRDPDisconnectRow(c ui.C, rows *menuRows, live []rdpMenuTa
 				name = fmt.Sprintf(state.messages.RDPWindowSessionFmt, name, target.owner.windowID)
 			}
 			if sub.Item(name).Clicked() {
-				c.After(func() { state.confirmRDPMenuTarget(target) })
+				ui.After(func() { state.confirmRDPMenuTarget(target) })
 			}
 		}
 	})

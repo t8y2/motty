@@ -84,16 +84,16 @@ func (state *State) openHostJumpRoute() {
 
 // declareHostJumpRow declares the host form's Jump route row: a form field
 // whose control is the route summary and its Configure button.
-func (state *State) declareHostJumpRow(c ui.C) ui.Box {
+func (state *State) declareHostJumpRow() ui.Box {
 	messages, form := state.messages.Tools, &state.editor.form
-	field := ui.FormField(c, &form.jumpField, messages.HostJumpRow).Height(float32(hostFormRowHeight))
+	field := ui.FormField(&form.jumpField, messages.HostJumpRow).Height(float32(hostFormRowHeight))
 	field.Children(func() {
 		// The summary sits in a box like the other fields' inputs, with its
 		// button inside, so the row has the same edge and height as they do.
-		form.body.jumpRow = ui.Row(c).Fill().Items(ui.Center).Gap(8).PadSides(0, 4, 0, 12).
+		form.body.jumpRow = ui.Row().Fill().Items(ui.Center).Gap(8).PadSides(0, 4, 0, 12).
 			Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
-			ui.Text(c, state.hostJumpDescription()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Grow(1)
-			form.body.jumpAction = ui.Button(c, messages.ProxyConfigure).XSmall().Outline().Shrink(0).
+			ui.Text(state.hostJumpDescription()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Grow(1)
+			form.body.jumpAction = ui.Button(messages.ProxyConfigure).XSmall().Outline().Shrink(0).
 				Hit(hitHostJumpConfigure, messages.ProxyConfigure).Disabled(!state.hostJumpConfigureEnabled())
 		})
 	})

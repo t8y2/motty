@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -430,7 +431,12 @@ func TestAIMessageNavigationDoesNotLatchOnWidthDependentWrap(t *testing.T) {
 	resize(tall)
 	// Pick a paragraph whose wrap changes inside the 28 px interval instead
 	// of relying on a machine-specific word/font breaking at this exact width.
+	// Measure with the engine the headless session lays the panel out with:
+	// the reference metrics of a bare canvas wrap differently from real fonts.
 	var canvas gfx.Canvas
+	if engine := app.PlatformTextEngine(); engine != nil {
+		canvas.SetTextEngine(engine)
+	}
 	var fullRow, narrowRow aiRowView
 	baseWidth := panel.rowWidth
 	for words := 4; words <= 60; words++ {

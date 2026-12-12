@@ -63,11 +63,11 @@ func panelOfDockHandle(target gfx.ID) (sidePanel, bool) {
 // title row at the top of its area, as the place the panel is moved by. It is
 // declared before the panel itself, whose controls come after it and take the
 // presses that fall on them.
-func (state *State) declareDockHandle(c ui.C, panel sidePanel, area gfx.Rect, height float32) {
+func (state *State) declareDockHandle(panel sidePanel, area gfx.Rect, height float32) {
 	if area.Width <= 0 || height <= 0 {
 		return
 	}
-	ui.Slot(c).Absolute().Left(area.X).Top(area.Y).Size(area.Width, height).
+	ui.Slot().Absolute().Left(area.X).Top(area.Y).Size(area.Width, height).
 		HitWith(panelDockHandles[panel], "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
 }
 
@@ -153,15 +153,15 @@ func (state *State) cancelPanelDockDrag() bool {
 // declarePanelDockDragOverlay declares the drag's feedback on the drag layer, over
 // the page and below every menu and dialog: the area the panel would take at the
 // edge the pointer is beside.
-func (state *State) declarePanelDockDragOverlay(c ui.C) {
+func (state *State) declarePanelDockDragOverlay() {
 	if !state.panelDockDrag.active {
 		return
 	}
 	if state.panelDockDraw == nil {
 		state.panelDockDraw = state.drawPanelDockDrag
 	}
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
-		ui.Slot(c).Absolute().Inset(0).Draw(state.panelDockDraw)
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
+		ui.Slot().Absolute().Inset(0).Draw(state.panelDockDraw)
 	})
 }
 
@@ -204,7 +204,7 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 }
 
 // declarePanelDockMenu declares the menu a header's secondary press opened.
-func (state *State) declarePanelDockMenu(c ui.C) {
+func (state *State) declarePanelDockMenu() {
 	menu := &state.panelDockMenu
 	if !menu.open {
 		return
@@ -227,7 +227,7 @@ func (state *State) declarePanelDockMenu(c ui.C) {
 	} {
 		rows.add(components.ContextMenuItem{ID: entry.id, Label: entry.label, Kind: components.ContextMenuRadio, Checked: edge == entry.edge})
 	}
-	state.declareRowsMenu(c, &menu.open, menu.at, hitPanelDockDismiss, &rows, state.choosePanelDockMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitPanelDockDismiss, &rows, state.choosePanelDockMenu)
 }
 
 // choosePanelDockMenu runs a choice of the menu, which closed with it.

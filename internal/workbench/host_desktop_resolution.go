@@ -114,12 +114,12 @@ type hostResolutionBody struct {
 // declareResolutionSelect lays out the resolution select of an RDP host, beside
 // the color depth. A custom choice is filled with a common size, so its field
 // never opens empty.
-func (state *State) declareResolutionSelect(c ui.C, rowHeight float32) {
+func (state *State) declareResolutionSelect(rowHeight float32) {
 	editor, form, m := &state.editor, &state.editor.form, state.messages.Desktop
 	b := &form.resolutionBody
 	b.choice = editor.resolution
-	ui.FormField(c, &b.field, m.ResolutionField).FillWidth().Height(rowHeight).Children(func() {
-		b.box = ui.Select(c, &b.choice, desktopSizeChoices[:], state.desktopSizeLabel).Label(m.ResolutionField)
+	ui.FormField(&b.field, m.ResolutionField).FillWidth().Height(rowHeight).Children(func() {
+		b.box = ui.Select(&b.choice, desktopSizeChoices[:], state.desktopSizeLabel).Label(m.ResolutionField)
 		if b.box.Changed() {
 			editor.resolution = b.choice
 			if editor.resolution == customDesktopSize && editor.value(fieldResolution) == "" {
@@ -132,10 +132,10 @@ func (state *State) declareResolutionSelect(c ui.C, rowHeight float32) {
 
 // declareResolutionCustom lays out the size field under the selects when the
 // choice is a custom one.
-func (state *State) declareResolutionCustom(c ui.C, rowHeight float32) {
+func (state *State) declareResolutionCustom(rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
-	form.resolutionBody.custom = ui.Slot(c).FillWidth().Height(rowHeight)
-	state.declareHostTextField(c, form.resolutionBody.custom, &form.fieldResolution, hitDialogResolution, &editor.resolutionCustom,
+	form.resolutionBody.custom = ui.Slot().FillWidth().Height(rowHeight)
+	state.declareHostTextField(form.resolutionBody.custom, &form.fieldResolution, hitDialogResolution, &editor.resolutionCustom,
 		state.messages.Desktop.ResolutionCustomField, desktopSizeChoices[3].String(), false, rowHeight)
 }
 
@@ -204,13 +204,13 @@ func (state *State) desktopResolutionKey(event gfx.KeyEvent) (gfx.EventResult, b
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) declareDesktopResolutionDialog(c ui.C) {
+func (state *State) declareDesktopResolutionDialog() {
 	m := state.messages.Desktop
 	dialog := &state.desktopResolution
 	// No scrim dismiss: a press beside the form must not discard its input.
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, m.QualityReconnectNote, dialogRowHeight(c.Theme()))
-	box := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, m.QualityReconnectNote, dialogRowHeight(ui.PageTheme()))
+	box := ui.Dialog(ui.DialogSpec{
 		Title: m.ResolutionField, Description: m.QualityReconnectNote, Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDesktopResolutionClose, InitialFocusID: hitDesktopResolutionField,
 	})
@@ -220,13 +220,12 @@ func (state *State) declareDesktopResolutionDialog(c ui.C) {
 			dialog.bound = true
 		}
 		dialog.form.For, dialog.form.Error, dialog.form.Invalid = hitDesktopResolutionField, state.dialogError, state.dialogError != ""
-		ui.FormField(c, &dialog.form, m.ResolutionCustomField).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			ui.TextField(c, &dialog.input, m.ResolutionCustomField, desktopSizeChoices[3].String(), ui.WithID(hitDesktopResolutionField))
+		ui.FormField(&dialog.form, m.ResolutionCustomField).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			ui.TextField(&dialog.input, m.ResolutionCustomField, desktopSizeChoices[3].String(), ui.WithID(hitDesktopResolutionField))
 		})
 	})
 	box.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitDesktopResolutionCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitDesktopResolutionCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitDesktopResolutionSubmit, Label: m.ResolutionApply, Variant: components.ButtonDefault},
 		)
 	})
@@ -235,7 +234,7 @@ func (state *State) declareDesktopResolutionDialog(c ui.C) {
 // declareDesktopResolutionMenu declares the menu under the bar's resolution
 // button of an RDP session: the sizes the host editor offers. A choice is saved
 // with the host and asks to connect again.
-func (state *State) declareDesktopResolutionMenu(c ui.C, session *Session, view *desktopView, anchor ui.Box) {
+func (state *State) declareDesktopResolutionMenu(session *Session, view *desktopView, anchor ui.Box) {
 	if !view.resolutionMenu {
 		return
 	}
@@ -244,8 +243,8 @@ func (state *State) declareDesktopResolutionMenu(c ui.C, session *Session, view 
 	if size, fixed := session.host.fixedDesktopSize(); fixed {
 		current = desktopSizeChoice(size)
 	}
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &view.resolutionMenu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &view.resolutionMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(240, 240)
 		menu.Label(m.QualityReconnectNote)
 		for _, choice := range desktopSizeChoices {
@@ -253,10 +252,10 @@ func (state *State) declareDesktopResolutionMenu(c ui.C, session *Session, view 
 				continue
 			}
 			if choice == customDesktopSize {
-				c.After(func() { state.openDesktopResolutionDialog(session) })
+				ui.After(func() { state.openDesktopResolutionDialog(session) })
 				continue
 			}
-			c.After(func() {
+			ui.After(func() {
 				state.setDesktopQuality(session, func(host *Host) { host.DesktopWidth, host.DesktopHeight = choice.width, choice.height })
 			})
 		}

@@ -74,12 +74,12 @@ func (state *State) aiRenameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) declareAIRenameDialog(c ui.C) {
+func (state *State) declareAIRenameDialog() {
 	m := state.messages.AIPanel
 	// No scrim dismiss: a press beside the form must not discard its input.
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", dialogRowHeight(c.Theme()))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, "", dialogRowHeight(ui.PageTheme()))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RenameTitle, Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitAIRenameClose, InitialFocusID: hitAIRenameField,
 	})
@@ -90,13 +90,12 @@ func (state *State) declareAIRenameDialog(c ui.C) {
 			rename.bound = true
 		}
 		rename.form.For, rename.form.Error, rename.form.Invalid = hitAIRenameField, state.dialogError, state.dialogError != ""
-		ui.FormField(c, &rename.form, m.RenameField).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			ui.TextField(c, &rename.input, m.RenameField, m.RenamePlaceholder, ui.WithID(hitAIRenameField))
+		ui.FormField(&rename.form, m.RenameField).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			ui.TextField(&rename.input, m.RenameField, m.RenamePlaceholder, ui.WithID(hitAIRenameField))
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitAIRenameCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitAIRenameCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitAIRenameSubmit, Label: m.RenameSubmit},
 		)
 	})

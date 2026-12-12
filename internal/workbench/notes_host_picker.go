@@ -15,8 +15,8 @@ var hitNoteGroupSelect = tree.Sub(notesHits, tree.Name("host-picker-group-select
 
 var hitNoteHostGroups = tree.Sub(notesHits, tree.Name("host-picker-group"))
 
-func (s *State) notePopupSize(c ui.C, n *notesUI) (float32, float32) {
-	viewport := c.Bounds()
+func (s *State) notePopupSize(n *notesUI) (float32, float32) {
+	viewport := ui.PageBounds()
 	return notePopupExtent(n.view.documentBounds.Width, viewport.Width, viewport.Height, n.view.popup == "hosts")
 }
 
@@ -270,7 +270,7 @@ func (s *State) layoutNoteHostPicker(rows []noteHostPickerRow, width float32, qu
 
 // declareNoteHostPopup declares the host picker over its trigger: the search,
 // the group rows and the host cards, as page controls of the popover.
-func (s *State) declareNoteHostPopup(c ui.C, n *notesUI) {
+func (s *State) declareNoteHostPopup(n *notesUI) {
 	v := &n.view
 	p := &n.page
 	theme := s.Theme()
@@ -280,7 +280,7 @@ func (s *State) declareNoteHostPopup(c ui.C, n *notesUI) {
 	if queryChanged {
 		v.tagQuery = query
 	}
-	width, maxHeight := s.notePopupSize(c, n)
+	width, maxHeight := s.notePopupSize(n)
 	picker, top := s.ensureNoteHostPicker(max(1, width-2*pad-12), query)
 	contentHeight := min(maxHeight, 2*pad+38+picker.height)
 	anchor, anchored := p.anchorBox(n)
@@ -289,13 +289,13 @@ func (s *State) declareNoteHostPopup(c ui.C, n *notesUI) {
 		return
 	}
 	open := true
-	ui.Popover(c, anchor, &open, ui.PopoverSpec{
+	ui.Popover(anchor, &open, ui.PopoverSpec{
 		Scope: hitNoteDismiss, DismissID: hitNoteDismiss, ConsumeOutsidePress: true,
 		Side: s.notePopoverSide(), Align: ui.Start, Width: width, InitialFocusID: hitNotePicker,
 	}, func() {
-		ui.Column(c).Children(func() {
+		ui.Column().Children(func() {
 			p.picker.Bind(&v.picker)
-			ui.TextField(c, &p.picker, s.noteText("Search hosts", "搜索主机"), s.noteText("Search hosts", "搜索主机"), ui.WithID(hitNotePicker)).
+			ui.TextField(&p.picker, s.noteText("Search hosts", "搜索主机"), s.noteText("Search hosts", "搜索主机"), ui.WithID(hitNotePicker)).
 				Height(30).Grow(1)
 		})
 		listHeight := max(0, contentHeight-2*pad-38)
@@ -316,11 +316,11 @@ func (s *State) declareNoteHostPopup(c ui.C, n *notesUI) {
 		if top || queryChanged {
 			picker.list.ScrollTo(0, ui.ListStart)
 		}
-		ui.List(c, &picker.list, len(picker.rows), func(row ui.ListRow) {
+		ui.List(&picker.list, len(picker.rows), func(row ui.ListRow) {
 			s.declareNoteHostPickerRow(row, picker, n)
 		}).Height(listHeight).FillWidth().Scrollbars().Label(s.noteText("Hosts", "主机"))
 		if len(picker.rows) == 0 {
-			ui.Text(c, s.noteText("No hosts", "暂无主机")).FontSize(12).Color(s.pal.muted)
+			ui.Text(s.noteText("No hosts", "暂无主机")).FontSize(12).Color(s.pal.muted)
 		}
 	})
 	if !open {
@@ -336,24 +336,24 @@ func (s *State) declareNoteHostPickerRow(row ui.ListRow, picker *noteHostPicker,
 	}
 	entry := picker.rows[row.Index]
 	theme := s.Theme()
-	c := row.C
+
 	tags := noteWords(n.tags.String())
 	if entry.group {
 		// The row holds the gap above the header and below it, so the list
 		// measures and scrolls by all of it.
 		row.Element.Height(entry.height()).PadSides(entry.lead, 0, noteHostGroupPitch-noteHostGroupHeight, entry.inset).Children(func() {
 			groupID := hitNoteHostGroups.At(s.noteTagToken(entry.key))
-			ui.Row(c).FillWidth().Height(noteHostGroupHeight).Items(ui.Center).Radius(6).Background(s.pal.surfaceSoft).
+			ui.Row().FillWidth().Height(noteHostGroupHeight).Items(ui.Center).Radius(6).Background(s.pal.surfaceSoft).
 				HitWith(groupID, entry.label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: entry.expanded, Expandable: true}).
 				Children(func() {
 					icon := icons.ChevronRight
 					if entry.expanded {
 						icon = icons.ChevronDown
 					}
-					ui.Icon(c, icon).Size(16, 16).Color(s.pal.muted).MarginSides(0, 0, 0, 8).Shrink(0)
-					ui.Text(c, entry.label).FontSize(16).Weight(gfx.WeightSemibold).Color(s.pal.text).Ellipsis().MarginSides(0, 6, 0, 8).Grow(1)
+					ui.Icon(icon).Size(16, 16).Color(s.pal.muted).MarginSides(0, 0, 0, 8).Shrink(0)
+					ui.Text(entry.label).FontSize(16).Weight(gfx.WeightSemibold).Color(s.pal.text).Ellipsis().MarginSides(0, 6, 0, 8).Grow(1)
 					if entry.key != "" {
-						ui.Checkbox(c, s.pageFlag(noteHasGroup(tags, entry.key)), "").
+						ui.Checkbox(s.pageFlag(noteHasGroup(tags, entry.key)), "").
 							Hit(hitNoteGroupSelect.At(s.noteTagToken(entry.key)), entry.key).Size(16, 16).Shrink(0)
 					}
 				})
@@ -368,17 +368,17 @@ func (s *State) declareNoteHostPickerRow(row ui.ListRow, picker *noteHostPicker,
 			cardColor := theme.Card
 			if selected {
 				cardColor = theme.Secondary
-			} else if c.Canvas().Hovered() == id {
+			} else if ui.Canvas().Hovered() == id {
 				cardColor = s.pal.surfaceSoft
 			}
-			ui.Row(c).Width(entry.cardWidth).Height(noteHostCardHeight).Shrink(0).Items(ui.Center).
+			ui.Row().Width(entry.cardWidth).Height(noteHostCardHeight).Shrink(0).Items(ui.Center).
 				Radius(gfx.RadiusOutset(theme.Metrics.RadiusSurface, 4)).Background(cardColor).Children(func() {
-				ui.Slot(c).Size(20, 20).Shrink(0).Draw(func(d *ui.DrawContext) {
+				ui.Slot().Size(20, 20).Shrink(0).Draw(func(d *ui.DrawContext) {
 					s.paintNoteHostIcon(d.Canvas, card.key, d.Rect, cardColor)
 				})
-				ui.Text(c, card.label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text).
+				ui.Text(card.label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text).
 					Ellipsis().Grow(1).MarginSides(0, 8, 0, 8)
-				ui.Checkbox(c, s.pageFlag(selected), "").Hit(id, card.label).Size(16, 16).Shrink(0).MarginSides(0, 10, 0, 0)
+				ui.Checkbox(s.pageFlag(selected), "").Hit(id, card.label).Size(16, 16).Shrink(0).MarginSides(0, 10, 0, 0)
 			})
 		}
 	})

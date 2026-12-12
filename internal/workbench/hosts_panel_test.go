@@ -625,6 +625,51 @@ func TestHostsPanelDetailedModeMasksPrivacyFields(t *testing.T) {
 	}
 }
 
+func TestHostsPanelDetailedModeMasksWSLFields(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.detailed = true
+	state.hostPrivacy.enabled = true
+	state.hostPrivacy.maskName = false
+	state.hosts[0].Protocol = protocolWSL
+	state.hosts[0].User = "private-user"
+	state.hosts[0].Address = "private-distro"
+	row, ok := hostsPanelRowOf(state, "alpha")
+	if !ok {
+		t.Fatal("alpha is not listed")
+	}
+	for _, test := range []struct {
+		name                 string
+		hideUser, hideDistro bool
+	}{
+		{"neither", false, false},
+		{"user", true, false},
+		{"distro", false, true},
+		{"both", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state.hostPrivacy.maskUser = test.hideUser
+			state.hostPrivacy.maskAddress = test.hideDistro
+			for _, text := range []string{
+				state.hostsPanelDetailLine(state.hosts[0]),
+				state.hostsPanelLabel(row),
+			} {
+				if strings.Contains(text, "private-user") == test.hideUser ||
+					strings.Contains(text, "private-distro") == test.hideDistro {
+					t.Fatalf("privacy user=%v distro=%v: %q", test.hideUser, test.hideDistro, text)
+				}
+			}
+		})
+	}
+	state.hosts[0].User = ""
+	state.hosts[0].Address = ""
+	state.hostPrivacy.maskUser = true
+	state.hostPrivacy.maskAddress = true
+	if text := state.hostsPanelDetailLine(state.hosts[0]); strings.Contains(text, "@") ||
+		(state.messages.WSL.DefaultDistribution != "" && strings.Contains(text, state.messages.WSL.DefaultDistribution)) {
+		t.Fatalf("default distribution or absent user leaked in %q", text)
+	}
+}
+
 // The panel offers expand-all and collapse-all beside its search box. Each acts
 // on every group through the state the hosts page shares, and offers itself only
 // while it would change something: a search holds the groups open on its own.

@@ -414,8 +414,8 @@ func (state *State) stepFilePreview(delta int) {
 
 // declareFilePreviewField declares the number between the − and + buttons,
 // showing the stored size unless an edit is open.
-func (state *State) declareFilePreviewField(c ui.C) ui.Box {
-	return state.filePreviewEdit.declare(c, hitSettingsPreviewValue, state.messages.Tools.FilesPreviewLimit, filePreviewValueWidth, state.filePreviewMB, 7)
+func (state *State) declareFilePreviewField() ui.Box {
+	return state.filePreviewEdit.declare(hitSettingsPreviewValue, state.messages.Tools.FilesPreviewLimit, filePreviewValueWidth, state.filePreviewMB, 7)
 }
 
 func (state *State) settingsPathLabel(input bool) string {
@@ -468,9 +468,9 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonOutline})
 			mb := state.filePreviewMB
 			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
-				ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 					page.button(hitSettingsPreviewMinus, "−", aiButtonOutline, mb <= minFilePreviewMB)
-					state.declareFilePreviewField(page.c)
+					state.declareFilePreviewField()
 					page.button(hitSettingsPreviewPlus, "+", aiButtonOutline, false)
 				})
 			})

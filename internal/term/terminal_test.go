@@ -64,6 +64,34 @@ func TestAutowrapIsDelayedUntilTheNextCharacter(t *testing.T) {
 	}
 }
 
+// Filling a row leaves the cursor in its last column with the wrap pending.
+// Erasing, inserting or deleting cells there clears the pending wrap, as in
+// xterm, so the next character is written in that column instead of opening
+// a new row.
+func TestEditingTheRowClearsAPendingWrap(t *testing.T) {
+	for _, test := range []struct{ sequence, want string }{
+		{"\x1b[K", "abcdX"},
+		{"\x1b[1K", "    X"},
+		{"\x1b[2K", "    X"},
+		{"\x1b[?K", "abcdX"},
+		{"\x1b[J", "abcdX"},
+		{"\x1b[1J", "    X"},
+		{"\x1b[2J", "    X"},
+		{"\x1b[X", "abcdX"},
+		{"\x1b[@", "abcdX"},
+		{"\x1b[P", "abcdX"},
+	} {
+		term := newTerm(5, 3)
+		feed(term, "abcde"+test.sequence+"X")
+		if got := term.Text(); got != test.want {
+			t.Errorf("%q: screen =\n%s\nwant\n%s", test.sequence, visible(got), visible(test.want))
+		}
+		if c := term.Cursor(); c.X != 4 || c.Y != 0 {
+			t.Errorf("%q: cursor = (%d,%d), want (4,0)", test.sequence, c.X, c.Y)
+		}
+	}
+}
+
 func TestCursorMovement(t *testing.T) {
 	term := newTerm(10, 5)
 	feed(term, "\x1b[3;4H")
