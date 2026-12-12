@@ -106,7 +106,7 @@ func TestHostMenuKeepsTheConnectionCopyRowsTogether(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	rightClickHost(state, state.hosts[1].ID)
 	canvas, _ := paintedTexts(state)
-	order := []gfx.ID{hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopy, hitHostMenuEdit}
+	order := []gfx.ID{hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopyPassword, hitHostMenuCopy, hitHostMenuEdit}
 	previous := float32(0)
 	for index, id := range order {
 		hit, ok := hitByID(canvas, id)
@@ -176,7 +176,7 @@ func TestRightClickInsideSeveralCheckedHostsKeepsThemAndDisablesTheSingleOnes(t 
 		t.Fatalf("selection = %v, want both kept", state.hostSelections)
 	}
 	canvas, _ := paintedTexts(state)
-	for id, disabled := range map[gfx.ID]bool{hitHostMenuConnect: true, hitHostMenuAddress: true, hitHostMenuName: true, hitHostMenuCopyInfo: true, hitHostMenuEdit: true, hitHostMenuCopyEdit: true, hitHostMenuCopy: false, hitHostMenuCopyTo: false, hitHostMenuMove: false, hitHostMenuDelete: false} {
+	for id, disabled := range map[gfx.ID]bool{hitHostMenuConnect: true, hitHostMenuAddress: true, hitHostMenuName: true, hitHostMenuCopyInfo: true, hitHostMenuCopyPassword: true, hitHostMenuEdit: true, hitHostMenuCopyEdit: true, hitHostMenuCopy: false, hitHostMenuCopyTo: false, hitHostMenuMove: false, hitHostMenuDelete: false} {
 		if hit, ok := hitByID(canvas, id); !ok || hit.Disabled != disabled {
 			t.Errorf("item %d: found=%v disabled=%v, want disabled=%v", id, ok, hit.Disabled, disabled)
 		}

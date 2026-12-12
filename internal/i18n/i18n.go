@@ -507,9 +507,11 @@ type Messages struct {
 	CopyAddressAndPort                        string
 	CopyConnectionName                        string
 	CopyConnectionInfoWithPassword            string
+	CopyPassword                              string
 	CopyInfoFieldName                         string
 	CopyInfoFieldProtocol                     string
 	CopyCredentialInfoConfirmTitle            string
+	CopyPasswordConfirmDescriptionFmt         string
 	CopyCredentialConfirmDescriptionFmt       string
 	CopyCredentialConfirmAction               string
 	CopyCredentialCopiedAutoClearFmt          string
