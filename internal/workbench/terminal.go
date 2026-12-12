@@ -1609,6 +1609,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// integration and no prompt: a session that hands the terminal straight to a
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
+	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive
 	forwardNotes := 0
@@ -2641,13 +2642,15 @@ func (t *terminal) noteAcceptedKey(event gfx.KeyEvent) {
 	}
 }
 
-// holds reports whether event ends the press the terminal consumed, or repeats
-// it: it is that key's release or a repeat, with the same text.
+// consumeAcceptedKey reports whether event repeats or ends a press consumed by
+// the application. A fresh non-repeat press clears any stale entry left when
+// the terminal did not receive key releases, so subsequent repeats reach the shell.
 func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
+	key := acceptedKey{key: event.Key, text: event.Text}
 	if !event.Release && !event.Repeat {
+		delete(t.acceptedKeys, key)
 		return false
 	}
-	key := acceptedKey{key: event.Key, text: event.Text}
 	if _, ok := t.acceptedKeys[key]; !ok {
 		return false
 	}
