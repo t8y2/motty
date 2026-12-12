@@ -942,8 +942,8 @@ func (w *sftpWindow) dateWidth(width float32) float32 {
 func (w *sftpWindow) windowMenuRows() menuRows {
 	rows := w.owner.sftpMenuRows(&w.session, w.view)
 	protected := w.view.compressionProtectsSelection(w.activeLocal)
-	for i := range rows.entries[:rows.count] {
-		entry := &rows.entries[i]
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if entry.separator {
 			continue
 		}

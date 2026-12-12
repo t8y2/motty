@@ -1110,8 +1110,8 @@ func dualClickMenuLabel(t *testing.T, view *headless.Session, label string) {
 
 // menuRowsLabel is the label of the row a menu would paint for id.
 func menuRowsLabel(rows menuRows, id gfx.ID) (string, bool) {
-	for index := range rows.entries[:rows.count] {
-		entry := &rows.entries[index]
+	for index := range rows.count {
+		entry := rows.entry(index)
 		if entry.separator || entry.content != nil {
 			continue
 		}

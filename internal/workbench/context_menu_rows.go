@@ -89,42 +89,52 @@ type menuEntry struct {
 
 // menuRows collects the rows of a context menu before it is painted, so its
 // size follows its content: the widest row sets the width, and a language whose
-// labels are longer gets a wider menu, not cut-off words. It lives on the stack.
+// labels are longer gets a wider menu, not cut-off words. Common menus fit
+// inline; longer menus grow rather than silently dropping their last actions.
 type menuRows struct {
 	entries [36]menuEntry
+	extra   []menuEntry
 	count   int
 }
 
-func (rows *menuRows) add(item components.ContextMenuItem) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{item: item}
-		rows.count++
+func (rows *menuRows) entry(index int) *menuEntry {
+	if index < len(rows.entries) {
+		return &rows.entries[index]
 	}
+	return &rows.extra[index-len(rows.entries)]
+}
+
+func (rows *menuRows) append(entry menuEntry) {
+	if rows.count < len(rows.entries) {
+		rows.entries[rows.count] = entry
+	} else {
+		rows.extra = append(rows.extra, entry)
+	}
+	rows.count++
+}
+
+func (rows *menuRows) add(item components.ContextMenuItem) {
+	rows.append(menuEntry{item: item})
 }
 
 // addStay adds a row whose choice leaves the menu open.
 func (rows *menuRows) addStay(item components.ContextMenuItem) {
 	rows.add(item)
-	if rows.count > 0 && rows.entries[rows.count-1].item.ID == item.ID {
-		rows.entries[rows.count-1].stay = true
-	}
+	rows.entry(rows.count - 1).stay = true
 }
 
 // addSubmenu adds a row that opens a submenu. body runs while that submenu is
 // open and declares its rows.
 func (rows *menuRows) addSubmenu(item components.ContextMenuItem, body func(*ui.MenuItems)) {
-	if rows.count < len(rows.entries) {
-		item.Kind = components.ContextMenuSubmenu
-		rows.entries[rows.count] = menuEntry{item: item, submenu: body}
-		rows.count++
-	}
+	item.Kind = components.ContextMenuSubmenu
+	rows.append(menuEntry{item: item, submenu: body})
 }
 
 // trailing reserves width at the end of the last row added, and paints it.
 func (rows *menuRows) trailing(width float32, paint func(*gfx.Canvas, gfx.Rect, gfx.Theme)) {
 	if rows.count > 0 && paint != nil {
-		rows.entries[rows.count-1].item.TrailingWidth = width
-		rows.entries[rows.count-1].trailing = paint
+		rows.entry(rows.count - 1).item.TrailingWidth = width
+		rows.entry(rows.count - 1).trailing = paint
 	}
 }
 
@@ -133,38 +143,32 @@ func (rows *menuRows) trailing(width float32, paint func(*gfx.Canvas, gfx.Rect, 
 // chord gives the last row added the shortcut it shows at its end.
 func (rows *menuRows) chord(chord keymap.Chord) {
 	if rows.count > 0 {
-		rows.entries[rows.count-1].chord = chord
+		rows.entry(rows.count - 1).chord = chord
 	}
 }
 
 // addContent adds a row height tall that paint fills.
 func (rows *menuRows) addContent(height float32, paint func(*gfx.Canvas, gfx.Rect, gfx.Theme)) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{content: paint, height: height}
-		rows.count++
-	}
+	rows.append(menuEntry{content: paint, height: height})
 }
 
 // addPageContent adds a row height tall whose controls the page declares in it.
 func (rows *menuRows) addPageContent(height float32, declare func(gfx.Rect)) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{pageContent: declare, height: height}
-		rows.count++
-	}
+	rows.append(menuEntry{pageContent: declare, height: height})
 }
 
 func (rows *menuRows) separate() {
-	if rows.count == 0 || rows.entries[rows.count-1].separator || rows.count == len(rows.entries) {
+	if rows.count == 0 || rows.entry(rows.count-1).separator {
 		return
 	}
-	rows.entries[rows.count] = menuEntry{separator: true}
-	rows.count++
+	rows.append(menuEntry{separator: true})
 }
 
 // size is the width and height the menu needs.
 func (rows *menuRows) size(canvas *gfx.Canvas, theme gfx.Theme) (width, height float32) {
 	height = contextMenuPadding
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		if entry.separator {
 			height += contextMenuSeparator
 			continue
@@ -182,7 +186,8 @@ func (rows *menuRows) size(canvas *gfx.Canvas, theme gfx.Theme) (width, height f
 // paint adds every row to menu. A row that reserved a trailing slot is handed to
 // slot with the rectangle, to paint what it holds.
 func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item components.ContextMenuItem, bounds gfx.Rect)) {
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		switch {
 		case entry.separator:
 			menu.AddSeparator()
@@ -202,7 +207,8 @@ func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item compone
 // application's handlers are keyed by the identities the rows were given.
 func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 	menu.RowHeight(contextMenuRow)
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		if entry.separator {
 			menu.Separator()
 			continue

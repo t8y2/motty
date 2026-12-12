@@ -3142,6 +3142,8 @@ var traditionalTools = ToolsMessages{
 	RepofileErrFields:               "請填寫存取權杖、倉庫和備份密碼。",
 	RepofileErrRepository:           "倉庫請按 owner/name 填寫。",
 	MenuSaveOutput:                  "將輸出儲存為文字",
+	MenuGutterNumbers:               "顯示行號",
+	MenuGutterTime:                  "顯示時間",
 	MenuEncoding:                    "終端機編碼",
 	EncodingTipFmt:                  "終端機編碼（%s）",
 	StatusEncodingFmt:               "終端機編碼已切換為 %s",
@@ -3947,7 +3949,8 @@ var traditionalDashboard = DashboardMessages{
 var traditionalHostsPanel = HostsPanelMessages{
 	Toggle: "工作階段管理", Close: "關閉工作階段管理", Resize: "調整工作階段管理寬度", Manage: "管理主機",
 	FloatRDP: "在 RDP 中浮動主機欄", FloatRDPDescription: "將主機欄顯示於遠端桌面上方，展開時不變更桌面尺寸。",
-	ConnectSelected:  "開啟工作區",
+	ConnectSelected: "開啟工作區",
+	ShowDetails:     "顯示完整資訊", ShowCompact: "切回簡潔列表",
 	OpenSelectedTabs: "在分頁開啟選取的主機", SelectDescendants: "選取此群組下的所有主機",
 	EditSelected: "編輯選取的主機", BatchResultFmt: "成功 %d 台，失敗 %d 台", UnsupportedField: "此協定不支援這個設定",
 	ChooseKey: "請選擇金鑰", ChooseOneAuthentication: "請選取已儲存的密碼或金鑰之一", ChooseFields: "至少選取一個要更新的欄位",

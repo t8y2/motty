@@ -37,7 +37,8 @@ func remotePermissionMode(t testing.TB, remote *workbenchSFTPRemote, remotePath 
 }
 
 func sftpMenuHasRow(rows menuRows, id gfx.ID) bool {
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if !entry.separator && entry.item.ID == id {
 			return true
 		}
