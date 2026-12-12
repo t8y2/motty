@@ -223,10 +223,12 @@ func createSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 		if !protocolUsesCredential(protocol) {
 			return hostEditFailure("validation_error", "protocol %s does not sign in with a saved credential", protocol)
 		}
-		if _, ok := catalogCredentialByID(state.Credentials, credentialID); !ok {
+		entry, ok := catalogCredentialByID(state.Credentials, credentialID)
+		if !ok {
 			return hostEditFailure("not_found", "no saved credential has id %s", credentialID)
 		}
 		host.Credential = credentialID
+		applyCredentialAuth(&host.savedTransport, entry)
 	}
 	if profileID := strings.TrimSpace(derefString(a.ProxyProfileID)); profileID != "" {
 		if !catalogProxyProfileExists(state.ProxyProfiles, profileID) {
@@ -306,11 +308,15 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			if !protocolUsesCredential(protocolDisplayName(host.Protocol)) {
 				return hostEditFailure("validation_error", "this host's protocol does not sign in with a saved credential")
 			}
-			if _, ok := catalogCredentialByID(state.Credentials, credentialID); !ok {
+			entry, ok := catalogCredentialByID(state.Credentials, credentialID)
+			if !ok {
 				return hostEditFailure("not_found", "no saved credential has id %s", credentialID)
 			}
+			host.Credential = credentialID
+			applyCredentialAuth(&host.savedTransport, entry)
+		} else {
+			host.Credential = credentialID
 		}
-		host.Credential = credentialID
 	}
 	if a.ProxyProfileID != nil {
 		profileID := strings.TrimSpace(*a.ProxyProfileID)
@@ -559,6 +565,17 @@ func catalogCredentialByID(credentials []savedCredential, id string) (savedCrede
 		}
 	}
 	return savedCredential{}, false
+}
+
+// applyCredentialAuth makes a saved host sign in the way its identity does: a
+// key identity pins the key and switches the host to key authentication, so the
+// headless binding carries the login name and key the identity shares.
+func applyCredentialAuth(transport *savedTransport, entry savedCredential) {
+	if !strings.EqualFold(strings.TrimSpace(entry.Auth), "key") || strings.TrimSpace(entry.Key) == "" {
+		return
+	}
+	transport.Authentication = "key"
+	transport.Identity = strings.TrimSpace(entry.Key)
 }
 
 func catalogProxyProfileExists(profiles []savedProxyProfile, id string) bool {

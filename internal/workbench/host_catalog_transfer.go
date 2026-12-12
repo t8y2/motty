@@ -208,9 +208,11 @@ func (state *State) collectExportedHostSecrets(hosts []Host) ([]savedCredential,
 		if host.Credential != "" && !seenCredentials[host.Credential] {
 			if cred, ok := state.credentialByID(host.Credential); ok {
 				seenCredentials[cred.ID] = true
-				credentials = append(credentials, savedCredential{ID: cred.ID, Name: cred.Name, User: cred.User})
-				if value, has := byName[credentialSecretName(cred.ID)]; has {
-					secrets[credentialSecretName(cred.ID)] = value
+				credentials = append(credentials, cred.saved())
+				if !cred.usesKey() {
+					if value, has := byName[credentialSecretName(cred.ID)]; has {
+						secrets[credentialSecretName(cred.ID)] = value
+					}
 				}
 			}
 		}

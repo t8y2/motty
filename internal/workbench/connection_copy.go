@@ -86,7 +86,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 	default:
 		return "", false
 	}
-	if state.usesCredential(host) {
+	if state.usesPasswordCredential(host) {
 		return credentialSecretName(host.Credential), true
 	}
 	if host.CatalogID == "" {

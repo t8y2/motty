@@ -99,7 +99,11 @@ import (
 // Version 31 preserves a snippet's icon and a group's color: snippets and
 // snippet groups are array records, and an older writer could otherwise drop
 // the fields when it saved them.
-const configFormat = 31
+// Version 32 lets an identity keep a private key instead of a password: identities
+// are array records, so an older writer would drop the method and key fields
+// and turn a key identity back into a password one that asks for a secret it
+// does not have.
+const configFormat = 32
 
 const (
 	kindSetting             = "setting"
