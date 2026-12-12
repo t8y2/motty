@@ -1160,6 +1160,10 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 		title = messages.Tools.LinkTitle
 		fieldLabel = messages.Tools.LinkName
 		submitLabel = messages.Tools.LinkCreate
+		if view.linkSourcePath != "" {
+			title, description = messages.Tools.LinkSaveAs, messages.Tools.LinkSaveAsDescription
+			submitLabel = messages.FileWindow.Save
+		}
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
 		if view.extractIntoCurrent {

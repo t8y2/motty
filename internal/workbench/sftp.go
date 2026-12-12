@@ -271,6 +271,7 @@ type sftpView struct {
 	editorResults         chan editorResult
 	cancelExtract         context.CancelFunc
 	dialogEntry           sftpclient.Entry
+	linkSourcePath        string
 	dialogEntries         []sftpclient.Entry
 	chmodRecursive        bool
 	extractIntoCurrent    bool
@@ -2262,6 +2263,7 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 	}
 	view.ownership.reset()
 	view.dialog = sftpDialogNone
+	view.linkSourcePath = ""
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
@@ -3602,6 +3604,16 @@ func (state *State) pumpSFTP(session *Session) {
 				if wasMove && view.detached != nil {
 					view.detached.refreshDirectoryTreeNode(false, view.path)
 					view.detached.refreshDirectoryTreeNode(false, targetDir)
+				}
+			case sftpclient.OperationReadLink:
+				state.showSFTPSaveLinkAs(view, result)
+			case sftpclient.OperationSaveLinkAs:
+				view.forgetListings()
+				view.status = fmt.Sprintf(state.messages.Tools.LinkCreatedFmt, view.displayFilename(path.Base(result.Path)), view.displayFilename(result.Destination))
+				if path.Dir(result.Path) == view.path {
+					view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Path)}
+					view.refreshStatus = view.status
+					state.listSFTP(view, view.path)
 				}
 			case sftpclient.OperationSymlink:
 				view.forgetListings()
