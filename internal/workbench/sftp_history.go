@@ -327,6 +327,13 @@ func (state *State) navigateLocalDirectory(view *sftpView, directory string) err
 }
 
 func (state *State) cancelSFTPNavigation(view *sftpView) {
+	if view.worker != nil {
+		if view.waitingID != 0 {
+			view.worker.CancelListing(view.waitingID)
+		} else if view.navigation.id != 0 {
+			view.worker.CancelListing(view.navigation.id)
+		}
+	}
 	if view.detached != nil {
 		view.detached.cancelBrowseNavigation(false, view.navigation.path)
 	}

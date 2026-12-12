@@ -27,6 +27,21 @@ func sudoTestClient(t *testing.T, askPassword bool) (*ssh.Client, string) {
 
 func testSSHFileClient(t *testing.T, askPassword bool, stallFirst chan struct{}, acceptBeforeStall bool) (*ssh.Client, string) {
 	t.Helper()
+	return sshFileServer(t, askPassword, func(channel ssh.Channel, request *ssh.Request) bool {
+		if stallFirst == nil {
+			return false
+		}
+		if acceptBeforeStall {
+			_ = request.Reply(true, nil)
+		}
+		_, _ = io.Copy(io.Discard, channel)
+		close(stallFirst)
+		return true
+	})
+}
+
+func sshFileServer(t *testing.T, askPassword bool, first func(ssh.Channel, *ssh.Request) bool) (*ssh.Client, string) {
+	t.Helper()
 	var stalled atomic.Bool
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -76,12 +91,7 @@ func testSSHFileClient(t *testing.T, askPassword bool, stallFirst chan struct{},
 							_ = request.Reply(false, nil)
 							return
 						}
-						if stallFirst != nil && stalled.CompareAndSwap(false, true) {
-							if acceptBeforeStall {
-								_ = request.Reply(true, nil)
-							}
-							_, _ = io.Copy(io.Discard, channel)
-							close(stallFirst)
+						if first != nil && stalled.CompareAndSwap(false, true) && first(channel, request) {
 							return
 						}
 						_ = request.Reply(true, nil)
