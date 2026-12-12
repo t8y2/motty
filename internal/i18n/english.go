@@ -1943,6 +1943,7 @@ var englishAISettings = AISettingsMessages{
 	ProbeConcurrency:  "Concurrency",
 	ProbeTimeout:      "Timeout",
 	ModelProbe:        "Probe",
+	ModelProbeTip:     "Probe: uses a few tokens or a small amount of subscription quota.",
 	ModelProbing:      "Probing...",
 	ModelProbeSkipped: "Skipped",
 	ModelProbeFailed:  "Failed",

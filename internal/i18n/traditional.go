@@ -1943,6 +1943,7 @@ var traditionalAISettings = AISettingsMessages{
 	ProbeConcurrency:  "並行",
 	ProbeTimeout:      "逾時",
 	ModelProbe:        "測速",
+	ModelProbeTip:     "測速：消耗少量token/訂閱額度",
 	ModelProbing:      "測速中...",
 	ModelProbeSkipped: "已跳過",
 	ModelProbeFailed:  "失敗",

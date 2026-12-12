@@ -1943,6 +1943,7 @@ var chineseAISettings = AISettingsMessages{
 	ProbeConcurrency:  "并发",
 	ProbeTimeout:      "超时",
 	ModelProbe:        "测速",
+	ModelProbeTip:     "测速：消耗少量token/订阅额度",
 	ModelProbing:      "测速中...",
 	ModelProbeSkipped: "已跳过",
 	ModelProbeFailed:  "失败",

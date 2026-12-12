@@ -635,7 +635,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 						ui.Text(c, probeText).FontSize(metrics.FontSizeS).Color(probeColor)
 					}
 					page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, isProbing).
-						Icon(lucideIcons[iconGauge]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelProbe)
+						Icon(lucideIcons[iconGauge]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelProbeTip)
 					if isDefault {
 						page.button(hitAISetModelUse.At(row), m.ModelDefault, aiButtonPrimary, true).
 							HitWith(hitAISetModelUse.At(row), m.ModelDefault, gfx.HitOptions{Role: gfx.RoleButton, Disabled: true, Selected: true}).

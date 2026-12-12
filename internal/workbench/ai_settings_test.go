@@ -1294,6 +1294,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	world.addOpenAI(t, "Work", "", "k")
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+	state.ai.settings.defaultProvider = "" // Keep the fallback provider's Use button focusable.
 	canvas, _ := world.paint()
 	// The page's Choices are named in the settings workspace page, not in the
 	// application's own block of hit identities.
@@ -1320,7 +1321,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	// as the page reads: top to bottom, left to right. The provider rows, the model-name
 	// field and the step count's value are still painted after the page, and are stops too.
 	want := []gfx.ID{
-		hitAISetProviderSwitch.At(0), hitAISetProviderEdit.At(0), hitAISetProviderDelete.At(0), hitAISetProviderAdd,
+		hitAISetProviderEdit.At(0), hitAISetProviderUse.At(0), hitAISetProviderDelete.At(0), hitAISetProviderSwitch.At(0), hitAISetProviderAdd,
 		hitAISetFetchModels, hitAISetModelUse.At(1), hitAISetModelSwitch.At(1), hitAISetModelAdd,
 		choice(state.messages.AISettings.RiskLow), hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"),
 		hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
