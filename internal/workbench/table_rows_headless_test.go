@@ -3,11 +3,14 @@
 package workbench
 
 import (
+	"net"
+	"strconv"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/portforward"
 )
 
 // The tables of the Keys, Forwards and Proxies pages select a row where the row
@@ -61,6 +64,56 @@ func TestForwardRowIsSelectedByClickingIt(t *testing.T) {
 	}
 	if state.selectedForwardID != target.ID {
 		t.Fatalf("selected forward = %d, want the clicked one %d", state.selectedForwardID, target.ID)
+	}
+}
+
+func TestForwardListenerLinkOpensTheClickedRowsAddress(t *testing.T) {
+	_, options := newWorld(t)
+	var opened string
+	options.OpenURL = func(target string) error { opened = target; return nil }
+	state := newTestState(t, options)
+	runner, err := portforward.Start(portforward.Config{
+		ListenAddress: "127.0.0.1:0",
+		Destination:   "127.0.0.1:80",
+		Dial:          (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+	_, portText, err := net.SplitHostPort(runner.Status().ListenAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addForwardRule(t, state, "Stopped", 1, "127.0.0.1", 80)
+	addForwardRule(t, state, "Web", uint16(port), "127.0.0.1", 80)
+	state.forwards[1].runner = runner
+	state.selectForward(state.forwards[0].ID)
+	session := openWorkbenchSession(t, state)
+	for _, hit := range session.Snapshot().Hits {
+		if hit.ID == hitForwardListenerLinks.At(int(state.forwards[0].ID)) {
+			t.Fatal("stopped forward exposed a listener link")
+		}
+	}
+	state.Click(hitForwardListenerLinks.At(int(state.forwards[0].ID)))
+	if opened != "" {
+		t.Fatalf("stopped forward opened %q", opened)
+	}
+	if err := session.ClickLabel(state.forwards[1].cells[2]); err != nil {
+		t.Fatal(err)
+	}
+	if want := "http://" + runner.Status().ListenAddress; opened != want {
+		t.Fatalf("opened %q, want %q", opened, want)
+	}
+	runner.Close()
+	opened = ""
+	state.Click(hitForwardListenerLinks.At(int(state.forwards[1].ID)))
+	if opened != "" {
+		t.Fatalf("closed listener opened %q", opened)
 	}
 }
 

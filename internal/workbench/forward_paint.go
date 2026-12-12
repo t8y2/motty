@@ -167,7 +167,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	theme, messages := state.Theme(), state.messages
 	height := components.TableRowHeight(theme)
 	pad := theme.Metrics.GapItem
-
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	if forward.ID == state.selectedForwardID {
 		element = element.Background(theme.Muted)
@@ -180,7 +179,16 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 			if width <= 0 {
 				continue
 			}
-			ui.Text(forward.cells[column]).PadX(pad).Width(width).Shrink(0).Ellipsis()
+			label := forward.cells[column]
+			if column == 2 {
+				if target := forward.listenerURL(); target != "" {
+					ui.Button(label).Link().Width(width).Height(height).Shrink(0).
+						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
+						Tooltip(target)
+					continue
+				}
+			}
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
