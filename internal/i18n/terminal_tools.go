@@ -544,6 +544,7 @@ type ToolsMessages struct {
 	FieldLine              string
 	FieldLinePlaceholder   string
 	FieldBaudRates         string
+	FieldCustomBaudRate    string
 	FieldFlow              string
 	FlowNone               string
 	FlowHardware           string
