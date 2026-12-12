@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"strings"
+
+	"motty/internal/portforward"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/portforward"
 )
 
 // forwardSectionUI is what the forwards page's declaration leaves for its paint.
@@ -180,6 +183,11 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 			if width <= 0 {
 				continue
 			}
+			if column == 4 {
+				ui.Slot().Width(width).Height(height).Shrink(0).Clip().Label(forward.cells[column]).EllipsisTooltip(true).
+					Draw(func(d *ui.DrawContext) { state.paintForwardStatus(d.Canvas, d.Rect, forward) })
+				continue
+			}
 			ui.Text(forward.cells[column]).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
@@ -197,6 +205,40 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
+}
+
+// paintForwardStatus keeps the state prominent while leaving connection counts
+// beside the badge. If the cell is too narrow, hovering shows the full status.
+func (state *State) paintForwardStatus(canvas *gfx.Canvas, cell gfx.Rect, forward *forwardRecord) {
+	rp, messages := state.remoteColors(), state.messages
+	status := forward.cells[4]
+	fg, fill := rp.muted, rp.card
+	switch status {
+	case messages.ForwardHostUnavailable, messages.ForwardStoppedError, messages.ForwardRunningError:
+		fg, fill = rp.red, rp.redSoft
+	case messages.ForwardWaiting, messages.ForwardStarting:
+		fg, fill = rp.amber, rp.amberSoft
+	default:
+		if forward.runner != nil {
+			fg, fill = rp.green, rp.greenSoft
+		}
+	}
+	label, detail, _ := strings.Cut(status, " · ")
+	const height = float32(22)
+	pad := state.Theme().Metrics.GapItem
+	width := paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-height)/2, height, label,
+		gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
+		fill, gfx.Color{}, fg, true, max(cell.Width-2*pad, 0))
+	if detail != "" {
+		x := cell.X + pad + width + 6
+		available := max(cell.X+cell.Width-pad-x, 0)
+		style := gfx.TextStyle{Size: metrics.FontSizeS, Color: rp.muted}
+		shown := canvas.FitLine(detail, style.Size, style.Weight, available)
+		canvas.Label(shown, gfx.Rect{X: x, Y: cell.Y, Width: available, Height: cell.Height}, style)
+		if shown != detail {
+			canvas.HoverHint(0, cell, status)
+		}
+	}
 }
 
 // paintForwardsWorkspace paints the forwards page's empty state into the slot
