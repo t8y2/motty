@@ -47,6 +47,9 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | 工具 | 作用 |
 | --- | --- |
 | `list_sessions` | 列出已打开的会话。 |
+| `list_hosts`、`terminal_open` | 列出已授权的保存主机，并按 `host_id` 打开新的交互式 SSH 标签页（仅桌面 HTTP MCP）。 |
+| `session_reconnect` | 按 `session_id` 在原标签页重连已授权的 SSH 终端（仅桌面 HTTP MCP）。 |
+| `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
 | `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
@@ -57,6 +60,13 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | `rzsz_upload`、`rzsz_download` | 在当前终端里用 `rz` / `sz`（ZMODEM）上传或下载一个文件。仅桌面 HTTP MCP。 |
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
+
+会话操作遵循 HTTP 访问级别和已保存主机的 Agent 授权。`session_reconnect` 保留原标签页、
+`session_id` 和滚屏记录，不会重放之前的工具调用，也不会重启已连接或正在连接的终端。
+返回 `ready`、`connecting` 或 `needs_attention`；可用 `list_sessions` 检查是否就绪，
+SSH 主机密钥及认证提示仍在 Motty 中处理。要通过 MCP 关闭标签页，需使用调用
+`terminal_open` 时的同一个 `Mcp-Session-Id`。手动打开、应用恢复或其他 MCP 客户端会话
+打开的标签页不能通过此工具关闭。
 
 观察模式下只有读取类工具可用。笔记工具操作的是这台电脑上的笔记库，不是远端文件：
 `note_query` 在观察、询问和全部允许下都可用；`note_edit` 只在“全部允许”下出现，
