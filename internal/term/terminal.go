@@ -1098,6 +1098,8 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cols = cols
 	if cols != oldCols {
 		t.inputStartSet = false // reflow moves the line the shell is editing
+		t.main.saved.pend = false
+		t.alt.saved.pend = false
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {

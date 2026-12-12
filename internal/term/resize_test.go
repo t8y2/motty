@@ -464,6 +464,93 @@ func TestResizeUnderAlt47And1047IgnoresUnrelatedOldSavedCursor(t *testing.T) {
 	}
 }
 
+func TestResizeHorizontalUnderAlternateScreenPreservesMainCursorColumn(t *testing.T) {
+	t.Run("narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop\nX")
+		expectCursor(t, terminal, 1, 2)
+	})
+
+	t.Run("midline_cursor_narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[11G\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049l")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop")
+		expectCursor(t, terminal, 2, 1)
+	})
+
+	t.Run("narrow_then_widen_before_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		terminal.Resize(20, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefghijklmnopX")
+		expectCursor(t, terminal, 17, 0)
+	})
+
+	t.Run("narrow_and_shrink_height_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "r0\r\nr1\r\nr2\r\nr3\r\nabcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 3)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049l$ ")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop\n$")
+		expectCursor(t, terminal, 2, 2)
+	})
+
+	t.Run("1048_saved_cursor_under_1047_narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[15G\x1b[?1048h\r\nnext\x1b[?1047h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1047l\x1b[?1048l")
+		checkInvariants(t, terminal)
+
+		expectCursor(t, terminal, 6, 1)
+	})
+
+	t.Run("pending_wrap_clears_across_width_change", func(t *testing.T) {
+		terminal := New(8, 5, 20)
+		feed(terminal, "01234567\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(20, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+		if terminal.Row(0).Wrapped {
+			t.Fatal("row 0 remained soft-wrapped after widening cleared pending wrap")
+		}
+		expectText(t, terminal, "0123456X")
+	})
+}
+
 // The same clamp for a DECSC saved cursor on the main screen.
 func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 	terminal := New(20, 40, 20)

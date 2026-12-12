@@ -73,7 +73,7 @@ func (t *Terminal) reflowMain() {
 		followY = clampInt(t.altMainY, 0, len(s.lines)-1)
 		*cursor = reflowAnchor{
 			index:  t.histCount + followY,
-			col:    min(t.altMainX, t.cols-1),
+			col:    t.altMainX,
 			cursor: true,
 		}
 	}
@@ -81,11 +81,12 @@ func (t *Terminal) reflowMain() {
 		if s.saved.y < len(s.lines) {
 			// A saved cursor may sit in history (negative y after a vertical shrink)
 			// or on screen; clamp its buffer index into the retained main buffer so
-			// it follows its row through the reflow.
+			// it follows its row through the reflow without clamping its old column
+			// before rewrapping.
 			saved = &anchors[2]
 			*saved = reflowAnchor{
 				index:  clampInt(t.histCount+s.saved.y, 0, total-1),
-				col:    min(s.saved.x, t.cols-1),
+				col:    s.saved.x,
 				cursor: true,
 			}
 		} else {
