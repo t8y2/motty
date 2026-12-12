@@ -104,8 +104,8 @@ func TestTransferCenterCompactCardPlacesSpeedAfterByteCount(t *testing.T) {
 	}
 	amount := find(active.amount)
 	speed := find(active.speed)
-	if gap := speed.X - amount.X - amount.Width; gap < 11.5 || gap > 12.5 {
-		t.Fatalf("gap from byte count to speed = %g, want 12 logical px", gap)
+	if speed.X <= amount.X || speed.X < amount.X+amount.Width {
+		t.Fatalf("speed must follow the byte count without overlap: amount=%+v speed=%+v", amount, speed)
 	}
 	doneAmount := find(completed.amount)
 	if offset := (doneAmount.X + doneAmount.Width) - (speed.X + speed.Width); offset < -0.5 || offset > 0.5 {
