@@ -518,7 +518,7 @@ func TestDirectoryUploadCancelReleasesHandlesAndGoroutines(t *testing.T) {
 	if inFlight != 0 {
 		t.Fatalf("worker handleBudget.inFlight = %d, want 0", inFlight)
 	}
-	if got := len(worker.largeUploads); got != 0 {
+	if got := worker.largeUploads.inUse(); got != 0 {
 		t.Fatalf("worker largeUploads slots in use = %d, want 0", got)
 	}
 
