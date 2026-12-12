@@ -616,6 +616,10 @@ type ToolsMessages struct {
 	FilesParallel                                  string
 	FilesPathInput                                 string
 	FilesPathStyle                                 string
+	FilesLocalDoubleClick                          string
+	FilesOpenInMotty                               string
+	FilesOpenLocally                               string
+	FilesDoubleClickUpload                         string
 	FilesPathDescription                           string
 	FilesPathBreadcrumbs                           string
 	FilesPathLabel                                 string
