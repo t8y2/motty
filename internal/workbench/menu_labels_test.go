@@ -20,7 +20,7 @@ func init() {
 		hitHostMenuEdit, hitHostMenuCopyEdit, hitHostMenuSetJump, hitHostMenuMove, hitHostMenuDelete,
 		hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
 		hitHostBlankNewHost, hitHostBlankNewGroup, hitHostBlankPaste,
-		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
+		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuGutterNumbers, hitTerminalMenuGutterTime, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
 		hitTerminalMenuBlockCommand, hitTerminalMenuBlockOutput, hitTerminalMenuBlockAll, hitTerminalMenuBlockFold,
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
 		hitToolbarDockTop, hitToolbarDockSideTop, hitToolbarDockSideBottom, hitToolbarDockLeftTop, hitToolbarDockLeftBottom, hitToolbarDockBottom, hitToolbarDockBottomRight, hitToolbarDockHide, hitToolbarDockCustomize, hitToolbarDockReset,
@@ -137,6 +137,10 @@ func menuLabelOf(state *State, id gfx.ID) string {
 			return m.MenuOutputLogStop
 		}
 		return m.MenuOutputLogFile
+	case hitTerminalMenuGutterNumbers:
+		return m.Tools.MenuGutterNumbers
+	case hitTerminalMenuGutterTime:
+		return m.Tools.MenuGutterTime
 	case hitTerminalMenuSplitRight:
 		return m.PaneSplitHorizontal
 	case hitTerminalMenuSplitDown:
@@ -177,6 +181,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.Tools.SnippetMoveUp
 	case hitSnippetMenuDown:
 		return m.Tools.SnippetMoveDown
+	case hitSnippetMenuCopy:
+		return m.Tools.SnippetCopyContent
 	case hitSnippetMenuEdit:
 		return m.Tools.SnippetEdit
 	case hitSnippetMenuDelete:
@@ -190,7 +196,7 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitSnippetFolderMenuNewChild:
 		return m.HostGroupActions.NewChild
 	case hitSnippetFolderMenuRename:
-		return m.Tools.SnippetGroupRename
+		return m.Tools.SnippetGroupEdit
 	case hitSnippetFolderMenuDelete:
 		return m.Tools.SnippetGroupDelete
 	case hitWorkspaceTemplateMenuEdit:

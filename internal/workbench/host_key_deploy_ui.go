@@ -48,7 +48,6 @@ type hostKeyDeployView struct {
 	label   func(int) string
 	content func(int)
 	// c is the declaration in progress while the Tree asks for its rows.
-	c ui.C
 }
 
 const (
@@ -235,7 +234,7 @@ func (state *State) hostKeyDeployKey(event gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitKeysMore}
 }
 
-func (state *State) declareHostKeyDeployment(c ui.C) {
+func (state *State) declareHostKeyDeployment() {
 	if state.modal != modalHostKeyDeploy {
 		return
 	}
@@ -245,27 +244,27 @@ func (state *State) declareHostKeyDeployment(c ui.C) {
 		hasKey = false
 	}
 	title := m.KeyDeployTitle
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Width: 720, Height: min(590, max(360, dialogViewport(c).Height-80)),
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: title, Width: 720, Height: min(590, max(360, dialogViewport().Height-80)),
 		Layer: dialogLayer, Scope: dialogScope, NoClose: true, CloseID: hitHostKeyDeployClose,
 	})
 	dialog.Body(func() {
-		body := ui.Column(c).Fill().Gap(8)
+		body := ui.Column().Fill().Gap(8)
 		body.Children(func() {
 			description := m.KeyDeployDescription
 			if hasKey {
 				description = fmt.Sprintf(m.KeyDeployDescriptionFmt, key.Name, key.Fingerprint)
 			}
-			ui.Paragraph(c, description, 4).Color(state.pal.muted).FillWidth().Shrink(0).Hit(hitHostKeyDeployDescription, m.KeyDeployDescriptionHint).Tooltip(m.KeyDeployDescriptionHint)
+			ui.Paragraph(description, 4).Color(state.pal.muted).FillWidth().Shrink(0).Hit(hitHostKeyDeployDescription, m.KeyDeployDescriptionHint).Tooltip(m.KeyDeployDescriptionHint)
 			if !hasKey {
-				ui.Paragraph(c, m.KeyDeployKeyUnavailable, 2).Color(state.pal.danger).FillWidth().Shrink(0)
+				ui.Paragraph(m.KeyDeployKeyUnavailable, 2).Color(state.pal.danger).FillWidth().Shrink(0)
 				return
 			}
 			if !v.started {
-				ui.Checkbox(c, state.pageFlag(v.switchAuth), m.KeyDeploySwitch).Hit(hitHostKeyDeploySwitch, m.KeyDeploySwitch).Shrink(0).Tooltip(m.KeyDeploySwitchDescription)
+				ui.Checkbox(state.pageFlag(v.switchAuth), m.KeyDeploySwitch).Hit(hitHostKeyDeploySwitch, m.KeyDeploySwitch).Shrink(0).Tooltip(m.KeyDeploySwitchDescription)
 			}
 			if len(v.hosts) == 0 {
-				ui.Paragraph(c, m.KeyDeployNoHosts, 2).Color(state.pal.muted).FillWidth().Shrink(0)
+				ui.Paragraph(m.KeyDeployNoHosts, 2).Color(state.pal.muted).FillWidth().Shrink(0)
 				return
 			}
 			v.results = make(map[uint32]hostKeyDeployResult, len(state.hostKeyDeploy.results))
@@ -273,14 +272,13 @@ func (state *State) declareHostKeyDeployment(c ui.C) {
 				v.results[result.HostID] = result
 			}
 			state.hostKeyDeployFns()
-			v.c = c
-			ui.Tree(c, &v.tree, len(v.rows), v.label, v.content).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(title)
-			v.c = nil
+
+			ui.Tree(&v.tree, len(v.rows), v.label, v.content).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(title)
 			if i, ok := v.tree.Toggled(); ok {
-				state.hostKeyDeployChange(c, i, false)
+				state.hostKeyDeployChange(i, false)
 			}
 			if i, ok := v.tree.Chosen(); ok {
-				state.hostKeyDeployChange(c, i, true)
+				state.hostKeyDeployChange(i, true)
 			}
 		})
 	})
@@ -291,7 +289,7 @@ func (state *State) declareHostKeyDeployment(c ui.C) {
 		} else if !v.started {
 			actions = append(actions, components.ButtonAction{ID: hitHostKeyDeploySubmit, Label: m.KeyDeploySubmit, Disabled: len(v.selected) == 0 || !hasKey, Variant: components.ButtonDefault})
 		}
-		state.dialogActionFooter(c, actions...)
+		state.dialogActionFooter(actions...)
 	})
 }
 
@@ -299,9 +297,9 @@ func (state *State) declareHostKeyDeployment(c ui.C) {
 // group's name and count, or a host's checkbox, address and outcome.
 func (state *State) hostKeyDeployRow(i int) {
 	v := &state.hostKeyDeployView
-	c, m := v.c, state.messages
+	m := state.messages
 	entry, ok := state.hostKeyDeployEntry(i)
-	if c == nil || !ok {
+	if !ok {
 		return
 	}
 	pal := state.pal
@@ -315,26 +313,26 @@ func (state *State) hostKeyDeployRow(i int) {
 		if group.Name == "" {
 			label = m.HostGroupDefault
 		}
-		ui.Row(c).Fill().Gap(6).Items(ui.Center).Children(func() {
-			ui.Icon(c, folder).Size(16, 16).Shrink(0)
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Shrink(1)
-			ui.Text(c, group.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Shrink(0)
+		ui.Row().Fill().Gap(6).Items(ui.Center).Children(func() {
+			ui.Icon(folder).Size(16, 16).Shrink(0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Shrink(1)
+			ui.Text(group.Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Shrink(0)
 		})
 		return
 	}
 	host := state.hosts[entry.HostIndex]
 	result, done := v.results[host.ID]
-	ui.Row(c).Fill().PadX(3).Items(ui.Center).Gap(8).Children(func() {
+	ui.Row().Fill().PadX(3).Items(ui.Center).Gap(8).Children(func() {
 		if !v.started {
-			ui.Checkbox(c, state.pageFlag(v.selected[host.ID]), "").Hit(hitHostKeyDeployHosts.At(int(host.ID)), host.Label).Disabled(!deployHostSupported(host)).Shrink(0)
+			ui.Checkbox(state.pageFlag(v.selected[host.ID]), "").Hit(hitHostKeyDeployHosts.At(int(host.ID)), host.Label).Disabled(!deployHostSupported(host)).Shrink(0)
 		}
-		ui.Column(c).Grow(1).Shrink(1).Children(func() {
-			ui.Text(c, host.Label).Color(pal.text).Ellipsis()
+		ui.Column().Grow(1).Shrink(1).Children(func() {
+			ui.Text(host.Label).Color(pal.text).Ellipsis()
 			detail := host.User + "@" + net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 			if host.Port == 0 {
 				detail = host.User + "@" + net.JoinHostPort(host.Address, "22")
 			}
-			ui.Paragraph(c, detail, 2).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth()
+			ui.Paragraph(detail, 2).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth()
 		})
 		status, color := "", pal.muted
 		switch {
@@ -350,7 +348,7 @@ func (state *State) hostKeyDeployRow(i int) {
 			status = m.KeyDeployWaiting
 		}
 		if status != "" {
-			ui.Text(c, status).FontSize(metrics.FontSizeS).Color(color).Width(190).Ellipsis().Hit(hitHostKeyDeployStatus.At(int(host.ID)), status).Tooltip(status)
+			ui.Text(status).FontSize(metrics.FontSizeS).Color(color).Width(190).Ellipsis().Hit(hitHostKeyDeployStatus.At(int(host.ID)), status).Tooltip(status)
 		}
 	})
 }
@@ -358,19 +356,19 @@ func (state *State) hostKeyDeployRow(i int) {
 // hostKeyDeployChange applies a press the Tree reported in this declaration: a
 // group's chevron or row folds or opens it, and a host's row, like its
 // checkbox, chooses it. The change runs after the paint that declared the rows.
-func (state *State) hostKeyDeployChange(c ui.C, i int, chosen bool) {
+func (state *State) hostKeyDeployChange(i int, chosen bool) {
 	entry, ok := state.hostKeyDeployEntry(i)
 	if !ok {
 		return
 	}
 	if entry.Kind == hostTreeGroup {
 		group := entry.GroupIndex
-		c.After(func() { state.toggleHostKeyDeployGroup(group) })
+		ui.After(func() { state.toggleHostKeyDeployGroup(group) })
 		return
 	}
 	if chosen && !state.hostKeyDeployView.started {
 		hostID := state.hosts[entry.HostIndex].ID
-		c.After(func() { state.toggleHostKeyDeploySelection(hostID) })
+		ui.After(func() { state.toggleHostKeyDeploySelection(hostID) })
 	}
 }
 

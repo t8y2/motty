@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 func menuHas(state *State, id gfx.ID) bool {
@@ -110,6 +111,27 @@ func TestTerminalMenuOffersDisconnectOnlyWhileItIsConnected(t *testing.T) {
 	state.Click(hitSessionLinkConfirm)
 	if fake.canceled != 1 || state.canDisconnect(session) {
 		t.Fatalf("canceled=%d", fake.canceled)
+	}
+}
+
+func TestTerminalMenuKeepsDisconnectWithDetectedActions(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	sessionID := state.activeSessionID
+	if !state.splitActivePane(layoutcore.Horizontal) {
+		t.Fatal("could not split the terminal")
+	}
+	session, ok := state.sessionByIDPointer(sessionID)
+	if !ok {
+		t.Fatal("original session is missing")
+	}
+	state.openTerminalMenu(session)
+	actions := classifyFile("/tmp/archive.tar")
+	if len(actions) != len(state.terminalMenu.found) {
+		t.Fatalf("archive offered %d actions, want %d", len(actions), len(state.terminalMenu.found))
+	}
+	state.terminalMenu.count = copy(state.terminalMenu.found[:], actions)
+	if !menuHas(state, hitTerminalMenuRestart) || !menuHas(state, hitTerminalMenuDisconnect) {
+		t.Fatal("the terminal menu lost reconnect or disconnect after detected actions")
 	}
 }
 

@@ -393,7 +393,7 @@ func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry
 // remains a reliable focus marker. Both show the name and connection state, and
 // the active bar is the only one that can carry a busy spinner in that slot.
 // Resource readings stay in the dedicated monitor surface.
-func (state *State) declarePaneBar(c ui.C, width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
+func (state *State) declarePaneBar(width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
 	pal := state.pal
 	readout := status
 	if state.workspaceManaged(state.deck.ActiveWorkspace()) && session.quietOK() {
@@ -411,39 +411,39 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 			mark, tint = icon, pal.text
 		}
 	}
-	ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
+	ui.Row().Fill().PadX(termPadX).Items(ui.Center).Children(func() {
 		if active {
-			light = ui.Slot(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
+			light = ui.Slot().Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
 		} else {
 			// The idle marker keeps the light's 16 point box, so the name and the
 			// reading beside it do not move when the pane gains or loses the
 			// keyboard.
-			ui.Row(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
-				ui.Icon(c, mark).Size(14, 14).Color(tint)
+			ui.Row().Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
+				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
 		titleColor := pal.muted
 		if active {
 			titleColor = pal.text
 		}
-		ui.Text(c, title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
+		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
-		state.declareLatencyTag(c, session)
+		state.declareLatencyTag(session)
 		if session.busy {
-			spinner = ui.Slot(c).Size(14, 14).MarginSides(0, 9, 0, 0)
+			spinner = ui.Slot().Size(14, 14).MarginSides(0, 9, 0, 0)
 		}
 		readoutColor := pal.faint
 		if active {
 			readoutColor = pal.muted
 		}
-		ui.Text(c, readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
+		ui.Text(readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
 			MaxWidth(width * 0.42).Ellipsis().Shrink(0)
 		if state.broadcasting(session.ID) {
 			// Typing goes to this pane too: the one mark an inactive bar carries.
-			ui.Icon(c, lucideIcons[iconRadio]).Size(14, 14).Color(pal.accent).MarginSides(0, 0, 0, 8)
+			ui.Icon(lucideIcons[iconRadio]).Size(14, 14).Color(pal.accent).MarginSides(0, 0, 0, 8)
 		}
-		state.declareSessionMaximizeButton(c, session)
-		state.declarePaneBarClose(c, session)
+		state.declareSessionMaximizeButton(session)
+		state.declarePaneBarClose(session)
 	})
 	return spinner, light
 }
@@ -453,16 +453,16 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 // finding it in the shared rail first. The control closes the pane its bar
 // belongs to, not whichever pane has the keyboard; a press on it is a hit of its
 // own, so it neither switches panes nor starts a pane drag.
-func (state *State) declarePaneBarClose(c ui.C, session *Session) {
-	state.declarePaneBarCloseButton(c, hitPaneBarCloseList.At(int(session.ID)))
+func (state *State) declarePaneBarClose(session *Session) {
+	state.declarePaneBarCloseButton(hitPaneBarCloseList.At(int(session.ID)))
 }
 
-func (state *State) declareEmptyPaneBarClose(c ui.C, id layoutcore.PaneID) {
-	state.declarePaneBarCloseButton(c, hitEmptyPaneBarCloseList.At(int(id)))
+func (state *State) declareEmptyPaneBarClose(id layoutcore.PaneID) {
+	state.declarePaneBarCloseButton(hitEmptyPaneBarCloseList.At(int(id)))
 }
 
-func (state *State) declarePaneBarCloseButton(c ui.C, id gfx.ID) {
-	state.declareIconButtonWithOptions(c, id, iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
+func (state *State) declarePaneBarCloseButton(id gfx.ID) {
+	state.declareIconButtonWithOptions(id, iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
 		Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 }
 
@@ -512,7 +512,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cursor := t.presentedCursor()
 	cursor.Y = t.displayCursorRow(cursor)
 	composing := t.preedit.Composing
-	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
+	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -522,12 +522,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if t.sync != nil && t.clock != nil {
 		canvas.RequestFrameIn(t.syncRemaining())
 	}
-	// caretX is where the next character goes: past the text typed ahead of the
-	// echo, so every cursor shape keeps showing an insertion point while the
-	// server catches up. It is the emulator's own column once nothing is pending.
+	// caretX is where the next character goes: at the predicted cursor while
+	// local edits or cursor moves are ahead of the server, or the emulator's
+	// own column once nothing is pending.
 	caretX := cursor.X
 	if predicting {
-		caretX += predictionCells
+		caretX = predCaretX
 	}
 	// The cursor blinks while the terminal has the keyboard and something is
 	// happening; it is solid from the moment it moves or the pane is entered.
@@ -606,7 +606,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block {
 			cursorCol = caretX
 		}
-		predictedRow = t.cache.predictedRow(t.displayRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+		predictedRow = t.cache.predictedRow(t.displayRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {

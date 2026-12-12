@@ -62,18 +62,18 @@ func (state *State) hostPrivacySemanticLabel(host Host) string {
 
 // declareHostPrivacyMenu declares the privacy menu under its trigger: the
 // switch and the fields it masks, each a checkbox row.
-func (state *State) declareHostPrivacyMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 	privacy := &state.hostPrivacy
 	if !privacy.menu {
 		return
 	}
 	m := state.messages.Tools
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &privacy.menu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &privacy.menu, func(menu *ui.MenuItems) {
 		menu.WidthRange(220, 220)
 		toggle := func(item ui.MenuItem, flag *bool) {
 			if item.Checked(*flag).Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					*flag = !*flag
 					state.save()
 				})

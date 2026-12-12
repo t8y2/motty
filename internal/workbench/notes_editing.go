@@ -163,7 +163,7 @@ func (s *State) noteEditingKey(e gfx.KeyEvent) gfx.EventResult {
 // declareNoteFindBar declares the find bar over the note's source: its query
 // field and the three actions. The bar is a control of the page, so its keys
 // and text reach the application through the page's routing.
-func (s *State) declareNoteFindBar(c ui.C, n *notesUI) {
+func (s *State) declareNoteFindBar(n *notesUI) {
 	p := &n.page
 	f := &n.editing.find
 	f.Update(n.body.String())
@@ -173,27 +173,27 @@ func (s *State) declareNoteFindBar(c ui.C, n *notesUI) {
 		status = fmt.Sprintf("%d / %d", current, total)
 	}
 	height := components.FindBarHeight(s.Theme(), false)
-	ui.Row(c).Height(height).FillWidth().MarginSides(0, 16, 6, 16).Gap(6).Items(ui.Center).Children(func() {
+	ui.Row().Height(height).FillWidth().MarginSides(0, 16, 6, 16).Gap(6).Items(ui.Center).Children(func() {
 		p.find.Bind(&f.Query)
-		field := ui.TextField(c, &p.find, s.noteText("Find in note", "在当前笔记中查找"), s.noteText("Find in note", "在当前笔记中查找"), ui.WithID(hitNoteFind)).
+		field := ui.TextField(&p.find, s.noteText("Find in note", "在当前笔记中查找"), s.noteText("Find in note", "在当前笔记中查找"), ui.WithID(hitNoteFind)).
 			Height(height - 6).Grow(1)
 		if field.Submitted() {
 			s.stepNoteFind(n, true)
 		}
-		ui.Button(c, s.noteText("Previous match", "上一个匹配")).Icon(icons.ChevronUp).IconOnly().Ghost().Size(28, 28).
+		ui.Button(s.noteText("Previous match", "上一个匹配")).Icon(icons.ChevronUp).IconOnly().Ghost().Size(28, 28).
 			Hit(hitNoteFindPrevious, s.noteText("Previous match", "上一个匹配")).Disabled(total == 0)
-		ui.Button(c, s.noteText("Next match", "下一个匹配")).Icon(icons.ChevronDown).IconOnly().Ghost().Size(28, 28).
+		ui.Button(s.noteText("Next match", "下一个匹配")).Icon(icons.ChevronDown).IconOnly().Ghost().Size(28, 28).
 			Hit(hitNoteFindNext, s.noteText("Next match", "下一个匹配")).Disabled(total == 0)
-		ui.Button(c, s.noteText("Close find", "关闭查找")).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).
+		ui.Button(s.noteText("Close find", "关闭查找")).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).
 			Hit(hitNoteFindClose, s.noteText("Close find", "关闭查找"))
 		if status != "" {
-			ui.Text(c, status).FontSize(11).Color(s.pal.muted)
+			ui.Text(status).FontSize(11).Color(s.pal.muted)
 		}
 	})
 	if n.editing.findFocus {
 		// One-shot: the terminal beside the panel asks for the keyboard on every
 		// paint, and a repeated request would take the find field's back.
-		c.Canvas().RequestFocusOnce(hitNoteFind)
+		ui.Canvas().RequestFocusOnce(hitNoteFind)
 		n.editing.findFocus = false
 	}
 }

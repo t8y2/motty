@@ -434,7 +434,10 @@ func (t *Terminal) ClearScreen() bool {
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
 	for i := 1; i < len(lines); i++ {
-		t.eraseLine2(lines[i])
+		if t.images != nil {
+			t.images.dropLine(lines[i].id)
+		}
+		lines[i] = t.recycle(lines[i])
 	}
 	// What stays on the line above is gone, so it no longer continues it.
 	lines[0].wrapped = false

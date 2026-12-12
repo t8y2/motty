@@ -29,6 +29,9 @@ var (
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	// hits of the gutter the terminal paints beside its columns.
+	hitTerminalMenuGutterNumbers = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
+	hitTerminalMenuGutterTime    = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
 )
 
 // maxMenuActions bounds what the menu offers for the text under the pointer.
@@ -316,7 +319,7 @@ func (state *State) terminalMenuSplits(session *Session) bool {
 	return ok && len(state.deck.Panes(workspaceID, nil)) > 1
 }
 
-func (state *State) declareTerminalMenu(c ui.C) {
+func (state *State) declareTerminalMenu() {
 	if !state.terminalMenu.open {
 		return
 	}
@@ -356,12 +359,16 @@ func (state *State) declareTerminalMenu(c ui.C) {
 		logLabel = messages.MenuOutputLogStop
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	// The gutter beside the columns is one window-wide choice, so its two halves
+	// are checkboxes that keep whatever the other half asks for.
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
 	if state.sessionSupportsEncoding(session) {
 		rows.addSubmenu(components.ContextMenuItem{
 			Label: state.encodingToolHint(session),
 			Icon:  icon(iconTerminalEncoding),
 		}, func(sub *ui.MenuItems) {
-			state.declareEncodingSubmenu(c, sub, session)
+			state.declareEncodingSubmenu(sub, session)
 		})
 	}
 	if block != nil {
@@ -397,10 +404,10 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
 		sub.RowHeight(contextMenuRow)
 		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
-			c.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+			ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
 		}
 		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
-			c.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+			ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
 		}
 	})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
@@ -447,7 +454,7 @@ func (state *State) declareTerminalMenu(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
 
-	state.declareRowsMenu(c, &state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
+	state.declareRowsMenu(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
 }
 
 // actionIcon is the icon of the menu row of a detected action.
@@ -507,6 +514,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.saveTerminalOutput(session)
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
+	case hitTerminalMenuGutterNumbers:
+		state.toggleTerminalGutterNumbers()
+	case hitTerminalMenuGutterTime:
+		state.toggleTerminalGutterTime()
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:

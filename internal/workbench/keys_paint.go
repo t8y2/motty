@@ -20,12 +20,12 @@ type keysSectionUI struct {
 // declareKeysWorkspace declares the keychain page in the workbench page: its
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
-func (state *State) declareKeysWorkspace(c ui.C) {
+func (state *State) declareKeysWorkspace() {
 	if state.keychainTab == keychainIdentities {
-		state.declareCredentialsWorkspace(c)
+		state.declareCredentialsWorkspace()
 		return
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	bounds := state.catalogSectionBounds()
 	// The title keeps a readable column beside the buttons; a card too narrow for
@@ -66,24 +66,24 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 		draw = func(d *ui.DrawContext) { state.paintKeysWorkspace(d.Canvas) }
 	}
 	view.draw = draw
-	body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Column(c).Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				state.declareKeychainTabs(c)
-				ui.Paragraph(c, messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+		ui.Row().Children(func() {
+			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+				state.declareKeychainTabs()
+				ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
 			})
-			view.editButton = state.declareButtonSized(c, hitKeysEdit, messages.KeyEdit, editIcon, false, false, canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.removeButton = state.declareButtonSized(c, hitKeysRemove, messages.KeyRemove, removeIcon, false, false, state.selectedIdentityID != 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.moreButton = state.declareButtonSized(c, hitKeysMore, messages.KeyMore, moreIcon, false, false, moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.addButton = state.declareButtonSized(c, hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
-			state.declareKeysMenu(c, view.addButton)
-			state.declareKeysMoreMenu(c, view.moreButton)
-			state.declareKeysRowMenu(c)
-			state.openKeysRowMenuOn(c.Canvas())
+			view.editButton = state.declareButtonSized(hitKeysEdit, messages.KeyEdit, editIcon, false, false, canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			view.removeButton = state.declareButtonSized(hitKeysRemove, messages.KeyRemove, removeIcon, false, false, state.selectedIdentityID != 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			view.moreButton = state.declareButtonSized(hitKeysMore, messages.KeyMore, moreIcon, false, false, moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			view.addButton = state.declareButtonSized(hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
+			state.declareKeysMenu(view.addButton)
+			state.declareKeysMoreMenu(view.moreButton)
+			state.declareKeysRowMenu()
+			state.openKeysRowMenuOn(ui.Canvas())
 		})
 		if len(state.identities) == 0 {
-			view.empty = state.reserveEmptyPage(c, bounds, messages.KeyEmpty, messages.KeyEmptySub, messages.KeyAdd, hitKeysAdd, iconKey, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, messages.KeyEmptySub, messages.KeyAdd, hitKeysAdd, iconKey, true)
 		} else {
 			state.keysColumns = [...]components.TableColumn{
 				{Title: messages.KeyColumnName, Width: 190},
@@ -92,7 +92,7 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 				{Title: messages.KeyColumnCertificate, Width: 105},
 				{Title: messages.KeyColumnFingerprint},
 			}
-			ui.Table(c, &state.keysTable, ui.TableSpec{
+			ui.Table(&state.keysTable, ui.TableSpec{
 				Rows: hitKeyRowList, Columns: state.keysColumns[:], FitHeadings: true, Source: &state.keysRows,
 				Scrollbar: hitKeysScrollThumb, ScrollbarLabel: messages.KeyListScroll,
 				ScrollbarGutter: catalogBarGutter,
@@ -106,11 +106,11 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 				state.syncKeyTable()
 			}
 		}
-		ui.Divider(c).Background(pal.line)
-		ui.Row(c).Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
-			ui.Text(c, state.identityCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(22).Width(120).Shrink(0)
+		ui.Divider().Background(pal.line)
+		ui.Row().Height(50).PadSides(8, 0, 0, 0).Gap(4).Items(ui.Start).Children(func() {
+			ui.Text(state.identityCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(22).Width(120).Shrink(0)
 			if statusValue != "" {
-				ui.Text(c, statusValue).FontSize(metrics.FontSizeS).Color(statusColor).LineHeight(22).Grow(1)
+				ui.Text(statusValue).FontSize(metrics.FontSizeS).Color(statusColor).LineHeight(22).Grow(1)
 			}
 		})
 	})
@@ -128,20 +128,20 @@ func (state *State) paintKeysWorkspace(canvas *gfx.Canvas) {
 
 // declareKeysMenu declares the ways to add a key under the Add Key button. A
 // choice runs as if its control had been clicked.
-func (state *State) declareKeysMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareKeysMenu(anchor ui.Box) {
 	if !state.keysMenu {
 		return
 	}
 	m := state.messages
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &state.keysMenu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &state.keysMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(220, 220)
 		for _, way := range [...]struct {
 			id    gfx.ID
 			label string
 		}{{hitKeysImport, m.KeyImport}, {hitKeysPaste, m.KeyPaste}, {hitKeysGenerate, m.KeyGenerate}} {
 			if menu.Item(way.label).Clicked() {
-				c.After(func() { state.click(way.id, true) })
+				ui.After(func() { state.click(way.id, true) })
 			}
 		}
 	})
@@ -211,7 +211,7 @@ func (state *State) keyActionRows(rows *menuRows, withToolbarActions bool) {
 }
 
 // declareKeysMoreMenu declares the menu under the toolbar's More button.
-func (state *State) declareKeysMoreMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareKeysMoreMenu(anchor ui.Box) {
 	if !state.keysMore {
 		return
 	}
@@ -221,7 +221,7 @@ func (state *State) declareKeysMoreMenu(c ui.C, anchor ui.Box) {
 	}
 	var rows menuRows
 	state.keyActionRows(&rows, false)
-	state.declareMenuOn(c, &state.keysMore, anchor, &rows, state.chooseKeysMenu)
+	state.declareMenuOn(&state.keysMore, anchor, &rows, state.chooseKeysMenu)
 }
 
 // openKeysRowMenuOn is called while painting a key's row: when this paint is the
@@ -242,7 +242,7 @@ func (state *State) openKeysRowMenuOn(canvas *gfx.Canvas) {
 }
 
 // declareKeysRowMenu declares the menu of the row a right click opened.
-func (state *State) declareKeysRowMenu(c ui.C) {
+func (state *State) declareKeysRowMenu() {
 	if !state.keysRowMenu {
 		return
 	}
@@ -252,7 +252,7 @@ func (state *State) declareKeysRowMenu(c ui.C) {
 	}
 	var rows menuRows
 	state.keyActionRows(&rows, true)
-	state.declareRowsMenu(c, &state.keysRowMenu, state.keysRowMenuAt, hitKeysMenuDismiss, &rows, state.chooseKeysMenu)
+	state.declareRowsMenu(&state.keysRowMenu, state.keysRowMenuAt, hitKeysMenuDismiss, &rows, state.chooseKeysMenu)
 }
 
 // chooseKeysMenu runs a choice of the More menu or a row's menu, which closed

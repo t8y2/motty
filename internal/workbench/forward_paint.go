@@ -37,8 +37,8 @@ const (
 // declareForwardsWorkspace declares the forwards page in the workbench page:
 // its header, its open/empty body and its footer. The button, the rows and the
 // empty state's icon are painted into the slots it leaves.
-func (state *State) declareForwardsWorkspace(c ui.C) {
-	canvas := c.Canvas()
+func (state *State) declareForwardsWorkspace() {
+	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	state.syncForwardList()
 	selected, hasSelection := state.forwardByID(state.selectedForwardID)
@@ -63,25 +63,25 @@ func (state *State) declareForwardsWorkspace(c ui.C) {
 		draw = func(d *ui.DrawContext) { state.paintForwardsWorkspace(d.Canvas) }
 	}
 	view.draw = draw
-	body := ui.Column(c).Fill().PadSides(12, forwardSidePad, 0, forwardSidePad)
+	body := ui.Column().Fill().PadSides(12, forwardSidePad, 0, forwardSidePad)
 	body.Children(func() {
-		ui.Row(c).MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
-				ui.Text(c, messages.ForwardTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-				state.declareCatalogDescription(c, messages.ForwardDescription)
+		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
+			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
+				ui.Text(messages.ForwardTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
+				state.declareCatalogDescription(messages.ForwardDescription)
 			})
-			view.add = state.declareButtonSized(c, hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+			view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
 		})
 		if len(state.forwards) == 0 {
-			view.empty = state.reserveEmptyPage(c, bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
+			view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
 		} else {
-			state.declareForwardList(c, bounds)
+			state.declareForwardList(bounds)
 		}
-		ui.Divider(c).Background(pal.line)
-		ui.Row(c).Height(50).PadSides(8, 0, 20, 0).Items(ui.Center).Children(func() {
-			ui.Text(c, state.forwardCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Width(124)
+		ui.Divider().Background(pal.line)
+		ui.Row().Height(50).PadSides(8, 0, 20, 0).Items(ui.Center).Children(func() {
+			ui.Text(state.forwardCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Width(124)
 			if hasSelection && selected.detail != "" {
-				ui.Text(c, selected.detail).FontSize(metrics.FontSizeS).Color(detailColor).Grow(1)
+				ui.Text(selected.detail).FontSize(metrics.FontSizeS).Color(detailColor).Grow(1)
 			}
 		})
 	})
@@ -91,8 +91,8 @@ func (state *State) declareForwardsWorkspace(c ui.C) {
 // declareForwardList declares the forwards page's headings and rows. The rows are
 // the page's list, so each one can carry the buttons that act on it; the page
 // declares the headings above them.
-func (state *State) declareForwardList(c ui.C, bounds gfx.Rect) {
-	canvas, messages := c.Canvas(), state.messages
+func (state *State) declareForwardList(bounds gfx.Rect) {
+	canvas, messages := ui.Canvas(), state.messages
 	state.forwardColumns = [...]components.TableColumn{
 		{Width: 180}, {Width: 160}, {Width: 170}, {Width: 210}, {Width: 0}, {Width: forwardActionsWidth},
 	}
@@ -105,20 +105,20 @@ func (state *State) declareForwardList(c ui.C, bounds gfx.Rect) {
 	theme := state.Theme()
 	headerHeight := components.TableHeaderHeight(theme)
 	headerPad := theme.Metrics.GapItem
-	listColumn := ui.Column(c).Grow(1).Shrink(1).MinHeight(0)
+	listColumn := ui.Column().Grow(1).Shrink(1).MinHeight(0)
 	listColumn.Children(func() {
-		ui.Row(c).Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
+		ui.Row().Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
 			for column := range 5 {
 				width := state.forwardColumns[column].Width
 				if width <= 0 {
 					continue
 				}
-				ui.Text(c, state.forwardHeadings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0).Ellipsis()
+				ui.Text(state.forwardHeadings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0).Ellipsis()
 			}
-			ui.Slot(c).Width(state.forwardColumns[5].Width).Height(headerHeight).Shrink(0)
-			ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+			ui.Slot().Width(state.forwardColumns[5].Width).Height(headerHeight).Shrink(0)
+			ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 		})
-		list := ui.List(c, &state.forwardList, len(state.forwards), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
+		list := ui.List(&state.forwardList, len(state.forwards), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
 			Scrollbars().ScrollbarIDs(hitForwardScrollThumb, gfx.ID{}).ScrollbarSize(catalogBarGutter).
 			ScrollbarLabels(messages.ForwardListScroll, "").Label(messages.ForwardTitle)
 		state.sectionBodies.forwards.listScroll = list.ScrollState()
@@ -167,7 +167,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	theme, messages := state.Theme(), state.messages
 	height := components.TableRowHeight(theme)
 	pad := theme.Metrics.GapItem
-	c := row.C
+
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	if forward.ID == state.selectedForwardID {
 		element = element.Background(theme.Muted)
@@ -180,7 +180,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 			if width <= 0 {
 				continue
 			}
-			ui.Text(c, forward.cells[column]).PadX(pad).Width(width).Shrink(0).Ellipsis()
+			ui.Text(forward.cells[column]).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
@@ -188,13 +188,13 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 			toggleIcon, toggleLabel = iconStop, messages.ForwardStop
 		}
 		// The actions keep clear of the hover scrollbar's lane at the row's end.
-		ui.Row(c).Width(state.forwardColumns[5].Width).Height(height).Shrink(0).Justify(ui.End).Items(ui.Center).
+		ui.Row().Width(state.forwardColumns[5].Width).Height(height).Shrink(0).Justify(ui.End).Items(ui.Center).
 			PadSides(0, 10, 0, 0).Gap(2).Children(func() {
-			state.declareIconButton(c, hitForwardRowEditList.At(int(forward.ID)), iconPencil, messages.ForwardEdit, false, iconButtonQuiet).Size(24, 24)
-			state.declareIconButton(c, hitForwardRowToggleList.At(int(forward.ID)), toggleIcon, toggleLabel, false, iconButtonQuiet).Size(24, 24)
-			state.declareIconButton(c, hitForwardRowRemoveList.At(int(forward.ID)), iconTrash, messages.ForwardRemove, false, iconButtonQuiet).Size(24, 24)
+			state.declareIconButton(hitForwardRowEditList.At(int(forward.ID)), iconPencil, messages.ForwardEdit, false, iconButtonQuiet).Size(24, 24)
+			state.declareIconButton(hitForwardRowToggleList.At(int(forward.ID)), toggleIcon, toggleLabel, false, iconButtonQuiet).Size(24, 24)
+			state.declareIconButton(hitForwardRowRemoveList.At(int(forward.ID)), iconTrash, messages.ForwardRemove, false, iconButtonQuiet).Size(24, 24)
 		})
-		ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
 }
@@ -210,7 +210,7 @@ func (state *State) paintForwardsWorkspace(canvas *gfx.Canvas) {
 
 // declareForwardDialog declares the forward editor as a dialog of the workbench
 // page.
-func (state *State) declareForwardDialog(c ui.C) {
+func (state *State) declareForwardDialog() {
 	messages := state.messages
 	dialogTitle := messages.ForwardDialogTitle
 	submitLabel := messages.ForwardCreate
@@ -221,38 +221,38 @@ func (state *State) declareForwardDialog(c ui.C) {
 	// Four rows of fields, the shell-relay box for a forward that dials through
 	// the server with its relay command when it is on, and the two boxes under
 	// them.
-	bodyHeight := withError(4*dialogRowHeight(c.Theme())+2*dialogCheckRowHeight, state.forwardDialogError)
+	bodyHeight := withError(4*dialogRowHeight(ui.PageTheme())+2*dialogCheckRowHeight, state.forwardDialogError)
 	if modeUsesServerDestination(state.forwardEditor.mode) {
 		bodyHeight += dialogCheckRowHeight
 		if state.forwardEditor.viaShell {
-			bodyHeight += dialogRowHeight(c.Theme())
+			bodyHeight += dialogRowHeight(ui.PageTheme())
 		}
 	}
 	if state.forwardEditor.bindExposed() {
 		bodyHeight += 38
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 560, messages.ForwardDialogDescription, bodyHeight)
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, messages.ForwardDialogDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: dialogTitle, Description: messages.ForwardDialogDescription,
 		Width: 560, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitForwardDialogClose, InitialFocusID: hitForwardDialogLabel,
 	})
-	dialog.Body(func() { state.declareForwardDialogBody(c) })
+	dialog.Body(func() { state.declareForwardDialogBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickForwardDialog(hitForwardDialogCancel) })
+		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickForwardDialog(hitForwardDialogCancel) })
 		}
-		if dialogButton(c, submitLabel, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickForwardDialog(hitForwardDialogSubmit) })
+		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+			ui.After(func() { state.clickForwardDialog(hitForwardDialogSubmit) })
 		}
 	})
 }
 
 // declareForwardDialogBody lays out the forward editor: four rows of fields, the
 // resume box and the error line, and paints the fields into their slots.
-func (state *State) declareForwardDialogBody(c ui.C) {
+func (state *State) declareForwardDialogBody() {
 	editor, messages := &state.forwardEditor, state.messages
 	mode := editor.mode
 	b := &editor.dialogBody
@@ -261,13 +261,13 @@ func (state *State) declareForwardDialogBody(c ui.C) {
 	if mode == portforward.ModeHTTPConnect {
 		hint = messages.ForwardHTTPConnectHint
 	}
-	rowHeight := dialogRowHeight(c.Theme())
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	rowHeight := dialogRowHeight(ui.PageTheme())
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
-		state.declareForwardDialogField(c, hitForwardDialogLabel, forwardFieldLabel, messages.ForwardFieldName, "").FillWidth()
-		ui.FormField(c, &editor.hostRow, messages.ForwardFieldHost).Height(rowHeight).Children(func() {
+		state.declareForwardDialogField(hitForwardDialogLabel, forwardFieldLabel, messages.ForwardFieldName, "").FillWidth()
+		ui.FormField(&editor.hostRow, messages.ForwardFieldHost).Height(rowHeight).Children(func() {
 			choices := state.forwardHostChoices()
-			ui.Combobox(c, &editor.hostChoice, choices, state.hostPickerName, messages.ForwardFieldHost).
+			ui.Combobox(&editor.hostChoice, choices, state.hostPickerName, messages.ForwardFieldHost).
 				Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 				Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).FillWidth()
 		})
@@ -275,44 +275,44 @@ func (state *State) declareForwardDialogBody(c ui.C) {
 			state.applyForwardHostChoice(editor.hostChoice)
 			editor.hostChoice = editor.hostID
 		}
-		ui.Column(c).Height(rowHeight).Children(func() { state.declareForwardMode(c) })
-		ui.Row(c).Height(rowHeight).Children(func() {
+		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
+		ui.Row().Height(rowHeight).Children(func() {
 			portTitle := messages.ForwardFieldLocalPort
 			if mode == portforward.ModeRemote {
 				portTitle = messages.ForwardFieldRemotePort
 			}
-			state.declareForwardDialogField(c, hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
-			ui.Spacer(c).Grow(3)
-			state.declareForwardDialogField(c, hitForwardDialogLocalPort, forwardFieldLocalPort, portTitle, "").Grow(20)
-			ui.Spacer(c).Grow(4)
+			state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
+			ui.Spacer().Grow(3)
+			state.declareForwardDialogField(hitForwardDialogLocalPort, forwardFieldLocalPort, portTitle, "").Grow(20)
+			ui.Spacer().Grow(4)
 			if !modeUsesClientDestination(mode) {
 				placeholder := messages.ForwardDestinationPlaceholder
 				if mode == portforward.ModeRemote {
 					placeholder = messages.ForwardLocalDestinationHint
 				}
-				state.declareForwardDialogField(c, hitForwardDialogDestination, forwardFieldDestinationHost, messages.ForwardFieldDestination, placeholder).Grow(44)
-				ui.Spacer(c).Grow(4)
-				state.declareForwardDialogField(c, hitForwardDialogDestinationPort, forwardFieldDestinationPort, messages.ForwardFieldDestinationPort, "").Grow(24)
+				state.declareForwardDialogField(hitForwardDialogDestination, forwardFieldDestinationHost, messages.ForwardFieldDestination, placeholder).Grow(44)
+				ui.Spacer().Grow(4)
+				state.declareForwardDialogField(hitForwardDialogDestinationPort, forwardFieldDestinationPort, messages.ForwardFieldDestinationPort, "").Grow(24)
 			} else {
-				ui.Column(c).Grow(72).Basis(0).PadSides(22, 0, 0, 0).Children(func() {
-					ui.Text(c, hint).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+				ui.Column().Grow(72).Basis(0).PadSides(22, 0, 0, 0).Children(func() {
+					ui.Text(hint).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 				})
 			}
 		})
 		if editor.bindExposed() {
-			ui.Wrap(c, messages.ForwardBindWarning).Height(38).FontSize(c.Theme().Metrics.FontSizeS).
+			ui.Wrap(messages.ForwardBindWarning).Height(38).FontSize(ui.PageTheme().Metrics.FontSizeS).
 				Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
 		}
 		if modeUsesServerDestination(mode) {
-			_, b.viaShellHelp = state.declareDialogCheckHelp(c, hitForwardDialogViaShell, messages.ForwardFieldViaShell, state.forwardEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
+			_, b.viaShellHelp = state.declareDialogCheckHelp(hitForwardDialogViaShell, messages.ForwardFieldViaShell, state.forwardEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
 			if editor.viaShell {
-				state.declareForwardDialogField(c, hitForwardDialogRelay, forwardFieldRelay, messages.ForwardFieldRelay, messages.ForwardRelayPlaceholder).FillWidth()
+				state.declareForwardDialogField(hitForwardDialogRelay, forwardFieldRelay, messages.ForwardFieldRelay, messages.ForwardRelayPlaceholder).FillWidth()
 			}
 		}
-		_, b.autoStartHelp = state.declareDialogCheckHelp(c, hitForwardDialogAutoStart, messages.ForwardFieldAutoStart, state.forwardEditor.autoStart, dialogCheckGapAbove, dialogCheckGapBelow)
-		_, b.resumeHelp = state.declareDialogCheckHelp(c, hitForwardDialogResume, messages.ForwardFieldResume, state.forwardEditor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
+		_, b.autoStartHelp = state.declareDialogCheckHelp(hitForwardDialogAutoStart, messages.ForwardFieldAutoStart, state.forwardEditor.autoStart, dialogCheckGapAbove, dialogCheckGapBelow)
+		_, b.resumeHelp = state.declareDialogCheckHelp(hitForwardDialogResume, messages.ForwardFieldResume, state.forwardEditor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
 		if state.forwardDialogError != "" {
-			ui.Text(c, state.forwardDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
+			ui.Text(state.forwardDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
 		}
 	})
 	column.DrawOver(func(d *ui.DrawContext) { state.paintForwardDialogFields(d.Canvas, mode) })
@@ -350,11 +350,11 @@ func (state *State) forwardModeLabel(mode portforward.Mode) string {
 
 // declareForwardMode declares the forward type switch in the dialog body. It is
 // a page Choice, so its arrows move between the options.
-func (state *State) declareForwardMode(c ui.C) {
-	metrics := c.Theme().Metrics
+func (state *State) declareForwardMode() {
+	metrics := ui.PageTheme().Metrics
 	gap := metrics.GapItem / 2
-	ui.Text(c, state.messages.ForwardFieldType).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(metrics.FontSizeM + 4).Ellipsis()
-	choice := ui.Choice(c, &state.forwardEditor.mode, forwardModeChoices[:], state.forwardModeLabel).Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
+	ui.Text(state.messages.ForwardFieldType).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(metrics.FontSizeM + 4).Ellipsis()
+	choice := ui.Choice(&state.forwardEditor.mode, forwardModeChoices[:], state.forwardModeLabel).Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
 	// Any press on the switch clears a validation error, including a press on the
 	// mode that is already chosen.
 	if _, clicked := choice.ChosenIndex(); clicked {
@@ -364,7 +364,7 @@ func (state *State) declareForwardMode(c ui.C) {
 
 // declareForwardDialogField declares one of the editor's text fields: a labelled row around a page text
 // bound to the field's editor. The caller sizes the row.
-func (state *State) declareForwardDialogField(c ui.C, id gfx.ID, field forwardField, title, placeholder string) ui.Box {
+func (state *State) declareForwardDialogField(id gfx.ID, field forwardField, title, placeholder string) ui.Box {
 	editor := &state.forwardEditor
 	if !editor.bound {
 		for index := range editor.texts {
@@ -372,7 +372,7 @@ func (state *State) declareForwardDialogField(c ui.C, id gfx.ID, field forwardFi
 		}
 		editor.bound = true
 	}
-	return ui.FormField(c, &editor.rows[field], title).Height(dialogRowHeight(c.Theme())).Children(func() {
-		ui.TextField(c, &editor.texts[field], title, placeholder, ui.WithID(id))
+	return ui.FormField(&editor.rows[field], title).Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+		ui.TextField(&editor.texts[field], title, placeholder, ui.WithID(id))
 	})
 }

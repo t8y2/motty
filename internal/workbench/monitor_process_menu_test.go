@@ -581,7 +581,6 @@ func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
 		t.Fatalf("the assistant conversation does not scroll in this fixture: %+v", scroll)
 	}
 	scroll.ScrollTo(scroll.Max() / 2)
-	offset := scroll.Offset
 
 	if err := view.RightClickLabel("button:nginx"); err != nil {
 		t.Fatal(err)
@@ -602,6 +601,14 @@ func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
 	}
 
 	// A wheel over the conversation behind the dialog is consumed without moving it.
+	// Take the offset only now: the frames above can measure rows the list had
+	// estimated (after the message navigation lane narrowed it), and the list then
+	// moves the offset to keep the row being read in place.
+	scroll, _ = state.aiActiveScroll()
+	if scroll == nil {
+		t.Fatal("the assistant conversation lost its scroll state")
+	}
+	offset := scroll.Offset
 	list := state.ai.panel.list
 	if list.Width <= 0 || list.Height <= 0 {
 		t.Fatalf("the assistant conversation has no painted rect: %+v", list)

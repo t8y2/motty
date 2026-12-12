@@ -172,6 +172,44 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 	return true
 }
 
+// toggleTerminalGutterNumbers shows or hides the line numbers in the strip,
+// leaving the timestamps as they were.
+func (state *State) toggleTerminalGutterNumbers() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterTime
+	case state.terminalGutter.numbers():
+		gutter = gutterOff
+	case state.terminalGutter.times():
+		gutter = gutterBoth
+	default:
+		gutter = gutterNumbers
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
+// toggleTerminalGutterTime shows or hides the timestamps in the strip, leaving
+// the line numbers as they were.
+func (state *State) toggleTerminalGutterTime() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterNumbers
+	case state.terminalGutter.times():
+		gutter = gutterOff
+	case state.terminalGutter.numbers():
+		gutter = gutterBoth
+	default:
+		gutter = gutterTime
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
 // applyTerminalGutter applies the strip the page's choice already wrote to the
 // terminals that are open and refits them to its width.
 func (state *State) applyTerminalGutter() {
@@ -214,11 +252,21 @@ func gutterStyles(size float32, face gfx.MonoFace, pal *palette) (number, writte
 	return number, written
 }
 
-// rowHasGutterContent reports whether row has been written or wrapped so
-// cursor-up progress redraws keep numbering lines below the active cursor
-// without revealing untouched blank rows at the bottom of the grid.
+// rowHasGutterContent reports whether row still holds visible content or wraps
+// onto the next row, so cursor-up progress redraws keep numbering lines below
+// the active cursor without revealing untouched or erased blank rows at the
+// bottom of the grid.
 func rowHasGutterContent(line term.Row) bool {
-	return line.Used > 0 || line.Written != 0 || line.Wrapped || len(line.Marks) > 0
+	if line.Wrapped || len(line.Marks) > 0 {
+		return true
+	}
+	limit := min(line.Used, len(line.Cells))
+	for _, cell := range line.Cells[:limit] {
+		if (cell.R != 0 && cell.R != ' ') || cell.BG != 0 || cell.Attr&(term.Underline|term.Inverse|term.Strike) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // paintGutter draws the strip for row. entry is the row's cache entry. The

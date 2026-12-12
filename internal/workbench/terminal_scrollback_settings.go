@@ -15,9 +15,9 @@ const (
 func (state *State) paintScrollbackSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription, scrollbackStepperWidth, func() {
-		ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 			page.button(hitSettingsScrollbackMinus, "−", aiButtonOutline, state.terminalScrollback <= minTerminalScrollback)
-			state.declareScrollbackField(page.c)
+			state.declareScrollbackField()
 			page.button(hitSettingsScrollbackPlus, "+", aiButtonOutline, state.terminalScrollback >= maxTerminalScrollback)
 		})
 	})
@@ -47,6 +47,6 @@ func (state *State) stepTerminalScrollback(delta int) bool {
 
 // declareScrollbackField paints the count between the − and + buttons, showing
 // the stored value unless an edit is open.
-func (state *State) declareScrollbackField(c ui.C) ui.Box {
-	return state.scrollbackEdit.declare(c, hitSettingsScrollbackValue, state.messages.SettingsTerminalScrollback, scrollbackValueWidth, state.terminalScrollback, 6)
+func (state *State) declareScrollbackField() ui.Box {
+	return state.scrollbackEdit.declare(hitSettingsScrollbackValue, state.messages.SettingsTerminalScrollback, scrollbackValueWidth, state.terminalScrollback, 6)
 }

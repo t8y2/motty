@@ -6,7 +6,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 // hostMenuHits is the place of the controls this file paints.
@@ -91,7 +90,7 @@ func (state *State) hostRowEvents(canvas *gfx.Canvas, id gfx.ID, host Host) {
 }
 
 // declareHostMenu declares the host's menu while it is open.
-func (state *State) declareHostMenu(c ui.C) {
+func (state *State) declareHostMenu() {
 	if !state.hostMenu.open {
 		return
 	}
@@ -100,7 +99,7 @@ func (state *State) declareHostMenu(c ui.C) {
 			state.hostMenu.open = false
 			return
 		}
-		state.declareHostsPanelActions(c)
+		state.declareHostsPanelActions()
 		return
 	}
 	host, ok := state.hostByID(state.hostMenu.host)
@@ -115,7 +114,7 @@ func (state *State) declareHostMenu(c ui.C) {
 	live, busy := state.rdpHostMenuSessions(host)
 	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several || busy})
 	if host.Protocol == protocolRDP {
-		state.addRDPDisconnectRow(c, &rows, live, several)
+		state.addRDPDisconnectRow(&rows, live, several)
 	}
 	if host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
@@ -145,7 +144,7 @@ func (state *State) declareHostMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge), Disabled: !dashboardHostEligible(host)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
+	state.declareRowsMenu(&state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
 
 // chooseHostMenu runs a choice of the menu, which closed with it.
