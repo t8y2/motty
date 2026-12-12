@@ -397,6 +397,7 @@ func (state *State) terminalFindKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		if event.Repeat {
 			return gfx.EventResult{Handled: true}, true
 		}
+		state.recordFindHistory(session.term.find.editor.String())
 		delta := 1
 		if event.Modifiers&gfx.ModifierShift != 0 {
 			delta = -1
@@ -438,8 +439,10 @@ func (state *State) clickTerminalFind(id gfx.ID) bool {
 	case hitTerminalFindHistory:
 		state.findHistoryOpen = true
 	case hitTerminalFindPrevious:
+		state.recordFindHistory(session.term.find.editor.String())
 		session.term.find.move(session.term.screen, state.messages, -1)
 	case hitTerminalFindNext:
+		state.recordFindHistory(session.term.find.editor.String())
 		session.term.find.move(session.term.screen, state.messages, 1)
 	case hitTerminalFindClose:
 		state.closeTerminalFind(session)
