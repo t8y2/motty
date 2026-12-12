@@ -141,6 +141,9 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category == settingsFiles {
 		state.refreshEditors()
 	}
+	if category == settingsGeneral {
+		state.jmsHandlerQueried = false
+	}
 	if state.settingsCategory == category {
 		return false
 	}

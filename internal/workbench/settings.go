@@ -502,6 +502,9 @@ func (state *State) openSettings() {
 	// the page (scroll offsets, drawer, and visit state). Only opening settings
 	// anew starts back at the top.
 	reopen := !state.settingsTab
+	if reopen || state.settingsCategory == settingsGeneral {
+		state.jmsHandlerQueried = false
+	}
 	state.settingsTab = true
 	state.setActiveSection(sectionSettings)
 	state.settings.pageMotion, state.settings.navMotion = gfx.Motion{}, gfx.Motion{}
@@ -729,6 +732,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsJMSHandlerToggle:
 		changed = state.toggleJMSHandler()
+	case hitSettingsJMSHandlerOpenSettings:
+		state.openJMSHandlerSystemSettings()
+		return true
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:

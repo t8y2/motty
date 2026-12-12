@@ -801,6 +801,11 @@ type ToolsMessages struct {
 	GeneralJMSHandlerNone           string
 	GeneralJMSHandlerUnknown        string
 	GeneralJMSHandlerErrorFmt       string // error
+	GeneralJMSHandlerSystemTitle    string
+	GeneralJMSHandlerOpenSettings   string
+	GeneralJMSHandlerBlockedByFmt   string // current handler
+	GeneralJMSHandlerBlocked        string
+	GeneralJMSHandlerReleaseBlocked string
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name

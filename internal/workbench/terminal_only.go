@@ -161,6 +161,7 @@ func (state *State) openTerminalOnlyHome() {
 // terminal, as a terminal application's reopened window does, instead of
 // showing nothing.
 func (state *State) WindowShown() {
+	state.jmsHandlerQueried = false
 	state.openTerminalOnlyHome()
 }
 
