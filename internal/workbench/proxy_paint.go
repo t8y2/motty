@@ -131,23 +131,19 @@ func (state *State) declareProxiesWorkspace() {
 		if len(state.proxies) == 0 {
 			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, messages.ProxyEmptySub, messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
 		} else {
-			// 中枢切换分段控制器 Tab 栏（Segmented Control 质感）
+			// 中枢切换：可换行的 chip/badge 行，视觉沿用主机分组筛选的 chip，
+			// 窗口不够宽时自动换行，避免把靠后的中枢挤出右缘。
 			hubs := state.bastionHubs
 			if len(hubs) > 0 {
-				// A Flow, not a fixed one-row strip: the hub tabs wrap onto more
-				// lines when the window is too narrow to show them all, so none
-				// of them is cut off past the edge.
-				ui.Flow().PadSides(4, 4, 4, 4).Gap(4).LineGap(4).MarginSides(0, 0, 10, 0).Items(ui.Center).
-					Background(pal.surfaceSoft).Radius(radius.control).Children(func() {
+				ui.Flow().Gap(6).LineGap(6).MarginSides(0, 0, 10, 0).Items(ui.Center).Children(func() {
 					// 全部路由
 					allSelected := state.selectedBastionJumpID == 0
-					allLabel := messages.HostFilterAll
-					state.declareSegmentedHubTab(hitProxyHubTabList.At(0), allLabel, state.bastionAllCountText, allSelected, false, 0)
+					state.declareProxyHubChip(hitProxyHubTabList.At(0), messages.HostFilterAll, state.bastionAllCountText, allSelected, false, 0)
 
 					for idx := range hubs {
 						hub := &hubs[idx]
 						isSelected := state.selectedBastionJumpID == hub.JumpHost.ID
-						state.declareSegmentedHubTab(hitProxyHubTabList.At(idx+1), hub.JumpHost.Label, hub.CountLabel, isSelected, true, hub.Active)
+						state.declareProxyHubChip(hitProxyHubTabList.At(idx+1), hub.JumpHost.Label, hub.CountLabel, isSelected, true, hub.Active)
 					}
 				})
 			}
@@ -194,7 +190,7 @@ func (state *State) declareProxiesWorkspace() {
 			// 50 footer.
 			listHeight := bounds.Height - 141 - 52
 			if len(hubs) > 0 {
-				listHeight -= state.proxyHubTabStripHeight(canvas, bounds.Width-44, hubs)
+				listHeight -= state.proxyHubChipStripHeight(canvas, bounds.Width-36, hubs)
 			}
 			overflow := float32(count)*52 > listHeight
 			theme := state.Theme()
@@ -242,22 +238,25 @@ func (state *State) declareProxiesWorkspace() {
 	body.Clip().DrawOver(view.draw)
 }
 
-func (state *State) declareSegmentedHubTab(id gfx.ID, label, countLabel string, selected bool, isHub bool, active int) ui.Box {
+// declareProxyHubChip declares one hub filter chip: a pill carrying the hub's
+// health dot, its label and its route count, filled while it is the choice. The
+// chips wrap onto more lines, so every hub stays reachable in a narrow window.
+func (state *State) declareProxyHubChip(id gfx.ID, label, countLabel string, selected bool, isHub bool, active int) ui.Box {
 	pal := state.pal
 	foreground := pal.muted
 	var fill gfx.Color
 	if selected {
 		fill, foreground = pal.surfaceHot, pal.text
 	}
-	tabBox := ui.ButtonBase(label).Height(32).Radius(radius.control-2).Shrink(0).PadSides(0, 12, 0, 12).Gap(6).Items(ui.Center).
+	chip := ui.ButtonBase(label).Radius(999).Height(hostHeaderRowHeight).Shrink(0).PadSides(0, 12, 0, 12).Gap(6).Items(ui.Center).
 		Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected}).
 		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !selected {
-		tabBox = tabBox.Hover(ui.Look{}.Background(pal.surface.WithAlpha(0.5))).
+		chip = chip.Hover(ui.Look{}.Background(pal.surfaceSoft)).
 			Pressed(ui.Look{}.Background(pal.surfaceHot))
 	}
-	tabBox.Children(func() {
+	chip.Children(func() {
 		// 跳板机健康状态微圆点
 		if isHub {
 			dotColor := pal.accent
@@ -274,21 +273,18 @@ func (state *State) declareSegmentedHubTab(id gfx.ID, label, countLabel string, 
 			ui.Text(countLabel).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
 	})
-	return tabBox
+	return chip
 }
 
-// proxyHubTabStripHeight is the vertical room the hub tab strip takes once its
-// tabs wrap: the strip's padding, the lines they break into and the gap between
-// them, plus the margin under the strip. The lines are counted the way ui.Flow
-// breaks them, each tab's measured width placed left to right and wrapped when
-// the next would pass the width the strip has. A one-line strip keeps the 50 it
-// always took, so the list above it is unchanged until the tabs actually wrap.
-func (state *State) proxyHubTabStripHeight(canvas *gfx.Canvas, avail float32, hubs []bastionHub) float32 {
+// proxyHubChipStripHeight is the vertical room the wrapping hub chip row takes:
+// its lines and the gap between them, plus the margin under the row. The lines
+// are counted the way ui.Flow breaks them, each chip's measured width placed
+// left to right and wrapped when the next would pass the width the row has.
+func (state *State) proxyHubChipStripHeight(canvas *gfx.Canvas, avail float32, hubs []bastionHub) float32 {
 	const (
-		tabHeight = float32(32)
-		padY      = float32(4)
-		gap       = float32(4)
-		bottom    = float32(10)
+		chipHeight = float32(hostHeaderRowHeight)
+		gap        = float32(6)
+		bottom     = float32(10)
 	)
 	lines, used := 1, float32(0)
 	place := func(width float32) {
@@ -301,16 +297,16 @@ func (state *State) proxyHubTabStripHeight(canvas *gfx.Canvas, avail float32, hu
 		}
 		used += width
 	}
-	place(state.proxyHubTabWidth(canvas, state.messages.HostFilterAll, state.bastionAllCountText, false))
+	place(state.proxyHubChipWidth(canvas, state.messages.HostFilterAll, state.bastionAllCountText, false))
 	for index := range hubs {
-		place(state.proxyHubTabWidth(canvas, hubs[index].JumpHost.Label, hubs[index].CountLabel, true))
+		place(state.proxyHubChipWidth(canvas, hubs[index].JumpHost.Label, hubs[index].CountLabel, true))
 	}
-	return 2*padY + float32(lines)*tabHeight + float32(lines-1)*gap + bottom
+	return float32(lines)*chipHeight + float32(lines-1)*gap + bottom
 }
 
-// proxyHubTabWidth is the width a hub tab's button measures to: its own padding,
-// the health dot and the gaps around the label, and the count pill.
-func (state *State) proxyHubTabWidth(canvas *gfx.Canvas, label, count string, isHub bool) float32 {
+// proxyHubChipWidth is the width a hub chip measures to: its own padding, the
+// health dot and the gaps around the label, and the count pill.
+func (state *State) proxyHubChipWidth(canvas *gfx.Canvas, label, count string, isHub bool) float32 {
 	const (
 		pad     = float32(12)
 		gap     = float32(6)
