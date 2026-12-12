@@ -63,6 +63,31 @@ func tabOrientationFromString(value string) tabOrientation {
 	return tabsHorizontal
 }
 
+// horizontalTabWidthMode is how horizontal tabs share the strip. Adaptive, the
+// default, sizes each tab to its own title up to the configured maximum, so a
+// long name is not cut at a fixed width. Uniform gives every tab the same width,
+// as Chrome and Windows Terminal do.
+type horizontalTabWidthMode uint8
+
+const (
+	tabWidthAdaptive horizontalTabWidthMode = iota
+	tabWidthUniform
+)
+
+func (mode horizontalTabWidthMode) String() string {
+	if mode == tabWidthUniform {
+		return "uniform"
+	}
+	return "adaptive"
+}
+
+func horizontalTabWidthModeFromString(value string) horizontalTabWidthMode {
+	if value == "uniform" {
+		return tabWidthUniform
+	}
+	return tabWidthAdaptive
+}
+
 const (
 	horizontalTabWidthDefault = 240
 	horizontalTabWidthMin     = 100
@@ -89,6 +114,21 @@ func (state *State) setHorizontalTabWidth(value int) bool {
 	state.horizontalTabWidth = value
 	state.chrome.geometry.valid = false
 	return true
+}
+
+func (state *State) setHorizontalTabWidthMode(mode horizontalTabWidthMode) bool {
+	if state.horizontalTabWidthMode == mode {
+		return false
+	}
+	state.horizontalTabWidthMode = mode
+	state.applyHorizontalTabWidthMode()
+	return true
+}
+
+// applyHorizontalTabWidthMode drops the laid-out bar so the next paint sizes the
+// tabs the way the page's choice already wrote.
+func (state *State) applyHorizontalTabWidthMode() {
+	state.chrome.geometry.valid = false
 }
 
 type verticalTabs struct {
