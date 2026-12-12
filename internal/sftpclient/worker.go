@@ -1746,7 +1746,7 @@ func (worker *Worker) expireTransferRates() {
 
 func (record *transferRecord) clearStalledRate() {
 	record.snapshot.BytesPerSecond, record.rate = 0, 0
-	record.rateAt, record.lastTrafficAt = time.Time{}, time.Time{}
+	record.rateAt = record.lastTrafficAt
 	record.rateBytes = record.snapshot.BytesDone
 }
 
@@ -1758,14 +1758,15 @@ func (worker *Worker) setProgress(id uint64, files int, bytes, resumed int64) {
 		previousBytes := record.snapshot.BytesDone
 		changed := fileChanged || previousBytes != bytes || record.snapshot.Resumed != resumed
 		now := worker.clock()
-		if !record.lastTrafficAt.IsZero() && now.Sub(record.lastTrafficAt) >= rateIdleTimeout {
+		stalled := !record.lastTrafficAt.IsZero() && now.Sub(record.lastTrafficAt) >= rateIdleTimeout
+		if stalled {
 			notify = record.snapshot.BytesPerSecond != 0
 			record.clearStalledRate()
 		}
 		record.snapshot.FilesDone = files
 		record.snapshot.BytesDone = bytes
 		record.snapshot.Resumed = resumed
-		if bytes < record.rateBytes {
+		if bytes < previousBytes {
 			record.rateAt, record.rateBytes, record.rate = now, bytes, 0
 			record.lastTrafficAt = time.Time{}
 			record.snapshot.BytesPerSecond = 0
@@ -1785,6 +1786,9 @@ func (worker *Worker) setProgress(id uint64, files int, bytes, resumed int64) {
 				}
 				record.rateAt, record.rateBytes = now, bytes
 				record.snapshot.BytesPerSecond = int64(max(record.rate, 0))
+				if stalled {
+					record.rate = 0
+				}
 			}
 		}
 		if record.snapshot.BytesPerSecond > 0 && worker.rateTimer == nil && !worker.closedLocked() {

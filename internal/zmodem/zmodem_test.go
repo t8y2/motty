@@ -541,6 +541,26 @@ func FuzzSenderAcrossReads(f *testing.F) {
 	})
 }
 
+func TestSenderProgressReportsRewindAcrossSplitInput(t *testing.T) {
+	payload := make([]byte, 20000)
+	sender := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	sender.TakeOutput(nil)
+	before := sender.Progress()
+
+	for _, b := range appendHexHeader(nil, zRPOS, positionBytes(1024)) {
+		sender.Feed([]byte{b})
+	}
+	after := sender.Progress()
+	if after.Done <= before.Done || after.Rewinds == before.Rewinds {
+		t.Fatalf("rewind followed by resend: before=%+v after=%+v", before, after)
+	}
+}
+
 // fileHeaderCount counts ZFILE headers, the frame that offers one file.
 func fileHeaderCount(data []byte) int {
 	return bytes.Count(data, []byte{'*', 0x18, 'A', zFILE}) + bytes.Count(data, []byte{'*', 0x18, 'C', zFILE})

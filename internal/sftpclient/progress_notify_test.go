@@ -149,3 +149,43 @@ func TestTransferRateExpiryKeepsAnotherActiveRate(t *testing.T) {
 		}
 	})
 }
+
+func TestTransferRateRecoversForSporadicChunks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := NewWorker(nil, nil)
+		defer worker.Close()
+		worker.mu.Lock()
+		worker.transfers = []transferRecord{{snapshot: TransferSnapshot{ID: 1, State: TransferRunning}, rateAt: time.Now()}}
+		worker.mu.Unlock()
+
+		for bytes := int64(4096); bytes <= 3*4096; bytes += 4096 {
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			if bytes > 4096 && worker.Transfers(nil)[0].BytesPerSecond != 0 {
+				t.Fatal("stalled transfer retained its previous rate")
+			}
+			worker.setProgress(1, 0, bytes, 0)
+			if got := worker.Transfers(nil)[0].BytesPerSecond; got <= 0 {
+				t.Fatalf("arriving chunk at %d bytes left speed at %d", bytes, got)
+			}
+		}
+	})
+}
+
+func TestTransferRateResetsOnRewindBetweenSamples(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := NewWorker(nil, nil)
+		defer worker.Close()
+		worker.mu.Lock()
+		worker.transfers = []transferRecord{{snapshot: TransferSnapshot{ID: 1, State: TransferRunning}, rateAt: time.Now()}}
+		worker.mu.Unlock()
+
+		time.Sleep(rateWindow)
+		worker.setProgress(1, 0, 1024, 0)
+		worker.setProgress(1, 0, 2048, 0)
+		worker.setProgress(1, 0, 1536, 0)
+		if got := worker.Transfers(nil)[0].BytesPerSecond; got != 0 {
+			t.Fatalf("rewound transfer retained speed %d", got)
+		}
+	})
+}

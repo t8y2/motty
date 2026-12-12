@@ -13,14 +13,15 @@ type terminalTransferRate struct {
 	name     string
 	files    int
 	done     int64
+	rewinds  uint64
 	at       time.Duration
 	rate     float64
 	measured bool
 }
 
 func (r *terminalTransferRate) sample(now time.Duration, p zmodem.Progress) (bytesPerSecond int64, measured bool) {
-	if p.Name == "" || p.Name != r.name || p.Files != r.files || p.Done < r.done || now < r.at {
-		*r = terminalTransferRate{name: p.Name, files: p.Files, done: p.Done, at: now}
+	if p.Name == "" || p.Name != r.name || p.Files != r.files || p.Done < r.done || p.Rewinds != r.rewinds || now < r.at {
+		*r = terminalTransferRate{name: p.Name, files: p.Files, done: p.Done, rewinds: p.Rewinds, at: now}
 		return 0, false
 	}
 	if elapsed := now - r.at; elapsed >= time.Second {

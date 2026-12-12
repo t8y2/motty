@@ -52,6 +52,24 @@ func TestTerminalTransferCardShowsLiveSpeed(t *testing.T) {
 	}
 }
 
+func TestTerminalTransferRateResetsAfterCoalescedRewind(t *testing.T) {
+	var rate terminalTransferRate
+	progress := zmodem.Progress{Name: "file.zip"}
+	rate.sample(0, progress)
+	progress.Done = 1024
+	if _, ok := rate.sample(time.Second, progress); !ok {
+		t.Fatal("initial transfer speed was not measured")
+	}
+	progress.Done, progress.Rewinds = 2048, 1
+	if _, ok := rate.sample(1500*time.Millisecond, progress); ok {
+		t.Fatal("a coalesced rewind retained the previous speed")
+	}
+	progress.Done = 3072
+	if bytes, ok := rate.sample(2500*time.Millisecond, progress); !ok || bytes <= 0 {
+		t.Fatalf("transfer did not resume measuring: rate=%d measured=%v", bytes, ok)
+	}
+}
+
 func TestTransferCenterCompactCardShowsOnlyActiveCopySpeed(t *testing.T) {
 	state := transferPreviewState(t)
 	state.activeSection = sectionTerminal
