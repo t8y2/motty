@@ -364,7 +364,10 @@ pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
 colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), the committed text of an input method and
+`internal/desktop/rdp/scancode.go`), a character with no key there (a letter of
+another alphabet) as a Unicode event carrying the character as it was typed,
+since the remote applies none of its modifiers to a Unicode event, the committed
+text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
 events, such as a terminal in xrdp, shows only some of them; while the desktop is
 focused the host's input method is disabled — `TextInput.DisableIME` — so the keys

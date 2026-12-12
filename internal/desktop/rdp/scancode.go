@@ -88,3 +88,34 @@ func runeCode(r rune) (scancode, bool) {
 	code, ok := runeCodes[r]
 	return code, ok
 }
+
+// keyRoute is how one key event reaches the remote: the scancode of a key, or
+// the character of a Unicode event, and whether Left Shift is held around a
+// scancode for the character the key types.
+type keyRoute struct {
+	unicode bool
+	code    uint16
+	char    rune
+	shift   bool
+}
+
+// routeKey is what the remote is sent for a key. A character with a key on a US
+// keyboard goes as that key's scancode: the remote applies the modifiers it
+// holds itself, so the Shift a US keyboard needs for the character is added
+// when it is not down. Any other character goes as a Unicode event, which is
+// the character itself: the remote types it as it is, with none of the
+// modifiers it holds applied, Shift and Caps Lock included. So the event
+// carries the character the key types here (Typed, where the layout and the
+// lock keys changed it), and its release the same character.
+func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
+	if event.Rune == 0 {
+		return keyRoute{code: keyCode(event.Key)}
+	}
+	if code, ok := runeCode(event.Rune); ok {
+		return keyRoute{code: code.code, shift: code.shift && !shiftHeld}
+	}
+	if event.Typed != 0 {
+		event.Rune = event.Typed
+	}
+	return keyRoute{unicode: true, char: event.Rune}
+}
