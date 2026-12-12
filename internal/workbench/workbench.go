@@ -588,8 +588,8 @@ type State struct {
 	pumpOpen      bool
 	tabOptions    []components.TabOption
 	workspaceTabs []layoutcore.WorkspaceInfo
-	// workspacePaneTabLabels is the tab strip's labels, reused every frame.
-	workspacePaneTabLabels  []string
+	// Each entry is the index of the first pane of a tab in panes.
+	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
 	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
 	// the arrows move; the paint that finds it changed makes that pane active.
@@ -1365,6 +1365,7 @@ type State struct {
 	deck                            layoutcore.Deck
 	workspaceViewCacheID            layoutcore.WorkspaceID
 	workspaceViewRevision           uint64
+	workspaceViewTabbed             bool
 	workspaceViewBuilds             uint64
 	workspaceStatusPanes            [layoutcore.MaxPanes]layoutcore.Pane
 	pendingWorkspace                layoutcore.WorkspaceID
@@ -2928,9 +2929,6 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
-	}
-	if activeBefore != 0 && activeBefore != paneID {
-		_ = state.deck.ActivatePane(workspaceID, activeBefore)
 	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()

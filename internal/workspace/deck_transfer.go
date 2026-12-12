@@ -68,6 +68,9 @@ func (deck *Deck) Import(dto WorkspaceDTO, sessions map[SessionID]SessionID, ind
 	}
 	for _, pane := range dto.Panes {
 		entry := Pane{ID: paneIDs[pane.ID]}
+		if pane.TabFocused {
+			workspace.layout.rememberTabFocus(SessionID(entry.ID))
+		}
 		if pane.SessionID != 0 {
 			entry.SessionID = sessions[pane.SessionID]
 		}
