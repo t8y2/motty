@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 )
 
 // A tool window reuses the remote-tools and form presenters in an isolated
@@ -38,7 +39,6 @@ type remoteToolsWindow struct {
 	refreshDraw     func(*ui.DrawContext)
 	autoDraw        func(*ui.DrawContext)
 	footerFlow      remoteToolsButtonFlow
-	menuCtx         ui.C
 }
 
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
@@ -112,7 +112,7 @@ func (w *remoteToolsWindow) windowTitle() string {
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
+		Icon:  AppIcon(), Width: 1240, Height: 800, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
@@ -131,7 +131,7 @@ func (w *remoteToolsWindow) config() app.Config {
 	base.WindowBorderColor = func() app.Color {
 		return app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1}
 	}
-	config := ui.Configure(w.windowPage(), base)
+	config := desktop.Configure(w.windowPage(), base)
 	// The page's Config paints the page; the window's paint keeps the presenters
 	// in step with its owner before the page is declared.
 	config.Paint = w.paint
@@ -255,7 +255,14 @@ func (state *State) remoteToolsContext() context.Context {
 
 func (state *State) postRemoteToolsUpdate(update func(*State)) {
 	if w := state.remoteWindow; w != nil {
-		w.window.Post(func() {
+		// The window's updates go through the application's delivery, as the
+		// rest of the window-thread work does. The window's own state has no
+		// options of its own: the delivery is its owner's.
+		post := w.owner.options.Post
+		if post == nil {
+			return
+		}
+		post(func() {
 			if w.closed {
 				return
 			}

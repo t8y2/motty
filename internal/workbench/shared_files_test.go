@@ -20,7 +20,7 @@ func TestDocumentWindowReadsThroughOneSharedSubsystem(t *testing.T) {
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, fake, remote := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		remote.files["/home/test/other.txt"] = []byte("other\n")
 		remote.entries["/home/test"] = append(remote.entries["/home/test"],
 			workbenchFileInfo{name: "other.txt", size: 6, mode: 0o644, when: time.Unix(1_700_000_300, 0)})

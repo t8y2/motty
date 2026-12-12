@@ -4,25 +4,25 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 )
 
 // UTF-8 interface names and metadata can exceed the Linux line budget on
 // high-core-count hosts. Keep a separate bound for this single JSON record.
 const maxWindowsLineBytes = 32 << 10
 
-const windowsCommandPrefix = `cmd.exe /d /s /c "echo `
-const windowsPowerShellPipe = "|powershell.exe "
+// The compressed script travels as one base64 literal inside a PowerShell
+// command, so the monitor needs neither cmd.exe nor a stdin pipe: a host whose
+// OpenSSH default shell is cmd.exe or PowerShell runs the same command. No
+// paths, host names or credentials enter the script.
+const windowsCommandPrefix = `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "& ([scriptblock]::Create(([IO.StreamReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('`
+const windowsPowerShellPipe = `')),[IO.Compression.CompressionMode]::Decompress))).ReadToEnd()))"`
 
-// PowerShell's encoded command works with both cmd.exe and PowerShell as an
-// OpenSSH default shell. No paths, host names or credentials enter the script.
 func WindowsCommand(seconds int, selected ...Metrics) string {
 	if !validInterval(seconds) {
 		seconds = 2
@@ -44,17 +44,10 @@ func encodeWindowsScript(script string) string {
 	writer := gzip.NewWriter(&compressed)
 	_, _ = writer.Write([]byte(script))
 	_ = writer.Close()
-	// Keep the payload out of the UTF-16 wrapper so cmd.exe's 8191-byte
-	// command-line limit still leaves room for the GPU probe. Both Windows
-	// OpenSSH shells accept this cmd.exe command and its ASCII input pipe.
+	// Compressing keeps the base64 literal inside cmd.exe's 8191-byte
+	// command-line limit even with the GPU probe in the script.
 	payload := base64.StdEncoding.EncodeToString(compressed.Bytes())
-	wrapper := `$memory=[IO.MemoryStream]::new([Convert]::FromBase64String([Console]::ReadLine()));$gzip=[IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionMode]::Decompress);& ([scriptblock]::Create(([IO.StreamReader]::new($gzip)).ReadToEnd()))`
-	u := utf16.Encode([]rune(wrapper))
-	data := make([]byte, len(u)*2)
-	for i, v := range u {
-		binary.LittleEndian.PutUint16(data[i*2:], v)
-	}
-	return windowsCommandPrefix + payload + windowsPowerShellPipe + "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data) + `"`
+	return windowsCommandPrefix + payload + windowsPowerShellPipe
 }
 
 func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics) *Worker {
@@ -118,9 +111,21 @@ while ($true) {
     if ($net.Count -eq 0) { $netOK=$false }
     if (!$meta -or (([DateTime]::UtcNow-$lastMeta).TotalSeconds -ge 5)) {
         $disks=@()
+        # Read/write throughput per logical disk, keyed by its drive name ("C:"),
+        # so each capacity row carries the I/O of the volume it shows.
+        $diskIO=@{}
+        try {
+            foreach ($p in (Query 'Win32_PerfFormattedData_PerfDisk_LogicalDisk' | Select-Object -First 64)) {
+                if ($p.Name -eq '_Total' -or $null -eq $p.DiskReadBytesPersec -or $null -eq $p.DiskWriteBytesPersec) { continue }
+                $diskIO[[string]$p.Name]=@{r=[uint64]$p.DiskReadBytesPersec;w=[uint64]$p.DiskWriteBytesPersec}
+            }
+        } catch { }
         try {
             foreach ($d in (Query 'Win32_LogicalDisk' | Where-Object { $_.DriveType -eq 3 -and $_.Size -gt 0 -and $null -ne $_.FreeSpace } | Select-Object -First 32)) {
-                $disks+=@{path=([string]$d.DeviceID+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                $id=[string]$d.DeviceID
+                $entry=@{path=($id+'\');total=[uint64]$d.Size;free=[uint64]$d.FreeSpace}
+                if ($diskIO.ContainsKey($id)) { $entry['read']=[uint64]$diskIO[$id].r; $entry['write']=[uint64]$diskIO[$id].w; $entry['io']=$true }
+                $disks+=$entry
             }
         } catch { }
         if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }
@@ -171,6 +176,8 @@ func parseWindows(line []byte) (Result, error) {
 			Disks       []struct {
 				Path        string
 				Total, Free uint64
+				Read, Write uint64
+				IO          bool
 			}
 		}
 	}
@@ -206,7 +213,7 @@ func parseWindows(line []byte) (Result, error) {
 		if disk.Total == 0 || disk.Free > disk.Total {
 			continue
 		}
-		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total)})
+		d.Disks = append(d.Disks, Disk{Path: detailText(disk.Path, 2048), Used: disk.Total - disk.Free, Total: disk.Total, Available: disk.Free, Percent: 100 * float64(disk.Total-disk.Free) / float64(disk.Total), ReadBytesPerSecond: disk.Read, WriteBytesPerSecond: disk.Write, HasIO: disk.IO})
 	}
 	sort.Slice(s.Cores, func(i, j int) bool {
 		a, b := coreOrder(s.Cores[i].ID)

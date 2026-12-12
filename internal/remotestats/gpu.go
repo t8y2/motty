@@ -62,6 +62,8 @@ const (
 	gpuRocmPrefix          = "gop-gpu-rocm "
 	gpuSysfsPrefix         = "gop-gpu-sysfs "
 	gpuDarwinPrefix        = "gop-gpu-darwin "
+	gpuTegraPrefix         = "gop-gpu-tegra "
+	gpuMaliPrefix          = "gop-gpu-mali "
 )
 
 func isGPULine(line []byte) bool { return bytes.HasPrefix(line, []byte("gop-gpu-")) }
@@ -88,6 +90,12 @@ func parseGPULine(gpus []GPU, line []byte) []GPU {
 		if gpu, ok := parseSysfs(text[len(gpuSysfsPrefix):]); ok {
 			found = append(found, gpu)
 		}
+	case strings.HasPrefix(text, gpuMaliPrefix):
+		if gpu, ok := parseMaliGPU(text[len(gpuMaliPrefix):], len(gpus)); ok {
+			found = append(found, gpu)
+		}
+	case strings.HasPrefix(text, gpuTegraPrefix):
+		return mergeTegra(gpus, text[len(gpuTegraPrefix):])
 	case strings.HasPrefix(text, gpuDarwinPrefix):
 		if gpu, ok := parseDarwinGPU(text[len(gpuDarwinPrefix):]); ok {
 			found = append(found, gpu)
@@ -125,6 +133,8 @@ func gpuVendor(name string) string {
 		return "NVIDIA"
 	case strings.Contains(lower, "radeon") || strings.Contains(lower, "amd"):
 		return "AMD"
+	case strings.Contains(lower, "mali"):
+		return "Arm"
 	case strings.Contains(lower, "intel") || strings.Contains(lower, "arc"):
 		return "Intel"
 	default:
@@ -373,4 +383,124 @@ func parseSysfs(row string) (GPU, bool) {
 		MemoryTotalBytes: bytesOf(figure(fields[3]), 1),
 		TemperatureC:     temperature, PowerWatts: -1, PowerLimitWatts: -1, FanPercent: -1,
 	}, true
+}
+
+// mergeTegra reads the "load temperature power model" row the probe prints
+// for a Jetson's integrated GPU: the load in tenths of a percent, the
+// temperature in millidegrees, the GPU rail's power in milliwatts, "-" for a
+// figure the kernel does not offer, then the board's name. nvidia-smi names
+// that GPU, as "Orin (nvgpu)", but reports none of its figures, so the row
+// fills them in on that GPU; without nvidia-smi the row is the GPU.
+func mergeTegra(gpus []GPU, row string) []GPU {
+	fields := strings.SplitN(strings.TrimSpace(row), " ", 4)
+	if len(fields) < 3 {
+		return gpus
+	}
+	util, temperature, power := figure(fields[0]), figure(fields[1]), figure(fields[2])
+	if util < 0 {
+		return gpus
+	}
+	util /= 10
+	if temperature >= 0 {
+		temperature /= 1000
+	}
+	if power >= 0 {
+		power /= 1000
+	}
+	// Only the GPU nvidia-smi names as the integrated one ("Orin (nvgpu)")
+	// takes the figures. A discrete card on the same board may also report
+	// N/A, and guessing would show the integrated GPU's figures as its own.
+	nvidia, integrated := false, -1
+	for index, gpu := range gpus {
+		if gpu.Vendor != "NVIDIA" {
+			continue
+		}
+		nvidia = true
+		if strings.Contains(strings.ToLower(gpu.Name), "nvgpu") {
+			if integrated >= 0 {
+				return gpus
+			}
+			integrated = index
+		}
+	}
+	if integrated >= 0 {
+		gpu := &gpus[integrated]
+		if gpu.UtilPercent < 0 {
+			gpu.UtilPercent = percent(util)
+		}
+		if gpu.TemperatureC < 0 {
+			gpu.TemperatureC = temperature
+		}
+		if gpu.PowerWatts < 0 {
+			gpu.PowerWatts = power
+		}
+		return gpus
+	}
+	// nvidia-smi listed GPUs but none is the integrated one: which of them
+	// the row belongs to is unknown, so it is not used.
+	if nvidia || len(gpus) >= MaxGPUs {
+		return gpus
+	}
+	name := ""
+	if len(fields) == 4 {
+		name = detailText(fields[3], 128)
+	}
+	if name == "" {
+		name = "NVIDIA Tegra GPU"
+	}
+	return append(gpus, GPU{
+		Vendor: "NVIDIA", Name: name,
+		UtilPercent: percent(util), TemperatureC: temperature, PowerWatts: power,
+		PowerLimitWatts: -1, FanPercent: -1,
+	})
+}
+
+// parseMaliGPU reads the "device driver load temperature gpuinfo" row the
+// probe prints for an Arm Mali GPU, found by the driver bound to it: the
+// device's name (its address, such as fb000000.gpu), the driver, the load in
+// percent or "-" when the kernel's devfreq offers none (mainline panfrost and
+// panthor do not), the gpu-thermal zone in millidegrees or "-", then what the
+// vendor's mali driver reports in gpuinfo, such as
+// "Mali-G610 4 cores r0p0 0xA867", which the mainline drivers do not have.
+// index is the GPU's place among those already read.
+func parseMaliGPU(row string, index int) (GPU, bool) {
+	fields := strings.SplitN(strings.TrimSpace(row), " ", 5)
+	if len(fields) < 4 {
+		return GPU{}, false
+	}
+	device, driver := detailText(fields[0], 64), detailText(fields[1], 32)
+	if device == "" || driver == "" {
+		return GPU{}, false
+	}
+	if fields[2] != "-" && figure(fields[2]) < 0 {
+		return GPU{}, false
+	}
+	temperature := figure(fields[3])
+	if temperature >= 0 {
+		temperature /= 1000
+	}
+	name := ""
+	if len(fields) == 5 {
+		name = maliName(detailText(fields[4], 128))
+	}
+	if name == "" {
+		name = "Arm Mali GPU (" + driver + ")"
+	}
+	return GPU{
+		Vendor: "Arm", Index: index, Name: name,
+		UtilPercent: percent(figure(fields[2])), TemperatureC: temperature,
+		PowerWatts: -1, PowerLimitWatts: -1, FanPercent: -1,
+	}, true
+}
+
+// maliName turns the mali driver's "Mali-G610 4 cores r0p0 0xA867" into
+// "Mali-G610 (4 cores)"; text in another shape is kept as it is.
+func maliName(info string) string {
+	fields := strings.Fields(info)
+	if len(fields) >= 3 && (fields[2] == "cores" || fields[2] == "core") {
+		if _, err := strconv.Atoi(fields[1]); err == nil {
+			return fields[0] + " (" + fields[1] + " " + fields[2] + ")"
+		}
+	}
+	return info
 }

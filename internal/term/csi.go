@@ -88,6 +88,10 @@ func (t *Terminal) csiDispatch(final byte) {
 		switch final {
 		case 'c':
 			t.send(append(t.scratch[:0], "\x1b[>1;10;0c"...))
+		case 'm':
+			t.setModifyOtherKeys()
+		case 'n':
+			t.disableModifyOtherKeys()
 		case 'q':
 			t.send(append(t.scratch[:0], "\x1bP>|motty\x1b\\"...))
 		case 'u':
@@ -120,6 +124,7 @@ func (t *Terminal) csiStandard(final byte) {
 	l := t.scr.lines[t.cy]
 	switch final {
 	case '@':
+		t.pend = false
 		t.insertCells(l, t.cx, n)
 	case 'A', 'B':
 		t.moveVertical(final, n)
@@ -171,6 +176,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.rotate(t.cy, t.bot, n, true, false)
 		}
 	case 'P':
+		t.pend = false
 		t.deleteCells(l, t.cx, n)
 	case 'S':
 		t.scrollUp(n)
@@ -179,6 +185,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.scrollDown(n)
 		}
 	case 'X':
+		t.pend = false
 		t.eraseRange(l, t.cx, t.cx+n)
 	case 'b':
 		if t.lastRune != 0 {
@@ -286,6 +293,10 @@ func (t *Terminal) csiPrivate(final byte) {
 		t.eraseDisplay(t.arg(0, 0)) // DECSED: no protected cells here
 	case 'K':
 		t.eraseLine(t.arg(0, 0))
+	case 'm':
+		if t.np > 0 && t.arg(0, -1) == 4 {
+			t.answerModifyOtherKeys()
+		}
 	case 'n':
 		t.deviceStatus(true)
 	case 'u':
@@ -319,6 +330,11 @@ func (t *Terminal) setMargins() {
 }
 
 func (t *Terminal) eraseDisplay(mode int) {
+	// Erasing the screen clears a pending wrap, as xterm does; erasing only the
+	// scrollback (mode 3) leaves the cursor alone.
+	if mode <= 2 {
+		t.pend = false
+	}
 	lines := t.scr.lines
 	switch mode {
 	case 0:
@@ -371,7 +387,12 @@ func (t *Terminal) eraseLine(mode int) {
 		t.eraseRange(l, 0, t.cx+1)
 	case 2:
 		t.eraseLine2(l)
+	default:
+		return
 	}
+	// As in xterm, the next character goes in the cursor's cell, not on the
+	// next row.
+	t.pend = false
 }
 
 // insertCells shifts the cells from x right by n, blanking the gap.
@@ -526,6 +547,7 @@ func (t *Terminal) softReset() {
 	t.cursor, t.cursorSteady = t.defaultCursor, false
 	t.cursorStyled = false
 	t.scr.saved = savedCursor{}
+	t.modifyOtherKeys = 0
 }
 
 func (t *Terminal) setCursorStyle(n int) {

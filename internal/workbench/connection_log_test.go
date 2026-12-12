@@ -34,6 +34,7 @@ func TestConnectionLogContainsSafeStoryAndRetainedTerminalText(t *testing.T) {
 		status.Method = "password"
 		status.ServerVersion = "SSH-2.0-Test"
 	})
+	connection.debugTrace = []string{"ssh status gen=1 phase=connected role=target error=disconnected"}
 	state.Wake()
 	connection.shell(t).say("hello from remote\r\n")
 	state.Wake()
@@ -42,6 +43,7 @@ func TestConnectionLogContainsSafeStoryAndRetainedTerminalText(t *testing.T) {
 	for _, want := range []string{
 		"Motty connection log", "Target: deploy@prod.example.com:22", "Connection started",
 		"Waiting for host key verification", "Authenticating", "Connected: password · SSH-2.0-Test",
+		"Detailed SSH stages:", "ssh status gen=1 phase=connected",
 		"Terminal retained text:", "hello from remote",
 	} {
 		if !strings.Contains(log, want) {

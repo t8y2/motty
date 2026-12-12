@@ -156,6 +156,9 @@ var (
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
 )
 
+// hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
+var hitShortcutDesktopCtrl = tree.ID(settingsHits, "shortcut-desktop-command-ctrl")
+
 // Lists whose items are numbered by a database or session number: a host row, a
 // tab, a tab's close button and the session's terminal.
 var (
@@ -212,6 +215,7 @@ var (
 var (
 	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
 	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
@@ -265,6 +269,7 @@ var (
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
+	hitSettingsSSHDebugToggle           = tree.ID(settingsHits, "settings-ssh-debug")
 	hitSettingsVaultForget              = tree.ID(settingsHits, "settings-vault-forget")
 	hitSettingsVaultConvert             = tree.ID(settingsHits, "settings-vault-convert")
 )
@@ -414,9 +419,10 @@ var (
 )
 
 var (
-	hitPaneDividerList  = tree.Sub(shellHits, tree.Name("pane-divider"))
-	hitPaneActivateList = tree.Sub(shellHits, tree.Name("pane-activate"))
-	hitPaneBarCloseList = tree.Sub(shellHits, tree.Name("pane-bar-close"))
+	hitPaneDividerList       = tree.Sub(shellHits, tree.Name("pane-divider"))
+	hitPaneActivateList      = tree.Sub(shellHits, tree.Name("pane-activate"))
+	hitPaneBarCloseList      = tree.Sub(shellHits, tree.Name("pane-bar-close"))
+	hitEmptyPaneBarCloseList = tree.Sub(shellHits, tree.Name("empty-pane-bar-close"))
 )
 
 const ()
@@ -442,7 +448,10 @@ const (
 	// one's surface. Drawers paint before the modal pass, so they take a layer
 	// below dialogLayer and never share it with a dialog.
 	drawerLayer = uint16(500)
-	dialogLayer = uint16(600)
+	// A floating AI approval card sits above drawers so an open monitor drawer
+	// never covers it, and below dialogs so modals stay on top.
+	aiApprovalPopupLayer = uint16(550)
+	dialogLayer          = uint16(600)
 	// hoverCardLayer is a page's pointer preview: above the page's menus, below
 	// the tooltip so the tooltip's text never shares a layer with another
 	// overlay.
@@ -564,6 +573,8 @@ type State struct {
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
+	// primaryOwner is used when this window is not part of a shared group.
+	primaryOwner terminalPrimaryOwner
 	// pumpWindow is when the parse window every session of one Wake shares runs
 	// out, and pumpOpen that a Wake has opened it; see pumpBudget. A Wake that
 	// pumps several panes parses under one budget, not one per pane.
@@ -581,6 +592,7 @@ type State struct {
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
 	horizontalTabWidth     int
+	horizontalTabWidthMode horizontalTabWidthMode
 	tabDoubleClick         tabDoubleClickAction
 	tabNumbers             bool // each tab shows its place number next to the name
 	numberDuplicateTabs    bool
@@ -764,23 +776,24 @@ type State struct {
 
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
-	pendingFocus      gfx.ID
-	tabsClose         tabsClose
-	sessionLink       sessionLink
-	hostDialogMode    hostDialogMode
-	hostDialogID      uint32
-	ruleDelete        ruleDelete
-	ruleManager       ruleManagerUI
-	hostTest          hostTest
-	hostDialogText    string
-	identityCountText string
-	forwardCountText  string
-	forwardStarts     chan forwardStartResult
-	proxyCountText    string
-	hostImportResult  hostImportResult
-	sessionImport     sessionImportPreview
-	mobaEncoding      mobaEncodingPrompt
-	knownHosts        knownHostsView
+	pendingFocus       gfx.ID
+	tabsClose          tabsClose
+	sessionLink        sessionLink
+	hostDialogMode     hostDialogMode
+	hostDialogID       uint32
+	hostDialogOriginal *Host
+	ruleDelete         ruleDelete
+	ruleManager        ruleManagerUI
+	hostTest           hostTest
+	hostDialogText     string
+	identityCountText  string
+	forwardCountText   string
+	forwardStarts      chan forwardStartResult
+	proxyCountText     string
+	hostImportResult   hostImportResult
+	sessionImport      sessionImportPreview
+	mobaEncoding       mobaEncodingPrompt
+	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -922,6 +935,10 @@ type State struct {
 	workspaceMaxPanes  int
 	terminalFindPrefs  terminalFindPreferences
 	findSettingsUI     terminalFindSettingsUI
+	// terminalFindHistory is the recent find queries offered by the bar's
+	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
+	terminalFindHistory []string
+	findHistoryOpen     bool
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
@@ -935,12 +952,17 @@ type State struct {
 	// asks for through ConPTY does not cover spaces and backspaced cells.
 	terminalCursorProgram bool
 	connectionReconnect   reconnectPolicy
-	defaultSSHPort        int
-	sshPortEdit           numberStepperEdit
-	defaultSSHUsername    string
-	sshUsernameField      ui.Field
-	closeOnEnd            closeOnEndPolicy
-	restoreConnect        restoreConnectPolicy
+	sshDebugLog           atomic.Bool
+	// sshDebugLogProcess is shared by every window of the process, so a
+	// connection's runtime check always reads the same switch even when the
+	// window that opened it reloaded or closed.
+	sshDebugLogProcess *atomic.Bool
+	defaultSSHPort     int
+	sshPortEdit        numberStepperEdit
+	defaultSSHUsername string
+	sshUsernameField   ui.Field
+	closeOnEnd         closeOnEndPolicy
+	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
@@ -994,14 +1016,15 @@ type State struct {
 	quitKeepWindows quitKeepWindowsPrompt
 	relaunchAction  relaunchAction
 	// The file panel's settings and the folders kept for each host.
-	sftpParallel       int
-	sftpKeepTimesOff   bool
-	sftpFollowOff      bool
-	sftpTerminalFollow bool
-	sftpPathInput      bool
-	sftpRenameOnClick  bool
-	sftpPanelAutoOpen  bool
-	sftpDirectoryTree  bool
+	sftpParallel         int
+	sftpKeepTimesOff     bool
+	sftpFollowOff        bool
+	sftpTerminalFollow   bool
+	sftpPathInput        bool
+	sftpLocalDoubleClick string
+	sftpRenameOnClick    bool
+	sftpPanelAutoOpen    bool
+	sftpDirectoryTree    bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by
@@ -1022,6 +1045,7 @@ type State struct {
 	filePreviewMB   int
 	filePreviewEdit numberStepperEdit
 	sftpColumns     sftpColumnPreferences
+	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1076,6 +1100,10 @@ type State struct {
 	// Settings, and customHostTags the tags added there, which are suggested
 	// whether or not a host has them; see host_tag_settings.go.
 	hiddenHostTags, customHostTags []string
+	// desktopCommandCtrlOff turns off sending Command+C/X/V/A/Z/F to a remote
+	// desktop as Ctrl+<letter>. Saved as the negative so that it is on by
+	// default; it only applies on macOS (see desktopCommandAsCtrl).
+	desktopCommandCtrlOff bool
 	// tabTitleMode selects the dynamic label without changing the stored name.
 	tabTitleMode           tabTitleMode
 	backgroundOutputAlerts bool
@@ -1171,8 +1199,9 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies sectionBodies
-	terminalPad   terminalPad
+	sectionBodies      sectionBodies
+	terminalPad        terminalPad
+	terminalBottomRows int
 	// terminalGutter is the per-line number/time strip; wallClock overrides the
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
@@ -1437,6 +1466,7 @@ func (state *State) Close() {
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
 	state.closeLocalProxySessions()
+	state.releaseTerminalPrimaryOwner()
 	if state.options.Group != nil {
 		state.options.Group.leave(state)
 	}
@@ -1554,6 +1584,9 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	if options.Group != nil {
+		state.sshDebugLogProcess = &options.Group.sshDebugLog
+	}
 	state.localShellMenu.defaultWSLDistro = localshell.DefaultWSLDistro()
 	state.localShellMenu.discover = options.InstalledShells
 	state.fonts.symbol = state.options.TerminalSymbolFont
@@ -1623,6 +1656,10 @@ func (state *State) loadApplicationProfile() {
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
+	// The detailed SSH log is a process-wide runtime switch: a second window
+	// opened while it is on must still restore its own page to the default off
+	// state, not capture the shared value as that window's default.
+	state.pristine.ConnectionDebugLog = false
 	state.configDefaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase
@@ -2065,6 +2102,12 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.history.search
 		}
 	case modalWorkspaceDraft:
+		if index, ok := hit.In(hitWorkspaceDraftPaneField); ok && index < len(state.workspaceDraft.order) {
+			key := state.workspaceDraft.order[index]
+			if _, copy := state.workspaceDraft.copyHosts[key]; copy {
+				return state.workspaceDraft.commandEditor(key)
+			}
+		}
 		if index, ok := hit.In(hitWorkspaceCommandField); ok {
 			for _, host := range state.workspaceHosts() {
 				if int(host.ID) == index && workspaceCommandHost(host) && state.workspaceDraft.selected[host.CatalogID] {
@@ -2561,6 +2604,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.terminalShortcutPriority = false
+		state.desktopCommandCtrlOff = false
 		state.resetGlobalToggleShortcut()
 		state.dropSnippetChordsTaken()
 		state.save()
@@ -2568,6 +2612,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openGlobalShortcutCapture()
 	case id == hitShortcutPriority:
 		state.terminalShortcutPriority = !state.terminalShortcutPriority
+		state.save()
+	case id == hitShortcutDesktopCtrl:
+		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
 		state.save()
 	case id == hitConnect:
 		state.connectTyped()
@@ -2639,6 +2686,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// it first, so closing the pane the user is not in leaves the keyboard
 		// where it was.
 		state.requestCloseSession(uint32(item(id)))
+	case id.Scope() == hitEmptyPaneBarCloseList:
+		state.closeEmptyPane(layoutcore.PaneID(item(id)))
 	case id.Scope() == hitPaneActivateList:
 		index := item(id)
 		state.refreshWorkspaceViews()
@@ -2751,6 +2800,9 @@ func (state *State) closeSession(id uint32) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	if session.term != nil {
+		state.releaseTerminalPrimary(session.term)
+	}
 	session.closeSSHBrowser()
 	session.stopRemoteLogs()
 	state.leaveLocalProxy(session)
@@ -2842,11 +2894,39 @@ func (state *State) closeActivePane() {
 		state.requestCloseSession(uint32(pane.SessionID))
 		return
 	}
-	_, _ = state.deck.ClosePane(workspaceID, paneID)
+	state.closeEmptyPane(paneID)
+}
+
+// closeEmptyPane closes an empty split pane directly without moving focus away
+// when another pane holds the keyboard.
+func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
+	if !state.terminalPage() {
+		return
+	}
+	workspaceID := state.deck.ActiveWorkspace()
+	pane, ok := state.deck.Pane(workspaceID, paneID)
+	if !ok || pane.SessionID != 0 {
+		return
+	}
+	activeBefore := state.deck.ActivePane(workspaceID)
+	if _, err := state.deck.ClosePane(workspaceID, paneID); err != nil {
+		return
+	}
+	remaining := len(state.deck.Panes(workspaceID, nil))
+	if remaining < 2 {
+		state.setTabBroadcast(workspaceID, false)
+	}
+	if activeBefore != 0 && activeBefore != paneID {
+		_ = state.deck.ActivatePane(workspaceID, activeBefore)
+	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)
 	state.fitSFTP(state.viewport)
+	state.rebuildTabOptions()
+	if activeBefore == paneID && remaining > 0 {
+		state.workspaceHeaderFocusPending = state.activePaneContentFocus()
+	}
 	state.save()
 }
 
@@ -2969,6 +3049,7 @@ func (state *State) openHostDialog() {
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 }
@@ -3133,6 +3214,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
 		InteractiveOnly: parsed.interactiveOnly,
 	}
+	adhoc.applyNewHostDefaults()
 	adhoc.finish()
 	adhoc.Label = adhoc.target
 	if parsed.label != "" {
@@ -3990,7 +4072,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal == modalProxyProfile && event.Key == gfx.KeyEnter && !event.Repeat &&
 		(event.Target == hitProxyProfileName || event.Target == hitProxyProfileAddress || event.Target == hitProxyProfileUser ||
 			event.Target == hitProxyProfilePassword || event.Target == hitProxyProfileTarget) {
-		state.submitProxyProfile()
+		state.submitProxyProfile(false)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && (event.Target == hitHighlightPattern || event.Target == hitHighlightName) && !event.Repeat {

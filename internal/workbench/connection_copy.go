@@ -36,10 +36,21 @@ const (
 	secretClipboardClearRetries    = 5
 )
 
+// credentialCopyKind is what a confirmed copy puts on the clipboard: the
+// connection info together with its password, or the saved password alone,
+// which is what a prompt such as sudo's takes.
+type credentialCopyKind uint8
+
+const (
+	credentialCopyInfo credentialCopyKind = iota
+	credentialCopyPassword
+)
+
 // copyCredentialConfirm remembers the pending copy while the confirmation
 // dialog is open. No vault or keystore read happens until the user confirms.
 type copyCredentialConfirm struct {
 	host Host
+	kind credentialCopyKind
 }
 
 // secretClipboardState tracks the active auto-clear callback and timer for
@@ -86,7 +97,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 	default:
 		return "", false
 	}
-	if state.usesCredential(host) {
+	if state.usesPasswordCredential(host) {
 		return credentialSecretName(host.Credential), true
 	}
 	if host.CatalogID == "" {
@@ -95,12 +106,13 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 	return hostPasswordSecretName(host)
 }
 
-// hostSupportsPasswordCopy reports whether "Copy Connection Info (with
-// Password)" can be offered for host: the platform clipboard must take a secret
-// with its privacy hints, and the host's configuration must hold a saved
-// password. Private-key, agent, Kerberos, Telnet, Serial, WSL, and local hosts
-// return false so their menus omit the item altogether, as does every host where
-// the clipboard cannot keep a secret out of history and sync.
+// hostSupportsPasswordCopy reports whether the host's saved password can be
+// copied — alone, or with its connection info — so both copy rows are offered
+// or omitted together: the platform clipboard must take a secret with its
+// privacy hints, and the host's configuration must hold a saved password.
+// Private-key, agent, Kerberos, Telnet, Serial, WSL, and local hosts return
+// false so their menus omit the rows altogether, as does every host where the
+// clipboard cannot keep a secret out of history and sync.
 func (state *State) hostSupportsPasswordCopy(host Host) bool {
 	if state.options.SensitiveClipboard == nil || !state.options.SensitiveClipboard() {
 		return false
@@ -186,8 +198,8 @@ func (state *State) resolveHostPasswordForCopy(host Host, title string, retry fu
 
 // askCopyCredentialConfirm prompts the user before copying plaintext password
 // info onto the system clipboard.
-func (state *State) askCopyCredentialConfirm(host Host) {
-	state.copyCredentialConfirm = copyCredentialConfirm{host: host}
+func (state *State) askCopyCredentialConfirm(host Host, kind credentialCopyKind) {
+	state.copyCredentialConfirm = copyCredentialConfirm{host: host, kind: kind}
 	state.modal = modalCopyCredentialConfirm
 }
 
@@ -200,6 +212,10 @@ func (state *State) clickCopyCredentialConfirmDialog(id gfx.ID) {
 		pending := state.copyCredentialConfirm
 		state.modal = modalNone
 		state.copyCredentialConfirm = copyCredentialConfirm{}
+		if pending.kind == credentialCopyPassword {
+			state.copyHostPassword(pending.host)
+			return
+		}
 		state.copyHostConnectionInfoWithPassword(pending.host)
 	}
 }
@@ -221,27 +237,30 @@ func (state *State) copyCredentialConfirmKey(event gfx.KeyEvent) (gfx.EventResul
 	return gfx.EventResult{}, false
 }
 
-// declareCopyCredentialConfirmDialog warns that connection info and plaintext
-// password will be placed on the system clipboard with platform privacy
-// markers and automatically cleared after a short TTL.
-func (state *State) declareCopyCredentialConfirmDialog(c ui.C) {
+// declareCopyCredentialConfirmDialog warns that plaintext password — with the
+// connection info or on its own — will be placed on the system clipboard with
+// platform privacy markers and automatically cleared after a short TTL.
+func (state *State) declareCopyCredentialConfirmDialog() {
 	m := state.messages
 	pending := state.copyCredentialConfirm
 	target := strings.TrimSpace(pending.host.Label)
 	if target == "" {
 		target = strings.TrimSpace(pending.host.Address)
 	}
+	title, descriptionFormat := m.CopyCredentialInfoConfirmTitle, m.CopyCredentialConfirmDescriptionFmt
+	if pending.kind == credentialCopyPassword {
+		title, descriptionFormat = m.CopyPassword, m.CopyPasswordConfirmDescriptionFmt
+	}
 	seconds := secretClipboardDisplaySeconds(state.secretClipboardClearAfter())
-	description := fmt.Sprintf(m.CopyCredentialConfirmDescriptionFmt, target, seconds)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.CopyCredentialInfoConfirmTitle, Description: description, Width: 520, Height: height, Layer: dialogLayer,
+	description := fmt.Sprintf(descriptionFormat, target, seconds)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitCopyCredentialConfirmDismiss, CloseID: hitCopyCredentialConfirmClose, InitialFocusID: hitCopyCredentialConfirmCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitCopyCredentialConfirmCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitCopyCredentialConfirmOK, Label: m.CopyCredentialConfirmAction, Variant: components.ButtonDefault},
+		state.dialogActionFooter(components.ButtonAction{ID: hitCopyCredentialConfirmCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitCopyCredentialConfirmOK, Label: m.CopyCredentialConfirmAction, Variant: components.ButtonPrimary},
 		)
 	})
 }
@@ -259,6 +278,23 @@ func (state *State) copyHostConnectionInfoWithPassword(host Host) {
 		return
 	}
 	state.copySecretClipboardText(title, state.formatConnectionInfoWithPassword(host, password))
+}
+
+// copyHostPassword copies the host's saved password alone, for a prompt that
+// takes nothing else, such as sudo's.
+func (state *State) copyHostPassword(host Host) {
+	title := state.messages.CopyPassword
+	password, ok := state.resolveHostPasswordForCopy(host, title, func() {
+		state.copyHostPassword(host)
+	})
+	if !ok {
+		return
+	}
+	if password == "" {
+		state.showActionInfo(title, state.messages.CopyCredentialMissing)
+		return
+	}
+	state.copySecretClipboardText(title, password)
 }
 
 func (state *State) secretClipboardClearAfter() time.Duration {

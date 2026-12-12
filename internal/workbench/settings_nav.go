@@ -162,11 +162,11 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 // must stay usable however short the window is. While a query is up the same
 // scroll holds the matches instead of the categories.
 func (page *settingsPage) nav(width float32) {
-	state, c := page.state, page.c
+	state := page.state
 	view := &state.settings
 	pal, m := state.pal, state.messages
-	ui.Column(c).Width(width).FillHeight().Children(func() {
-		ui.Text(c, m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
+	ui.Column().Width(width).FillHeight().Children(func() {
+		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
 			view.searchBound = true
@@ -179,15 +179,22 @@ func (page *settingsPage) nav(width float32) {
 		}
 		// The field takes the keys itself: a text field otherwise moves its own
 		// caret on Up and Down, and the list below would never see them.
-		field := ui.TextField(c, &view.searchField, m.Tools.SearchPlaceholder, m.Tools.SearchPlaceholder, ui.WithID(hitSettingsSearch)).
-			Icon(lucideIcons[iconSearch]).Height(38).MarginSides(0, 12, 12, 12).Shrink(0).
-			OnKey(view.searchKey)
-		if view.search.RuneCount() > 0 {
-			field = field.Action(lucideIcons[iconClose], m.SearchClear)
-			if field.ActionClicked() {
-				state.clearSettingsSearch()
+		// The box is kept while its words and whether it has a query to clear
+		// stay the same; the field keeps its own text and caret.
+		input := struct {
+			placeholder, clear string
+			query              bool
+		}{m.Tools.SearchPlaceholder, m.SearchClear, view.search.RuneCount() > 0}
+		ui.MemoOn(input, func() {
+			field := ui.TextField(&view.searchField, m.Tools.SearchPlaceholder, m.Tools.SearchPlaceholder, ui.WithID(hitSettingsSearch)).
+				Icon(lucideIcons[iconSearch]).FillWidth().Height(38).OnKey(view.searchKey)
+			if view.search.RuneCount() > 0 {
+				field = field.Action(lucideIcons[iconClose], m.SearchClear)
+				if field.ActionClicked() {
+					state.clearSettingsSearch()
+				}
 			}
-		}
+		}).FillWidth().Height(38).MarginSides(0, 12, 12, 12).Shrink(0)
 		// The box may have changed the results above; the list is declared after
 		// it so the scroll can be clamped and laid out against what it holds now.
 		searching := state.settingsSearching()
@@ -197,11 +204,11 @@ func (page *settingsPage) nav(width float32) {
 			view.navMotion = gfx.Motion{}
 		}
 		navShown := view.navScroll
-		if canvas := c.Canvas(); canvas != nil {
+		if canvas := ui.Canvas(); canvas != nil {
 			navShown = canvas.Animate(hitSettingsNavScroll, 0, view.navScroll, view.navMotion)
 		}
 		view.navShown = min(navShown, navMax)
-		page.navList = ui.ScrollAt(c, view.navShown).FillWidth().Grow(1).Basis(0).
+		page.navList = ui.ScrollAt(view.navShown).FillWidth().Grow(1).Basis(0).
 			Scrollbars().ScrollbarSize(catalogBarGutter).
 			ScrollbarIDs(hitSettingsNavBar, gfx.ID{}).ScrollbarLabels(m.SettingsTitle, "")
 		page.navList.Children(func() {
@@ -209,7 +216,7 @@ func (page *settingsPage) nav(width float32) {
 				state.paintSettingsSearchResults(page)
 				return
 			}
-			ui.Column(c).Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
+			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
 				for category := settingsCategory(0); category < settingsCategoryCount; category++ {
 					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), category == state.settingsCategory)
 				}
@@ -246,7 +253,7 @@ func (state *State) revealSettingsCategory() {
 // pointer target recorded with the page's controls, so the keyboard visits it
 // after the search box above it.
 func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active bool) {
-	c, pal := page.c, page.state.pal
+	pal := page.state.pal
 	hovered := page.canvas().Hovered() == id
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
@@ -255,10 +262,10 @@ func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active b
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	entry := ui.Row(c).Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
+	entry := ui.Row().Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	page.hitOn(entry, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
 	entry.Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Color(foreground)
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
+		ui.Icon(lucideIcons[icon]).Color(foreground)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
 	})
 }

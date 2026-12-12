@@ -77,7 +77,7 @@ func TestRemoteAutoRefreshRunsFromAnimationFramesOnCapturedConnection(t *testing
 		fake.mu.Lock()
 		fake.runCommand = server.run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
@@ -286,190 +286,199 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 			fake.mu.Lock()
 			fake.runCommand = server.run
 			fake.mu.Unlock()
-			host := &sftpNativeHost{scale: scale}
+			// The remote list loads on a worker and comes back through the
+			// application's delivery: the host runs it on this goroutine, as
+			// the event loop runs it on the window thread.
+			host := &sftpNativeHost{scale: scale, loop: true}
 			app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
 			t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+			// The window's work comes back through the application's delivery,
+			// which is open while the application runs: the test runs in it.
 			if err := app.RunApplication(func(application *app.Application) error {
-				state.options.OpenContentWindow = application.OpenContentWindow
+				useTestApplication(state, application)
 				state.Click(hitContainerToolsOpen)
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			w, view := state.remoteWindows[0], host.windows[0].view
-			deadline := time.Now().Add(3 * time.Second)
-			for w.ui.remote.loading && time.Now().Before(deadline) {
-				view.Driver().Pump()
-				time.Sleep(time.Millisecond)
-			}
-			if w.ui.remote.loading {
-				t.Fatal("initial remote list did not load")
-			}
-			for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
-				state.setLanguage(language)
-				for _, size := range []gfx.Size{{Width: 600, Height: 500}, {Width: 1100, Height: 780}} {
-					if err := view.Resize(int(size.Width), int(size.Height)); err != nil {
-						t.Fatal(err)
-					}
-					w.window.Invalidate()
+				w, view := state.remoteWindows[0], host.windows[0].view
+				pump := func() {
+					host.drain()
 					view.Driver().Pump()
-					var canvas gfx.Canvas
-					canvas.SetPixelScale(float32(scale))
-					w.paint(&canvas, size)
-					tab, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabContainers)
-					if !ok {
-						t.Fatalf("language=%v size=%v: no container tab", language, size)
-					}
-					for _, control := range []struct {
-						label string
-						id    gfx.ID
-					}{
-						{state.messages.Tools.RemoteRefresh, gfx.ID{}},
-						{state.messages.Tools.RemoteAutoRefresh, gfx.ID{}},
-						{state.messages.Tools.RemoteDiskUsage, gfx.ID{}},
-					} {
-						var hit gfx.Hit
-						var ok bool
-						if control.id.IsZero() {
-							hit, ok = hitByLabelRole(&canvas, control.label, gfx.RoleButton)
-							if !ok {
-								hit, ok = hitByLabelPrefix(&canvas, control.label, gfx.RoleButton)
-							}
-						} else {
-							hit, ok = hitByID(&canvas, control.id)
-						}
-						if !ok || hit.Bounds.X < 0 || hit.Bounds.Y < 0 || hit.Bounds.X+hit.Bounds.Width > size.Width+.01 || hit.Bounds.Y+hit.Bounds.Height > size.Height+.01 {
-							t.Fatalf("language=%v size=%v: unreachable control %q: %+v", language, size, control.label, hit)
-						}
-						if (control.id == hitRemoteSortCPU || control.id == hitRemoteSortMemory) && hit.Bounds.Y <= tab.Bounds.Y+tab.Bounds.Height {
-							t.Fatal("sort control still belongs to the tab toolbar")
-						}
-						if control.id.IsZero() && hit.Bounds.Y < tab.Bounds.Y {
-							t.Fatal("refresh control is above the tab row")
-						}
-					}
-					// The window's own titlebar names the tool; what must not
-					// repeat is the content header under it.
-					if remoteContentHasText(&canvas, state.messages.Tools.RemoteTitle) || remoteContentHasText(&canvas, fmt.Sprintf(state.messages.Tools.RemoteDescriptionFmt, w.session.Title)) {
-						t.Fatal("redundant content title/subtitle is still painted")
-					}
 				}
-			}
-			// Exercise the actual native-window event path, including keyboard
-			// activation and virtual timer frames, rather than calling handlers.
-			click := func(id gfx.ID) {
-				t.Helper()
-				box := dualHit(t, view, id)
-				if err := view.Click(box.X+box.Width/2, box.Y+box.Height/2); err != nil {
-					t.Fatal(err)
-				}
-			}
-			clickChoice := func(label string) {
-				t.Helper()
-				hit := dualChoiceHit(t, view, label)
-				if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
-					t.Fatal(err)
-				}
-			}
-			clickLabel := func(label string) {
-				t.Helper()
-				hit := dualLabelHit(t, view, label, gfx.RoleButton)
-				if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
-					t.Fatal(err)
-				}
-			}
-			settle := func() {
-				t.Helper()
 				deadline := time.Now().Add(3 * time.Second)
 				for w.ui.remote.loading && time.Now().Before(deadline) {
-					view.Driver().Pump()
+					pump()
 					time.Sleep(time.Millisecond)
 				}
 				if w.ui.remote.loading {
-					t.Fatal("refresh did not settle")
+					t.Fatal("initial remote list did not load")
 				}
-				view.Driver().Pump()
-			}
-			selectRemoteToolsWindowRow(w, 0)
-			selected := w.ui.remote.selected
-			headerID := remoteTableHeaderID(remoteContainers, 0)
-			click(headerID)
-			settle()
-			if w.ui.remote.selected != selected || w.ui.remote.tableSort().Direction != components.TableSortAscending {
-				t.Fatal("table header sorting lost its selected row or did not sort ascending")
-			}
-			if err := view.Keys("Enter"); err != nil {
-				t.Fatal(err)
-			}
-			if w.ui.remote.tableSort().Direction != components.TableSortDescending {
-				t.Fatal("keyboard activation did not switch the header to descending")
-			}
-			if err := view.Keys("Space"); err != nil {
-				t.Fatal(err)
-			}
-			if w.ui.remote.tableSort().Direction != components.TableSortAscending {
-				t.Fatal("Space did not switch the sortable header to ascending")
-			}
-			if err := view.Keys("Enter"); err != nil {
-				t.Fatal(err)
-			}
-			clickLabel(state.messages.Tools.RemoteAutoRefresh)
-			// The first Down reaches the start/stop item, the next the first
-			// interval, as a page Menu navigates from its trigger.
-			for range 2 {
-				if err := view.Keys("Down"); err != nil {
+				for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
+					state.setLanguage(language)
+					for _, size := range []gfx.Size{{Width: 600, Height: 500}, {Width: 1100, Height: 780}} {
+						if err := view.Resize(int(size.Width), int(size.Height)); err != nil {
+							t.Fatal(err)
+						}
+						w.window.Invalidate()
+						pump()
+						var canvas gfx.Canvas
+						canvas.SetPixelScale(float32(scale))
+						w.paint(&canvas, size)
+						tab, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabContainers)
+						if !ok {
+							t.Fatalf("language=%v size=%v: no container tab", language, size)
+						}
+						for _, control := range []struct {
+							label string
+							id    gfx.ID
+						}{
+							{state.messages.Tools.RemoteRefresh, gfx.ID{}},
+							{state.messages.Tools.RemoteAutoRefresh, gfx.ID{}},
+							{state.messages.Tools.RemoteDiskUsage, gfx.ID{}},
+						} {
+							var hit gfx.Hit
+							var ok bool
+							if control.id.IsZero() {
+								hit, ok = hitByLabelRole(&canvas, control.label, gfx.RoleButton)
+								if !ok {
+									hit, ok = hitByLabelPrefix(&canvas, control.label, gfx.RoleButton)
+								}
+							} else {
+								hit, ok = hitByID(&canvas, control.id)
+							}
+							if !ok || hit.Bounds.X < 0 || hit.Bounds.Y < 0 || hit.Bounds.X+hit.Bounds.Width > size.Width+.01 || hit.Bounds.Y+hit.Bounds.Height > size.Height+.01 {
+								t.Fatalf("language=%v size=%v: unreachable control %q: %+v", language, size, control.label, hit)
+							}
+							if (control.id == hitRemoteSortCPU || control.id == hitRemoteSortMemory) && hit.Bounds.Y <= tab.Bounds.Y+tab.Bounds.Height {
+								t.Fatal("sort control still belongs to the tab toolbar")
+							}
+							if control.id.IsZero() && hit.Bounds.Y < tab.Bounds.Y {
+								t.Fatal("refresh control is above the tab row")
+							}
+						}
+						// The window's own titlebar names the tool; what must not
+						// repeat is the content header under it.
+						if remoteContentHasText(&canvas, state.messages.Tools.RemoteTitle) || remoteContentHasText(&canvas, fmt.Sprintf(state.messages.Tools.RemoteDescriptionFmt, w.session.Title)) {
+							t.Fatal("redundant content title/subtitle is still painted")
+						}
+					}
+				}
+				// Exercise the actual native-window event path, including keyboard
+				// activation and virtual timer frames, rather than calling handlers.
+				click := func(id gfx.ID) {
+					t.Helper()
+					box := dualHit(t, view, id)
+					if err := view.Click(box.X+box.Width/2, box.Y+box.Height/2); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clickChoice := func(label string) {
+					t.Helper()
+					hit := dualChoiceHit(t, view, label)
+					if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clickLabel := func(label string) {
+					t.Helper()
+					hit := dualLabelHit(t, view, label, gfx.RoleButton)
+					if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+				}
+				settle := func() {
+					t.Helper()
+					deadline := time.Now().Add(3 * time.Second)
+					for w.ui.remote.loading && time.Now().Before(deadline) {
+						pump()
+						time.Sleep(time.Millisecond)
+					}
+					if w.ui.remote.loading {
+						t.Fatal("refresh did not settle")
+					}
+					pump()
+				}
+				selectRemoteToolsWindowRow(w, 0)
+				selected := w.ui.remote.selected
+				headerID := remoteTableHeaderID(remoteContainers, 0)
+				click(headerID)
+				settle()
+				if w.ui.remote.selected != selected || w.ui.remote.tableSort().Direction != components.TableSortAscending {
+					t.Fatal("table header sorting lost its selected row or did not sort ascending")
+				}
+				if err := view.Keys("Enter"); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := view.Keys("Enter"); err != nil {
-				t.Fatal(err)
-			}
-			if !w.ui.remote.auto.enabled || w.ui.remote.auto.period() != 5*time.Second {
-				t.Fatalf("refresh menu keyboard selection: enabled=%v period=%v focus=%v", w.ui.remote.auto.enabled, w.ui.remote.auto.period(), view.Snapshot().Focused)
-			}
-			before := server.ranPart("docker ps")
-			if err := view.Driver().Advance(5 * time.Second); err != nil {
-				t.Fatal(err)
-			}
-			view.Driver().Pump()
-			settle()
-			if server.ranPart("docker ps") != before+1 {
-				t.Fatal("timer animation frames did not trigger exactly one refresh")
-			}
-			if dir := os.Getenv("MOTTY_REMOTE_SCREENSHOT_DIR"); dir != "" {
-				if err := os.MkdirAll(dir, 0700); err != nil {
+				if w.ui.remote.tableSort().Direction != components.TableSortDescending {
+					t.Fatal("keyboard activation did not switch the header to descending")
+				}
+				if err := view.Keys("Space"); err != nil {
 					t.Fatal(err)
 				}
-				state.setLanguage(i18n.Chinese)
-				view.Resize(1100, 780)
-				w.window.Invalidate()
-				view.Driver().Pump()
-				if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-tools-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+				if w.ui.remote.tableSort().Direction != components.TableSortAscending {
+					t.Fatal("Space did not switch the sortable header to ascending")
+				}
+				if err := view.Keys("Enter"); err != nil {
 					t.Fatal(err)
 				}
 				clickLabel(state.messages.Tools.RemoteAutoRefresh)
-				if err := view.Driver().Advance(250 * time.Millisecond); err != nil {
+				// The first Down reaches the start/stop item, the next the first
+				// interval, as a page Menu navigates from its trigger.
+				for range 2 {
+					if err := view.Keys("Down"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := view.Keys("Enter"); err != nil {
 					t.Fatal(err)
 				}
-				if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-refresh-menu-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+				if !w.ui.remote.auto.enabled || w.ui.remote.auto.period() != 5*time.Second {
+					t.Fatalf("refresh menu keyboard selection: enabled=%v period=%v focus=%v", w.ui.remote.auto.enabled, w.ui.remote.auto.period(), view.Snapshot().Focused)
+				}
+				before := server.ranPart("docker ps")
+				if err := view.Driver().Advance(5 * time.Second); err != nil {
 					t.Fatal(err)
 				}
-				clickChoice(state.messages.Tools.RemoteAutoStop)
-				view.Driver().Advance(250 * time.Millisecond)
-				server.mu.Lock()
-				server.failures = map[string]error{"docker ps": errors.New("exit status 127")}
-				server.mu.Unlock()
-				clickChoice(state.messages.Tools.RemoteTabContainers)
+				pump()
 				settle()
-				if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-docker-empty-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
-					t.Fatal(err)
+				if server.ranPart("docker ps") != before+1 {
+					t.Fatal("timer animation frames did not trigger exactly one refresh")
 				}
-				state.setAppearance(appearanceLight)
-				w.window.Invalidate()
-				view.Driver().Pump()
-				if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-docker-empty-light-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
-					t.Fatal(err)
+				if dir := os.Getenv("MOTTY_REMOTE_SCREENSHOT_DIR"); dir != "" {
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					state.setLanguage(i18n.Chinese)
+					view.Resize(1100, 780)
+					w.window.Invalidate()
+					pump()
+					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-tools-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+						t.Fatal(err)
+					}
+					clickLabel(state.messages.Tools.RemoteAutoRefresh)
+					if err := view.Driver().Advance(250 * time.Millisecond); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-refresh-menu-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+						t.Fatal(err)
+					}
+					clickChoice(state.messages.Tools.RemoteAutoStop)
+					view.Driver().Advance(250 * time.Millisecond)
+					server.mu.Lock()
+					server.failures = map[string]error{"docker ps": errors.New("exit status 127")}
+					server.mu.Unlock()
+					clickChoice(state.messages.Tools.RemoteTabContainers)
+					settle()
+					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-docker-empty-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+						t.Fatal(err)
+					}
+					state.setAppearance(appearanceLight)
+					w.window.Invalidate()
+					pump()
+					if err := view.Screenshot(filepath.Join(dir, fmt.Sprintf("remote-docker-empty-light-%g.png", scale))); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+						t.Fatal(err)
+					}
 				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -631,15 +640,30 @@ func TestRemoteToolsLoadingPlaceholderKeepsItsOldGeometry(t *testing.T) {
 	spinner := gfx.Rect{
 		X: centerX - 8, Y: label.Bounds.Y - 24, Width: 16, Height: 16,
 	}
+	// The spokes are stroked paths, which the canvas keeps as triangles, each
+	// spoke a shade lighter than the last: any shape inside the spinner's square
+	// is one. A pixel of slack holds the round caps.
+	within := spinner
+	within.X, within.Y, within.Width, within.Height = within.X-1, within.Y-1, within.Width+2, within.Height+2
 	found := false
 	for _, rectangle := range canvas.Rectangles() {
 		bounds := rectangle.Bounds
-		if bounds.X >= spinner.X && bounds.X+bounds.Width <= spinner.X+spinner.Width &&
-			bounds.Y >= spinner.Y && bounds.Y+bounds.Height <= spinner.Y+spinner.Height &&
+		if bounds.X >= within.X && bounds.X+bounds.Width <= within.X+within.Width &&
+			bounds.Y >= within.Y && bounds.Y+bounds.Height <= within.Y+within.Height &&
 			bounds.Width > 0 && bounds.Height > 0 {
 			found = true
 			break
 		}
+	}
+	for _, triangle := range canvas.Triangles() {
+		inside := true
+		for _, point := range triangle.Points {
+			if point.X < within.X || point.X > within.X+within.Width || point.Y < within.Y || point.Y > within.Y+within.Height {
+				inside = false
+				break
+			}
+		}
+		found = found || inside
 	}
 	if !found {
 		var near []gfx.Rectangle

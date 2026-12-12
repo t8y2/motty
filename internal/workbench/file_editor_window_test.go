@@ -165,9 +165,10 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	if box := d.ui.contentBox.Rect(); box.Y < standaloneTitlebarHeight || box.Width <= 0 {
 		t.Fatalf("editor content starts at %+v, inside the titlebar", box)
 	}
+	// The strip moves the window down to the one-pixel line under it.
 	movable := false
 	for _, hit := range canvas.Hits() {
-		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == standaloneTitlebarHeight
+		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height >= standaloneTitlebarHeight-1
 	}
 	if !movable {
 		t.Fatal("document window has no draggable titlebar")
@@ -237,7 +238,7 @@ func TestASlowDocumentDoesNotTakeOverTheTabOpenedAfterIt(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state := newTestState(t, testOptions(t))
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		manager := &state.fileWindows
 		slow := &fileDocument{owner: state, cacheKey: "1:false:/slow.txt", location: "/slow.txt", name: "slow.txt"}
 		fast := &fileDocument{owner: state, cacheKey: "1:false:/fast.txt", location: "/fast.txt", name: "fast.txt"}

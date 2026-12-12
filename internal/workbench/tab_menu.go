@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 )
@@ -26,6 +25,7 @@ var (
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
 	hitTabMenuCopyInfo      = tree.ID(tabMenuHits, "tab-menu-copy-info")
+	hitTabMenuCopyPassword  = tree.ID(tabMenuHits, "tab-menu-copy-password")
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
 	hitTabMenuRestart       = tree.ID(tabMenuHits, "tab-menu-restart")
 	hitTabMenuDisconnect    = tree.ID(tabMenuHits, "tab-menu-disconnect")
@@ -137,7 +137,7 @@ func (state *State) tabMenuHost(session *Session) (Host, bool) {
 	return Host{}, false
 }
 
-func (state *State) declareTabMenu(c ui.C) {
+func (state *State) declareTabMenu() {
 	if !state.tabMenu.open {
 		return
 	}
@@ -182,6 +182,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
 	if hasSession && state.hostSupportsPasswordCopy(copyHost) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey)})
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey)})
 	}
 	if hasSession && session.canOpenSSHBrowser() {
 		if session.browser != nil && session.browser.Running() {
@@ -237,7 +238,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.addPageContent(tabColorFooterHeight, state.declareTabColorRow)
-	state.declareRowsMenu(c, &state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
+	state.declareRowsMenu(&state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
 }
 
 // clickTabMenu takes a press on one of the color swatches the menu's last row paints, which
@@ -292,7 +293,17 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 				copyHost = saved
 			}
 			if state.hostSupportsPasswordCopy(copyHost) {
-				state.askCopyCredentialConfirm(copyHost)
+				state.askCopyCredentialConfirm(copyHost, credentialCopyInfo)
+			}
+		}
+	case hitTabMenuCopyPassword:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			copyHost := session.host
+			if saved, ok := state.tabMenuHost(session); ok {
+				copyHost = saved
+			}
+			if state.hostSupportsPasswordCopy(copyHost) {
+				state.askCopyCredentialConfirm(copyHost, credentialCopyPassword)
 			}
 		}
 	case hitTabMenuRename:

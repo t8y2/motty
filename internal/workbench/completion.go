@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
@@ -240,7 +241,6 @@ type completionPopup struct {
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
 	open        bool
-	c           ui.C
 	body        func()
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
@@ -260,8 +260,9 @@ type completionCycle struct {
 }
 
 // completionCycleLine is what typing one row leaves on the prompt. A send row
-// opens the quick command's send flow rather than typing into the shell, so it
-// keeps the line the user typed; a row that names a label replaces it whole.
+// holds a command that cannot be typed as one line, so a Tab preview keeps the
+// line the user typed rather than putting a line break there; Enter accepts the
+// row and pastes the command. A row that names a label replaces it whole.
 func completionCycleLine(base string, candidate completion.Candidate) string {
 	if candidate.SnippetSend {
 		return base
@@ -274,7 +275,7 @@ func completionCycleLine(base string, candidate completion.Candidate) string {
 
 // completionCycleRow reports whether a row can be stepped onto with Tab: either
 // it puts text on the line, or it is a quick-command send row that keeps the
-// typed line and opens the send flow on Enter.
+// typed line and pastes the command on Enter.
 func completionCycleRow(candidate completion.Candidate) bool {
 	return candidate.Insert != "" || candidate.SnippetSend
 }
@@ -929,7 +930,8 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		if len(candidates) >= completion.MaxCandidates {
 			return
 		}
-		// A send row carries no text to insert: it opens the snippet send flow.
+		// A send row carries no text to insert: it names the quick command
+		// whose own text is pasted onto the prompt.
 		if candidate.Insert == "" && !candidate.SnippetSend {
 			return
 		}
@@ -1028,11 +1030,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // continuation, which is the smaller change to the line and never rewrites what
 // the user typed.
 //
-// A command that cannot be entered as one line cannot be typed into the prompt:
-// several lines would run as they are typed, and a template variable has no
-// value yet. Its name row is still offered, but as a send row that opens the
-// snippet flow, where the command is confirmed and sent the way the sidebar
-// sends it.
+// A command that cannot be typed as one line still has a name row: accepting it
+// pastes the command onto the prompt as text, so the code appears and waits for
+// the user's own Enter. A template variable has no value yet, so that row opens
+// the variables dialog; a line break the shell cannot paste safely opens the
+// snippet picker, which is the flow that asks before sending.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
@@ -1040,11 +1042,13 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	for _, entry := range state.snippets.list {
 		if snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
-				Text:    entry.Command,
-				Insert:  entry.Command[len(line):],
-				Desc:    state.messages.Tools.SnippetsTitle,
-				Kind:    completion.KindCommand,
-				Snippet: true,
+				Text:         entry.Command,
+				Insert:       entry.Command[len(line):],
+				Desc:         state.messages.Tools.SnippetsTitle,
+				Kind:         completion.KindCommand,
+				Snippet:      true,
+				SnippetGroup: entry.Group,
+				SnippetIcon:  entry.Icon.saved(),
 			})
 		}
 	}
@@ -1066,12 +1070,14 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 			}
 			if snippetTypable(entry.Command) {
 				add(completion.Candidate{
-					Text:        entry.Command,
-					Insert:      entry.Command,
-					Desc:        entry.Name,
-					Kind:        completion.KindCommand,
-					ReplaceLine: true,
-					Snippet:     true,
+					Text:         entry.Command,
+					Insert:       entry.Command,
+					Desc:         entry.Name,
+					Kind:         completion.KindCommand,
+					ReplaceLine:  true,
+					Snippet:      true,
+					SnippetGroup: entry.Group,
+					SnippetIcon:  entry.Icon.saved(),
 				})
 				continue
 			}
@@ -1082,6 +1088,8 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 				Snippet:      true,
 				SnippetSend:  true,
 				SnippetIndex: index,
+				SnippetGroup: entry.Group,
+				SnippetIcon:  entry.Icon.saved(),
 			})
 		}
 	}
@@ -1120,6 +1128,13 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
+	// The accept-suggestion key takes the highlighted row, or the first row when
+	// none is highlighted, so the one "accept completion" key works in the list
+	// mode just as it does for the inline suggestion. The list's own keys keep
+	// their meaning even when one of them is bound as the accept key.
+	if state.acceptListSuggestion(event, session) {
+		return handled, true
+	}
 	if len(list.candidates) == 0 {
 		// A loading row has nothing to choose. Enter still runs the line; the
 		// other keys leave the terminal alone.
@@ -1151,7 +1166,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if list.cycle.active {
 			if list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend {
 				session.term.noteAcceptedKey(event)
-				state.acceptCompletion(session)
+				state.acceptCompletionWith(session, true)
 				return handled, true
 			}
 			// Tab has already put a completion on the line (or queued a
@@ -1250,6 +1265,43 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptListSuggestion takes the highlighted candidate when the user presses the
+// accept-suggestion key (Right by default), or the list's first candidate when
+// none is highlighted, so the one "accept completion" key works in the list
+// mode as it does for the inline suggestion. A candidate that is not on the
+// first row is taken after the arrows or Tab have moved the selection to it.
+// The keys the list itself defines — Enter, Tab, the arrows, PageUp/PageDown,
+// Home/End and Escape — keep their meaning even when the user binds one of them
+// as the accept key, because those are the list's own controls.
+func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) bool {
+	if event.Release || event.Repeat {
+		return false
+	}
+	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
+	if !accept.Valid() {
+		return false
+	}
+	chord, ok := keymap.FromEvent(event)
+	if !ok || chord != accept {
+		return false
+	}
+	switch event.Key {
+	case gfx.KeyEnter, gfx.KeyTab, gfx.KeyUp, gfx.KeyDown,
+		gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyEscape:
+		return false
+	}
+	list := &state.completion.list
+	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 || list.selected >= len(list.candidates) {
+		list.selected = 0
+	}
+	session.term.noteAcceptedKey(event)
+	state.acceptCompletion(session)
+	return true
 }
 
 func (list *completionPopup) clamp() {
@@ -1380,8 +1432,8 @@ func (state *State) completionStep(session *Session, delta int) bool {
 
 // completionFollowSelection keeps the prompt line aligned with the row the
 // arrows moved to once a Tab cycle is active: a typable row is written onto the
-// line, and a quick-command send row restores the typed base so Enter opens its
-// send flow. It reports whether the list may keep the key.
+// line, and a quick-command send row restores the typed base so Enter pastes
+// its command. It reports whether the list may keep the key.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
 	if !list.cycle.active {
@@ -1530,6 +1582,10 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
+	state.acceptCompletionWith(session, false)
+}
+
+func (state *State) acceptCompletionWith(session *Session, runQuickCommand bool) {
 	list := state.completion.list
 	if !list.active {
 		return
@@ -1564,22 +1620,17 @@ func (state *State) acceptCompletion(session *Session) {
 		if state.completionCycleEchoing(session) {
 			owner := state.cycleInFlightOwner(list.suggestionSnapshot, list.cycle.line)
 			state.closeCompletionList()
-			if owner == nil || !state.clearPromptLine(owner) {
+			if owner == nil {
 				return
 			}
 			owner.term.suggestionPending = nil
-			candidate := list.candidates[list.selected]
-			if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-				snippetHasVariables(state.snippets.list[index].Command) {
-				state.openSnippetVariablesDialog(index, owner.ID, false)
-			} else {
-				state.openSnippetPickerAt(candidate.SnippetIndex)
-			}
+			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex, runQuickCommand)
 			state.completionHold(owner, list.auto)
 			return
 		}
-		// A send row has no text of its own: the ordinary acceptance below
-		// clears the line and opens the quick command flow.
+		// A send row has no text of its own: the ordinary acceptance below puts
+		// the quick command on the prompt (and runs it when Enter finished a
+		// Tab cycle, matching a single-line quick command).
 	}
 	selected := list.selected
 	hasCandidate := selected >= 0 && selected < len(list.candidates)
@@ -1604,21 +1655,13 @@ func (state *State) acceptCompletion(session *Session) {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
-		// The quick command cannot be typed into the prompt. Clear the label
-		// the row named, then hand the command to the flow that sends it: a
-		// template's dialog already shows the resolved preview and asks for its
-		// values, so it is the confirmation itself; several lines have no such
-		// dialog, and the snippet picker is where the user confirms them. The
-		// completion list never runs anything.
-		if !state.clearPromptLine(session) {
-			break
-		}
-		if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-			snippetHasVariables(state.snippets.list[index].Command) {
-			state.openSnippetVariablesDialog(index, session.ID, false)
-			break
-		}
-		state.openSnippetPickerAt(candidate.SnippetIndex)
+		// The quick command cannot be typed into the prompt as the user's own
+		// keys, so it is pasted as text instead. When Enter finishes a Tab
+		// cycle, run it immediately so it matches a single-line quick command
+		// in the same cycle; arrow-selection, Right, and click only paste it.
+		// A template has no value yet and a line break may not be pasteable, so
+		// those stay with the flows that ask before sending.
+		state.typeQuickCommand(session, candidate.SnippetIndex, runQuickCommand)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:
@@ -1674,7 +1717,7 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 // declareCompletionList declares the open list as a page Popover over the grid,
 // anchored to the cursor cell and flipped above it when the terminal has no room
 // below. The rows themselves stay hand-painted in the popover's body slot.
-func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.Rect, geometry terminalGeometry) {
+func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	list := &state.completion.list
 	if !list.active || list.sessionID != session.ID || state.modal != modalNone {
 		list.open = false
@@ -1694,20 +1737,20 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(c.Canvas())
+	width := state.completionWidth(ui.Canvas())
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
 	list.visibleRows = visible
 	list.slotHeight = float32(max(visible, 1))*completionRowHeight + 4 - 2
-	list.c = c
+
 	if list.body == nil {
 		list.body = state.declareCompletionListBody
 	}
 	if list.draw == nil {
 		list.draw = state.drawCompletionListBody
 	}
-	anchor := ui.Slot(c).Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
+	anchor := ui.Slot().Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
 		Size(anchorRect.Width, anchorRect.Height)
 	list.open = true
 	spec := ui.PopoverSpec{
@@ -1723,7 +1766,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 		// play its entrance.
 		Instant: true,
 	}
-	if ui.Popover(c, anchor, &list.open, spec, list.body) {
+	if ui.Popover(anchor, &list.open, spec, list.body) {
 		list.open = false
 	}
 }
@@ -1731,7 +1774,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 // declareCompletionListBody declares the one slot that paints the list's rows.
 func (state *State) declareCompletionListBody() {
 	list := &state.completion.list
-	ui.Slot(list.c).FillWidth().Height(list.slotHeight).Draw(list.draw)
+	ui.Slot().FillWidth().Height(list.slotHeight).Draw(list.draw)
 }
 
 // drawCompletionListBody paints the rows into the old popover's body box. The
@@ -1792,22 +1835,26 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		})
 		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			// A path and a quick command each carry the glyph their row stands
-			// for: the file or folder, or the lightning the sidebar uses for the
-			// user's quick commands. A command or option borrowed from history
-			// or the catalog gets no invented glyph, and the column they leave
-			// empty keeps every row's text on one line.
-			icon := lucideIcons[iconSnippets]
-			if candidate.Kind == completion.KindPath {
-				icon = lucideIcons[iconFile]
-				if candidate.Dir {
-					icon = lucideIcons[iconFolderOpen]
+			// for: the file or folder, or the icon the user gave the quick
+			// command (the lightning when it kept the automatic one). A command
+			// or option borrowed from history or the catalog gets no invented
+			// glyph, and the column they leave empty keeps every row's text on
+			// one line.
+			icon := state.completionRowIcon(candidate)
+			iconColor := state.pal.faint
+			tinted := false
+			if candidate.Snippet {
+				if accent := hostAccent(state.snippets.groupColor(candidate.SnippetGroup)); accent.Alpha > 0 {
+					// A quick command's glyph carries its group's colour, the same
+					// marking the Snippets page puts on the group's folder, so the
+					// row says which group it belongs to here as it does there.
+					iconColor, tinted = accent, true
 				}
 			}
-			iconColor := state.pal.faint
 			switch {
 			case selected:
 				iconColor = state.pal.onAccent
-			case hovered:
+			case hovered && !tinted:
 				iconColor = state.pal.text
 			}
 			iconRect := gfx.Rect{
@@ -1835,6 +1882,19 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		// not the parent they share.
 		canvas.Label(canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width), text, textStyle)
 	}
+}
+
+// completionRowIcon is the glyph a row shows: a path's file or the folder it
+// opens, the icon the user gave a quick command, or the automatic command mark
+// for a quick command that kept it.
+func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon {
+	if candidate.Kind == completion.KindPath {
+		if candidate.Dir {
+			return lucideIcons[iconFolderOpen]
+		}
+		return lucideIcons[iconFile]
+	}
+	return state.snippetIconArt(snippetIconFrom(candidate.SnippetIcon))
 }
 
 // completionWidth measures the widest row, within the list's bounds.

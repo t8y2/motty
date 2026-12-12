@@ -16,11 +16,12 @@ import (
 // destination never moves the panel's own navigation, selection or listing
 // cache.
 type sftpFolderPicker struct {
-	returnTo sftpDialogKind
-	path     string
-	crumbs   []sftpCrumb
-	rows     []sftpclient.Entry
-	list     ui.ListState
+	returnTo     sftpDialogKind
+	path         string
+	crumbs       []sftpCrumb
+	rows         []sftpclient.Entry
+	rowsRevision uint64
+	list         ui.ListState
 	// rowsScope is the identity scope the List named its rows in, for the
 	// keyboard and for tests; it is captured as the rows are declared.
 	rowsScope gfx.Scope
@@ -55,14 +56,21 @@ func sftpFolderPickerBodyHeight() float32 {
 // declareSFTPFolderPickerBody lays out the destination browser: the folder it
 // is showing, its subfolders, and the line that explains an empty or failed
 // listing.
-func (state *State) declareSFTPFolderPickerBody(c ui.C, view *sftpView) {
+func (state *State) declareSFTPFolderPickerBody(view *sftpView) {
 	picker := &view.picker
-	ui.Column(c).Fill().Gap(8).Children(func() {
-		state.declareSFTPFolderPickerPath(c, view)
+	ui.Column().Fill().Gap(8).Children(func() {
+		state.declareSFTPFolderPickerPath(view)
 		if len(picker.rows) > 0 {
-			ui.List(c, &picker.list, len(picker.rows), func(row ui.ListRow) {
-				state.declareSFTPFolderPickerRow(view, row)
-			}).Grow(1).Basis(0).MinHeight(0).FillWidth().Scrollbars().Label(state.messages.SFTPPickFolderTitle)
+			label := state.messages.SFTPPickFolderTitle
+			input := struct {
+				Listing         uint64
+				Encoding, Label string
+			}{picker.rowsRevision, view.filenameEncoding, label}
+			ui.MemoOn(input, func() {
+				ui.List(&picker.list, len(picker.rows), func(row ui.ListRow) {
+					state.declareSFTPFolderPickerRow(view, row)
+				}).Fill().Scrollbars().Label(label)
+			}).Grow(1).Basis(0).MinHeight(0).FillWidth()
 			if picker.selectFirst {
 				// Select after the declaration: before it the List has no rows
 				// and would clear the choice instead of making row 0 current.
@@ -73,14 +81,14 @@ func (state *State) declareSFTPFolderPickerBody(c ui.C, view *sftpView) {
 			if picker.focusList {
 				picker.focusList = false
 				if id := picker.list.RowID(0); !id.IsZero() {
-					c.Canvas().RequestFocusOnce(id)
+					ui.Canvas().RequestFocusOnce(id)
 				}
 			}
 			if index, ok := picker.list.Submitted(); ok {
-				c.After(func() { state.enterSFTPFolderPicker(view, index) })
+				ui.After(func() { state.enterSFTPFolderPicker(view, index) })
 			}
 		} else {
-			state.declareSFTPFolderPickerNotice(c, view)
+			state.declareSFTPFolderPickerNotice(view)
 		}
 	})
 }
@@ -88,13 +96,13 @@ func (state *State) declareSFTPFolderPickerBody(c ui.C, view *sftpView) {
 // declareSFTPFolderPickerPath declares the Up button and the breadcrumbs of the
 // folder on show. Only the crumbs that fit are drawn; the rest fold into an
 // ellipsis at the head of the row.
-func (state *State) declareSFTPFolderPickerPath(c ui.C, view *sftpView) {
+func (state *State) declareSFTPFolderPickerPath(view *sftpView) {
 	picker := &view.picker
 	m := state.messages
-	theme := c.Theme()
+	theme := ui.PageTheme()
 	atRoot := picker.path == "/" || picker.path == ""
 	width := float32(sftpFolderDialogWidth)
-	if body := dialogContentRect(c.Canvas(), *theme, view.dialogViewport, sftpFolderDialogWidth, "", sftpFolderPickerBodyHeight()).Body; body.Width > 0 {
+	if body := dialogContentRect(ui.Canvas(), *theme, view.dialogViewport, sftpFolderDialogWidth, "", sftpFolderPickerBodyHeight()).Body; body.Width > 0 {
 		width = body.Width
 	}
 	const size, separator = float32(13), float32(22)
@@ -104,31 +112,31 @@ func (state *State) declareSFTPFolderPickerPath(c ui.C, view *sftpView) {
 	total := float32(0)
 	for index := len(picker.crumbs) - 1; index >= 0; index-- {
 		label := view.displayFilename(picker.crumbs[index].label)
-		next := total + c.Canvas().TextWidth(label, size) + separator
+		next := total + ui.Canvas().TextWidth(label, size) + separator
 		if index < len(picker.crumbs)-1 && next > width-2*separator {
 			first = index + 1
 			break
 		}
 		total = next
 	}
-	ui.Row(c).Height(sftpFolderPickerPathHeight).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Clip().Children(func() {
+	ui.Row().Height(sftpFolderPickerPathHeight).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Clip().Children(func() {
 		upLabel := m.SFTPPickFolderUp
-		ui.Button(c, upLabel).Icon(lucideIcons[iconArrowUp]).IconOnly().Ghost().Size(28, 28).
+		ui.Button(upLabel).Icon(lucideIcons[iconArrowUp]).IconOnly().Ghost().Size(28, 28).
 			Hit(hitSFTPPickerUp, upLabel).Shrink(0).Disabled(atRoot)
-		ui.Row(c).Grow(1).Gap(6).Items(ui.Center).Clip().Children(func() {
+		ui.Row().Grow(1).Gap(6).Items(ui.Center).Clip().Children(func() {
 			if first > 0 {
-				ui.Icon(c, lucideIcons[iconEllipsis]).Size(16, 16).Shrink(0).Color(theme.MutedForeground)
+				ui.Icon(lucideIcons[iconEllipsis]).Size(16, 16).Shrink(0).Color(theme.MutedForeground)
 			}
 			for index := first; index < len(picker.crumbs); index++ {
 				if index > first || first > 0 {
-					ui.Icon(c, lucideIcons[iconChevronRight]).Size(size, size).Shrink(0).Color(theme.MutedForeground)
+					ui.Icon(lucideIcons[iconChevronRight]).Size(size, size).Shrink(0).Color(theme.MutedForeground)
 				}
 				label := view.displayFilename(picker.crumbs[index].label)
 				if index == len(picker.crumbs)-1 {
-					ui.Text(c, label).FontSize(size).Color(theme.Foreground).Ellipsis()
+					ui.Text(label).FontSize(size).Color(theme.Foreground).Ellipsis()
 					continue
 				}
-				ui.Text(c, label).FontSize(size).Color(theme.MutedForeground).Ellipsis().
+				ui.Text(label).FontSize(size).Color(theme.MutedForeground).Ellipsis().
 					HitWith(hitSFTPPickerCrumbs.At(index), label, gfx.HitOptions{Role: gfx.RoleLink})
 			}
 		})
@@ -149,16 +157,16 @@ func (state *State) declareSFTPFolderPickerRow(view *sftpView, row ui.ListRow) {
 		row.Element.Background(state.pal.accentSoft)
 	}
 	row.Element.Children(func() {
-		ui.Icon(row.C, lucideIcons[iconFolderOpen]).Size(16, 16).Shrink(0).Color(state.pal.muted)
-		ui.Text(row.C, name).FontSize(row.C.Theme().Metrics.FontSizeM).Color(state.pal.text).Ellipsis().Grow(1)
+		ui.Icon(lucideIcons[iconFolderOpen]).Size(16, 16).Shrink(0).Color(state.pal.muted)
+		ui.Text(name).FontSize(ui.PageTheme().Metrics.FontSizeM).Color(state.pal.text).Ellipsis().Grow(1)
 	})
 }
 
 // declareSFTPFolderPickerNotice fills the list's room while there is nothing
 // to list: the read in progress, an empty folder, or why the read failed.
-func (state *State) declareSFTPFolderPickerNotice(c ui.C, view *sftpView) {
+func (state *State) declareSFTPFolderPickerNotice(view *sftpView) {
 	picker := &view.picker
-	theme := c.Theme()
+	theme := ui.PageTheme()
 	status, color := state.messages.SFTPPickFolderEmpty, state.pal.muted
 	switch {
 	case picker.err != "":
@@ -166,9 +174,9 @@ func (state *State) declareSFTPFolderPickerNotice(c ui.C, view *sftpView) {
 	case picker.loading:
 		status = state.messages.SFTPLoading
 	}
-	ui.Column(c).Grow(1).Basis(0).MinHeight(0).FillWidth().
+	ui.Column().Grow(1).Basis(0).MinHeight(0).FillWidth().
 		Justify(ui.Center).Items(ui.Center).PadSides(12, 12, 0, 0).Children(func() {
-		ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(color).Ellipsis()
+		ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(color).Ellipsis()
 	})
 }
 
@@ -255,6 +263,7 @@ func (state *State) acceptSFTPFolderPickerResult(view *sftpView, result sftpclie
 		}
 	}
 	picker.rows = rows
+	picker.rowsRevision++
 	sort.SliceStable(picker.rows, func(i, j int) bool {
 		left, right := strings.ToLower(picker.rows[i].Name), strings.ToLower(picker.rows[j].Name)
 		if left == right {

@@ -374,10 +374,11 @@ const followSetupCommand = `if [ -n "$ZSH_VERSION" ]; then precmd() { printf '\e
 // The values behind the Files page's choices; the ...Options functions above
 // name them for the widths.
 var (
-	settingsParallelChoices        = [...]int{1, 2, 4}
-	settingsPathChoices            = [...]bool{false, true} // breadcrumbs, then the input
-	settingsSFTPWindowOrderChoices = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
-	settingsSFTPOpenModeChoices    = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
+	settingsParallelChoices         = [...]int{1, 2, 4}
+	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
+	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
+	settingsSFTPWindowOrderChoices  = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
+	settingsSFTPOpenModeChoices     = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
@@ -414,8 +415,8 @@ func (state *State) stepFilePreview(delta int) {
 
 // declareFilePreviewField declares the number between the − and + buttons,
 // showing the stored size unless an edit is open.
-func (state *State) declareFilePreviewField(c ui.C) ui.Box {
-	return state.filePreviewEdit.declare(c, hitSettingsPreviewValue, state.messages.Tools.FilesPreviewLimit, filePreviewValueWidth, state.filePreviewMB, 7)
+func (state *State) declareFilePreviewField() ui.Box {
+	return state.filePreviewEdit.declare(hitSettingsPreviewValue, state.messages.Tools.FilesPreviewLimit, filePreviewValueWidth, state.filePreviewMB, 7)
 }
 
 func (state *State) settingsPathLabel(input bool) string {
@@ -423,6 +424,17 @@ func (state *State) settingsPathLabel(input bool) string {
 		return state.messages.Tools.FilesPathInput
 	}
 	return state.messages.Tools.FilesPathBreadcrumbs
+}
+
+func (state *State) localDoubleClickLabel(action string) string {
+	switch action {
+	case localDoubleClickSystem:
+		return state.messages.Tools.FilesOpenLocally
+	case localDoubleClickUpload:
+		return state.messages.Tools.FilesDoubleClickUpload
+	default:
+		return state.messages.Tools.FilesOpenInMotty
+	}
 }
 
 func (state *State) settingsSFTPWindowOrderLabel(order sftpWindowOrder) string {
@@ -450,7 +462,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
-				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
@@ -465,12 +477,12 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
 				func() { state.save() }, nil)
 			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
-				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
 			mb := state.filePreviewMB
 			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
-				ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 					page.button(hitSettingsPreviewMinus, "−", aiButtonOutline, mb <= minFilePreviewMB)
-					state.declareFilePreviewField(page.c)
+					state.declareFilePreviewField()
 					page.button(hitSettingsPreviewPlus, "+", aiButtonOutline, false)
 				})
 			})
@@ -487,7 +499,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				var actions []components.ButtonAction
 				if customEditorChoice() {
 					actions = append(actions, components.ButtonAction{
-						ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonOutline,
+						ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonDefault,
 					})
 				}
 				if path != "" {
@@ -506,6 +518,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
 		})
 	})
 }
@@ -694,6 +707,11 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
+	state.sftpLocalDoubleClick = ""
+	switch saved.SFTPLocalDoubleClick {
+	case localDoubleClickSystem, localDoubleClickUpload:
+		state.sftpLocalDoubleClick = saved.SFTPLocalDoubleClick
+	}
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff

@@ -202,7 +202,7 @@ func (state *State) deleteSelectedRules(ask ruleDelete) {
 
 // declareDeleteRuleDialog declares the question before a rule, a saved
 // password or a host tag is deleted.
-func (state *State) declareDeleteRuleDialog(c ui.C) {
+func (state *State) declareDeleteRuleDialog() {
 	m := state.messages.Autofill
 	ask := state.ruleDelete
 	description := fmt.Sprintf(m.DeleteFmt, ask.name)
@@ -237,15 +237,14 @@ func (state *State) declareDeleteRuleDialog(c ui.C) {
 			description += " " + fmt.Sprintf(tags.DeleteInUseFmt, ask.uses)
 		}
 	}
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitRuleDeleteDismiss, CloseID: hitRuleDeleteClose, InitialFocusID: hitRuleDeleteCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitRuleDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: hitRuleDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDanger},
 		)
 	})
 }

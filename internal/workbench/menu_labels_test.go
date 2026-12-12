@@ -16,14 +16,14 @@ var menuRowIDs = map[gfx.ID]bool{}
 
 func init() {
 	for _, id := range []gfx.ID{
-		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
+		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopyPassword, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
 		hitHostMenuEdit, hitHostMenuCopyEdit, hitHostMenuSetJump, hitHostMenuMove, hitHostMenuDelete,
 		hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
 		hitHostBlankNewHost, hitHostBlankNewGroup, hitHostBlankPaste,
-		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
+		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuGutterNumbers, hitTerminalMenuGutterTime, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
 		hitToolbarDockTop, hitToolbarDockSideTop, hitToolbarDockSideBottom, hitToolbarDockLeftTop, hitToolbarDockLeftBottom, hitToolbarDockBottom, hitToolbarDockBottomRight, hitToolbarDockHide, hitToolbarDockCustomize, hitToolbarDockReset,
-		hitTabMenuRename, hitTabMenuDuplicate, hitTabMenuDuplicateTerminal, hitTabMenuEditHost, hitTabMenuNewWindow, hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuCopyInfo, hitTabMenuBrowserClose, hitTabMenuBrowserOpen, hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency, hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuReconnect, hitTabMenuRestart, hitTabMenuDisconnect, hitTabMenuSaveWorkspace, hitTabMenuLock, hitTabMenuCloseRight,
+		hitTabMenuRename, hitTabMenuDuplicate, hitTabMenuDuplicateTerminal, hitTabMenuEditHost, hitTabMenuNewWindow, hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuCopyInfo, hitTabMenuCopyPassword, hitTabMenuBrowserClose, hitTabMenuBrowserOpen, hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency, hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuReconnect, hitTabMenuRestart, hitTabMenuDisconnect, hitTabMenuSaveWorkspace, hitTabMenuLock, hitTabMenuCloseRight,
 		hitSFTPMenuOpen, hitSFTPMenuDownload, hitSFTPMenuDownloadHere, hitSFTPMenuSend, hitSFTPMenuInsertPath, hitSFTPMenuEdit, hitSFTPMenuReveal, hitSFTPMenuOpenFolder, hitSFTPMenuRename, hitSFTPMenuMove, hitSFTPMenuChmod, hitSFTPMenuChown, hitSFTPMenuExtract, hitSFTPMenuCompress, hitSFTPMenuDelete, hitSFTPMenuSudo, hitSFTPMenuCopyFiles, hitSFTPMenuCutFiles, hitSFTPMenuPasteFiles,
 	} {
 		menuRowIDs[id] = true
@@ -64,6 +64,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.CopyConnectionName
 	case hitHostMenuCopyInfo:
 		return m.CopyConnectionInfoWithPassword
+	case hitHostMenuCopyPassword:
+		return m.CopyPassword
 	case hitHostMenuCopy:
 		return m.CopyHost
 	case hitHostMenuPaste:
@@ -125,6 +127,10 @@ func menuLabelOf(state *State, id gfx.ID) string {
 			return m.MenuOutputLogStop
 		}
 		return m.MenuOutputLogFile
+	case hitTerminalMenuGutterNumbers:
+		return m.Tools.MenuGutterNumbers
+	case hitTerminalMenuGutterTime:
+		return m.Tools.MenuGutterTime
 	case hitTerminalMenuSplitRight:
 		return m.PaneSplitHorizontal
 	case hitTerminalMenuSplitDown:
@@ -165,6 +171,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.Tools.SnippetMoveUp
 	case hitSnippetMenuDown:
 		return m.Tools.SnippetMoveDown
+	case hitSnippetMenuCopy:
+		return m.Tools.SnippetCopyContent
 	case hitSnippetMenuEdit:
 		return m.Tools.SnippetEdit
 	case hitSnippetMenuDelete:
@@ -178,7 +186,7 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitSnippetFolderMenuNewChild:
 		return m.HostGroupActions.NewChild
 	case hitSnippetFolderMenuRename:
-		return m.Tools.SnippetGroupRename
+		return m.Tools.SnippetGroupEdit
 	case hitSnippetFolderMenuDelete:
 		return m.Tools.SnippetGroupDelete
 	case hitWorkspaceTemplateMenuEdit:
@@ -225,6 +233,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.CopyConnectionName
 	case hitTabMenuCopyInfo:
 		return m.CopyConnectionInfoWithPassword
+	case hitTabMenuCopyPassword:
+		return m.CopyPassword
 	case hitTabMenuBrowserClose:
 		return m.MenuCloseSSHBrowser
 	case hitTabMenuBrowserOpen:

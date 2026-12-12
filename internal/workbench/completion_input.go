@@ -8,6 +8,7 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
 	"motty/internal/pathcomp"
+	"motty/internal/term"
 )
 
 // A suggestion is proof about one echoed line, not permission to type into a
@@ -133,15 +134,59 @@ func (state *State) sendReplacement(session *Session, line string) {
 }
 
 // clearPromptLine deletes back to the start of the prompt line, the way
-// accepting a name row does, and reports whether the key was sent. A row that
-// opens the snippet send flow needs the typed label gone before the command is
-// sent there; if the key cannot be sent the row must do nothing rather than
-// send the command after the label.
+// accepting a name row does, and reports whether the key was sent. A row whose
+// command is pasted, or one that opens the snippet send flow, needs the typed
+// label gone first; if the key cannot be sent the row must do nothing rather
+// than paste or send the command after the label.
 func (state *State) clearPromptLine(session *Session) bool {
 	if session == nil || session.term == nil {
 		return false
 	}
 	return session.term.sendInput([]byte{0x15}, false, true)
+}
+
+// typeQuickCommand puts a quick command that cannot be typed as one line onto
+// the prompt as a paste. Enter finishing a Tab cycle runs it, respecting the
+// snippet's line-by-line setting; other acceptance leaves it for review.
+//
+// Templates keep the variables dialog; a multiline paste without bracketed
+// paste keeps the snippet picker unless explicit line-by-line execution was
+// selected.
+func (state *State) typeQuickCommand(session *Session, index int, run bool) bool {
+	if session == nil || session.term == nil || index < 0 || index >= len(state.snippets.list) {
+		return false
+	}
+	entry := state.snippets.list[index]
+	command := entry.Command
+	if snippetHasVariables(command) {
+		if !state.clearPromptLine(session) {
+			return false
+		}
+		state.openSnippetVariablesDialog(index, session.ID, false)
+		return true
+	}
+	multiline := strings.ContainsAny(command, "\r\n")
+	if run && multiline && entry.Lines {
+		if !state.clearPromptLine(session) {
+			return false
+		}
+		return state.startPasteQueue(session, splitPasteLines(command), true, pasteLineGap)
+	}
+	if multiline && !session.term.screen.Modes().BracketedPaste {
+		if !state.clearPromptLine(session) {
+			return false
+		}
+		state.openSnippetPickerAt(index)
+		return true
+	}
+	if !state.clearPromptLine(session) {
+		return false
+	}
+	input := term.EncodePaste(command, multiline)
+	if run {
+		input = append(input, '\r')
+	}
+	return state.typed(session, input)
 }
 
 // An accepted suffix must be echoed before the same screen can supply another

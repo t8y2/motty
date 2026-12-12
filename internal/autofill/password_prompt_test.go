@@ -12,6 +12,7 @@ func TestAccountPasswordPrompts(t *testing.T) {
 		SSHPromptPattern: {
 			"deploy@server-b's password: ", "root@192.0.2.1's password:",
 			"alice@2001:db8::1's password: ", "Alice@server.example's Password:",
+			"(root@192.0.2.1) Password: ", "(alice@2001:db8::1) Password:",
 		},
 	} {
 		rule := Rule{Pattern: pattern}
@@ -29,6 +30,7 @@ func TestAccountPasswordPrompts(t *testing.T) {
 			"Verification code: ", "One-time password: ", "New password: ",
 			"Retype new password: ", "deploy@server-b's password has expired",
 			"echo deploy@server-b's password:", "[sudoku] password for alice:",
+			"echo (root@192.0.2.1) Password:", "(root@192.0.2.1) Password: already typed",
 		} {
 			if rule.Matches(line) {
 				t.Errorf("%q mistook %q for an account password prompt", pattern, line)
@@ -45,6 +47,8 @@ func TestPasswordPromptUser(t *testing.T) {
 		"[sudo: authenticate] password for dev:": "dev",
 		"[sudo] alice 的密码：":                      "alice",
 		"[sudo] alice 的密碼：":                      "alice",
+		"(root@192.0.2.1) Password:":             "root",
+		"(Alice@server.example) Password: ":      "Alice",
 		"[sudo: authenticate] Password: ":        "",
 		"Password: ":                             "",
 		"Verification code: ":                    "",

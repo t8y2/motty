@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"golang.org/x/crypto/ssh"
 	"motty/internal/adb"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
@@ -69,6 +70,12 @@ type Connection interface {
 // dialed again.
 type sharer interface {
 	Share(notify func()) (Connection, error)
+}
+
+// debugTracer is a Connection that keeps the redacted SSH stages for its own
+// exported connection log. It is optional so stand-ins need not implement it.
+type debugTracer interface {
+	DebugTrace() []string
 }
 
 // realConn adapts *sshconn.Conn, whose OpenShell returns the concrete shell
@@ -129,60 +136,86 @@ func submitReusablePassword(conn Connection, password string) {
 // and falling back cleanly to SessionClient when a separate transport is not
 // possible (see sshconn.FileClient).
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.FileClient(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	remote, err := sftpclient.Open(client)
-	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
-		if fresh, ferr := conn.Conn.FileClient(context.Background()); ferr == nil {
-			client = fresh
-			remote, err = sftpclient.Open(fresh)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
+	return conn.openFileRemote(context.Background(), sftpclient.Open)
 }
 
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	client, err := conn.Conn.FileClient(ctx)
-	if err != nil {
-		return nil, err
-	}
-	remote, err := sftpclient.OpenSudo(ctx, client, password)
-	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
-		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
-			client = fresh
-			remote, err = sftpclient.OpenSudo(ctx, fresh, password)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
+	return conn.openFileRemote(ctx, func(client *ssh.Client) (sftpclient.Remote, error) {
+		return sftpclient.OpenSudo(ctx, client, password)
+	})
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
 func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.FileClient(context.Background())
+	return conn.openFileRemote(context.Background(), sftpclient.OpenSCP)
+}
+
+// openFileRemote opens a file backend over FileClient, retrying once on the
+// primary connection when the auxiliary transport's subsystem request is
+// refused or noisy. When FileClient hands back a dedicated transport, it also
+// confirms that transport reaches the same endpoint as the interactive shell
+// before using it: a bastion or access gateway that binds each SSH connection to
+// the asset chosen on it serves its own file system on a fresh connection, so
+// the shell would sit on the selected asset while the file panel listed the
+// gateway's own directories (issues #2759 and #2857). The check opens the same
+// backend on the primary connection and compares the working directory; when it
+// cannot open there — a server that permits only one session per connection, or
+// refuses that backend — the dedicated transport is kept, since it is then the
+// only way to the files.
+func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) (sftpclient.Remote, error)) (sftpclient.Remote, error) {
+	client, err := conn.Conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	remote, err := sftpclient.OpenSCP(client)
+	remote, err := open(client)
 	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
-		if fresh, ferr := conn.Conn.FileClient(context.Background()); ferr == nil {
+		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
 			client = fresh
-			remote, err = sftpclient.OpenSCP(fresh)
+			remote, err = open(fresh)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
+	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(open, primary, remote) {
+		// The dedicated transport answered on a different endpoint than the
+		// shell (a gateway that reopened its menu): read the files over the
+		// primary connection, which the shell already proved is the asset the
+		// user selected.
+		remote.Close()
+		conn.Conn.InvalidateFileClient(client)
+		primaryRemote, oerr := open(primary)
+		if oerr != nil {
+			return nil, oerr
+		}
+		client, remote = primary, primaryRemote
+	}
 	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
+}
+
+// sameFileEndpoint reports whether the file backend opened on the primary
+// connection reaches the same place as the one on the dedicated transport, by
+// comparing their working directory. It answers true when the primary backend
+// cannot be opened or reports no directory: the dedicated transport is then
+// kept, as there is nothing to compare against and it is the only transport the
+// server exposed for files.
+func sameFileEndpoint(open func(*ssh.Client) (sftpclient.Remote, error), primary *ssh.Client, dedicated sftpclient.Remote) bool {
+	probe, err := open(primary)
+	if err != nil {
+		return true
+	}
+	defer probe.Close()
+	want, err := probe.Getwd()
+	if err != nil {
+		return true
+	}
+	got, err := dedicated.Getwd()
+	if err != nil {
+		return true
+	}
+	return want == got
 }
 
 // Exec runs one bounded, non-PTY SSH command and preserves its exit status.
@@ -466,6 +499,12 @@ type Options struct {
 	// ClipboardText reads the system clipboard for an explicit paste shortcut.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// SetPrimarySelection updates X11 PRIMARY as terminal text is selected. Nil
+	// uses app.SetPrimarySelection; unsupported platforms ignore the error.
+	SetPrimarySelection func(string) error
+	// PrimarySelection reads X11 PRIMARY for a terminal middle-click. Nil uses
+	// app.PrimarySelection.
+	PrimarySelection func() (string, error)
 	// ClipboardFiles reads the paths of the files the system clipboard holds: a
 	// desktop session offers them to the remote system, and a paste in the
 	// assistant's message box attaches them. Nil uses app.ClipboardFiles.
@@ -645,6 +684,12 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+	}
+	if options.SetPrimarySelection == nil {
+		options.SetPrimarySelection = app.SetPrimarySelection
+	}
+	if options.PrimarySelection == nil {
+		options.PrimarySelection = app.PrimarySelection
 	}
 	if options.ClipboardFiles == nil {
 		options.ClipboardFiles = app.ClipboardFiles
@@ -1005,11 +1050,37 @@ func (state *State) connectionEnv(notify func()) connectEnv {
 		Notify:                  notify,
 		ProxyLocked:             errors.New(state.messages.Tools.ProxyPasswordLocked),
 		ProxyCommandUnconfirmed: errors.New(state.messages.Tools.ProxyCommandUnconfirmed),
+		ProxyProfileUnconfirmed: errors.New(state.messages.ProxyProfiles.CommandUnconfirmed),
 	}
+	// The hook and the runtime check are installed for every connection. The
+	// check reads the current switch, so a connection opened before the switch
+	// was turned on can start tracing, and one opened while it was on stops
+	// tracing as soon as it is turned off.
+	env.SSHDebugLog = state.writeSSHDebugLog
+	env.SSHDebugEnabled = state.sshDebugLogEnabled
 	if state.secrets.vault != nil {
 		env.Passwords = state.secrets.vault
 	}
 	return env
+}
+
+// writeSSHDebugLog records one redacted connection trace line. The text comes
+// only from sshconn's stage snapshots; the diagnostics report applies the
+// usual host, account and credential redaction when it exports the log.
+func (state *State) writeSSHDebugLog(format string, args ...any) {
+	if state.options.Log == nil {
+		return
+	}
+	fmt.Fprintf(state.options.Log, "ssh debug: "+format+"\n", args...)
+}
+
+// sshDebugLogEnabled reads the current switch, so turning detailed logging off
+// also stops connections that were already open when it was turned on.
+func (state *State) sshDebugLogEnabled() bool {
+	if state.sshDebugLogProcess != nil {
+		return state.sshDebugLogProcess.Load()
+	}
+	return state.sshDebugLog.Load()
 }
 
 // shareFrom opens a session on the connection the pane a split repeats already
@@ -1405,6 +1476,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		} else {
 			state.openShell(session)
 		}
+		if previousPhase != sshconn.PhaseConnected {
+			state.muxConnected(session)
+		}
 	}
 	state.describe(session)
 
@@ -1571,6 +1645,11 @@ func (state *State) setSessionSystem(session *Session, system sshconn.RemoteSyst
 			}
 		}
 	}
+	// Identification may arrive after the shell opens, including for other
+	// tabs already connected to the same saved host.
+	if state.terminalBottomRows > 0 {
+		state.fitTerminals()
+	}
 	state.save()
 }
 
@@ -1652,7 +1731,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	if session.reconnectPending {
 		t.say(sgrMuted, fmt.Sprintf(m.ConnReconnectWaitingFmt, session.reconnectAttempt, clockText(int64(reconnectDelay(session.reconnectAttempt)/time.Second))))
 	} else {
-		t.say(sgrMuted, state.reconnectHint())
+		t.say(sgrMuted, state.endedHint(session))
 	}
 }
 
@@ -1784,6 +1863,8 @@ func (state *State) closeModal() {
 		state.lockUI.formCount = 0
 		state.lockUI.error = ""
 	}
+	returnToPicker := state.commandPalette.returnToPicker &&
+		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
@@ -1863,6 +1944,11 @@ func (state *State) closeModal() {
 		}
 	}
 	state.modal = modalNone
+	if returnToPicker {
+		state.commandPalette.returnToPicker = false
+		state.modal = modalCommandPalette
+		state.rebuildCommandPalette()
+	}
 	if returnToRules {
 		state.modal = modalRuleManager
 		state.ruleManager.returning = false

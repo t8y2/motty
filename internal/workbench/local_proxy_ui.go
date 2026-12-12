@@ -446,7 +446,7 @@ func (state *State) localProxyServerText(session *Session) string {
 // declareLocalProxyDialog declares the proxy dialog in the window page: the
 // scrolling body and its rows are page elements, and the field, phase line and
 // buttons are painted into the slots they leave.
-func (state *State) declareLocalProxyDialog(c ui.C) {
+func (state *State) declareLocalProxyDialog() {
 	m, theme := state.messages.LocalProxy, state.Theme()
 	session := state.localProxySession()
 	snapshot := state.localProxySnapshot(session)
@@ -471,35 +471,35 @@ func (state *State) declareLocalProxyDialog(c ui.C) {
 	if state.localProxyUI.docker {
 		initialFocus = hitLocalProxyDockerBack
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	width = min(width, max(float32(360), viewport.Width-32))
 	bodyHeight := min(contentHeight, max(float32(180), viewport.Height-210))
-	height := dialogContentHeight(c.Canvas(), theme, viewport, width, description, bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), theme, viewport, width, description, bodyHeight)
 	proxy := &state.localProxyUI
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitLocalProxyDismiss, CloseID: closeID, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() {
-		area := ui.Scroll(c).Fill().AlwaysScrollbars().ScrollbarIDs(hitLocalProxyScroll, gfx.ID{}).ScrollbarLabels(title, "")
+		area := ui.Scroll().Fill().AlwaysScrollbars().ScrollbarIDs(hitLocalProxyScroll, gfx.ID{}).ScrollbarLabels(title, "")
 		proxy.bodyScroll = area.ScrollState()
 		if proxy.topBody {
 			area.ScrollState().ScrollTo(0)
 			proxy.topBody = false
 		}
 		area.Children(func() {
-			content := ui.Column(c).FillWidth().PadSides(2, 4, 10, 6).Gap(8)
+			content := ui.Column().FillWidth().PadSides(2, 4, 10, 6).Gap(8)
 			content.Children(func() {
 				if proxy.docker {
-					state.declareLocalProxyDockerBody(c, snapshot)
+					state.declareLocalProxyDockerBody(snapshot)
 					return
 				}
-				state.declareLocalProxyMainBody(c, snapshot)
+				state.declareLocalProxyMainBody(snapshot)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c, state.localProxyActions(snapshot)...)
+		state.dialogActionFooter(state.localProxyActions(snapshot)...)
 	})
 }
 
@@ -508,7 +508,7 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 	if state.localProxyUI.docker {
 		return []components.ButtonAction{
 			{ID: hitLocalProxyDockerBack, Label: m.TerminalUsage, Variant: components.ButtonSecondary},
-			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonOutline},
+			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonDefault},
 		}
 	}
 	switch snapshot.Phase {
@@ -516,23 +516,23 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 		return []components.ButtonAction{{ID: hitLocalProxyStop, Label: state.messages.Cancel, Variant: components.ButtonSecondary}}
 	case localProxyConnected:
 		return []components.ButtonAction{
-			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDestructiveOutline},
-			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonDefault},
+			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDanger, Outline: true},
+			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonPrimary},
 		}
 	default:
 		if state.localProxyUI.retryCopy == hitLocalProxyStop || state.localProxyUI.retryCopy == hitLocalProxyDisableCopy {
 			return []components.ButtonAction{
 				{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonSecondary},
-				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonDefault},
+				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonPrimary},
 			}
 		}
-		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonDefault}}
+		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonPrimary}}
 	}
 }
 
 // declareLocalProxyMainBody declares the main view's rows in the dialog body and
 // keeps the slots its hand-painted controls go in.
-func (state *State) declareLocalProxyMainBody(c ui.C, snapshot localProxySnapshot) {
+func (state *State) declareLocalProxyMainBody(snapshot localProxySnapshot) {
 	m, pal, theme := state.messages.LocalProxy, state.pal, state.Theme()
 	proxy := &state.localProxyUI
 	locked := snapshot.Phase == localProxyConnecting || snapshot.Phase == localProxyConnected
@@ -546,62 +546,62 @@ func (state *State) declareLocalProxyMainBody(c ui.C, snapshot localProxySnapsho
 	}
 	proxy.portForm.For, proxy.portForm.Description = hitLocalProxyPort, description
 	proxy.portText.Disabled, proxy.portText.Hint = locked, hint
-	ui.FormField(c, &proxy.portForm, m.PortLabel).FillWidth().Height(fieldHeight).Children(func() {
-		ui.TextField(c, &proxy.portText, m.PortLabel, strconv.Itoa(int(defaultLocalProxyPort)), ui.WithID(hitLocalProxyPort))
+	ui.FormField(&proxy.portForm, m.PortLabel).FillWidth().Height(fieldHeight).Children(func() {
+		ui.TextField(&proxy.portText, m.PortLabel, strconv.Itoa(int(defaultLocalProxyPort)), ui.WithID(hitLocalProxyPort))
 	})
-	ui.Wrap(c, m.ScopeWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
-	ui.Wrap(c, m.AccessWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+	ui.Wrap(m.ScopeWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+	ui.Wrap(m.AccessWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	if snapshot.Phase != localProxyDisconnected || state.localProxyUI.lastStopped {
-		state.declareLocalProxyPhase(c, snapshot)
+		state.declareLocalProxyPhase(snapshot)
 	}
 	if snapshot.Phase == localProxyConnected {
-		ui.Wrap(c, m.StopHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Wrap(m.StopHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	}
 	if state.localProxyUI.copyError != "" {
-		ui.TextSelectionArea(c, &state.localProxyUI.copyErrorSelection).Children(func() {
-			ui.Wrap(c, state.localProxyUI.copyError).FontSize(theme.Metrics.FontSizeS).Color(pal.danger).LineHeight(18)
+		ui.TextSelectionArea(&state.localProxyUI.copyErrorSelection).Children(func() {
+			ui.Wrap(state.localProxyUI.copyError).FontSize(theme.Metrics.FontSizeS).Color(pal.danger).LineHeight(18)
 		})
 	}
-	ui.Row(c).Height(32).Gap(8).Children(func() {
-		ui.Button(c, m.DockerTitle).Link().Hit(hitLocalProxyDocker, m.DockerTitle).Basis(0).Grow(1)
+	ui.Row().Height(32).Gap(8).Children(func() {
+		ui.Button(m.DockerTitle).Link().Hit(hitLocalProxyDocker, m.DockerTitle).Basis(0).Grow(1)
 		label, icon := m.More, uint8(iconChevronRight)
 		if state.localProxyUI.more {
 			label, icon = m.Less, iconChevronDown
 		}
-		ui.Button(c, label).Link().Icon(lucideIcons[icon]).Hit(hitLocalProxyMore, label).Basis(0).Grow(1)
+		ui.Button(label).Link().Icon(lucideIcons[icon]).Hit(hitLocalProxyMore, label).Basis(0).Grow(1)
 	})
 	if state.localProxyUI.more {
-		ui.Row(c).Height(34).Gap(8).Children(func() {
-			ui.Button(c, m.Test).Outline().Disabled(snapshot.Phase != localProxyConnected || snapshot.TestPhase == localProxyTestRunning).
+		ui.Row().Height(34).Gap(8).Children(func() {
+			ui.Button(m.Test).Outline().Disabled(snapshot.Phase != localProxyConnected || snapshot.TestPhase == localProxyTestRunning).
 				Hit(hitLocalProxyTest, m.Test).Basis(0).Grow(1)
-			ui.Button(c, m.DisableCopy).Outline().Hit(hitLocalProxyDisableCopy, m.DisableCopy).Basis(0).Grow(1)
+			ui.Button(m.DisableCopy).Outline().Hit(hitLocalProxyDisableCopy, m.DisableCopy).Basis(0).Grow(1)
 		})
 		if snapshot.TestPhase != localProxyTestIdle {
 			line, color := state.localProxyTestLine(snapshot)
-			ui.Wrap(c, line).FontSize(theme.Metrics.FontSizeS).Color(color).LineHeight(18)
+			ui.Wrap(line).FontSize(theme.Metrics.FontSizeS).Color(color).LineHeight(18)
 		}
-		ui.Text(c, m.HowItWorks).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
-		ui.Wrap(c, m.Flow).FontSize(theme.Metrics.FontSizeS).Color(pal.text).LineHeight(18)
-		ui.Wrap(c, m.TerminalHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
-		ui.Wrap(c, m.ProtocolHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
-		ui.Wrap(c, m.GitSSHWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(m.HowItWorks).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Wrap(m.Flow).FontSize(theme.Metrics.FontSizeS).Color(pal.text).LineHeight(18)
+		ui.Wrap(m.TerminalHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Wrap(m.ProtocolHint).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Wrap(m.GitSSHWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		if snapshot.RemotePort != 0 {
-			ui.Wrap(c, fmt.Sprintf(m.RemoteAddressFmt, snapshot.RemotePort)).FontSize(theme.Metrics.FontSizeS).Color(pal.text).LineHeight(18)
+			ui.Wrap(fmt.Sprintf(m.RemoteAddressFmt, snapshot.RemotePort)).FontSize(theme.Metrics.FontSizeS).Color(pal.text).LineHeight(18)
 		}
 	}
 }
 
 // declareLocalProxyPhase declares the phase line: an icon, and the line in its color, one row tall.
-func (state *State) declareLocalProxyPhase(c ui.C, snapshot localProxySnapshot) {
+func (state *State) declareLocalProxyPhase(snapshot localProxySnapshot) {
 	theme := state.Theme()
 	line, color := state.localProxyPhaseLine(snapshot)
 	icon := uint8(iconCircleCheck)
 	if color == state.pal.warning || color == state.pal.danger || color == state.pal.muted {
 		icon = iconAlert
 	}
-	ui.Row(c).Height(24).Gap(6).Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Size(16, 16).Color(color).Shrink(0).Self(ui.Start).MarginSides(3, 0, 0, 0)
-		ui.Text(c, line).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1).Height(24).LineHeight(24)
+	ui.Row().Height(24).Gap(6).Children(func() {
+		ui.Icon(lucideIcons[icon]).Size(16, 16).Color(color).Shrink(0).Self(ui.Start).MarginSides(3, 0, 0, 0)
+		ui.Text(line).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1).Height(24).LineHeight(24)
 	})
 }
 
@@ -625,48 +625,48 @@ func (state *State) localProxyCopyLabel(id gfx.ID, normal, copied string) string
 
 // declareLocalProxyDockerBody declares the Docker view's rows in the dialog body
 // with its buttons.
-func (state *State) declareLocalProxyDockerBody(c ui.C, snapshot localProxySnapshot) {
+func (state *State) declareLocalProxyDockerBody(snapshot localProxySnapshot) {
 	m, pal, theme := state.messages.LocalProxy, state.pal, state.Theme()
 	port := state.localProxyCommandPort()
-	ui.Wrap(c, m.DockerScope).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).LineHeight(18)
-	ui.Wrap(c, m.DockerWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.danger).LineHeight(18)
-	ui.Text(c, m.DockerSteps).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text)
+	ui.Wrap(m.DockerScope).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).LineHeight(18)
+	ui.Wrap(m.DockerWarning).FontSize(theme.Metrics.FontSizeS).Color(pal.danger).LineHeight(18)
+	ui.Text(m.DockerSteps).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text)
 	if port != 0 {
-		ui.Text(c, m.DockerStepSetup).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
-		ui.Wrap(c, m.DockerConfigDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(m.DockerStepSetup).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Wrap(m.DockerConfigDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		for _, line := range strings.Split(localProxyDockerConfigCommand(port), "\n") {
-			ui.Text(c, line).Mono().FontSize(11).Color(pal.text).LineHeight(16)
+			ui.Text(line).Mono().FontSize(11).Color(pal.text).LineHeight(16)
 		}
 	} else {
-		ui.Text(c, m.DockerTunnelOff).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning)
-		ui.Wrap(c, m.DockerTunnelOffDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(m.DockerTunnelOff).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning)
+		ui.Wrap(m.DockerTunnelOffDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	}
-	ui.Row(c).Height(34).Gap(8).Children(func() {
+	ui.Row().Height(34).Gap(8).Children(func() {
 		if port != 0 {
 			label := state.localProxyCopyLabel(hitLocalProxyDockerConfig, m.DockerCopyConfig, m.DockerCopiedConfig)
-			ui.Button(c, label).Outline().Hit(hitLocalProxyDockerConfig, label).Basis(0).Grow(1)
+			ui.Button(label).Outline().Hit(hitLocalProxyDockerConfig, label).Basis(0).Grow(1)
 		} else {
-			ui.Spacer(c).Basis(0).Grow(1)
+			ui.Spacer().Basis(0).Grow(1)
 		}
-		ui.Button(c, m.OpenDockerDocs).Outline().Hit(hitLocalProxyDockerDocs, m.OpenDockerDocs).Basis(0).Grow(1)
+		ui.Button(m.OpenDockerDocs).Outline().Hit(hitLocalProxyDockerDocs, m.OpenDockerDocs).Basis(0).Grow(1)
 	})
 	if port != 0 {
-		ui.Text(c, m.DockerStepRestore).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
-		ui.Wrap(c, m.DockerRestoreDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(m.DockerStepRestore).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Wrap(m.DockerRestoreDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	} else {
-		ui.Text(c, m.DockerStepRestoreOff).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
-		ui.Wrap(c, m.DockerRestoreOffDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(m.DockerStepRestoreOff).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Wrap(m.DockerRestoreOffDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	}
 	for _, line := range strings.Split(localProxyDockerRestoreCommand(), "\n") {
-		ui.Text(c, line).Mono().FontSize(11).Color(pal.text).LineHeight(16)
+		ui.Text(line).Mono().FontSize(11).Color(pal.text).LineHeight(16)
 	}
-	ui.Row(c).Height(34).Children(func() {
+	ui.Row().Height(34).Children(func() {
 		label := state.localProxyCopyLabel(hitLocalProxyDockerRestore, m.DockerCopyRestore, m.DockerCopiedRestore)
-		ui.Button(c, label).Outline().Hit(hitLocalProxyDockerRestore, label).Grow(1)
+		ui.Button(label).Outline().Hit(hitLocalProxyDockerRestore, label).Grow(1)
 	})
 	if state.localProxyUI.copyError != "" {
-		ui.TextSelectionArea(c, &state.localProxyUI.copyErrorSelection).Children(func() {
-			ui.Text(c, state.localProxyUI.copyError).FontSize(theme.Metrics.FontSizeS).Color(pal.danger)
+		ui.TextSelectionArea(&state.localProxyUI.copyErrorSelection).Children(func() {
+			ui.Text(state.localProxyUI.copyError).FontSize(theme.Metrics.FontSizeS).Color(pal.danger)
 		})
 	}
 }

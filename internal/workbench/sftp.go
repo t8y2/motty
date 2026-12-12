@@ -136,7 +136,6 @@ type sftpFolder struct {
 	// window's. Made when the menu first opens.
 	menuWindow    *sftpWindow
 	sortOrder     sftpWindowSort
-	sortChosen    bool
 	localCoverage localListingCoverage
 	coverageLabel string // bounded scope, formatted when a listing/filter changes
 	coverageText  string // full semantic warning, independent of ordinary feedback
@@ -215,6 +214,13 @@ type sftpView struct {
 	rename             *sftpInlineRename
 	dialogEditor       text.Editor
 	dialogEditor2      text.Editor
+
+	// rereadStatus is what refreshStatus is for a listing, for a re-read of the
+	// shown folder: the message it leaves on the status line when it lands.
+	// rereadStatusID names that re-read.
+	rereadStatus   string
+	rereadStatusID uint64
+
 	// dialogRows and dialogTexts are the dialog's page fields, the texts bound to the editors above.
 	dialogRows  [2]ui.FormFieldState
 	dialogTexts [2]ui.Field
@@ -761,14 +767,9 @@ func (state *State) clickSFTP(id gfx.ID) {
 }
 
 func (state *State) toggleSFTPSidebarSort(folder *sftpFolder, column int) {
-	if folder.sortChosen {
-		folder.sortOrder.toggle(column)
-	} else {
-		folder.sortOrder = sftpWindowSort{column: column}
-		folder.sortChosen = true
-	}
+	folder.sortOrder.toggle(column)
 	folder.sortRows(folder.sortOrder)
-	folder.scrollOffset = float32(folder.first) * sftpRowHeight
+	folder.resetSFTPListToTop()
 }
 
 func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
@@ -1266,17 +1267,29 @@ func (state *State) refreshSFTPAfterRemoteSave(view *sftpView, remotePath string
 		if view.busy && view.navigation.id != 0 && view.navigation.path == directory {
 			// A listing that started before the save is still in flight. Read
 			// the folder again after it lands, or its older metadata would be
-			// what stays on screen.
+			// what stays on screen. The message the save left (view.status)
+			// outlasts both readings, as an upload's does.
 			view.refreshAfterListing = directory
+			view.refreshStatus = view.status
 			return
 		}
 		// Force a second read even when a prefetch was already in flight. That
 		// read may have started before the save and must not be allowed to put
 		// the old metadata back into the cache.
-		state.refreshSFTPDirectory(view, directory)
+		state.refreshSFTPDirectoryKeeping(view, directory, view.status)
 		return
 	}
 	view.forgetListings()
+}
+
+// refreshSFTPDirectoryKeeping is refreshSFTPDirectory for a re-read that must
+// not replace status, the message on the status line, with the folder's count
+// when it lands.
+func (state *State) refreshSFTPDirectoryKeeping(view *sftpView, directory, status string) {
+	state.refreshSFTPDirectory(view, directory)
+	if id, ok := view.prefetching[directory]; ok && status != "" {
+		view.rereadStatus, view.rereadStatusID = status, id
+	}
 }
 
 // refreshSFTPDirectory reads a shown folder again without disturbing the view.
@@ -1332,7 +1345,7 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		// A save landed while this listing was in flight; read the folder again
 		// so the older metadata it brought back is not the last word.
 		view.refreshAfterListing = ""
-		state.refreshSFTPDirectory(view, remotePath)
+		state.refreshSFTPDirectoryKeeping(view, remotePath, view.refreshStatus)
 	}
 	view.allRows = rows
 	state.loadTypeIcons(view, rows)
@@ -1387,6 +1400,11 @@ func (state *State) finishSFTPPrefetch(view *sftpView, result sftpclient.Result)
 		return
 	}
 	delete(view.prefetching, result.Path)
+	keep := ""
+	if result.ListID != 0 && result.ListID == view.rereadStatusID {
+		keep = view.rereadStatus
+		view.rereadStatus, view.rereadStatusID = "", 0
+	}
 	nav := view.waitingNavigation
 	if waited {
 		view.waiting = ""
@@ -1423,7 +1441,13 @@ func (state *State) finishSFTPPrefetch(view *sftpView, result sftpclient.Result)
 	case view.path == result.Path && !view.busy:
 		view.acceptedListID = result.ListID
 		if !sameResolvedSFTPListing(view.allRows, entries) {
+			shown := view.status
 			state.updateSFTPRows(view, entries)
+			if keep != "" && shown == keep {
+				// Rebuilding the rows writes the count; the message the
+				// re-read was asked to keep stays, unless something replaced it.
+				view.status = keep
+			}
 		} else if view.detached != nil {
 			view.detached.observeDirectoryTreeListing(false, result.Path, entries)
 		}
@@ -1598,15 +1622,7 @@ func seedKnownSFTPLinks(view *sftpView, directory string, entries []sftpclient.E
 		return entries
 	}
 	if dirChanged {
-		slices.SortFunc(seeded, func(left, right sftpclient.Entry) int {
-			if left.IsDir() != right.IsDir() {
-				if left.IsDir() {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(left.Name, right.Name)
-		})
+		sftpclient.SortEntries(seeded)
 	}
 	return seeded
 }
@@ -4055,7 +4071,9 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	view.cancelPanelDrag()
 	folder.selectRow(index, 0)
 	if view.local {
-		state.openLocalSelected(view)
+		if !state.doubleClickLocalFile(view, folder.rows[index].entry) {
+			state.openLocalSelected(view)
+		}
 	} else {
 		state.openSelectedSFTP(view)
 	}

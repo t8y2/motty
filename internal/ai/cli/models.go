@@ -25,6 +25,7 @@ var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.Mo
 	store.KindOpenCodeCLI: openCodeCatalogModels,
 	store.KindPiCLI:       modelIDs(piModels),
 	store.KindQoderCLI:    modelIDs(qoderModels),
+	store.KindCursorCLI:   modelIDs(cursorModels),
 }
 
 // discoverModels reads the installed CLI's own catalog and user routing. Model
@@ -248,6 +249,52 @@ func piModels(ctx context.Context, c command) ([]string, error) {
 		return true, nil
 	})
 	return names, err
+}
+
+func cursorModels(ctx context.Context, c command) ([]string, error) {
+	help, err := modelHelp(ctx, c, "--help")
+	if err != nil {
+		return nil, err
+	}
+	if !helpFlags(help)["--list-models"] {
+		return nil, ErrModelsUnsupported
+	}
+	raw, err := modelCapture(ctx, c, "--list-models")
+	if err != nil {
+		return nil, err
+	}
+	return parseCursorModels(raw)
+}
+
+// parseCursorModels reads `cursor-agent --list-models` text: a header, one
+// "<id> - <display name>" per line, then a trailing Tip. "auto" is the user's
+// default choice, which Motty spells "default".
+func parseCursorModels(raw []byte) ([]string, error) {
+	var names []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.EqualFold(line, "available models") || strings.HasPrefix(strings.ToLower(line), "tip:") {
+			continue
+		}
+		id, _, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if strings.EqualFold(id, "auto") {
+			id = "default"
+		}
+		if !validModelID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		names = append(names, id)
+	}
+	if len(names) == 0 {
+		return nil, errModelDiscovery
+	}
+	return names, nil
 }
 
 func qoderModels(ctx context.Context, c command) ([]string, error) {

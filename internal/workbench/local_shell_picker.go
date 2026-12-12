@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 // localShellPickerHits is the place of the controls this file paints.
@@ -50,7 +49,7 @@ func (state *State) openLocalShellPickerOn(canvas *gfx.Canvas, id gfx.ID, inPane
 	}
 }
 
-func (state *State) declareLocalShellPicker(c ui.C) {
+func (state *State) declareLocalShellPicker() {
 	picker := &state.localShellPicker
 	if !picker.open {
 		return
@@ -90,7 +89,7 @@ func (state *State) declareLocalShellPicker(c ui.C) {
 	if len(menuState.choices) == 0 {
 		rows.add(components.ContextMenuItem{ID: hitLocalShellPickerItems.At(0), Label: m.SettingsLocalShellEmpty, Icon: icon, Disabled: true})
 	}
-	state.declareRowsMenu(c, &picker.open, picker.at, hitLocalShellPickerDismiss, &rows, state.chooseLocalShell)
+	state.declareRowsMenu(&picker.open, picker.at, hitLocalShellPickerDismiss, &rows, state.chooseLocalShell)
 }
 
 // chooseLocalShell runs a choice of the menu, which closed with it.

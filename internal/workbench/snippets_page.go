@@ -293,7 +293,11 @@ func (state *State) snippetTreeCanDrop(from, to int, where ui.TreeDrop) bool {
 	if from < 0 || from >= len(rows) || to < 0 || to >= len(rows) || from == to {
 		return false
 	}
-	src, dst := rows[from], rows[to]
+	return state.canDropSnippetEntries(rows[from], rows[to], where)
+}
+
+// 两个目录树共用移动规则，输入与滚动由 Viva 处理。
+func (state *State) canDropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) bool {
 	if !src.folder {
 		switch where {
 		case ui.TreeDropInside:
@@ -367,20 +371,24 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	if move.From < 0 || move.From >= len(rows) || move.To < 0 || move.To >= len(rows) || move.From == move.To {
 		return
 	}
-	src, dst := rows[move.From], rows[move.To]
+	state.dropSnippetEntries(rows[move.From], rows[move.To], move.Where)
+}
+
+func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) {
+	form := &state.snippets
 	if src.folder {
 		if !dst.folder {
 			return
 		}
 		targetParent := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			targetParent = snippetGroupParent(dst.group)
 		}
 		dest := state.snippetFolderMoveTarget(src.group, targetParent)
 		if dest == "" {
 			return
 		}
-		if state.renameSnippetGroup(src.group, dest) {
+		if state.renameSnippetGroup(src.group, dest, "") {
 			state.snippetTreeExpandAncestors(dest)
 			state.rebuildSnippetTreeRows()
 		}
@@ -393,7 +401,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	}
 	if dst.folder {
 		destGroup := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			destGroup = snippetGroupParent(dst.group)
 		}
 		if sameSnippetGroup(form.list[srcIdx].Group, destGroup) {
@@ -415,7 +423,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	entry := form.list[srcIdx]
 	entry.Group = form.list[dstIdx].Group
 	to := dstIdx
-	if move.Where == ui.TreeDropAfter {
+	if where == ui.TreeDropAfter {
 		to = dstIdx + 1
 	}
 	if srcIdx < to {
@@ -560,7 +568,7 @@ func (state *State) clickSnippetsPage(id gfx.ID) bool {
 
 // declareSnippetsWorkspace declares the Snippets page: an empty state when no
 // commands exist, or a split directory-tree browser + inline editor workspace.
-func (state *State) declareSnippetsWorkspace(c ui.C) {
+func (state *State) declareSnippetsWorkspace() {
 	pal, m := state.pal, state.messages.Tools
 	form := &state.snippets
 	bounds := state.catalogSectionBounds()
@@ -573,17 +581,17 @@ func (state *State) declareSnippetsWorkspace(c ui.C) {
 	view.draw = draw
 
 	if len(form.list) == 0 && !form.inline.draft {
-		body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+		body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 		body.Children(func() {
-			ui.Row(c).MinHeight(58).Gap(10).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
-					ui.Text(c, m.SnippetsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-					state.declareCatalogDescription(c, m.SnippetsPageDescription)
+			ui.Row().MinHeight(58).Gap(10).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
+				ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
+					ui.Text(m.SnippetsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
+					state.declareCatalogDescription(m.SnippetsPageDescription)
 				})
-				addWidth := toolbarButtonWidth(c.Canvas(), m.SnippetAdd, true)
-				state.declareButtonSized(c, hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
+				addWidth := toolbarButtonWidth(ui.Canvas(), m.SnippetAdd, true)
+				state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
 			})
-			view.empty = state.reserveEmptyPage(c, bounds, m.SnippetEmpty, m.SnippetEmptySub, m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
+			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, m.SnippetEmptySub, m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
 		})
 		body.Clip().DrawOver(view.draw)
 		return
@@ -600,69 +608,69 @@ func (state *State) declareSnippetsWorkspace(c ui.C) {
 	narrow := bounds.Width < width+snippetEditorMinWidth
 	collapsed := form.treeCollapsed || narrow
 	if collapsed {
-		root := ui.Column(c).Fill().DrawOver(view.draw)
+		root := ui.Column().Fill().DrawOver(view.draw)
 		root.Children(func() {
-			state.declareSnippetInlineEditor(c, bounds.Width, true)
+			state.declareSnippetInlineEditor(bounds.Width, true)
 		})
 		if form.treeDrawer {
-			state.declareSnippetsDrawer(c, width, bounds.Width)
+			state.declareSnippetsDrawer(width, bounds.Width)
 		}
 		return
 	}
-	root := ui.Row(c).Fill().DrawOver(form.treeAfterLayout)
+	root := ui.Row().Fill().DrawOver(form.treeAfterLayout)
 	root.Children(func() {
-		ui.Column(c).Width(width).FillHeight().Children(func() {
-			state.declareSnippetsTree(c, width)
+		ui.Column().Width(width).FillHeight().Children(func() {
+			state.declareSnippetsTree(width)
 		})
 		form.treeSplitter.StepFraction = .05
-		ui.Splitter(c, &form.treeSplitter).SplitterThickness(1).Mins(snippetTreeMinWidth, snippetEditorMinWidth).Label(m.SnippetTreeResize)
-		ui.Column(c).Grow(1).FillHeight().DrawOver(view.draw).Children(func() {
-			state.declareSnippetInlineEditor(c, bounds.Width-width-1, false)
+		ui.Splitter(&form.treeSplitter).SplitterThickness(1).Mins(snippetTreeMinWidth, snippetEditorMinWidth).Label(m.SnippetTreeResize)
+		ui.Column().Grow(1).FillHeight().DrawOver(view.draw).Children(func() {
+			state.declareSnippetInlineEditor(bounds.Width-width-1, false)
 		})
 	})
 }
 
-func (state *State) declareSnippetsDrawer(c ui.C, width, boundsWidth float32) {
+func (state *State) declareSnippetsDrawer(width, boundsWidth float32) {
 	form, m := &state.snippets, state.messages.Tools
 	extent := min(width, max(snippetTreeMinWidth, boundsWidth-32))
 	open := form.treeDrawer
-	ui.Drawer(c, &open, m.SnippetsTitle, ui.DrawerSpec{
+	ui.Drawer(&open, m.SnippetsTitle, ui.DrawerSpec{
 		Side: ui.DrawerLeft, Size: extent,
 	}, func() {
-		state.declareSnippetsTree(c, extent)
+		state.declareSnippetsTree(extent)
 	}, nil)
 	if !open {
 		form.treeDrawer = false
 	}
 }
 
-func (state *State) declareSnippetsTree(c ui.C, width float32) {
+func (state *State) declareSnippetsTree(width float32) {
 	form, m := &state.snippets, state.messages.Tools
 	view := &state.sectionBodies.snippets
-	form.treeC = c
+
 	canExpandAll := state.snippetTreeCanExpandAll()
 	expandLabel, expandIcon := m.SnippetTreeCollapseAll, icons.ListX
 	if canExpandAll {
 		expandLabel, expandIcon = m.SnippetTreeExpandAll, icons.ListTree
 	}
 	searching := form.treeSearching
-	ui.Row(c).Height(28).MarginSides(8, 8, 0, 8).Gap(2).Items(ui.Center).Children(func() {
-		ui.Text(c, m.SnippetsTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(state.pal.text).Grow(1).Ellipsis().MarginSides(0, 4, 0, 4)
-		state.declareNoteToolbarButton(c, hitSnippetTreeSearchToggle, m.SnippetTreeSearch, icons.Search, false)
-		state.declareNoteToolbarButton(c, hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
-		state.declareNoteToolbarButton(c, hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
+	ui.Row().Height(28).MarginSides(8, 8, 0, 8).Gap(2).Items(ui.Center).Children(func() {
+		ui.Text(m.SnippetsTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(state.pal.text).Grow(1).Ellipsis().MarginSides(0, 4, 0, 4)
+		state.declareNoteToolbarButton(hitSnippetTreeSearchToggle, m.SnippetTreeSearch, icons.Search, false)
+		state.declareNoteToolbarButton(hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
+		state.declareNoteToolbarButton(hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
 	})
-	ui.Button(c, m.SnippetAdd).Icon(lucideIcons[iconPlus]).
+	ui.Button(m.SnippetAdd).Icon(lucideIcons[iconPlus]).
 		FillWidth().Height(34).MarginSides(8, 8, 0, 8).Hit(hitSnippetAdd, m.SnippetAdd)
 	if form.treeSearchOpen {
 		if !form.treeSearchBound {
 			form.treeSearchField.Bind(&form.treeSearch)
 			form.treeSearchBound = true
 		}
-		field := ui.TextField(c, &form.treeSearchField, m.SnippetPickerPlaceholder, m.SnippetPickerPlaceholder, ui.WithID(hitSnippetTreeSearch)).
+		field := ui.TextField(&form.treeSearchField, m.SnippetPickerPlaceholder, m.SnippetPickerPlaceholder, ui.WithID(hitSnippetTreeSearch)).
 			Height(30).FillWidth().MarginSides(8, 8, 0, 8)
 		if form.treeFocus == hitSnippetTreeSearch {
-			c.Canvas().RequestFocus(hitSnippetTreeSearch)
+			ui.Canvas().RequestFocus(hitSnippetTreeSearch)
 			form.treeFocus = gfx.ID{}
 		}
 		if field.Changed() {
@@ -672,22 +680,22 @@ func (state *State) declareSnippetsTree(c ui.C, width float32) {
 			form.syncRowSelection()
 		}
 	}
-	ui.Divider(c).Height(1).MarginSides(8, 8, 0, 8).Background(state.pal.line)
-	area := ui.Column(c).Grow(1).FillWidth().MarginSides(6, 6, 4, 6).
+	ui.Divider().Height(1).MarginSides(8, 8, 0, 8).Background(state.pal.line)
+	area := ui.Column().Grow(1).FillWidth().MarginSides(6, 6, 4, 6).
 		HitWith(hitSnippetTreeScroll, m.SnippetListScroll, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
 		DrawOver(form.recordTreeRect)
 	area.Children(func() {
 		if len(form.treeRows) == 0 {
-			ui.Text(c, m.SnippetPickerEmpty).FontSize(12).Color(state.pal.muted).FillWidth().Ellipsis().MarginSides(8, 4, 0, 6)
+			ui.Text(m.SnippetPickerEmpty).FontSize(12).Color(state.pal.muted).FillWidth().Ellipsis().MarginSides(8, 4, 0, 6)
 		}
-		view.tree = ui.Tree(c, &form.tree, len(form.treeRows), form.treeLabel, form.treeContent).
+		view.tree = ui.Tree(&form.tree, len(form.treeRows), form.treeLabel, form.treeContent).
 			Grow(1).FillWidth().Scrollbars().Label(m.SnippetListScroll)
 		state.snippetTreeChanges()
-		state.openSnippetBlankMenuOn(c.Canvas(), hitSnippetTreeScroll)
+		state.openSnippetBlankMenuOn(ui.Canvas(), hitSnippetTreeScroll)
 	})
-	ui.Divider(c).Height(1).Background(state.pal.line)
-	ui.Row(c).Height(32).PadSides(0, 10, 0, 12).Items(ui.Center).Children(func() {
-		ui.Text(c, form.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).Grow(1).Ellipsis()
+	ui.Divider().Height(1).Background(state.pal.line)
+	ui.Row().Height(32).PadSides(0, 10, 0, 12).Items(ui.Center).Children(func() {
+		ui.Text(form.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).Grow(1).Ellipsis()
 	})
 }
 
@@ -737,39 +745,56 @@ func (state *State) toggleSnippetTreeFolder(groupKey string) {
 	state.rebuildSnippetTreeRows()
 }
 
+// The tree's folders are filled drawings with a color of their own. The group's
+// color paints the same outline instead: a filled icon takes its fill from the
+// tint DrawIcon is given, so the folder changes color without a second mark
+// beside it.
+var (
+	snippetFolderTintClosed = tintedSnippetFolder(icons.FolderSolid)
+	snippetFolderTintOpen   = tintedSnippetFolder(icons.FolderSolidOpen)
+)
+
+func tintedSnippetFolder(icon gfx.Icon) gfx.Icon {
+	var commands []gfx.PathCommand
+	for _, layer := range icon.Layers {
+		commands = append(commands, layer.Commands...)
+	}
+	return gfx.Icon{ViewBox: icon.ViewBox, ViewHeight: icon.ViewHeight, Commands: commands}
+}
+
 func (state *State) declareSnippetTreeRow(i int) {
 	form := &state.snippets
 	rows := form.treeRows
-	c := form.treeC
-	if c == nil || i < 0 || i >= len(rows) {
+
+	if i < 0 || i >= len(rows) {
 		return
 	}
 	e := rows[i]
 	rowID := form.tree.RowID(i)
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	hovered := canvas.Hovered() == rowID
 	focused := canvas.FocusVisible() == rowID
 
 	if e.folder {
-		icon := icons.FolderSolid
+		icon := snippetFolderTintClosed
 		if form.treeSearching || !form.treeCollapsedGroups[e.groupKey] {
-			icon = icons.FolderSolidOpen
+			icon = snippetFolderTintOpen
 		}
 		token := state.snippetTreeFolderToken(e.groupKey)
 		moreID := hitSnippetFolderMore.At(token)
 		menuOpen := form.folderMenu.open && sameSnippetGroup(form.folderMenu.group, e.group)
-		ui.Row(c).Gap(4).FillWidth().Items(ui.Center).PadSides(0, 4, 0, 2).Children(func() {
-			ui.Icon(c, icon).Size(15, 15).Color(state.pal.muted).Shrink(0)
-			ui.Text(c, e.label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Grow(1).Ellipsis()
+		ui.Row().Gap(4).FillWidth().Items(ui.Center).PadSides(0, 4, 0, 2).Children(func() {
+			ui.Icon(icon).Size(15, 15).Color(state.snippetGroupInk(e.group)).Shrink(0)
+			ui.Text(e.label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Grow(1).Ellipsis()
 			if hovered || focused || menuOpen || canvas.Hovered() == moreID {
-				btn := state.noteIconButton(c, moreID, icons.Ellipsis, state.messages.Tools.SnippetFolderMore, 24, true)
+				btn := state.noteIconButton(moreID, icons.Ellipsis, state.messages.Tools.SnippetFolderMore, 24, true)
 				if event, ok := canvas.PointerOn(moreID); ok && event.Kind == gfx.PointerDown {
 					form.folderMenu.at = gfx.Point{X: event.X, Y: event.Y}
 				} else if rect := btn.Rect(); rect.Width > 0 && canvas.Hovered() == moreID {
 					form.folderMenu.at = gfx.Point{X: rect.X, Y: rect.Y + rect.Height}
 				}
 			} else {
-				ui.Text(c, e.countText).FontSize(11).Color(state.pal.faint).Shrink(0).PadSides(0, 4, 0, 4)
+				ui.Text(e.countText).FontSize(11).Color(state.pal.faint).Shrink(0).PadSides(0, 4, 0, 4)
 			}
 		})
 		state.openSnippetFolderMenuOn(canvas, rowID, e.group)
@@ -777,11 +802,11 @@ func (state *State) declareSnippetTreeRow(i int) {
 	}
 
 	entry := &form.list[e.snippet]
-	ui.Row(c).Gap(6).FillWidth().Items(ui.Center).PadSides(0, 6, 0, 2).Children(func() {
-		ui.Icon(c, lucideIcons[iconSnippets]).Size(14, 14).Color(state.pal.muted).Shrink(0)
-		ui.Text(c, e.label).FontSize(13).Color(state.pal.text).Grow(1).Ellipsis()
+	ui.Row().Gap(6).FillWidth().Items(ui.Center).PadSides(0, 6, 0, 2).Children(func() {
+		ui.Icon(state.snippetIconArt(entry.Icon)).Size(14, 14).Color(state.pal.muted).Shrink(0)
+		ui.Text(e.label).FontSize(13).Color(state.pal.text).Grow(1).Ellipsis()
 		if entry.Shortcut.Valid() {
-			ui.Text(c, entry.cells[2]).FontSize(11).Color(state.pal.faint).Shrink(0)
+			ui.Text(entry.cells[2]).FontSize(11).Color(state.pal.faint).Shrink(0)
 		}
 	})
 	state.sendSnippetOn(canvas, rowID, e.snippet)
@@ -801,12 +826,14 @@ func (state *State) openSnippetFolderMenuOn(canvas *gfx.Canvas, id gfx.ID, group
 	canvas.Consume()
 }
 
-func (state *State) declareSnippetFolderMenu(c ui.C) {
+func (state *State) declareSnippetFolderMenu() {
 	menu := &state.snippets.folderMenu
 	if !menu.open {
 		return
 	}
-	if state.modal != modalNone || state.activeSection != sectionSnippets || menu.group == "" {
+	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
+	if menu.group == "" || (menu.fromPicker && !picker) ||
+		(!menu.fromPicker && (state.modal != modalNone || state.activeSection != sectionSnippets)) {
 		menu.open = false
 		return
 	}
@@ -816,24 +843,40 @@ func (state *State) declareSnippetFolderMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuAdd, Label: m.SnippetFolderAdd, Icon: icon(iconPlus)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupRename, Icon: icon(iconPencil)})
+	if picker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup,
+			Icon: icon(iconFolderOpen), Disabled: !menu.canMove})
+	}
+	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupEdit, Icon: icon(iconPencil)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuDelete, Label: m.SnippetGroupDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
 }
 
 func (state *State) chooseSnippetFolderMenu(id gfx.ID) {
-	group := state.snippets.folderMenu.group
+	menu := state.snippets.folderMenu
+	group := menu.group
 	if group == "" {
 		return
 	}
 	switch id {
 	case hitSnippetFolderMenuAdd:
+		if menu.fromPicker {
+			state.closeCommandPalette()
+		}
 		state.startInlineSnippetDraft(group)
 	case hitSnippetFolderMenuNewChild:
+		state.commandPalette.returnToPicker = menu.fromPicker
+		if menu.fromPicker {
+			state.foldSnippetGroup(strings.ToLower(group), true)
+		}
 		state.openSnippetGroupCreate(group)
+	case hitSnippetFolderMenuMove:
+		state.openPickerFolderMove(group)
 	case hitSnippetFolderMenuRename:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupRenameDirect(group)
 	case hitSnippetFolderMenuDelete:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupDeleteDirect(group)
 	}
 }
@@ -872,7 +915,7 @@ func (state *State) openSnippetBlankMenuOn(canvas *gfx.Canvas, id gfx.ID) {
 	canvas.Consume()
 }
 
-func (state *State) declareSnippetBlankMenu(c ui.C) {
+func (state *State) declareSnippetBlankMenu() {
 	menu := &state.snippets.blankMenu
 	if !menu.open {
 		return
@@ -886,7 +929,7 @@ func (state *State) declareSnippetBlankMenu(c ui.C) {
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitSnippetBlankNewGroup, Label: state.messages.NewGroup, Icon: icon(iconFolderOpen)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetBlankNewSnippet, Label: m.SnippetAdd, Icon: icon(iconPlus)})
-	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetBlankMenuDismiss, &rows, state.chooseSnippetBlankMenu)
+	state.declareRowsMenu(&menu.open, menu.at, hitSnippetBlankMenuDismiss, &rows, state.chooseSnippetBlankMenu)
 }
 
 func (state *State) chooseSnippetBlankMenu(id gfx.ID) {
@@ -900,7 +943,7 @@ func (state *State) chooseSnippetBlankMenu(id gfx.ID) {
 
 // declareSnippetInlineEditor declares the right-pane editor for the selected
 // snippet so users can view and edit every field directly alongside the tree.
-func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow bool) {
+func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
 	form, m, pal := &state.snippets, state.messages.Tools, state.pal
 	view := &state.sectionBodies.snippets
 	inline := &form.inline
@@ -913,7 +956,7 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 		}
 		entry = &form.list[form.selected]
 	}
-	focused := c.Canvas().Focused()
+	focused := ui.Canvas().Focused()
 	prevFocus := inline.lastFocus
 	inline.lastFocus = focused
 	if inline.dirty && (prevFocus == hitSnippetInlineName || prevFocus == hitSnippetInlineCommand) && focused != prevFocus {
@@ -924,87 +967,95 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 		})
 	}
 	condensed := width < 520
-	sendWidth, sendIcon := toolbarButtonLayout(c.Canvas(), m.SnippetSend, iconPlay, iconPlay, condensed)
+	sendWidth, sendIcon := toolbarButtonLayout(ui.Canvas(), m.SnippetSend, iconPlay, iconPlay, condensed)
 	removeLabel := m.SnippetDelete
 	if inline.draft {
 		removeLabel = state.messages.Cancel
 	}
-	removeWidth, removeIcon := toolbarButtonLayout(c.Canvas(), removeLabel, 0, iconTrash, condensed)
+	removeWidth, removeIcon := toolbarButtonLayout(ui.Canvas(), removeLabel, 0, iconTrash, condensed)
 
 	// Editor header bar.
-	ui.Row(c).Height(44).FillWidth().PadSides(6, 16, 6, 12).Gap(8).Items(ui.Center).Children(func() {
-		state.declareNoteToolbarButton(c, hitSnippetTreeToggle, m.SnippetTreeToggle, icons.PanelLeft, false)
-		ui.Text(c, inline.breadcrumb).FontSize(13).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).Ellipsis()
-		view.send = state.declareButtonSized(c, hitSnippetSend, m.SnippetSend, sendIcon, true, false, !inline.draft, toolbarFont, condensed).Size(sendWidth, toolbarHeight)
+	ui.Row().Height(44).FillWidth().PadSides(6, 16, 6, 12).Gap(8).Items(ui.Center).Children(func() {
+		state.declareNoteToolbarButton(hitSnippetTreeToggle, m.SnippetTreeToggle, icons.PanelLeft, false)
+		ui.Text(inline.breadcrumb).FontSize(13).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).Ellipsis()
+		view.send = state.declareButtonSized(hitSnippetSend, m.SnippetSend, sendIcon, true, false, !inline.draft, toolbarFont, condensed).Size(sendWidth, toolbarHeight)
 		view.send.Shrink(0)
-		state.declareButtonSized(c, hitSnippetRemove, removeLabel, removeIcon, false, false, true, toolbarFont, condensed).Size(removeWidth, toolbarHeight).Shrink(0)
+		state.declareButtonSized(hitSnippetRemove, removeLabel, removeIcon, false, false, true, toolbarFont, condensed).Size(removeWidth, toolbarHeight).Shrink(0)
 	})
-	ui.Divider(c).Height(1).Background(pal.line)
+	ui.Divider().Height(1).Background(pal.line)
 
 	// Scrollable editor form.
-	scroll := ui.Scroll(c).Grow(1).FillWidth().Scrollbars().Label(m.SnippetsTitle)
+	scroll := ui.Scroll().Grow(1).FillWidth().Scrollbars().Label(m.SnippetsTitle)
 	scroll.DrawOver(form.drawInlineFields)
 	scroll.Children(func() {
-		ui.Column(c).FillWidth().PadSides(16, 20, 20, 20).Gap(10).Children(func() {
+		ui.Column().FillWidth().PadSides(16, 20, 20, 20).Gap(10).Children(func() {
 			if !inline.nameBound {
 				inline.nameField.Bind(&inline.name)
 				inline.nameBound = true
 			}
 			inline.nameField.Invalid = inline.error == m.SnippetErrorName
-			ui.FormField(c, &inline.nameForm, m.SnippetName).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-				field := ui.TextField(c, &inline.nameField, m.SnippetName, m.SnippetNamePlaceholder, ui.WithID(hitSnippetInlineName))
+			ui.FormField(&inline.nameForm, m.SnippetName).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+				field := ui.TextField(&inline.nameField, m.SnippetName, m.SnippetNamePlaceholder, ui.WithID(hitSnippetInlineName))
 				if field.Changed() {
 					state.applyInlineSnippetEdits()
 				}
 			})
 
-			inline.groupSlot = ui.Slot(c).FillWidth().Height(62).Shrink(0)
+			inline.groupSlot = ui.Slot().FillWidth().Height(62).Shrink(0)
+			state.declareSnippetIconPicker(entry)
 
 			cmdHeight := max(float32(180), min(float32(340), state.catalogSectionBounds().Height-420))
 			if !inline.commandArea.bound {
 				inline.commandArea.input.Bind(&inline.command)
 				inline.commandArea.bound = true
 			}
-			theme := c.Theme()
+			theme := ui.PageTheme()
 			titleHeight := theme.Metrics.FontSizeM + 4
-			ui.Column(c).FillWidth().Height(cmdHeight).Shrink(0).Gap(theme.Metrics.GapItem / 2).Children(func() {
+			ui.Column().FillWidth().Height(cmdHeight).Shrink(0).Gap(theme.Metrics.GapItem / 2).Children(func() {
 				// The title, then the help that says how a variable is written in
 				// the command; the rest of the row stays empty.
-				ui.Row(c).FillWidth().Height(titleHeight).Gap(8).Items(ui.Center).Children(func() {
-					ui.Text(c, m.SnippetCommand).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(titleHeight).Ellipsis().LabelFor(hitSnippetInlineCommand)
-					ui.Icon(c, lucideIcons[iconHelp]).Size(16, 16).Muted().Shrink(0).
+				ui.Row().FillWidth().Height(titleHeight).Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(m.SnippetCommand).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(titleHeight).Ellipsis().LabelFor(hitSnippetInlineCommand)
+					ui.Icon(lucideIcons[iconHelp]).Size(16, 16).Muted().Shrink(0).
 						HitWith(hitSnippetInlineCommandHelp, m.SnippetVarNote, gfx.HitOptions{SkipFocus: true}).Tooltip(m.SnippetVarNote)
-					ui.Spacer(c).Grow(1)
+					ui.Spacer().Grow(1)
 				})
-				area := ui.TextArea(c, &inline.commandArea.input, m.SnippetCommand, m.SnippetCommandPlaceholder, ui.WithID(hitSnippetInlineCommand)).FillWidth().Grow(1)
+				area := ui.TextArea(&inline.commandArea.input, m.SnippetCommand, m.SnippetCommandPlaceholder, ui.WithID(hitSnippetInlineCommand)).FillWidth().Grow(1)
 				if area.Changed() {
 					state.applyInlineSnippetEdits()
 				}
 			})
 
-			state.declareDialogCheck(c, hitSnippetInlineRun, m.SnippetRun, entry.Run, 4, 0).Shrink(0)
-			state.declareDialogCheck(c, hitSnippetInlineLines, m.SnippetLines, entry.Lines, dialogCheckGapAbove, 0).Shrink(0)
+			state.declareDialogCheck(hitSnippetInlineRun, m.SnippetRun, entry.Run, 4, 0).Shrink(0)
+			state.declareDialogCheck(hitSnippetInlineLines, m.SnippetLines, entry.Lines, dialogCheckGapAbove, 0).Shrink(0)
 
-			ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
-				ui.Text(c, m.SnippetShortcut).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
-				ui.Row(c).Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
-					ui.Button(c, inline.shortcutLbl).Outline().Height(28).Hit(hitSnippetInlineShortcut, inline.shortcutLbl)
-					ui.Button(c, m.SnippetShortcutClear).Ghost().Height(28).
+			ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
+				ui.Text(m.SnippetShortcut).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Grow(1)
+				ui.Row().Size(240, 32).Shrink(0).Justify(ui.End).Gap(8).Children(func() {
+					ui.Button(inline.shortcutLbl).Outline().Height(28).Hit(hitSnippetInlineShortcut, inline.shortcutLbl)
+					ui.Button(m.SnippetShortcutClear).Ghost().Height(28).
 						Disabled(!entry.Shortcut.Valid() && !inline.capturing).
 						Hit(hitSnippetInlineShortcutOff, m.SnippetShortcutClear)
 				})
 			})
 
 			if inline.error != "" {
-				ui.TextSelectionArea(c, &inline.errorSelection).Children(func() {
-					ui.Text(c, inline.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
+				ui.TextSelectionArea(&inline.errorSelection).Children(func() {
+					ui.Text(inline.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
 				})
 			}
 			if inline.shortcutWarn != "" {
-				ui.Text(c, inline.shortcutWarn).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(18).MarginSides(4, 0, 0, 0)
+				ui.Text(inline.shortcutWarn).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(18).MarginSides(4, 0, 0, 0)
 			}
 		})
 	})
+	// 编辑器声明字段后自行接收焦点，不占用终端的全局焦点请求。
+	if inline.focusName {
+		if state.modal == modalNone {
+			ui.Canvas().RequestFocusOnce(hitSnippetInlineName)
+		}
+		inline.focusName = false
+	}
 }
 
 func (state *State) paintSnippetInlineFields(canvas *gfx.Canvas) {
@@ -1102,7 +1153,7 @@ func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	form.treeDrawer = false
 	state.initInlineGroupPicker(inline.loadedSnap.Group)
 	state.refreshInlineMeta(inline.loadedSnap)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 // focusInlineSnippet switches to the Snippets page and focuses the inline
@@ -1126,7 +1177,7 @@ func (state *State) focusInlineSnippet(index int) {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(true)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 func (state *State) snippetTreeRowForTarget(id gfx.ID) int {
@@ -1180,7 +1231,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 
 func snippetsSameContent(a, b snippet) bool {
 	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
-		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut
+		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
 }
 
 // syncInlineSnippet loads the selected snippet into the inline editor when the

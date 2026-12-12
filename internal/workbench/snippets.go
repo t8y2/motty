@@ -34,6 +34,9 @@ type snippet struct {
 	// Shortcut sends the snippet from the terminal; the zero chord is none. It is
 	// kept on this device only: the modifier that is free differs by platform.
 	Shortcut keymap.Chord
+	// Icon is the glyph the page lists the snippet with; the zero value is the
+	// automatic command glyph every snippet had before icons could be chosen.
+	Icon snippetIcon
 
 	// cells is what the page's table shows of it, made by refreshSnippets.
 	cells [4]string
@@ -81,6 +84,7 @@ var (
 	hitSnippetFolderMenuDismiss  = tree.ID(snippetsHits, "snippet-folder-menu-dismiss")
 	hitSnippetFolderMenuAdd      = tree.ID(snippetsHits, "snippet-folder-menu-add")
 	hitSnippetFolderMenuNewChild = tree.ID(snippetsHits, "snippet-folder-menu-new-child")
+	hitSnippetFolderMenuMove     = tree.ID(snippetsHits, "snippet-folder-menu-move")
 	hitSnippetFolderMenuRename   = tree.ID(snippetsHits, "snippet-folder-menu-rename")
 	hitSnippetFolderMenuDelete   = tree.ID(snippetsHits, "snippet-folder-menu-delete")
 	hitSnippetBlankMenuDismiss   = tree.ID(snippetsHits, "snippet-blank-menu-dismiss")
@@ -118,10 +122,13 @@ type snippetsUI struct {
 	list []snippet
 
 	// The page's group state: the groups there are, how many snippets each
-	// names, and the list indices visible under the active filter/search.
+	// names, the list indices visible under the active filter/search, and the
+	// color each group is painted with (keyed by lowercased path; every group
+	// has one, assigned when the group first appears).
 	customGroups []string
 	groups       []string
 	groupCounts  map[string]int
+	groupColors  map[string]string
 	hasUngrouped bool
 	visible      []int
 	filter       snippetFilter
@@ -152,7 +159,6 @@ type snippetsUI struct {
 	treeCollapsedGroups map[string]bool
 	treeFolderTokens    map[string]int
 	selectedFolder      string
-	treeC               ui.C
 	treeNode            func(int) ui.TreeNode
 	treeLabel           func(int) string
 	treeContent         func(int)
@@ -182,9 +188,11 @@ type snippetTreeEntry struct {
 
 // snippetFolderMenu is the context menu for a folder row in the Snippets tree.
 type snippetFolderMenu struct {
-	open  bool
-	group string
-	at    gfx.Point
+	canMove    bool
+	fromPicker bool
+	open       bool
+	group      string
+	at         gfx.Point
 }
 
 // snippetBlankMenu is the context menu opened by right-clicking the blank area
@@ -226,6 +234,9 @@ type snippetInlineEditor struct {
 	commandArea    dialogArea
 	groupPicker    components.SingleSelectState
 	groupSlot      ui.Box
+	iconChoice     snippetIcon
+	iconForm       ui.FormFieldState
+	iconIcons      []gfx.Icon
 	capturing      bool
 	error          string
 	errorSelection ui.TextSelectionState // what the user selected of error, to copy it
@@ -236,6 +247,7 @@ type snippetInlineEditor struct {
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
 	saveSeq        uint64
+	focusName      bool
 	lastFocus      gfx.ID
 }
 
@@ -388,8 +400,12 @@ func (state *State) clickSnippetDeleteDialog(id gfx.ID) {
 	case hitSnippetDeleteConfirm:
 		index := state.snippets.deleting - 1
 		state.snippets.deleting = 0
+		returnToPicker := state.commandPalette.returnToPicker
 		state.closeModal()
 		state.deleteSnippet(index)
+		if returnToPicker {
+			state.rebuildCommandPalette()
+		}
 	}
 }
 
@@ -412,13 +428,17 @@ func (state *State) moveSnippet(index, direction int) bool {
 	if target < 0 {
 		return false
 	}
+	state.swapSnippetOrder(index, target)
+	return true
+}
+
+func (state *State) swapSnippetOrder(index, target int) {
 	form := &state.snippets
 	form.list[index], form.list[target] = form.list[target], form.list[index]
 	form.selected = target
 	form.resetSnippetPreview()
 	state.refreshSnippets()
 	state.save()
-	return true
 }
 
 // sendSnippet types a snippet into the active terminal, and into the other panes
@@ -533,25 +553,24 @@ func (state *State) sendSnippetOn(canvas *gfx.Canvas, id gfx.ID, index int) {
 }
 
 // declareSnippetDeleteDialog asks before the page deletes a snippet.
-func (state *State) declareSnippetDeleteDialog(c ui.C) {
+func (state *State) declareSnippetDeleteDialog() {
 	m, form := state.messages.Tools, &state.snippets
 	name := ""
 	if form.deleting > 0 && form.deleting <= len(form.list) {
 		name = form.list[form.deleting-1].Name
 	}
 	description := fmt.Sprintf(m.SnippetDeleteBodyFmt, name)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, 0)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, 0)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SnippetDeleteTitle, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSnippetDeleteDismiss, CloseID: hitSnippetDeleteClose,
 		InitialFocusID: hitSnippetDeleteCancel,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitSnippetDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSnippetDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitSnippetDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }

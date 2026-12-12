@@ -329,6 +329,11 @@ func (state *State) passwordCredentialCandidates(session *Session) []credential 
 	preferred := make([]credential, 0, len(state.credentials))
 	others := make([]credential, 0, len(state.credentials))
 	for _, entry := range state.credentials {
+		// Only a password identity can answer a password prompt; a key identity has no
+		// password to offer here.
+		if entry.usesKey() {
+			continue
+		}
 		if entry.User == "" || (user != "" && entry.User == user) {
 			preferred = append(preferred, entry)
 		} else {

@@ -284,7 +284,7 @@ func (state *State) sftpFilesDownloadSetting() (string, []components.ButtonActio
 		cache.downloadAskLabel = m.FilesDownloadAsk
 		cache.downloadDescription = m.FilesDownloadAskDescription
 		cache.downloadActions[0] = components.ButtonAction{
-			ID: hitSettingsDownloadDirectory, Label: m.FilesDownloadChoose, Variant: components.ButtonOutline,
+			ID: hitSettingsDownloadDirectory, Label: m.FilesDownloadChoose, Variant: components.ButtonDefault,
 		}
 		cache.downloadActionCount = 1
 		if directory != "" {

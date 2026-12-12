@@ -48,6 +48,13 @@ var (
 // puts it last, for the private-use glyphs no installed font draws.
 var terminalSymbolFontFamily string
 
+// deliver is wiring only, until Motty's posts move to Delivery.Post and
+// PostLatest: the result says whether an update was accepted and is not
+// handled yet.
+func deliver(application *app.Application) func(func()) {
+	return func(fn func()) { application.Delivery().Post(fn) }
+}
+
 func main() {
 	// AppKit requires the process's main thread for NSApplication, windows and
 	// status items. Pin the main goroutine before any setup that can yield; by
@@ -73,6 +80,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == selfupdate.DebCommand {
 		os.Exit(runInstallDeb(os.Args[2:]))
+	}
+	if os.Getenv("VIVA_HEADLESS") == "" && relaunchWithoutAsyncPreempt() {
+		return
 	}
 	args, background := launchArguments(os.Args[1:])
 	handoff := handoffArguments(args, background)
@@ -133,7 +143,7 @@ func main() {
 		application.OnQuitRequest(windows.quitWithDocuments)
 		status := newTray(application)
 		if !elevatedRun {
-			hotkeys = newGlobalToggle(application.Post, func() {
+			hotkeys = newGlobalToggle(deliver(application), func() {
 				if !status.hasStatusArea() {
 					status.list.ShowHidden()
 					hotkeys.ShowHidden()
@@ -546,7 +556,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		WindowBlurRadius:     app.Supports(app.CapabilityWindowBlurRadius),
 		D3D11Renderer:        runtime.GOOS == "windows",
 		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
-		Post:              application.Post,
+		Post:              deliver(application),
 		PostAfter:         application.PostAfter,
 		SetMenuBar:        application.SetMenuBar,
 		OpenContentWindow: openContentWindow,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -502,6 +503,22 @@ func parseProxyJump(value string) ([]JumpHost, error) {
 }
 
 func parseJumpHost(value string) (JumpHost, error) {
+	// A hop can also be an ssh URI, ssh://[user@]host[:port] (ssh_config(5),
+	// ProxyJump). OpenSSH percent-decodes its user and reads + as a space.
+	if rest, ok := strings.CutPrefix(value, "ssh://"); ok {
+		jump, err := parseUserHostPort(rest)
+		if err != nil || jump.User == "" {
+			return jump, err
+		}
+		if jump.User, err = url.QueryUnescape(jump.User); err != nil {
+			return JumpHost{}, fmt.Errorf("invalid ProxyJump hop %q", value)
+		}
+		return jump, nil
+	}
+	return parseUserHostPort(value)
+}
+
+func parseUserHostPort(value string) (JumpHost, error) {
 	jump := JumpHost{}
 	hostPort := value
 	if at := strings.LastIndexByte(value, '@'); at >= 0 {

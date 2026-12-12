@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/buttongroup"
 	"motty/internal/filecontent"
 )
 
@@ -58,13 +59,16 @@ type fileDocumentUI struct {
 	// own (a paint not made by the shared window manager). compareView declares
 	// the comparison body into it.
 	page        *ui.Page
-	compareView func(ui.C)
+	compareView func()
 	// contentBox and compare keep the room the page laid out for the editor, the
 	// image and the diff; what those paint by hand goes into them.
-	contentBox ui.Box
-	code       components.CodeEditor
-	diff       components.CodeDiff
-	input      app.TextInput
+	contentBox    ui.Box
+	sourceBox     ui.Box
+	markdownBox   ui.Box
+	markdownModes buttongroup.Group
+	code          components.CodeEditor
+	diff          components.CodeDiff
+	input         app.TextInput
 	// encodingChoice is the encoding select's value, empty for Automatic. It is
 	// copied from the document's format as the page declares the control and
 	// written back by it when the user picks another.
@@ -119,6 +123,13 @@ func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
 		d.ui.imageGeometry = components.PaintImageView(canvas, theme, d.ui.contentBox.Rect(), components.ImageViewOptions{
 			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
 		})
+	} else if d.hasMarkdownView() {
+		mode := d.effectiveMarkdownMode(d.ui.size.Width - 24)
+		if mode != fileMarkdownPreview && d.ui.sourceBox.Valid() {
+			d.ui.editorBounds = d.ui.sourceBox.Rect()
+			d.paintCodeEditor(canvas, theme, d.ui.sourceBox.Rect())
+		}
+		d.finishMarkdownPaint(canvas)
 	} else {
 		d.ui.editorBounds = d.ui.contentBox.Rect()
 		d.paintCodeEditor(canvas, theme, d.ui.contentBox.Rect())
@@ -140,55 +151,63 @@ func (d *fileDocument) windowPage() *ui.Page {
 // window, the problem line, the room the editor takes, and the footer. What the
 // editor, the image and the footer's menus paint themselves goes into the slots
 // kept here.
-func (d *fileDocument) declareEditWindow(c ui.C) {
+func (d *fileDocument) declareEditWindow() {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
-	bounds := c.Bounds()
+	bounds := ui.PageBounds()
 	shared := d.owner.fileWindows.painting
 	d.ui.saveMenuTrigger, d.ui.saveMenuDeclared = ui.Box{}, false
-	ui.Column(c).Fill().Children(func() {
-		declareWindowTitlebar(c, d.owner.pal, d.name, d.source)
-		ui.Column(c).Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
+	d.ui.sourceBox, d.ui.markdownBox = ui.Box{}, ui.Box{}
+	contentWidth := max(0, bounds.Width-24)
+	ui.Column().Fill().Children(func() {
+		declareWindowTitlebar(d.owner.pal, d.name, d.source)
+		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
 			if shared {
-				d.owner.fileWindows.declareTabsSection(c, bounds.Width)
-				ui.Divider(c).Background(theme.Border)
+				d.owner.fileWindows.declareTabsSection(bounds.Width)
+				ui.Divider().Background(theme.Border)
 			}
-			d.declareLocationRow(c)
+			d.declareLocationRow()
 			if d.problem != "" {
-				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+				ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
-			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+			ui.Column().FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
 				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
-				d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
-			})
-			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
-				if d.image == nil {
-					d.declareEncoding(c, bounds)
+				if d.hasMarkdownView() {
+					d.declareMarkdownContent(d.effectiveMarkdownMode(contentWidth))
+				} else {
+					d.ui.contentBox = ui.Slot().Grow(1).MinHeight(64).FillWidth()
 				}
-				d.declareFooterProgress(c)
+			})
+			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
+				if d.image == nil {
+					d.declareEncoding(bounds)
+				}
+				d.declareMarkdownModeSwitch()
+				d.declareFooterProgress()
 				status := d.footerStatus()
 				statusColor := theme.MutedForeground
 				if d.busy {
 					statusColor = theme.Foreground
 				}
-				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
+				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
 					HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
 				if d.image != nil {
-					d.pageButton(c, "fit", hitDocumentFit, m.Fit).Small().Outline()
-					d.pageButton(c, "actual", hitDocumentActual, m.Actual).Small().Outline()
-					d.pageButton(c, "zoom-out", hitDocumentZoomOut, "−").Small().Outline()
-					d.pageButton(c, "zoom-in", hitDocumentZoomIn, "+").Small().Outline()
+					d.pageButton("fit", hitDocumentFit, m.Fit).Small().Outline()
+					d.pageButton("actual", hitDocumentActual, m.Actual).Small().Outline()
+					d.pageButton("zoom-out", hitDocumentZoomOut, "−").Small().Outline()
+					d.pageButton("zoom-in", hitDocumentZoomIn, "+").Small().Outline()
 				}
-				if d.image == nil && d.ready {
+				markdownMode := d.effectiveMarkdownMode(contentWidth)
+				if d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview) {
 					if d.canFormatConfig() {
-						d.pageButton(c, "format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
+						d.pageButton("format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
 					}
 					wrap := d.owner.messages.CodeEditor.WrapOn
 					if d.edit.noWrap {
 						wrap = d.owner.messages.CodeEditor.WrapOff
 					}
-					d.pageButton(c, "wrap", hitDocumentWrap, wrap).Small().Outline()
+					d.pageButton("wrap", hitDocumentWrap, wrap).Small().Outline()
 				}
-				d.pageButton(c, "reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
+				d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
 				if d.image == nil {
 					disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
 					if d.local {
@@ -196,21 +215,21 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 						if d.saving() {
 							saveLabel = m.Saving
 						}
-						d.pageButton(c, "save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
+						d.pageButton("save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
 					} else {
-						d.declareSaveSplit(c, disabled)
+						d.declareSaveSplit(disabled)
 					}
 				}
 			})
 		})
 	})
-	d.declareSaveMenu(c)
+	d.declareSaveMenu()
 	if d.confirm != "" {
-		d.declareConfirmation(c)
+		d.declareConfirmation()
 	}
 	// A note that could not be saved asks in this window too, not only in the
 	// workbench window behind it.
-	d.owner.declareNoteExit(c)
+	d.owner.declareNoteExit()
 }
 
 // locationFolder is the folder the document is in, which is what the location
@@ -229,14 +248,14 @@ func (d *fileDocument) locationFolder() string {
 
 // declareLocationRow declares a single-line row with the folder of the active
 // document above the editor, so the path reads without hovering.
-func (d *fileDocument) declareLocationRow(c ui.C) {
+func (d *fileDocument) declareLocationRow() {
 	if d.location == "" {
 		return
 	}
 	theme := d.owner.Theme()
 	folder := d.locationFolder()
-	ui.Row(c).FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
-		ui.Text(c, folder).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
+	ui.Row().FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Text(folder).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 			Ellipsis().LineHeight(20).Grow(1).
 			HitWith(hitDocumentPath, folder, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.location})
 	})
@@ -244,7 +263,7 @@ func (d *fileDocument) declareLocationRow(c ui.C) {
 
 // declareEncoding declares the footer's encoding select: a label and the page's
 // drop-down, whose value is the document's encoding, empty for Automatic.
-func (d *fileDocument) declareEncoding(c ui.C, bounds gfx.Rect) {
+func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	if d.ui.encodingChoice != d.format.Encoding {
 		d.ui.encodingChoice = d.format.Encoding
@@ -252,10 +271,10 @@ func (d *fileDocument) declareEncoding(c ui.C, bounds gfx.Rect) {
 	if d.ui.encodingChoices == nil {
 		d.ui.encodingChoices = append([]string{""}, filecontent.Encodings...)
 	}
-	ui.Row(c).Width(min(220, bounds.Width*.4)).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
+	ui.Row().Width(min(220, bounds.Width*.4)).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
+		ui.Text(m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
 			Hit(hitDocumentEncodingLabel, m.Encoding)
-		selector := ui.Select(c, &d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
+		selector := ui.Select(&d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
 			Label(m.Encoding).Height(32).Grow(1).
 			Disabled(d.busy || d.comparison.active)
 		if d.ui.focusEncoding {
@@ -264,7 +283,7 @@ func (d *fileDocument) declareEncoding(c ui.C, bounds gfx.Rect) {
 		}
 		if selector.Changed() {
 			name := d.ui.encodingChoice
-			c.After(func() { d.chooseEncoding(name) })
+			ui.After(func() { d.chooseEncoding(name) })
 		}
 	})
 }
@@ -279,9 +298,9 @@ func (d *fileDocument) saving() bool {
 // document is waiting on a save, reload or server read: the status text alone
 // read as if the work had already finished. The files panel's status row shows
 // the same spinner for its busy state.
-func (d *fileDocument) declareFooterProgress(c ui.C) {
+func (d *fileDocument) declareFooterProgress() {
 	if d.busy {
-		ui.Spinner(c).Size(16, 16).Shrink(0)
+		ui.Spinner().Size(16, 16).Shrink(0)
 	}
 }
 
@@ -298,7 +317,7 @@ func (d *fileDocument) encodingLabel(name string) string {
 // group's outer corners are rounded, and a hairline separates them. Both halves
 // keep the application's own identities, so the central dispatcher handles their
 // clicks.
-func (d *fileDocument) declareSaveSplit(c ui.C, disabled bool) {
+func (d *fileDocument) declareSaveSplit(disabled bool) {
 	m := d.owner.messages.FileWindow
 	label := m.Save
 	if d.saving() {
@@ -307,7 +326,7 @@ func (d *fileDocument) declareSaveSplit(c ui.C, disabled bool) {
 	// The split button the page replaced kept its halves at the size it was
 	// given: an 80px primary and a 32px trigger, the label in the small type
 	// the size names.
-	save := ui.SplitButton(c, ui.SplitButtonSpec{
+	save := ui.SplitButton(ui.SplitButtonSpec{
 		PrimaryID: hitDocumentSave, MenuID: hitDocumentSaveMenu,
 		Label: label, MenuLabel: m.SaveOptions,
 		Hint: label, MenuHint: m.SaveOptions,
@@ -320,27 +339,27 @@ func (d *fileDocument) declareSaveSplit(c ui.C, disabled bool) {
 
 // declareSaveMenu declares the open save menu under the chevron: the actions
 // that work on the server's copy of the document.
-func (d *fileDocument) declareSaveMenu(c ui.C) {
+func (d *fileDocument) declareSaveMenu() {
 	if !d.ui.saveMenuOpen || !d.ui.saveMenuDeclared {
 		return
 	}
 	m := d.owner.messages.FileWindow
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitDocumentCompare, Label: m.CompareSave, Icon: lucideIcons[iconColumns2]})
-	ui.Menu(c, d.ui.saveMenuTrigger, &d.ui.saveMenuOpen, func(menu *ui.MenuItems) {
+	ui.Menu(d.ui.saveMenuTrigger, &d.ui.saveMenuOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(184, 184)
-		rows.declare(c, menu, func(id gfx.ID) { d.click(id) })
+		rows.declare(menu, func(id gfx.ID) { d.click(id) })
 	})
 }
 
 // pageButton is a footer button of the page, named by key so its identity does
 // not move when a neighbouring control comes or goes. Its click is the page's,
 // handled after the paint that delivered it.
-func (d *fileDocument) pageButton(c ui.C, key string, id gfx.ID, label string) ui.Box {
-	c.Key(key)
-	button := ui.Button(c, label)
+func (d *fileDocument) pageButton(key string, id gfx.ID, label string) ui.Box {
+	ui.Key(key)
+	button := ui.Button(label)
 	if button.Clicked() {
-		c.After(func() { d.click(id) })
+		ui.After(func() { d.click(id) })
 	}
 	return button
 }
@@ -418,54 +437,54 @@ func (d *fileDocument) comparisonPage() *ui.Page {
 // declareComparisonWindow declares the comparison window: the file's name, the
 // version counts and the room the diff takes, with the actions under it. The
 // buttons keep their application identities and are painted after the page.
-func (d *fileDocument) declareComparisonWindow(c ui.C) {
+func (d *fileDocument) declareComparisonWindow() {
 	uiState := &d.comparison.ui
-	theme, m := *c.Theme(), d.owner.messages.FileWindow
+	theme, m := *ui.PageTheme(), d.owner.messages.FileWindow
 	uiState.contentBox = ui.Box{}
-	ui.Column(c).Fill().Children(func() {
-		declareWindowTitlebar(c, d.owner.pal, m.CompareSave, d.name)
-		ui.Column(c).Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
-			ui.Text(c, d.name).FontSize(18).Bold().Color(theme.Foreground).Ellipsis().LineHeight(32).
+	ui.Column().Fill().Children(func() {
+		declareWindowTitlebar(d.owner.pal, m.CompareSave, d.name)
+		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
+			ui.Text(d.name).FontSize(18).Bold().Color(theme.Foreground).Ellipsis().LineHeight(32).
 				HitWith(hitDocumentLocation, d.name, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.source + " · " + d.location})
 			if d.problem != "" {
-				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+				ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
-			ui.Row(c).Height(28).Gap(10).Items(ui.Center).Children(func() {
-				ui.Text(c, m.ServerVersion).Grow(1).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
-				ui.Text(c, fmt.Sprintf(m.CompareAddedRemoved, d.comparison.result.Stats.Added, d.comparison.result.Stats.Removed)).
+			ui.Row().Height(28).Gap(10).Items(ui.Center).Children(func() {
+				ui.Text(m.ServerVersion).Grow(1).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
+				ui.Text(fmt.Sprintf(m.CompareAddedRemoved, d.comparison.result.Stats.Added, d.comparison.result.Stats.Removed)).
 					FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis()
-				ui.Text(c, m.LocalVersion).Grow(1).TextEnd().FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
+				ui.Text(m.LocalVersion).Grow(1).TextEnd().FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
 			})
 			if d.comparison.result.Stats.Coarse {
-				ui.Text(c, m.CompareCoarse).FontSize(theme.Metrics.FontSizeS).Color(d.owner.pal.warning).Ellipsis()
+				ui.Text(m.CompareCoarse).FontSize(theme.Metrics.FontSizeS).Color(d.owner.pal.warning).Ellipsis()
 			}
-			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+			ui.Column().FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
 				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
-				uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+				uiState.contentBox = ui.Slot().Grow(1).MinHeight(64).FillWidth()
 			})
-			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
-				d.declareFooterProgress(c)
+			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
+				d.declareFooterProgress()
 				status := d.comparisonStatus()
 				statusColor := theme.MutedForeground
 				if d.busy {
 					statusColor = theme.Foreground
 				}
-				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
+				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
 					HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
 				if d.comparison.conflict {
-					ui.Button(c, m.CompareRetry).Small().Outline().Hit(hitDocumentCompareRetry, m.CompareRetry).Disabled(d.busy)
+					ui.Button(m.CompareRetry).Small().Outline().Hit(hitDocumentCompareRetry, m.CompareRetry).Disabled(d.busy)
 				}
-				ui.Button(c, m.ReturnToEdit).Small().Outline().Hit(hitDocumentReturnToEdit, m.ReturnToEdit).Disabled(d.busy || d.comparison.saving)
+				ui.Button(m.ReturnToEdit).Small().Outline().Hit(hitDocumentReturnToEdit, m.ReturnToEdit).Disabled(d.busy || d.comparison.saving)
 				saveLabel := m.Save
 				if d.comparison.saving {
 					saveLabel = m.Saving
 				}
-				ui.Button(c, saveLabel).Small().Hit(hitDocumentConfirmUpload, saveLabel).Disabled(!d.canUploadComparison())
+				ui.Button(saveLabel).Primary().Small().Hit(hitDocumentConfirmUpload, saveLabel).Disabled(!d.canUploadComparison())
 			})
 		})
 	})
 	if d.comparison.confirm {
-		d.declareComparisonConfirmation(c)
+		d.declareComparisonConfirmation()
 	}
 }
 
@@ -477,6 +496,15 @@ func (d *fileDocument) footerStatus() string {
 	status := d.status
 	if status == m.Ready {
 		status = ""
+	}
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		if d.dirty() && !d.busy {
+			status = m.Dirty
+		}
+		if status == "" {
+			return m.Preview
+		}
+		return m.Preview + " · " + status
 	}
 	if d.dirty() && !d.busy {
 		status = m.Dirty
@@ -523,58 +551,56 @@ func (d *fileDocument) comparisonStatus() string {
 
 // declareComparisonConfirmation declares the comparison window's confirmation
 // before its changes are written to the server.
-func (d *fileDocument) declareComparisonConfirmation(c ui.C) {
+func (d *fileDocument) declareComparisonConfirmation() {
 	m := d.owner.messages.FileWindow
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.SaveConfirmFinalTitle, Description: m.SaveConfirmFinalDescription, Width: 512, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 	})
 	dialog.Footer(func() {
 		// The alert dialog these replace gave both actions a 72px least width
 		// and the small button height.
-		ui.Button(c, m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
-		ui.Button(c, m.Save).Small().MinWidth(72).Hit(hitDocumentUploadConfirm, m.Save)
+		ui.Button(m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
+		ui.Button(m.Save).Primary().Small().MinWidth(72).Hit(hitDocumentUploadConfirm, m.Save)
 	})
 }
 
 // declareConfirmation declares the question the document asks before it is
 // reloaded, closed or saved over the server's copy.
-func (d *fileDocument) declareConfirmation(c ui.C) {
+func (d *fileDocument) declareConfirmation() {
 	m := d.owner.messages.FileWindow
 	if d.confirm == "reload" {
-		dialog := ui.Dialog(c, ui.DialogSpec{
+		dialog := ui.Dialog(ui.DialogSpec{
 			Title: m.ConfirmTitle, Description: m.ConfirmReload, Width: 512, Layer: dialogLayer,
 			Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 		})
 		dialog.Footer(func() {
 			// The alert dialog this replaces gave both actions a 72px least width
 			// and the small button height.
-			ui.Button(c, m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
-			ui.Button(c, m.Discard).Small().Destructive().MinWidth(72).Hit(hitDocumentDiscard, m.Discard)
+			ui.Button(m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
+			ui.Button(m.Discard).Small().Danger().MinWidth(72).Hit(hitDocumentDiscard, m.Discard)
 		})
 		return
 	}
 	if d.confirm == "save" {
-		dialog := ui.Dialog(c, ui.DialogSpec{
+		dialog := ui.Dialog(ui.DialogSpec{
 			Title: m.SaveConfirmTitle, Description: m.SaveConfirmDescription, Width: 500, Layer: dialogLayer,
 			Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 		})
 		dialog.Footer(func() {
-			d.owner.dialogActionFooterSmall(c,
-				components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonOutline},
+			d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitDocumentSaveDirect, Label: m.SaveDirect},
 			)
 		})
 		return
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ConfirmTitle, Description: m.ConfirmClose, Width: 460, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 	})
 	dialog.Footer(func() {
-		d.owner.dialogActionFooterSmall(c,
-			components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDestructive},
-			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonOutline},
+		d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
+			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitDocumentSaveClose, Label: m.SaveClose},
 		)
 	})
@@ -625,6 +651,9 @@ func (d *fileDocument) click(id gfx.ID) {
 		return
 	}
 	if d.clickCode(id) {
+		return
+	}
+	if d.clickMarkdown(id) {
 		return
 	}
 	switch {
@@ -924,6 +953,9 @@ func (d *fileDocument) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		return d.noteWindowShortcut(event)
 	}
 
+	if result, ok := d.markdownShortcut(event); ok {
+		return result
+	}
 	if result, ok := d.clipboardShortcut(event, false); ok {
 		return result
 	}
@@ -1006,6 +1038,8 @@ func (d *fileDocument) scroll(event gfx.ScrollEvent) gfx.EventResult {
 			d.ui.pan.X = max(-x, min(x, d.ui.pan.X))
 			d.ui.pan.Y = max(-y, min(y, d.ui.pan.Y))
 		}
+	} else if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		return d.markdownScroll(event)
 	} else {
 		return d.ui.code.Scroll(event)
 	}
@@ -1024,6 +1058,12 @@ func (d *fileDocument) pointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 
 	if d.confirm != "" {
+		return gfx.EventResult{}
+	}
+	if result, handled := d.markdownScrollbarPointer(event); handled {
+		return result
+	}
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
 		return gfx.EventResult{}
 	}
 	return d.ui.code.Pointer(event)
@@ -1055,6 +1095,9 @@ func (s *State) codeColors() [components.MarkdownCodeClasses]gfx.Color {
 
 func documentLanguage(name string) string {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+	if ext == "md" || ext == "markdown" {
+		return "markdown"
+	}
 	if strings.EqualFold(name, "Dockerfile") {
 		return "sh"
 	}

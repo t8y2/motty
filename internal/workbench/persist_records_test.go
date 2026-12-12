@@ -21,7 +21,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"application_theme": true,
 		"notes_view":        true, "note_sidebars": true, "recent_connect_sort": true, "recent_connections": true,
 		"monitor_panels": true, "monitor_active": true,
-		"language": true, "theme": true, "corners": true, "terminal_transparency": true, "terminal_blur": true, "d3d11_low_memory_uploads": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
+		// A command reviewed on one device is never trusted on another.
+		"proxy_command_approvals": true,
+		"language":                true, "theme": true, "corners": true, "terminal_transparency": true, "terminal_blur": true, "d3d11_low_memory_uploads": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
 		"restore_connect": true, "share_connections": true, "update_check": true, "close_action": true, "keep_windows_on_exit": true, "relaunch_action": true, "tray_hint_shown": true, "update_skipped": true, "ai_panel_width": true, "ai_composer_height": true,
 		// Whether the icon shows in this computer's notification area is its
 		// own choice, like the close action above.
@@ -29,9 +31,10 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 
 		// Which host an update is downloaded from depends on the network this
 		// computer is on, like its proxy: another device picks its own.
-		"update_source":    true,
-		"ssh_browser":      true,
-		"sftp_panel_width": true, "monitor_panel_width": true,
+		"update_source":        true,
+		"ssh_browser":          true,
+		"connection_debug_log": true,
+		"sftp_panel_width":     true, "monitor_panel_width": true,
 		// The edge each side panel docks to and its height at the bottom are
 		// this window's layout, like the panel widths.
 		"panel_docks": true,
@@ -50,7 +53,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// terminal multiplexer panel beside the terminals are the same kind of
 		// layout.
 		"host_side_width": true, "host_tree_open": true,
-		"hosts_panel_open": true, "hosts_panel_width": true,
+		"hosts_panel_open": true, "hosts_panel_width": true, "hosts_panel_detailed": true,
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,
@@ -71,6 +74,8 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
 		"sftp_download_directory": true,
+		// Uploading on double-click is an explicit choice on this computer.
+		"sftp_local_double_click": true,
 		// Whether a terminal receive may be saved without asking is a trust
 		// choice about this machine's download folder; another device must
 		// make its own.
@@ -121,6 +126,16 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// Ligatures depend on the font this computer has installed, which is
 		// its own choice, like the font itself.
 		"terminal_ligatures_off": true,
+		// Hiding the app navigation and floating the RDP host list lay out this
+		// computer's window, as terminal_only and hidden_nav do.
+		"hide_app_navigation": true, "rdp_floating_hosts": true,
+		// The handler jms:// had before Motty claimed it is an application of this
+		// computer; another device has its own to hand the scheme back to.
+		"jms_handler_previous": true,
+		// What was searched for in this computer's terminals, like its shell
+		// history: the strings can name hosts, paths or secrets, and another
+		// device keeps its own.
+		"terminal_find_history": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
@@ -580,7 +595,7 @@ func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(t.TempDir(), "config.db")
 	state := newTestState(t, options)
-	if !state.createSnippetGroup("Ops/Deploy") {
+	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")
 	}
 

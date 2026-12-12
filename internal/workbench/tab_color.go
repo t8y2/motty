@@ -156,7 +156,7 @@ func (state *State) clickTabColor(workspace layoutcore.WorkspaceID, id gfx.ID) b
 
 // declareTabColorRow declares the swatches of the tab menu's last row in the
 // page, centred across the room the menu gave the row.
-func (state *State) declareTabColorRow(c ui.C, bounds gfx.Rect) {
+func (state *State) declareTabColorRow(bounds gfx.Rect) {
 	index, ok := state.workspaceTab(state.tabMenu.workspace)
 	if !ok {
 		return
@@ -165,10 +165,10 @@ func (state *State) declareTabColorRow(c ui.C, bounds gfx.Rect) {
 	labels := [...]string{m.ColorNone, m.ColorRed, m.ColorGreen, m.ColorYellow, m.ColorBlue, m.ColorPink, m.ColorTeal}
 	selected := state.tabColor(state.workspaceTabs[index])
 	size, gap := tabColorSwatchLayout(bounds.Width - 2*tabColorPaletteInset)
-	ui.Row(c).FillWidth().Height(bounds.Height).Items(ui.Center).Justify(ui.Center).Gap(gap).Children(func() {
+	ui.Row().FillWidth().Height(bounds.Height).Items(ui.Center).Justify(ui.Center).Gap(gap).Children(func() {
 		for i, color := range tabColors {
 			checked := strings.EqualFold(selected, color) || selected == "" && color == tabColorNone
-			ui.ColorSwatch(c, hostAccent(color), checked, labels[i]).Hit(hitTabColors.At(i), labels[i]).
+			ui.ColorSwatch(hostAccent(color), checked, labels[i]).Hit(hitTabColors.At(i), labels[i]).
 				Size(size, size).Shrink(0).Flush().TabStop(checked)
 		}
 	})

@@ -83,9 +83,9 @@ func TestRemoteDanglingImageFilterAndPrune(t *testing.T) {
 		switch {
 		case strings.Contains(command, "docker images"):
 			if pruned {
-				return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago\n"), nil
+				return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago|1\n"), nil
 			}
-			return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago\na7c9e1d20011|<none>:<none>|412MB|9 days ago\nf4b8c2a10022|<none>:<none>|230MB|18 days ago\n"), nil
+			return []byte("4d1f9b3a2e11|nginx:1.27|47MB|1 week ago|1\na7c9e1d20011|<none>:<none>|412MB|9 days ago|0\nf4b8c2a10022|<none>:<none>|230MB|18 days ago|0\n"), nil
 		case strings.Contains(command, "docker image prune -f"):
 			pruned = true
 			return []byte("Total reclaimed space: 642MB\n"), nil
@@ -272,7 +272,7 @@ func TestRemoteDualIndependentWindowsHaveNoPeerTitlebarJumpAndSyncLightControls(
 		fake.mu.Unlock()
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		session.conn = &sudoRunnerTestConn{fakeConn: fake, run: server.run}
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.setAppearance(appearanceDark)
 		state.Click(hitContainerToolsOpen)
 		state.Click(hitProcessToolsOpen)
@@ -388,10 +388,15 @@ func TestRemoteFilteredGroupSelectAllAndBatchRemoveExcludesHiddenContainers(t *t
 func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		state, _, fake, _ := liveSession(t)
+		// The refresh lists containers and their usage at the same time, so the
+		// runner is called from more than one goroutine.
+		var callsMu sync.Mutex
 		var dockerCalls []string
 		fake.mu.Lock()
 		fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+			callsMu.Lock()
 			dockerCalls = append(dockerCalls, command)
+			callsMu.Unlock()
 			switch {
 			case strings.Contains(command, "motty-container-runtime"):
 				return []byte("docker\n"), nil
@@ -407,7 +412,7 @@ func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t
 			}
 		}
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitContainerToolsOpen)
 		cw := state.remoteWindows[0]
 		host.until(t, func() bool { return !cw.ui.remote.loading })
@@ -431,7 +436,10 @@ func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t
 		cw.actRow(hitRemoteStart)
 		host.until(t, func() bool { return !cw.ui.remote.loading })
 		startedA, startedB := false, false
-		for _, cmd := range dockerCalls {
+		callsMu.Lock()
+		calls := append([]string(nil), dockerCalls...)
+		callsMu.Unlock()
+		for _, cmd := range calls {
 			if strings.Contains(cmd, "docker start aaaaaaaaaaaa") {
 				startedA = true
 			}
@@ -440,7 +448,7 @@ func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t
 			}
 		}
 		if startedA || !startedB {
-			t.Fatalf("row action targeted wrong container: startedA=%v startedB=%v calls=%v", startedA, startedB, dockerCalls)
+			t.Fatalf("row action targeted wrong container: startedA=%v startedB=%v calls=%v", startedA, startedB, calls)
 		}
 		if !cw.ui.remote.checkedKeys["aaaaaaaaaaaa"] {
 			t.Fatal("row action on B unexpectedly cleared A's checkbox")
@@ -575,6 +583,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 		containerID := "9a4f1b2c8e01" + strings.Repeat("0", 52)
 		world, options := newSharingWorld(t)
 		options.OpenContentWindow = application.OpenContentWindow
+		options.Post = func(fn func()) { application.Delivery().Post(fn) }
 		state := newTestState(t, options)
 		original := world.connectFirst(t, state)
 		shell := original.shell(t)

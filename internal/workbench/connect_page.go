@@ -17,6 +17,10 @@ import (
 // suites for the host and dials again.
 var hitConnLegacyTLS = tree.ID(connHits, "conn-legacy-tls")
 
+// hitConnStandardSecurity is the failure page's action that allows Standard
+// RDP Security for a host whose server offers nothing else, and dials again.
+var hitConnStandardSecurity = tree.ID(connHits, "conn-standard-security")
+
 // A connection goes through four stages. The page shown while it is made keeps
 // one row for each, so the user always sees where it is, what it is waiting
 // for, and, when it fails, which stage that was.
@@ -86,6 +90,37 @@ func (state *State) offersLegacyTLSRetry(session *Session) bool {
 	return session.failed() && session.host.Protocol == protocolRDP &&
 		!session.host.LegacyTLS && !session.host.StandardSecurity &&
 		errors.Is(session.err, rdp.ErrTLSFailed)
+}
+
+// retryWithStandardSecurity lets the failed host fall back to Standard RDP
+// Security and dials it again. The choice is saved with the host, as the
+// Windows client remembers it, but only as a fallback: every connection still
+// asks for TLS and NLA first, so a server that comes to offer them is used
+// with them. A session that fell back shows as not encrypted.
+func (state *State) retryWithStandardSecurity(session *Session) {
+	if !state.offersStandardSecurityRetry(session) {
+		return
+	}
+	if index := state.hostIndex(session.HostID); index >= 0 {
+		previous, updated := state.hosts[index], state.hosts[index]
+		updated.StandardFallback = true
+		state.replaceHost(index, previous, updated)
+		state.save()
+		state.hostDataChanged()
+	} else {
+		session.host.StandardFallback = true
+	}
+	state.reconnect(session)
+}
+
+// offersStandardSecurityRetry reports whether a failed RDP connection failed
+// because the server offers only Standard RDP Security, which the host has not
+// allowed. A host set to TLS only asked for TLS on purpose and is not offered
+// the weaker layer.
+func (state *State) offersStandardSecurityRetry(session *Session) bool {
+	return session.failed() && session.host.Protocol == protocolRDP &&
+		!session.host.StandardSecurity && !session.host.StandardFallback && !session.host.TLSOnly &&
+		errors.Is(session.err, rdp.ErrStandardSecurityOnly)
 }
 
 // stepOf is how row stage looks for a session.
@@ -270,6 +305,8 @@ func (state *State) failureLine(session *Session) string {
 		return m.ConnAgentNoKey
 	case errors.Is(err, sshconn.ErrAuthFailed):
 		return m.ConnAuthFailed
+	case errors.Is(err, rdp.ErrStandardSecurityOnly) && !session.host.TLSOnly:
+		return m.ConnStandardSecurityOnly
 	}
 	// The page and the desktop overlay both say what ended; this is only why,
 	// so it is the error as the system reported it, with no second "failed".
@@ -278,9 +315,10 @@ func (state *State) failureLine(session *Session) string {
 
 // Card metrics, in logical pixels. The width sizes the card for its widest
 // footer: a reconnect's localized countdown beside its four actions, whole in
-// every supported language.
+// every supported language and in the wider interface fonts of Linux as well
+// as macOS'.
 const (
-	cardWidth  = float32(560)
+	cardWidth  = float32(600)
 	cardPad    = float32(28)
 	cardHeader = float32(106)
 	cardFooter = float32(64)
@@ -362,24 +400,24 @@ type sessionPaneUI struct {
 
 // declareSessionPane declares a session the terminal control does not show: its
 // connection, restored or desktop body, in the pane's container.
-func (state *State) declareSessionPane(c ui.C, session *Session, bounds gfx.Rect) {
-	state.declareSessionPaneBody(c, session, bounds)
+func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
+	state.declareSessionPaneBody(session, bounds)
 	if state.paneInSplit(session.ID) && (session.restored || state.showsProgress(session) || session.desk != nil && session.desk.chromeless && !session.desk.fullscreen) {
-		ui.Row(c).Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
-			state.declareSessionMaximizeButton(c, session)
-			state.declarePaneBarClose(c, session)
+		ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+			state.declareSessionMaximizeButton(session)
+			state.declarePaneBarClose(session)
 		})
 	}
 }
 
-func (state *State) declareSessionPaneBody(c ui.C, session *Session, bounds gfx.Rect) {
+func (state *State) declareSessionPaneBody(session *Session, bounds gfx.Rect) {
 	switch {
 	case session.restored:
-		state.declareRestoredSessionBody(c, session, bounds)
+		state.declareRestoredSessionBody(session, bounds)
 	case state.showsProgress(session):
-		state.declareConnectionBody(c, session, bounds)
+		state.declareConnectionBody(session, bounds)
 	case session.desk != nil:
-		state.declareDesktopBody(c, session, bounds)
+		state.declareDesktopBody(session, bounds)
 	}
 }
 
@@ -428,8 +466,8 @@ func (state *State) paintConnectionDetails(canvas *gfx.Canvas, session *Session)
 // declareConnectionBody declares the connection card and the rail it holds.
 // The inputs are the session's, and the boxes it leaves are painted after the
 // page is laid out.
-func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Rect) {
-	canvas := c.Canvas()
+func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
+	canvas := ui.Canvas()
 	pal, m := state.pal, state.messages
 	s := state.paneBody(session)
 	s.declared = true
@@ -509,7 +547,7 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 	// Generous buttons when the card has room for them; the row shrinks them
 	// when it must, as it does for the four buttons of a pending reconnect.
 	addButton := func(id gfx.ID, label string, variant components.ButtonVariant) {
-		button := ui.Button(c, label).Hit(state.paneIdentity(session, id), label).Shrink(1)
+		button := ui.Button(label).Hit(state.paneIdentity(session, id), label).Shrink(1)
 		switch {
 		case footerHeight < 52:
 			button = button.XSmall()
@@ -518,18 +556,18 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 		}
 		button.Variant(variant)
 	}
-	ui.Column(c).Fill().Background(pal.workspace).Items(ui.Center).Children(func() {
-		ui.Spacer(c).Grow(0.42)
+	ui.Column().Fill().Background(pal.workspace).Items(ui.Center).Children(func() {
+		ui.Spacer().Grow(0.42)
 		// The card is a stack so its edge is a layer of its own: a border drawn by
 		// the content column would take a pixel from the layout.
-		ui.Stack(c).Width(width).Shrink(0).Children(func() {
-			ui.Column(c).Fill().Background(pal.surface).Radius(cornerPx(18)).Border(1, cardEdge)
-			ui.Column(c).PadX(cardPad).Children(func() {
-				ui.Row(c).Height(headerHeight).Shrink(0).PadSides(avatarTop, 0, 0, 0).Gap(16).Children(func() {
-					s.avatar = ui.Slot(c).Size(avatarSize, avatarSize).Shrink(0)
-					ui.Column(c).Gap(2).MarginSides(1, 0, 0, 0).Children(func() {
-						ui.Text(c, title).FontSize(16).Bold().Color(pal.text)
-						ui.Text(c, address).FontSize(metrics.FontSizeS).Color(pal.muted)
+		ui.Stack().Width(width).Shrink(0).Children(func() {
+			ui.Column().Fill().Background(pal.surface).Radius(cornerPx(18)).Border(1, cardEdge)
+			ui.Column().PadX(cardPad).Children(func() {
+				ui.Row().Height(headerHeight).Shrink(0).PadSides(avatarTop, 0, 0, 0).Gap(16).Children(func() {
+					s.avatar = ui.Slot().Size(avatarSize, avatarSize).Shrink(0)
+					ui.Column().Gap(2).MarginSides(1, 0, 0, 0).Children(func() {
+						ui.Text(title).FontSize(16).Bold().Color(pal.text)
+						ui.Text(address).FontSize(metrics.FontSizeS).Color(pal.muted)
 					})
 				})
 
@@ -537,54 +575,54 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 					// There is no journey left to draw: the rail says nothing once
 					// the connection has ended, so the panel gives its width to the
 					// result instead, with the time it took on the other edge.
-					ui.Stack(c).Height(failureHeight).Shrink(0).Background(panelFill).Radius(cornerPx(14)).Children(func() {
-						ui.Column(c).Fill().Background(ending).Radius(cornerPx(14))
-						ui.Row(c).Fill().PadSides(16, 16, 16, 16).Gap(12).Items(ui.Center).Children(func() {
-							s.failing = ui.Slot(c).Size(20, 20).Shrink(0)
-							ui.Column(c).Grow(1).Justify(ui.Center).Gap(3).Children(func() {
-								ui.Text(c, statusTitle).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(23)
+					ui.Stack().Height(failureHeight).Shrink(0).Background(panelFill).Radius(cornerPx(14)).Children(func() {
+						ui.Column().Fill().Background(ending).Radius(cornerPx(14))
+						ui.Row().Fill().PadSides(16, 16, 16, 16).Gap(12).Items(ui.Center).Children(func() {
+							s.failing = ui.Slot().Size(20, 20).Shrink(0)
+							ui.Column().Grow(1).Justify(ui.Center).Gap(3).Children(func() {
+								ui.Text(statusTitle).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(23)
 								if detail != "" {
-									ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17)
+									ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17)
 								}
 							})
-							ui.Text(c, state.elapsedText(canvas, session)).FontSize(metrics.FontSizeS).Color(pal.faint).Shrink(0)
+							ui.Text(state.elapsedText(canvas, session)).FontSize(metrics.FontSizeS).Color(pal.faint).Shrink(0)
 						})
 					})
 				} else {
-					ui.Stack(c).Height(statusHeight).Shrink(0).Background(panelFill).Radius(cornerPx(14)).Children(func() {
-						ui.Column(c).Fill().Background(ending).Radius(cornerPx(14))
-						s.track = ui.Slot(c).Height(46).FillWidth().MarginSides(12, 18, 0, 18)
+					ui.Stack().Height(statusHeight).Shrink(0).Background(panelFill).Radius(cornerPx(14)).Children(func() {
+						ui.Column().Fill().Background(ending).Radius(cornerPx(14))
+						s.track = ui.Slot().Height(46).FillWidth().MarginSides(12, 18, 0, 18)
 						s.track.Children(func() {
-							ui.Row(c).Fill().Items(ui.Center).Children(func() {
-								s.rail = ui.Slot(c).Grow(1).Height(3).MarginSides(0, 6, 0, 18)
-								s.railTarget = ui.Column(c).Size(30, 30).Center().Shrink(0).Children(func() {
-									s.railIcon = ui.Slot(c).Size(14, 14)
+							ui.Row().Fill().Items(ui.Center).Children(func() {
+								s.rail = ui.Slot().Grow(1).Height(3).MarginSides(0, 6, 0, 18)
+								s.railTarget = ui.Column().Size(30, 30).Center().Shrink(0).Children(func() {
+									s.railIcon = ui.Slot().Size(14, 14)
 								})
 							})
 						})
-						ui.Column(c).Fill().Justify(ui.End).PadSides(0, 0, 8, 0).Children(func() {
+						ui.Column().Fill().Justify(ui.End).PadSides(0, 0, 8, 0).Children(func() {
 							// The badge sits against the panel's edge, the title clipped short of it.
 							titleGap := float32(0)
 							if step == stepWaiting {
 								titleGap = 28
 							}
-							ui.Row(c).Items(ui.Center).Children(func() {
-								ui.Text(c, statusTitle).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(25).MarginSides(0, titleGap, 0, 18)
+							ui.Row().Items(ui.Center).Children(func() {
+								ui.Text(statusTitle).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(25).MarginSides(0, titleGap, 0, 18)
 								if step == stepActive && !canvas.ReduceMotion() {
 									// The working ellipsis follows the title, resting 6 above its bottom edge.
-									s.dots = ui.Slot(c).Size(bouncingDotsWidth, bouncingDotsHeight).Self(ui.End).MarginSides(0, 0, 6, 5).Shrink(0)
+									s.dots = ui.Slot().Size(bouncingDotsWidth, bouncingDotsHeight).Self(ui.End).MarginSides(0, 0, 6, 5).Shrink(0)
 								}
 								if step == stepWaiting {
-									ui.Spacer(c)
-									ui.Column(c).Height(22).PadX(9).Center().Background(pal.accentSoft).Radius(11).Shrink(0).Children(func() {
-										ui.Text(c, m.ConnNeedsYou).FontSize(metrics.FontSizeS).Bold().Color(pal.accent)
+									ui.Spacer()
+									ui.Column().Height(22).PadX(9).Center().Background(pal.accentSoft).Radius(11).Shrink(0).Children(func() {
+										ui.Text(m.ConnNeedsYou).FontSize(metrics.FontSizeS).Bold().Color(pal.accent)
 									})
 								}
 							})
 							if detail != "" {
-								ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginX(18)
+								ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginX(18)
 							} else {
-								ui.Column(c).Height(20).Shrink(0)
+								ui.Column().Height(20).Shrink(0)
 							}
 						})
 					})
@@ -592,11 +630,11 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 
 				// Why it failed.
 				if len(reason) > 0 {
-					ui.Row(c).MarginSides(10, 0, 0, 0).PadSides(reasonInset, 12, reasonInset, 12).Shrink(0).
+					ui.Row().MarginSides(10, 0, 0, 0).PadSides(reasonInset, 12, reasonInset, 12).Shrink(0).
 						Background(reasonTint.Over(pal.surface)).Radius(radius.popup).Border(1, reasonEdge.Over(pal.surface)).Children(func() {
-						ui.Column(c).Grow(1).Children(func() {
+						ui.Column().Grow(1).Children(func() {
 							for _, line := range reason {
-								ui.Text(c, line).FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(reasonLeadin)
+								ui.Text(line).FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(reasonLeadin)
 							}
 						})
 					})
@@ -607,36 +645,39 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 				if len(reason) > 0 {
 					footerTop += 6
 				}
-				ui.Stack(c).Height(footerHeight).Shrink(0).MarginSides(footerTop, 0, 0, 0).Children(func() {
-					ui.Column(c).Height(1).Background(pal.line)
-					ui.Row(c).Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
-						ui.Text(c, footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
+				ui.Stack().Height(footerHeight).Shrink(0).MarginSides(footerTop, 0, 0, 0).Children(func() {
+					ui.Column().Height(1).Background(pal.line)
+					ui.Row().Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
+						ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
 						addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
 						if session.reconnectPending {
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
 						}
-						addButton(hitConnClose, m.ConnClose, components.ButtonOutline)
+						addButton(hitConnClose, m.ConnClose, components.ButtonDefault)
 						if session.host.Protocol == protocolADB {
-							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonOutline)
+							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonDefault)
 						}
 						if failed && canForgetServerIdentity(session) {
-							addButton(hitConnForget, m.HostKeyForget, components.ButtonOutline)
+							addButton(hitConnForget, m.HostKeyForget, components.ButtonDefault)
 						}
 						if session.reconnectPending {
-							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonDefault)
+							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonPrimary)
 						} else if failed && state.canReconnect(session) {
-							if state.offersLegacyTLSRetry(session) {
-								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonDefault)
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonOutline)
-							} else {
+							if state.offersStandardSecurityRetry(session) {
+								addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonPrimary)
 								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+							} else if state.offersLegacyTLSRetry(session) {
+								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
+								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+							} else {
+								addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
 							}
 						}
 					})
 				})
 			})
 		})
-		ui.Spacer(c).Grow(0.58)
+		ui.Spacer().Grow(0.58)
 	})
 }
 func connectionDisplayStage(session *Session) int {
@@ -843,8 +884,8 @@ func (state *State) paintRestoredSessionDetails(canvas *gfx.Canvas, session *Ses
 
 // declareRestoredSessionBody declares the body of a session that has to be
 // restored: who it is, what happened, what to do, and the keys that do it.
-func (state *State) declareRestoredSessionBody(c ui.C, session *Session, area gfx.Rect) {
-	canvas := c.Canvas()
+func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) {
+	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	s := state.paneBody(session)
 	s.declared = true
@@ -869,36 +910,36 @@ func (state *State) declareRestoredSessionBody(c ui.C, session *Session, area gf
 	connectHint := append(s.connectKeys[:0], "↵")
 	hintHeight := state.Theme().Metrics.FontSizeS + 9
 	addButton := func(id gfx.ID, label string, variant components.ButtonVariant) {
-		ui.Button(c, label).Hit(state.paneIdentity(session, id), label).MinWidth(96).Variant(variant)
+		ui.Button(label).Hit(state.paneIdentity(session, id), label).MinWidth(96).Variant(variant)
 	}
 
-	ui.Column(c).Fill().Background(pal.workspace).PadSides(max(24, area.Height*0.34), 0, 0, 0).Items(ui.Center).Children(func() {
-		ui.Row(c).Gap(16).Items(ui.Center).Children(func() {
-			s.avatar = ui.Slot(c).Size(avatarSize, avatarSize)
-			ui.Column(c).Children(func() {
-				ui.Text(c, title).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text)
-				ui.Text(c, address).FontSize(metrics.FontSizeS).Color(pal.muted)
+	ui.Column().Fill().Background(pal.workspace).PadSides(max(24, area.Height*0.34), 0, 0, 0).Items(ui.Center).Children(func() {
+		ui.Row().Gap(16).Items(ui.Center).Children(func() {
+			s.avatar = ui.Slot().Size(avatarSize, avatarSize)
+			ui.Column().Children(func() {
+				ui.Text(title).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text)
+				ui.Text(address).FontSize(metrics.FontSizeS).Color(pal.muted)
 			})
 		})
-		ui.Column(c).Width(textWidth).MarginSides(28, 0, 0, 0).Children(func() {
-			ui.Text(c, messages.SessionRestoredTitle).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
+		ui.Column().Width(textWidth).MarginSides(28, 0, 0, 0).Children(func() {
+			ui.Text(messages.SessionRestoredTitle).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
 			for _, line := range lines {
-				ui.Text(c, line).Color(pal.muted).TextCenter()
+				ui.Text(line).Color(pal.muted).TextCenter()
 			}
 		})
-		ui.Row(c).Gap(14).MarginSides(22, 0, 0, 0).Children(func() {
-			ui.Column(c).Items(ui.Center).Children(func() {
-				addButton(hitConnClose, messages.ConnClose, components.ButtonOutline)
-				ui.Kbd(c, closeHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
+		ui.Row().Gap(14).MarginSides(22, 0, 0, 0).Children(func() {
+			ui.Column().Items(ui.Center).Children(func() {
+				addButton(hitConnClose, messages.ConnClose, components.ButtonDefault)
+				ui.Kbd(closeHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
 			if session.host.Protocol == protocolADB {
-				ui.Column(c).Items(ui.Center).Children(func() {
-					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonOutline)
+				ui.Column().Items(ui.Center).Children(func() {
+					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonDefault)
 				})
 			}
-			ui.Column(c).Items(ui.Center).Children(func() {
-				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonDefault)
-				ui.Kbd(c, connectHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
+			ui.Column().Items(ui.Center).Children(func() {
+				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonPrimary)
+				ui.Kbd(connectHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
 		})
 	})
@@ -957,6 +998,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnLegacyTLS:
 		if state.canReconnect(session) {
 			state.retryWithLegacyTLS(session)
+		}
+	case hitConnStandardSecurity:
+		if state.canReconnect(session) {
+			state.retryWithStandardSecurity(session)
 		}
 	case hitConnForget:
 		state.forgetServerIdentity(session)

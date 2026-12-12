@@ -5,10 +5,11 @@ import (
 	"math"
 	"time"
 
+	"motty/internal/workbench/icons"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/workbench/icons"
 )
 
 var remoteRefreshIntervals = [...]time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute}
@@ -102,7 +103,7 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	label, foreground := auto.label, theme.MutedForeground
 	buttonTheme := theme
 	buttonTheme.Metrics.ControlHeight = d.Rect.Height
-	variant := components.ButtonOutline
+	variant := components.ButtonDefault
 	if auto.enabled {
 		variant = components.ButtonSecondary
 		foreground = theme.Primary
@@ -227,6 +228,9 @@ func (state *State) refreshRemoteToolsExplicit() {
 	}
 	hadCommandRefused := state.remote.commandRefused
 	state.remote.noDocker, state.remote.needsPrivilege, state.remote.commandRefused = false, false, false
+	if state.remote.mode == remoteModeContainers {
+		state.remote.dockerContextsLoaded = false
+	}
 	for tab := range state.remote.tabCache {
 		if hadCommandRefused || remoteTab(tab) != remoteProcesses {
 			state.remote.tabCache[tab] = remoteTabCache{}

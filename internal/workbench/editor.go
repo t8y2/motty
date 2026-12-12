@@ -180,6 +180,11 @@ type hostEditor struct {
 	// server needs.
 	reconnectOnResize                                                                                                               bool
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
+	// standardFallback accepts Standard RDP Security from a server that offers
+	// no TLS; the connection page's action turns it on
+	// (State.retryWithStandardSecurity). Standard security alone and TLS only
+	// make it moot, so it is not saved with either.
+	standardFallback bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -577,6 +582,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
+	editor.standardFallback = host.Protocol == protocolRDP && host.StandardFallback
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
 	editor.rawNTLM = host.Protocol == protocolRDP && host.RawNTLM
 	editor.noH264 = host.Protocol == protocolRDP && host.NoH264
@@ -670,6 +676,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Microphone = editor.microphone
 		host.AllMonitors = editor.allMonitors
 		host.StandardSecurity = editor.standardSecurity
+		// TLS only is a request not to fall back; standard security already
+		// asks for that layer.
+		host.StandardFallback = editor.standardFallback && !editor.tlsOnly && !editor.standardSecurity
 		host.TLSOnly = editor.tlsOnly
 		host.LegacyTLS = editor.legacyTLS
 		host.RawNTLM = editor.rawNTLM
@@ -736,9 +745,13 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.IdleInputCustom = editor.value(fieldIdleInputCustom)
 		}
 	}
-	// Only a host that signs in with a password has one to take from a saved one.
-	if editor.protocol == protocolVNC || editor.protocol == protocolRDP ||
-		editor.protocol == protocolSSH && editor.auth.usesPassword() {
+	// A host takes an identity when it signs in with a password or a key: a password
+	// identity shares its password, a key identity shares its key and login
+	// name. A private-key host pinned to a raw key keeps no identity.
+	switch {
+	case editor.protocol == protocolVNC, editor.protocol == protocolRDP:
+		host.Credential = editor.credential
+	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential
 	}
 	host.normalizeEndpoint()
@@ -801,9 +814,14 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
 	editor.enterCRLF = false
-	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
+	editor.viaSSH, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false
+	// A remote desktop shares its clipboard until the user unchecks the box, as
+	// the Windows remote desktop client's local clipboard redirect does. The
+	// choice is only read for a VNC or RDP host, so a terminal form keeps it too.
+	editor.clipboard = true
 	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
+	editor.standardFallback = false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
 

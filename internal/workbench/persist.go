@@ -55,6 +55,7 @@ type savedState struct {
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
+	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
@@ -92,6 +93,7 @@ type savedState struct {
 	TerminalFontBold           int                     `json:"terminal_font_bold_weight,omitempty"`
 	TerminalFontFallbacks      []string                `json:"terminal_font_fallbacks,omitempty"`
 	TerminalFind               terminalFindPreferences `json:"terminal_find,omitzero"`
+	TerminalFindHistory        []string                `json:"terminal_find_history,omitempty"`
 	TerminalScrollback         int                     `json:"terminal_scrollback,omitempty"`
 	WorkspaceMaxPanes          int                     `json:"workspace_max_panes,omitempty"`
 	TerminalCursor             string                  `json:"terminal_cursor,omitempty"`
@@ -106,9 +108,13 @@ type savedState struct {
 	// nothing gets the default interval.
 	ConnectionKeepAliveOff bool   `json:"connection_keepalive_off,omitempty"`
 	ConnectionReconnect    string `json:"connection_reconnect,omitempty"`
-	CloseOnEnd             string `json:"close_on_end,omitempty"`
-	RestoreConnect         string `json:"restore_connect,omitempty"`
-	ShareConnections       string `json:"share_connections,omitempty"`
+	// ConnectionDebugLog enables the redacted SSH connection trace written to
+	// the diagnostics log. It is device-local and off by default: a detailed
+	// trace can be large and is only wanted while investigating a failure.
+	ConnectionDebugLog bool   `json:"connection_debug_log,omitempty"`
+	CloseOnEnd         string `json:"close_on_end,omitempty"`
+	RestoreConnect     string `json:"restore_connect,omitempty"`
+	ShareConnections   string `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -127,6 +133,7 @@ type savedState struct {
 	TerminalCursorThickness   string       `json:"terminal_cursor_thickness,omitempty"`
 	TerminalCopyOnSelect      bool         `json:"terminal_copy_on_select,omitempty"`
 	TerminalShortcutPriority  bool         `json:"terminal_shortcut_priority,omitempty"`
+	DesktopCommandCtrlOff     bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
 	TabTitleMode              tabTitleMode `json:"tab_title_mode,omitempty"`
@@ -155,6 +162,7 @@ type savedState struct {
 	AppearanceFollowTerminal  bool         `json:"appearance_follow_terminal,omitempty"`
 	AnimationsOff             bool         `json:"animations_off,omitempty"`
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
+	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
@@ -174,6 +182,7 @@ type savedState struct {
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
+	SFTPLocalDoubleClick      string       `json:"sftp_local_double_click,omitempty"`
 	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
@@ -230,6 +239,8 @@ type savedState struct {
 	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
 	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
+	// A shared profile can only use the command reviewed on this device.
+	ProxyCommandApprovals map[string]string `json:"proxy_command_approvals,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -288,6 +299,7 @@ type savedState struct {
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
 	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
+	HostsPanelDetailed     bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
 	MuxKind                uint8            `json:"mux_kind,omitempty"`
@@ -352,13 +364,19 @@ type savedSnippet struct {
 	Run     bool   `json:"run,omitempty"`
 	Lines   bool   `json:"lines,omitempty"`
 	Group   string `json:"group,omitempty"`
+	Icon    string `json:"icon,omitempty"`
 	Order   int    `json:"order,omitempty"`
 }
 
-// savedSnippetGroup is an explicit snippet folder kept even while it has no
-// snippets, so empty folders travel across devices with the snippets category.
+// savedSnippetGroup is a snippet folder with what the snippets naming it cannot
+// carry: its color, and whether the user made it, so an empty folder travels
+// across devices with the snippets category. Color is set for every group, so a
+// group the user did not make still has a record; Explicit is absent in a file
+// written before colors existed, where every record was a folder the user made.
 type savedSnippetGroup struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	Color    string `json:"color,omitempty"`
+	Explicit *bool  `json:"explicit,omitempty"`
 }
 
 // savedSnippetKey is the shortcut of the snippet of that name. It lives apart
@@ -644,6 +662,7 @@ func (state *State) snapshot() savedState {
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
 		HorizontalTabWidth:         state.horizontalTabWidth,
+		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		NumberDuplicateTabs:        state.numberDuplicateTabs,
@@ -684,6 +703,7 @@ func (state *State) snapshot() savedState {
 		TerminalFontBold:           state.fonts.bold,
 		TerminalFontFallbacks:      slices.Clone(state.fonts.fallbacks),
 		TerminalFind:               state.terminalFindPrefs,
+		TerminalFindHistory:        slices.Clone(state.terminalFindHistory),
 		TerminalScrollback:         state.terminalScrollback,
 		WorkspaceMaxPanes:          state.workspaceMaxPanes,
 		TerminalCursor:             state.terminalCursorStyle.String(),
@@ -694,7 +714,8 @@ func (state *State) snapshot() savedState {
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
-		CloseOnEnd:                 state.closeOnEnd.String(),
+		ConnectionDebugLog:         state.sshDebugLogEnabled(),
+		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
 		StartupLocal:               state.startupLocal,
@@ -707,6 +728,7 @@ func (state *State) snapshot() savedState {
 		TerminalCursorThickness:    state.terminalCursorThickness.String(),
 		TerminalCopyOnSelect:       state.terminalCopyOnSelect,
 		TerminalShortcutPriority:   state.terminalShortcutPriority,
+		DesktopCommandCtrlOff:      state.desktopCommandCtrlOff,
 		TerminalWordSeparators:     state.terminalWordSeparators,
 		TerminalRightClickPaste:    state.terminalRightClickPaste,
 		TabTitleMode:               state.tabTitleMode,
@@ -728,6 +750,7 @@ func (state *State) snapshot() savedState {
 		AppearanceFollowTerminal:   state.appearanceFollowTerminal,
 		AnimationsOff:              state.animationsOff,
 		TerminalPadding:            state.terminalPad.String(),
+		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
@@ -753,6 +776,7 @@ func (state *State) snapshot() savedState {
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
+		SFTPLocalDoubleClick:       state.sftpLocalDoubleClick,
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
@@ -807,21 +831,24 @@ func (state *State) snapshot() savedState {
 	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
 	saved.Credentials = state.savedCredentials()
-	saved.ProxyProfiles = state.savedProxyProfiles()
+	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
-		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index})
+		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: index})
 		if entry.Shortcut.Valid() {
 			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
-				Name: entry.Name, Key: string([]byte{entry.Shortcut.Char}), Modifiers: uint8(entry.Shortcut.Modifiers),
+				Name: entry.Name, Key: entry.Shortcut.Name(), Modifiers: uint8(entry.Shortcut.Modifiers),
 			})
 		}
 	}
-	for _, group := range state.snippets.customGroups {
-		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{Name: group})
+	for _, group := range state.snippets.groups {
+		explicit := slices.ContainsFunc(state.snippets.customGroups, func(custom string) bool { return sameSnippetGroup(custom, group) })
+		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{
+			Name: group, Color: state.snippets.groupColor(group), Explicit: &explicit,
+		})
 	}
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
@@ -955,6 +982,7 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
@@ -1007,7 +1035,7 @@ func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
 	return state.saveWithResultModeRecovery(false, false, false)
 }
 
-func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool) (saveErr error) {
+func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool, expected ...configstore.Key) (saveErr error) {
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
@@ -1053,8 +1081,8 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		}
 	}()
 	previous := state.status
-	err := state.persistSnapshot(flushSync, notify)
-	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict {
+	err := state.persistSnapshot(flushSync, notify, expected...)
+	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
 		return err
 	}
 	// Another window changed what this save was built on. Its shared records win,
@@ -1099,7 +1127,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 
 // persistSnapshot writes what changed since the last save and reports why it
 // could not be written.
-func (state *State) persistSnapshot(flushSync, notify bool) error {
+func (state *State) persistSnapshot(flushSync, notify bool, expected ...configstore.Key) error {
 	if state.saveBlocked {
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
@@ -1115,7 +1143,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 	// diffing it costs about a millisecond and 700 KB of garbage. The same
 	// comparison names what the other windows will want to read back.
 	changes := changedSavedFields(state.lastSaved, snapshot)
-	if state.hasSaved {
+	if state.hasSaved && len(expected) == 0 {
 		if len(changes) == 0 {
 			return nil
 		}
@@ -1132,7 +1160,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 			return nil
 		}
 	}
-	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot)
+	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot, expected...)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
@@ -1194,6 +1222,7 @@ func (state *State) restore(saved savedState) {
 // restoreSettings applies the settings and the catalogs of a saved state, and
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
+	previousBottomRows := state.terminalBottomRows
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
 	// Restore the global toggle shortcut after both local and shared tables are
@@ -1206,6 +1235,9 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
+	if previousBottomRows != state.terminalBottomRows {
+		state.fitTerminals()
+	}
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
@@ -1258,6 +1290,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
+	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
@@ -1272,6 +1305,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
+	state.terminalFindHistory = cleanFindHistory(saved.TerminalFindHistory)
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
 	state.localShellArgs = cleanLocalShellArgs(saved.LocalShellArgs)
@@ -1339,6 +1373,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.hostSide.open = saved.HostTreeOpen
 	state.hostsPanel.open, state.hostsPanel.stale = saved.HostsPanelOpen, true
+	state.hostsPanel.detailed = saved.HostsPanelDetailed
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
@@ -1433,6 +1468,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.sshUsernameField.SetText(username)
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
+	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
@@ -1440,6 +1476,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorThickness = cursorThicknessFromString(saved.TerminalCursorThickness)
 	state.terminalCopyOnSelect = saved.TerminalCopyOnSelect
 	state.terminalShortcutPriority = saved.TerminalShortcutPriority
+	state.desktopCommandCtrlOff = saved.DesktopCommandCtrlOff
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
@@ -1486,6 +1523,10 @@ func (state *State) restoreShared(saved savedState) {
 		state.refreshApplicationTheme()
 	}
 	state.terminalPad = terminalPadFromString(saved.TerminalPadding)
+	state.terminalBottomRows = 0
+	if slices.Contains(settingsTerminalBottomRows[:], saved.TerminalBottomRows) {
+		state.terminalBottomRows = saved.TerminalBottomRows
+	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
 	if state.outputLogTimestamp.layout() == "" {

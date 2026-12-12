@@ -183,7 +183,7 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 
 func TestCLIFormReflectsAutomaticPathWithoutPinningIt(t *testing.T) {
 	for _, tc := range []struct{ kind, program string }{
-		{"codex-cli", "codex"}, {"claude-code-cli", "claude"}, {"opencode-cli", "opencode"}, {"qoder-cli", "qodercli"},
+		{"codex-cli", "codex"}, {"claude-code-cli", "claude"}, {"opencode-cli", "opencode"}, {"qoder-cli", "qodercli"}, {"cursor-cli", "cursor-agent"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			bin := t.TempDir()
@@ -232,7 +232,7 @@ func TestCLIFormReflectsAutomaticPathWithoutPinningIt(t *testing.T) {
 }
 
 func TestCLIFormHidesHTTPInputsAndRoundTripsPath(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "cursor-cli"} {
 		t.Run(kind, func(t *testing.T) {
 			w := newSettingsWorld(t, newLister("default"))
 			s := w.state

@@ -55,7 +55,7 @@ func (p *hostAlgorithmPicker) height() float32 {
 	return float32(rows * algorithmRowHeight)
 }
 
-func (state *State) declareHostAlgorithmPicker(c ui.C) {
+func (state *State) declareHostAlgorithmPicker() {
 	editor, m := &state.editor, &state.messages.Tools
 	p := &editor.form.algoPicker
 	if list := editor.algorithms.String(); p.list != list {
@@ -69,7 +69,7 @@ func (state *State) declareHostAlgorithmPicker(c ui.C) {
 		if usingDefaults {
 			label += " · " + m.AlgoUsingDefaults
 		}
-		header := ui.Row(c).FillWidth().Height(algorithmRowHeight).Items(ui.Center).Gap(8).
+		header := ui.Row().FillWidth().Height(algorithmRowHeight).Items(ui.Center).Gap(8).
 			Radius(radius.control).Hover(ui.Look{}.Background(state.pal.surfaceSoft)).Focus(ui.Look{}.Ring(1.5, state.pal.focus)).
 			HitWith(hitAlgorithmGroup.At(i), label, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: open})
 		header.Children(func() {
@@ -77,18 +77,18 @@ func (state *State) declareHostAlgorithmPicker(c ui.C) {
 			if open {
 				chevron = iconChevronDown
 			}
-			ui.Icon(c, lucideIcons[chevron]).Size(14, 14).Color(state.pal.muted)
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Color(state.pal.text)
+			ui.Icon(lucideIcons[chevron]).Size(14, 14).Color(state.pal.muted)
+			ui.Text(label).FontSize(metrics.FontSizeM).Color(state.pal.text)
 		})
 		p.headers[i] = header
 		if open {
-			state.declareDialogCheck(c, group.options.At(len(group.names)), m.AlgoUseDefaults, usingDefaults, algorithmRowHeight-dialogCheckHeight, 0)
+			state.declareDialogCheck(group.options.At(len(group.names)), m.AlgoUseDefaults, usingDefaults, algorithmRowHeight-dialogCheckHeight, 0)
 			checked := p.selected
 			if usingDefaults {
 				checked = group.defaults
 			}
 			for j, name := range group.names {
-				state.declareDialogCheck(c, group.options.At(j), name, slices.Contains(checked, name), algorithmRowHeight-dialogCheckHeight, 0)
+				state.declareDialogCheck(group.options.At(j), name, slices.Contains(checked, name), algorithmRowHeight-dialogCheckHeight, 0)
 			}
 		}
 	}

@@ -246,7 +246,7 @@ func TestWorkspaceDraftDragPreservesItsOrderOnSaveAndLaunch(t *testing.T) {
 	}
 	workspaceEditorDrag(t, view, hitWorkspaceDraftCards.At(0), hitWorkspaceDraftCards.At(1))
 	want := []string{state.hosts[1].CatalogID, state.hosts[0].CatalogID}
-	if !slices.Equal(state.workspaceDraftSelectedCatalogIDs(), want) {
+	if !slices.Equal(state.workspaceDraftOrderedIDs(), want) {
 		t.Fatal("draft drag did not reorder the selected hosts")
 	}
 	workspaceEditorClickLabel(t, view, state.messages.WorkspaceDraftSave)

@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
 
@@ -161,7 +160,7 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 	return session, session.files, true
 }
 
-func (state *State) declareSFTPMenu(c ui.C) {
+func (state *State) declareSFTPMenu() {
 	if !state.sftpMenu.open {
 		return
 	}
@@ -171,7 +170,7 @@ func (state *State) declareSFTPMenu(c ui.C) {
 		return
 	}
 	rows := state.sftpMenuRows(session, view)
-	state.declareRowsMenu(c, &state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
+	state.declareRowsMenu(&state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
 }
 
 func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
@@ -212,8 +211,8 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 	}
 	if !local && count > 0 {
-		if one && !selected.IsDir() {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy})
+		if view.sftpFolder.selectedFilesOnly() {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
 		}
 		rows.separate()
 		if one {
@@ -291,7 +290,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if view.extracting {
 		protected := view.compressionProtectsSelection(local)
 		for index := range rows.count {
-			item := &rows.entries[index].item
+			item := &rows.entry(index).item
 			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
 				item.Disabled = true
 			}

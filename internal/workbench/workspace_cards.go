@@ -199,18 +199,21 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 	monitorLabel(canvas, elide(canvas, address, 12, gfx.WeightRegular, width), gfx.Rect{X: box.X + 10, Y: box.Y + 40, Width: width, Height: 20}, 12, ink, gfx.WeightRegular)
 	var command WorkspaceCommand
 	if region.view == workspaceCardsTemplate && available && workspaceCommandHost(host) {
-		command = state.workspaceCardCommand(region.template, item.host)
+		command = state.workspaceCardCommand(region.template, region.index)
 	}
 	showCommand := region.view == workspaceCardsTemplate && available && workspaceCommandHost(host) && command.Command != ""
 	detailWidth := width
-	if region.view == workspaceCardsDraft && state.workspaceDraft.mode == workspaceDraftEdit {
+	if region.view == workspaceCardsDraft {
 		detailWidth = max(0, box.Width-44)
+		if available && workspaceHostRepeatable(host) {
+			detailWidth = max(0, box.Width-68)
+		}
 	}
 	monitorLabel(canvas, elide(canvas, detail, 11, gfx.WeightRegular, detailWidth), gfx.Rect{X: box.X + 10, Y: box.Y + 66, Width: detailWidth, Height: 18}, 11, ink, gfx.WeightRegular)
 	canvas.HitWithOptions(region.id, box, name, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Hint: state.messages.WorkspaceCardReorderHint,
 		Description: address + " · " + detail, PosInSet: int32(region.index + 1), SetSize: int32(count), Selected: active})
 	if showCommand {
-		state.paintWorkspaceInline(canvas, region, item.host, command, gfx.Rect{X: box.X + 10, Y: box.Y + 88, Width: width, Height: 52})
+		state.paintWorkspaceInline(canvas, region, command, gfx.Rect{X: box.X + 10, Y: box.Y + 88, Width: width, Height: 52})
 	}
 	drag := &state.workspaceCardDrag
 	if workspaceCardDropTarget(drag, region) {
@@ -227,7 +230,7 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 // menu, dialog and popover. A card drag that lives in a dialog is visible from
 // inside it; a dialog or menu opening over a drag cancels the drag instead (see
 // State.reconcileDragHosts and the paint guard in Paint).
-func (state *State) declareWorkspaceCardDragOverlay(c ui.C) {
+func (state *State) declareWorkspaceCardDragOverlay() {
 	if !state.workspaceCardDrag.active {
 		return
 	}
@@ -235,8 +238,8 @@ func (state *State) declareWorkspaceCardDragOverlay(c ui.C) {
 	if chrome.workspaceCardDragDraw == nil {
 		chrome.workspaceCardDragDraw = state.drawWorkspaceCardDrag
 	}
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
-		ui.Slot(c).Absolute().Inset(0).Draw(chrome.workspaceCardDragDraw)
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: state.windowRect()}).Children(func() {
+		ui.Slot().Absolute().Inset(0).Draw(chrome.workspaceCardDragDraw)
 	})
 }
 

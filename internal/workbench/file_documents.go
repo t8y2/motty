@@ -16,6 +16,7 @@ import (
 	"github.com/vivaui/viva/document"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/filecontent"
 	"motty/internal/sftpclient"
 )
@@ -108,6 +109,7 @@ type fileDocument struct {
 	origin                  *sftpWindow
 	view                    *sftpView
 	ui                      fileDocumentUI
+	markdown                fileMarkdownState
 	comparison              fileComparison
 }
 
@@ -120,7 +122,11 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 	}
 	m.events = append(m.events, event)
 	m.mu.Unlock()
-	state.options.Invalidate()
+	// A comparison's debounce timer posts from its own goroutine, possibly
+	// into a state that was made without a redraw callback.
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
@@ -336,6 +342,7 @@ func (d *fileDocument) fileProblem(err error) string {
 }
 
 func (d *fileDocument) setText(decoded filecontent.Text, err error) {
+	d.resetMarkdown()
 	d.busy = false
 	d.problem = ""
 	d.ready = err == nil
@@ -618,6 +625,9 @@ func (d *fileDocument) dispose() {
 	}
 
 	d.closeCanceled = nil
+	d.markdown.selection.EndDrag()
+	d.markdown.scrollDragging = false
+	d.markdown.scrollHovered = false
 	d.stopComparison()
 	if d.worker != nil {
 		d.worker.Close()
@@ -785,7 +795,7 @@ func (d *fileDocument) comparisonConfig() app.Config {
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
 	}
-	config := ui.Configure(d.comparisonPage(), base)
+	config := desktop.Configure(d.comparisonPage(), base)
 	config.Paint = base.Paint
 	return config
 }
@@ -1138,7 +1148,7 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
 	base := app.Config{Title: d.name + " — " + d.source, Icon: AppIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
-	config := ui.Configure(d.windowPage(), base)
+	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config
 }

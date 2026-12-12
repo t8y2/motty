@@ -559,42 +559,42 @@ func (state *State) ruleColor(color highlight.Color) gfx.Color {
 
 // declareHighlightDialog declares the rule editor as a dialog of the workbench
 // page.
-func (state *State) declareHighlightDialog(c ui.C) {
+func (state *State) declareHighlightDialog() {
 	m := state.messages.Tools
 	form := &state.highlighting
 	title, save := m.HighlightDialogTitle, m.HighlightSave
 	if form.isEditing {
 		title, save = state.messages.RuleManagement.HighlightEditTitle, state.messages.Autofill.Save
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, "", withError(148+2*dialogRowHeight(c.Theme()), form.dialogError)) // the pattern, the name, two boxes and the colors
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, "", withError(148+2*dialogRowHeight(ui.PageTheme()), form.dialogError)) // the pattern, the name, two boxes and the colors
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitHighlightClose, InitialFocusID: hitHighlightPattern,
 	})
-	dialog.Body(func() { state.declareHighlightDialogBody(c) })
+	dialog.Body(func() { state.declareHighlightDialogBody() })
 	dialog.Footer(func() {
 		if preset, shipped := state.highlightFormShipped(); preset {
 			// The click reaches clickHighlightDialog by the button's identity.
-			dialogButton(c, m.HighlightRestoreDefault, components.ButtonOutline, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
-			ui.Spacer(c).Grow(1)
+			dialogButton(m.HighlightRestoreDefault, components.ButtonDefault, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
+			ui.Spacer().Grow(1)
 		}
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
 		}
-		if dialogButton(c, save, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
+		if dialogButton(save, components.ButtonPrimary, false).Clicked() {
+			ui.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
 		}
 	})
 }
 
 // declareHighlightDialogBody lays out the rule dialog: the pattern and name
 // fields, the two checkboxes, the colors and the error.
-func (state *State) declareHighlightDialogBody(c ui.C) {
+func (state *State) declareHighlightDialogBody() {
 	form, m, pal := &state.highlighting, state.messages.Tools, state.pal
 	colors := highlight.Colors()
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
 		if !form.fieldsBound {
 			form.patternText.Bind(&form.pattern)
@@ -602,8 +602,8 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 			form.fieldsBound = true
 		}
 		form.patternText.Invalid = form.dialogError != ""
-		ui.FormField(c, &form.patternForm, m.HighlightPattern).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			ui.TextField(c, &form.patternText, m.HighlightPattern, m.HighlightPatternPlaceholder, ui.WithID(hitHighlightPattern))
+		ui.FormField(&form.patternForm, m.HighlightPattern).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			ui.TextField(&form.patternText, m.HighlightPattern, m.HighlightPatternPlaceholder, ui.WithID(hitHighlightPattern))
 		})
 		// An unnamed rule is listed by its pattern, a preset by its shipped name,
 		// which the empty field shows.
@@ -611,23 +611,23 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 		if name := state.presetName(form.editRule.Preset); form.isEditing && name != "" {
 			namePlaceholder = name
 		}
-		ui.FormField(c, &form.nameForm, m.HighlightName).FillWidth().Height(dialogRowHeight(c.Theme())).MarginTop(12).Children(func() {
-			ui.TextField(c, &form.nameText, m.HighlightName, namePlaceholder, ui.WithID(hitHighlightName))
+		ui.FormField(&form.nameForm, m.HighlightName).FillWidth().Height(dialogRowHeight(ui.PageTheme())).MarginTop(12).Children(func() {
+			ui.TextField(&form.nameText, m.HighlightName, namePlaceholder, ui.WithID(hitHighlightName))
 		})
-		state.declareDialogCheck(c, hitHighlightRegex, m.HighlightRegex, form.regex, 11, 0)
-		state.declareDialogCheck(c, hitHighlightCase, m.HighlightCase, form.folded, 12, 0)
-		ui.Text(c, m.HighlightColor).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(19, 0, 4, 2)
-		ui.Row(c).Gap(8).Items(ui.Center).MarginSides(0, 0, 0, 2).Children(func() {
+		state.declareDialogCheck(hitHighlightRegex, m.HighlightRegex, form.regex, 11, 0)
+		state.declareDialogCheck(hitHighlightCase, m.HighlightCase, form.folded, 12, 0)
+		ui.Text(m.HighlightColor).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(19, 0, 4, 2)
+		ui.Row().Gap(8).Items(ui.Center).MarginSides(0, 0, 0, 2).Children(func() {
 			for index, color := range colors {
 				selected := form.color == color
 				label := state.colorName(color)
-				swatch := ui.ColorSwatch(c, state.ruleColor(color), selected, label).Size(30, 30).Hit(hitHighlightColorList.At(index), label)
+				swatch := ui.ColorSwatch(state.ruleColor(color), selected, label).Size(30, 30).Hit(hitHighlightColorList.At(index), label)
 				if swatch.Clicked() {
 					form.color = color
 					form.colorValue = state.ruleColor(color)
 				}
 			}
-			ui.ColorPicker(c, &form.colorPicker, &form.colorValue, m.HighlightCustomColor, ui.WithID(hitHighlightCustomColor)).
+			ui.ColorPicker(&form.colorPicker, &form.colorValue, m.HighlightCustomColor, ui.WithID(hitHighlightCustomColor)).
 				RoundTrigger().TriggerIcon(&icons.Pipette).NoColor(!form.color.IsCustom()).Size(30, 30).
 				PanelLabels(components.ColorPickerLabels{
 					Color: m.HighlightCustomColor, Saturation: state.messages.ColorPickerSV, Hue: state.messages.ColorPickerHue,
@@ -647,8 +647,8 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 			}
 		})
 		if form.dialogError != "" {
-			ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-				ui.Text(c, form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(12, 0, 0, 0)
+			ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+				ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(12, 0, 0, 0)
 			})
 		}
 	})
@@ -672,7 +672,7 @@ func (state *State) paintHighlightSettings(page *settingsPage) {
 	page.group(m.HighlightGroup, func() {
 		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
-			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }
 
@@ -781,8 +781,18 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	clear(state.snippets.list)
 	state.snippets.list = state.snippets.list[:0]
 	state.snippets.customGroups = state.snippets.customGroups[:0]
+	clear(state.snippets.groupColors)
 	for _, group := range saved.SnippetGroups {
-		if clean := restoreSnippetGroup(group.Name); clean != "" {
+		clean := restoreSnippetGroup(group.Name)
+		if clean == "" {
+			continue
+		}
+		if color, ok := normalizeHostColor(group.Color); ok && color != "" {
+			state.snippets.setGroupColor(clean, color)
+		}
+		// A record written before colors existed had no Explicit field, and
+		// every one of those was a folder the user made.
+		if group.Explicit == nil || *group.Explicit {
 			state.snippets.customGroups = append(state.snippets.customGroups, clean)
 		}
 	}
@@ -800,17 +810,17 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group)}
+		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
 		state.snippets.list = append(state.snippets.list, clean)
 	}
 	for _, entry := range saved.SnippetShortcuts {
-		if len(entry.Key) != 1 {
+		chord, ok := keymap.Parse(gfx.Modifiers(entry.Modifiers), entry.Key)
+		if !ok {
 			continue
 		}
-		chord := keymap.Chord{Modifiers: gfx.Modifiers(entry.Modifiers), Char: entry.Key[0]}
 		for index := range state.snippets.list {
 			// The first snippet of that name without a shortcut takes it; a chord
 			// that a built-in action or an earlier snippet has is not given twice.

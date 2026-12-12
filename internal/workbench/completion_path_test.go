@@ -389,10 +389,10 @@ func TestPathCompletionClosesItsReaderWithTheSession(t *testing.T) {
 		t.Fatal("the list survived its session's reader")
 	}
 	deadline := time.Now().Add(waitBudget())
-	for !remote.closed && time.Now().Before(deadline) {
+	for !remote.isClosed() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !remote.closed {
+	if !remote.isClosed() {
 		t.Fatal("the SFTP channel stayed open")
 	}
 }
@@ -464,6 +464,36 @@ func TestPathCompletionOnTheFirstInjectedPrompt(t *testing.T) {
 		"\x1b]777;motty-input;" + token + ";utf8;\x07\x1b]7;file://box/home/test\x07$ " +
 		folderSyncMarker(w.session, "B"))
 	w.state.Wake()
+	w.type_("cd ")
+	waitCompletionList(t, w)
+	if got := strings.Join(listTexts(w), ","); got != "docs/" {
+		t.Fatalf("first prompt candidates = %q, want docs/", got)
+	}
+}
+
+// A shell that reports its prompt (OSC 133 A/B) but no command start yet — the
+// first prompt of zsh or a local shell; bash keeps command reporting through
+// its activation, and PowerShell names paths in a form this reader does not
+// take — must still offer path completion from its own reported directory. The
+// nested-shell guard (#783) must not treat that first prompt as a child shell
+// whose directory belongs to the parent (#2722).
+func TestPathCompletionOnTheFirstPromptWithoutCommandStart(t *testing.T) {
+	w, _ := newPathWorld(t)
+	terminal := w.session.term
+	terminal.resetFolderSync()
+	w.session.startDirectory = ""
+	token := terminal.folderToken
+	ready := sshconn.IntegrationReadyMarker(token)
+	terminal.injection = terminalInjection{phase: injectionSuppressing, token: token, marker: ready}
+	// No folderSyncMarker("C"): the prompt is announced but no command has run.
+	w.shell.say(string(ready) +
+		folderSyncMarker(w.session, "A") +
+		"\x1b]777;motty-input;" + token + ";utf8;\x07\x1b]7;file://box/home/test\x07$ " +
+		folderSyncMarker(w.session, "B"))
+	w.state.Wake()
+	if terminal.commandReporting {
+		t.Fatal("fixture reported a command start; the first prompt must not")
+	}
 	w.type_("cd ")
 	waitCompletionList(t, w)
 	if got := strings.Join(listTexts(w), ","); got != "docs/" {

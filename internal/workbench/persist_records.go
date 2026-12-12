@@ -94,7 +94,16 @@ import (
 // records, so an older writer would drop those fields and reorder the list.
 // Toolbar preferences use optional setting records. Older clients preserve
 // unknown setting IDs, so promoting them from local state needs no new epoch.
-const configFormat = 29
+// Version 30 permits command proxy profiles. Older builds discard the profile
+// and would connect a host referencing it directly.
+// Version 31 preserves a snippet's icon and a group's color: snippets and
+// snippet groups are array records, and an older writer could otherwise drop
+// the fields when it saved them.
+// Version 32 lets an identity keep a private key instead of a password: identities
+// are array records, so an older writer would drop the method and key fields
+// and turn a key identity back into a password one that asks for a secret it
+// does not have.
+const configFormat = 32
 
 const (
 	kindSetting             = "setting"
@@ -170,7 +179,7 @@ type recordPayload struct {
 // record format can carry makes the envelope an upper bound rather than a guess.
 func snippetRecordFits(entry snippet, order int) bool {
 	data, err := json.Marshal(savedSnippet{
-		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: order,
+		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	})
 	if err != nil {
 		return false
@@ -269,6 +278,10 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	// How the editing chords reach a remote desktop is a preference about the
+	// keys, not about this computer: a second Mac wants the same choice. Where
+	// Command is not the primary modifier the field is never read.
+	"desktop_command_ctrl_off":     true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
@@ -287,6 +300,7 @@ var syncedSettings = map[string]bool{
 	"animations_off":               true,
 	"custom_schemes":               true,
 	"terminal_padding":             true,
+	"linux_ssh_bottom_rows":        true,
 	"terminal_gutter":              true,
 	"output_log_timestamp":         true,
 	"terminal_intense":             true,
@@ -296,34 +310,41 @@ var syncedSettings = map[string]bool{
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
 	"container_prefer_bash":        true,
-	"terminal_password_hint":       true,
-	"terminal_close_confirm":       true,
-	"close_window_confirm":         true,
-	"sftp_parallel":                true,
-	"file_preview_mb":              true,
-	"sftp_keep_times":              true,
-	"sftp_follow":                  true,
-	"sftp_terminal_follow":         true,
-	"sftp_path_input":              true,
-	"sftp_panel_auto_open":         true,
-	"sftp_clear_uploads":           true,
-	"sftp_download_by_host_date":   true,
-	"sftp_transfer_auto_open_off":  true,
-	"sftp_panel_side":              true,
-	"sftp_default_sort":            true,
-	"sftp_window_order":            true,
-	"sftp_open_mode":               true,
-	"sftp_directory_tree":          true,
-	"sftp_rename_on_click":         true,
-	"sftp_hidden_off":              true,
-	"sftp_local_show_hidden":       true,
-	"sftp_columns":                 true,
-	"command_history":              true,
-	"command_completion_mode":      true,
-	"command_suggest_off":          true,
-	"command_inline_suggest_off":   true,
-	"command_accept_hint_off":      true,
-	"command_tab_cycle":            true,
+	// The container shell replaces container_prefer_bash, which every device
+	// shares: the choice it migrates from keeps travelling with the user.
+	"container_shell_mode":    true,
+	"container_shell_command": true,
+	// The host list's hidden columns are chosen like the file browser's
+	// (sftp_columns) and the host tags it hides (hidden_host_tags).
+	"hidden_host_fields":          true,
+	"terminal_password_hint":      true,
+	"terminal_close_confirm":      true,
+	"close_window_confirm":        true,
+	"sftp_parallel":               true,
+	"file_preview_mb":             true,
+	"sftp_keep_times":             true,
+	"sftp_follow":                 true,
+	"sftp_terminal_follow":        true,
+	"sftp_path_input":             true,
+	"sftp_panel_auto_open":        true,
+	"sftp_clear_uploads":          true,
+	"sftp_download_by_host_date":  true,
+	"sftp_transfer_auto_open_off": true,
+	"sftp_panel_side":             true,
+	"sftp_default_sort":           true,
+	"sftp_window_order":           true,
+	"sftp_open_mode":              true,
+	"sftp_directory_tree":         true,
+	"sftp_rename_on_click":        true,
+	"sftp_hidden_off":             true,
+	"sftp_local_show_hidden":      true,
+	"sftp_columns":                true,
+	"command_history":             true,
+	"command_completion_mode":     true,
+	"command_suggest_off":         true,
+	"command_inline_suggest_off":  true,
+	"command_accept_hint_off":     true,
+	"command_tab_cycle":           true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -1126,7 +1147,7 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 
 // writeConfig stores a state through a store and updates the base. It says
 // whether a shared record changed, which is what other computers will want.
-func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState) (shared bool, err error) {
+func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState, expected ...configstore.Key) (shared bool, err error) {
 	entries, local, window, err := splitState(saved, base, defaults)
 	if err != nil {
 		return false, err
@@ -1136,7 +1157,7 @@ func writeConfig(store *configstore.Store, base *configBase, defaults configDefa
 		return false, err
 	}
 	localValues.windowName, localValues.window = base.windowName, window
-	return writeEntries(store, base, entries, localValues)
+	return writeEntries(store, base, entries, localValues, expected...)
 }
 
 // localWrite is the local values a save can replace: this device's document, the
@@ -1283,10 +1304,13 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
-func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite) (shared bool, err error) {
+func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
 	base.stored = false
 	puts, deletes := base.diff(entries)
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
+	for _, key := range expected {
+		change.Expected[key] = base.payloads[key]
+	}
 	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
 	for _, entry := range puts {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
@@ -1357,7 +1381,7 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 		}
 		change.LocalPatch[local.windowName] = patch
 	}
-	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil {
+	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil && len(expected) == 0 {
 		return false, nil
 	}
 	for key, patch := range change.LocalPatch {

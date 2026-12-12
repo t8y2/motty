@@ -371,13 +371,17 @@ type transferRecord struct {
 	// remote copy between attempts.
 	source io.Closer
 	// The speed is measured over at least rateWindow, then smoothed.
-	rateAt    time.Time
-	rateBytes int64
-	rate      float64
+	rateAt        time.Time
+	rateBytes     int64
+	rate          float64
+	lastTrafficAt time.Time
 }
 
 // rateWindow is the shortest interval a transfer's speed is measured over.
 const rateWindow = 400 * time.Millisecond
+
+// A rate is no longer representative after three seconds without a new byte.
+const rateIdleTimeout = 3 * time.Second
 
 // Progress counters remain exact for every chunk. UI notifications need at
 // most one wake per display frame, even when a fast download writes thousands
@@ -476,7 +480,8 @@ type Worker struct {
 	// the listing itself was published.
 	linksGroup sync.WaitGroup
 	clock      func() time.Time
-	progressAt time.Time // last progress-only notification, protected by mu
+	progressAt time.Time   // last progress-only notification, protected by mu
+	rateTimer  *time.Timer // one deadline for all published speeds, protected by mu
 	// cancelGrace is how long a canceled upload may take to stop on its own
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
@@ -892,6 +897,7 @@ func (worker *Worker) schedule() {
 		record.snapshot.State = TransferRunning
 		record.snapshot.StartedAt = worker.clock()
 		record.rateAt, record.rateBytes, record.rate = worker.clock(), 0, 0
+		record.lastTrafficAt = time.Time{}
 		running++
 		worker.transferGroup.Add(1)
 		go worker.runTransfer(record.request)
@@ -1120,6 +1126,7 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 		record.rate = 0
 		record.rateBytes = 0
 		record.rateAt = now
+		record.lastTrafficAt = time.Time{}
 	}
 	worker.mu.Unlock()
 	worker.changed()
@@ -1158,6 +1165,7 @@ func (worker *Worker) Resume(id uint64) bool {
 	if record.active {
 		record.snapshot.State = TransferRunning
 		record.rateAt, record.rateBytes = worker.clock(), record.snapshot.BytesDone
+		record.lastTrafficAt = time.Time{}
 	} else {
 		record.snapshot.State = TransferQueued
 	}
@@ -1524,6 +1532,10 @@ func (worker *Worker) Close() {
 		liveWorkers.Release()
 		close(worker.done)
 		worker.mu.Lock()
+		if worker.rateTimer != nil {
+			worker.rateTimer.Stop()
+			worker.rateTimer = nil
+		}
 		for index := range worker.transfers {
 			state := worker.transfers[index].snapshot.State
 			if state == TransferQueued || state == TransferRunning || state == TransferPaused {
@@ -1698,28 +1710,89 @@ func (worker *Worker) setSourceModTime(id uint64, mod time.Time) {
 	worker.mu.Unlock()
 }
 
+// expireTransferRates runs even when no copy loop is making progress. Publish
+// zero through the same snapshot and notification used for fresh measurements.
+func (worker *Worker) expireTransferRates() {
+	worker.mu.Lock()
+	worker.rateTimer = nil
+	if worker.closedLocked() {
+		worker.mu.Unlock()
+		return
+	}
+	now := worker.clock()
+	var next time.Time
+	changed := false
+	for index := range worker.transfers {
+		record := &worker.transfers[index]
+		if record.snapshot.State != TransferRunning || record.snapshot.BytesPerSecond == 0 {
+			continue
+		}
+		deadline := record.lastTrafficAt.Add(rateIdleTimeout)
+		if !now.Before(deadline) {
+			record.clearStalledRate()
+			changed = true
+		} else if next.IsZero() || deadline.Before(next) {
+			next = deadline
+		}
+	}
+	if !next.IsZero() {
+		worker.rateTimer = time.AfterFunc(next.Sub(now), worker.expireTransferRates)
+	}
+	worker.mu.Unlock()
+	if changed {
+		worker.changed()
+	}
+}
+
+func (record *transferRecord) clearStalledRate() {
+	record.snapshot.BytesPerSecond, record.rate = 0, 0
+	record.rateAt = record.lastTrafficAt
+	record.rateBytes = record.snapshot.BytesDone
+}
+
 func (worker *Worker) setProgress(id uint64, files int, bytes, resumed int64) {
 	notify := false
 	worker.mu.Lock()
 	if record := worker.transferLocked(id); record != nil && (record.snapshot.State == TransferRunning || record.snapshot.State == TransferPaused) {
 		fileChanged := record.snapshot.FilesDone != files
-		changed := fileChanged || record.snapshot.BytesDone != bytes || record.snapshot.Resumed != resumed
+		previousBytes := record.snapshot.BytesDone
+		changed := fileChanged || previousBytes != bytes || record.snapshot.Resumed != resumed
 		now := worker.clock()
+		stalled := !record.lastTrafficAt.IsZero() && now.Sub(record.lastTrafficAt) >= rateIdleTimeout
+		if stalled {
+			notify = record.snapshot.BytesPerSecond != 0
+			record.clearStalledRate()
+		}
 		record.snapshot.FilesDone = files
 		record.snapshot.BytesDone = bytes
 		record.snapshot.Resumed = resumed
-		if bytes < record.rateBytes {
+		if bytes < previousBytes {
 			record.rateAt, record.rateBytes, record.rate = now, bytes, 0
+			record.lastTrafficAt = time.Time{}
 			record.snapshot.BytesPerSecond = 0
-		} else if record.snapshot.State == TransferRunning && now.Sub(record.rateAt) >= rateWindow {
-			instant := float64(bytes-record.rateBytes) / now.Sub(record.rateAt).Seconds()
-			if record.rate == 0 {
-				record.rate = instant
-			} else {
-				record.rate = 0.6*record.rate + 0.4*instant
+		}
+		if record.snapshot.State == TransferRunning && bytes > previousBytes {
+			record.lastTrafficAt = now
+			elapsed := now.Sub(record.rateAt)
+			switch {
+			case record.rateAt.IsZero():
+				record.rateAt, record.rateBytes = now, bytes
+			case elapsed >= rateWindow:
+				instant := float64(bytes-record.rateBytes) / elapsed.Seconds()
+				if record.rate == 0 {
+					record.rate = instant
+				} else {
+					record.rate = 0.6*record.rate + 0.4*instant
+				}
+				record.rateAt, record.rateBytes = now, bytes
+				record.snapshot.BytesPerSecond = int64(max(record.rate, 0))
+				if stalled {
+					record.rate = 0
+				}
 			}
-			record.rateAt, record.rateBytes = now, bytes
-			record.snapshot.BytesPerSecond = int64(max(record.rate, 0))
+		}
+		if record.snapshot.BytesPerSecond > 0 && worker.rateTimer == nil && !worker.closedLocked() {
+			worker.rateTimer = time.AfterFunc(record.lastTrafficAt.Add(rateIdleTimeout).Sub(now), worker.expireTransferRates)
 		}
 		finishedBytes := record.snapshot.BytesTotal > 0 && bytes >= record.snapshot.BytesTotal
 		if changed && (worker.progressAt.IsZero() || now.Sub(worker.progressAt) >= progressFrameInterval || fileChanged || finishedBytes) {
@@ -2074,7 +2147,7 @@ func (worker *Worker) resolveLinks(job linkJob) {
 	// Resolving a link can reveal that it points at a folder. The listing's
 	// order puts folders first, so the follow-up has to be ordered again now
 	// that those links are known.
-	sortEntries(job.entries)
+	SortEntries(job.entries)
 	worker.publish(Result{
 		ListID:     job.listID,
 		Background: job.background, Operation: OperationList, Path: job.directory,
@@ -2129,24 +2202,48 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 		}
 		entries = append(entries, entry)
 	}
-	sortEntries(entries)
+	SortEntries(entries)
 	return entries
 }
 
-// sortEntries orders a listing the way the file panel shows it: folders first,
-// then by name. A symbolic link counts as a folder once describeLinks found
-// that its target is one, so the follow-up that carries the resolved links is
-// ordered again.
-func sortEntries(entries []Entry) {
-	slices.SortFunc(entries, func(left, right Entry) int {
-		if left.IsDir() != right.IsDir() {
-			if left.IsDir() {
+// SortOrder returns the indices of entries in the order the file panel shows
+// them: folders first, then by name (case-insensitive, with exact name as
+// tie-breaker). A symbolic link counts as a folder once its target is known to
+// be one. Names are folded once rather than in every comparison, which a large
+// folder would pay hundreds of thousands of times.
+func SortOrder(entries []Entry) []int {
+	folded := make([]string, len(entries))
+	order := make([]int, len(entries))
+	for index := range entries {
+		folded[index] = strings.ToLower(entries[index].Name)
+		order[index] = index
+	}
+	slices.SortFunc(order, func(left, right int) int {
+		a, b := entries[left], entries[right]
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(left.Name, right.Name)
+		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Name, b.Name)
 	})
+	return order
+}
+
+// SortEntries orders entries in place by SortOrder.
+func SortEntries(entries []Entry) {
+	if len(entries) < 2 {
+		return
+	}
+	sorted := make([]Entry, len(entries))
+	for index, source := range SortOrder(entries) {
+		sorted[index] = entries[source]
+	}
+	copy(entries, sorted)
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
@@ -5347,9 +5444,7 @@ func commitRemote(client transferRemote, partial, final string, finalExists bool
 // is the cost of a server that cannot replace atomically. atomicErr is the
 // posix-rename refusal that led here, if any, kept for the error report.
 func replaceRemoteAside(client transferRemote, partial, final string, atomicErr error) error {
-	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
-	aside := path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
+	aside := remoteAsideName(final)
 	if err := client.Rename(final, aside); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// The destination went away since it was checked: nothing to keep.
@@ -5367,6 +5462,13 @@ func replaceRemoteAside(client transferRemote, partial, final string, atomicErr 
 	// clutter; the replacement itself succeeded.
 	_ = client.Remove(aside)
 	return nil
+}
+
+// remoteAsideName is a fresh hidden sibling name to move final aside to.
+func remoteAsideName(final string) string {
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	return path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
 }
 
 // supportsPosixRename reports whether the server announced the OpenSSH

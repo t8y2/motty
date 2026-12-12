@@ -3,6 +3,8 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,6 +91,10 @@ type shellProbe struct {
 	kind shellkind.Kind
 	line string
 	err  error
+	// directoryOnly marks the pty-only fallback hook: it reports the folder
+	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
+	// integration adds, so the shell must not be taken as prompt-reporting.
+	directoryOnly bool
 }
 
 // terminalInjection is one shell's integration installation.
@@ -113,12 +119,13 @@ type terminalInjection struct {
 	// lateEcho marks a window reopened by a recognized echo, so its own failure
 	// gives up instead of looking for an echo that will not come again.
 	lateEcho bool
-	// nushellDetected marks a hidden window that saw a Nushell error for the
-	// injected script, so it settles after injectionQuiet instead of waiting out
-	// the full injectionTimeout.
-	nushellDetected bool
-	buf             []byte
-	queued          [][]byte
+	// rejectedShell is the family of a shell that rejected the injected script
+	// in the hidden window (a nushell or fish started from a POSIX login
+	// profile), so the window settles after injectionQuiet instead of waiting out
+	// the full injectionTimeout. It is Unknown when nothing was rejected.
+	rejectedShell shellkind.Kind
+	buf           []byte
+	queued        [][]byte
 
 	since      time.Duration // when the shell opened
 	lastOutput time.Duration // when it last wrote while this was waiting
@@ -235,8 +242,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	prober, ok := session.conn.(interface {
-		ProbeShell(context.Context) (string, shellkind.Kind)
+		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
 		UploadIntegration(context.Context, string, string, string) (string, error)
+		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
 		return
@@ -256,11 +264,26 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		path, kind := prober.ProbeShell(ctx)
+		path, kind, probeErr := prober.ProbeShellResult(ctx)
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
 			return prober.UploadIntegration(ctx, path, token, directory)
 		})
+		// The uploaded integration needs a command session. A bastion that permits
+		// only the interactive shell refuses it (or the host is kept to that
+		// session), so the folder hook is typed into the pty instead, which needs
+		// no second channel. A shell the probe reached but the upload does not
+		// cover (anything but Bash/Zsh) is left unintegrated: its own syntax is
+		// not what the pty line installs.
+		if probe.line == "" {
+			fallback := probeErr != nil ||
+				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
+			if fallback {
+				if line, ok := prober.PtyShellIntegration(token, directory); ok {
+					probe = shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true}
+				}
+			}
+		}
 		result <- probe
 		if state.options.Invalidate != nil {
 			state.options.Invalidate()
@@ -312,7 +335,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		}
 		state.beginInjection(session)
 	case injectionSuppressing:
-		if injection.nushellDetected && now-injection.lastOutput >= injectionQuiet {
+		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
 			injection.echoTag = nil
 			injection.lateEcho = false
 			state.failInjection(session)
@@ -343,6 +366,21 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 func (state *State) beginInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
+	if injection.probe.directoryOnly {
+		if session.host.System == sshconn.SystemWindows {
+			state.failInjection(session)
+			return
+		}
+		if kind, ok := screenShowsNonPOSIXShell(t.screen); ok {
+			if !injection.subshellActive && kind != shellkind.Unknown {
+				if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+					setter.SetKind(kind)
+				}
+			}
+			state.failInjection(session)
+			return
+		}
+	}
 	if !injection.subshellActive {
 		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
 			setter.SetKind(injection.probe.kind)
@@ -381,7 +419,7 @@ func (state *State) beginInjection(session *Session) {
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
 	injection.buf = injection.buf[:0]
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
@@ -398,7 +436,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 	t := session.term
 	injection := &t.injection
 	injection.buf = append(injection.buf, data...)
-	if injection.nushellDetected && len(data) > 0 {
+	if injection.rejectedShell != shellkind.Unknown && len(data) > 0 {
 		injection.lastOutput = state.now()
 	}
 	if index := bytes.Index(injection.buf, injection.marker); index >= 0 {
@@ -422,7 +460,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// The echo arrived, however late: the shell is integrated after all.
 		injection.echoTag = nil
 		injection.lateEcho = false
-		injection.nushellDetected = false
+		injection.rejectedShell = shellkind.Unknown
 		if injection.subshellActive {
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
@@ -433,9 +471,12 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			injection.subshellActive = false
 			injection.parentProbe = shellProbe{}
 		}
-		if !t.integrated {
-			t.integrated = true
-		}
+		// The pty-only fallback hook does not report prompts, so a shell it
+		// installed into must not be taken as prompt-reporting: consumers such
+		// as the login command and the assistant would otherwise wait for an
+		// announcement that never comes. Folder following still works from its
+		// OSC 7 reports, which do not depend on this flag.
+		t.integrated = !injection.probe.directoryOnly
 		// The hidden echo ended the first prompt line, and the shell's next
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
@@ -443,11 +484,13 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		t.flushInjectionInput()
 		return rest, true
 	}
-	if injection.probe.kind != shellkind.PowerShell && !injection.nushellDetected && outputShowsNushellError(injection.buf) {
-		injection.nushellDetected = true
-		injection.lastOutput = state.now()
-		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
-			setter.SetKind(shellkind.Nushell)
+	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
+		if kind, ok := outputShowsUnsupportedShellError(injection.buf); ok {
+			injection.rejectedShell = kind
+			injection.lastOutput = state.now()
+			if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+				setter.SetKind(kind)
+			}
 		}
 	}
 	if len(injection.buf) > injectionBufferLimit {
@@ -463,8 +506,51 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
-func outputShowsNushellError(data []byte) bool {
-	return bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::"))
+var (
+	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
+	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
+)
+
+// screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
+// banner (such as OsmSSH) did not identify the target OS or shell: if the
+// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
+// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
+	if screen == nil {
+		return shellkind.Unknown, false
+	}
+	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
+	switch {
+	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
+		return shellkind.Unknown, true
+	case windowsPowerShellPrompt.MatchString(row):
+		return shellkind.PowerShell, true
+	case windowsCmdPrompt.MatchString(row):
+		return shellkind.Cmd, true
+	case strings.HasSuffix(row, ">") && bytes.Contains(screen.AppendRetainedText(nil), []byte("Windows PowerShell")):
+		return shellkind.PowerShell, true
+	}
+	return shellkind.Unknown, false
+}
+
+// outputShowsUnsupportedShellError reports the shell family that rejected the
+// injected script in the hidden window, if the output is its parse error. A
+// login profile that starts one of these shells interactively ("exec nu" or
+// "exec fish" in .bashrc) leaves the non-interactive probe seeing POSIX, so the
+// POSIX activation line is typed into it and rejected. Nushell prints stable
+// parser error codes. Fish prefixes every parse error with its program name
+// ("fish:"), which is not translated even though the message after it is;
+// inside the hidden window only the injected line's echo and the shell's own
+// response to it arrive, and the echo cannot contain "fish: ", so fish is found
+// on any locale.
+func outputShowsUnsupportedShellError(data []byte) (shellkind.Kind, bool) {
+	switch {
+	case bytes.Contains(data, []byte("nu::parser::")) || bytes.Contains(data, []byte("nu::shell::")):
+		return shellkind.Nushell, true
+	case bytes.Contains(data, []byte("fish: ")):
+		return shellkind.Fish, true
+	}
+	return shellkind.Unknown, false
 }
 
 // catchLateEcho recognizes the activation line's echo in a failed window's
@@ -501,7 +587,7 @@ func (state *State) failInjection(session *Session) {
 	subshell := injection.subshellActive
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
-	injection.nushellDetected = false
+	injection.rejectedShell = shellkind.Unknown
 	injection.subshellActive = false
 	// The first failure keeps looking for the activation line's echo: a link
 	// that stalled past the deadline delivers it later. A window reopened by
@@ -556,7 +642,7 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 			}
 		case injectionSuppressing:
 			deadline := injection.started + injectionTimeout
-			if injection.nushellDetected {
+			if injection.rejectedShell != shellkind.Unknown {
 				deadline = min(deadline, injection.lastOutput+injectionQuiet)
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))

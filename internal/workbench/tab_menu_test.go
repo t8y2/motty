@@ -63,12 +63,11 @@ func TestTabMenuOffersDuplicateForSessionTab(t *testing.T) {
 
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	for _, hit := range canvas.Hits() {
-		if hit.Label == "Duplicate Tab" && !hit.Disabled {
-			return
-		}
+	// Duplicate Tab opens a new connection; its label names that now that the
+	// menu also offers a terminal on the shared one.
+	if hit, ok := hitByID(&canvas, hitTabMenuDuplicate); !ok || hit.Disabled {
+		t.Fatalf("a session tab does not offer Duplicate Tab: %+v, found %v", hit, ok)
 	}
-	t.Fatal("a session tab does not offer Duplicate Tab")
 }
 
 func TestTabMenuEditsTheSavedHostOfTheClickedTab(t *testing.T) {

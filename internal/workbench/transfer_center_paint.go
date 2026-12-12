@@ -40,16 +40,15 @@ func (state *State) paintTransferBadge(canvas *gfx.Canvas) {
 // overwrite or resume, over whatever surface raised it, so the transfers it
 // concerns stay visible behind it. Cancel has the initial focus because the
 // action replaces files that exist.
-func (state *State) declareTransferBatchDialog(c ui.C, batch *transferBatch, cancel, confirm gfx.ID) {
-	dialog := ui.Dialog(c, ui.DialogSpec{
+func (state *State) declareTransferBatchDialog(batch *transferBatch, cancel, confirm gfx.ID) {
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: batch.title, Description: batch.description, Width: 512,
 		Layer: dialogLayer + 1, Scope: dialogScope, CloseID: cancel,
 		InitialFocusID: cancel, NoClose: true,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDanger},
 		)
 	})
 }
