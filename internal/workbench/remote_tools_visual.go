@@ -682,7 +682,9 @@ func (state *State) paintRemoteSingleCell(
 			return
 		case 3:
 			label, fill, fg := m.RemoteUnused, rp.card, rp.muted
-			if record.inUse && textVal != "" {
+			if record.usageUnknown {
+				label, fill, fg = textVal, rp.amberSoft, rp.amber
+			} else if record.inUse && textVal != "" {
 				label, fill, fg = textVal, rp.greenSoft, rp.green
 			}
 			paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-20)/2, 20, label,
@@ -1431,10 +1433,12 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 
 		case remoteVolumes:
 			removeLabel := m.RemoteRemove
-			if record.inUse {
+			if record.usageUnknown {
+				removeLabel = m.RemoteVolumeUsageUnknown
+			} else if record.inUse {
 				removeLabel = m.RemoteVolumeInUseRemove
 			}
-			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse)
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse || record.usageUnknown)
 
 		case remoteNetworks:
 			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)

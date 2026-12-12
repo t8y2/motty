@@ -3187,6 +3187,8 @@ var traditionalTools = ToolsMessages{
 	RemoteColContainers:             "使用容器",
 	RemoteUnused:                    "未使用",
 	RemoteImageInUseRemove:          "該鏡像正被容器使用，請先刪除相關容器。",
+	RemoteVolumeUsageUnknown:        "使用情況未知",
+	RemoteVolumeUsageFailedFmt:      "無法查詢卷的使用情況。%s",
 	RemoteVolumeInUseRemove:         "該卷正被容器使用，請先刪除相關容器。",
 	RemoteColCreated:                "建立於",
 	RemoteColSubnet:                 "網段",

@@ -3187,6 +3187,8 @@ var chineseTools = ToolsMessages{
 	RemoteColContainers:             "使用容器",
 	RemoteUnused:                    "未使用",
 	RemoteImageInUseRemove:          "该镜像正被容器使用，请先删除相关容器。",
+	RemoteVolumeUsageUnknown:        "使用情况未知",
+	RemoteVolumeUsageFailedFmt:      "无法查询卷的使用情况。%s",
 	RemoteVolumeInUseRemove:         "该卷正被容器使用，请先删除相关容器。",
 	RemoteColCreated:                "创建于",
 	RemoteColSubnet:                 "网段",

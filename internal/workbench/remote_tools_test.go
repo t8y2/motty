@@ -220,6 +220,9 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			}
 			return []byte("sh: 1: docker: not found"), err
 		}
+		if strings.Contains(command, "docker ps -a -q") {
+			return []byte("a1b2c3d4e5f6\n0f1e2d3c4b5a\n"), nil
+		}
 		if server.containers != "" {
 			return []byte(server.containers), nil
 		}
@@ -240,6 +243,8 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			return []byte(server.containerEnvironment), nil
 		}
 		return []byte(`["PATH=/usr/local/sbin:/usr/local/bin","SERVICE=web","EMPTY="]`), nil
+	case strings.Contains(command, "docker inspect --format") && strings.Contains(command, "motty-vol:"):
+		return []byte("motty-vol:/old-job|\nmotty-vol:/web|\n"), nil
 	case strings.Contains(command, "docker inspect --format"):
 		return []byte("0f1e2d3c4b5a" + strings.Repeat("0", 52) + "\n"), nil
 	case strings.Contains(command, "docker inspect "):
@@ -893,8 +898,20 @@ func TestRemoteToolsListAndRemoveImagesVolumesAndNetworks(t *testing.T) {
 	waitFor(t, state, func() bool { return server.ranPart("docker rmi cf001c2f8af7") == 1 })
 
 	waitFor(t, state, func() bool { return !state.remote.loading })
+	server.failures["docker ps"] = errors.New("exit status 1")
+	server.psFailureOutput = "permission denied while trying to connect to the Docker daemon socket"
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabVolumes)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
+	if row := state.remote.rows[0]; !row.usageUnknown || row.cells[3] != state.messages.Tools.RemoteVolumeUsageUnknown ||
+		!state.remote.failed || !strings.Contains(state.remote.status, "permission denied") {
+		t.Fatalf("volume row = %+v, status = %q", row, state.remote.status)
+	}
+	delete(server.failures, "docker ps")
+	state.refreshRemoteTools()
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
+	if row := state.remote.rows[0]; row.usageUnknown || row.cells[3] != state.messages.Tools.RemoteUnused || state.remote.failed {
+		t.Fatalf("volume row after refresh = %+v, status = %q", row, state.remote.status)
+	}
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	if state.form.title != state.messages.Tools.RemoteConfirmRemoveVolumeTitle {

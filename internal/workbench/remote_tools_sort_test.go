@@ -270,6 +270,7 @@ func TestRemoteVolumeInUseCannotBeRemoved(t *testing.T) {
 	state.remote.resources = []remotetools.Resource{
 		{Key: "used_v", Cells: []string{"used_v", "local", "local", "web"}, InUse: true},
 		{Key: "free_v", Cells: []string{"free_v", "local", "local"}},
+		{Key: "unknown_v", Cells: []string{"unknown_v", "local", "local"}, VolumeUsageError: remotetools.ErrMalformed},
 	}
 	state.remote.selected = "used_v"
 	state.rebuildRemoteRows()
@@ -301,6 +302,32 @@ func TestRemoteVolumeInUseCannotBeRemoved(t *testing.T) {
 	if state.modal == modalForm || !state.remote.failed || state.remote.status != state.messages.Tools.RemoteVolumeInUseRemove {
 		t.Fatalf("in-use volume removal was not refused: modal=%v status=%q", state.modal, state.remote.status)
 	}
+	state.remote.selected = "unknown_v"
+	for _, row := range state.remote.rows {
+		if row.key == "unknown_v" && (!row.usageUnknown || row.cells[3] != state.messages.Tools.RemoteVolumeUsageUnknown) {
+			t.Fatalf("unknown volume displayed as %+v", row)
+		}
+	}
+	actions, count = state.remoteToolActionsMode(false)
+	if !removeDisabled(actions[:], count) {
+		t.Fatal("a volume with unknown usage can be removed")
+	}
+	state.removeSelectedResource()
+	wantStatus := state.volumeUsageErrorText(remotetools.ErrMalformed)
+	if state.modal == modalForm || !state.remote.failed || state.remote.status != wantStatus {
+		t.Fatalf("unknown volume removal was not refused: modal=%v status=%q", state.modal, state.remote.status)
+	}
+	state.remote.checkedKeys = map[string]bool{"free_v": true, "unknown_v": true}
+	actions, count = state.remoteToolActionsMode(true)
+	if !removeDisabled(actions[:], count) {
+		t.Fatal("a batch with unknown volume usage can be removed")
+	}
+	state.confirmBatchRemoveResources()
+	if state.modal == modalForm || !state.remote.failed || state.remote.status != wantStatus {
+		t.Fatalf("unknown batch removal was not refused: modal=%v status=%q", state.modal, state.remote.status)
+	}
+	state.remote.checkedKeys = nil
+
 	state.remote.selected = "free_v"
 	state.remote.failed = false
 	actions, count = state.remoteToolActionsMode(false)
