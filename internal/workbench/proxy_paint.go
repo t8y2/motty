@@ -134,7 +134,10 @@ func (state *State) declareProxiesWorkspace() {
 			// 中枢切换分段控制器 Tab 栏（Segmented Control 质感）
 			hubs := state.bastionHubs
 			if len(hubs) > 0 {
-				ui.Row().Height(40).PadSides(4, 4, 4, 4).Gap(4).MarginSides(0, 0, 10, 0).Items(ui.Center).
+				// A Flow, not a fixed one-row strip: the hub tabs wrap onto more
+				// lines when the window is too narrow to show them all, so none
+				// of them is cut off past the edge.
+				ui.Flow().PadSides(4, 4, 4, 4).Gap(4).LineGap(4).MarginSides(0, 0, 10, 0).Items(ui.Center).
 					Background(pal.surfaceSoft).Radius(radius.control).Children(func() {
 					// 全部路由
 					allSelected := state.selectedBastionJumpID == 0
@@ -191,7 +194,7 @@ func (state *State) declareProxiesWorkspace() {
 			// 50 footer.
 			listHeight := bounds.Height - 141 - 52
 			if len(hubs) > 0 {
-				listHeight -= 50
+				listHeight -= state.proxyHubTabStripHeight(canvas, bounds.Width-44, hubs)
 			}
 			overflow := float32(count)*52 > listHeight
 			theme := state.Theme()
@@ -272,6 +275,54 @@ func (state *State) declareSegmentedHubTab(id gfx.ID, label, countLabel string, 
 		})
 	})
 	return tabBox
+}
+
+// proxyHubTabStripHeight is the vertical room the hub tab strip takes once its
+// tabs wrap: the strip's padding, the lines they break into and the gap between
+// them, plus the margin under the strip. The lines are counted the way ui.Flow
+// breaks them, each tab's measured width placed left to right and wrapped when
+// the next would pass the width the strip has. A one-line strip keeps the 50 it
+// always took, so the list above it is unchanged until the tabs actually wrap.
+func (state *State) proxyHubTabStripHeight(canvas *gfx.Canvas, avail float32, hubs []bastionHub) float32 {
+	const (
+		tabHeight = float32(32)
+		padY      = float32(4)
+		gap       = float32(4)
+		bottom    = float32(10)
+	)
+	lines, used := 1, float32(0)
+	place := func(width float32) {
+		if used > 0 && used+gap+width > avail {
+			lines++
+			used = 0
+		}
+		if used > 0 {
+			used += gap
+		}
+		used += width
+	}
+	place(state.proxyHubTabWidth(canvas, state.messages.HostFilterAll, state.bastionAllCountText, false))
+	for index := range hubs {
+		place(state.proxyHubTabWidth(canvas, hubs[index].JumpHost.Label, hubs[index].CountLabel, true))
+	}
+	return 2*padY + float32(lines)*tabHeight + float32(lines-1)*gap + bottom
+}
+
+// proxyHubTabWidth is the width a hub tab's button measures to: its own padding,
+// the health dot and the gaps around the label, and the count pill.
+func (state *State) proxyHubTabWidth(canvas *gfx.Canvas, label, count string, isHub bool) float32 {
+	const (
+		pad     = float32(12)
+		gap     = float32(6)
+		dot     = float32(6)
+		pillPad = float32(6)
+	)
+	width := 2*pad + canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) +
+		gap + 2*pillPad + canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightRegular)
+	if isHub {
+		width += dot + gap
+	}
+	return width
 }
 
 // declareProxyRow declares one route row of the page list: its selection box,
