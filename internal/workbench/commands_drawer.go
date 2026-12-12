@@ -407,6 +407,9 @@ func (state *State) commandGroups() (groups []string, hasUngrouped bool) {
 		groups = append(groups, group)
 	}
 	for _, s := range state.snippets.list {
+		if !state.snippetShownForActive(s) {
+			continue
+		}
 		if s.Group == "" {
 			hasUngrouped = true
 			continue
@@ -515,6 +518,9 @@ func (state *State) commandSections() []commandSection {
 		return n
 	}
 	for i := range list {
+		if !state.snippetShownForActive(list[i]) {
+			continue
+		}
 		if !state.commandGroupVisible(list[i].Group) {
 			continue
 		}
@@ -550,6 +556,14 @@ func (state *State) commandSections() []commandSection {
 		}
 	}
 	return sections
+}
+
+// snippetShownForActive reports whether the active terminal may receive the
+// snippet. With no active session there is no server to narrow the bar, so
+// every snippet stays visible as before.
+func (state *State) snippetShownForActive(entry snippet) bool {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	return !ok || snippetAppliesTo(entry, session)
 }
 
 // commandSectionsGrouped reports whether the bar shows group headings. Commands

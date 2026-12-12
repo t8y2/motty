@@ -3062,10 +3062,20 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalCommandPalette {
 		return state.scrollCommandPalette(event)
 	}
-	if state.modal == modalNewProxy || state.modal == modalNewForward {
-		// The host pickers are page comboboxes: their open lists take the wheel,
-		// and the dialog keeps it from the window behind it.
-		result := state.windowPage().RouteWheel(event)
+	if state.modal == modalNewProxy || state.modal == modalNewForward ||
+		state.modal == modalPathCommandEdit || state.modal == modalPathCommandMove ||
+		state.modal == modalPathFavoriteEdit || state.modal == modalPathLogEdit {
+		// The host pickers and the scope server list are page comboboxes: their
+		// open lists take the wheel, and the dialog keeps it from the window
+		// behind it. The open list is asked first so a scroll control under the
+		// pointer cannot swallow the wheel before it reaches the list floating
+		// above them.
+		page := state.windowPage()
+		if result, ok := page.ComboWheel(event); ok {
+			result.Handled = true
+			return result
+		}
+		result := page.RouteWheel(event)
 		result.Handled = true
 		return result
 	}

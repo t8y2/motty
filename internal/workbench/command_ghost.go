@@ -128,7 +128,7 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 		}
 	}
 	if !session.host.NoHistory {
-		return state.snippetGhost(line)
+		return state.snippetGhost(session, line)
 	}
 	return "", false
 }
@@ -139,12 +139,15 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 // several lines is not something the user can finish by accepting a hint. The
 // list names every candidate instead, so it stays useful when several quick
 // commands share a prefix.
-func (state *State) snippetGhost(line string) (string, bool) {
+func (state *State) snippetGhost(session *Session, line string) (string, bool) {
 	if !snippetHintLine(line) {
 		return "", false
 	}
 	match := ""
 	for _, entry := range state.snippets.list {
+		if !snippetAppliesTo(entry, session) {
+			continue
+		}
 		command := entry.Command
 		if !snippetHintCandidate(line, command) {
 			continue

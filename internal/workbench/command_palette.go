@@ -282,9 +282,13 @@ func (state *State) rebuildCommandPalette() {
 			}
 			palette.add(messages.Tools.BroadcastAllStart, hitBroadcastAll)
 		}
+		active, _ := state.sessionByIDPointer(state.activeSessionID)
 		for index, entry := range state.snippets.list {
 			if !full {
 				break
+			}
+			if active != nil && !snippetAppliesTo(entry, active) {
+				continue
 			}
 			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), snippetDetail(&entry), hitSnippetSendList.At(index))
 			last := &palette.entries[len(palette.entries)-1]

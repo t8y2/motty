@@ -123,6 +123,25 @@ func (state *State) rebuildSnippetPicker() {
 		return
 	}
 	palette := &state.commandPalette
+	form := &state.snippets
+	active, _ := state.sessionByIDPointer(state.activeSessionID)
+	visible := make([]bool, len(form.list))
+	visibleCount := 0
+	for index := range form.list {
+		visible[index] = active == nil || snippetAppliesTo(form.list[index], active)
+		if visible[index] {
+			visibleCount++
+		}
+	}
+	groupCount := func(group string) int {
+		count := 0
+		for index := range form.list {
+			if visible[index] && snippetGroupWithin(form.list[index].Group, group) {
+				count++
+			}
+		}
+		return count
+	}
 	// The bar's show/hide checkbox is chrome of the picker, declared above the
 	// search field. Nothing here belongs to the searchable list: the entries
 	// are snippets only, so a query never has to account for a setting.
@@ -130,6 +149,9 @@ func (state *State) rebuildSnippetPicker() {
 	// snippets still answer a search without appearing in the unfiltered tree.
 	folded := false
 	add := func(index int, depth uint8) {
+		if !visible[index] {
+			return
+		}
 		entry := &state.snippets.list[index]
 		palette.addDetailed(entry.Name, snippetDetail(entry), hitSnippetSendList.At(index))
 		last := &palette.entries[len(palette.entries)-1]
@@ -144,7 +166,6 @@ func (state *State) rebuildSnippetPicker() {
 		last.foldKey, last.expanded, last.depth = key, palette.groupExpanded(key), depth
 		folded = !last.expanded
 	}
-	form := &state.snippets
 	if len(form.groups) == 0 {
 		for index := range form.list {
 			add(index, 0)
@@ -161,9 +182,10 @@ func (state *State) rebuildSnippetPicker() {
 		var visit func(string)
 		visit = func(parent string) {
 			for _, group := range children[strings.ToLower(parent)] {
+				count := groupCount(group)
 				key, depth := strings.ToLower(group), snippetGroupDepth(group)
 				if palette.groupAncestorsExpanded(group) {
-					header(snippetGroupLeaf(group), key, form.groupCounts[group], depth)
+					header(snippetGroupLeaf(group), key, count, depth)
 				}
 				visit(group)
 				folded = !palette.groupAncestorsExpanded(group) || !palette.groupExpanded(key)
@@ -178,20 +200,23 @@ func (state *State) rebuildSnippetPicker() {
 		if form.hasUngrouped {
 			count := 0
 			for index := range form.list {
-				if form.list[index].Group == "" {
+				if visible[index] && form.list[index].Group == "" {
 					count++
 				}
 			}
-			header(state.messages.Tools.SnippetFilterNone, ungroupedFoldKey, count, 0)
-			for index := range form.list {
-				if form.list[index].Group == "" {
-					add(index, 1)
+			if count > 0 {
+				header(state.messages.Tools.SnippetFilterNone, ungroupedFoldKey, count, 0)
+				for index := range form.list {
+					if form.list[index].Group == "" {
+						add(index, 1)
+					}
 				}
 			}
 		}
 	}
-	if len(state.snippets.list) == 0 {
-		palette.add(state.messages.Tools.SnippetPickerAdd, hitSnippets)
+	if visibleCount == 0 {
+		// Adding one means the Paths & Commands page now; the old page is retired.
+		palette.add(state.messages.Tools.SnippetPickerAdd, hitPathCommands)
 	}
 	palette.rawQuery = ""
 	palette.query = ""

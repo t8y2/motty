@@ -126,6 +126,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// Ligatures depend on the font this computer has installed, which is
 		// its own choice, like the font itself.
 		"terminal_ligatures_off": true,
+		// Launch arguments and panel edges belong to this computer's setup; the
+		// global log paths name servers this window reaches, so they stay here.
+		"global_log_paths": true,
 		// Hiding the app navigation and floating the RDP host list lay out this
 		// computer's window, as terminal_only and hidden_nav do.
 		"hide_app_navigation": true, "rdp_floating_hosts": true,

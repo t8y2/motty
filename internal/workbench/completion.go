@@ -1005,7 +1005,7 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 			add(completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand})
 		}
 	}
-	state.addSnippetCandidates(line, add)
+	state.addSnippetCandidates(session, line, add)
 	if catalog := state.completionCatalog(); catalog != nil {
 		if result := completion.Complete(catalog, line); !result.Suppressed {
 			for _, candidate := range result.Candidates {
@@ -1035,11 +1035,14 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // the user's own Enter. A template variable has no value yet, so that row opens
 // the variables dialog; a line break the shell cannot paste safely opens the
 // snippet picker, which is the flow that asks before sending.
-func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
+func (state *State) addSnippetCandidates(session *Session, line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
 	}
 	for _, entry := range state.snippets.list {
+		if !snippetAppliesTo(entry, session) {
+			continue
+		}
 		if snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
 				Text:         entry.Command,

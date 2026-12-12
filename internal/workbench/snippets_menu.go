@@ -72,9 +72,10 @@ func (state *State) declareSnippetMenu() {
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	if menu.pick {
+		entry := state.snippets.list[menu.index]
 		for i := range state.sessions {
 			session := &state.sessions[i]
-			if session.term == nil {
+			if session.term == nil || !snippetAppliesTo(entry, session) {
 				continue
 			}
 			current := ""

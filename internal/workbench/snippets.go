@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,12 @@ type snippet struct {
 	// Icon is the glyph the page lists the snippet with; the zero value is the
 	// automatic command glyph every snippet had before icons could be chosen.
 	Icon snippetIcon
+
+	// Scope names the hosts (their catalog ids) the snippet applies to. Empty is
+	// global: offered to every host. It is edited on the Paths & Commands page and
+	// saved with the snippet; a host id that no longer exists is kept, so removing
+	// a host does not silently widen the command to all of them.
+	Scope []string
 
 	// cells is what the page's table shows of it, made by refreshSnippets.
 	cells [4]string
@@ -441,6 +448,17 @@ func (state *State) swapSnippetOrder(index, target int) {
 	state.save()
 }
 
+// snippetAppliesTo reports whether entry may be offered to or sent to session.
+// An empty Scope is global; otherwise the session's host must be named by its
+// catalog id. A session without one, such as a host whose entry is gone, takes
+// only global quick commands.
+func snippetAppliesTo(entry snippet, session *Session) bool {
+	if len(entry.Scope) == 0 {
+		return true
+	}
+	return session != nil && session.host.CatalogID != "" && slices.Contains(entry.Scope, session.host.CatalogID)
+}
+
 // sendSnippet types a snippet into the active terminal, and into the other panes
 // of its tab while the tab is broadcasting.
 func (state *State) sendSnippet(index int) bool {
@@ -456,6 +474,10 @@ func (state *State) sendSnippet(index int) bool {
 // while the tab is broadcasting.
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
+	if !snippetAppliesTo(entry, session) {
+		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetScopeMismatch)
+		return false
+	}
 	if entry.Lines && strings.Contains(command, "\n") {
 		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run, pasteLineGap) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
@@ -484,6 +506,10 @@ func (state *State) sendSnippetTo(index int, session *Session) bool {
 		return false
 	}
 	entry := state.snippets.list[index]
+	if !snippetAppliesTo(entry, session) {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetScopeMismatch)
+		return false
+	}
 	if snippetHasVariables(entry.Command) {
 		state.openSnippetVariablesDialog(index, session.ID, false)
 		return true
@@ -501,18 +527,26 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	if index < 0 || index >= len(state.snippets.list) {
 		return
 	}
+	entry := state.snippets.list[index]
 	var only *Session
-	terminals := 0
+	terminals, applicable := 0, 0
 	for i := range state.sessions {
-		if state.sessions[i].term != nil {
-			only = &state.sessions[i]
-			terminals++
+		session := &state.sessions[i]
+		if session.term == nil {
+			continue
+		}
+		terminals++
+		if snippetAppliesTo(entry, session) {
+			only = session
+			applicable++
 		}
 	}
 	switch {
 	case terminals == 0:
 		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
-	case terminals == 1:
+	case applicable == 0:
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetScopeMismatch)
+	case applicable == 1:
 		state.sendSnippetPicked(index, only)
 	default:
 		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, name: state.snippets.list[index].Name, at: at}
@@ -525,6 +559,10 @@ func (state *State) sendSnippetPicked(index int, session *Session) {
 		return
 	}
 	entry := state.snippets.list[index]
+	if !snippetAppliesTo(entry, session) {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetScopeMismatch)
+		return
+	}
 	if snippetHasVariables(entry.Command) {
 		state.openSnippetVariablesDialog(index, session.ID, true)
 		return

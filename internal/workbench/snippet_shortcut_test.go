@@ -18,6 +18,15 @@ func pressNamedKey(state *State, key gfx.Key) gfx.EventResult {
 	return state.Key(gfx.KeyEvent{Key: key})
 }
 
+// openLegacySnippetsPage opens the retired Snippets page by section: the
+// sidebar now points at Paths & Commands, but the shortcut editor these tests
+// cover still lives on the page.
+func openLegacySnippetsPage(state *State) {
+	state.clearBroadcast()
+	state.setActiveSection(sectionSnippets)
+	state.save()
+}
+
 func TestASnippetShortcutSendsItFromTheTerminalAndIsKeptOnThisDevice(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
@@ -25,7 +34,7 @@ func TestASnippetShortcutSendsItFromTheTerminalAndIsKeptOnThisDevice(t *testing.
 	shell := world.conns[0].shell(t)
 	chord := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: '1'}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetAdd)
 	typeInto(state, hitSnippetInlineName, "Restart nginx")
 	typeInto(state, hitSnippetInlineCommand, "systemctl restart nginx")
@@ -76,7 +85,7 @@ func TestASnippetShortcutSendsItFromTheTerminalAndIsKeptOnThisDevice(t *testing.
 	if restarted := newTestState(t, options); len(restarted.snippets.list) != 1 || restarted.snippets.list[0].Shortcut != chord {
 		t.Fatalf("restored snippets = %+v", restarted.snippets.list)
 	}
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetInlineShortcutOff)
 	if got := pressChord(state, chord); got.Handled {
 		t.Fatal("a cleared shortcut still fired")
@@ -116,7 +125,7 @@ func TestSnippetShortcutsTheTerminalReadsBindWithAWarning(t *testing.T) {
 			state := newTestState(t, options)
 			state.snippets.list = []snippet{{Name: "a", Command: "ls"}}
 			state.refreshSnippets()
-			state.Click(hitSnippets)
+			openLegacySnippetsPage(state)
 			state.Click(hitSnippetInlineShortcut)
 			pressChord(state, test.chord)
 			if state.snippets.inline.capturing || state.snippets.inline.error != "" || state.snippets.inline.loadedSnap.Shortcut != test.chord {
@@ -135,7 +144,7 @@ func TestSnippetShortcutsTheTerminalReadsBindWithAWarning(t *testing.T) {
 				t.Fatalf("saved shortcut = %+v", got)
 			}
 			restarted := newTestState(t, options)
-			restarted.Click(hitSnippets)
+			openLegacySnippetsPage(restarted)
 			if restarted.snippets.list[0].Shortcut != test.chord || restarted.snippets.inline.shortcutWarn != restarted.messages.Tools.SnippetShortcutWarn {
 				t.Fatalf("restored shortcut=%+v warning=%q", restarted.snippets.list[0].Shortcut, restarted.snippets.inline.shortcutWarn)
 			}
@@ -166,7 +175,7 @@ func TestACommandSnippetShortcutWarnsNothing(t *testing.T) {
 	state := newTestState(t, options)
 	state.snippets.list = []snippet{{Name: "a", Command: "ls"}}
 	state.refreshSnippets()
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetInlineShortcut)
 	chord := keymap.Chord{Modifiers: gfx.ModifierMeta, Char: 's'}
 	pressChord(state, chord)
@@ -201,7 +210,7 @@ func TestAFunctionKeySnippetShortcutSendsFromTheTerminalAndIsKept(t *testing.T) 
 	shell := world.conns[0].shell(t)
 	chord := keymap.Chord{Key: gfx.KeyF5}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetAdd)
 	typeInto(state, hitSnippetInlineName, "Run tests")
 	typeInto(state, hitSnippetInlineCommand, "go test ./...")
@@ -299,7 +308,7 @@ func TestASnippetWithoutAShortcutIsSentFromItsPage(t *testing.T) {
 	state.refreshSnippets()
 
 	// With no terminal open there is nothing to send to, and the page stays.
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetSend)
 	if state.activeSection != sectionSnippets || state.status != state.messages.Tools.StatusSnippetNoTerminal {
 		t.Fatalf("section=%d status=%q", state.activeSection, state.status)
@@ -308,7 +317,7 @@ func TestASnippetWithoutAShortcutIsSentFromItsPage(t *testing.T) {
 	state.Click(hitHosts)
 	world.connectFirst(t, state)
 	shell := world.conns[0].shell(t)
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetSend)
 	if state.activeSection != sectionTerminal || shell.typed() != "ls --all\r" {
 		t.Fatalf("button: section=%d, shell heard %q", state.activeSection, shell.typed())
@@ -317,7 +326,7 @@ func TestASnippetWithoutAShortcutIsSentFromItsPage(t *testing.T) {
 		t.Fatalf("status %q does not name the terminal %q", state.status, title)
 	}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if got := doubleClick(state, state.snippets.tree.RowID(0)); !got.Handled || state.activeSection != sectionTerminal || shell.typed() != "ls --all\rls --all\r" {
@@ -339,7 +348,7 @@ func TestSendingASnippetFromThePageReturnsTheKeyboardToTheTerminal(t *testing.T)
 		t.Fatal("no terminal focus target")
 	}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetSend)
 	if state.activeSection != sectionTerminal {
 		t.Fatalf("section = %d, want the terminal", state.activeSection)
@@ -365,7 +374,7 @@ func TestRightClickingASnippetRowOpensItsMenu(t *testing.T) {
 	world.connectFirst(t, state)
 	shell := world.conns[0].shell(t)
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	secondary := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: state.snippets.tree.RowID(1)}
@@ -377,7 +386,7 @@ func TestRightClickingASnippetRowOpensItsMenu(t *testing.T) {
 		t.Fatalf("menu open=%v section=%d, shell heard %q", state.snippetMenu.open, state.activeSection, shell.typed())
 	}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	var rowCanvas gfx.Canvas
 	state.Paint(&rowCanvas, gfx.Size{Width: 1400, Height: 900})
 	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: state.snippets.tree.RowID(0)})
@@ -409,7 +418,7 @@ func TestSendingASnippetFromThePageAsksWhichTerminalWhenThereAreSeveral(t *testi
 		t.Fatalf("the split should be the active session")
 	}
 
-	state.Click(hitSnippets)
+	openLegacySnippetsPage(state)
 	state.Click(hitSnippetSend)
 	if !state.snippetMenu.open || !state.snippetMenu.pick || firstShell.typed() != "" || splitShell.typed() != "" {
 		t.Fatalf("menu=%+v, first heard %q, split heard %q: nothing is sent before a terminal is chosen", state.snippetMenu, firstShell.typed(), splitShell.typed())
@@ -430,14 +439,14 @@ func TestLeavingSnippetsWhileRecordingShortcutRestoresButtonLabel(t *testing.T) 
 		state.snippets.list = []snippet{{Name: "List", Command: "ls"}}
 		state.refreshSnippets()
 
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		state.Click(hitSnippetInlineShortcut)
 		if !state.snippets.inline.capturing || state.snippets.inline.shortcutLbl != state.messages.Tools.SnippetShortcutRecording {
 			t.Fatalf("before leave: capturing=%v label=%q", state.snippets.inline.capturing, state.snippets.inline.shortcutLbl)
 		}
 
 		state.Click(hitHosts)
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		if state.snippets.inline.capturing {
 			t.Fatal("capturing stayed true after leaving and returning to Snippets")
 		}
@@ -462,14 +471,14 @@ func TestLeavingSnippetsWhileRecordingShortcutRestoresButtonLabel(t *testing.T) 
 		state.snippets.list = []snippet{{Name: "List", Command: "ls", Shortcut: chord}}
 		state.refreshSnippets()
 
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		state.Click(hitSnippetInlineShortcut)
 		if !state.snippets.inline.capturing || state.snippets.inline.shortcutLbl != state.messages.Tools.SnippetShortcutRecording {
 			t.Fatalf("before leave: capturing=%v label=%q", state.snippets.inline.capturing, state.snippets.inline.shortcutLbl)
 		}
 
 		state.Click(hitKeychain)
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		if state.snippets.inline.capturing {
 			t.Fatal("capturing stayed true after leaving and returning to Snippets")
 		}
@@ -485,7 +494,7 @@ func TestLeavingSnippetsWhileRecordingShortcutRestoresButtonLabel(t *testing.T) 
 		_, options := newWorld(t)
 		state := newTestState(t, options)
 
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		state.Click(hitSnippetAdd)
 		typeInto(state, hitSnippetInlineName, "Draft")
 		state.Click(hitSnippetInlineShortcut)
@@ -494,7 +503,7 @@ func TestLeavingSnippetsWhileRecordingShortcutRestoresButtonLabel(t *testing.T) 
 		}
 
 		state.Click(hitHosts)
-		state.Click(hitSnippets)
+		openLegacySnippetsPage(state)
 		if !state.snippets.inline.draft {
 			t.Fatal("draft state was lost after leaving and returning")
 		}

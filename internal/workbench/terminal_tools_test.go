@@ -396,22 +396,22 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 	world.connectFirst(t, state)
 	shell := world.conns[0].shell(t)
 
-	state.Click(hitSnippets)
-	state.Click(hitSnippetAdd)
-	state.applyInlineSnippetEdits()
-	if !state.snippets.inline.draft || state.snippets.inline.error != state.messages.Tools.SnippetErrorName {
-		t.Fatalf("draft %v, error %q", state.snippets.inline.draft, state.snippets.inline.error)
+	state.activeSection = sectionPathCommands
+	state.openPathCommandEdit(-1)
+	state.savePathCommandEdit()
+	if state.pathCommands.edit.error != state.messages.Tools.SnippetErrorName {
+		t.Fatalf("empty name error = %q", state.pathCommands.edit.error)
 	}
-	typeInto(state, hitSnippetInlineName, "Restart nginx")
-	state.applyInlineSnippetEdits()
-	if state.snippets.inline.error != state.messages.Tools.SnippetErrorCommand {
-		t.Fatalf("error = %q", state.snippets.inline.error)
+	state.pathCommands.edit.nameEd.Insert("Restart nginx")
+	state.savePathCommandEdit()
+	if state.pathCommands.edit.error != state.messages.Tools.SnippetErrorCommand {
+		t.Fatalf("empty command error = %q", state.pathCommands.edit.error)
 	}
-	typeInto(state, hitSnippetInlineCommand, "systemctl restart nginx")
-	state.applyInlineSnippetEdits()
-	state.flushInlineSnippetSave()
-	if state.snippets.inline.draft || len(state.snippets.list) != 1 {
-		t.Fatalf("draft %v, snippets %+v", state.snippets.inline.draft, state.snippets.list)
+	state.pathCommands.edit.cmdEd.Insert("systemctl restart nginx")
+	state.pathCommands.edit.run = true
+	state.savePathCommandEdit()
+	if state.modal != modalNone || len(state.snippets.list) != 1 {
+		t.Fatalf("modal %d, snippets %+v", state.modal, state.snippets.list)
 	}
 	if got := state.snippets.list[0]; got.Name != "Restart nginx" || got.Command != "systemctl restart nginx" || !got.Run {
 		t.Fatalf("snippet = %+v", got)
@@ -437,11 +437,10 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 		t.Fatalf("status = %q", state.status)
 	}
 
-	// Edited inline without Enter, it only types.
-	if state.snippets.inline.name.String() != "Restart nginx" {
-		t.Fatalf("inline editor name = %q", state.snippets.inline.name.String())
-	}
-	state.Click(hitSnippetInlineRun)
+	// Edited without Enter, it only types.
+	state.openPathCommandEdit(0)
+	state.pathCommands.edit.run = false
+	state.savePathCommandEdit()
 	state.Click(hitSnippetSendList.At(0))
 	if got := shell.typed(); got != "systemctl restart nginx\rsystemctl restart nginx" {
 		t.Fatalf("the shell heard %q", got)
@@ -450,11 +449,11 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 	if restarted := newTestState(t, options); len(restarted.snippets.list) != 1 || restarted.snippets.list[0].Run {
 		t.Fatalf("restored snippets = %+v", restarted.snippets.list)
 	}
-	state.Click(hitSnippetRemove)
-	if state.modal != modalSnippetDelete {
+	state.openPathCommandDelete([]int{0})
+	if state.modal != modalPathCommandDelete {
 		t.Fatalf("deleting a snippet opened modal %d, want a confirmation", state.modal)
 	}
-	state.Click(hitSnippetDeleteConfirm)
+	state.Click(hitPathCommandDeleteConfirm)
 	if len(state.snippets.list) != 0 {
 		t.Fatalf("snippets after delete = %+v", state.snippets.list)
 	}

@@ -90,7 +90,7 @@ func TestSnippetPickerWithNoSnippetsLeadsToWhereTheyAreAdded(t *testing.T) {
 		t.Fatalf("the empty picker offers %d rows, want the one that leads to the page", len(state.commandPalette.visible))
 	}
 	state.Click(hitCommandPaletteItems.At(0))
-	if state.modal != modalNone || state.activeSection != sectionSnippets {
+	if state.modal != modalNone || state.activeSection != sectionPathCommands {
 		t.Fatalf("modal = %d, section = %d: the row must open the Snippets page", state.modal, state.activeSection)
 	}
 }

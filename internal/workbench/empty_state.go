@@ -23,6 +23,7 @@ type sectionBodies struct {
 	knownHosts       knownHostsSectionUI
 	proxies          proxySectionUI
 	snippets         snippetsSectionUI
+	pathCommands     pathCommandsSectionUI
 	sessionLogs      sessionLogsSectionUI
 	workspaceLibrary workspaceLibrarySectionUI
 	dashboard        dashboardSectionUI
@@ -62,6 +63,8 @@ func (state *State) declareCatalogSection() {
 		state.declareKnownHostsWorkspace()
 	case sectionSnippets:
 		state.declareSnippetsWorkspace()
+	case sectionPathCommands:
+		state.declarePathCommandsWorkspace()
 	case sectionSessionLogs:
 		state.declareSessionLogsWorkspace()
 	case sectionDashboard:

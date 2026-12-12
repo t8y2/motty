@@ -23,6 +23,7 @@ const (
 	navPageKnownHosts
 	navPageSnippets
 	navPageNotes
+	navPagePathCommands
 	navPageCount
 )
 
@@ -69,6 +70,8 @@ func (page navPage) key() string {
 		return "snippets"
 	case navPageNotes:
 		return "notes"
+	case navPagePathCommands:
+		return "path-commands"
 	}
 	return ""
 }
@@ -132,7 +135,9 @@ var sidebarPages = [...]sidebarPage{
 	{navPageProxies, hitProxies, iconGlobe, sectionProxies},
 	{navPageForwards, hitPortForwarding, iconForward, sectionForwards},
 	{navPageKnownHosts, hitKnownHosts, iconKnown, sectionKnownHosts},
-	{navPageSnippets, hitSnippets, iconSnippets, sectionSnippets},
+	// navPageSnippets is retired: the Paths & Commands page took its place. The
+	// enum keeps its value so saved hidden bits and page order stay valid.
+	{navPagePathCommands, hitPathCommands, iconFolderOpen, sectionPathCommands},
 	{navPageNotes, hitNotes, iconNotebook, sectionNotes},
 }
 
@@ -248,6 +253,8 @@ func (state *State) navPageLabel(page navPage) string {
 		return m.NavKnownHosts
 	case navPageSnippets:
 		return m.NavSnippets
+	case navPagePathCommands:
+		return m.NavPathCommands
 	case navPageNotes:
 		return state.noteText("Notes", "笔记")
 	}

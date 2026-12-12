@@ -126,6 +126,7 @@ type Messages struct {
 	NavKeychain               string
 	NavProxies                string
 	NavSnippets               string
+	NavPathCommands           string
 	NavPortForwarding         string
 	NavKnownHosts             string
 	NavSettings               string

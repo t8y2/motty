@@ -168,11 +168,11 @@ func TestTheDockedLocalProxyRowWearsTheSameGlyphAsTheRailRow(t *testing.T) {
 	t.Fatalf("hiding the rail row left no docked local-proxy entry: progress=%v", state.showsProgress(session))
 }
 
-func TestSnippetSidebarAndToolbarUseTheSameGlyph(t *testing.T) {
-	if got, want := sidebarPageIcon(t, navPageSnippets), terminalRailSpec(t, hitTerminalSnippets).icon; got != want {
-		t.Errorf("the snippets sidebar row wears %v and the rail row wears %v", got, want)
+func TestPathCommandsSidebarUsesTheFolderGlyph(t *testing.T) {
+	if got := sidebarPageIcon(t, navPagePathCommands); got != iconFolderOpen {
+		t.Errorf("the Paths & Commands sidebar row wears %v, want %v", got, iconFolderOpen)
 	}
-	if got := sidebarPageIcon(t, navPageSnippets); !reflect.DeepEqual(lucideIcons[got], icons.Zap) {
-		t.Error("the snippets sidebar row does not draw the quick-command bolt")
+	if got := sidebarPageIcon(t, navPagePathCommands); !reflect.DeepEqual(lucideIcons[got], icons.FolderOpen) {
+		t.Error("the Paths & Commands sidebar row does not draw the folder")
 	}
 }
