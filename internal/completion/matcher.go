@@ -67,6 +67,10 @@ type Candidate struct {
 	// the workbench can tint the row's glyph with that group's colour the way the
 	// Snippets page tints its folder. The matcher never sets it.
 	SnippetGroup string
+	// SnippetIcon is the icon the quick command's editor gave it, under the name
+	// it is saved as, so the row can wear that glyph instead of the automatic
+	// command mark; empty is the automatic one. The matcher never sets it.
+	SnippetIcon string
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package
