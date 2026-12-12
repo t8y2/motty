@@ -215,6 +215,7 @@ var (
 var (
 	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
 	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
