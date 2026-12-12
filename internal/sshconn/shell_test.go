@@ -536,7 +536,7 @@ func TestClosingAShellWhoseOutputIsNeverReadReleasesItsGoroutines(t *testing.T) 
 
 func TestInputQueueIsBoundedAndKeepsOrder(t *testing.T) {
 	var queue inputQueue
-	queue.init()
+	queue.init(nil)
 	if !queue.put(inputItem{data: []byte("a")}) {
 		t.Fatal("first put refused")
 	}
@@ -556,6 +556,40 @@ func TestInputQueueIsBoundedAndKeepsOrder(t *testing.T) {
 	}
 	if _, ok := queue.take(); ok {
 		t.Fatal("take on a closed empty queue reported more")
+	}
+}
+
+func TestShellWakesForRejectedFocusReportWhenInputDrains(t *testing.T) {
+	wakes := make(chan struct{}, 1)
+	shell := &Shell{notify: func() { wakes <- struct{}{} }}
+	shell.input.init(shell.wake)
+	if !shell.Write(make([]byte, maxPendingInput)) || shell.Write([]byte("\x1b[O")) {
+		t.Fatal("the full input queue should refuse the focus report")
+	}
+	select {
+	case <-wakes:
+		t.Fatal("shell woke before the queue freed space")
+	default:
+	}
+	if _, ok := shell.input.take(); !ok {
+		t.Fatal("no input to drain")
+	}
+	select {
+	case <-wakes:
+	default:
+		t.Fatal("no wake when the rejected input became writable")
+	}
+	if !shell.Write([]byte("\x1b[O")) {
+		t.Fatal("focus report could not be retried")
+	}
+	items, _ := shell.input.take()
+	if len(items) != 1 || string(items[0].data) != "\x1b[O" {
+		t.Fatalf("retried input = %v", items)
+	}
+	select {
+	case <-wakes:
+		t.Fatal("a normal drain woke the shell again")
+	default:
 	}
 }
 
@@ -579,7 +613,7 @@ func (probe *dispatchProbe) Close() error {
 // It deliberately excludes network RTT and remote PTY echo.
 func BenchmarkShellInputDispatch(b *testing.B) {
 	shell := &Shell{}
-	shell.input.init()
+	shell.input.init(shell.wake)
 	probe := &dispatchProbe{wrote: make(chan struct{}), done: make(chan struct{})}
 	go shell.sendLoop(probe)
 	b.Cleanup(func() {

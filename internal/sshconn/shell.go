@@ -212,7 +212,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		}
 	}
 	shell.output.init(shell.wake)
-	shell.input.init()
+	shell.input.init(shell.wake)
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		shell.releaseX11()
@@ -287,8 +287,8 @@ func (shell *Shell) wake() {
 	}
 }
 
-// WatchOutput hands output wakes to fn until it is called with nil. fn may run
-// on the reader goroutine and must not block. Bytes already waiting are
+// WatchOutput hands shell wakes to fn until it is called with nil. fn may run
+// on the reader or writer goroutine and must not block. Bytes already waiting are
 // reported before it returns.
 func (shell *Shell) WatchOutput(fn func()) {
 	if fn == nil {
@@ -462,19 +462,28 @@ type inputItem struct {
 
 // inputQueue carries input from the window thread to the sender goroutine.
 type inputQueue struct {
-	mu     sync.Mutex
-	ready  *sync.Cond
-	items  []inputItem
-	bytes  int
-	closed bool
+	mu      sync.Mutex
+	ready   *sync.Cond
+	wake    func()
+	blocked bool
+	items   []inputItem
+	bytes   int
+	closed  bool
 }
 
-func (queue *inputQueue) init() { queue.ready = sync.NewCond(&queue.mu) }
+func (queue *inputQueue) init(wake func()) {
+	queue.ready = sync.NewCond(&queue.mu)
+	queue.wake = wake
+}
 
 func (queue *inputQueue) put(item inputItem) bool {
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
-	if queue.closed || queue.bytes+len(item.data) > maxPendingInput {
+	if queue.closed {
+		return false
+	}
+	if queue.bytes+len(item.data) > maxPendingInput {
+		queue.blocked = queue.blocked || len(item.data) <= maxPendingInput
 		return false
 	}
 	queue.items = append(queue.items, item)
@@ -502,12 +511,18 @@ func (queue *inputQueue) putResize(size termsize.Size) {
 // and empty.
 func (queue *inputQueue) take() (items []inputItem, ok bool) {
 	queue.mu.Lock()
-	defer queue.mu.Unlock()
 	for len(queue.items) == 0 && !queue.closed {
 		queue.ready.Wait()
 	}
 	items, queue.items, queue.bytes = queue.items, nil, 0
-	return items, !(queue.closed && len(items) == 0)
+	ok = !queue.closed || len(items) > 0
+	wake := queue.blocked && !queue.closed
+	queue.blocked = false
+	queue.mu.Unlock()
+	if wake && queue.wake != nil {
+		queue.wake()
+	}
+	return items, ok
 }
 
 func (queue *inputQueue) close() {
