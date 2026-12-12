@@ -480,6 +480,13 @@ type Messages struct {
 	SettingsSSHAgentPathLabel              string
 	SettingsSSHAgentPathPlaceholder        string
 	SettingsSSHAgentPathRequired           string
+	VaultSSHAgentToggle                    string
+	VaultSSHAgentDescription               string
+	VaultSSHAgentActiveFmt                 string
+	VaultSSHAgentStartFailedFmt            string
+	VaultSSHAgentConfirmTitle              string
+	VaultSSHAgentConfirmFmt                string
+	VaultSSHAgentAllow                     string
 	SettingsRestoreDescription             string
 	SettingsRestoreOff                     string
 	SettingsRestoreActive                  string

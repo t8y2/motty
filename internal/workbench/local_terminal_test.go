@@ -147,6 +147,18 @@ func TestLocalTerminalRunsAShellOnThisComputerWithoutDialing(t *testing.T) {
 	localShellOutput(t, state, session, "local-42")
 }
 
+func TestLocalTerminalGetsVaultSSHAgentEnvironment(t *testing.T) {
+	conn := newLocalConn("/bin/sh", networkProxyDirect)
+	conn.sshAgentAddress = "/tmp/motty-agent.sock"
+	if got := conn.shellConfig(sshconn.ShellConfig{}, "linux").Env; !slices.Contains(got, "SSH_AUTH_SOCK=/tmp/motty-agent.sock") {
+		t.Fatalf("local shell environment = %q", got)
+	}
+	conn.shell = localshell.WSLShell("Ubuntu")
+	if got := conn.shellConfig(sshconn.ShellConfig{}, "windows").Env; got != nil {
+		t.Fatalf("WSL shell inherited a host agent socket: %q", got)
+	}
+}
+
 func TestLocalTerminalNetworkProxyEnvironment(t *testing.T) {
 	direct := newLocalConn("", networkProxyDirect)
 	direct.lookupSystemProxy = func() systemproxy.Settings {

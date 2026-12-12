@@ -1191,6 +1191,7 @@ func (state *State) Wake() {
 	state.pumpOpen = false
 	defer func() { state.pumpOpen = false }()
 	state.drainAppLockResults()
+	state.pumpVaultSSHAgentRequests()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The
 		// regular pump bounds its backlog and suppresses interactive effects

@@ -43,6 +43,7 @@ type localConn struct {
 	pickedAtStartup   bool // only a new tab chosen by the startup picker needs its title resolved
 	networkProxy      networkProxyMode
 	lookupSystemProxy func() systemproxy.Settings
+	sshAgentAddress   string
 }
 
 func newLocalConn(shell string, networkProxy networkProxyMode) *localConn {
@@ -122,6 +123,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
 	shell.Env = conn.proxyEnvironment()
+	if conn.sshAgentAddress != "" {
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			shell.Env = append(shell.Env, "SSH_AUTH_SOCK="+conn.sshAgentAddress)
+		}
+	}
 	if config.Command != "" {
 		shell.FallbackShells = nil
 		// A container shell runs the command instead of a login shell. wsl.exe

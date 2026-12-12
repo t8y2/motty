@@ -630,6 +630,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 	page.groups(func() {
 		state.paintAppLockSettings(page)
 		state.paintSessionLogSettingsGroup(page)
+		state.paintVaultSSHAgentSettingsGroup(page)
 		vaultFile := state.secrets.vault
 		if vaultFile == nil {
 			return

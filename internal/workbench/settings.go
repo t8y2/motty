@@ -806,6 +806,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.clickSSHSync(id)
 	case hitSessionLogsSettingsToggle:
 		changed = state.toggleSessionLogs()
+	case hitVaultSSHAgentToggle:
+		state.toggleVaultSSHAgent()
+		return true
 	case hitSessionLogsSettingsClear:
 		state.askClearSessionLogs(false)
 	case hitSessionLogsSettingsClearAll:
