@@ -459,12 +459,13 @@ type Worker struct {
 	finished chan struct{}
 	close    sync.Once
 
-	mu         sync.Mutex
-	client     Remote
-	generation uint64
-	nextID     uint64
-	transfers  []transferRecord
-	parallel   int
+	mu           sync.Mutex
+	client       Remote
+	lastEndpoint EndpointVerifier
+	generation   uint64
+	nextID       uint64
+	transfers    []transferRecord
+	parallel     int
 	// resume is closed and replaced whenever a paused transfer may go on or be
 	// stopped, which wakes those waiting in a copy loop.
 	resume chan struct{}
@@ -1604,6 +1605,51 @@ func (worker *Worker) invalidate() Remote {
 	return client
 }
 
+// DropIdleClient closes and clears any cached subsystem when no transfer is
+// currently active on it, so the next request re-opens the backend.
+func (worker *Worker) DropIdleClient() bool {
+	if worker == nil {
+		return false
+	}
+	worker.mu.Lock()
+	for index := range worker.transfers {
+		if worker.transfers[index].active {
+			worker.mu.Unlock()
+			return false
+		}
+	}
+	client := worker.client
+	worker.client = nil
+	worker.mu.Unlock()
+	if client != nil {
+		closeDetached(client)
+	}
+	return true
+}
+
+// LastEndpoint returns the EndpointVerifier captured for this worker's active
+// or most recently opened subsystem, or nil when none was attached.
+func (worker *Worker) LastEndpoint() EndpointVerifier {
+	if worker == nil {
+		return nil
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.client != nil {
+		if ep, ok := worker.client.(EndpointVerifier); ok {
+			return ep
+		}
+	}
+	return worker.lastEndpoint
+}
+
+// NeedsReverify reports whether this worker's active or most recently opened
+// subsystem requires endpoint re-verification.
+func (worker *Worker) NeedsReverify(atInitialHome bool) bool {
+	ep := worker.LastEndpoint()
+	return ep != nil && ep.NeedsReverify(atInitialHome)
+}
+
 func (worker *Worker) snapshot() uint64 {
 	worker.mu.Lock()
 	generation := worker.generation
@@ -2042,6 +2088,11 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 		return nil, ErrCanceled
 	}
 	worker.client = client
+	if ep, ok := client.(EndpointVerifier); ok {
+		worker.lastEndpoint = ep
+	} else {
+		worker.lastEndpoint = nil
+	}
 	worker.mu.Unlock()
 	return client, nil
 }

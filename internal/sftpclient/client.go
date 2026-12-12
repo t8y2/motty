@@ -13,6 +13,41 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// EndpointVerifier is optionally implemented by a Remote whose underlying
+// endpoint may change behind the connection (for example, an SSH bastion shell
+// selecting an asset after this subsystem opened).
+type EndpointVerifier interface {
+	NeedsReverify(atInitialHome bool) bool
+}
+
+// WithEndpoint attaches verifier to r when supported so callers can query
+// per-subsystem staleness while preserving all optional backend interfaces.
+func WithEndpoint(r Remote, verifier EndpointVerifier) Remote {
+	if r == nil || verifier == nil {
+		return r
+	}
+	switch target := r.(type) {
+	case remote:
+		if target.liveness != nil {
+			target.liveness.endpoint.Store(&verifier)
+		}
+		return target
+	case *scpRemote:
+		target.endpoint.Store(&verifier)
+		return target
+	}
+	return &endpointVerifiedRemote{Remote: r, verifier: verifier}
+}
+
+type endpointVerifiedRemote struct {
+	Remote
+	verifier EndpointVerifier
+}
+
+func (r *endpointVerifiedRemote) NeedsReverify(atInitialHome bool) bool {
+	return r != nil && r.verifier != nil && r.verifier.NeedsReverify(atInitialHome)
+}
+
 // TransportLiveness is optionally implemented by a Remote whose underlying
 // transport can end independently of the caller's session (for example, an
 // auxiliary SSH connection). Once Alive reports false, Worker and Shared
@@ -80,8 +115,9 @@ type transferRemote interface {
 }
 
 type remoteLiveness struct {
-	dead  atomic.Bool
-	alive atomic.Pointer[func() bool]
+	dead     atomic.Bool
+	alive    atomic.Pointer[func() bool]
+	endpoint atomic.Pointer[EndpointVerifier]
 }
 
 type remote struct {
@@ -108,6 +144,18 @@ func (client remote) Alive() bool {
 		return false
 	}
 	return true
+}
+
+// NeedsReverify reports whether the attached per-subsystem EndpointVerifier asks
+// for this subsystem to be reopened before the next browse/refresh.
+func (client remote) NeedsReverify(atInitialHome bool) bool {
+	if client.liveness == nil {
+		return false
+	}
+	if ep := client.liveness.endpoint.Load(); ep != nil && *ep != nil {
+		return (*ep).NeedsReverify(atInitialHome)
+	}
+	return false
 }
 
 // Share returns a copy of this remote that releases pool instead of closing the

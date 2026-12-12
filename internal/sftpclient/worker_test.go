@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -565,5 +566,45 @@ func TestWorkerRemovalKeepsSeveralRequestsInFlight(t *testing.T) {
 	close(remote.release)
 	if result := waitResult(t, worker); result.Err != nil || result.Removed != files+1 {
 		t.Fatalf("remove directory result = %+v", result)
+	}
+}
+
+func TestWorkerDropIdleClient(t *testing.T) {
+	var opens atomic.Int32
+	worker := NewWorker(func() (Remote, error) {
+		opens.Add(1)
+		return newTreeRemote(map[string][]os.FileInfo{
+			"/": {fakeInfo{name: "note.txt", size: 4}},
+		}, nil), nil
+	}, nil)
+	defer worker.Close()
+
+	if !worker.List("/") {
+		t.Fatal("first List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("first List err: %v", res.Err)
+	}
+	if !worker.List("/") {
+		t.Fatal("second List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("second List err: %v", res.Err)
+	}
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("opens before DropIdleClient = %d, want 1", got)
+	}
+
+	if !worker.DropIdleClient() {
+		t.Fatal("DropIdleClient = false on idle worker")
+	}
+	if !worker.List("/") {
+		t.Fatal("third List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("third List err: %v", res.Err)
+	}
+	if got := opens.Load(); got != 2 {
+		t.Fatalf("opens after DropIdleClient = %d, want 2", got)
 	}
 }

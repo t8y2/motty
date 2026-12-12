@@ -113,6 +113,11 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 		if source.files.lfolder.path != "" {
 			w.initialLocal = source.files.lfolder.path
 		}
+		if source.files.worker != nil &&
+			source.files.worker.NeedsReverify(true) &&
+			source.files.initialListDefault && sameDirectoryTreePath(false, source.files.path, source.files.initialListPath) {
+			w.initialRemote = ""
+		}
 	}
 	// Opened from a terminal, the remote side starts where the shell is, as
 	// the docked panel does when it opens. The docked panel's folder is only
@@ -418,13 +423,7 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 
 	// The window connected again, possibly to another host: the documents must
 	// not keep a lease on the subsystem of the connection it left.
-	w.view.resetSharedFiles()
-	for _, document := range state.fileWindows.documents {
-		if document.view == w.view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			document.openRemoteWorker(w.view.acquireFiles())
-		}
-	}
+	state.rebindSharedFiles(w.view)
 	if w.view.lfolder.path == "" {
 		state.listLocal(w.view, w.initialLocal)
 	}
