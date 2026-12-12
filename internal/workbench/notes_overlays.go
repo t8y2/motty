@@ -97,11 +97,11 @@ func (s *State) declareNoteConfirm(n *notesUI) {
 	})
 	dialog.Footer(func() {
 		s.dialogActionFooter(components.ButtonAction{ID: hitNoteCancel, Label: s.noteText("Cancel", "取消"), Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitNoteConfirm, Label: s.noteText("Confirm", "确认"), Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitNoteConfirm, Label: s.noteText("Confirm", "确认"), Variant: components.ButtonDanger},
 		)
 		if n.confirm == "folder" {
 			label := s.noteText("Delete all contents", "删除全部内容")
-			dialogButton(label, components.ButtonDestructive, false).Hit(hitNoteDeleteAll, label)
+			dialogButton(label, components.ButtonDanger, false).Hit(hitNoteDeleteAll, label)
 		}
 	})
 }

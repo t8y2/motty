@@ -577,13 +577,13 @@ func (state *State) declareHighlightDialog() {
 	dialog.Footer(func() {
 		if preset, shipped := state.highlightFormShipped(); preset {
 			// The click reaches clickHighlightDialog by the button's identity.
-			dialogButton(m.HighlightRestoreDefault, components.ButtonOutline, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
+			dialogButton(m.HighlightRestoreDefault, components.ButtonDefault, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
 			ui.Spacer().Grow(1)
 		}
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
 		}
-		if dialogButton(save, components.ButtonDefault, false).Clicked() {
+		if dialogButton(save, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
 		}
 	})
@@ -672,7 +672,7 @@ func (state *State) paintHighlightSettings(page *settingsPage) {
 	page.group(m.HighlightGroup, func() {
 		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
-			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }
 

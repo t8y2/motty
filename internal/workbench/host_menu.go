@@ -20,6 +20,7 @@ var (
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
 	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
+	hitHostMenuCopyPassword = tree.ID(hostMenuHits, "host-menu-copy-password")
 	hitHostMenuEdit         = tree.ID(hostMenuHits, "host-menu-edit")
 	hitHostMenuCopy         = tree.ID(hostMenuHits, "host-menu-copy")
 	hitHostMenuCopyTo       = tree.ID(hostMenuHits, "host-menu-copy-to")
@@ -131,6 +132,7 @@ func (state *State) declareHostMenu() {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
 	if state.hostSupportsPasswordCopy(host) {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
+		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey), Disabled: several})
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopy, Label: messages.CopyHost, Icon: icon(iconCopy)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuPaste, Label: messages.PasteHost, Icon: icon(iconPaste), Disabled: len(state.hostClipboard) == 0})
@@ -183,7 +185,11 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		state.copyConnectionText(host.Label)
 	case hitHostMenuCopyInfo:
 		if state.hostSupportsPasswordCopy(host) {
-			state.askCopyCredentialConfirm(host)
+			state.askCopyCredentialConfirm(host, credentialCopyInfo)
+		}
+	case hitHostMenuCopyPassword:
+		if state.hostSupportsPasswordCopy(host) {
+			state.askCopyCredentialConfirm(host, credentialCopyPassword)
 		}
 	case hitHostMenuEdit:
 		state.openEditHostID(host.ID)

@@ -215,6 +215,7 @@ var (
 var (
 	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
 	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
@@ -1016,14 +1017,15 @@ type State struct {
 	quitKeepWindows quitKeepWindowsPrompt
 	relaunchAction  relaunchAction
 	// The file panel's settings and the folders kept for each host.
-	sftpParallel       int
-	sftpKeepTimesOff   bool
-	sftpFollowOff      bool
-	sftpTerminalFollow bool
-	sftpPathInput      bool
-	sftpRenameOnClick  bool
-	sftpPanelAutoOpen  bool
-	sftpDirectoryTree  bool
+	sftpParallel         int
+	sftpKeepTimesOff     bool
+	sftpFollowOff        bool
+	sftpTerminalFollow   bool
+	sftpPathInput        bool
+	sftpLocalDoubleClick string
+	sftpRenameOnClick    bool
+	sftpPanelAutoOpen    bool
+	sftpDirectoryTree    bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by

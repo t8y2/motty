@@ -25,6 +25,7 @@ var (
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
 	hitTabMenuCopyInfo      = tree.ID(tabMenuHits, "tab-menu-copy-info")
+	hitTabMenuCopyPassword  = tree.ID(tabMenuHits, "tab-menu-copy-password")
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
 	hitTabMenuRestart       = tree.ID(tabMenuHits, "tab-menu-restart")
 	hitTabMenuDisconnect    = tree.ID(tabMenuHits, "tab-menu-disconnect")
@@ -181,6 +182,7 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
 	if hasSession && state.hostSupportsPasswordCopy(copyHost) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey)})
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey)})
 	}
 	if hasSession && session.canOpenSSHBrowser() {
 		if session.browser != nil && session.browser.Running() {
@@ -291,7 +293,17 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 				copyHost = saved
 			}
 			if state.hostSupportsPasswordCopy(copyHost) {
-				state.askCopyCredentialConfirm(copyHost)
+				state.askCopyCredentialConfirm(copyHost, credentialCopyInfo)
+			}
+		}
+	case hitTabMenuCopyPassword:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			copyHost := session.host
+			if saved, ok := state.tabMenuHost(session); ok {
+				copyHost = saved
+			}
+			if state.hostSupportsPasswordCopy(copyHost) {
+				state.askCopyCredentialConfirm(copyHost, credentialCopyPassword)
 			}
 		}
 	case hitTabMenuRename:

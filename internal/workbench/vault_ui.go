@@ -483,7 +483,7 @@ func (state *State) declareVaultUnlockDialog() {
 		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
 		}
-		if dialogButton(m.VaultUnlockButton, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.VaultUnlockButton, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
 		}
 	})
@@ -589,7 +589,7 @@ func (state *State) declareVaultForgetDialog() {
 	dialog.Body(func() { state.declareVaultForgetBody() })
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -646,7 +646,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 		if convert {
 			actions = append(actions, components.ButtonAction{ID: hitSettingsVaultConvert, Label: m.SettingsVaultConvert})
 		}
-		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonOutline})
+		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
 		page.group(m.SettingsGroupSecurity, func() {
 			page.actionRow(m.SettingsVault, description, count == 0, actions...)
 		})

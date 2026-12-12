@@ -672,7 +672,7 @@ func (state *State) declareSnippetGroupRenameDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameCancel) })
 		}
-		if dialogButton(saveLabel, components.ButtonDefault, false).Clicked() {
+		if dialogButton(saveLabel, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetGroupDialog(hitSnippetGroupRenameSubmit) })
 		}
 	})
@@ -706,7 +706,7 @@ func (state *State) declareSnippetGroupDeleteDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetGroupDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSnippetGroupDeleteConfirm, Label: m.SnippetGroupDeleteConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitSnippetGroupDeleteConfirm, Label: m.SnippetGroupDeleteConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -800,7 +800,7 @@ func (state *State) declareSnippetMoveGroupDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetMoveGroupCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSnippetMoveGroupConfirm, Label: m.SnippetMoveGroupConfirm, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitSnippetMoveGroupConfirm, Label: m.SnippetMoveGroupConfirm, Variant: components.ButtonPrimary},
 		)
 	})
 }
