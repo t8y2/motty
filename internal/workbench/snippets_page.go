@@ -293,7 +293,11 @@ func (state *State) snippetTreeCanDrop(from, to int, where ui.TreeDrop) bool {
 	if from < 0 || from >= len(rows) || to < 0 || to >= len(rows) || from == to {
 		return false
 	}
-	src, dst := rows[from], rows[to]
+	return state.canDropSnippetEntries(rows[from], rows[to], where)
+}
+
+// 两个目录树共用移动规则，输入与滚动由 Viva 处理。
+func (state *State) canDropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) bool {
 	if !src.folder {
 		switch where {
 		case ui.TreeDropInside:
@@ -367,13 +371,17 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	if move.From < 0 || move.From >= len(rows) || move.To < 0 || move.To >= len(rows) || move.From == move.To {
 		return
 	}
-	src, dst := rows[move.From], rows[move.To]
+	state.dropSnippetEntries(rows[move.From], rows[move.To], move.Where)
+}
+
+func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) {
+	form := &state.snippets
 	if src.folder {
 		if !dst.folder {
 			return
 		}
 		targetParent := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			targetParent = snippetGroupParent(dst.group)
 		}
 		dest := state.snippetFolderMoveTarget(src.group, targetParent)
@@ -393,7 +401,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	}
 	if dst.folder {
 		destGroup := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			destGroup = snippetGroupParent(dst.group)
 		}
 		if sameSnippetGroup(form.list[srcIdx].Group, destGroup) {
@@ -415,7 +423,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	entry := form.list[srcIdx]
 	entry.Group = form.list[dstIdx].Group
 	to := dstIdx
-	if move.Where == ui.TreeDropAfter {
+	if where == ui.TreeDropAfter {
 		to = dstIdx + 1
 	}
 	if srcIdx < to {
@@ -823,7 +831,9 @@ func (state *State) declareSnippetFolderMenu() {
 	if !menu.open {
 		return
 	}
-	if state.modal != modalNone || state.activeSection != sectionSnippets || menu.group == "" {
+	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
+	if menu.group == "" || (menu.fromPicker && !picker) ||
+		(!menu.fromPicker && (state.modal != modalNone || state.activeSection != sectionSnippets)) {
 		menu.open = false
 		return
 	}
@@ -833,24 +843,40 @@ func (state *State) declareSnippetFolderMenu() {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuAdd, Label: m.SnippetFolderAdd, Icon: icon(iconPlus)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
+	if picker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup,
+			Icon: icon(iconFolderOpen), Disabled: !menu.canMove})
+	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupEdit, Icon: icon(iconPencil)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuDelete, Label: m.SnippetGroupDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(&menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
 }
 
 func (state *State) chooseSnippetFolderMenu(id gfx.ID) {
-	group := state.snippets.folderMenu.group
+	menu := state.snippets.folderMenu
+	group := menu.group
 	if group == "" {
 		return
 	}
 	switch id {
 	case hitSnippetFolderMenuAdd:
+		if menu.fromPicker {
+			state.closeCommandPalette()
+		}
 		state.startInlineSnippetDraft(group)
 	case hitSnippetFolderMenuNewChild:
+		state.commandPalette.returnToPicker = menu.fromPicker
+		if menu.fromPicker {
+			state.foldSnippetGroup(strings.ToLower(group), true)
+		}
 		state.openSnippetGroupCreate(group)
+	case hitSnippetFolderMenuMove:
+		state.openPickerFolderMove(group)
 	case hitSnippetFolderMenuRename:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupRenameDirect(group)
 	case hitSnippetFolderMenuDelete:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupDeleteDirect(group)
 	}
 }
@@ -1023,6 +1049,13 @@ func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
 			}
 		})
 	})
+	// 编辑器声明字段后自行接收焦点，不占用终端的全局焦点请求。
+	if inline.focusName {
+		if state.modal == modalNone {
+			ui.Canvas().RequestFocusOnce(hitSnippetInlineName)
+		}
+		inline.focusName = false
+	}
 }
 
 func (state *State) paintSnippetInlineFields(canvas *gfx.Canvas) {
@@ -1120,7 +1153,7 @@ func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	form.treeDrawer = false
 	state.initInlineGroupPicker(inline.loadedSnap.Group)
 	state.refreshInlineMeta(inline.loadedSnap)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 // focusInlineSnippet switches to the Snippets page and focuses the inline
@@ -1144,7 +1177,7 @@ func (state *State) focusInlineSnippet(index int) {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(true)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 func (state *State) snippetTreeRowForTarget(id gfx.ID) int {

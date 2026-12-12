@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -66,10 +67,11 @@ type snippetGroupsUI struct {
 }
 
 type snippetMoveGroupModal struct {
-	index       int
-	targetGroup string
-	targetField ui.FormFieldState
-	choices     []string
+	sourceFolder string
+	index        int
+	targetGroup  string
+	targetField  ui.FormFieldState
+	choices      []string
 }
 
 func (state *State) openSnippetGroupsManager() {
@@ -301,6 +303,11 @@ func (state *State) renameSnippetGroup(from, to, color string) bool {
 	remapCommandGroupMap(state.commands.hiddenGroups, from, to)
 	remapCommandGroupMap(state.commands.collapsedGroups, from, to)
 	remapCommandGroupMap(state.snippets.treeCollapsedGroups, from, to)
+	for index, key := range state.commandPalette.expandedGroups {
+		if snippetGroupWithin(key, from) {
+			state.commandPalette.expandedGroups[index] = strings.ToLower(remapSnippetGroupPath(key, from, to))
+		}
+	}
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, from) {
 		state.snippets.selectedFolder = remapSnippetGroupPath(state.snippets.selectedFolder, from, to)
 	}
@@ -354,6 +361,9 @@ func (state *State) deleteSnippetGroup(group string) {
 	deleteCommandGroupMap(state.commands.hiddenGroups, group)
 	deleteCommandGroupMap(state.commands.collapsedGroups, group)
 	deleteCommandGroupMap(state.snippets.treeCollapsedGroups, group)
+	state.commandPalette.expandedGroups = slices.DeleteFunc(state.commandPalette.expandedGroups, func(key string) bool {
+		return snippetGroupWithin(key, group)
+	})
 	deleteSnippetGroupColors(form.groupColors, group)
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, group) {
 		state.snippets.selectedFolder = ""
@@ -403,6 +413,9 @@ func (state *State) deleteSnippetGroupWithSnippets(group string) {
 	deleteCommandGroupMap(state.commands.hiddenGroups, group)
 	deleteCommandGroupMap(state.commands.collapsedGroups, group)
 	deleteCommandGroupMap(state.snippets.treeCollapsedGroups, group)
+	state.commandPalette.expandedGroups = slices.DeleteFunc(state.commandPalette.expandedGroups, func(key string) bool {
+		return snippetGroupWithin(key, group)
+	})
 	deleteSnippetGroupColors(form.groupColors, group)
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, group) {
 		state.snippets.selectedFolder = ""
@@ -738,6 +751,15 @@ func (state *State) clickSnippetMoveGroupDialog(id gfx.ID) {
 	case hitSnippetMoveGroupClose, hitSnippetMoveGroupCancel, hitSnippetMoveGroupDismiss:
 		state.closeModal()
 	case hitSnippetMoveGroupConfirm:
+		if modal.sourceFolder != "" {
+			source, parent := modal.sourceFolder, modal.targetGroup
+			if state.snippetFolderMoveTarget(source, parent) == "" {
+				return
+			}
+			state.closeModal()
+			state.moveSnippetPickerEntries(snippetTreeEntry{folder: true, group: source}, snippetTreeEntry{folder: true, group: parent}, ui.TreeDropInside)
+			return
+		}
 		index := modal.index
 		target := modal.targetGroup
 		state.closeModal()
@@ -766,10 +788,9 @@ func (state *State) declareSnippetMoveGroupDialog() {
 		InitialFocusID: hitSnippetMoveGroupConfirm,
 	})
 	dialog.Body(func() {
-		choices := modal.choices[:0]
-		choices = append(choices, "")
-		choices = append(choices, form.groups...)
-		modal.choices = choices
+		if modal.sourceFolder == "" {
+			modal.choices = append(append(modal.choices[:0], ""), form.groups...)
+		}
 		ui.Column().Fill().Children(func() {
 			ui.FormField(&modal.targetField, m.SnippetMoveGroupField).FillWidth().Height(66).Children(func() {
 				ui.Select(&modal.targetGroup, modal.choices, state.snippetMoveGroupLabel).

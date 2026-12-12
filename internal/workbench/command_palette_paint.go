@@ -137,6 +137,8 @@ func (state *State) declareCommandPaletteBody() {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil
 			ui.Text(palette.emptyText).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(24).TextCenter().MarginSides(36, 0, 0, 0)
+		} else if palette.usesSnippetTree() {
+			state.declareSnippetPickerTree()
 		} else {
 			// The list is the page's scroll area: the rows are page controls, and
 			// the bar beside them is the page's. The choice the keyboard made is
@@ -273,6 +275,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		return
 	}
 	id := hitCommandPaletteItems.At(visible)
+	state.openSnippetPickerMenuOn(ui.Canvas(), id, entry)
 	selected := palette.selected == visible
 	color, detailColor := state.pal.muted, state.pal.faint
 	if selected {
@@ -374,7 +377,14 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 // paintCommandPaletteListOver records the list's rectangle, which the wheel
 // resolves the row under the pointer with.
 func (state *State) paintCommandPaletteListOver(d *ui.DrawContext) {
-	state.commandPalette.listRect = d.Rect
+	palette := &state.commandPalette
+	palette.listRect = d.Rect
+	if palette.usesSnippetTree() {
+		first, last := palette.snippetTree.state.Visible()
+		for row := first; row <= last && row < len(palette.visible); row++ {
+			d.Canvas.HintSince(gfx.Mark{}, palette.rowID(row), palette.entries[palette.visible[row]].recencyHint)
+		}
+	}
 }
 
 // paintCommandPaletteChrome paints the parts the dialog body left for the page's
@@ -408,6 +418,7 @@ func (state *State) commandPaletteHeight() float32 {
 // declareFoldRow is the heading of a group the list can open and close: a choice
 // like the rows under it, with a chevron for the way it will go.
 func (state *State) declareFoldRow(entry commandPaletteEntry, visible int) {
+	state.openSnippetPickerMenuOn(ui.Canvas(), hitCommandPaletteItems.At(visible), entry)
 	selected := state.commandPalette.selected == visible
 	color, detailColor := state.pal.muted, state.pal.faint
 	padLeft := float32(10 + min(int(entry.depth), 8)*14)
