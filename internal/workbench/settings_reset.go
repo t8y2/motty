@@ -186,5 +186,6 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 		state.applySFTPSettings()
 		state.invalidateSFTPWindows()
 	}
+	state.markSettingsModifiedDirty()
 	state.save()
 }

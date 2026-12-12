@@ -143,7 +143,14 @@ type settingsUI struct {
 	// navigation list and the search anchor, read once the page has ended.
 	declared settingsPage
 
-	// Progressive-disclosure, drawer and shortcut-filter UI state.
+	// Progressive-disclosure, drawer and modified-filter UI state.
+	onlyModified          bool
+	modifiedReady         bool
+	modifiedDirty         bool
+	modifiedLang          i18n.Language
+	modifiedPill          string
+	modifiedTitle         string
+	modifiedItems         []modifiedSettingItem
 	advOpen               [settingsAdvCount]bool
 	hostTagsDrawerOpen    bool
 	hostTagInput          text.Editor
@@ -593,6 +600,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 }
 
 func (state *State) applySettingsEntryReveal(entry settingsEntry) string {
+	state.settings.onlyModified = false
 	target := entry.anchor
 	if entry.category == settingsShortcuts && state.settings.shortcutsOnlyModified {
 		state.settings.shortcutsOnlyModified = false
@@ -724,12 +732,20 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 	switch {
 	case id == hitSettingsSearch:
 		return true // pressing the box only focuses it
+	case id == hitSettingsModifiedFilter:
+		state.clearSettingsSearch()
+		state.markSettingsModifiedDirty()
+		state.settings.onlyModified = !state.settings.onlyModified
+		state.settingsScroll = 0
+		state.settings.pageMotion = gfx.Motion{}
+		return true
 	case id.Scope() == hitSettingsResultList:
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
 		// Choosing a category leaves the search.
 		state.clearSettingsSearch()
+		state.settings.onlyModified = false
 		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}

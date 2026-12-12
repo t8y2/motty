@@ -110,7 +110,7 @@ func TestSettingsUXHeadlessFlowsAndScreenshots(t *testing.T) {
 		settle()
 	}
 
-	// 1. Layout & tabs: visual schematic radio cards + 4-section left nav.
+	// 1. Layout & tabs: visual schematic radio cards + 4-section left nav + Modified pill.
 	chooseCategory(settingsLayout)
 	shot("01-layout-visual-cards")
 

@@ -160,7 +160,12 @@ func (state *State) declareSettingsWorkspace() {
 	pal := state.pal
 	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
 	areaWidth := max(bounds.Width-navWidth-1, 0)
+	showingModified := view.onlyModified && !state.settingsSearching()
 	title := state.settingsCategoryName(state.settingsCategory)
+	if showingModified {
+		state.ensureSettingsModifiedCache()
+		title = view.modifiedTitle
+	}
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
 	margin := settingsPageMargin(areaWidth)
@@ -182,7 +187,11 @@ func (state *State) declareSettingsWorkspace() {
 			page.scroll.Children(func() {
 				ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
 					page.header(title)
-					state.paintSettingsCategory(&page)
+					if showingModified {
+						state.paintModifiedSettingsOverview(&page)
+					} else {
+						state.paintSettingsCategory(&page)
+					}
 				})
 			})
 		})
@@ -190,7 +199,7 @@ func (state *State) declareSettingsWorkspace() {
 	view.declared = page
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
-	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
+	if !showingModified && state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
 		state.declareSchemeDrawer()
 	}
 }
@@ -295,6 +304,14 @@ func (page *settingsPage) header(title string) {
 	}
 	row.Children(func() {
 		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
+		if page.state.settings.onlyModified && !page.state.settingsSearching() {
+			sec := page.state.messages.Sections
+			page.headerButtons(
+				components.ButtonAction{ID: hitSettingsModifiedBack, Label: sec.AdvancedCollapse, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSettingsModifiedResetAll, Label: sec.ModifiedResetAll, Variant: components.ButtonDefault, Disabled: len(page.state.settings.modifiedItems) == 0},
+			)
+			return
+		}
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsLayout, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})

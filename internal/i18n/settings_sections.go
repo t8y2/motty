@@ -13,6 +13,15 @@ type SettingsSectionMessages struct {
 	AdvancedExpand   string
 	AdvancedCollapse string
 
+	ModifiedPillFmt  string
+	ModifiedTitleFmt string
+	ModifiedBackFmt  string
+	ModifiedGroup    string
+	ModifiedEmpty    string
+	ModifiedJump     string
+	ModifiedReset    string
+	ModifiedResetAll string
+
 	GeneralLanguageGroup  string
 	GeneralLifecycleGroup string
 	GeneralAdvancedGroup  string
@@ -82,6 +91,15 @@ var englishSettingsSections = SettingsSectionMessages{
 	AdvancedExpand:   "Show",
 	AdvancedCollapse: "Hide",
 
+	ModifiedPillFmt:  "Modified %d",
+	ModifiedTitleFmt: "Modified settings (%d)",
+	ModifiedBackFmt:  "Back to %s",
+	ModifiedGroup:    "Settings changed from their defaults",
+	ModifiedEmpty:    "All settings match their defaults.",
+	ModifiedJump:     "Locate",
+	ModifiedReset:    "Reset",
+	ModifiedResetAll: "Reset all",
+
 	GeneralLanguageGroup:  "Language",
 	GeneralLifecycleGroup: "Startup & window closing",
 	GeneralAdvancedGroup:  "Advanced system options",
@@ -150,6 +168,15 @@ var chineseSettingsSections = SettingsSectionMessages{
 
 	AdvancedExpand:   "展开",
 	AdvancedCollapse: "收起",
+
+	ModifiedPillFmt:  "已修改 %d",
+	ModifiedTitleFmt: "已修改的设置项 (%d)",
+	ModifiedBackFmt:  "返回「%s」",
+	ModifiedGroup:    "偏离初始默认值的配置",
+	ModifiedEmpty:    "所有设置均为初始默认状态。",
+	ModifiedJump:     "定位",
+	ModifiedReset:    "重置",
+	ModifiedResetAll: "全部恢复默认",
 
 	GeneralLanguageGroup:  "语言",
 	GeneralLifecycleGroup: "启动与窗口关闭",

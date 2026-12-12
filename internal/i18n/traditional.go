@@ -4292,6 +4292,15 @@ var traditionalSettingsSections = SettingsSectionMessages{
 	AdvancedExpand:   "展開",
 	AdvancedCollapse: "收合",
 
+	ModifiedPillFmt:  "已修改 %d",
+	ModifiedTitleFmt: "已修改的設定項 (%d)",
+	ModifiedBackFmt:  "返回「%s」",
+	ModifiedGroup:    "偏離初始預設值的設定",
+	ModifiedEmpty:    "所有設定均處於初始預設狀態。",
+	ModifiedJump:     "定位",
+	ModifiedReset:    "重設",
+	ModifiedResetAll: "全部恢復預設",
+
 	GeneralLanguageGroup:  "語言",
 	GeneralLifecycleGroup: "啟動與視窗關閉",
 	GeneralAdvancedGroup:  "進階系統選項",
