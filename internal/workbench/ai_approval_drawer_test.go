@@ -10,11 +10,11 @@ import (
 	"motty/internal/ai/llm"
 )
 
-// A question the assistant raises on its own must not stack its drawer over the
-// monitor's trapped one: opening the assistant closes the monitor first, so the
-// narrow window still holds a single drawer. Kept beside the assistant's own
-// fixtures, which the shell stand-in makes platform-specific.
-func TestApprovalOpeningTheAssistantClosesANarrowMonitorsDrawer(t *testing.T) {
+// A question the assistant raises while its sidebar is closed appears as a
+// floating bottom-right approval card without forcing the sidebar open or
+// closing an open monitor drawer. Explicitly opening the sidebar from that card
+// still reconciles with the narrow monitor drawer so only one drawer shows.
+func TestApprovalFloatingPopupKeepsNarrowMonitorUntilSidebarOpens(t *testing.T) {
 	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
 		if index == 0 {
 			return toolTurn("terminal_exec", `{"command":"touch created-by-assistant"}`)
@@ -33,11 +33,23 @@ func TestApprovalOpeningTheAssistantClosesANarrowMonitorsDrawer(t *testing.T) {
 
 	ask(state, "make a file", agent.ModeAgent)
 	pumpUntil(t, state, "the approval question", func() bool { return len(state.ai.approvals) == 1 })
-	if state.monitorShown(id) {
-		t.Fatal("the question must close the monitor rather than stack a second drawer")
+	if state.aiPanelVisible() {
+		t.Fatal("the question should not force open the assistant sidebar")
 	}
+	if !state.aiApprovalPopupVisible() {
+		t.Fatal("the question should show the floating approval popup")
+	}
+	if !state.monitorShown(id) {
+		t.Fatal("the floating approval popup should leave the monitor drawer open")
+	}
+
+	// Explicitly opening the sidebar from the popup still closes the narrow monitor drawer.
+	state.Click(hitAIApprovalOpenPanel)
 	if !state.aiPanelVisible() {
-		t.Fatal("the question should open the assistant")
+		t.Fatal("clicking the open-panel button should open the assistant sidebar")
+	}
+	if state.monitorShown(id) {
+		t.Fatal("opening the assistant should close the narrow monitor drawer")
 	}
 	state.aiAnswerApproval(false)
 	pumpUntil(t, state, "the run to end", func() bool { return state.ai.run == nil })
