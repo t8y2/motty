@@ -27,6 +27,100 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderModelSelectionsMigration preserves the old default and remembers
+// selections independently after the active provider changes.
+func TestProviderModelSelectionsMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v11.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(strings.Join(migrations[:11], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES
+			('codex','Codex','codex-cli','','',1), ('opencode','OpenCode','opencode-cli','','',1);
+		INSERT INTO settings(key,value) VALUES ('default_model.provider','codex'), ('default_model.name','codex-model');
+		PRAGMA user_version=11;`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if active, models, err := s.ModelSelections(); err != nil || active != "codex" || models["codex"] != "codex-model" {
+		t.Fatalf("migrated selections = %q, %v, %v", active, models, err)
+	}
+	if err := s.SetDefaultModel("opencode", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if active, models, err := s.ModelSelections(); err != nil || active != "opencode" || models["opencode"] != "default" || models["codex"] != "codex-model" {
+		t.Fatalf("selections after switching provider = %q, %v, %v", active, models, err)
+	}
+	if models, err := s.Models(); err != nil || len(models) != 2 || models[0].Name != "default" || models[1].Name != "default" {
+		t.Fatalf("built-in CLI models = %v, %v", models, err)
+	}
+}
+
+func TestInvalidatedCatalogPersistsUntilSuccessfulRefresh(t *testing.T) {
+	s, path := openTemp(t)
+	provider := Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}
+	if err := s.SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModelCatalog(provider.ID, []Model{{Name: "cached", Enabled: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	provider.BaseURL = "https://new.example"
+	if err := s.UpdateProviderConnection(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Providers()
+	if err != nil || len(got) != 1 || !got[0].ModelsInvalidated || !got[0].ModelsRefreshedAt.IsZero() {
+		t.Fatalf("reopened invalidated provider = %v, %v", got, err)
+	}
+	if err := reopened.SaveModels(provider.ID, []Model{{Name: "cached", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.Providers()
+	if err != nil || !got[0].ModelsInvalidated {
+		t.Fatalf("catalog replacement cleared invalidation: %v, %v", got, err)
+	}
+	if err := reopened.SaveModelCatalog(provider.ID, []Model{{Name: "new", Enabled: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.Providers()
+	if err != nil || got[0].ModelsInvalidated || got[0].ModelsRefreshedAt.IsZero() {
+		t.Fatalf("successful refresh did not clear invalidation: %v, %v", got, err)
+	}
+}
+
+func TestCatalogReplacementPreservesLegacyMissingSelection(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderModel("p", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p", []Model{{Name: "other", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	_, selections, err := s.ModelSelections()
+	if err != nil || selections["p"] != "legacy" {
+		t.Fatalf("legacy selection = %v, %v", selections, err)
+	}
+}
+
 func TestFileModes(t *testing.T) {
 	s, path := openTemp(t)
 	if runtime.GOOS == "windows" {

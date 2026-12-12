@@ -150,6 +150,9 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	state.settings.pageMotion = gfx.Motion{}
 	state.settings.aboutCopied = false
 	state.revealSettingsCategory()
+	if category == settingsAssistant {
+		state.aiSettingsOpened()
+	}
 	return true
 }
 
