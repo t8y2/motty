@@ -113,7 +113,10 @@ func TestCLILoginNativeInputAndFormRendering(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickID(hitAICLILogin)
-	if err := view.WaitFor(func(app.Snapshot) bool { s.Wake(); return s.ai.login != nil && s.ai.login.term.shell != nil }, 2*time.Second); err != nil {
+	// The login's shell is handed over by a goroutine and posted back: real
+	// time, which a loaded race runner can stretch past two seconds. WaitFor
+	// returns as soon as the shell is there.
+	if err := view.WaitFor(func(app.Snapshot) bool { s.Wake(); return s.ai.login != nil && s.ai.login.term.shell != nil }, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	invalidator.Invalidate()
