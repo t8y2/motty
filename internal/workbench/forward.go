@@ -172,7 +172,7 @@ func (forward *forwardRecord) listenAddress() string {
 // A proxy listener is not an HTTP origin, and remote loopback (or wildcard)
 // does not identify a browser destination on this machine.
 func (forward *forwardRecord) listenerURL() string {
-	if forward.LocalPort == 0 {
+	if forward.LocalPort == 0 || forward.runner == nil || !forward.runner.Status().Listening {
 		return ""
 	}
 	host := forward.listenHost()

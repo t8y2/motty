@@ -50,6 +50,7 @@ type Config struct {
 type Status struct {
 	Version       uint64
 	ListenAddress string
+	Listening     bool
 	Active        int
 	Accepted      uint64
 	Uploaded      uint64
@@ -136,7 +137,7 @@ func Start(config Config) (*Forward, error) {
 		listener: listener, destination: config.Destination, mode: config.Mode, dial: config.Dial, notify: config.Notify,
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), peers: make(map[*peer]struct{}), streams: streams,
 	}
-	forward.status = Status{Version: 1, ListenAddress: listener.Addr().String()}
+	forward.status = Status{Version: 1, ListenAddress: listener.Addr().String(), Listening: true}
 	forward.wait.Add(1)
 	go forward.accept()
 	return forward, nil
@@ -157,6 +158,7 @@ func (forward *Forward) Done() <-chan struct{} { return forward.done }
 func (forward *Forward) Close() {
 	forward.closeOnce.Do(func() {
 		forward.cancel()
+		forward.stopListening()
 		forward.mu.Lock()
 		forward.status.Closed = true
 		forward.status.Version++
@@ -200,6 +202,7 @@ func (forward *Forward) Close() {
 // also runs in the background because SSH may wait for the server's reply.
 func (forward *Forward) CloseAsync() {
 	forward.cancel()
+	forward.stopListening()
 	if forward.mode != ModeRemote {
 		_ = forward.listener.Close()
 	}
@@ -208,6 +211,7 @@ func (forward *Forward) CloseAsync() {
 
 func (forward *Forward) accept() {
 	defer forward.wait.Done()
+	defer forward.stopListening()
 	for {
 		local, err := forward.listener.Accept()
 		if err != nil {
@@ -238,6 +242,19 @@ func (forward *Forward) accept() {
 		forward.mu.Unlock()
 		forward.wake()
 		go forward.serve(connection)
+	}
+}
+
+func (forward *Forward) stopListening() {
+	forward.mu.Lock()
+	changed := forward.status.Listening
+	if changed {
+		forward.status.Listening = false
+		forward.status.Version++
+	}
+	forward.mu.Unlock()
+	if changed {
+		forward.wake()
 	}
 }
 

@@ -167,11 +167,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	theme, messages := state.Theme(), state.messages
 	height := components.TableRowHeight(theme)
 	pad := theme.Metrics.GapItem
-	linkColor, linkHover := gfx.RGB(37, 99, 235), gfx.RGB(29, 78, 216)
-	if state.pal.dark {
-		linkColor, linkHover = gfx.RGB(88, 166, 255), gfx.RGB(121, 192, 255)
-	}
-
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	if forward.ID == state.selectedForwardID {
 		element = element.Background(theme.Muted)
@@ -185,14 +180,15 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				continue
 			}
 			label := forward.cells[column]
-			cell := ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 			if column == 2 {
 				if target := forward.listenerURL(); target != "" {
-					cell.Color(linkColor).
+					ui.Button(label).Link().Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
-						Hover(ui.Look{}.Color(linkHover)).Tooltip(target)
+						Tooltip(target)
+					continue
 				}
 			}
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
