@@ -521,14 +521,15 @@ type Conn struct {
 	// transfers so bulk uploads do not share the interactive shell's TCP send
 	// buffer. fileFallback latches after one failed dial/auth so later file
 	// operations reuse the primary connection without repeatedly timing out.
-	fileMu       sync.Mutex
-	fileEntry    *fileTransport
-	fileFallback bool
-	fileClosed   bool
-	fileStop     chan struct{}
-	fileStopOnce sync.Once
-	fileAuth     fileAuthSnapshot
-	hasShell     atomic.Bool
+	fileMu        sync.Mutex
+	fileEntry     *fileTransport
+	fileFallback  bool
+	fileClosed    bool
+	fileStop      chan struct{}
+	fileStopOnce  sync.Once
+	fileAuth      fileAuthSnapshot
+	hasShell      atomic.Bool
+	shellInputGen atomic.Uint64
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and

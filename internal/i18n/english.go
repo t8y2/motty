@@ -172,6 +172,7 @@ var EnglishMessages = Messages{
 		MoveToTab: "Move to main window tab", PopOutWindow: "Open in separate window",
 		ViewMode: "View mode", Source: "Source", Split: "Split", Preview: "Preview",
 		MarkdownPreview: "Markdown preview", ScrollMarkdown: "Scroll Markdown preview",
+		EndpointStale: "Source endpoint changed; saving is disabled. Save a local copy or copy the text.", SaveAs: "Save as…", SavedAsFmt: "Saved copy to %s",
 	},
 
 	TerminalInput: TerminalInputMessages{

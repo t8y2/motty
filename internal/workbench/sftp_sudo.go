@@ -209,13 +209,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	}
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
-	view.resetSharedFiles()
-	for _, document := range state.fileWindows.documents {
-		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			document.openRemoteWorker(view.acquireFiles())
-		}
-	}
+	state.rebindSharedFiles(view)
 	view.listings = nil
 	view.listingBytes = 0
 	view.navigation = sftpNavigation{}

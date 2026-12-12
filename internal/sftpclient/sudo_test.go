@@ -254,3 +254,64 @@ func TestSudoSFTPRecoversDeniedWriteAndPreservesModeAndRevision(t *testing.T) {
 		t.Fatalf("file after conflict = %q, %v", content, err)
 	}
 }
+
+type stubEndpointVerifier struct {
+	reverify bool
+	identity string
+}
+
+func (v stubEndpointVerifier) NeedsReverify(bool) bool  { return v.reverify }
+func (v stubEndpointVerifier) EndpointIdentity() string { return v.identity }
+
+func TestOpenSudoPreservesTransferAndSharerWithEndpoint(t *testing.T) {
+	client, root := sudoTestClient(t, true)
+	verifier := stubEndpointVerifier{reverify: true, identity: "linux-sudo-host-1"}
+	shared := NewShared(func() (Remote, error) {
+		rem, err := OpenSudo(context.Background(), client, "secret")
+		if err != nil {
+			return nil, err
+		}
+		live := WithLiveness(rem, func() bool { return true })
+		return WithEndpoint(live, verifier), nil
+	})
+	defer shared.Close()
+
+	rem, err := shared.Acquire()
+	if err != nil {
+		t.Fatalf("shared.Acquire: %v", err)
+	}
+	if _, ok := rem.(transferRemote); !ok {
+		_ = rem.Close()
+		t.Fatalf("WithEndpoint(sudoRemote) lost transferRemote capability: %T", rem)
+	}
+	if _, ok := rem.(Sharer); !ok {
+		_ = rem.Close()
+		t.Fatalf("WithEndpoint(sudoRemote) lost Sharer capability: %T", rem)
+	}
+	ep, ok := rem.(EndpointVerifier)
+	if !ok || !ep.NeedsReverify(true) || ep.EndpointIdentity() != "linux-sudo-host-1" {
+		_ = rem.Close()
+		t.Fatalf("WithEndpoint(sudoRemote) verifier mismatch: ok=%v", ok)
+	}
+	_ = rem.Close()
+
+	worker := NewWorker(shared.Acquire, func() {})
+	defer worker.Close()
+	if !worker.OpenText("config.yaml") {
+		t.Fatal("open was not queued")
+	}
+	opened := waitResult(t, worker)
+	if opened.Err != nil || opened.Document.Text != "before\n" {
+		t.Fatalf("open = %+v", opened)
+	}
+	if !worker.SaveText("config.yaml", "after-sudo-endpoint\n", opened.Document.Revision, false) {
+		t.Fatal("save was not queued")
+	}
+	saved := waitResult(t, worker)
+	if saved.Err != nil {
+		t.Fatalf("SaveText via WithEndpoint(sudoRemote) failed: %v", saved.Err)
+	}
+	if content, err := os.ReadFile(filepath.Join(root, "config.yaml")); err != nil || string(content) != "after-sudo-endpoint\n" {
+		t.Fatalf("saved content = %q, err = %v", content, err)
+	}
+}
