@@ -448,17 +448,23 @@ func (t *terminal) observePromptOutput(rowChanged, sawPromptReady bool) {
 			t.execInputSawText = false
 		}
 	}
-	cleanKnownOrNested := t.atCleanKnownOrNestedPrompt()
-	if t.execInputPending && rowChanged && !cleanKnownOrNested {
-		t.execInputSawText = true
-	}
-	if (t.execEditedAtPrompt || !t.execPendingText) && rowChanged && cleanKnownOrNested &&
-		(t.execInputSawText || !t.execPendingLiteral) {
-		t.execPendingText = false
-		t.execPendingLiteral = false
-		t.execPendingCols = 0
-		t.execInputPending = false
-		t.execInputSawText = false
+	// The prompt check reads the cursor row and matches a secret prompt against
+	// it, which is thousands of regexp steps per line. Both conditions below
+	// only use its answer while a command's input is in flight, so a terminal
+	// that is merely showing output must not pay for it on every chunk.
+	if t.execInputPending || t.execPendingText || t.execEditedAtPrompt {
+		cleanKnownOrNested := t.atCleanKnownOrNestedPrompt()
+		if t.execInputPending && rowChanged && !cleanKnownOrNested {
+			t.execInputSawText = true
+		}
+		if (t.execEditedAtPrompt || !t.execPendingText) && rowChanged && cleanKnownOrNested &&
+			(t.execInputSawText || !t.execPendingLiteral) {
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			t.execInputPending = false
+			t.execInputSawText = false
+		}
 	}
 	if !t.execPendingLiteral && t.execSentCtrlL && t.screen.Cursor().Y == 0 && (rowChanged || sawPromptReady) {
 		if prompt, ok := t.cleanCtrlLRedrawnPrompt(); ok {
