@@ -17,6 +17,7 @@ var hitSettingsPasswordHintToggle = tree.ID(passwordHintHits, "settings-password
 
 var accountPasswordPrompts = [...]*regexp.Regexp{
 	regexp.MustCompile(autofill.SuPromptPattern),
+	regexp.MustCompile(autofill.LocalizedPasswordPromptPattern),
 	regexp.MustCompile(autofill.SudoPromptPattern),
 	regexp.MustCompile(autofill.SSHPromptPattern),
 }

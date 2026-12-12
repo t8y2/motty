@@ -8,6 +8,12 @@ import "regexp"
 const (
 	SudoPromptPattern = `(?i)^\[sudo(?::[^\]]*)?\][^\n]*(?:password|密码|密碼)[^\n]*[:：]\s*$`
 	SuPromptPattern   = `(?i)^(?:password|密码|密碼|口令)\s*[:：]\s*$`
+	// LocalizedPasswordPromptPattern matches localized PAM prompts that omit the
+	// program prefix (such as Deepin/UOS sudo's "请输入密码:"). Because the line
+	// does not identify who is asking, it is used only by the interactive
+	// password picker (which requires explicit confirmation every time) and
+	// never by automatic autofill rules.
+	LocalizedPasswordPromptPattern = `(?i)^(?:请输入|請輸入)(?:密码|密碼|口令)\s*[:：]\s*$`
 	// SSHPromptPattern matches both forms ssh prints before asking for an account
 	// password: the usual "user@host's password:" and the parenthesised
 	// "(user@host) Password:" form seen from OpenSSH 8.6p1 onward. The first
