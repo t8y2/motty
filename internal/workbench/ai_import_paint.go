@@ -152,7 +152,7 @@ func (state *State) declareAIImportPreview() {
 		if back.Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetImportBack) })
 		}
-		apply := ui.Button(m.ImportApply).Shrink(0).Disabled(selected == 0)
+		apply := ui.Button(m.ImportApply).Primary().Shrink(0).Disabled(selected == 0)
 		if initial == hitAISetImportApply {
 			apply = apply.AutoFocus()
 		}

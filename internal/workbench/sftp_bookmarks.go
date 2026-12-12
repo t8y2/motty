@@ -403,7 +403,7 @@ func (w *sftpWindow) declareBookmarkBody() {
 				ui.Button(m.BookmarkSave).Small().ButtonRecipe(darkButtonRecipe).Hit(hitSFTPBookmarkSave, m.BookmarkSave).FillWidth()
 			})
 			bookmarkButtonRoom(room(m.ProfileDelete), func() {
-				ui.Button(m.ProfileDelete).Small().Destructive().Disabled(!b.editing).Hit(hitSFTPProfileDelete, m.ProfileDelete).FillWidth()
+				ui.Button(m.ProfileDelete).Small().Danger().Disabled(!b.editing).Hit(hitSFTPProfileDelete, m.ProfileDelete).FillWidth()
 			})
 		})
 		ui.Row().Height(32).Items(ui.Center).Children(func() {

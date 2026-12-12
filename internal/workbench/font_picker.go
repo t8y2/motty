@@ -89,11 +89,11 @@ func (state *State) fallbackActions() []components.ButtonAction {
 		fonts.actions = [2]components.ButtonAction{}
 		fonts.actionCount = 0
 		if len(fonts.fallbacks) < maxFallbackFonts {
-			fonts.actions[fonts.actionCount] = components.ButtonAction{ID: hitSettingsFallbackAdd, Label: m.FontFallbackAdd, Variant: components.ButtonOutline}
+			fonts.actions[fonts.actionCount] = components.ButtonAction{ID: hitSettingsFallbackAdd, Label: m.FontFallbackAdd, Variant: components.ButtonDefault}
 			fonts.actionCount++
 		}
 		if len(fonts.fallbacks) > 0 {
-			fonts.actions[fonts.actionCount] = components.ButtonAction{ID: hitSettingsFallbackClear, Label: m.FontFallbackClear, Variant: components.ButtonOutline}
+			fonts.actions[fonts.actionCount] = components.ButtonAction{ID: hitSettingsFallbackClear, Label: m.FontFallbackClear, Variant: components.ButtonDefault}
 			fonts.actionCount++
 		}
 	}
@@ -764,7 +764,7 @@ func (state *State) declareFontPicker() {
 	dialog.Footer(func() {
 		confirmDisabled := !state.canConfirmFont()
 		state.dialogActionFooter(components.ButtonAction{ID: hitFontPickerCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitFontPickerConfirm, Label: m.FontPickerConfirm, Variant: components.ButtonDefault, Disabled: confirmDisabled},
+			components.ButtonAction{ID: hitFontPickerConfirm, Label: m.FontPickerConfirm, Variant: components.ButtonPrimary, Disabled: confirmDisabled},
 		)
 	})
 }

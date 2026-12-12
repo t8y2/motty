@@ -519,9 +519,9 @@ func (state *State) declareAIApproval(body *aiBody) {
 			}
 			allowed := !request.NeedsText || strings.TrimSpace(ai.confirm.String()) == request.Confirm
 			ui.Button(declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0)
-			approve := ui.Button(approveLabel).Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
+			approve := ui.Button(approveLabel).Primary().Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
 			if !approval.escalation && request.Assessment.Level >= risk.High {
-				approve.Destructive()
+				approve.Danger()
 			}
 		})
 	})

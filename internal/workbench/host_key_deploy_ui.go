@@ -287,7 +287,7 @@ func (state *State) declareHostKeyDeployment() {
 		if state.hostKeyDeploy.running {
 			actions = append(actions, components.ButtonAction{ID: hitHostKeyDeployStop, Label: m.KeyDeployStop, Disabled: state.hostKeyDeploy.canceled, Variant: components.ButtonSecondary})
 		} else if !v.started {
-			actions = append(actions, components.ButtonAction{ID: hitHostKeyDeploySubmit, Label: m.KeyDeploySubmit, Disabled: len(v.selected) == 0 || !hasKey, Variant: components.ButtonDefault})
+			actions = append(actions, components.ButtonAction{ID: hitHostKeyDeploySubmit, Label: m.KeyDeploySubmit, Disabled: len(v.selected) == 0 || !hasKey, Variant: components.ButtonPrimary})
 		}
 		state.dialogActionFooter(actions...)
 	})

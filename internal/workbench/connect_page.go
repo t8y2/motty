@@ -653,24 +653,24 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 						if session.reconnectPending {
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
 						}
-						addButton(hitConnClose, m.ConnClose, components.ButtonOutline)
+						addButton(hitConnClose, m.ConnClose, components.ButtonDefault)
 						if session.host.Protocol == protocolADB {
-							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonOutline)
+							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonDefault)
 						}
 						if failed && canForgetServerIdentity(session) {
-							addButton(hitConnForget, m.HostKeyForget, components.ButtonOutline)
+							addButton(hitConnForget, m.HostKeyForget, components.ButtonDefault)
 						}
 						if session.reconnectPending {
-							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonDefault)
+							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonPrimary)
 						} else if failed && state.canReconnect(session) {
 							if state.offersStandardSecurityRetry(session) {
-								addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonDefault)
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonOutline)
-							} else if state.offersLegacyTLSRetry(session) {
-								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonDefault)
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonOutline)
-							} else {
+								addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonPrimary)
 								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+							} else if state.offersLegacyTLSRetry(session) {
+								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
+								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+							} else {
+								addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
 							}
 						}
 					})
@@ -929,16 +929,16 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 		})
 		ui.Row().Gap(14).MarginSides(22, 0, 0, 0).Children(func() {
 			ui.Column().Items(ui.Center).Children(func() {
-				addButton(hitConnClose, messages.ConnClose, components.ButtonOutline)
+				addButton(hitConnClose, messages.ConnClose, components.ButtonDefault)
 				ui.Kbd(closeHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
 			if session.host.Protocol == protocolADB {
 				ui.Column().Items(ui.Center).Children(func() {
-					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonOutline)
+					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonDefault)
 				})
 			}
 			ui.Column().Items(ui.Center).Children(func() {
-				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonDefault)
+				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonPrimary)
 				ui.Kbd(connectHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
 		})
