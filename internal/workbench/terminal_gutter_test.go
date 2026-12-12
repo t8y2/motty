@@ -121,6 +121,37 @@ func TestGutterSettingPersists(t *testing.T) {
 	}
 }
 
+func TestTerminalMenuTurnsEachHalfOfTheGutterOn(t *testing.T) {
+	now := time.Second
+	state, _, _ := liveRecordingSession(t, &now)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTerminalGutter(gutterOff)
+
+	choose := func(id gfx.ID) {
+		t.Helper()
+		rightClick(state, session, 400, 300)
+		chooseMenu(t, state, id)
+	}
+
+	// Each row is a checkbox for its own half, so the other half survives.
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterNumbers {
+		t.Fatalf("gutter = %v after showing the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterBoth {
+		t.Fatalf("gutter = %v after showing the times", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterTime {
+		t.Fatalf("gutter = %v after hiding the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterOff {
+		t.Fatalf("gutter = %v after hiding the times", state.terminalGutter)
+	}
+}
+
 // gutterCrossLine is the first line number that no longer fits the minimum
 // width, so the gutter grows by one digit there.
 func gutterCrossLine() int {

@@ -443,7 +443,8 @@ func TestExplicitSCPHostDoesNotOfferSFTPPrivilege(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	session.host.Transfer = transferSCP
 	rows := state.sftpMenuRows(session, session.files)
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if entry.item.ID == hitSFTPMenuSudo {
 			t.Fatal("an SCP-only host offered an SFTP sudo server")
 		}

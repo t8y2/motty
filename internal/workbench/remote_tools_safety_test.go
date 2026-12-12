@@ -129,7 +129,8 @@ func TestRemoteIdentityUnavailableKeepsSearchButDisablesProcessActions(t *testin
 		}
 	}
 	rows := state.remoteProcessMenuRows(state.remote.procs[0])
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if entry.item.ID == hitRemoteProcessMenuTerminate ||
 			entry.item.ID == hitRemoteProcessMenuKill ||
 			entry.item.ID == hitRemoteProcessMenuNiceLower ||

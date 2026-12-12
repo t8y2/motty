@@ -53,7 +53,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// terminal multiplexer panel beside the terminals are the same kind of
 		// layout.
 		"host_side_width": true, "host_tree_open": true,
-		"hosts_panel_open": true, "hosts_panel_width": true,
+		"hosts_panel_open": true, "hosts_panel_width": true, "hosts_panel_detailed": true,
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,

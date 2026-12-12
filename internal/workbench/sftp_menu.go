@@ -290,7 +290,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if view.extracting {
 		protected := view.compressionProtectsSelection(local)
 		for index := range rows.count {
-			item := &rows.entries[index].item
+			item := &rows.entry(index).item
 			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
 				item.Disabled = true
 			}
