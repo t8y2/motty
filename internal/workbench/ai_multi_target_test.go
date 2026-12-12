@@ -10,6 +10,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/sshconn"
@@ -103,7 +104,7 @@ func TestAIMultiTargetRequiresExplicitRoutingForPickerSelection(t *testing.T) {
 			return toolTurn("list_sessions", `{}`)
 		case 2, 3:
 			id := []string{firstID, secondID}[index-2]
-			return toolTurn("terminal_read", fmt.Sprintf(`{"session":%q}`, id))
+			return toolTurn("terminal_read", fmt.Sprintf(`{"session":%q}`, "session:"+id))
 		default:
 			return textTurn("done")
 		}
@@ -120,7 +121,7 @@ func TestAIMultiTargetRequiresExplicitRoutingForPickerSelection(t *testing.T) {
 	if len(model.requests) != 5 {
 		t.Fatalf("got %d model turns, want the rejected read, listing, two explicit reads and answer", len(model.requests))
 	}
-	if want := fmt.Sprintf(`selected_session_ids=[%q,%q]`, secondID, firstID); !strings.Contains(model.requests[0].System, want) {
+	if want := fmt.Sprintf(`selected_session_ids=[%q,%q]`, "session:"+secondID, "session:"+firstID); !strings.Contains(model.requests[0].System, want) {
 		t.Fatalf("the model did not receive the exact picker selection %s", want)
 	}
 	var results []string
@@ -165,7 +166,7 @@ func TestAIMultiTargetRoutesByCurrentVisibleTabNumber(t *testing.T) {
 					for _, message := range request.Messages {
 						if match := mapping(scenario.secondPane).FindStringSubmatch(message.Text); message.Role == llm.RoleTool && match != nil {
 							return []llm.Event{{Kind: llm.EventToolCall, ToolCall: &llm.ToolCall{
-								ID: "read-pane", Name: "terminal_read", Arguments: fmt.Sprintf(`{"session":%q}`, match[1]),
+								ID: "read-pane", Name: "terminal_read", Arguments: fmt.Sprintf(`{"session":%q}`, "tab:"+scenario.secondPane),
 							}}}
 						}
 					}
@@ -209,6 +210,51 @@ func TestAIMultiTargetRoutesByCurrentVisibleTabNumber(t *testing.T) {
 			}
 			t.Fatal("the tool did not read the requested pane")
 		})
+	}
+}
+
+func TestAIToolRoutingAfterTabReorderAndReopen(t *testing.T) {
+	state := targetTestWorld(t, quietModel{"ok"})
+	firstID, secondID := state.sessions[0].ID, state.sessions[1].ID
+	firstHost := state.sessions[0].host
+	firstTab, _, _ := state.deck.PaneForSession(layoutcore.SessionID(firstID))
+	secondTab, _, _ := state.deck.PaneForSession(layoutcore.SessionID(secondID))
+	state.aiSetSelected([]uint32{firstID, secondID})
+	if err := state.deck.MoveWorkspace(secondTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	routing := func() gate.Gate {
+		visualTabs := state.visualWorkspaceTabs()
+		target, extras := state.aiTarget(), state.aiExtraTargets()
+		target.TabNumber = state.aiSessionTabNumber(target, visualTabs)
+		for index, extra := range extras {
+			extras[index].TabNumber = state.aiSessionTabNumber(extra, visualTabs)
+		}
+		return gate.Gate{Target: &target, References: extras, TabNumberRouting: true}
+	}
+	before := routing()
+	if id, err := before.ResolveSession("tab:1"); err != nil || id != sessionHandle(secondID) {
+		t.Fatalf("tab 1 after reordering resolved to %q: %v", id, err)
+	}
+	if id, err := before.ResolveSession("1"); err == nil {
+		t.Fatalf("ambiguous bare number resolved to %q", id)
+	}
+	state.closeWorkspaceNow(firstTab)
+	reopened := state.newHostSession(firstHost)
+	if reopened == nil || reopened.ID == firstID || state.aiTarget().ID != sessionHandle(secondID) {
+		t.Fatal("reopening changed the surviving selection or reused the old session ID")
+	}
+	if id, err := routing().ResolveSession("tab:2"); err == nil {
+		t.Fatalf("reopened tab was implicitly selected as %q", id)
+	}
+	state.aiSetSelected([]uint32{secondID, reopened.ID})
+	after := routing()
+	if id, err := after.ResolveSession("tab:2"); err != nil || id != sessionHandle(reopened.ID) {
+		t.Fatalf("reselected tab 2 resolved to %q: %v", id, err)
+	}
+	if id, err := after.ResolveSession("session:" + sessionHandle(firstID)); err == nil {
+		t.Fatalf("closed session handle resolved to %q", id)
 	}
 }
 

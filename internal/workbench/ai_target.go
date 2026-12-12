@@ -202,22 +202,19 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 	if args.Session != "" {
 		handles = append([]string{args.Session}, handles...)
 	}
+	routing := gate.Gate{Target: &run.target, References: run.references, TabNumberRouting: true}
 	cross := false
-	for _, handle := range handles {
-		if handle != "" && handle != run.target.ID {
-			cross = true
-			break
-		}
-	}
-	if !cross {
-		return ""
-	}
 	labels := make([]string, 0, len(handles))
 	for _, handle := range handles {
 		if handle == "" {
 			continue // an omitted session is the default, which the card does not repeat
 		}
-		label, ok := state.aiCallHandleLabel(handle, run)
+		id, err := routing.ResolveSession(handle)
+		if err != nil {
+			return ""
+		}
+		cross = cross || id != run.target.ID
+		label, ok := state.aiCallHandleLabel(id, run)
 		if !ok {
 			// The gate refuses a connection this request never named; the card
 			// does not pretend it is one of them.
@@ -225,7 +222,25 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 		}
 		labels = append(labels, label)
 	}
+	if !cross {
+		return ""
+	}
 	return strings.Join(labels, "; ")
+}
+
+// aiForgetClosedSession updates the picker only. An in-flight request keeps
+// its original bindings, and a reopened connection must be selected anew.
+func (state *State) aiForgetClosedSession(id uint32) {
+	ai := &state.ai
+	handle := sessionHandle(id)
+	ai.extras = slices.DeleteFunc(ai.extras, func(info gate.SessionInfo) bool { return info.ID == handle })
+	if ai.target.ID != handle {
+		return
+	}
+	ai.target = gate.SessionInfo{}
+	if extras := state.aiExtraTargets(); len(extras) > 0 {
+		ai.target, ai.extras = extras[0], extras[1:]
+	}
 }
 
 // aiCallHandleLabel resolves one handle of a call in flight to the connection
