@@ -15,6 +15,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/sshconn"
 )
 
 func approvalPopupHit(view *headless.Session, id gfx.ID) (gfx.Hit, bool) {
@@ -236,5 +237,168 @@ func TestAIApprovalPopupSupportsConfirmWordExpandScrollAndOpenSidebar(t *testing
 	answer := <-approval.reply
 	if !answer.approved || answer.text != "DELETE" {
 		t.Fatalf("unexpected approval answer: %+v", answer)
+	}
+}
+
+func TestAIApprovalPopupWorksOverNarrowMonitorDrawer(t *testing.T) {
+	state := agentPanel(t)
+	state.ai.open = false
+	id := state.deck.ActiveWorkspace()
+	ctx, _ := state.deck.Context(id)
+	ctx.MonitorOpen = true
+	if err := state.deck.SetContext(id, ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	first := &aiApproval{
+		request: gate.Request{
+			Tool:         tools.NameTerminalExec,
+			Kind:         tools.Write,
+			Summary:      "rm -rf /tmp/narrow-drawer-test",
+			SessionLabel: "prod-web",
+			NeedsText:    true,
+			Confirm:      "DELETE",
+			Assessment:   risk.Assessment{Level: risk.Critical, Reasons: []string{"destructive"}},
+		},
+		reply: make(chan aiAnswer, 1),
+	}
+	state.ai.approvals = append(state.ai.approvals, first)
+
+	view := openApprovalPopupWindow(t, state, 760, 700)
+	if !state.monitorShown(id) || !state.monitorDrawer(state.viewport) {
+		t.Fatal("expected narrow monitor drawer to be open")
+	}
+	if !state.aiApprovalPopupVisible() || state.aiPanelVisible() {
+		t.Fatalf("expected floating popup without sidebar: popup=%v sidebar=%v",
+			state.aiApprovalPopupVisible(), state.aiPanelVisible())
+	}
+
+	// Real pointer click and typing into the confirmation field must not be blocked by the monitor drawer.
+	field, ok := approvalPopupHit(view, hitAIConfirm)
+	if !ok {
+		t.Fatal("missing confirmation field over narrow monitor drawer")
+	}
+	approvalRoomClick(t, view, field)
+	if view.Snapshot().Focused != hitAIConfirm {
+		t.Fatalf("monitor drawer trapped focus: focused=%v, want %v", view.Snapshot().Focused, hitAIConfirm)
+	}
+	if err := view.Type("DELETE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	approve, ok := approvalPopupHit(view, hitAIApprove)
+	if !ok || approve.Disabled {
+		t.Fatalf("Approve should be clickable after typing confirmation over monitor drawer: %+v ok=%v", approve, ok)
+	}
+	approvalRoomClick(t, view, approve)
+	answer := <-first.reply
+	if !answer.approved || answer.text != "DELETE" {
+		t.Fatalf("unexpected approval answer over narrow monitor drawer: %+v", answer)
+	}
+	if !state.monitorShown(id) {
+		t.Fatal("answering the floating popup should leave the monitor drawer open")
+	}
+
+	// A second approval's open-sidebar button switches to the sidebar and reconciles the narrow monitor drawer.
+	second := &aiApproval{
+		request: gate.Request{
+			Tool:         tools.NameTerminalExec,
+			Kind:         tools.Write,
+			Summary:      "touch /tmp/second",
+			SessionLabel: "prod-web",
+			Assessment:   risk.Assessment{Level: risk.Medium},
+		},
+		reply: make(chan aiAnswer, 1),
+	}
+	state.ai.approvals = append(state.ai.approvals, second)
+	if err := view.Resize(760, 701); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Resize(760, 700); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	openPanel, ok := approvalPopupHit(view, hitAIApprovalOpenPanel)
+	if !ok {
+		t.Fatal("missing open-sidebar button over narrow monitor drawer")
+	}
+	approvalRoomClick(t, view, openPanel)
+	if !state.aiPanelVisible() {
+		t.Fatal("clicking open-sidebar over narrow monitor drawer did not open AI sidebar")
+	}
+	if state.monitorShown(id) {
+		t.Fatal("opening the AI sidebar must close the narrow monitor drawer")
+	}
+	state.aiAnswerApproval(false)
+	<-second.reply
+}
+
+func TestAIApprovalPopupWorksInFullscreenDesktop(t *testing.T) {
+	source := &measuredDesktop{followingDesktop: newFollowingDesktop(1280, 720, false), sampled: time.Now(), rtt: 12 * time.Millisecond}
+	desk := newDesktopView(source, false)
+	defer desk.close()
+	desk.fullscreen = true
+	state := fullscreenDesktopState(t, Session{ID: 1, Address: "desktop.example", desk: desk, phase: sshconn.PhaseConnected})
+	state.ai.open = true // even if the sidebar was open before entering fullscreen, fullscreen must still show the popup
+
+	approval := &aiApproval{
+		request: gate.Request{
+			Tool:         tools.NameTerminalExec,
+			Kind:         tools.Write,
+			Summary:      "systemctl restart nginx",
+			SessionLabel: "prod-web",
+			NeedsText:    true,
+			Confirm:      "ALLOW",
+			Assessment:   risk.Assessment{Level: risk.Critical, Reasons: []string{"service restart"}},
+		},
+		reply: make(chan aiAnswer, 1),
+	}
+	state.ai.approvals = append(state.ai.approvals, approval)
+
+	view := openApprovalPopupWindow(t, state, 1100, 720)
+	if state.fullscreenDesktop() == nil {
+		t.Fatal("expected active fullscreen desktop")
+	}
+	if !state.aiApprovalPopupVisible() || state.ai.panel.approvalPopupRect.Width <= 0 {
+		t.Fatalf("floating approval popup did not show in fullscreen desktop: visible=%v rect=%+v",
+			state.aiApprovalPopupVisible(), state.ai.panel.approvalPopupRect)
+	}
+	if _, hasOpenPanel := approvalPopupHit(view, hitAIApprovalOpenPanel); hasOpenPanel {
+		t.Fatal("open-sidebar button should not be offered in fullscreen desktop")
+	}
+
+	// Clicking open-sidebar programmatically in fullscreen must not hide the popup.
+	state.Click(hitAIApprovalOpenPanel)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.aiApprovalPopupVisible() {
+		t.Fatal("fullscreen desktop lost the floating approval popup")
+	}
+
+	// Real confirmation typing and Approve click complete the approval in fullscreen desktop.
+	field, ok := approvalPopupHit(view, hitAIConfirm)
+	if !ok {
+		t.Fatal("missing confirmation field in fullscreen desktop")
+	}
+	approvalRoomClick(t, view, field)
+	if err := view.Type("ALLOW"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	approve, ok := approvalPopupHit(view, hitAIApprove)
+	if !ok || approve.Disabled {
+		t.Fatalf("Approve should be enabled in fullscreen desktop: %+v ok=%v", approve, ok)
+	}
+	approvalRoomClick(t, view, approve)
+	answer := <-approval.reply
+	if !answer.approved || answer.text != "ALLOW" {
+		t.Fatalf("unexpected fullscreen approval answer: %+v", answer)
 	}
 }

@@ -832,7 +832,9 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id == hitAIApprovalSize:
 		panel.approvalLay.expanded = !panel.approvalLay.expanded
 	case id == hitAIApprovalOpenPanel:
-		state.setAIPanelOpen(true)
+		if state.fullscreenDesktop() == nil {
+			state.setAIPanelOpen(true)
+		}
 	case id == hitAIToEnd:
 		state.aiMessagesToEnd()
 	case id.Scope() == hitAIExamples:

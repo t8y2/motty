@@ -13,9 +13,13 @@ const (
 
 // aiApprovalPopupVisible reports whether pending approval questions should
 // appear as a floating bottom-right card instead of inside the assistant
-// sidebar.
+// sidebar. Fullscreen remote desktops do not render the sidebar, so pending
+// approvals always use the floating card there.
 func (state *State) aiApprovalPopupVisible() bool {
-	return !state.aiPanelVisible() && len(state.ai.approvals) > 0
+	if len(state.ai.approvals) == 0 {
+		return false
+	}
+	return !state.aiPanelVisible() || state.fullscreenDesktop() != nil
 }
 
 // declareAIApprovalPopup declares a floating approval card in the bottom-right

@@ -552,7 +552,7 @@ func (state *State) declareAIApprovalTools(approval *aiApproval) {
 			}
 			state.declareIconButtonWithOptions(hitAIApprovalSize, size, hint, false, iconButtonQuiet, 0, gfx.HitOptions{Expanded: layout.expanded}).Size(20, 20)
 		}
-		if !state.aiPanelVisible() {
+		if !state.aiPanelVisible() && state.fullscreenDesktop() == nil {
 			state.declareIconButton(hitAIApprovalOpenPanel, iconBot, m.Title, false, iconButtonQuiet).Size(20, 20)
 		}
 	})
