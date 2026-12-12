@@ -1088,6 +1088,8 @@ type ToolsMessages struct {
 	RemoteUnused                    string
 	RemoteImageInUseRemove          string
 	RemoteVolumeInUseRemove         string
+	RemoteVolumeUsageUnknown        string
+	RemoteVolumeUsageFailedFmt      string
 	RemoteColCreated                string
 	RemoteColSubnet                 string
 	RemoteColDriver                 string
