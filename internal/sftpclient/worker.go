@@ -1125,8 +1125,10 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 	worker.changed()
 }
 
-// Pause holds a transfer back: one that has not started stays where it is, one
-// that is running stops moving data and keeps its files open. A server-run
+// Pause holds a transfer back: one that has not started stays where it is, and
+// one that is running drains in-flight writes, closes its open remote file
+// handles so other transfers can use the shared handle and large-upload
+// budgets, and reopens at the confirmed offset when resumed. A server-run
 // direct copy cannot be paused: the transfer lives on another machine once it
 // starts, so the job offers no pause rather than one that only changes the
 // label while the copy goes on.
@@ -1239,21 +1241,20 @@ func (worker *Worker) stopped(generation, id uint64) bool {
 	return false
 }
 
-// pauseLease temporarily yields shared concurrency budgets while a transfer is
-// paused in holdWhilePausedWithLease and restores them when it resumes.
-type pauseLease struct {
-	yield     func()
-	reacquire func() bool
+// isPaused reports whether transfer id is currently paused.
+func (worker *Worker) isPaused(id uint64) bool {
+	if id == 0 {
+		return false
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	record := worker.transferLocked(id)
+	return record != nil && record.paused
 }
 
 // holdWhilePaused blocks a transfer's copy loop while it is paused. It reports
 // false when the transfer was stopped instead.
 func (worker *Worker) holdWhilePaused(generation, id uint64) bool {
-	return worker.holdWhilePausedWithLease(generation, id, nil)
-}
-
-func (worker *Worker) holdWhilePausedWithLease(generation, id uint64, lease *pauseLease) bool {
-	yielded := false
 	for {
 		worker.mu.Lock()
 		record := worker.transferLocked(id)
@@ -1261,18 +1262,7 @@ func (worker *Worker) holdWhilePausedWithLease(generation, id uint64, lease *pau
 		wait := worker.resume
 		worker.mu.Unlock()
 		if !paused {
-			if yielded && lease != nil {
-				if lease.reacquire != nil && !lease.reacquire() {
-					return false
-				}
-				yielded = false
-				continue
-			}
 			return !worker.stopped(generation, id)
-		}
-		if !yielded && lease != nil && lease.yield != nil {
-			lease.yield()
-			yielded = true
 		}
 		select {
 		case <-wait:
@@ -3184,31 +3174,6 @@ func (l *largeUploadLease) yield() {
 	l.release()
 }
 
-func (b *largeUploadBudget) reacquireSlot(transferID uint64) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.inFlight++
-	b.perTransfer[transferID]++
-	b.mu.Unlock()
-}
-
-func (l *largeUploadLease) reacquireForOpenHandle() bool {
-	if l == nil || l.budget == nil {
-		return true
-	}
-	l.mu.Lock()
-	if l.held {
-		l.mu.Unlock()
-		return true
-	}
-	l.held = true
-	l.mu.Unlock()
-	l.budget.reacquireSlot(l.transferID)
-	return true
-}
-
 func (l *largeUploadLease) reacquire() bool {
 	if l == nil || l.budget == nil {
 		return true
@@ -3252,13 +3217,12 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 				return false, ErrCanceled
 			}
 		}
-		var startLease *pauseLease
-		if largeLease != nil {
-			startLease = &pauseLease{yield: largeLease.yield, reacquire: largeLease.reacquire}
-		}
-		if next.id != 0 && !worker.holdWhilePausedWithLease(generation, next.id, startLease) {
-			largeLease.release()
-			return false, ErrCanceled
+		if next.id != 0 && worker.isPaused(next.id) {
+			largeLease.yield()
+			if !worker.holdWhilePaused(generation, next.id) || (largeLease != nil && !largeLease.reacquire()) {
+				largeLease.release()
+				return false, ErrCanceled
+			}
 		}
 		opts := uploadStreamOptions{
 			stop:       stop,
@@ -3610,7 +3574,11 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	if err != nil {
 		return 0, 0, nameFailedRequest("open", err)
 	}
-	defer func() { releaseHandle(false) }()
+	defer func() {
+		if releaseHandle != nil {
+			releaseHandle(false)
+		}
+	}()
 	closed := false
 	// A partial file is only worth keeping for a resume. One the user gave up
 	// on, and that they did not ask to continue, is removed; one a failure or a
@@ -3626,7 +3594,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			err = ErrCanceled
 			return
 		}
-		if closed || errors.Is(err, ErrUploadFinalizeTimeout) {
+		if destination == nil || closed || errors.Is(err, ErrUploadFinalizeTimeout) {
 			if discard {
 				worker.removeRemotePartial(client, generation, partial)
 			}
@@ -3634,7 +3602,9 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 		cleanup := func() error {
 			closeErr := destination.Close()
-			releaseHandle(closeErr == nil)
+			if releaseHandle != nil {
+				releaseHandle(closeErr == nil)
+			}
 			if discard {
 				worker.removeRemotePartial(client, generation, partial)
 			}
@@ -3693,29 +3663,89 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 	}
 	sink.addResumed(resumed)
-	var lease *pauseLease
-	if opts.largeLease != nil {
-		lease = &pauseLease{
-			yield:     opts.largeLease.yield,
-			reacquire: opts.largeLease.reacquireForOpenHandle,
+	sourceSeek, canReopen := source.(io.Seeker)
+	stopOnPause := transferID != 0 && canReopen
+	offset := resumed
+	for {
+		var newBytes int64
+		newBytes, err = worker.uploadCopyToPausable(destination, source, generation, transferID, offset, sink, stopOnPause)
+		offset += newBytes
+		written = offset
+		if err == nil {
+			break
 		}
-	}
-	newBytes, err := worker.uploadCopyToWithLease(destination, source, generation, transferID, resumed, sink, lease)
-	written = resumed + newBytes
-	if err != nil {
-		err = nameFailedRequest("write", err)
-		if errors.Is(err, errUploadAbandoned) {
+		if !errors.Is(err, errTransferPaused) {
+			err = nameFailedRequest("write", err)
+			if errors.Is(err, errUploadAbandoned) {
+				return written, resumed, err
+			}
+			if policy != ExistingResume && worker.canceledByUser(transferID) {
+				discard = true
+			} else {
+				// Writes after the one that failed may have landed, leaving
+				// zero-filled gaps that the next resume could not verify. Keep only
+				// the bytes that are known to be there.
+				_ = destination.Truncate(written)
+			}
 			return written, resumed, err
 		}
-		if policy != ExistingResume && worker.canceledByUser(transferID) {
-			discard = true
-		} else {
-			// Writes after the one that failed may have landed, leaving
-			// zero-filled gaps that the next resume could not verify. Keep only
-			// the bytes that are known to be there.
-			_ = destination.Truncate(written)
+		// Pause: trim any unconfirmed writes past offset, close the remote
+		// handle, and release both handleBudget and largeUploadBudget slots so
+		// other transfers can make progress without exceeding server limits.
+		if truncErr := destination.Truncate(offset); truncErr != nil {
+			return written, resumed, nameFailedRequest("truncate", truncErr)
 		}
-		return written, resumed, err
+		closeErr := destination.Close()
+		destination = nil
+		closed = true
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		if closeErr != nil {
+			return written, resumed, nameFailedRequest("close", closeErr)
+		}
+		opts.largeLease.yield()
+
+		if !worker.holdWhilePaused(generation, transferID) {
+			if policy != ExistingResume && worker.canceledByUser(transferID) {
+				discard = true
+			}
+			return written, resumed, ErrCanceled
+		}
+		if opts.largeLease != nil && !opts.largeLease.reacquire() {
+			if policy != ExistingResume && worker.canceledByUser(transferID) {
+				discard = true
+			}
+			return written, resumed, ErrCanceled
+		}
+		reopenInfo, reopenExists, statErr := remoteLstat(client, partial)
+		if statErr != nil {
+			return written, resumed, statErr
+		}
+		if !reopenExists || reopenInfo.IsDir() || reopenInfo.Mode()&os.ModeSymlink != 0 || reopenInfo.Size() < offset {
+			return written, resumed, fmt.Errorf("%w: %s", ErrResumeMismatch, partial)
+		}
+		destination, releaseHandle, err = worker.openRemoteTransferFile(client, partial, os.O_WRONLY|os.O_CREATE, opts.stop, generation, transferID, opts.onBackoff)
+		if err != nil {
+			return written, resumed, nameFailedRequest("open", err)
+		}
+		closed = false
+		if reopenInfo.Size() > offset {
+			if truncErr := destination.Truncate(offset); truncErr != nil {
+				return written, resumed, nameFailedRequest("truncate", truncErr)
+			}
+		}
+		if pos, seekErr := sourceSeek.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr == nil {
+				seekErr = fmt.Errorf("sftp: failed to seek source to %d", offset)
+			}
+			return written, resumed, seekErr
+		}
+		if pos, seekErr := destination.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr == nil {
+				seekErr = fmt.Errorf("sftp: failed to seek partial to %d", offset)
+			}
+			return written, resumed, seekErr
+		}
 	}
 	var finalizeTimer *time.Timer
 	defer func() {
@@ -4580,9 +4610,15 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		return 0, 0, err
 	}
 	defer func() {
-		closeErr := source.Close()
-		releaseHandle(closeErr == nil)
-		err = errors.Join(err, closeErr)
+		if source != nil {
+			closeErr := source.Close()
+			if releaseHandle != nil {
+				releaseHandle(closeErr == nil)
+			}
+			err = errors.Join(err, closeErr)
+		} else if releaseHandle != nil {
+			releaseHandle(false)
+		}
 	}()
 	flags := os.O_RDWR | os.O_CREATE
 	destination, err := os.OpenFile(partial, flags, 0o600)
@@ -4612,10 +4648,48 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		}
 	}
 	worker.setProgress(transferID, filesDone, bytesBefore+resumed, resumed)
-	newBytes, err := worker.downloadCopy(destination, source, generation, transferID, filesDone, bytesBefore, resumed)
-	written = resumed + newBytes
-	if err != nil {
-		return written, resumed, err
+	sink := newFileSink(worker, transferID, filesDone, bytesBefore)
+	sink.addResumed(resumed)
+	offset := resumed
+	for {
+		var newBytes int64
+		newBytes, err = worker.downloadCopyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		offset += newBytes
+		written = offset
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errTransferPaused) {
+			return written, resumed, err
+		}
+		// Pause: close the remote handle to release real handleBudget capacity,
+		// then reopen and seek to the confirmed local offset on resume.
+		closeErr := source.Close()
+		source = nil
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		if closeErr != nil {
+			return written, resumed, closeErr
+		}
+		if !worker.holdWhilePaused(generation, transferID) {
+			return written, resumed, ErrCanceled
+		}
+		source, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
+		if err != nil {
+			return written, resumed, err
+		}
+		if pos, seekErr := source.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr == nil {
+				seekErr = fmt.Errorf("sftp: failed to seek remote file to %d", offset)
+			}
+			return written, resumed, seekErr
+		}
+		if pos, seekErr := destination.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr == nil {
+				seekErr = fmt.Errorf("sftp: failed to seek local partial to %d", offset)
+			}
+			return written, resumed, seekErr
+		}
 	}
 	if err := destination.Sync(); err != nil {
 		return written, resumed, err
@@ -4673,6 +4747,11 @@ const posixRenameExtension = "posix-rename@openssh.com"
 // writes still in flight: the file handle cannot be used or closed safely.
 var errUploadAbandoned = errors.New("sftp: upload left with requests in flight")
 
+// errTransferPaused is an internal sentinel returned by pausable copy loops so
+// the caller can drain in-flight requests, close the remote file handle to
+// release real handleBudget capacity, and reopen at the confirmed offset on resume.
+var errTransferPaused = errors.New("sftp: transfer paused")
+
 var uploadChunkPool = sync.Pool{New: func() any { return new([uploadChunkSize]byte) }}
 
 // uploadChunk travels from the reader to a writer as a request and back as its
@@ -4696,7 +4775,7 @@ type uploadPipeline struct {
 	generation  uint64
 	transferID  uint64
 	resumed     int64
-	lease       *pauseLease
+	stopOnPause bool
 
 	tasks chan uploadChunk
 	acks  chan uploadChunk
@@ -4760,7 +4839,17 @@ func (pipeline *uploadPipeline) read() {
 		}
 		worker := pipeline.worker
 		if pipeline.transferID != 0 {
-			if !worker.holdWhilePausedWithLease(pipeline.generation, pipeline.transferID, pipeline.lease) {
+			if pipeline.stopOnPause {
+				if worker.stopped(pipeline.generation, pipeline.transferID) {
+					pipeline.readErr = ErrCanceled
+					pipeline.halt()
+					return
+				}
+				if worker.isPaused(pipeline.transferID) {
+					pipeline.readErr = errTransferPaused
+					return
+				}
+			} else if !worker.holdWhilePaused(pipeline.generation, pipeline.transferID) {
 				pipeline.readErr = ErrCanceled
 				pipeline.halt()
 				return
@@ -4941,16 +5030,16 @@ func (pipeline *uploadPipeline) run(sink progressSink) (int64, error) {
 func (worker *Worker) uploadPipelined(destination io.WriterAt, source io.Reader, generation, transferID uint64, filesDone int, bytesBefore, resumed int64) (int64, error) {
 	sink := newFileSink(worker, transferID, filesDone, bytesBefore)
 	sink.addResumed(resumed)
-	return worker.uploadPipelinedTo(destination, source, generation, transferID, resumed, sink, nil)
+	return worker.uploadPipelinedTo(destination, source, generation, transferID, resumed, sink, false)
 }
 
 // uploadPipelinedTo is uploadPipelined for a copy whose progress another file
 // may be reporting at the same time: the sink counts the bytes this file moves
 // as increments, so several files can share one transfer's counters.
-func (worker *Worker) uploadPipelinedTo(destination io.WriterAt, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
+func (worker *Worker) uploadPipelinedTo(destination io.WriterAt, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, stopOnPause bool) (int64, error) {
 	pipeline := &uploadPipeline{
 		worker: worker, destination: destination, source: source,
-		generation: generation, transferID: transferID, resumed: resumed, lease: lease,
+		generation: generation, transferID: transferID, resumed: resumed, stopOnPause: stopOnPause,
 		tasks:      make(chan uploadChunk, uploadWindow),
 		acks:       make(chan uploadChunk, uploadWindow),
 		free:       make(chan *[uploadChunkSize]byte, uploadWindow),
@@ -4970,13 +5059,13 @@ type concurrentReaderFrom interface {
 }
 
 type orderedUploadReader struct {
-	worker     *Worker
-	source     io.Reader
-	generation uint64
-	transferID uint64
-	sink       progressSink
-	lease      *pauseLease
-	stop       <-chan struct{}
+	worker      *Worker
+	source      io.Reader
+	generation  uint64
+	transferID  uint64
+	sink        progressSink
+	stopOnPause bool
+	stop        <-chan struct{}
 
 	readMu     sync.Mutex
 	readBytes  int64
@@ -4986,7 +5075,14 @@ type orderedUploadReader struct {
 
 func (r *orderedUploadReader) Read(p []byte) (int, error) {
 	if r.transferID != 0 {
-		if !r.worker.holdWhilePausedWithLease(r.generation, r.transferID, r.lease) {
+		if r.stopOnPause {
+			if r.worker.stopped(r.generation, r.transferID) {
+				return 0, ErrCanceled
+			}
+			if r.worker.isPaused(r.transferID) {
+				return 0, errTransferPaused
+			}
+		} else if !r.worker.holdWhilePaused(r.generation, r.transferID) {
 			return 0, ErrCanceled
 		}
 	} else if r.worker.canceled(r.generation) {
@@ -5022,19 +5118,19 @@ var smallUploadProbePool = sync.Pool{New: func() any { return new([uploadChunkSi
 // that fit in a single SFTP packet (<= 32 KiB) write directly without spinning
 // up ReadFromWithConcurrency's 64 worker goroutines, and empty files skip the
 // write round trip altogether.
-func (worker *Worker) uploadOrderedTo(destination concurrentReaderFrom, seeker io.Seeker, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
+func (worker *Worker) uploadOrderedTo(destination concurrentReaderFrom, seeker io.Seeker, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, stopOnPause bool) (int64, error) {
 	stop := make(chan struct{})
 	var stopOnce sync.Once
 	halt := func() { stopOnce.Do(func() { close(stop) }) }
 	reader := &orderedUploadReader{
-		worker:     worker,
-		source:     source,
-		generation: generation,
-		transferID: transferID,
-		sink:       sink,
-		lease:      lease,
-		stop:       stop,
-		lastNotify: worker.clock(),
+		worker:      worker,
+		source:      source,
+		generation:  generation,
+		transferID:  transferID,
+		sink:        sink,
+		stopOnPause: stopOnPause,
+		stop:        stop,
+		lastNotify:  worker.clock(),
 	}
 	type result struct {
 		read int64
@@ -5149,18 +5245,18 @@ func (worker *Worker) uploadCopy(destination io.Writer, source io.Reader, genera
 }
 
 func (worker *Worker) uploadCopyTo(destination io.Writer, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink) (int64, error) {
-	return worker.uploadCopyToWithLease(destination, source, generation, transferID, resumed, sink, nil)
+	return worker.uploadCopyToPausable(destination, source, generation, transferID, resumed, sink, false)
 }
 
-func (worker *Worker) uploadCopyToWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, lease *pauseLease) (int64, error) {
+func (worker *Worker) uploadCopyToPausable(destination io.Writer, source io.Reader, generation, transferID uint64, resumed int64, sink progressSink, stopOnPause bool) (int64, error) {
 	if ordered, ok := destination.(concurrentReaderFrom); ok {
 		seeker, _ := destination.(io.Seeker)
-		return worker.uploadOrderedTo(ordered, seeker, source, generation, transferID, resumed, sink, lease)
+		return worker.uploadOrderedTo(ordered, seeker, source, generation, transferID, resumed, sink, stopOnPause)
 	}
 	if writerAt, ok := destination.(io.WriterAt); ok {
-		return worker.uploadPipelinedTo(writerAt, source, generation, transferID, resumed, sink, lease)
+		return worker.uploadPipelinedTo(writerAt, source, generation, transferID, resumed, sink, stopOnPause)
 	}
-	return worker.copyToWithLease(destination, source, generation, transferID, sink, lease)
+	return worker.copyToPausable(destination, source, generation, transferID, sink, stopOnPause)
 }
 
 // downloadCopy keeps pipelined reads when the source supports WriteTo. Fallback
@@ -5173,19 +5269,23 @@ func (worker *Worker) downloadCopy(destination io.Writer, source io.Reader, gene
 }
 
 func (worker *Worker) downloadCopyTo(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink) (int64, error) {
+	return worker.downloadCopyToPausable(destination, source, generation, transferID, sink, false)
+}
+
+func (worker *Worker) downloadCopyToPausable(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink, stopOnPause bool) (int64, error) {
 	writerTo, ok := source.(io.WriterTo)
 	if !ok {
-		return worker.copyTo(destination, source, generation, transferID, sink)
+		return worker.copyToPausable(destination, source, generation, transferID, sink, stopOnPause)
 	}
 	progress := &copyProgress{
-		worker: worker, destination: destination, generation: generation, transferID: transferID, sink: sink,
+		worker: worker, destination: destination, generation: generation, transferID: transferID, sink: sink, stopOnPause: stopOnPause,
 	}
 	_, err := writerTo.WriteTo(progress)
-	if err != nil && !progress.started {
+	if err != nil && !progress.started && !errors.Is(err, errTransferPaused) {
 		// A server that refuses a stat on an open file still reads fine one
 		// request at a time; WriteTo gave up before moving any byte, so the
 		// source is still where it started.
-		return worker.copyTo(destination, source, generation, transferID, sink)
+		return worker.copyToPausable(destination, source, generation, transferID, sink, stopOnPause)
 	}
 	return progress.written, err
 }
@@ -5244,13 +5344,21 @@ type copyProgress struct {
 	generation  uint64
 	transferID  uint64
 	sink        progressSink
+	stopOnPause bool
 	written     int64
 	started     bool
 }
 
 func (progress *copyProgress) Write(chunk []byte) (int, error) {
 	if progress.transferID != 0 {
-		if !progress.worker.holdWhilePaused(progress.generation, progress.transferID) {
+		if progress.stopOnPause {
+			if progress.worker.stopped(progress.generation, progress.transferID) {
+				return 0, ErrCanceled
+			}
+			if progress.worker.isPaused(progress.transferID) {
+				return 0, errTransferPaused
+			}
+		} else if !progress.worker.holdWhilePaused(progress.generation, progress.transferID) {
 			return 0, ErrCanceled
 		}
 	} else if progress.worker.canceled(progress.generation) {
@@ -5275,17 +5383,24 @@ func (worker *Worker) copy(destination io.Writer, source io.Reader, generation, 
 }
 
 func (worker *Worker) copyTo(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink) (int64, error) {
-	return worker.copyToWithLease(destination, source, generation, transferID, sink, nil)
+	return worker.copyToPausable(destination, source, generation, transferID, sink, false)
 }
 
-func (worker *Worker) copyToWithLease(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink, lease *pauseLease) (int64, error) {
+func (worker *Worker) copyToPausable(destination io.Writer, source io.Reader, generation, transferID uint64, sink progressSink, stopOnPause bool) (int64, error) {
 	pair := bufferPool.Get().(*[2][32 * 1024]byte)
 	defer bufferPool.Put(pair)
 	buffer := pair[0][:]
 	var written int64
 	for {
 		if transferID != 0 {
-			if !worker.holdWhilePausedWithLease(generation, transferID, lease) {
+			if stopOnPause {
+				if worker.stopped(generation, transferID) {
+					return written, ErrCanceled
+				}
+				if worker.isPaused(transferID) {
+					return written, errTransferPaused
+				}
+			} else if !worker.holdWhilePaused(generation, transferID) {
 				return written, ErrCanceled
 			}
 		} else if worker.canceled(generation) {

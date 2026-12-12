@@ -290,37 +290,41 @@ func TestSmallHandleLimitPauseResumeNeverExceedsServerCap(t *testing.T) {
 		return open == handleCap
 	})
 
-	// Pause A while its 4 remote handles remain open, then start B.
-	// Open handles must stay charged in handleBudget so B does not issue a 5th
-	// Open and get rejected by the server.
+	// Pause A: it must close its remote handles and release real handleBudget
+	// capacity so transfer B can run and complete WHILE A remains paused,
+	// without ever exceeding the server's 4-handle cap.
 	if !worker.Pause(idA) {
 		t.Fatal("pause(A) failed")
 	}
+	waitFor(t, "paused transfer A closes its remote handles", func() bool {
+		open, _, _ := capped.stats()
+		return open == 0
+	})
+
+	capped.delay.Store(0)
 	idB, ok := worker.QueueUpload(dirB, "cap-b", true, ExistingReplace)
 	if !ok {
 		t.Fatal("queue cap-b failed")
 	}
-	waitFor(t, "transfer B running", func() bool {
-		return snapshotOf(worker, idB).State == TransferRunning
-	})
-	time.Sleep(60 * time.Millisecond)
-
+	resB := waitResult(t, worker)
+	if resB.TransferID != idB || resB.Err != nil {
+		t.Fatalf("transfer B did not complete while A remained paused: %+v", resB)
+	}
+	if state := snapshotOf(worker, idA).State; state != TransferPaused {
+		t.Fatalf("transfer A state = %v, want TransferPaused", state)
+	}
 	if _, maxOpen, rejections := capped.stats(); maxOpen > handleCap || rejections != 0 {
-		t.Fatalf("while A paused: maxOpen=%d (cap %d), rejections=%d", maxOpen, handleCap, rejections)
+		t.Fatalf("while A paused and B completed: maxOpen=%d (cap %d), rejections=%d", maxOpen, handleCap, rejections)
 	}
 
-	// Resume A; both A and B must complete cleanly without ever exceeding cap.
-	capped.delay.Store(0)
+	// Resume A; it must reopen its partial files at the confirmed offsets and
+	// complete cleanly without ever exceeding the server's handle cap.
 	if !worker.Resume(idA) {
 		t.Fatal("resume(A) failed")
 	}
-	completed := map[uint64]bool{}
-	for len(completed) < 2 {
-		res := waitResult(t, worker)
-		if res.Err != nil {
-			t.Fatalf("transfer %d failed: %v", res.TransferID, res.Err)
-		}
-		completed[res.TransferID] = true
+	resA := waitResult(t, worker)
+	if resA.TransferID != idA || resA.Err != nil {
+		t.Fatalf("resumed transfer A failed: %+v", resA)
 	}
 
 	open, maxOpen, rejections := capped.stats()
@@ -385,40 +389,32 @@ func TestSmallHandleLimitPauseAndCancelReleasesHandlesForWaitingTransfer(t *test
 	if !worker.Pause(idA) {
 		t.Fatal("pause(A) failed")
 	}
+	waitFor(t, "paused transfer A closes its remote handles", func() bool {
+		open, _, _ := capped.stats()
+		return open == 0
+	})
+
+	// Start B while A stays paused; B must complete without exceeding cap.
+	capped.delay.Store(0)
 	idB, ok := worker.QueueUpload(dirB, "cancel-b", true, ExistingReplace)
 	if !ok {
 		t.Fatal("queue cancel-b failed")
 	}
-	waitFor(t, "transfer B running", func() bool {
-		return snapshotOf(worker, idB).State == TransferRunning
-	})
-	time.Sleep(60 * time.Millisecond)
-
-	if _, maxOpen, rejections := capped.stats(); maxOpen > handleCap || rejections != 0 {
-		t.Fatalf("while A paused: maxOpen=%d (cap %d), rejections=%d", maxOpen, handleCap, rejections)
+	resB := waitResult(t, worker)
+	if resB.TransferID != idB || resB.Err != nil {
+		t.Fatalf("transfer B failed while A paused: %+v", resB)
 	}
 
-	// Cancel paused transfer A: its open handles close and release real budget
-	// capacity so transfer B completes cleanly.
-	capped.delay.Store(0)
+	// Cancel paused transfer A: it settles as ErrCanceled and cleans up partials.
 	if !worker.CancelTransfer(idA) {
 		t.Fatal("cancel(A) failed")
 	}
-	var gotA, gotB bool
-	for !gotA || !gotB {
-		res := waitResult(t, worker)
-		switch res.TransferID {
-		case idA:
-			if !errors.Is(res.Err, ErrCanceled) {
-				t.Fatalf("canceled transfer A result = %+v, want ErrCanceled", res)
-			}
-			gotA = true
-		case idB:
-			if res.Err != nil {
-				t.Fatalf("transfer B failed after A canceled: %v", res.Err)
-			}
-			gotB = true
-		}
+	resA := waitResult(t, worker)
+	if resA.TransferID != idA || !errors.Is(resA.Err, ErrCanceled) {
+		t.Fatalf("canceled transfer A result = %+v, want ErrCanceled", resA)
+	}
+	if partials, err := filepath.Glob(filepath.Join(root, "cancel-a", ".motty.*.part")); err != nil || len(partials) != 0 {
+		t.Fatalf("paused+canceled transfer A leaked partial files: %v (err=%v)", partials, err)
 	}
 
 	open, maxOpen, rejections := capped.stats()
