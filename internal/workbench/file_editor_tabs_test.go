@@ -1,0 +1,329 @@
+//go:build darwin || windows || linux
+
+package workbench
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
+	"motty/internal/filecontent"
+)
+
+func openMainDocumentTabWindow(t *testing.T, state *State, width, height int) *headless.Session {
+	t.Helper()
+	var nativeInput app.TextInput
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Width: width, Height: height, Tree: Tree(),
+		Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer,
+		OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll,
+		TextInput: func(context app.TextInputContext) *app.TextInput {
+			if input := state.DocumentTabInput(context); input != nil {
+				return input
+			}
+			if input := state.SFTPTabInput(context); input != nil {
+				return input
+			}
+			if input := state.AIPanelInput(context); input != nil {
+				return input
+			}
+			editor := state.EditorFor(context.ID)
+			if editor == nil {
+				return nil
+			}
+			nativeInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
+			return &nativeInput
+		},
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { view.Close() })
+	if err := view.Resize(width, height); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func findHitInView(view *headless.Session, id gfx.ID) (gfx.Hit, bool) {
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == id {
+			return hit, true
+		}
+	}
+	return gfx.Hit{}, false
+}
+
+func addPopupDocument(t *testing.T, state *State, key, name, location, source string) *fileDocument {
+	t.Helper()
+	d := &fileDocument{
+		owner:    state,
+		cacheKey: key,
+		name:     name,
+		location: location,
+		source:   "local",
+		local:    true,
+	}
+	decoded, err := filecontent.Decode([]byte(source), "", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.setText(decoded, nil)
+	if state.fileWindows.documents == nil {
+		state.fileWindows.documents = make(map[string]*fileDocument)
+	}
+	state.fileWindows.documents[key] = d
+	state.fileWindows.pending = key
+	if err := state.fileWindows.present(d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func withDocumentTestHost(t *testing.T, run func(state *State)) {
+	t.Helper()
+	host := &documentTestHost{}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() {
+		host.Quit()
+		app.UseApplicationRunner(nil)
+	})
+	if err := app.RunApplication(func(application *app.Application) error {
+		options := freshOptions(t)
+		options.OpenContentWindow = application.OpenContentWindow
+		state := New(options)
+		defer state.Close()
+		run(state)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMoveActiveDocumentToMainTabMovesOnlyActiveAndPreservesState(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+
+		docA := addPopupDocument(t, state, "doc-a", "a.go", "/work/a.go", "package main\n")
+		docB := addPopupDocument(t, state, "doc-b", "b.yaml", "/work/b.yaml", "host: localhost\n")
+		state.fileWindows.activate(docA.cacheKey)
+
+		// Make unsaved edits and selection on docA before moving it to a main-window tab.
+		docA.editor.MoveTo(docA.editor.RuneCount(), false)
+		docA.editor.Insert("func main() {}\n")
+		docA.editor.SetSelection(text.Range{Start: 8, End: 12})
+		wantText := docA.editor.String()
+		wantSel := docA.editor.Selection()
+
+		// Paint the shared popup window and verify the top-right move-to-tab button exists.
+		var canvas gfx.Canvas
+		state.fileWindows.paint(&canvas, gfx.Size{Width: 900, Height: 620})
+		var moveHit gfx.Hit
+		for _, hit := range canvas.Hits() {
+			if hit.ID == hitDocumentMoveToTab {
+				moveHit = hit
+				break
+			}
+		}
+		if moveHit.Bounds.Width <= 0 {
+			t.Fatal("missing top-right move-to-tab button in file editor popup")
+		}
+		if moveHit.Bounds.X < 800 || moveHit.Bounds.Y > 120 {
+			t.Fatalf("move-to-tab button %+v is not in the top-right corner", moveHit.Bounds)
+		}
+
+		// Click move-to-tab on docA: only docA moves; docB stays in the popup window.
+		docA.click(hitDocumentMoveToTab)
+		if !docA.inMainTab || docA.closed {
+			t.Fatalf("docA did not move to main tab: inMainTab=%v closed=%v", docA.inMainTab, docA.closed)
+		}
+		if docB.inMainTab || docB.closed {
+			t.Fatalf("docB should remain in popup: inMainTab=%v closed=%v", docB.inMainTab, docB.closed)
+		}
+		if state.activeSection != sectionDocument || state.activeDocumentTabWindow() != docA {
+			t.Fatalf("main window did not activate docA tab: section=%d active=%v", state.activeSection, state.activeDocumentTabWindow())
+		}
+		if len(state.fileWindows.order) != 1 || state.fileWindows.activeDocument() != docB {
+			t.Fatalf("popup should still hold docB active: order=%v active=%v", state.fileWindows.order, state.fileWindows.activeDocument())
+		}
+		if state.fileWindows.window == nil {
+			t.Fatal("popup window should stay open while docB remains in it")
+		}
+		if docA.editor.String() != wantText || docA.editor.Selection() != wantSel || !docA.editor.CanUndo() || !docA.dirty() {
+			t.Fatalf("moving docA lost buffer/selection/undo/dirty state")
+		}
+		if got := state.documentTabTitle(docA); got != "* a.go" {
+			t.Fatalf("dirty tab title = %q, want %q", got, "* a.go")
+		}
+
+		// Closing the standalone popup window disposes docB but must NOT dispose docked docA.
+		state.fileWindows.window.Close()
+		if !docB.closed {
+			t.Fatal("closing popup window did not close remaining popup docB")
+		}
+		if docA.closed || !docA.inMainTab || state.fileWindows.documents[docA.cacheKey] != docA {
+			t.Fatal("closing popup window disturbed docked main-window docA")
+		}
+	})
+}
+
+func TestDocumentTabEditsPopOutAndRestoresStandaloneWindow(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+
+		doc := addPopupDocument(t, state, "doc-main", "main.go", "/work/main.go", "package main\n")
+		state.moveDocumentToTab(doc)
+		if state.fileWindows.window != nil {
+			t.Fatal("popup window should close after moving its last document to a main tab")
+		}
+
+		view := openMainDocumentTabWindow(t, state, 1000, 720)
+		// Verify the main-window tab exists and the top-right pop-out button is visible.
+		if _, ok := findHitInView(view, documentTabID(doc.tabID)); !ok {
+			t.Fatal("missing document tab in main window tab bar")
+		}
+		popOut, ok := findHitInView(view, hitDocumentPopOut)
+		if !ok {
+			t.Fatal("missing top-right pop-out button in docked document tab")
+		}
+		if popOut.Bounds.X < 900 || popOut.Bounds.Y > 120 {
+			t.Fatalf("pop-out button %+v is not in the top-right corner", popOut.Bounds)
+		}
+
+		// Click inside the editor and type: edits should land directly in doc.editor.
+		editorHit, ok := findHitInView(view, hitDocumentInput)
+		if !ok {
+			t.Fatal("missing code editor hit inside docked document tab")
+		}
+		if err := view.Click(editorHit.Bounds.X+30, editorHit.Bounds.Y+16); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Type("// edited in tab\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(doc.editor.String(), "// edited in tab") {
+			t.Fatalf("typing inside main-window document tab did not edit document: %q", doc.editor.String())
+		}
+		editedText := doc.editor.String()
+
+		// Click pop-out: document returns to standalone popup window with all edits intact.
+		if err := view.Click(popOut.Bounds.X+popOut.Bounds.Width/2, popOut.Bounds.Y+popOut.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if doc.inMainTab || len(state.documentTabs) != 0 {
+			t.Fatalf("document did not detach from main window tabs: inMainTab=%v tabs=%d", doc.inMainTab, len(state.documentTabs))
+		}
+		if state.activeSection == sectionDocument {
+			t.Fatal("main window stayed on sectionDocument after popping out last document tab")
+		}
+		if state.fileWindows.window == nil || state.fileWindows.activeDocument() != doc {
+			t.Fatalf("pop-out did not present doc in standalone window: window=%v active=%v", state.fileWindows.window, state.fileWindows.activeDocument())
+		}
+		if doc.editor.String() != editedText || !doc.editor.CanUndo() {
+			t.Fatal("popping out lost edits or undo history")
+		}
+	})
+}
+
+func TestNoteDocumentMovesBetweenPopupAndMainTab(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+
+		state.notes.list = append(state.notes.list, savedNote{
+			ID:    "note-1",
+			Title: "Runbook",
+			Body:  "# Steps\n1. Check logs\n",
+		})
+		state.openNoteWindow("note-1")
+		doc := state.fileWindows.documents["note:note-1"]
+		if doc == nil || doc.note == nil {
+			t.Fatal("note window did not open")
+		}
+
+		// Verify move-to-tab button appears in the note popup window.
+		var canvas gfx.Canvas
+		state.fileWindows.paint(&canvas, gfx.Size{Width: 900, Height: 620})
+		foundMove := false
+		for _, hit := range canvas.Hits() {
+			if hit.ID == hitDocumentMoveToTab {
+				foundMove = true
+				break
+			}
+		}
+		if !foundMove {
+			t.Fatal("missing move-to-tab button in note popup window")
+		}
+
+		// Move note to main-window tab.
+		doc.click(hitDocumentMoveToTab)
+		if !doc.inMainTab || state.activeDocumentTabWindow() != doc {
+			t.Fatalf("note did not move to main-window tab: inMainTab=%v active=%v", doc.inMainTab, state.activeDocumentTabWindow())
+		}
+
+		// Re-opening the same note activates the docked tab instead of opening a duplicate.
+		state.setActiveSection(sectionHosts)
+		state.openNoteWindow("note-1")
+		if state.activeSection != sectionDocument || state.activeDocumentTabWindow() != doc {
+			t.Fatal("re-opening a docked note did not activate its main-window tab")
+		}
+
+		view := openMainDocumentTabWindow(t, state, 1000, 720)
+		popOut, ok := findHitInView(view, hitDocumentPopOut)
+		if !ok {
+			t.Fatal("missing top-right pop-out button in docked note tab")
+		}
+
+		// Pop the note back out into a standalone window.
+		if err := view.Click(popOut.Bounds.X+popOut.Bounds.Width/2, popOut.Bounds.Y+popOut.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if doc.inMainTab || state.fileWindows.activeDocument() != doc {
+			t.Fatalf("note did not pop back out cleanly: inMainTab=%v active=%v", doc.inMainTab, state.fileWindows.activeDocument())
+		}
+	})
+}
+
+func TestDocumentTabDirtyCloseConfirmAndVerticalTabs(t *testing.T) {
+	withDocumentTestHost(t, func(state *State) {
+
+		doc := addPopupDocument(t, state, "doc-dirty", "config.yaml", "/etc/config.yaml", "port: 80\n")
+		doc.editor.Insert("host: 0.0.0.0\n")
+		state.moveDocumentToTab(doc)
+
+		// Vertical tab mode shows the document title in the window bar and counts it in top tabs.
+		state.tabOrientation = tabsVertical
+		if got := state.windowBarTitle(); got != "* config.yaml" {
+			t.Fatalf("vertical tab windowBarTitle = %q, want %q", got, "* config.yaml")
+		}
+		if state.fileTabCount() < 1 {
+			t.Fatalf("fileTabCount = %d, want >= 1", state.fileTabCount())
+		}
+
+		// ConfirmDocumentClose must intercept exit when a docked document tab is dirty.
+		allowed := false
+		if !state.ConfirmDocumentClose(func() { allowed = true }) {
+			t.Fatal("ConfirmDocumentClose ignored dirty docked document tab")
+		}
+		if doc.confirm != "close" || allowed {
+			t.Fatalf("expected close confirmation on dirty docked tab: confirm=%q allowed=%v", doc.confirm, allowed)
+		}
+
+		// Discarding closes and disposes the tab cleanly and allows exit to proceed.
+		doc.click(hitDocumentDiscard)
+		if !doc.closed || len(state.documentTabs) != 0 || !allowed {
+			t.Fatalf("discarding dirty docked tab did not clean up: closed=%v tabs=%d allowed=%v", doc.closed, len(state.documentTabs), allowed)
+		}
+	})
+}

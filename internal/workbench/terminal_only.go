@@ -106,7 +106,7 @@ func (state *State) closeTerminalOnlyPanels() {
 // already has, and a development build's own page.
 func (state *State) sectionInTerminalOnly(section uint8) bool {
 	switch section {
-	case sectionTerminal, sectionSettings, sectionSFTP, sectionDebug:
+	case sectionTerminal, sectionSettings, sectionSFTP, sectionDocument, sectionDebug:
 		return true
 	}
 	return false
@@ -132,7 +132,7 @@ func (state *State) terminalOnlySection(section uint8) uint8 {
 // in which a full window shows its hosts page.
 func (state *State) terminalOnlyEmpty() bool {
 	return state.terminalOnly && !state.sectionInTerminalOnly(state.activeSection) &&
-		state.deck.ActiveWorkspace() == 0 && state.activeSFTPWindow() == nil
+		state.deck.ActiveWorkspace() == 0 && !state.hasHostedTab()
 }
 
 // openTerminalOnlyHome opens a local terminal in a terminal-only window that

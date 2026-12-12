@@ -15,5 +15,6 @@ type FileWindowMessages struct {
 	SaveConfirmTitle, SaveConfirmDescription, SaveDirect                       string
 	SaveConfirmFinalTitle, SaveConfirmFinalDescription                         string
 	CloseTabFmt, TabsScrollbar                                                 string
+	MoveToTab, PopOutWindow                                                    string
 	ViewMode, Source, Split, Preview, MarkdownPreview, ScrollMarkdown          string
 }

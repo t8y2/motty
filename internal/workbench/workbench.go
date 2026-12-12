@@ -483,6 +483,8 @@ const (
 	// sectionWorkspaces is the saved-workspace library. It follows the existing
 	// section values so adding it does not renumber them.
 	sectionWorkspaces
+	// sectionDocument is a file or note editor hosted as a tab in the main window.
+	sectionDocument
 )
 
 // State owns the complete interactive state of the window.
@@ -517,8 +519,12 @@ type State struct {
 	sftpWindows map[uint32]*sftpWindow
 	// sftpTabs are the file managers hosted in the main window, in tab order.
 	// They are runtime-only and never enter the persisted workspace deck.
-	sftpTabs      []*sftpWindow
-	activeSFTPTab uint32
+	sftpTabs          []*sftpWindow
+	activeSFTPTab     uint32
+	documentTabs      []*fileDocument
+	activeDocumentTab uint32
+	nextDocumentTabID uint32
+	documentTabRect   gfx.Rect
 	// settingsTab is the settings page's tab on the window bar. It is open from
 	// the moment settings are opened until the tab is closed, and whenever the
 	// settings section is in front it is open.
@@ -2576,6 +2582,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clearBroadcast()
 		state.setActiveSection(sectionForwards)
 		state.save()
+	case state.documentTabClick(id):
 	case state.clickNotes(id):
 	case id == hitSnippets:
 		state.clearBroadcast()
@@ -2755,6 +2762,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id.Scope() == fileTabList:
 		state.activateSFTPTab(uint32(item(id)))
+	case id.Scope() == docTabCloseList:
+		if doc := state.documentTabByID(uint32(item(id))); doc != nil {
+			state.requestCloseDocumentTab(doc)
+		}
+	case id.Scope() == docTabList:
+		state.activateDocumentTab(uint32(item(id)))
 	case id == hitSettingsTabClose:
 		state.closeSettingsTab()
 	case id == hitSettingsTab:
@@ -2939,6 +2952,12 @@ func (state *State) closeActivePaneOrTab() {
 	if state.activeSection == sectionSFTP {
 		if manager := state.activeSFTPWindow(); manager != nil {
 			state.requestCloseSFTPTab(manager)
+		}
+		return
+	}
+	if state.activeSection == sectionDocument {
+		if doc := state.activeDocumentTabWindow(); doc != nil {
+			state.requestCloseDocumentTab(doc)
 		}
 		return
 	}
@@ -3326,8 +3345,10 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.remoteLogPointer(event); handled {
 		return result
 	}
-	if result := state.notesPointer(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesPointer(event); result.Handled {
+			return result
+		}
 	}
 	if result := state.toolbarDockPointer(event); result.Handled {
 		return result
@@ -3461,6 +3482,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	}
 	if state.modal == modalNone {
 		if result, handled := state.sftpTabPointer(event); handled {
+			return result
+		}
+		if result, handled := state.documentTabPointer(event); handled {
 			return result
 		}
 	}
@@ -3753,6 +3777,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		if result, handled := state.sftpTabKey(event); handled {
 			return result
 		}
+		if result, handled := state.documentTabKey(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.modalFilePropertiesKey(event); handled {
 		return result
@@ -3805,8 +3832,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.tabInlineKey(event); handled {
 		return result
 	}
-	if result := state.notesKey(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesKey(event); result.Handled {
+			return result
+		}
 	}
 	if result, handled := state.workspaceCardsKey(event); handled {
 		return result
@@ -4090,7 +4119,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	tabScope := event.Target.Scope()
-	pageTab := tabScope == fileTabList || event.Target == hitSettingsTab
+	pageTab := tabScope == fileTabList || tabScope == docTabList || event.Target == hitSettingsTab
 	if tabScope != hitTabList && !pageTab {
 		return gfx.EventResult{}
 	}

@@ -48,6 +48,8 @@ var (
 
 	fileTabList      = tree.Sub(fileTabsHits, tree.Name("tab"))
 	fileTabCloseList = tree.Sub(fileTabsHits, tree.Name("tab-close"))
+	docTabList       = tree.Sub(fileTabsHits, tree.Name("doc-tab"))
+	docTabCloseList  = tree.Sub(fileTabsHits, tree.Name("doc-tab-close"))
 )
 
 func sftpFileTabID(sessionID uint32) gfx.ID {
@@ -56,6 +58,14 @@ func sftpFileTabID(sessionID uint32) gfx.ID {
 
 func sftpFileTabCloseID(sessionID uint32) gfx.ID {
 	return fileTabCloseList.At(int(sessionID))
+}
+
+func documentTabID(tabID uint32) gfx.ID {
+	return docTabList.At(int(tabID))
+}
+
+func documentTabCloseID(tabID uint32) gfx.ID {
+	return docTabCloseList.At(int(tabID))
 }
 
 // paneMount is the place a session pane's hand-painted controls are mounted at

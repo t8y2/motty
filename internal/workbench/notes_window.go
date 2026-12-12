@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/workbench/icons"
 )
 
 // Note tabs share navigation with files and content with the note library.
@@ -26,6 +27,10 @@ func (s *State) openNoteWindow(id string) {
 	m := &s.fileWindows
 	key := "note:" + id
 	if d := m.documents[key]; d != nil {
+		if d.inMainTab {
+			s.activateDocumentTab(d.tabID)
+			return
+		}
 		m.activate(key)
 		return
 	}
@@ -96,13 +101,20 @@ func (d *fileDocument) syncNoteWindow() bool {
 
 func (s *State) syncNoteWindows() {
 	changed := false
+	changedMainTab := false
 	for _, d := range s.fileWindows.documents {
 		if d.note != nil && !d.closed && d.syncNoteWindow() {
 			changed = true
+			if d.inMainTab {
+				changedMainTab = true
+			}
 		}
 	}
 	if changed && s.fileWindows.window != nil {
 		s.fileWindows.window.Invalidate()
+	}
+	if changedMainTab && s.options.Invalidate != nil {
+		s.options.Invalidate()
 	}
 }
 
@@ -134,15 +146,42 @@ func (d *fileDocument) declareNoteWindow() {
 			s.fileWindows.declareTabsSection(ui.PageBounds().Width)
 			ui.Divider().Background(theme.Border)
 			d.ui.contentBox = ui.Slot().Grow(1).Children(func() {
-				d.declareNoteWindowContent(s, &d.note.content)
+				d.declareNoteWindowContent(s, &d.note.content, ui.PageBounds().Width-24)
 			})
+		})
+	})
+}
+
+// declareNoteTabBody declares a note document when hosted inside a main-window
+// tab: a compact top row with the pop-out button at the top right, followed by
+// the note editor/preview body.
+func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
+	d.syncNoteWindow()
+	s, n := d.owner, &d.note.content
+	n.viewport = bounds
+	theme := s.Theme()
+	showPopOut := d.inMainTab && s.options.OpenContentWindow != nil
+	ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
+		if showPopOut {
+			ui.Row().FillWidth().Height(barTabHeight).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
+				label := d.name
+				if d.source != "" {
+					label = d.source + " · " + d.name
+				}
+				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
+					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)
+				declareDocumentActionButton(s.pal, hitDocumentPopOut, icons.ExternalLink, s.messages.FileWindow.PopOutWindow, barTabHeight)
+			})
+		}
+		d.ui.contentBox = ui.Slot().Grow(1).Children(func() {
+			d.declareNoteWindowContent(s, n, max(0, bounds.Width-24))
 		})
 	})
 }
 
 // declareNoteWindowContent declares the note itself in its window's share of
 // the page: the formatting bar, the document and the footer that names it.
-func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI) {
+func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width float32) {
 	s.withNoteView(n, func() {
 		if d.note.missing {
 			ui.Text(s.noteText("Note deleted", "笔记已删除")).FontSize(14).Color(s.pal.muted)
@@ -151,7 +190,6 @@ func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI) {
 		s.ensureNotePage(n, noteSurfaceWindow)
 
 		n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
-		width := ui.PageBounds().Width - 24
 		ui.Column().Fill().Children(func() {
 			s.declareNoteWindowBody(n, width)
 		})
@@ -216,7 +254,7 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 func (d *fileDocument) clickNoteWindow(id gfx.ID) {
 	d.syncNoteWindow()
 	s, n := d.owner, &d.note.content
-	if d.closed || d.note.missing || s.fileWindows.activeDocument() != d {
+	if d.closed || d.note.missing || !d.isActive() {
 		return
 	}
 	s.withNoteView(n, func() {
@@ -241,9 +279,7 @@ func (d *fileDocument) clickNoteWindow(id gfx.ID) {
 					return nil
 				}
 				d.syncNoteWindow()
-				if d.window != nil {
-					d.window.Invalidate()
-				}
+				d.invalidateWindows()
 				return &d.note.content
 			}, s.options.Invalidate)
 		default:
@@ -317,7 +353,11 @@ func (d *fileDocument) noteWindowShortcut(e gfx.KeyEvent) gfx.EventResult {
 	if e.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 && !e.Release {
 		switch strings.ToLower(e.Text) {
 		case "w":
-			d.owner.fileWindows.closeActiveTab()
+			if d.inMainTab {
+				d.owner.requestCloseDocumentTab(d)
+			} else {
+				d.owner.fileWindows.closeActiveTab()
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		case "s":
 			d.owner.save()
@@ -336,7 +376,7 @@ func (d *fileDocument) noteWindowTextInput(context app.TextInputContext) *app.Te
 	if input != nil {
 		apply := input.OnEvent
 		input.OnEvent = func(e app.TextEvent) (app.TextState, error) {
-			if d.closed || d.note.missing || d.owner.fileWindows.activeDocument() != d {
+			if d.closed || d.note.missing || !d.isActive() {
 				return app.TextState{}, nil
 			}
 			return apply(e)
