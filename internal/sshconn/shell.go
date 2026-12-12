@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
 
 	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
@@ -205,9 +204,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	if config.AgentForward {
 		// The session request names this shell only; the channel handler on
 		// the client is shared by every forwarding session on the connection.
-		if err := conn.forwardAgent(); err != nil {
-			shell.agentForwardErr = err
-		} else if err := agent.RequestAgentForwarding(session); err != nil {
+		if err := conn.requestAgentForward(session); err != nil {
 			shell.agentForwardErr = err
 		}
 	}
