@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/vivaui/viva/text"
+	"motty/internal/ai/gate"
 )
 
 // aiPendingKind says whether a message sent while a request runs has reached
@@ -77,6 +79,14 @@ func (state *State) aiInterject() bool {
 func (state *State) aiCanSteer(run *aiRun, question string) bool {
 	ai := &state.ai
 	if !run.steerable || ai.attaching > 0 || len(ai.attachments) > 0 {
+		return false
+	}
+	// A fresh request can explain any numbering changes since this run began.
+	visualTabs := state.visualWorkspaceTabs()
+	if state.aiSessionTabNumber(run.target, visualTabs) != run.target.TabNumber ||
+		slices.ContainsFunc(run.references, func(ref gate.SessionInfo) bool {
+			return state.aiSessionTabNumber(ref, visualTabs) != ref.TabNumber
+		}) {
 		return false
 	}
 	for _, ref := range state.aiRequestReferences(question) {

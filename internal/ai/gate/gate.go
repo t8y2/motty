@@ -26,6 +26,8 @@ type SessionInfo struct {
 	HostName  string
 	HostGroup string
 	ID        string // the handle a tool call passes as "session"
+	TabNumber string // the displayed tab or pane number captured for this request
+	Selected  bool   // part of the in-app picker selection for this request
 	Title     string
 	Address   string
 	Active    bool
@@ -161,9 +163,9 @@ type Gate struct {
 	Mode     Mode
 	Approver Approver // nil means nothing that needs approval can run
 	Outputs  *OutputStore
-	// Target is an in-app request's immutable default. References contains only
-	// sessions explicitly mentioned in this question. Nil Target retains the
-	// external MCP contract; references never change the default.
+	// Target is an in-app request's immutable primary session. References
+	// contains sessions selected alongside it or explicitly mentioned in the
+	// question. Nil Target retains the external MCP contract.
 	Target     *SessionInfo
 	References []SessionInfo
 	// Consent remembers the remote desktops whose screen the user agreed to
@@ -190,6 +192,11 @@ func (g Gate) targetSession(session string) (string, error) {
 	}
 	if g.Target.ID == "" {
 		return "", errors.New("no default target selected; specify a session explicitly mentioned in this question or choose a default connection")
+	}
+	for _, reference := range g.References {
+		if reference.Selected && reference.ID != g.Target.ID {
+			return "", errors.New("multiple picker sessions are selected; specify the exact session ID for each intended connection, or pass the IDs to terminal_exec_many for the same read-only command. Use list_sessions to see the selection")
+		}
 	}
 	return g.Target.ID, nil
 }
@@ -771,13 +778,25 @@ func formatSessions(sessions []SessionInfo) string {
 		if s.Active {
 			active = " (active)"
 		}
+		selection := ""
+		if s.Selected {
+			selection = " [selected_in_picker=true]"
+		}
 		kind := ""
 		if s.Desktop != "" {
 			kind = " [" + s.Desktop + " remote desktop: use desktop_screenshot and desktop_act]"
 		}
-		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, SessionHostMetadata(s))
+		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, s.TabNumberMetadata(), selection, SessionHostMetadata(s))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// TabNumberMetadata keeps the display number distinct from the tool handle.
+func (s SessionInfo) TabNumberMetadata() string {
+	if s.TabNumber == "" {
+		return ""
+	}
+	return fmt.Sprintf(" [visible_tab_number=%q session_id=%q]", s.TabNumber, s.ID)
 }
 
 func formatHosts(hosts []HostInfo) string {
