@@ -298,6 +298,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
+	row(settingsTerminal, m.Blocks.SettingsRow, m.Blocks.SettingsDescription)
 	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
