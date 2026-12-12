@@ -133,8 +133,8 @@ func IsOllamaProvider(provider store.Provider) bool {
 
 // ProbeModel tests whether a model endpoint is responsive and measures its latency.
 func ProbeModel(ctx context.Context, provider store.Provider, modelName string, client llm.Provider, timeout time.Duration) Result {
-	if provider.Kind == store.KindCodexCLI {
-		return probeCodexModel(ctx, modelName, client, timeout)
+	if store.IsCLIKind(provider.Kind) {
+		return probeCLIModel(ctx, modelName, client, timeout)
 	}
 	cat := ClassifyModel(modelName)
 	if cat == CategoryMedia {
@@ -229,11 +229,11 @@ func ProbeModel(ctx context.Context, provider store.Provider, modelName string, 
 	}
 }
 
-// probeCodexModel times the first reply in a one-off Codex session without tools.
-func probeCodexModel(ctx context.Context, modelName string, client llm.Provider, timeout time.Duration) Result {
+// probeCLIModel times the first reply in a one-off CLI session without tools.
+func probeCLIModel(ctx context.Context, modelName string, client llm.Provider, timeout time.Duration) Result {
 	session, ok := client.(agent.SessionProvider)
 	if !ok {
-		return Result{Status: StatusFailed, Error: "no Codex session available", Timestamp: time.Now()}
+		return Result{Status: StatusFailed, Error: "no CLI session available", Timestamp: time.Now()}
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -259,7 +259,7 @@ func probeCodexModel(ctx context.Context, modelName string, client llm.Provider,
 	if err != nil {
 		return Result{Status: StatusFailed, Error: err.Error(), Timestamp: time.Now()}
 	}
-	return Result{Status: StatusFailed, Error: "empty Codex reply", Timestamp: time.Now()}
+	return Result{Status: StatusFailed, Error: "empty CLI reply", Timestamp: time.Now()}
 }
 
 func probeHTTPClient(provider store.Provider, timeout time.Duration) *http.Client {

@@ -329,8 +329,20 @@ func (vault *Vault) Get(name string) (string, bool, error) {
 	if err := vault.prepare(false); err != nil {
 		return "", false, err
 	}
+	return vault.get(name)
+}
+
+// GetIfKeyLoaded reads a secret only if the vault already has its data key in memory.
+func (vault *Vault) GetIfKeyLoaded(name string) (string, bool, error) {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	return vault.get(name)
+}
+
+// get reads a record while the caller holds the vault lock.
+func (vault *Vault) get(name string) (string, bool, error) {
 	if vault.key == nil {
-		return "", false, nil // an empty vault with a store, before its key exists
+		return "", false, nil
 	}
 	id := recordID(vault.key, name)
 	for _, entry := range vault.file.Records {

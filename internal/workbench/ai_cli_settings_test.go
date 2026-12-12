@@ -5,6 +5,7 @@ import (
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
+	"motty/internal/i18n"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,9 +81,109 @@ func TestCodexModelDiscovery(t *testing.T) {
 	}
 }
 
+// TestCLIProvidersRememberModels verifies independent in-use filters and the
+// explicit settings action that changes the new-conversation provider.
+func TestCLIProvidersRememberModels(t *testing.T) {
+	fake := newLister("default", "opencode-custom")
+	world := newSettingsWorld(t, fake)
+	state, db := world.state, world.db(t)
+	for _, provider := range []store.Provider{
+		{ID: "codex", Name: "Codex", Kind: store.KindCodexCLI, Enabled: true},
+		{ID: "opencode", Name: "OpenCode", Kind: store.KindOpenCodeCLI, Enabled: true},
+	} {
+		if err := db.SaveProvider(provider); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveModels(provider.ID, []store.Model{
+			{ProviderID: provider.ID, Name: "default"},
+			{ProviderID: provider.ID, Name: provider.ID + "-custom", Enabled: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	httpProvider := store.Provider{ID: "http", Name: "A HTTP", Kind: store.KindOpenAI, Enabled: true}
+	if err := db.SaveProvider(httpProvider); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels(httpProvider.ID, []store.Model{{Name: "gpt-http", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "default" {
+		t.Fatalf("routing before saving a selection = %q/%q, %v", provider.ID, model, err)
+	}
+	if err := db.SetDefaultModel("codex", "codex-custom"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	providerIndex, modelIndex := aiScopeModelIndex(t, state, "codex-custom")
+	state.aiChooseModel(providerIndex, modelIndex)
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	clickPaintedHit(t, driver, hitAISetProviderRow.At(2))
+	pumpSettings(t, state, "OpenCode model refresh", func() bool { return state.ai.cfg.fetch == nil })
+	if active := state.ai.settings.defaultProvider; active != "codex" {
+		t.Fatalf("browsing OpenCode changed the preferred provider to %q", active)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderUse.At(2))
+	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetProviderUse.At(2)); !ok || !hit.Selected || !hit.Disabled {
+		t.Fatalf("the provider selected for new conversations = %+v", hit)
+	}
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "codex-custom" {
+		t.Fatalf("routing for the existing conversation = %q/%q, %v", provider.ID, model, err)
+	}
+	state.ai.cfg.selected = ""
+	state.reloadAI()
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "default" {
+		t.Fatalf("routing for the new conversation = %q/%q, %v", provider.ID, model, err)
+	}
+
+	state.ai.cfg.modelFilter = aiModelFilterInUse
+	for id, want := range map[string]string{"codex": "codex-custom", "opencode": "default"} {
+		if models := state.aiFilteredModels(id); len(models) != 1 || models[0].Name != want {
+			t.Fatalf("in-use filter for %s = %v, want %s", id, models, want)
+		}
+	}
+	state.ai.cfg.modelFilter = aiModelFilterAll
+	driver = modalEventDriverSize(t, state, 1400, 900)
+	clickPaintedHit(t, driver, hitAISetModelUse.At(1))
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "opencode-custom" {
+		t.Fatalf("routing after explicitly selecting OpenCode = %q/%q, %v", provider.ID, model, err)
+	}
+	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetModelUse.At(1)); !ok || !hit.Selected || !hit.Disabled || hit.Label != state.messages.AISettings.ModelDefault {
+		t.Fatalf("the active model's use button = %+v", hit)
+	}
+	state.aiInspectProvider("codex")
+	driver = modalEventDriverSize(t, state, 1400, 900)
+	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetModelUse.At(1)); !ok || !hit.Selected || !hit.Disabled || hit.Label != state.messages.AISettings.ModelDefault {
+		t.Fatalf("Codex should mark its own selection as in use: %+v", hit)
+	}
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.TraditionalChinese} {
+		state.messages = i18n.For(language)
+		driver = modalEventDriverSize(t, state, 1400, 900)
+		if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetModelUse.At(1)); !ok || hit.Hint != "使用中" {
+			t.Fatalf("selected model tooltip for %v = %q, want 使用中", language, hit.Hint)
+		}
+	}
+	clickPaintedHit(t, driver, hitAISetModelUse.At(0))
+	if active, selections, err := db.ModelSelections(); err != nil || active != "opencode" || selections["opencode"] != "opencode-custom" || selections["codex"] != "default" {
+		t.Fatalf("persisted selections = %q, %v, %v", active, selections, err)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderSwitch.At(2))
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "default" {
+		t.Fatalf("routing with OpenCode disabled = %q/%q, %v", provider.ID, model, err)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderSwitch.At(2))
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "opencode-custom" {
+		t.Fatalf("routing with OpenCode restored = %q/%q, %v", provider.ID, model, err)
+	}
+}
+
 func TestCLIFormReflectsAutomaticPathWithoutPinningIt(t *testing.T) {
 	for _, tc := range []struct{ kind, program string }{
-		{"codex-cli", "codex"}, {"claude-code-cli", "claude"}, {"opencode-cli", "opencode"}, {"qoder-cli", "qoder"}, {"cursor-cli", "cursor-agent"},
+		{"codex-cli", "codex"}, {"claude-code-cli", "claude"}, {"opencode-cli", "opencode"}, {"qoder-cli", "qodercli"}, {"cursor-cli", "cursor-agent"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			bin := t.TempDir()
@@ -209,6 +310,30 @@ func TestCLIModelRefreshDoesNotClaimRemoteDiscovery(t *testing.T) {
 	text, failed := s.aiModelsStatus()
 	if failed || text != s.messages.AISettings.CLIModelsNote {
 		t.Fatal("static default mislabeled as discovery", text)
+	}
+}
+
+// TestClaudeModelDescription checks that the description is shown and selection still uses the alias.
+func TestClaudeModelDescription(t *testing.T) {
+	fake := newLister()
+	description := "Opus 5.5"
+	fake.models = []llm.ModelInfo{{ID: "default"}, {ID: "opus", DisplayName: description}}
+	world := newSettingsWorld(t, fake)
+	s := world.state
+	if err := world.db(t).SaveProvider(store.Provider{ID: "cli", Name: "Claude", Kind: store.KindClaudeCLI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.reloadAI()
+	s.ai.cfg.selected = "cli"
+	s.aiFetchModels()
+	pumpSettings(t, s, "the Claude catalog", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+	_, texts := world.paint()
+	if !contains(texts, description) || !contains(texts, "opus") {
+		t.Fatalf("expected both the model alias and description: %v", texts)
+	}
+	s.Click(hitAISetModelUse.At(1))
+	if _, model, err := s.aiModel(); err != nil || model != "opus" {
+		t.Fatalf("selected model = %q, %v", model, err)
 	}
 }
 

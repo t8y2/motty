@@ -37,6 +37,34 @@ func providerNames(state *State) []string {
 	return names
 }
 
+func TestAISyncedCatalogRemovalDoesNotSelectMissingFallback(t *testing.T) {
+	state, db := aiModelScopeState(t)
+	fallback := store.Provider{ID: "q", Name: "Fallback", Kind: store.KindOpenAI, Enabled: true}
+	if err := db.SaveProvider(fallback); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels("q", []store.Model{
+		{Name: "removed", Enabled: true},
+		{Name: "replacement", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderModel("q", "removed"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.importAIProviderCollections(&[]savedAIProvider{
+		{ID: "p", Name: "Primary", Kind: store.KindOpenAI, Enabled: false,
+			Models: []savedAIModel{{Name: "alpha", Enabled: true}}},
+		{ID: "q", Name: "Fallback", Kind: store.KindOpenAI, Enabled: true,
+			Models: []savedAIModel{{Name: "replacement", Enabled: true}}},
+	}, nil)
+	provider, model, err := state.aiModel()
+	if err != nil || provider.ID != "q" || model != "replacement" {
+		t.Fatalf("fallback after sync = %q/%q, %v; want q/replacement", provider.ID, model, err)
+	}
+}
+
 func TestAProviderWithItsModelsAndKeyReachesTheOtherComputer(t *testing.T) {
 	server, _ := newFakeDAV(t)
 	first, _, _ := backupTestState(t)
