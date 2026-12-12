@@ -424,7 +424,19 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 
 	// ── Phase 2: Decode tiles (parallel for ≥4 tiles, sequential otherwise) ──
 
-	if len(jobs) < 4 {
+	// Tiles naming the same coordinates share one tileCoeffs and must not be
+	// decoded concurrently.
+	seen := make(map[*tileCoeffs]struct{}, len(jobs))
+	duplicate := false
+	for _, job := range jobs {
+		if _, ok := seen[job.tc]; ok {
+			duplicate = true
+			break
+		}
+		seen[job.tc] = struct{}{}
+	}
+
+	if len(jobs) < 4 || duplicate {
 		for _, job := range jobs {
 			dt, dok := d.decodeTileJob(&d.work, job)
 			results[job.idx] = dt
@@ -472,9 +484,18 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 	return region, nil
 }
 
+// maxProgressiveTiles bounds the coefficient tiles one context keeps (about
+// 52 KiB each): 8192 tiles cover more than an 8K surface of 64x64 tiles.
+const maxProgressiveTiles = 8192
+
 // ensureTileCoeffs returns the existing tileCoeffs for key, or allocates a new one.
 func (d *Decoder) ensureTileCoeffs(ctx *contextState, key [2]int) *tileCoeffs {
 	tc := ctx.tiles[key]
+	if tc == nil && len(ctx.tiles) >= maxProgressiveTiles {
+		// Reuse a scratch tile rather than grow without bound.
+		key = [2]int{-1, -1}
+		tc = ctx.tiles[key]
+	}
 	if tc == nil {
 		coeffs := make([]int16, 3*4096)
 		signs := make([]int8, 3*4096)
@@ -1160,6 +1181,10 @@ func srlRead(srl *bitReader, state *srlState, numBits uint8) int16 {
 	mag := uint32(1)
 	max := uint32((1 << numBits) - 1)
 	for mag < max {
+		// The reader yields zeros past the end; stop rather than count them.
+		if srl.remaining() == 0 {
+			break
+		}
 		bit := srl.readBit()
 		if bit != 0 {
 			break

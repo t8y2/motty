@@ -1629,6 +1629,12 @@ func (h *Handler) handleSolidFill(data []byte) {
 		bottom := int(binary.LittleEndian.Uint16(data[off+6 : off+8]))
 		off += 8
 
+		// Clamp to the surface so a huge rect cannot spin the receive loop.
+		right = min(right, int(surf.Width))
+		bottom = min(bottom, int(surf.Height))
+		if left >= right || top >= bottom {
+			continue
+		}
 		w := right - left
 		hh := bottom - top
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "SolidFill rect", slog.Int("index", i), slog.Int("left", left), slog.Int("top", top), slog.Int("right", right), slog.Int("bottom", bottom), slog.Int("width", w), slog.Int("height", hh))
