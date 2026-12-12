@@ -244,7 +244,8 @@ func TestPtyDirectoryIntegrationShapesLine(t *testing.T) {
 // fallback is therefore never offered to a Windows host, which runs
 // unintegrated when its shell probe cannot answer. A recognized Unix server
 // still gets the hook, so a bastion that permits only the interactive shell
-// keeps its folder following (issue #2752).
+// keeps its folder following (issue #2752), including OsmSSH proxies (issue
+// #2844).
 func TestPtyShellIntegrationDeclinesAWindowsHost(t *testing.T) {
 	for _, tc := range []struct {
 		name, banner string
@@ -252,6 +253,8 @@ func TestPtyShellIntegrationDeclinesAWindowsHost(t *testing.T) {
 	}{
 		{"Win32-OpenSSH", "SSH-2.0-OpenSSH_for_Windows_9.6", false},
 		{"a Unix OpenSSH server", "SSH-2.0-OpenSSH_9.6", true},
+		{"an OsmSSH bastion proxy", "SSH-2.0-OsmSSH", true},
+		{"an unrecognized gateway", "SSH-2.0-JumpServer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := startServer(t, func(server *testServer) {
@@ -267,10 +270,96 @@ func TestPtyShellIntegrationDeclinesAWindowsHost(t *testing.T) {
 				t.Fatalf("a Unix host was refused the pty hook: (%q, %v)", line, ok)
 			}
 			if !tc.wantLine && (ok || line != "") {
-				t.Fatalf("a Windows host was offered the POSIX pty hook: %q", line)
+				t.Fatalf("a non-POSIX host was offered the POSIX pty hook: %q", line)
 			}
 		})
 	}
+}
+
+// Real Bash behind an SSH-2.0-OsmSSH bastion proxy that rejects env and exec
+// requests (with UOS-style PROMPT_COMMAND from issue #2844) still receives the
+// PTY directory hook and tracks cd changes via OSC 7.
+func TestOsmSSHRealBashPTYTracksCDWithoutEnvOrExec(t *testing.T) {
+	program, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	home := t.TempDir()
+	profile := "printf 'O & M session login successful\\nWelcome to UOS Server 20\\n'\n" +
+		`PROMPT_COMMAND='printf "\033]0;%s@%s:%s\007" "${USER}" "${HOSTNAME%%.*}" "${PWD/#$HOME/\~}"'` + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OsmSSH"
+		server.envFatal = true
+		server.execFatal = true
+		server.shell = func(shell *fakeShell) {
+			cmd := exec.Command(program, "-l")
+			cmd.Dir = home
+			cmd.Env = append(os.Environ(), "HOME="+home, "SHELL="+program, "TERM=xterm-256color", "LANG=en_US.UTF-8")
+			master, err := pty.Start(cmd)
+			if err != nil {
+				t.Errorf("real shell: %v", err)
+				shell.exit(1)
+				return
+			}
+			defer master.Close()
+			inputDone := make(chan struct{})
+			go func() {
+				io.Copy(master, shell.Channel)
+				master.Close()
+				close(inputDone)
+			}()
+			io.Copy(shell.Channel, master)
+			cmd.Wait()
+			shell.exit(0)
+			<-inputDone
+		}
+	})
+	h := connect(t, server)
+	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, IntegrateShell: true, IntegrationToken: "osm-pty"})
+	w.until("the shell prompt", func(out string) bool {
+		return strings.Contains(out, "Welcome to UOS Server 20") &&
+			(strings.Contains(out, "$ ") || strings.Contains(out, "# "))
+	})
+	time.Sleep(200 * time.Millisecond)
+
+	line, ok := h.conn.PtyShellIntegration("osm-pty", "")
+	if !ok || line == "" {
+		t.Fatalf("PtyShellIntegration = (%q, %v), want pty hook for OsmSSH", line, ok)
+	}
+	w.shell.Write([]byte(line))
+
+	screen := term.New(80, 24, 0)
+	consumed, output := 0, ""
+	parse := func(out string) {
+		screen.Write([]byte(out[consumed:]))
+		consumed = len(out)
+	}
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		w.until(what, func(out string) bool { output = out; parse(out); return done() })
+	}
+	wait("osmssh ready marker and initial cwd", func() bool {
+		if !strings.Contains(output, "motty-ready;osm-pty") {
+			return false
+		}
+		_, reported := screen.WorkingDirectory()
+		return reported
+	})
+	target := filepath.Join(t.TempDir(), "osm dir")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.shell.Write([]byte("cd -- " + shellQuote(target) + "\r"))
+	wait("osmssh cd folder report", func() bool {
+		cwd, reported := screen.WorkingDirectory()
+		return reported && cwd.Path == target
+	})
+	w.shell.Write([]byte("exit\r"))
+	w.waitDone()
 }
 
 // integrationPTYServer serves real shells on a pty the way sshd does, with

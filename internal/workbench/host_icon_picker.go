@@ -17,7 +17,7 @@ type hostIconArtKey struct {
 // declareHostIconPicker declares the host's icon as a page select over the
 // fixed choices, each option painted with the badge or glyph it stands for. A
 // choice marks the icon as chosen, as the searchable field did.
-func (state *State) declareHostIconPicker(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostIconPicker(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	choices := hostIconChoices()
 	form.iconChoices = append(form.iconChoices[:0], choices...)
@@ -28,8 +28,8 @@ func (state *State) declareHostIconPicker(c ui.C, parent ui.Box, rowHeight float
 	form.iconChoice = editor.icon
 	label := state.messages.FieldIcon
 	parent.Children(func() {
-		ui.FormField(c, &form.iconField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.iconBox = ui.Select(c, &form.iconChoice, form.iconChoices, state.hostIconLabel).
+		ui.FormField(&form.iconField, label).FillWidth().Height(rowHeight).Children(func() {
+			form.iconBox = ui.Select(&form.iconChoice, form.iconChoices, state.hostIconLabel).
 				Label(label).Icons(form.iconIcons)
 			if form.iconBox.Changed() {
 				editor.icon, editor.iconChosen = form.iconChoice, true

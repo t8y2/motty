@@ -279,8 +279,12 @@ func TestRightClickingACommandChipOpensItsMenu(t *testing.T) {
 		t.Fatal("a command-bar menu offers Move up, which reorders by the Snippets page")
 	}
 	chooseMenu(t, state, hitSnippetMenuEdit)
-	if state.activeSection != sectionSnippets || state.snippets.selected != 1 || state.pendingFocus != hitSnippetInlineName {
+	if state.activeSection != sectionSnippets || state.snippets.selected != 1 {
 		t.Fatalf("edit from the bar: section=%d selected=%d focus=%v", state.activeSection, state.snippets.selected, state.pendingFocus)
+	}
+	view := openPickerView(t, state, 1)
+	if view.Snapshot().Focused != hitSnippetInlineName {
+		t.Fatalf("edit from the bar did not focus the name field: %v", view.Snapshot().Focused)
 	}
 	state.activeSection = sectionTerminal
 	state.snippetMenu = snippetMenu{}

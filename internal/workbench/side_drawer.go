@@ -379,38 +379,202 @@ func (state *State) sideDrawerPreferredWidth(room float32) float32 {
 	return min(max(width, sideDrawerMinWidth), most)
 }
 
-// sideDrawerModeChanged reconciles panel layout when unified drawer mode is
-// toggled in settings.
+// workspaceContextSession returns the active pane's session for workspace id
+// even when another section (such as Settings) is currently displayed.
+func (state *State) workspaceContextSession(id layoutcore.WorkspaceID) *Session {
+	if id == 0 {
+		return nil
+	}
+	if id == state.deck.ActiveWorkspace() && state.activeSessionID != 0 {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			return session
+		}
+	}
+	pane, ok := state.deck.Pane(id, state.deck.ActivePane(id))
+	if !ok || pane.SessionID == 0 {
+		return nil
+	}
+	session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+	if !ok {
+		return nil
+	}
+	return session
+}
+
+// stopWorkspaceMonitorStats stops monitor sampling for every session bound to
+// workspace id so turning off or hiding the monitor leaves no background worker
+// running.
+func (state *State) stopWorkspaceMonitorStats(id layoutcore.WorkspaceID) {
+	if id == 0 {
+		return
+	}
+	for _, pane := range state.deck.Panes(id, nil) {
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
+			state.stopRemoteStats(session)
+		}
+	}
+	if session := state.workspaceContextSession(id); session != nil {
+		state.stopRemoteStats(session)
+	}
+}
+
+// setSideDrawerEnabled toggles unified side drawer mode and reconciles panel
+// visibility and background tool lifecycles across both transitions.
 func (state *State) setSideDrawerEnabled(enabled bool) {
 	if state.sideDrawer.enabled == enabled {
 		return
 	}
 	state.sideDrawer.enabled = enabled
+	state.reconcileSideDrawerMode(!enabled)
+	state.panelDockChanged()
+}
+
+// reconcileSideDrawerMode updates workspace panels, assistant open state, and
+// background tool lifecycles whenever state.sideDrawer.enabled flips (from
+// Settings or Restore defaults).
+func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
+	if state.sideDrawer.enabled == wasEnabled {
+		return
+	}
 	state.sideDrawer.overflowOpen = false
 	state.sideDrawer.dockMenuOpen = false
-	if enabled {
-		// Carry any currently visible workspace panel into the unified drawer so
-		// turning it on preserves what the user was already looking at.
-		id := state.deck.ActiveWorkspace()
-		if id != 0 {
-			context, _ := state.deck.Context(id)
+	if state.sideDrawer.enabled {
+		// Entering unified mode: carry the currently visible panel on the active
+		// workspace into the unified drawer, clear superseded independent flags
+		// so later disabling unified mode does not resurrect stale panels, and
+		// deactivate any background tools that are no longer visible.
+		activeID := state.deck.ActiveWorkspace()
+		if activeID != 0 {
+			context, _ := state.deck.Context(activeID)
 			switch {
+			case state.ai.open && !state.elevated:
+				ws := state.sideDrawerWorkspace(activeID, true)
+				ws.open, ws.tab, ws.initialized = true, drawerTabAssistant, true
 			case context.MonitorOpen:
-				ws := state.sideDrawerWorkspace(id, true)
+				ws := state.sideDrawerWorkspace(activeID, true)
 				ws.open, ws.tab, ws.initialized = true, drawerTabMonitor, true
 			case context.Open && context.Kind == layoutcore.ContextSFTP:
-				ws := state.sideDrawerWorkspace(id, true)
+				ws := state.sideDrawerWorkspace(activeID, true)
 				ws.open, ws.tab, ws.initialized = true, drawerTabFiles, true
-			case state.ai.open && !state.elevated:
-				ws := state.sideDrawerWorkspace(id, true)
-				ws.open, ws.tab, ws.initialized = true, drawerTabAssistant, true
-			case state.noteSidebars[id] != nil && state.noteSidebars[id].open && !state.elevated:
-				ws := state.sideDrawerWorkspace(id, true)
+			case state.noteSidebars[activeID] != nil && state.noteSidebars[activeID].open && !state.elevated:
+				ws := state.sideDrawerWorkspace(activeID, true)
 				ws.open, ws.tab, ws.initialized = true, drawerTabNotes, true
 			}
 		}
+		for _, tab := range state.workspaceTabs {
+			id := tab.ID
+			if id == 0 {
+				continue
+			}
+			context, ok := state.deck.Context(id)
+			if ok && (context.MonitorOpen || (context.Open && context.Kind == layoutcore.ContextSFTP)) {
+				hadMonitor := context.MonitorOpen
+				hadFiles := context.Open && context.Kind == layoutcore.ContextSFTP
+				context.MonitorOpen = false
+				if hadFiles {
+					context.Open = false
+				}
+				_ = state.deck.SetContext(id, context)
+				if hadMonitor && !state.monitorShown(id) {
+					state.stopWorkspaceMonitorStats(id)
+				}
+				if hadFiles && !state.sideDrawerHostingFor(id, drawerTabFiles) {
+					state.releaseIdleSFTP(state.workspaceContextSession(id))
+				}
+			}
+			if v := state.noteSidebars[id]; v != nil && v.open {
+				v.open = false
+				if !state.sideDrawerHostingFor(id, drawerTabNotes) {
+					v.stopCapture()
+					v.bounds = gfx.Rect{}
+				}
+			}
+		}
+		if activeID != 0 {
+			state.reconcileSideDrawerAssistantFor(activeID)
+		}
+		return
 	}
-	state.panelDockChanged()
+
+	// Disabling unified mode: close every unified drawer workspace and
+	// deactivate its selected tool so monitor sampling, idle SFTP, note capture
+	// and embedded script bounds do not outlive the drawer. Keep state.ai.open
+	// reconciled so an open assistant transitions cleanly to independent mode.
+	state.sideDrawer.rect = gfx.Rect{}
+	state.sideDrawer.bodyRect = gfx.Rect{}
+	state.sideDrawer.docked = false
+	state.commands.embeddedBar = gfx.Rect{}
+	state.commands.embeddedMaxOffset = 0
+	for id, ws := range state.sideDrawer.workspaces {
+		if ws == nil || !ws.open {
+			continue
+		}
+		prevTab := ws.tab
+		ws.open = false
+		session := state.workspaceContextSession(id)
+		state.deactivateSideDrawerTab(prevTab, id, session, false)
+	}
+	state.aiPanelSync()
+}
+
+// syncSideDrawerAssistantOpen keeps unified drawer workspaces aligned when the
+// assistant is opened or closed outside the terminal page.
+func (state *State) syncSideDrawerAssistantOpen(open bool) {
+	if !state.sideDrawer.enabled || state.terminalOnly {
+		return
+	}
+	if !open {
+		for _, ws := range state.sideDrawer.workspaces {
+			if ws != nil && ws.open && ws.tab == drawerTabAssistant {
+				ws.open = false
+			}
+		}
+		return
+	}
+	if state.elevated {
+		return
+	}
+	if id := state.deck.ActiveWorkspace(); id != 0 {
+		state.reconcileSideDrawerAssistantFor(id)
+	}
+}
+
+// reconcileSideDrawerAssistantFor ensures workspace id's unified drawer matches
+// the window-wide state.ai.open flag when unified mode is enabled.
+func (state *State) reconcileSideDrawerAssistantFor(id layoutcore.WorkspaceID) {
+	if !state.sideDrawer.enabled || state.terminalOnly || id == 0 {
+		return
+	}
+	ws := state.sideDrawerWorkspace(id, false)
+	if state.ai.open && !state.elevated {
+		session := state.workspaceContextSession(id)
+		if !state.sideDrawerTabAvailable(drawerTabAssistant, session) {
+			return
+		}
+		if ws == nil {
+			ws = state.sideDrawerWorkspace(id, true)
+		}
+		wasOpen, prevTab := ws.open, ws.tab
+		if wasOpen && prevTab == drawerTabAssistant {
+			return
+		}
+		ws.open = true
+		ws.tab = drawerTabAssistant
+		ws.initialized = true
+		state.sideDrawer.overflowOpen = false
+		state.sideDrawer.dockMenuOpen = false
+		if wasOpen && prevTab != drawerTabAssistant {
+			state.deactivateSideDrawerTab(prevTab, id, session, false)
+		}
+		state.activateSideDrawerTab(drawerTabAssistant, session)
+		return
+	}
+	if ws != nil && ws.open && ws.tab == drawerTabAssistant {
+		ws.open = false
+		state.sideDrawer.overflowOpen = false
+		state.sideDrawer.dockMenuOpen = false
+		state.deactivateSideDrawerTab(drawerTabAssistant, id, state.workspaceContextSession(id), true)
+	}
 }
 
 // openSideDrawer opens the unified drawer on tab in the active workspace, or
@@ -435,7 +599,7 @@ func (state *State) openSideDrawer(tab sideDrawerTab) {
 	state.sideDrawer.overflowOpen = false
 	state.sideDrawer.dockMenuOpen = false
 	if wasOpen && prevTab != tab {
-		state.deactivateSideDrawerTab(prevTab, session)
+		state.deactivateSideDrawerTab(prevTab, id, session, true)
 	}
 	state.activateSideDrawerTab(tab, session)
 	state.fitWorkspaceTerminals(id)
@@ -471,7 +635,7 @@ func (state *State) closeSideDrawer() {
 	state.sideDrawer.dockMenuOpen = false
 	state.sideDrawer.rect = gfx.Rect{}
 	state.sideDrawer.bodyRect = gfx.Rect{}
-	state.deactivateSideDrawerTab(prevTab, state.contextSession())
+	state.deactivateSideDrawerTab(prevTab, id, state.workspaceContextSession(id), true)
 	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
 		state.pendingFocus = focus
 	}
@@ -495,6 +659,7 @@ func (state *State) activateSideDrawerTab(tab sideDrawerTab, session *Session) {
 		state.commands.filterOpen = false
 		state.commands.sortOpen = false
 	case drawerTabAssistant:
+		state.ai.open = true
 		state.ai.panel.focusBack = false
 		_, _ = state.aiStore()
 	case drawerTabNotes:
@@ -502,7 +667,7 @@ func (state *State) activateSideDrawerTab(tab sideDrawerTab, session *Session) {
 	}
 }
 
-func (state *State) deactivateSideDrawerTab(tab sideDrawerTab, session *Session) {
+func (state *State) deactivateSideDrawerTab(tab sideDrawerTab, id layoutcore.WorkspaceID, session *Session, closeAI bool) {
 	switch tab {
 	case drawerTabMonitor:
 		state.monitorMenu = false
@@ -510,14 +675,24 @@ func (state *State) deactivateSideDrawerTab(tab sideDrawerTab, session *Session)
 		if state.remote.processDetails.fromMonitor {
 			state.closeRemoteProcessDetails()
 		}
-		state.stopRemoteStats(session)
+		if session != nil {
+			state.stopRemoteStats(session)
+		}
+		if id != 0 && !state.monitorShown(id) {
+			state.stopWorkspaceMonitorStats(id)
+		}
 	case drawerTabFiles:
 		state.releaseIdleSFTP(session)
 		state.contextRect = gfx.Rect{}
 	case drawerTabCommands:
 		state.commands.filterOpen = false
 		state.commands.sortOpen = false
+		state.commands.embeddedBar = gfx.Rect{}
+		state.commands.embeddedMaxOffset = 0
 	case drawerTabAssistant:
+		if closeAI {
+			state.ai.open = false
+		}
 		if state.ai.panel.messageScroll != nil {
 			state.ai.panel.restoreOffset = state.ai.panel.messageScroll.Offset
 			state.ai.panel.restoreMessage = !state.ai.panel.messageScroll.AtEnd()
@@ -529,7 +704,7 @@ func (state *State) deactivateSideDrawerTab(tab sideDrawerTab, session *Session)
 		state.ai.panel.clearAITextSelection()
 		state.ai.panel.rect = gfx.Rect{}
 	case drawerTabNotes:
-		if v := state.noteSidebars[state.deck.ActiveWorkspace()]; v != nil {
+		if v := state.noteSidebars[id]; v != nil {
 			v.stopCapture()
 			v.bounds = gfx.Rect{}
 		}
@@ -552,6 +727,14 @@ func (state *State) initializeSideDrawer(id layoutcore.WorkspaceID, restoring bo
 		return
 	}
 	ws.initialized = true
+	if state.ai.open && !state.elevated && state.sideDrawerTabAvailable(drawerTabAssistant, session) {
+		ws.open = true
+		ws.tab = drawerTabAssistant
+		if id == state.deck.ActiveWorkspace() {
+			state.activateSideDrawerTab(drawerTabAssistant, session)
+		}
+		return
+	}
 	shouldOpen := state.sideDrawer.autoOpenRemote
 	if session.isLocal() {
 		shouldOpen = state.sideDrawer.autoOpenLocal
@@ -599,8 +782,10 @@ func (state *State) syncSideDrawerSession() {
 	if !state.sideDrawerTabAvailable(tab, session) {
 		if fallback := state.resolveSideDrawerAutoOpenTab(session); fallback < drawerTabCount {
 			ws := state.sideDrawerWorkspace(id, true)
+			state.deactivateSideDrawerTab(tab, id, session, true)
 			ws.tab = fallback
 			tab = fallback
+			state.activateSideDrawerTab(tab, session)
 		}
 	}
 	switch tab {

@@ -30,7 +30,7 @@ func (state *State) sideDrawerPlacement(size gfx.Size) (components.DockPlacement
 
 // declareSideDrawer declares the unified terminal side drawer: its shared tab
 // header, dock/close controls, active tool body, and dock divider or overlay.
-func (state *State) declareSideDrawer(c ui.C) {
+func (state *State) declareSideDrawer() {
 	drawer := &state.sideDrawer
 	drawer.rect = gfx.Rect{}
 	drawer.bodyRect = gfx.Rect{}
@@ -38,6 +38,8 @@ func (state *State) declareSideDrawer(c ui.C) {
 	drawer.overflowCount = 0
 	drawer.overflowAnchor = ui.Box{}
 	drawer.dockMenuAnchor = ui.Box{}
+	state.commands.embeddedBar = gfx.Rect{}
+	state.commands.embeddedMaxOffset = 0
 
 	if !state.sideDrawerOpen() {
 		drawer.overflowOpen = false
@@ -85,38 +87,38 @@ func (state *State) declareSideDrawer(c ui.C) {
 		}
 		drawer.drawerOpen = true
 		spec := ui.DrawerSpec{Side: side, Size: drawerSize, Inset: inset, NonModal: true}
-		if ui.Drawer(c, &drawer.drawerOpen, "", spec, func() {
-			ui.Column(c).Fill().Background(state.pal.workspace).Clip().Children(func() {
-				state.declareSideDrawerHeader(c, base.Width, activeTab, session)
-				ui.Divider(c).Background(state.pal.line)
-				state.declareSideDrawerBody(c, activeTab, bodyRect, gfx.Point{X: base.X, Y: base.Y + infoBarHeight}, session, true)
+		if ui.Drawer(&drawer.drawerOpen, "", spec, func() {
+			ui.Column().Fill().Background(state.pal.workspace).Clip().Children(func() {
+				state.declareSideDrawerHeader(base.Width, activeTab, session)
+				ui.Divider().Background(state.pal.line)
+				state.declareSideDrawerBody(activeTab, bodyRect, gfx.Point{X: base.X, Y: base.Y + infoBarHeight}, session, true)
 			})
-			state.declareDockDivider(c, sidePanelDrawer, state.messages.SideDrawer.Resize, gap, gfx.Point{X: base.X, Y: base.Y}, false)
+			state.declareDockDivider(sidePanelDrawer, state.messages.SideDrawer.Resize, gap, gfx.Point{X: base.X, Y: base.Y}, false)
 		}, nil) {
-			c.After(state.closeSideDrawer)
+			ui.After(state.closeSideDrawer)
 		}
-		state.declareSideDrawerMenus(c, activeTab)
+		state.declareSideDrawerMenus(activeTab)
 		return
 	}
 
 	drawer.docked = true
-	state.declareDockHandle(c, sidePanelDrawer, base, infoBarHeight)
-	ui.Column(c).Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
+	state.declareDockHandle(sidePanelDrawer, base, infoBarHeight)
+	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
 		Background(state.pal.workspace).Clip().
 		HitWith(hitSideDrawerSurface, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true}).
 		Children(func() {
-			state.declareSideDrawerHeader(c, base.Width, activeTab, session)
-			ui.Divider(c).Background(state.pal.line)
-			state.declareSideDrawerBody(c, activeTab, bodyRect, gfx.Point{X: bodyRect.X, Y: bodyRect.Y}, session, false)
+			state.declareSideDrawerHeader(base.Width, activeTab, session)
+			ui.Divider().Background(state.pal.line)
+			state.declareSideDrawerBody(activeTab, bodyRect, gfx.Point{X: bodyRect.X, Y: bodyRect.Y}, session, false)
 		})
-	state.declareDockPlacement(c, sidePanelDrawer, state.messages.SideDrawer.Resize, placement)
-	state.declareSideDrawerMenus(c, activeTab)
+	state.declareDockPlacement(sidePanelDrawer, state.messages.SideDrawer.Resize, placement)
+	state.declareSideDrawerMenus(activeTab)
 }
 
 // declareSideDrawerHeader declares the shared top strip: tool icon tabs on the
 // left (with automatic overflow into "…"), a draggable spacer in the middle,
 // and dock-position + close controls on the right.
-func (state *State) declareSideDrawerHeader(c ui.C, width float32, activeTab sideDrawerTab, session *Session) {
+func (state *State) declareSideDrawerHeader(width float32, activeTab sideDrawerTab, session *Session) {
 	var tabBuf [drawerTabCount]sideDrawerTab
 	tabs := state.sideDrawerVisibleTabs(tabBuf[:0], session, activeTab)
 	shown, overflow := fitSideDrawerTabs(tabs, activeTab, width)
@@ -126,14 +128,14 @@ func (state *State) declareSideDrawerHeader(c ui.C, width float32, activeTab sid
 	}
 
 	m := state.messages.SideDrawer
-	ui.Row(c).Height(infoBarHeight-1).FillWidth().PadSides(0, 8, 0, 8).Gap(sideDrawerTabGap).Items(ui.Center).
+	ui.Row().Height(infoBarHeight-1).FillWidth().PadSides(0, 8, 0, 8).Gap(sideDrawerTabGap).Items(ui.Center).
 		Background(state.pal.workspace).Children(func() {
 		for _, tab := range shown {
 			style := iconButtonQuiet
 			if tab == activeTab {
 				style = iconButtonActive
 			}
-			state.declareIconButton(c, hitSideDrawerTab.At(int(tab)), tab.icon(), state.sideDrawerTabLabel(tab), false, style).
+			state.declareIconButton(hitSideDrawerTab.At(int(tab)), tab.icon(), state.sideDrawerTabLabel(tab), false, style).
 				Size(sideDrawerTabButton, sideDrawerTabButton)
 		}
 		if len(overflow) > 0 {
@@ -141,17 +143,17 @@ func (state *State) declareSideDrawerHeader(c ui.C, width float32, activeTab sid
 			if state.sideDrawer.overflowOpen {
 				moreStyle = iconButtonActive
 			}
-			state.sideDrawer.overflowAnchor = state.declareIconButton(c, hitSideDrawerMore, iconEllipsis, m.MoreTabs, false, moreStyle).
+			state.sideDrawer.overflowAnchor = state.declareIconButton(hitSideDrawerMore, iconEllipsis, m.MoreTabs, false, moreStyle).
 				Size(sideDrawerTabButton, sideDrawerTabButton)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		dockStyle := iconButtonQuiet
 		if state.sideDrawer.dockMenuOpen {
 			dockStyle = iconButtonActive
 		}
-		state.sideDrawer.dockMenuAnchor = state.declareIconButton(c, hitSideDrawerDock, iconPanelsTopLeft, m.DockPosition, false, dockStyle).
+		state.sideDrawer.dockMenuAnchor = state.declareIconButton(hitSideDrawerDock, iconPanelsTopLeft, m.DockPosition, false, dockStyle).
 			Size(sideDrawerTabButton, sideDrawerTabButton)
-		state.declareIconButton(c, hitSideDrawerClose, iconClose, m.Close, false, iconButtonQuiet).
+		state.declareIconButton(hitSideDrawerClose, iconClose, m.Close, false, iconButtonQuiet).
 			Size(sideDrawerTabButton, sideDrawerTabButton)
 	})
 }
@@ -202,17 +204,17 @@ func fitSideDrawerTabs(tabs []sideDrawerTab, active sideDrawerTab, width float32
 }
 
 // declareSideDrawerMenus declares the tab overflow menu and dock-edge menu.
-func (state *State) declareSideDrawerMenus(c ui.C, activeTab sideDrawerTab) {
+func (state *State) declareSideDrawerMenus(activeTab sideDrawerTab) {
 	drawer := &state.sideDrawer
 	if drawer.overflowOpen && drawer.overflowCount > 0 && drawer.overflowAnchor.Valid() {
 		open := true
-		ui.Menu(c, drawer.overflowAnchor, &open, func(menu *ui.MenuItems) {
+		ui.Menu(drawer.overflowAnchor, &open, func(menu *ui.MenuItems) {
 			for i := range drawer.overflowCount {
 				tab := drawer.overflowTabs[i]
 				item := menu.Item(state.sideDrawerTabLabel(tab)).Chosen(tab == activeTab)
 				if item.Clicked() {
 					chosen := tab
-					c.After(func() { state.openSideDrawer(chosen) })
+					ui.After(func() { state.openSideDrawer(chosen) })
 				}
 			}
 		})
@@ -223,12 +225,12 @@ func (state *State) declareSideDrawerMenus(c ui.C, activeTab sideDrawerTab) {
 	if drawer.dockMenuOpen && drawer.dockMenuAnchor.Valid() {
 		open := true
 		current := state.panelEdge(sidePanelDrawer)
-		ui.Menu(c, drawer.dockMenuAnchor, &open, func(menu *ui.MenuItems) {
+		ui.Menu(drawer.dockMenuAnchor, &open, func(menu *ui.MenuItems) {
 			for _, edge := range sideDrawerEdgeChoices {
 				item := menu.Item(state.sideDrawerEdgeLabel(edge)).Chosen(edge == current)
 				if item.Clicked() {
 					chosen := edge
-					c.After(func() {
+					ui.After(func() {
 						state.sideDrawer.dockMenuOpen = false
 						state.setPanelEdge(sidePanelDrawer, chosen)
 					})
@@ -243,69 +245,69 @@ func (state *State) declareSideDrawerMenus(c ui.C, activeTab sideDrawerTab) {
 
 // declareSideDrawerBody declares the currently selected tool inside the drawer's
 // body area below the tab strip.
-func (state *State) declareSideDrawerBody(c ui.C, tab sideDrawerTab, bodyRect gfx.Rect, origin gfx.Point, session *Session, overlay bool) {
+func (state *State) declareSideDrawerBody(tab sideDrawerTab, bodyRect gfx.Rect, origin gfx.Point, session *Session, overlay bool) {
 	if bodyRect.Width <= 0 || bodyRect.Height <= 0 {
 		return
 	}
 	// Fill() sets Size[AxisY]=dimFill (flexBasis=0, grow=1) so tall scrollable
 	// tools such as AI Assistant stay strictly bounded to bodyRect.Height rather
 	// than expanding to their content's preferred height and oscillating.
-	ui.Column(c).Fill().Clip().Children(func() {
+	ui.Column().Fill().Clip().Children(func() {
 		switch tab {
 		case drawerTabMonitor:
-			state.declareSideDrawerMonitor(c, bodyRect)
+			state.declareSideDrawerMonitor(bodyRect)
 		case drawerTabFiles:
-			state.declareSideDrawerFiles(c, bodyRect, origin, session, overlay)
+			state.declareSideDrawerFiles(bodyRect, origin, session, overlay)
 		case drawerTabCommands:
-			state.declareSideDrawerCommands(c, bodyRect)
+			state.declareSideDrawerCommands(bodyRect)
 		case drawerTabAssistant:
-			state.declareSideDrawerAssistant(c, bodyRect, overlay)
+			state.declareSideDrawerAssistant(bodyRect, overlay)
 		case drawerTabNotes:
-			state.declareSideDrawerNotes(c, bodyRect)
+			state.declareSideDrawerNotes(bodyRect)
 		}
 	})
 }
 
-func (state *State) declareSideDrawerMonitor(c ui.C, bodyRect gfx.Rect) {
+func (state *State) declareSideDrawerMonitor(bodyRect gfx.Rect) {
 	state.monitorRect = bodyRect
-	ui.Column(c).Fill().Draw(func(d *ui.DrawContext) {
+	ui.Column().Fill().Draw(func(d *ui.DrawContext) {
 		state.monitorRect = d.Rect
 		state.paintMonitorSurface(d.Canvas, d.Rect)
 	}).Children(func() {
-		state.declareMonitorContent(c, bodyRect.Width, bodyRect.Height)
+		state.declareMonitorContent(bodyRect.Width, bodyRect.Height)
 	})
 }
 
-func (state *State) declareSideDrawerFiles(c ui.C, bodyRect gfx.Rect, origin gfx.Point, session *Session, overlay bool) {
+func (state *State) declareSideDrawerFiles(bodyRect gfx.Rect, origin gfx.Point, session *Session, overlay bool) {
 	state.contextRect = gfx.Rect{}
 	state.contextPanelScope = 0
 	state.contextPanelMode = contextPanelNone
 	state.contextPanelDocked = !overlay
 	state.contextDrawerOpen = false
 	if session != nil && !session.canBrowseFiles() {
-		state.declareSideDrawerUnavailable(c)
+		state.declareSideDrawerUnavailable()
 		return
 	}
-	state.declareContextPanelBody(c, bodyRect, origin, session)
+	state.declareContextPanelBody(bodyRect, origin, session)
 	if !overlay {
 		state.contextPanelScope = tree.Sub(tree.Feature(shellPageRoot), tree.Name(contextPanelPart))
 	}
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
-		state.declareSFTPDialog(c, gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height}, session.files)
+		state.declareSFTPDialog(gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height}, session.files)
 	}
 }
 
-func (state *State) declareSideDrawerCommands(c ui.C, bodyRect gfx.Rect) {
+func (state *State) declareSideDrawerCommands(bodyRect gfx.Rect) {
 	if !state.commandsBarAvailable() {
-		state.declareSideDrawerUnavailable(c)
+		state.declareSideDrawerUnavailable()
 		return
 	}
-	ui.Slot(c).Fill().Draw(func(d *ui.DrawContext) {
+	ui.Slot().Fill().Draw(func(d *ui.DrawContext) {
 		state.paintCommandsEmbedded(d.Canvas, d.Rect)
 	})
 }
 
-func (state *State) declareSideDrawerAssistant(c ui.C, bodyRect gfx.Rect, overlay bool) {
+func (state *State) declareSideDrawerAssistant(bodyRect gfx.Rect, overlay bool) {
 	panel := &state.ai.panel
 	panel.declared = true
 	panel.rect = bodyRect
@@ -317,37 +319,36 @@ func (state *State) declareSideDrawerAssistant(c ui.C, bodyRect gfx.Rect, overla
 	if panel.overDraw == nil {
 		panel.overDraw = state.paintAIPanelOver
 	}
-	c.Part(aiPanelPart)
-	ui.Column(c).Fill().Background(state.pal.workspace).Children(func() {
-		state.declareAIPanelBody(c)
+	ui.Part(aiPanelPart)
+	ui.Column().Fill().Background(state.pal.workspace).Children(func() {
+		state.declareAIPanelBody()
 	})
 }
 
-func (state *State) declareSideDrawerNotes(c ui.C, bodyRect gfx.Rect) {
+func (state *State) declareSideDrawerNotes(bodyRect gfx.Rect) {
 	v := state.noteSidebarState()
 	n := &v.content
 	state.noteTokens()
 	state.noteTokensFor(&n.view)
 	p := state.ensureNotePage(n, noteSurfaceSidebar)
-	p.c = c
 	v.bounds = bodyRect
 	n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
 	state.syncNoteSidebar()
 	state.noteTreeRows(n, true)
-	column := ui.Column(c).Fill()
+	column := ui.Column().Fill()
 	column.DrawOver(p.afterLayout)
 	column.Children(func() {
-		state.declareNoteSidebarColumn(c, n, bodyRect, bodyRect.Width)
+		state.declareNoteSidebarColumn(n, bodyRect, bodyRect.Width)
 	})
 	if focus := n.view.focus; !focus.IsZero() {
-		c.Canvas().RequestFocusOnce(focus)
+		ui.Canvas().RequestFocusOnce(focus)
 		n.view.focus = gfx.ID{}
 	}
 }
 
-func (state *State) declareSideDrawerUnavailable(c ui.C) {
-	ui.Column(c).Fill().Items(ui.Center).Justify(ui.Center).PadX(16).Children(func() {
-		ui.Text(c, state.messages.SideDrawer.Unavailable).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+func (state *State) declareSideDrawerUnavailable() {
+	ui.Column().Fill().Items(ui.Center).Justify(ui.Center).PadX(16).Children(func() {
+		ui.Text(state.messages.SideDrawer.Unavailable).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 	})
 }
 

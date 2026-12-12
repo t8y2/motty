@@ -38,7 +38,6 @@ type sideDrawerSettingsUI struct {
 	entries       []sideDrawerTabPref
 	rows          ui.ListState
 	body, footer  func()
-	current       ui.C
 	rowDecl       func(ui.ListRow)
 	bodyHeight    float32
 	list          ui.Box
@@ -92,8 +91,8 @@ func (state *State) openSideDrawerSettings() {
 	copied := make([]sideDrawerTabPref, len(entries))
 	copy(copied, entries)
 	*editor = sideDrawerSettingsUI{entries: copied}
-	editor.body = func() { state.declareSideDrawerSettingsBody(editor.current) }
-	editor.footer = func() { state.declareSideDrawerSettingsFooter(editor.current) }
+	editor.body = func() { state.declareSideDrawerSettingsBody() }
+	editor.footer = func() { state.declareSideDrawerSettingsFooter() }
 	editor.rowDecl = state.declareSideDrawerEntry
 	editor.rows.Key = func(i int) int {
 		tab, _ := sideDrawerTabFromKey(editor.entries[i].Key)
@@ -185,16 +184,15 @@ func (state *State) sideDrawerSettingsScroll(event gfx.ScrollEvent) gfx.EventRes
 	return result
 }
 
-func (state *State) declareSideDrawerSettings(c ui.C) {
+func (state *State) declareSideDrawerSettings() {
 	if state.modal != modalSideDrawerSettings {
 		return
 	}
 	editor, m := &state.sideDrawerEditor, state.messages.SideDrawer
 	listHeight := float32(len(editor.entries)) * sideDrawerEntryHeight
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	editor.bodyHeight = min(listHeight, max(viewport.Height-250, 96))
-	editor.current = c
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.TabsRow, Description: m.TabsHint,
 		Width: 560, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSideDrawerSettingsDismiss, CloseID: hitSideDrawerSettingsClose,
@@ -203,25 +201,25 @@ func (state *State) declareSideDrawerSettings(c ui.C) {
 	dialog.Footer(editor.footer)
 }
 
-func (state *State) declareSideDrawerSettingsBody(c ui.C) {
+func (state *State) declareSideDrawerSettingsBody() {
 	editor := &state.sideDrawerEditor
-	ui.Column(c).FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
-		editor.list = ui.List(c, &editor.rows, len(editor.entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
+	ui.Column().FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+		editor.list = ui.List(&editor.rows, len(editor.entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.messages.SideDrawer.TabsRow)
 	})
 }
 
-func (state *State) declareSideDrawerSettingsFooter(c ui.C) {
+func (state *State) declareSideDrawerSettingsFooter() {
 	m := state.messages
-	state.dialogActionFooter(c,
+	state.dialogActionFooter(
 		components.ButtonAction{ID: hitSideDrawerSettingsReset, Label: m.SideDrawer.TabsReset, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitSideDrawerSettingsClose, Label: m.Toolbars.Close, Variant: components.ButtonSecondary},
 	)
 }
 
 func (state *State) declareSideDrawerEntry(row ui.ListRow) {
-	c, editor, theme := row.C, &state.sideDrawerEditor, state.Theme()
+	editor, theme := &state.sideDrawerEditor, state.Theme()
 	entry := editor.entries[row.Index]
 	tab, _ := sideDrawerTabFromKey(entry.Key)
 	label := state.sideDrawerTabLabel(tab)
@@ -238,13 +236,13 @@ func (state *State) declareSideDrawerEntry(row ui.ListRow) {
 		color = theme.MutedForeground
 	}
 	row.Element.Height(sideDrawerEntryHeight).Children(func() {
-		ui.Row(c).FillWidth().Height(sideDrawerEntryCardHeight).MarginBottom(sideDrawerEntryGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
+		ui.Row().FillWidth().Height(sideDrawerEntryCardHeight).MarginBottom(sideDrawerEntryGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
 			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
-			reorderHandle(c, hitSideDrawerHandles.At(row.Index), label, false, sideDrawerEntryCardHeight)
-			ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
-				ui.Icon(c, lucideIcons[tab.icon()]).Size(18, 18).Color(color).Shrink(0)
-				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				ui.Switch(c, state.pageFlag(checked), "").Hit(hitSideDrawerToggles.At(int(tab)), label).
+			reorderHandle(hitSideDrawerHandles.At(row.Index), label, false, sideDrawerEntryCardHeight)
+			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[tab.icon()]).Size(18, 18).Color(color).Shrink(0)
+				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
+				ui.Switch(state.pageFlag(checked), "").Hit(hitSideDrawerToggles.At(int(tab)), label).
 					Disabled(lastEnabled).Shrink(0)
 			})
 		})

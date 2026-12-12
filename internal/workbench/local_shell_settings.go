@@ -225,7 +225,7 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 		}
 	}
 	controlWidth := min(localShellControlWidth, max(page.width-60, 0))
-	c := page.c
+
 	page.lineWith(m.SettingsLocalShell, m.SettingsLocalShellDescription, controlWidth, func() {
 		empty := len(menu.choices) == 0
 		// The trigger is a combobox, not a button: a button control declares
@@ -233,8 +233,8 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 		// the expanded state assistive technology reads. The container carries
 		// the combobox, and a zero-ID BeginButton paints the button look on it
 		// without adding a hit of its own.
-		controlHeight := components.BeginButton(nil, *c.Theme(), gfx.ID{}, gfx.Rect{}).BoundsHeight()
-		trigger := ui.Row(c).Width(controlWidth).Height(controlHeight).Shrink(0).
+		controlHeight := components.BeginButton(nil, *ui.PageTheme(), gfx.ID{}, gfx.Rect{}).BoundsHeight()
+		trigger := ui.Row().Width(controlWidth).Height(controlHeight).Shrink(0).
 			HitWith(hitSettingsLocalShell, m.SettingsLocalShell, gfx.HitOptions{
 				Role: gfx.RoleCombobox, Value: value, Hint: hint, Expanded: menu.open, Disabled: empty,
 			}).Disabled(empty)
@@ -252,8 +252,8 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 		if !menu.open || empty {
 			return
 		}
-		ui.PopupLayer(c, popupLayer)
-		ui.Menu(c, trigger, &menu.open, func(items *ui.MenuItems) {
+		ui.PopupLayer(popupLayer)
+		ui.Menu(trigger, &menu.open, func(items *ui.MenuItems) {
 			items.RowHeight(contextMenuRow)
 			for index, choice := range menu.choices {
 				id := hitSettingsShellEyes.At(index)
@@ -263,7 +263,7 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 					Trailing(30, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) { state.paintShellEye(canvas, id, slot) })
 				if item.Clicked() {
 					program := choice.Path
-					c.After(func() {
+					ui.After(func() {
 						if state.localShell != program {
 							state.localShell = program
 							state.save()

@@ -272,7 +272,7 @@ func TestRemoteDualIndependentWindowsHaveNoPeerTitlebarJumpAndSyncLightControls(
 		fake.mu.Unlock()
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		session.conn = &sudoRunnerTestConn{fakeConn: fake, run: server.run}
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.setAppearance(appearanceDark)
 		state.Click(hitContainerToolsOpen)
 		state.Click(hitProcessToolsOpen)
@@ -412,7 +412,7 @@ func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t
 			}
 		}
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitContainerToolsOpen)
 		cw := state.remoteWindows[0]
 		host.until(t, func() bool { return !cw.ui.remote.loading })
@@ -583,6 +583,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 		containerID := "9a4f1b2c8e01" + strings.Repeat("0", 52)
 		world, options := newSharingWorld(t)
 		options.OpenContentWindow = application.OpenContentWindow
+		options.Post = func(fn func()) { application.Delivery().Post(fn) }
 		state := newTestState(t, options)
 		original := world.connectFirst(t, state)
 		shell := original.shell(t)

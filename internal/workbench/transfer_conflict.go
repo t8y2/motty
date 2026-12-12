@@ -237,7 +237,7 @@ func (state *State) transferConflictShowing(view *sftpView) bool {
 	return false
 }
 
-func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
+func (state *State) declareTransferConflict(view *sftpView) {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return
 	}
@@ -247,11 +247,11 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 	if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title:       m.ConflictTitle,
 		Description: fmt.Sprintf(m.ConflictPromptFmt, name, len(prompt.targets)),
 		Width:       560, Layer: dialogLayer + 2, Scope: dialogScope,
-		Header:  components.AlertDialogHeader(c.Theme().Metrics),
+		Header:  components.AlertDialogHeader(ui.PageTheme().Metrics),
 		CloseID: hitTransferConflictCancel, InitialFocusID: hitTransferConflictCancel, NoClose: true,
 	})
 	if details != nil {
@@ -264,12 +264,12 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 					cmp.Or(transferDetailTime(details.LocalModTime), files.PropertiesUnknown),
 					cmp.Or(transferDetailTime(details.RemoteModTime), files.PropertiesUnknown)},
 			}
-			ui.Column(c).Gap(4).Children(func() {
+			ui.Column().Gap(4).Children(func() {
 				for _, row := range rows {
-					ui.Row(c).Height(24).Items(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, row[0]).Width(76).Shrink(0).FontSize(c.Theme().Metrics.FontSizeS).Color(state.pal.muted)
+					ui.Row().Height(24).Items(ui.Center).Gap(8).Children(func() {
+						ui.Text(row[0]).Width(76).Shrink(0).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted)
 						for _, value := range row[1:] {
-							ui.Text(c, value).Basis(0).Grow(1).FontSize(c.Theme().Metrics.FontSizeM).Color(state.pal.text)
+							ui.Text(value).Basis(0).Grow(1).FontSize(ui.PageTheme().Metrics.FontSizeM).Color(state.pal.text)
 						}
 					})
 				}
@@ -288,7 +288,7 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDefault},
 		)
-		state.dialogActionFooterSmall(c, actions...)
+		state.dialogActionFooterSmall(actions...)
 	})
 }
 

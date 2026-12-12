@@ -187,6 +187,76 @@ func snippetDetail(entry *snippet) string {
 	return ""
 }
 
+// A group's color is what its folder is painted with, and the one thing about a
+// group a snippet record cannot carry. Groups are paths named by snippets, so
+// the table is keyed by the lowercased path, the form groups compare in, and is
+// saved with the group's record.
+
+func (form *snippetsUI) groupColor(group string) string {
+	return form.groupColors[strings.ToLower(group)]
+}
+
+// snippetGroupInk is the folder icon's ink: the group's color, or the muted ink
+// of a group that has none.
+func (state *State) snippetGroupInk(group string) gfx.Color {
+	if accent := hostAccent(state.snippets.groupColor(group)); accent.Alpha > 0 {
+		return accent
+	}
+	return state.pal.muted
+}
+
+func (form *snippetsUI) setGroupColor(group, color string) {
+	if form.groupColors == nil {
+		form.groupColors = make(map[string]string)
+	}
+	form.groupColors[strings.ToLower(group)] = color
+}
+
+// nextSnippetGroupColor is the first palette color no group uses, so groups that
+// are listed together are told apart; past the palette it is the least used one.
+func (form *snippetsUI) nextSnippetGroupColor() string {
+	used := make(map[string]int, len(hostColors))
+	for _, group := range form.groups {
+		if color := form.groupColor(group); color != "" {
+			used[color]++
+		}
+	}
+	least, leastCount := hostColors[1], int(^uint(0)>>1)
+	for _, color := range hostColors[1:] {
+		if count := used[color]; count < leastCount {
+			least, leastCount = color, count
+			if count == 0 {
+				break
+			}
+		}
+	}
+	return least
+}
+
+// assignSnippetGroupColors gives every group a color: the one it was given, or
+// one no other group uses. It runs whenever the group list is rebuilt, so a
+// group that appears without an explicit color gets one before it is painted,
+// and colors of groups that are gone are dropped.
+func (form *snippetsUI) assignSnippetGroupColors() {
+	if form.groupColors == nil {
+		form.groupColors = make(map[string]string)
+	}
+	alive := make(map[string]bool, len(form.groups))
+	for _, group := range form.groups {
+		alive[strings.ToLower(group)] = true
+	}
+	for key := range form.groupColors {
+		if !alive[key] {
+			delete(form.groupColors, key)
+		}
+	}
+	for _, group := range form.groups {
+		if hostAccent(form.groupColor(group)).Alpha == 0 {
+			form.setGroupColor(group, form.nextSnippetGroupColor())
+		}
+	}
+}
+
 // refreshSnippetGroups makes the groups the snippets name (plus every ancestor
 // folder in their slash-separated paths) and the rows the page shows under its
 // filter. A group has one spelling, that of the snippet that names it first.
@@ -232,6 +302,7 @@ func (form *snippetsUI) refreshSnippetGroups() {
 		}
 		return 0
 	})
+	form.assignSnippetGroupColors()
 	form.hasUngrouped = ungrouped
 	// A filter whose group is gone shows everything rather than nothing.
 	if filter := form.filter; filter.ungrouped && !ungrouped {

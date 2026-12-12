@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -481,4 +482,183 @@ func TestSideDrawerAssistantLongConversationStaysBoundedAndStable(t *testing.T) 
 			}
 		}
 	}
+}
+
+func TestSideDrawerScriptsOverflowScrollsWithDefaultBottomBar(t *testing.T) {
+	state, _ := panelState(t, nil)
+	for i := range 32 {
+		state.snippets.list = append(state.snippets.list, snippet{
+			Name:    fmt.Sprintf("Script %02d", i+1),
+			Command: fmt.Sprintf("echo %d", i+1),
+			Run:     true,
+		})
+	}
+	// Keep the default bottom command bar placement so paintCommandsDrawer
+	// runs paintCommandsBar after the page's embedded drawer paint.
+	state.commands.placement = commandsPlacementBottom
+	state.commands.shown = false
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabCommands)
+
+	size := gfx.Size{Width: 1400, Height: 520}
+	state.Resize(size)
+	paintAt(state, size)
+
+	if state.commands.embeddedMaxOffset <= 0 || state.commands.embeddedBar.Height <= 0 {
+		t.Fatalf("embedded scripts scroll bounds were lost after paint: bar=%+v maxOffset=%v",
+			state.commands.embeddedBar, state.commands.embeddedMaxOffset)
+	}
+	bar := state.commands.embeddedBar
+	res := state.Scroll(gfx.ScrollEvent{X: bar.X + 20, Y: bar.Y + 60, DeltaY: 2, Viewport: size})
+	if !res.Handled || !res.Repaint || state.commands.embeddedOffset <= 0 {
+		t.Fatalf("wheel over overflowing Scripts drawer did not scroll: res=%+v offset=%v max=%v",
+			res, state.commands.embeddedOffset, state.commands.embeddedMaxOffset)
+	}
+
+	// Even when the bottom command bar is simultaneously visible, scrolling the
+	// embedded drawer keeps its own bounds and offset independent of the strip.
+	state.commands.shown = true
+	state.commands.offset = 0
+	paintAt(state, size)
+	before := state.commands.embeddedOffset
+	res = state.Scroll(gfx.ScrollEvent{X: bar.X + 20, Y: bar.Y + 60, DeltaY: 2, Viewport: size})
+	if !res.Handled || state.commands.embeddedOffset <= before || state.commands.offset != 0 {
+		t.Fatalf("simultaneous bottom bar interfered with embedded scripts scroll: res=%+v embedded=%v (before %v) bottom=%v",
+			res, state.commands.embeddedOffset, before, state.commands.offset)
+	}
+}
+
+func TestSideDrawerDisableModeDeactivatesMonitorAndTools(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	fake.streamCommand = streamReadings(statsReadings...)
+	ws := state.deck.ActiveWorkspace()
+	session := state.workspaceContextSession(ws)
+	if session == nil {
+		t.Fatal("expected connected session in active workspace")
+	}
+
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabMonitor)
+	if !state.monitorShown(ws) || session.stats == nil || session.stats.worker == nil {
+		t.Fatalf("expected active monitor sampling in unified drawer: shown=%v stats=%+v", state.monitorShown(ws), session.stats)
+	}
+
+	// Disable unified mode from Settings (just as a user does in the UI): the
+	// drawer disappears and monitor sampling must stop immediately.
+	state.setActiveSection(sectionSettings)
+	state.setSideDrawerEnabled(false)
+	if state.sideDrawerOpenFor(ws) || state.monitorShown(ws) {
+		t.Fatalf("unified drawer or monitor stayed active after disabling: drawer=%v monitor=%v",
+			state.sideDrawerOpenFor(ws), state.monitorShown(ws))
+	}
+	if session.stats != nil {
+		t.Fatal("monitor sampling continued after disabling unified mode")
+	}
+
+	// Restore defaults on Terminal settings must also deactivate monitor
+	// sampling when it turns unified mode back off.
+	state.setActiveSection(sectionTerminal)
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabMonitor)
+	if session.stats == nil || session.stats.worker == nil {
+		t.Fatal("expected monitor sampling restarted in unified mode")
+	}
+	state.setActiveSection(sectionSettings)
+	state.restoreSettingsDefaults(settingsTerminal)
+	if state.sideDrawer.enabled || state.monitorShown(ws) || session.stats != nil {
+		t.Fatalf("restoreSettingsDefaults left unified mode or monitor active: enabled=%v shown=%v stats=%v",
+			state.sideDrawer.enabled, state.monitorShown(ws), session.stats)
+	}
+
+	// Enabling unified mode while independent Monitor and Assistant are both
+	// open carries Assistant into the drawer, clears the superseded independent
+	// Monitor flag, and stops its background sampling.
+	state.setActiveSection(sectionTerminal)
+	state.viewport = gfx.Size{Width: 1600, Height: 900}
+	state.showMonitor()
+	state.setAIPanelOpen(true)
+	if session.stats == nil || !state.monitorShown(ws) || !state.ai.open {
+		t.Fatalf("expected both independent monitor and assistant active: stats=%v monitor=%v ai=%v",
+			session.stats, state.monitorShown(ws), state.ai.open)
+	}
+	state.setSideDrawerEnabled(true)
+	if !state.sideDrawerHosting(drawerTabAssistant) || !state.aiPanelVisible() {
+		t.Fatalf("enabling unified mode did not carry assistant into drawer: hosting=%v visible=%v",
+			state.sideDrawerHosting(drawerTabAssistant), state.aiPanelVisible())
+	}
+	if state.monitorShown(ws) || session.stats != nil {
+		t.Fatalf("enabling unified mode left superseded independent monitor running: shown=%v stats=%v",
+			state.monitorShown(ws), session.stats)
+	}
+	state.setSideDrawerEnabled(false)
+}
+
+func TestSideDrawerAssistantPageTransitionsKeepOpenStateReconciled(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	fake.streamCommand = streamReadings(statsReadings...)
+	withModel(t, state)
+	ws := state.deck.ActiveWorkspace()
+	session := state.workspaceContextSession(ws)
+	if session == nil {
+		t.Fatal("expected connected session in active workspace")
+	}
+
+	state.setSideDrawerEnabled(true)
+
+	// 1. Open Assistant inside the unified drawer on Terminal, switch to
+	// Settings (must stay open), then close on Settings and return to Terminal
+	// (must stay closed and not reopen).
+	state.openSideDrawer(drawerTabAssistant)
+	if !state.aiPanelVisible() || !state.ai.open || !state.sideDrawerHosting(drawerTabAssistant) {
+		t.Fatalf("assistant not open in unified drawer: visible=%v open=%v hosting=%v",
+			state.aiPanelVisible(), state.ai.open, state.sideDrawerHosting(drawerTabAssistant))
+	}
+	state.setActiveSection(sectionSettings)
+	if !state.aiPanelVisible() {
+		t.Fatal("assistant disappeared when leaving terminal page for Settings")
+	}
+	state.setAIPanelOpen(false)
+	if state.aiPanelVisible() || state.ai.open {
+		t.Fatal("closing assistant on Settings did not clear open state")
+	}
+	state.setActiveSection(sectionTerminal)
+	if state.aiPanelVisible() || state.sideDrawerOpen() {
+		t.Fatalf("assistant reopened on returning to terminal page: visible=%v drawerOpen=%v",
+			state.aiPanelVisible(), state.sideDrawerOpen())
+	}
+
+	// 2. Open Monitor in unified drawer (sampling starts), switch to Settings,
+	// open Assistant on Settings, and return to Terminal: Assistant must stay
+	// visible in the unified drawer and Monitor sampling must stop.
+	state.openSideDrawer(drawerTabMonitor)
+	if session.stats == nil || session.stats.worker == nil || !state.monitorShown(ws) {
+		t.Fatal("expected monitor sampling running before switching to Settings")
+	}
+	state.setActiveSection(sectionSettings)
+	state.setAIPanelOpen(true)
+	if !state.aiPanelVisible() {
+		t.Fatal("opening assistant on Settings did not show it")
+	}
+	state.setActiveSection(sectionTerminal)
+	if !state.aiPanelVisible() || !state.sideDrawerHosting(drawerTabAssistant) {
+		t.Fatalf("assistant disappeared when entering terminal page: visible=%v open=%v tab=%v",
+			state.aiPanelVisible(), state.sideDrawerOpen(), state.sideDrawerTabFor(ws))
+	}
+	if state.monitorShown(ws) || session.stats != nil {
+		t.Fatalf("monitor sampling was not stopped when assistant replaced it: shown=%v stats=%v",
+			state.monitorShown(ws), session.stats)
+	}
+
+	// 3. Switch drawer tab away from Assistant (to Monitor) on Terminal, then
+	// leave for Settings: Assistant must not reopen outside the terminal page.
+	state.openSideDrawer(drawerTabMonitor)
+	if state.aiPanelVisible() || state.ai.open {
+		t.Fatalf("switching away from assistant tab left ai.open true: visible=%v open=%v",
+			state.aiPanelVisible(), state.ai.open)
+	}
+	state.setActiveSection(sectionSettings)
+	if state.aiPanelVisible() {
+		t.Fatal("assistant reopened on Settings after switching drawer tab away from Assistant")
+	}
+	state.setSideDrawerEnabled(false)
 }

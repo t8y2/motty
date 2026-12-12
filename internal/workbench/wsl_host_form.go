@@ -16,7 +16,7 @@ var (
 	hitDialogWSLGraphics  = tree.ID(hostProtocolUiHits, "wsl-graphics")
 )
 
-func (state *State) declareWSLEndpoint(c ui.C, slots *hostEndpointSlots, height float32) {
+func (state *State) declareWSLEndpoint(slots *hostEndpointSlots, height float32) {
 	editor, m := &state.editor, state.messages.WSL
 	form := &editor.form
 	choices := append(form.wslDistroChoices[:0], "")
@@ -31,11 +31,11 @@ func (state *State) declareWSLEndpoint(c ui.C, slots *hostEndpointSlots, height 
 		choices = append(choices, editor.wslDistro)
 	}
 	form.wslDistroChoices = choices
-	ui.Row(c).Height(height).Gap(8).Children(func() {
-		slots.address = ui.Slot(c).Grow(1)
+	ui.Row().Height(height).Gap(8).Children(func() {
+		slots.address = ui.Slot().Grow(1)
 		slots.address.Children(func() {
-			ui.FormField(c, &form.wslDistroField, m.Distribution).FillWidth().Height(height).Children(func() {
-				form.wslDistroBox = ui.Select(c, &editor.wslDistro, choices, func(distro string) string {
+			ui.FormField(&form.wslDistroField, m.Distribution).FillWidth().Height(height).Children(func() {
+				form.wslDistroBox = ui.Select(&editor.wslDistro, choices, func(distro string) string {
 					if distro == "" {
 						return m.DefaultDistribution
 					}
@@ -47,25 +47,25 @@ func (state *State) declareWSLEndpoint(c ui.C, slots *hostEndpointSlots, height 
 			})
 		})
 	})
-	ui.Row(c).Height(height).Gap(8).Items(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Children(func() {
-			state.declareDialogCheck(c, hitDialogWSLUseUser, m.UseUser, editor.wslUseUser, 6, 6)
+	ui.Row().Height(height).Gap(8).Items(ui.Center).Children(func() {
+		ui.Column().Grow(1).Children(func() {
+			state.declareDialogCheck(hitDialogWSLUseUser, m.UseUser, editor.wslUseUser, 6, 6)
 		})
 		if editor.wslUseUser {
-			slots.second = ui.Slot(c).Grow(1)
-			state.declareHostTextField(c, slots.second, &form.wslUserField, hitDialogWSLUser, &editor.wslUser, m.User, "", false, height)
+			slots.second = ui.Slot().Grow(1)
+			state.declareHostTextField(slots.second, &form.wslUserField, hitDialogWSLUser, &editor.wslUser, m.User, "", false, height)
 		}
 	})
 }
 
-func (state *State) declareWSLAdvanced(c ui.C, height float32) {
+func (state *State) declareWSLAdvanced(height float32) {
 	editor, m := &state.editor, state.messages.WSL
 	form := &editor.form
-	directory := ui.Slot(c).Height(height)
-	state.declareHostTextField(c, directory, &form.wslDirectoryField, hitDialogWSLDirectory, &editor.wslDirectory, m.Directory, m.DirectoryHint, false, height)
-	command := ui.Slot(c).Height(height)
-	state.declareHostTextField(c, command, &form.wslCommandField, hitDialogWSLCommand, &editor.wslCommand, m.StartupCommand, "", false, height)
-	state.declareDialogCheck(c, hitDialogWSLGraphics, m.Graphics, !editor.wslNoGUI, 6, 6)
-	state.declareDialogCheck(c, hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 6, 6)
-	state.declareDialogCheck(c, hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 6, 6)
+	directory := ui.Slot().Height(height)
+	state.declareHostTextField(directory, &form.wslDirectoryField, hitDialogWSLDirectory, &editor.wslDirectory, m.Directory, m.DirectoryHint, false, height)
+	command := ui.Slot().Height(height)
+	state.declareHostTextField(command, &form.wslCommandField, hitDialogWSLCommand, &editor.wslCommand, m.StartupCommand, "", false, height)
+	state.declareDialogCheck(hitDialogWSLGraphics, m.Graphics, !editor.wslNoGUI, 6, 6)
+	state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 6, 6)
+	state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 6, 6)
 }

@@ -25,7 +25,7 @@ type workspaceFocusTabs struct {
 	width     float32
 }
 
-func (state *State) declareWorkspaceFocusTabs(c ui.C, content gfx.Rect) {
+func (state *State) declareWorkspaceFocusTabs(content gfx.Rect) {
 	id := state.deck.ActiveWorkspace()
 	if state.focusTabs.drag.pane != 0 && !state.workspaceFocusDragValid() {
 		state.focusTabs.drag = workspaceFocusDrag{}
@@ -39,7 +39,7 @@ func (state *State) declareWorkspaceFocusTabs(c ui.C, content gfx.Rect) {
 	var total, left, right float32
 	for index, pane := range state.panes {
 		tab := state.workspaceFocusTabLabel(index, pane)
-		width := min(workspacePaneTabWidth, max(96, c.Canvas().TextWidth(tab.label, metrics.FontSizeS)+44))
+		width := min(workspacePaneTabWidth, max(96, ui.Canvas().TextWidth(tab.label, metrics.FontSizeS)+44))
 		if pane.ID == active {
 			left, right = total, total+width
 		}
@@ -48,10 +48,10 @@ func (state *State) declareWorkspaceFocusTabs(c ui.C, content gfx.Rect) {
 		total += width
 	}
 	state.focusTabs.workspace, state.focusTabs.pane, state.focusTabs.width = id, active, frame.Width
-	c.Part("pane-focus-tabs")
-	ui.Stack(c).Absolute().Left(frame.X).Top(frame.Y).Size(frame.Width, frame.Height).Background(state.workspaceStripGround()).Children(func() {
-		ui.Slot(c).Absolute().Left(0).Top(0).Size(frame.Width, 1).Background(state.pal.line)
-		area := ui.Scroll(c).Fill().Sideways().Scrollbars()
+	ui.Part("pane-focus-tabs")
+	ui.Stack().Absolute().Left(frame.X).Top(frame.Y).Size(frame.Width, frame.Height).Background(state.workspaceStripGround()).Children(func() {
+		ui.Slot().Absolute().Left(0).Top(0).Size(frame.Width, 1).Background(state.pal.line)
+		area := ui.Scroll().Fill().Sideways().Scrollbars()
 		state.focusTabs.scroll = area.ScrollState()
 		state.scrollWorkspaceFocusDrag()
 		if changed || area.ScrollState().ContentWidth == 0 {
@@ -64,9 +64,9 @@ func (state *State) declareWorkspaceFocusTabs(c ui.C, content gfx.Rect) {
 			}
 		}
 		area.Children(func() {
-			ui.Row(c).Width(total).Height(workspacePaneTabsHeight).Children(func() {
+			ui.Row().Width(total).Height(workspacePaneTabsHeight).Children(func() {
 				for index, pane := range state.panes {
-					state.declareWorkspaceFocusTab(c, index, pane)
+					state.declareWorkspaceFocusTab(index, pane)
 				}
 			})
 		})
@@ -87,7 +87,7 @@ func (state *State) workspaceFocusTabLabel(index int, pane Pane) *workspaceFocus
 	return cached
 }
 
-func (state *State) declareWorkspaceFocusTab(c ui.C, index int, pane Pane) {
+func (state *State) declareWorkspaceFocusTab(index int, pane Pane) {
 	cached := &state.focusTabs.labels[index]
 	label := cached.label
 	fill := state.pal.surfaceHot
@@ -96,17 +96,17 @@ func (state *State) declareWorkspaceFocusTab(c ui.C, index int, pane Pane) {
 		fill = withAlpha(state.pal.accent, .12).Over(fill)
 		border = withAlpha(state.pal.accent, .55)
 	}
-	ui.Row(c).Width(cached.width).Height(workspacePaneTabsHeight-4).MarginSides(2, 0, 2, 0).
+	ui.Row().Width(cached.width).Height(workspacePaneTabsHeight-4).MarginSides(2, 0, 2, 0).
 		PadX(10).Gap(6).Items(ui.Center).Background(fill).Border(1, border).Radius(cornerPx(commandsChipRadius)).
 		Hover(ui.Look{}.Background(withAlpha(state.pal.accent, .08).Over(fill))).
 		HitWith(hitWorkspaceFocusTab.At(int(pane.ID)), label, gfx.HitOptions{Role: gfx.RoleTab, Selected: pane.Active}).
 		Tooltip(cached.tooltip).Draw(func(d *ui.DrawContext) {
 		state.drawWorkspaceFocusTabDrag(d, index)
 	}).Children(func() {
-		ui.Text(c, strconv.Itoa(index+1)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Shrink(0)
-		ui.Text(c, cached.title).FontSize(metrics.FontSizeS).Color(state.pal.text).Grow(1).MinWidth(0).Ellipsis()
+		ui.Text(strconv.Itoa(index + 1)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Shrink(0)
+		ui.Text(cached.title).FontSize(metrics.FontSizeS).Color(state.pal.text).Grow(1).MinWidth(0).Ellipsis()
 		if pane.Active {
-			ui.Text(c, "●").FontSize(9).Color(state.pal.success).Shrink(0)
+			ui.Text("●").FontSize(9).Color(state.pal.success).Shrink(0)
 		}
 	})
 }

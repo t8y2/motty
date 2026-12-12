@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	_ "modernc.org/sqlite"
 )
@@ -772,7 +771,7 @@ func TestSavedSpacedGroupPathReadsBackAsOneGroup(t *testing.T) {
 func TestSessionImportDialogsReadTheirButtonsInThePage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.modal = modalImportSessions
-	view := func(c ui.C) { state.declareImportSessions(c) }
+	view := func() { state.declareImportSessions() }
 	page, canvas := drawDialogPage(t, state, view)
 	cancel := pageHitByLabel(t, canvas, state.messages.Cancel)
 	if cancel.ID.IsZero() {
@@ -785,7 +784,7 @@ func TestSessionImportDialogsReadTheirButtonsInThePage(t *testing.T) {
 
 	state.modal = modalSessionImportPreview
 	state.sessionImport = sessionImportPreview{plan: hostImportPlan{}}
-	view = func(c ui.C) { state.declareSessionImportPreview(c) }
+	view = func() { state.declareSessionImportPreview() }
 	page, canvas = drawDialogPage(t, state, view)
 	cancel = pageHitByLabel(t, canvas, state.messages.Cancel)
 	clickPageHit(t, state, page, canvas, view, cancel)

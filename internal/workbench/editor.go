@@ -745,9 +745,13 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.IdleInputCustom = editor.value(fieldIdleInputCustom)
 		}
 	}
-	// Only a host that signs in with a password has one to take from a saved one.
-	if editor.protocol == protocolVNC || editor.protocol == protocolRDP ||
-		editor.protocol == protocolSSH && editor.auth.usesPassword() {
+	// A host takes an identity when it signs in with a password or a key: a password
+	// identity shares its password, a key identity shares its key and login
+	// name. A private-key host pinned to a raw key keeps no identity.
+	switch {
+	case editor.protocol == protocolVNC, editor.protocol == protocolRDP:
+		host.Credential = editor.credential
+	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential
 	}
 	host.normalizeEndpoint()

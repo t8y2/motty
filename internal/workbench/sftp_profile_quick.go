@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 func profileQuickLabel(profile sftpBookmark) string {
@@ -79,7 +78,7 @@ func (w *sftpWindow) clickProfileQuick(id gfx.ID) bool {
 // declareProfileQuickMenu declares the profile quick menu as a page menu,
 // hanging under the chevron that opened it. The rows keep the actions the
 // window's handler dispatches.
-func (w *sftpWindow) declareProfileQuickMenu(c ui.C) {
+func (w *sftpWindow) declareProfileQuickMenu() {
 	if !w.ui.profileQuickOpen || w.bookmark.open || !w.ui.profileQuickBox.Valid() {
 		return
 	}
@@ -103,7 +102,7 @@ func (w *sftpWindow) declareProfileQuickMenu(c ui.C) {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitSFTPLocationProfiles, Label: m.BookmarkTitle, Icon: lucideIcons[iconSFTPProfiles]})
-	w.owner.declareMenuOn(c, &w.ui.profileQuickOpen, w.ui.profileQuickBox, &rows, func(id gfx.ID) {
+	w.owner.declareMenuOn(&w.ui.profileQuickOpen, w.ui.profileQuickBox, &rows, func(id gfx.ID) {
 		w.clickProfileQuick(id)
 	})
 }

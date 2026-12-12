@@ -66,6 +66,7 @@ func (state *State) syncMonitorTarget() {
 	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
 		state.closeRemoteProcessDetails()
 	}
+	state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.ensureMonitor(state.contextSession())
 	}

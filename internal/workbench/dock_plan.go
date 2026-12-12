@@ -522,10 +522,10 @@ const dockDividerHit = float32(8)
 // declareDockPlacement declares a docked panel's draggable divider and, when
 // another panel stands to its right in the bottom band, the separator along the
 // seam Dock left between them.
-func (state *State) declareDockPlacement(c ui.C, panel sidePanel, label string, placement components.DockPlacement) {
-	state.declareDockDivider(c, panel, label, placement.Divider, gfx.Point{}, true)
+func (state *State) declareDockPlacement(panel sidePanel, label string, placement components.DockPlacement) {
+	state.declareDockDivider(panel, label, placement.Divider, gfx.Point{}, true)
 	if seam := placement.Seam; seam.Width > 0 && seam.Height > 0 {
-		ui.Slot(c).Absolute().Left(seam.X).Top(seam.Y).Width(seam.Width).Height(seam.Height).Background(state.pal.line)
+		ui.Slot().Absolute().Left(seam.X).Top(seam.Y).Width(seam.Width).Height(seam.Height).Background(state.pal.line)
 	}
 }
 
@@ -535,7 +535,7 @@ func (state *State) declareDockPlacement(c ui.C, panel sidePanel, label string, 
 // is a one-pixel line between the two; one between cards (resting false) has
 // their borders instead, and takes the gap's own thickness. origin is where the
 // parent box's coordinates start, in window pixels.
-func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, gap gfx.Rect, origin gfx.Point, resting bool) {
+func (state *State) declareDockDivider(panel sidePanel, label string, gap gfx.Rect, origin gfx.Point, resting bool) {
 	edge := state.panelEdge(panel)
 	id := dockDividerIDs[panel]
 	vertical := edge != components.DockBottom
@@ -561,12 +561,12 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 		cursor = gfx.PointerCursorResizeVertical
 		strip.Y, strip.Height = gap.Y-lead, thickness
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	theme := state.Theme()
 	focused := canvas != nil && canvas.FocusVisible() == id
 	pressed := canvas != nil && canvas.Pressed() == id
 	hovered := canvas != nil && canvas.Hovered() == id
-	ui.Column(c).Absolute().Left(strip.X-origin.X).Top(strip.Y-origin.Y).Width(strip.Width).Height(strip.Height).
+	ui.Column().Absolute().Left(strip.X-origin.X).Top(strip.Y-origin.Y).Width(strip.Width).Height(strip.Height).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: cursor}).Children(func() {
 		// mark places a bar across the divider: the whole length of the strip,
 		// overshooting it by overshoot at both ends, and across it from offset,
@@ -581,11 +581,11 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 			ring := theme.Ring
 			ring.Alpha *= 0.50
 			x, y, w, h := mark(-1, thickness+2, 1)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(2).Background(ring)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(2).Background(ring)
 		}
 		if resting {
 			x, y, w, h := mark(lead, across, 0)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Background(state.pal.line)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Background(state.pal.line)
 		}
 		if !focused && (hovered || pressed) {
 			accent := theme.Ring
@@ -593,7 +593,7 @@ func (state *State) declareDockDivider(c ui.C, panel sidePanel, label string, ga
 				accent = theme.Primary
 			}
 			x, y, w, h := mark(lead+(across-3)/2, 3, 1)
-			ui.Slot(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(1).Background(accent)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(1).Background(accent)
 		}
 	})
 }

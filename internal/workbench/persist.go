@@ -55,6 +55,7 @@ type savedState struct {
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
+	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
@@ -297,6 +298,7 @@ type savedState struct {
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
 	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
+	HostsPanelDetailed     bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
 	MuxKind                uint8            `json:"mux_kind,omitempty"`
@@ -369,13 +371,19 @@ type savedSnippet struct {
 	Run     bool   `json:"run,omitempty"`
 	Lines   bool   `json:"lines,omitempty"`
 	Group   string `json:"group,omitempty"`
+	Icon    string `json:"icon,omitempty"`
 	Order   int    `json:"order,omitempty"`
 }
 
-// savedSnippetGroup is an explicit snippet folder kept even while it has no
-// snippets, so empty folders travel across devices with the snippets category.
+// savedSnippetGroup is a snippet folder with what the snippets naming it cannot
+// carry: its color, and whether the user made it, so an empty folder travels
+// across devices with the snippets category. Color is set for every group, so a
+// group the user did not make still has a record; Explicit is absent in a file
+// written before colors existed, where every record was a folder the user made.
 type savedSnippetGroup struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	Color    string `json:"color,omitempty"`
+	Explicit *bool  `json:"explicit,omitempty"`
 }
 
 // savedSnippetKey is the shortcut of the snippet of that name. It lives apart
@@ -661,6 +669,7 @@ func (state *State) snapshot() savedState {
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
 		HorizontalTabWidth:         state.horizontalTabWidth,
+		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		NumberDuplicateTabs:        state.numberDuplicateTabs,
@@ -834,15 +843,18 @@ func (state *State) snapshot() savedState {
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
-		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index})
+		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: index})
 		if entry.Shortcut.Valid() {
 			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
 				Name: entry.Name, Key: entry.Shortcut.Name(), Modifiers: uint8(entry.Shortcut.Modifiers),
 			})
 		}
 	}
-	for _, group := range state.snippets.customGroups {
-		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{Name: group})
+	for _, group := range state.snippets.groups {
+		explicit := slices.ContainsFunc(state.snippets.customGroups, func(custom string) bool { return sameSnippetGroup(custom, group) })
+		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{
+			Name: group, Color: state.snippets.groupColor(group), Explicit: &explicit,
+		})
 	}
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
@@ -986,6 +998,7 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
@@ -1038,7 +1051,7 @@ func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
 	return state.saveWithResultModeRecovery(false, false, false)
 }
 
-func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool) (saveErr error) {
+func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool, expected ...configstore.Key) (saveErr error) {
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
@@ -1084,8 +1097,8 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		}
 	}()
 	previous := state.status
-	err := state.persistSnapshot(flushSync, notify)
-	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict {
+	err := state.persistSnapshot(flushSync, notify, expected...)
+	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
 		return err
 	}
 	// Another window changed what this save was built on. Its shared records win,
@@ -1130,7 +1143,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 
 // persistSnapshot writes what changed since the last save and reports why it
 // could not be written.
-func (state *State) persistSnapshot(flushSync, notify bool) error {
+func (state *State) persistSnapshot(flushSync, notify bool, expected ...configstore.Key) error {
 	if state.saveBlocked {
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
@@ -1146,7 +1159,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 	// diffing it costs about a millisecond and 700 KB of garbage. The same
 	// comparison names what the other windows will want to read back.
 	changes := changedSavedFields(state.lastSaved, snapshot)
-	if state.hasSaved {
+	if state.hasSaved && len(expected) == 0 {
 		if len(changes) == 0 {
 			return nil
 		}
@@ -1163,7 +1176,7 @@ func (state *State) persistSnapshot(flushSync, notify bool) error {
 			return nil
 		}
 	}
-	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot)
+	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot, expected...)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
@@ -1293,6 +1306,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
+	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
@@ -1375,6 +1389,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.hostSide.open = saved.HostTreeOpen
 	state.hostsPanel.open, state.hostsPanel.stale = saved.HostsPanelOpen, true
+	state.hostsPanel.detailed = saved.HostsPanelDetailed
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
@@ -1491,11 +1506,15 @@ func (state *State) restoreShared(saved savedState) {
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
 		state.tabTitleMode = tabTitleTerminal
 	}
+	prevSideDrawerEnabled := state.sideDrawer.enabled
 	state.sideDrawer.enabled = saved.SideDrawerEnabled
 	state.sideDrawer.autoOpenRemote = saved.SideDrawerAutoOpen
 	state.sideDrawer.autoOpenLocal = saved.SideDrawerLocalAutoOpen
 	state.sideDrawer.defaultTab = normalizeSideDrawerTab(saved.SideDrawerDefaultTab)
 	state.sideDrawer.tabs = normalizeSideDrawerTabs(saved.SideDrawerTabs)
+	if state.sideDrawer.enabled != prevSideDrawerEnabled {
+		state.reconcileSideDrawerMode(prevSideDrawerEnabled)
+	}
 	switch state.tabTitleMode {
 	case tabTitleConnection, tabTitleTerminal, tabTitleDirectory:
 	default:

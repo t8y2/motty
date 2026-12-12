@@ -63,6 +63,10 @@ type Candidate struct {
 	// workbench's own list. The matcher never sets either field.
 	SnippetSend  bool
 	SnippetIndex int
+	// SnippetGroup is the group path of the quick command the row came from, so
+	// the workbench can tint the row's glyph with that group's colour the way the
+	// Snippets page tints its folder. The matcher never sets it.
+	SnippetGroup string
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package
