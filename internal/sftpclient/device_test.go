@@ -3,6 +3,7 @@
 package sftpclient
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -204,5 +205,34 @@ func TestDeviceBackendAppendsToAResumedPartial(t *testing.T) {
 	}
 	if err := replaced.Close(); err != nil {
 		t.Fatalf("close replace: %v", err)
+	}
+}
+
+func TestDeviceBackendResolvesAndListsMultiHopDirectorySymlinks(t *testing.T) {
+	runner := &scriptDeviceRunner{
+		respond: func(command string) ([]byte, error) {
+			switch command {
+			case "ls -ldL -- '/sdcard'":
+				return []byte("drwxrws--- 17 media_rw media_rw 4096 2026-12-04 21:50 /sdcard\n"), nil
+			case "ls -lA -- '/sdcard/'":
+				return []byte("drwxrwxrwx 3 root media_rw 4096 2026-12-04 21:30 DCIM\n"), nil
+			case "ls -ldL -- '/broken'":
+				return []byte("lrwxrwxrwx 1 shell shell 16 2026-12-13 10:06 /broken -> /missing/target\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected command: %s", command)
+			}
+		},
+	}
+	remote := OpenDevice(runner).(*deviceRemote)
+	info, err := remote.Stat("/sdcard")
+	if err != nil || !info.IsDir() {
+		t.Fatalf("Stat(/sdcard) = %#v, %v; want dir", info, err)
+	}
+	entries, err := remote.ReadDir("/sdcard")
+	if err != nil || len(entries) != 1 || entries[0].Name() != "DCIM" || !entries[0].IsDir() {
+		t.Fatalf("ReadDir(/sdcard) = %#v, %v; want [DCIM]", entries, err)
+	}
+	if _, err := remote.Stat("/broken"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(/broken) = %v, want os.ErrNotExist", err)
 	}
 }
