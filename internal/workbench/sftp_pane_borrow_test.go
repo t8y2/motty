@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -418,4 +419,132 @@ func waitSFTPTab(t *testing.T, state *State, w *sftpWindow, ready func() bool) {
 	}
 	t.Fatalf("file tab did not settle: busy=%t local=%q remote=%q error=%q",
 		w.view.busy, w.view.lfolder.path, w.view.path, w.view.errorText)
+}
+
+// The paths below are the ones a borrowed pane's own view has to answer for:
+// entering a rename, the history buttons, an upload's Skip all, the conflict
+// prompt's Enter, Save link as and the status line. Reading the window's own
+// view instead would act on the other server or on nothing at all.
+
+func TestBorrowedPaneRenameKeysApplyToItsOwnSelection(t *testing.T) {
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+
+	view := w.left.view
+	index := sftpRowIndex(t, view, "payload.txt")
+	view.sftpFolder.selectRow(index, 0)
+	if result := w.key(gfx.KeyEvent{Target: w.rowID(0, index), Key: gfx.KeyF2}); !result.Handled || view.rename == nil {
+		t.Fatalf("F2 in the borrowed pane did not start a rename: %+v rename=%v", result, view.rename)
+	}
+	view.rename.field.SetText("moved.txt")
+	if result := w.key(gfx.KeyEvent{Target: hitSFTPInlineRename, Key: gfx.KeyEnter}); !result.Handled {
+		t.Fatal("Enter did not submit the borrowed pane's rename")
+	}
+	waitPaneSettled(t, w, func() bool { return remoteText(secondRemote, "/home/test/moved.txt") == "hello" })
+	if w.view.rename != nil {
+		t.Fatal("the window's own view took the borrowed pane's rename")
+	}
+}
+
+func TestBorrowedPaneHistoryButtonsNavigateItsOwnHistory(t *testing.T) {
+	state, w, _, second, _, _ := paneBorrowFixture(t)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+
+	view := w.left.view
+	w.navigate(true, "/home/test/docs")
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test/docs" && !view.busy })
+
+	own := w.view.sftpFolder.history
+	if len(view.sftpFolder.history.entries) < 2 || view.sftpFolder.history.cursor == 0 {
+		t.Fatalf("the borrowed pane recorded no history: entries=%d cursor=%d path=%q",
+			len(view.sftpFolder.history.entries), view.sftpFolder.history.cursor, view.sftpFolder.path)
+	}
+	if result := w.pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonBack, Target: sftpWindowHistoryBack[0]}); !result.Handled {
+		t.Fatal("the back button was not handled")
+	}
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test" && !view.busy })
+
+	w.navigate(true, "/home/test/docs")
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test/docs" && !view.busy })
+	if result := w.key(gfx.KeyEvent{Target: w.rowID(0, 0), Key: gfx.KeyLeft, Modifiers: gfx.ModifierAlt}); !result.Handled {
+		t.Fatal("Alt+Left in the borrowed pane was not handled")
+	}
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test" && !view.busy })
+
+	w.navigate(true, "/home/test/docs")
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test/docs" && !view.busy })
+	w.click(sftpWindowHistoryBack[0])
+	waitPaneSettled(t, w, func() bool { return view.sftpFolder.path == "/home/test" && !view.busy })
+
+	if w.view.sftpFolder.history.cursor != own.cursor || len(w.view.sftpFolder.history.entries) != len(own.entries) {
+		t.Fatal("the borrowed pane's history moved the window's own view")
+	}
+}
+
+// A conflicting upload into a borrowed pane is captured from that pane's
+// transfers, not from the window's own view: Skip all has to reach the server
+// whose file the prompt is about.
+func TestBorrowedPaneUploadSkipAllReachesItsOwnTransfers(t *testing.T) {
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(false, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.right.view != nil && !w.right.view.busy })
+	view := w.right.view
+	local := t.TempDir()
+	if err := os.WriteFile(filepath.Join(local, "payload.txt"), []byte("newer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	w.queueEntries(true, []sftpclient.Entry{{Name: "payload.txt"}}, local, view.sftpFolder.path)
+	waitPaneSettled(t, w, func() bool { return w.queueCount() == 1 && w.ui.queueConflicts == 1 })
+	w.click(hitSFTPQueueSkipAll)
+	waitPaneSettled(t, w, func() bool { w.queueCount(); return w.ui.queueConflicts == 0 })
+	if got := remoteText(secondRemote, "/home/test/payload.txt"); got != "hello" {
+		t.Fatalf("skip all overwrote the borrowed pane's file: %q", got)
+	}
+}
+
+func TestBorrowedPaneConflictPromptTakesEnter(t *testing.T) {
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(false, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.right.view != nil && !w.right.view.busy })
+	view := w.right.view
+	local := t.TempDir()
+	if err := os.WriteFile(filepath.Join(local, "payload.txt"), []byte("newer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	w.queueEntries(true, []sftpclient.Entry{{Name: "payload.txt"}}, local, view.sftpFolder.path)
+	waitPaneSettled(t, w, func() bool { return state.transferConflictShowing(view) })
+	if result := w.key(gfx.KeyEvent{Target: hitTransferConflictReplace, Key: gfx.KeyEnter}); !result.Handled {
+		t.Fatal("Enter did not answer the borrowed pane's conflict prompt")
+	}
+	waitPaneSettled(t, w, func() bool { return remoteText(secondRemote, "/home/test/payload.txt") == "newer" })
+}
+
+func TestBorrowedPaneSaveLinkAsReadsItsOwnSelection(t *testing.T) {
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	secondRemote.mu.Lock()
+	secondRemote.entries["/home/test"] = append(secondRemote.entries["/home/test"],
+		workbenchFileInfo{name: "alias", mode: os.ModeSymlink | 0o777, when: time.Unix(1_700_000_250, 0)})
+	if secondRemote.links == nil {
+		secondRemote.links = map[string]string{}
+	}
+	secondRemote.links["/home/test/alias"] = "/home/test/payload.txt"
+	secondRemote.mu.Unlock()
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+
+	view := w.left.view
+	index := sftpRowIndex(t, view, "alias")
+	view.sftpFolder.selectRow(index, 0)
+	w.fileAction(true, hitSFTPSaveLinkAs)
+	waitPaneSettled(t, w, func() bool { return view.dialog == sftpDialogSymlink && !view.busy })
+	if view.linkSourcePath != "/home/test/alias" {
+		t.Fatalf("the link dialog reads %q", view.linkSourcePath)
+	}
+	if w.view.dialog != sftpDialogNone {
+		t.Fatal("the window's own view opened the link dialog")
+	}
 }

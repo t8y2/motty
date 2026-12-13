@@ -310,9 +310,13 @@ func (state *State) navigateSFTPRecent(view *sftpView, local bool, index int) bo
 
 func (state *State) navigateSFTPFolder(view *sftpView, local bool, directory string, kind sftpNavigationKind, index int) {
 	if w := view.detached; w != nil {
+		// A window's panes each keep their own folder: the view names the pane
+		// and local says which of its folders holds the history, so the pane is
+		// not always the side local would suggest.
+		side := w.folderSide(view, local)
 		w.cancelDrag()
-		w.activeLocal, view.local = local, local
-		w.startBrowseNavigationHistory(local, directory, kind, index)
+		w.activeLocal, view.local = side, local
+		w.startBrowseNavigationHistory(side, directory, kind, index)
 		return
 	}
 	if local {
@@ -320,6 +324,29 @@ func (state *State) navigateSFTPFolder(view *sftpView, local bool, directory str
 	} else {
 		state.navigateSFTPDirectoryNavigation(view, directory, kind, index)
 	}
+}
+
+// folderSide is the pane a folder belongs to: a borrowed pane's view names it,
+// and the window's own view holds the side that is not showing a server. That
+// last case relies on the window never showing this computer in both panes.
+func (w *sftpWindow) folderSide(view *sftpView, local bool) bool {
+	if w.left.view == view {
+		return true
+	}
+	if w.right.view != nil && w.right.view == view && view != w.view {
+		return false
+	}
+	if local {
+		return !w.paneRemote(true)
+	}
+	return false
+}
+
+// folderKind is whether a pane shows this computer's files rather than a
+// server's. Pane sides are not the same thing: a borrowed left pane shows a
+// server, while its side would read as this computer.
+func (w *sftpWindow) folderKind(local bool) bool {
+	return !w.paneRemote(local)
 }
 
 func (state *State) navigateLocalDirectory(view *sftpView, directory string) error {

@@ -811,6 +811,20 @@ func (w *sftpWindow) paneRemote(local bool) bool {
 	return pane.view != nil || !local && pane.own
 }
 
+// windowViews is every view the window shows. Retiring views are left out: the
+// pane no longer shows them, so their transfers keep running but the window
+// does not claim them as its own.
+func (w *sftpWindow) windowViews() []*sftpView {
+	views := []*sftpView{w.view}
+	if w.left.view != nil {
+		views = append(views, w.left.view)
+	}
+	if w.right.view != nil && w.right.view != w.view {
+		views = append(views, w.right.view)
+	}
+	return views
+}
+
 // paneSession is the session a pane's server belongs to; nil for this computer.
 func (w *sftpWindow) paneSession(local bool) *Session {
 	pane := w.paneState(local)
@@ -848,6 +862,18 @@ func (w *sftpWindow) anyDialog() bool {
 func (w *sftpWindow) anyBookmarkOpen() bool {
 	return w.view.bookmark.open || w.left.view != nil && w.left.view.bookmark.open ||
 		w.right.view != nil && w.right.view.bookmark.open
+}
+
+// conflictView is the view a transfer conflict prompt hangs on: the pane view
+// that queued the transfer, else the window's own. Its buttons and keys must
+// answer on that view, not on the window's empty prompt.
+func (w *sftpWindow) conflictView() *sftpView {
+	for _, view := range []*sftpView{w.view, w.left.view, w.right.view} {
+		if view != nil && w.owner.transferConflictShowing(view) {
+			return view
+		}
+	}
+	return nil
 }
 
 // dialogView is the view whose dialog is open, so its fields and buttons read

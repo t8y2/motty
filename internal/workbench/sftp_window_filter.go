@@ -90,7 +90,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 	for side := range 2 {
 		folder, local := w.folder(side == 0), side == 0
 		view, remote := w.paneView(local), w.paneRemote(local)
-		if w.owner.clickSFTPHistory(view, local, id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
+		if w.owner.clickSFTPHistory(view, w.folderKind(local), id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
 			return true
 		}
 		switch id {
@@ -226,14 +226,15 @@ func (w *sftpWindow) refreshDisabled(local bool) bool {
 // transfer center and modal are declared over that same page and whose dismissal
 // backdrop would take the press the menu opened on; a detached window owns its
 // page, so the workbench's overlays are in another window and cannot be over it.
-func (w *sftpWindow) headerMenuAvailable() bool {
-	if w.view == nil {
+func (w *sftpWindow) headerMenuAvailable(local bool) bool {
+	view := w.paneView(local)
+	if view == nil {
 		return false
 	}
 	if w.window == nil {
-		return w.owner.sftpHeaderMenuAvailable(w.view)
+		return w.owner.sftpHeaderMenuAvailable(view)
 	}
-	return w.view.dialog == sftpDialogNone && w.view.editPath == ""
+	return view.dialog == sftpDialogNone && view.editPath == ""
 }
 
 // declareHeaderMenus declares each pane's open More menu over the page, so its
@@ -246,7 +247,7 @@ func (w *sftpWindow) declareHeaderMenus(anchors *[2]ui.Box) {
 		if !folder.headerMenuOpen {
 			continue
 		}
-		if !w.headerMenuAvailable() || !anchors[side].Valid() {
+		if !w.headerMenuAvailable(side == 0) || !anchors[side].Valid() {
 			folder.headerMenuOpen = false
 			continue
 		}
