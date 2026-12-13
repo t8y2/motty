@@ -1553,6 +1553,10 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	view.clipboard = shared
 	// The same local clipboard is offered again once sharing comes back.
 	view.sentClip, view.sentImage = "", imageDigest{}
+	view.files.sentKey, view.files.dropped, view.files.pasteAfter = "", false, false
+	if !shared {
+		state.dropPendingRemoteFiles(view)
+	}
 	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
 		sharer.SetClipboardSharing(shared)
 	}
