@@ -62,11 +62,20 @@ func TestPasswordTOTPCheckboxSitsBetweenPasswordAndNextRow(t *testing.T) {
 			}
 			// Each form field puts its title and a gap above its input.
 			const fieldTitleAndGap = 22
+			// The least air the option keeps from the field it belongs to, where
+			// the old cramped layout left almost none, and from the row under it,
+			// where its enlarged hit may reach a little into the gap.
+			const minAboveGap = 8
+			const minBelowGap = 2
 			if address.Bounds.Y+address.Bounds.Height >= user.Bounds.Y-fieldTitleAndGap {
 				t.Fatalf("protocol %v: the address input crowds the username title", protocol)
 			}
+			// The address row keeps the form's normal gap above the credentials;
+			// the TOTP option may not steal it to make room for itself.
+			if gap := user.Bounds.Y - fieldTitleAndGap - (address.Bounds.Y + address.Bounds.Height); gap < minAboveGap {
+				t.Fatalf("protocol %v: the address input keeps only %.1f above the username title, want %d", protocol, gap, minAboveGap)
+			}
 			bottom := password.Bounds.Y + password.Bounds.Height
-			center := check.Bounds.Y + check.Bounds.Height/2
 			nextID := hitDialogGroup
 			if enabled {
 				nextID = hitDialogOTP
@@ -76,11 +85,11 @@ func TestPasswordTOTPCheckboxSitsBetweenPasswordAndNextRow(t *testing.T) {
 				t.Fatalf("missing next field for protocol %v", protocol)
 			}
 			titleY := next.Bounds.Y - fieldTitleAndGap
-			if check.Bounds.Y <= bottom || check.Bounds.Y+check.Bounds.Height >= titleY {
-				t.Fatalf("protocol %v enabled=%v: checkbox spans %.1f to %.1f between password bottom %.1f and next title %.1f", protocol, enabled, check.Bounds.Y, check.Bounds.Y+check.Bounds.Height, bottom, titleY)
+			if gap := check.Bounds.Y - bottom; gap < minAboveGap {
+				t.Fatalf("protocol %v enabled=%v: checkbox crowds the password field by %.1f, want at least %d", protocol, enabled, gap, minAboveGap)
 			}
-			if delta := (center - bottom) - (titleY - center); delta < -2 || delta > 2 {
-				t.Fatalf("protocol %v enabled=%v: checkbox center %v between %v and %v", protocol, enabled, center, bottom, titleY)
+			if gap := titleY - (check.Bounds.Y + check.Bounds.Height); gap < minBelowGap {
+				t.Fatalf("protocol %v enabled=%v: checkbox crowds the next row by %.1f, want at least %d", protocol, enabled, gap, minBelowGap)
 			}
 		}
 	}
