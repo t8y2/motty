@@ -114,7 +114,10 @@ func (state *State) sftpSourceWorkspace(source *Session) layoutcore.WorkspaceID 
 			return workspace
 		}
 	}
-	return state.deck.ActiveWorkspace()
+	// A session outside the workbench's panes has no workspace to answer for.
+	// Answering with the active one would open the window in that workspace's
+	// folder instead of the folder this window's own settings name.
+	return 0
 }
 
 func (w *sftpWindow) syncLocalWorkspaceTabs(workspaces []layoutcore.WorkspaceInfo) {

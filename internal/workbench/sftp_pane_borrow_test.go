@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -480,6 +481,81 @@ func TestSwitchingTheSourcePaneDoesNotCancelARemoteCopy(t *testing.T) {
 	}
 }
 
+// A copy into the borrowed pane runs on that pane's worker. When the link drops
+// and reconnects mid-copy, the pane must keep the connection the copy holds and
+// keep pumping its worker: only that pump settles the copy, and only then can
+// the pane follow the new connection.
+func TestReconnectWaitsForACopyIntoTheBorrowedPane(t *testing.T) {
+	state, w, firstRemote, second, fake, secondRemote := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	dest := w.left.view
+
+	own := w.session.conn.(*fakeConn)
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
+	own.mu.Lock()
+	own.sftp = gated
+	own.mu.Unlock()
+
+	entry := w.view.rows[sftpRowIndex(t, w.view, "notes.txt")].entry
+	w.drag = sftpWindowDrag{active: true, fromLocal: false, sourceDir: "/home/test",
+		entries: []sftpclient.Entry{entry}}
+	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, local: true, dir: "/home/test"}
+	w.dropFileDrag()
+	w.drag = sftpWindowDrag{}
+	if !dest.copiesInFlight() {
+		t.Fatal("the drop did not queue a copy into the borrowed pane")
+	}
+
+	clock := time.Second
+	state.options.Now = func() time.Duration { return clock }
+	state.connectionReconnect = reconnectThree
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+
+	fresh := &fakeConn{sftp: secondRemote}
+	fresh.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+		status.Method = "password"
+	})
+	state.options.Dial = func(sshconn.Config) Connection { return fresh }
+	clock += time.Second
+	state.Wake()
+
+	w.pump() // a paint would pump the same way
+	if w.left.sourceConn != fake {
+		t.Fatal("the pane reconnected under a running copy")
+	}
+	if w.left.view != dest || w.left.view.worker == nil {
+		t.Fatal("the pane dropped the worker its copy was writing through")
+	}
+	if !dest.copiesInFlight() {
+		t.Fatal("the copy settled before the test released it")
+	}
+	worker := dest.worker
+
+	close(gated.gate)
+	waitPaneSettled(t, w, func() bool { return !dest.copiesInFlight() })
+	secondRemote.mu.Lock()
+	body := string(secondRemote.files["/home/test/notes.txt"])
+	secondRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("copied file = %q, want %q", body, "hello world")
+	}
+
+	waitPaneSettled(t, w, func() bool {
+		return w.left.sourceConn == fresh && w.left.view != nil && w.left.view.worker != nil && !w.left.view.busy
+	})
+	if w.left.view.worker == worker {
+		t.Fatal("the pane kept the worker of the connection the copy held")
+	}
+}
+
 // The paths below are the ones a borrowed pane's own view has to answer for:
 // entering a rename, the history buttons, an upload's Skip all, the conflict
 // prompt's Enter, Save link as and the status line. Reading the window's own
@@ -606,4 +682,89 @@ func TestBorrowedPaneSaveLinkAsReadsItsOwnSelection(t *testing.T) {
 	if w.view.dialog != sftpDialogNone {
 		t.Fatal("the window's own view opened the link dialog")
 	}
+}
+
+// A remote deletion running in a borrowed pane owns the status line: its
+// progress and its cancel belong to that pane, not to the window's own view.
+func TestBorrowedPaneDeleteReportsProgressInTheStatusLine(t *testing.T) {
+	state, w, view, release := borrowedPaneUnderDelete(t, "payload.txt")
+
+	if w.statusView() != view {
+		t.Fatal("the status line reports the window's own view during the borrowed pane's deletion")
+	}
+	var canvas gfx.Canvas
+	w.paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	if !canvasHasText(&canvas, state.messages.SFTPCancelTransfer) {
+		t.Fatal("the status line gives no cancel for the borrowed pane's deletion")
+	}
+	if !canvasHasText(&canvas, fmt.Sprintf(state.messages.SFTPDeletingFmt, "payload.txt")) {
+		t.Fatal("the status line does not show the borrowed pane's deletion progress")
+	}
+
+	release()
+	waitSFTPTab(t, state, w, func() bool { return !view.deletingRemote() && sftpRowIndexOrNegative(view, "payload.txt") < 0 })
+}
+
+// A stale error on the window's own view must not hide the deletion running in
+// the borrowed pane: the cancel is the reason the status line shows it.
+func TestStatusLineKeepsTheBorrowedPanesDeleteCancel(t *testing.T) {
+	state, w, view, release := borrowedPaneUnderDelete(t, "payload.txt")
+	defer func() {
+		release()
+		waitSFTPTab(t, state, w, func() bool { return !view.deletingRemote() })
+	}()
+
+	w.view.errorText = "stale error"
+	if w.statusView() != view {
+		t.Fatal("a stale error hid the deleting pane from the status line")
+	}
+	var canvas gfx.Canvas
+	w.paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	if !canvasHasText(&canvas, state.messages.SFTPCancelTransfer) {
+		t.Fatal("a stale error hid the borrowed pane's delete cancel")
+	}
+	if !canvasHasText(&canvas, fmt.Sprintf(state.messages.SFTPDeletingFmt, "payload.txt")) {
+		t.Fatal("a stale error hid the borrowed pane's deletion progress")
+	}
+}
+
+// With nothing to act on, the status line keeps the window's own view status
+// even while the borrowed pane is the active one: an upload queued into the
+// window's own server still has to show.
+func TestStatusLineFallsBackToTheWindowViewsStatus(t *testing.T) {
+	state, w, _, second, _, _ := paneBorrowFixture(t)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+
+	w.setActivePane(true)
+	w.left.view.status = ""
+	w.view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, "1 → /home/test")
+	if w.statusView() != w.view {
+		t.Fatal("the status line took the active pane over the window's own queued status")
+	}
+	var canvas gfx.Canvas
+	w.paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	if !canvasHasText(&canvas, w.view.status) {
+		t.Fatal("the status line dropped the window's own view status")
+	}
+}
+
+// borrowedPaneUnderDelete borrows the second server into the left pane and
+// starts deleting the named file there, held at the server so a test can look
+// at the status line while the deletion runs.
+func borrowedPaneUnderDelete(t *testing.T, name string) (*State, *sftpWindow, *sftpView, func()) {
+	t.Helper()
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	view := w.left.view
+	view.sftpFolder.selectRow(sftpRowIndex(t, view, name), 0)
+	release := holdSFTPRemovals(t, secondRemote)
+	state.openSFTPDialog(view, sftpDialogDelete)
+	if view.dialog != sftpDialogDelete || len(view.dialogEntries) != 1 {
+		t.Fatalf("delete dialog = %v entries %d", view.dialog, len(view.dialogEntries))
+	}
+	state.startSFTPDelete(view, false)
+	waitSFTPRemovalHeld(t, func(ready func() bool) { waitSFTPTab(t, state, w, ready) }, secondRemote)
+	return state, w, view, release
 }

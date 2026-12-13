@@ -416,15 +416,24 @@ func (w *sftpWindow) declarePaneSide(bounds gfx.Rect, local bool, part bool) {
 func (w *sftpWindow) declareStatusLine() {
 	m := w.owner.messages
 	theme := w.owner.Theme()
-	status := w.view.status
+	view := w.statusView()
+	if view == nil {
+		// A window being torn down may already be without a view; there is
+		// then no status left to report.
+		view = w.view
+	}
+	if view == nil {
+		return
+	}
+	status := view.status
 	// A remote deletion runs beside the window's other work; while nothing
 	// else holds the remote side, the status line is the deletion's.
-	deleting := w.view.deletingRemote() && !w.view.busy
+	deleting := view.deletingRemote() && !view.busy
 	if deleting {
-		status = w.owner.sftpDeleteStatus(w.view)
+		status = w.owner.sftpDeleteStatus(view)
 	}
-	if w.view.errorText != "" {
-		status = w.view.errorText
+	if view.errorText != "" {
+		status = view.errorText
 	}
 	if !w.connected() {
 		if w.ownsConnection && w.session.reconnectPending {
@@ -445,17 +454,17 @@ func (w *sftpWindow) declareStatusLine() {
 	// The deletion's own cancel: it stops the deletion and leaves the
 	// transfers and listings on the connection alone.
 	cancelDelete := func() {
-		if !w.view.deletingRemote() {
+		if !view.deletingRemote() {
 			return
 		}
 		if ui.Button(m.SFTPCancelTransfer).XSmall().Ghost().Shrink(0).Clicked() {
-			w.owner.cancelSFTPDelete(w.view)
+			w.owner.cancelSFTPDelete(view)
 			w.invalidate()
 		}
 	}
 	if w.browse.enabled {
 		ui.Row().Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
-			if w.view.busy || w.view.localBusy || deleting {
+			if w.view.busy || w.view.localBusy || view.busy || deleting {
 				ui.Spinner().Size(16, 16).Shrink(0)
 			}
 			ui.Icon(lucideIcons[iconSFTPBrowseSync]).Size(14, 14).Color(w.owner.pal.success)
@@ -467,17 +476,17 @@ func (w *sftpWindow) declareStatusLine() {
 				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
 			cancelDelete()
-			w.owner.declareSFTPCompression(w.view)
+			w.owner.declareSFTPCompression(view)
 		})
 		return
 	}
 	ui.Row().Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
-		if w.view.busy || w.view.localBusy || deleting {
+		if w.view.busy || w.view.localBusy || view.busy || deleting {
 			ui.Spinner().Size(16, 16).Shrink(0)
 		}
 		ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
 		cancelDelete()
-		w.owner.declareSFTPCompression(w.view)
+		w.owner.declareSFTPCompression(view)
 	})
 }
 
