@@ -100,24 +100,21 @@ type sftpWindowUI struct {
 	columnReorder    [2]sftpColumnHeaderDrag
 	// split is the divider between the panes. It holds the position in pixels and
 	// keeps the share across a window resize; the page declares it as ui.Splitter.
-	split             ui.SplitterState
-	tooltip           components.HoverTooltip
-	menuOpen          bool
-	menuAt            gfx.Point
-	queueBounds       gfx.Rect
-	queueScroll       *ui.ScrollState
-	queueEntries      []int
-	queueRevision     uint64
-	queueConflicts    int
-	queueBatch        transferBatch
-	queueDetails      transferDetails
-	sort              [2]sftpWindowSort
-	headerAnchor      [2]ui.Box
-	placesAnchor      [2]ui.Box
-	selection         [2]sftpWindowSelection
-	profileQuickOpen  bool
-	profileQuickFocus bool
-	profileQuickBox   ui.Box
+	split          ui.SplitterState
+	tooltip        components.HoverTooltip
+	menuOpen       bool
+	menuAt         gfx.Point
+	queueBounds    gfx.Rect
+	queueScroll    *ui.ScrollState
+	queueEntries   []int
+	queueRevision  uint64
+	queueConflicts int
+	queueBatch     transferBatch
+	queueDetails   transferDetails
+	sort           [2]sftpWindowSort
+	headerAnchor   [2]ui.Box
+	placesAnchor   [2]ui.Box
+	selection      [2]sftpWindowSelection
 }
 
 // sftpWindowScratch is the room one pane's declaration leaves for what is
@@ -286,8 +283,8 @@ func (w *sftpWindow) declareWindowBody() {
 	if queue > 0 {
 		w.declareQueue(queueRect, gfx.Rect{})
 	}
-	if w.bookmark.open {
-		w.declareBookmarkDialog(gfx.Rect{Width: size.Width, Height: size.Height})
+	if w.view.bookmark.open {
+		w.placeBrowser().declareBookmarkDialog()
 	}
 	if w.view.dialog != sftpDialogNone {
 		w.owner.declareSFTPDialog(gfx.Rect{Width: size.Width, Height: size.Height}, w.view)
@@ -297,7 +294,6 @@ func (w *sftpWindow) declareWindowBody() {
 	w.declarePlacesMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
-	w.declareProfileQuickMenu()
 }
 
 // sftpWindowSplitExtent is the room ui.Splitter's divider takes between the panes.
@@ -469,7 +465,7 @@ func (w *sftpWindow) declareStatusLine() {
 }
 
 func (w *sftpWindow) canTransfer(local bool) bool {
-	if !w.connected() || w.view.worker == nil || w.navigationBusy() || w.bookmark.open || w.fileProperties.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.path == "" || w.view.lfolder.path == "" {
+	if !w.connected() || w.view.worker == nil || w.navigationBusy() || w.view.bookmark.open || w.fileProperties.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.path == "" || w.view.lfolder.path == "" {
 		return false
 	}
 	return w.selection(local).count > 0
@@ -665,8 +661,6 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 			}
 			icon(sftpWindowHidden[sideIndex(local)], iconEye, m.Tools.FilesShowHidden, false, hiddenStyle)
 			if local {
-				icon(hitSFTPLocationProfiles, iconSFTPProfiles, m.SFTPWindow.BookmarkTitle, w.browse.pending != nil, iconButtonQuiet)
-				icon(hitSFTPProfileQuick, iconChevronDown, m.SFTPWindow.ProfileChoose, w.browse.pending != nil || w.visibleProfileCount() == 0, iconButtonQuiet)
 				hint := m.SFTPWindow.BrowseSync
 				if w.browse.enabled {
 					hint = w.browseDescription()
@@ -699,8 +693,10 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 			icon(listID, iconChevronDown, listHint, false, iconButtonQuiet)
 			star, hint := uint8(iconStar), m.SFTPWindow.FavoriteAdd
 			if w.directoryFavorite(local) {
-				star, hint = iconStarSolid, m.SFTPWindow.FavoriteRemove
+				star, hint = iconStarSolid, m.SFTPWindow.FavoriteEdit
 			}
+			// A favorite with a server folder is kept for its connection, which a
+			// host that was never saved cannot be identified by.
 			icon(starID, star, hint, folder.path == "" || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == ""), iconButtonQuiet)
 		})
 		if folder.filterOpen {
@@ -846,8 +842,6 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 		switch button.id {
 		case sftpWindowMore[side]:
 			w.ui.headerAnchor[side] = button.box
-		case hitSFTPProfileQuick:
-			w.ui.profileQuickBox = button.box
 		case hitSFTPBookmarkList, hitSFTPLocalPlaces:
 			w.ui.placesAnchor[side] = button.box
 		}
@@ -988,7 +982,10 @@ func (w *sftpWindow) declarePlacesMenu() {
 	if !w.ui.placesAnchor[side].Valid() {
 		return
 	}
-	w.placeBrowser().declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End)
+	// The menu hangs off the chevron at the pane's right end and never grows
+	// wider than its pane, so it stays over the side whose favorites it lists.
+	most := min(sftpPlacesMenuWidth, w.ui.panes[side].bounds.Width)
+	w.placeBrowser().declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End, most)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point

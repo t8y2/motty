@@ -211,9 +211,13 @@ func TestSFTPWindowToolbarAndNativeFileActions(t *testing.T) {
 	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test" })
 	w.session.host.CatalogID = "dual-window-host"
 	w.click(hitSFTPBookmarkToggle)
-	// The directory star saves only this server path, independently of profiles.
-	if !w.placeBrowser().directoryFavorite(false) {
-		t.Fatal("bookmark not added")
+	// The star opens the editor on the server folder, which keeps that path alone.
+	if !w.view.bookmark.open || w.view.bookmark.pair || w.view.bookmark.editing {
+		t.Fatalf("the star did not open the editor on the server folder alone: %+v", w.view.bookmark)
+	}
+	w.click(hitSFTPBookmarkSave)
+	if !w.directoryFavorite(false) {
+		t.Fatal("favorite not added")
 	}
 	w.navigate(false, "/home/test/docs")
 	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })

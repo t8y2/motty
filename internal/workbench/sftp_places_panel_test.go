@@ -52,10 +52,19 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				// The panel's star opens the editor on the pane's folder; saving
+				// keeps it for this computer, wherever the files are shown from.
 				click(hitSFTPLocalStar)
+				if err := preview.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				if !files.bookmark.open || !files.bookmark.local || files.bookmark.pair {
+					t.Fatalf("the panel's star did not open the editor on this computer's folder: %+v", files.bookmark)
+				}
+				click(hitSFTPBookmarkSave)
 				other := sftpPlaceBrowser{owner: state, session: session, view: &sftpView{lfolder: sftpFolder{path: dir}}}
-				if !other.directoryFavorite(true) || files.path != "/home/test" {
-					t.Fatal("local favorites were not shared without moving the server pane")
+				if !other.directoryFavorite(true) || files.path != "/home/test" || files.bookmark.open {
+					t.Fatal("local favorites were not kept without moving the server pane")
 				}
 				click(hitSFTPLocalPlaces)
 				if err := preview.Driver().Pump(); err != nil {
@@ -98,8 +107,14 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 				}
 				click(hitSFTPPaneToggle)
 				click(hitSFTPBookmarkToggle)
-				if files.local || len((sftpPlaceBrowser{owner: state, session: session, view: files}).directoryFavorites()) != 1 {
-					t.Fatal("server favorite was not independent of local favorites")
+				if err := preview.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				click(hitSFTPBookmarkSave)
+				browser := sftpPlaceBrowser{owner: state, session: session, view: files}
+				if files.local || files.bookmark.open || len(browser.favorites(false)) != 1 || len(browser.favorites(true)) != 1 || files.lfolder.path != dir {
+					t.Fatalf("the server favorite was not kept apart from this computer's: local=%v server=%+v own=%+v",
+						files.local, browser.favorites(false), browser.favorites(true))
 				}
 				click(hitSFTPBookmarkList)
 				terminal := state.workspacePixelBounds(gfx.Size{Width: 1400, Height: 900})

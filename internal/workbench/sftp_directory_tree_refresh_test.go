@@ -331,7 +331,7 @@ func TestSFTPWindowActivationLeavesInteractionsInCharge(t *testing.T) {
 			case "foreign-drag":
 				w.foreign.active = true
 			case "bookmark":
-				w.bookmark.open = true
+				w.view.bookmark.open = true
 			case "properties":
 				w.fileProperties.open = true
 			case "navigation":

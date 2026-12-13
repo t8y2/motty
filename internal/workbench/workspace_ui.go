@@ -493,6 +493,7 @@ func (state *State) declareContextPanel() {
 		if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 			state.declareSFTPDialog(gfx.Rect{Width: size.Width, Height: size.Height}, session.files)
 		}
+		state.declareSFTPBookmarkDialog(session)
 		return
 	}
 	state.contextPanelDocked = true
@@ -503,6 +504,7 @@ func (state *State) declareContextPanel() {
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 		state.declareSFTPDialog(gfx.Rect{Width: size.Width, Height: size.Height}, session.files)
 	}
+	state.declareSFTPBookmarkDialog(session)
 }
 
 // declareContextPanelBody declares the panel's container at rect (offset from

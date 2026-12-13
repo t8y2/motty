@@ -16,52 +16,47 @@ import (
 )
 
 var (
-	hitSFTPBrowseSync          = tree.ID(sftpWindowHits, "sync-browsing")
-	hitSFTPBookmarkNew         = tree.ID(sftpHits, "bookmark-new")
-	hitSFTPBookmarkSave        = tree.ID(sftpWindowHits, "bookmark-save")
-	hitSFTPBookmarkCancel      = tree.ID(sftpWindowHits, "bookmark-cancel")
-	hitSFTPBookmarkScope       = tree.ID(sftpWindowHits, "bookmark-editor")
-	hitSFTPBookmarkFields      = tree.Sub(sftpWindowHits, tree.Name("bookmark-fields"))
-	hitSFTPBookmarkBrowse      = tree.ID(sftpWindowHits, "bookmark-browse-local")
-	hitSFTPLocationProfiles    = tree.ID(sftpWindowHits, "location-profiles")
-	hitSFTPProfileOpen         = tree.ID(sftpWindowHits, "profile-open")
-	hitSFTPProfileScope        = tree.ID(sftpWindowHits, "profile-scope-select")
-	hitSFTPProfileScopeDismiss = tree.ID(sftpWindowHits, "profile-scope-dismiss")
-	hitSFTPProfileSite         = tree.ID(sftpWindowHits, "profile-site")
-	hitSFTPProfileShared       = tree.ID(sftpWindowHits, "profile-shared")
-	hitSFTPBookmarkSync        = tree.ID(sftpWindowHits, "bookmark-sync")
-	hitSFTPProfileNew          = tree.ID(sftpWindowHits, "profile-new")
-	hitSFTPProfileDelete       = tree.ID(sftpWindowHits, "profile-delete")
-	hitSFTPProfileItems        = tree.Sub(sftpWindowHits, tree.Name("profile-items"))
-	hitSFTPProfileList         = tree.ID(sftpWindowHits, "profile-list")
-	hitSFTPProfileBar          = tree.ID(sftpWindowHits, "profile-scroll")
-	hitSFTPProfileQuick        = tree.ID(sftpWindowHits, "profile-quick")
-	hitSFTPProfileQuickDismiss = tree.ID(sftpWindowHits, "profile-quick-dismiss")
-	hitSFTPProfileQuickMenu    = tree.ID(sftpWindowHits, "profile-quick-menu")
-	hitSFTPProfileQuickItems   = tree.Sub(sftpWindowHits, tree.Name("profile-quick-items"))
-	hitSFTPProfileQuickBar     = tree.ID(sftpWindowHits, "profile-quick-scroll")
+	hitSFTPBrowseSync  = tree.ID(sftpWindowHits, "sync-browsing")
+	hitSFTPBookmarkNew = tree.ID(sftpHits, "bookmark-new")
+	// The favorite editor's controls. They keep the file window's names so that
+	// every page hosting the view, the docked panel's and a window's own,
+	// routes them to the editor.
+	hitSFTPBookmarkSave         = tree.ID(sftpWindowHits, "bookmark-save")
+	hitSFTPBookmarkRemove       = tree.ID(sftpWindowHits, "bookmark-remove")
+	hitSFTPBookmarkCancel       = tree.ID(sftpWindowHits, "bookmark-cancel")
+	hitSFTPBookmarkDialog       = tree.ID(sftpWindowHits, "bookmark-editor")
+	hitSFTPBookmarkFields       = tree.Sub(sftpWindowHits, tree.Name("bookmark-fields"))
+	hitSFTPBookmarkBrowse       = tree.ID(sftpWindowHits, "bookmark-browse-local")
+	hitSFTPBookmarkPair         = tree.ID(sftpWindowHits, "bookmark-pair")
+	hitSFTPBookmarkSync         = tree.ID(sftpWindowHits, "bookmark-sync")
+	hitSFTPBookmarkScope        = tree.ID(sftpWindowHits, "bookmark-scope-select")
+	hitSFTPBookmarkScopeDismiss = tree.ID(sftpWindowHits, "bookmark-scope-dismiss")
+	hitSFTPBookmarkScopeSite    = tree.ID(sftpWindowHits, "bookmark-scope-site")
+	hitSFTPBookmarkScopeShared  = tree.ID(sftpWindowHits, "bookmark-scope-shared")
 )
 
+// sftpBookmarkEditor edits one favorite: the folder a side showed when its
+// star was pressed, the other pane's folder when the pair is kept, and, for a
+// favorite the connection keeps, a name of its own and the connections it is
+// offered to. The view owns it, so the docked panel, a detached window and a
+// file tab all open the same editor.
 type sftpBookmarkEditor struct {
-	open, editing, shared, sync bool
-	focusName                   bool
-	original                    sftpBookmark
-	fields                      [3]text.Editor // name, local directory, remote directory
-	// fieldRows and fieldTexts are the page fields over fields, bound when first declared.
-	fieldRows  [3]ui.FormFieldState
-	fieldTexts [3]ui.Field
-	fieldBound [3]bool
-	// scopeRow is the “Available to” field around the scope trigger, as the
-	// editor painted it before the profile list became a page scroll area.
-	scopeRow           ui.FormFieldState
-	viewport           gfx.Rect
+	open, editing bool
+	// local is the side whose star was pressed; pair keeps the other side's
+	// folder with it.
+	local, pair bool
+	// kept says the favorite being edited is one the connection keeps, and
+	// original names it; otherwise originalLocal is this computer's folder.
+	kept, shared, sync bool
+	original           sftpBookmark
+	originalLocal      string
+	fields             [3]text.Editor // name, local directory, server directory
+	fieldRows          [3]ui.FormFieldState
+	fieldTexts         [3]ui.Field
+	fieldBound         [3]bool
+	scopeRow           ui.FormFieldState // the “Available to” field around the scope trigger
 	errorText          string
-	errorTextSelection ui.TextSelectionState // what the user selected of errorText, to copy it
-	scroll             *ui.ScrollState
-	// emptyDraw paints the centered empty state over the list's viewport; it is
-	// made once so a paint does not allocate a closure.
-	emptyDraw             func(*ui.DrawContext)
-	scopeOpen, focusScope bool
+	scopeOpen          bool
 }
 
 func cleanBookmarkName(name string) string {
@@ -76,7 +71,7 @@ func validBookmarkLocal(directory string) bool {
 	return directory == "" || filepath.IsAbs(directory) && len(directory) <= 2048 && !strings.ContainsFunc(directory, unicode.IsControl)
 }
 
-// Profiles are shared configuration. Preserve a path from another operating
+// Favorites are shared configuration. Preserve a path from another operating
 // system on restore; native validation still applies before opening or saving.
 func validSavedBookmarkLocal(directory string) bool {
 	if directory == "" {
@@ -95,8 +90,8 @@ func validSavedBookmarkLocal(directory string) bool {
 	return filepath.IsAbs(directory) || path.IsAbs(directory)
 }
 
-// bookmarkBelongsTo is the one rule for which saved location profiles a window
-// may offer: this connection's own, and the shared ones.
+// bookmarkBelongsTo is the one rule for which favorites the connection keeps
+// that a view may offer: its own, and the ones kept for all connections.
 func bookmarkBelongsTo(bookmark sftpBookmark, session *Session) bool {
 	return bookmark.host == session.host.CatalogID || bookmark.shared
 }
@@ -121,388 +116,396 @@ func (state *State) bookmarkScopeSize(host string, shared bool) int {
 	return count
 }
 
-// profileVisible is the one rule for which saved location profiles a window
-// offers. visibleProfiles and visibleProfileCount both ask it, so the drawn
-// list and the count taken while painting a button cannot disagree.
-func profileVisible(bookmark sftpBookmark) bool {
-	return bookmark.name != "" || bookmark.local != "" || bookmark.shared
+// pairAvailable reports whether the other side's folder can be kept with this
+// one: a pair takes a folder of each side, and a local terminal's panel has
+// no server.
+func (w sftpPlaceBrowser) pairAvailable() bool {
+	return w.session.hasServer() && !w.view.localOnly
 }
 
-func (w *sftpWindow) visibleProfiles() []sftpBookmark {
-	var profiles []sftpBookmark
-	for _, bookmark := range w.owner.sftpHostBookmarks(&w.session) {
-		if profileVisible(bookmark) {
-			profiles = append(profiles, bookmark)
-		}
-	}
-	return profiles
-}
-
-// visibleProfileCount counts the same profiles without building the slice: the
-// pane header asks while it paints, and painting must not allocate.
-func (w *sftpWindow) visibleProfileCount() int {
-	count := 0
-	for _, bookmark := range w.owner.sftpBookmarks {
-		if bookmarkBelongsTo(bookmark, &w.session) && profileVisible(bookmark) {
-			count++
-		}
-	}
-	return count
-}
-
-func (w *sftpWindow) selectProfile(bookmark sftpBookmark) {
-	b := &w.bookmark
-	b.original, b.editing, b.shared, b.sync = bookmark, true, bookmark.shared, bookmark.sync
-	name := bookmark.name
-	if name == "" {
-		name = path.Base(bookmark.path)
-	}
-	for i, value := range [3]string{name, bookmark.local, bookmark.path} {
-		b.fields[i] = *text.NewEditor(value)
-	}
-	b.errorText = ""
-}
-
-func (w *sftpWindow) currentBookmark() *sftpBookmark {
-	for i := range w.owner.sftpBookmarks {
-		bookmark := &w.owner.sftpBookmarks[i]
-		if (bookmark.name != "" || bookmark.local != "" || bookmark.shared) && (bookmark.host == w.session.host.CatalogID || bookmark.shared) && bookmark.path == w.view.path && (bookmark.local == "" || bookmark.local == w.view.lfolder.path) {
-			return bookmark
-		}
-	}
-	return nil
-}
-
-func (w *sftpWindow) editBookmark(bookmark *sftpBookmark) {
-	if w.browse.pending != nil {
+// editFolderFavorite opens the editor on the folder a side shows: on the
+// favorite that keeps it already, or on a new favorite for it. The other
+// pane's folder is what a pair would keep.
+func (w sftpPlaceBrowser) editFolderFavorite(local bool) {
+	b := &w.view.bookmark
+	folder := w.folder(local)
+	if folder.path == "" || w.view.dialogOpen() || w.navigationBusy() ||
+		local && w.localBusy() || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == "") {
 		return
 	}
 	w.cancelDrag()
 	w.closeHeaderMenu()
-	w.closeProfileQuickMenu()
-	w.view.bookmarksOpen, w.ui.menuOpen = false, false
-	b := &w.bookmark
-	*b = sftpBookmarkEditor{open: true, shared: w.session.host.CatalogID == ""}
-	values := [3]string{path.Base(w.view.path), w.view.lfolder.path, w.view.path}
-	if bookmark != nil {
-		b.original, b.editing, b.shared, b.sync = *bookmark, true, bookmark.shared, bookmark.sync
-		values = [3]string{bookmark.name, bookmark.local, bookmark.path}
-		if values[0] == "" {
-			values[0] = path.Base(bookmark.path)
+	w.view.bookmarksOpen = false
+	if window := w.view.detached; window != nil {
+		window.ui.menuOpen = false
+		window.activeLocal = local
+	}
+	favorite, editing := w.folderFavorite(local)
+	if !editing {
+		favorite = sftpFavorite{}
+		if local {
+			favorite.localOnly = folder.path
+		} else {
+			favorite.bookmark = sftpBookmark{path: folder.path}
 		}
 	}
-	for i, value := range values {
-		b.fields[i] = *text.NewEditor(value)
+	localFolder, serverFolder := favorite.folder(true), favorite.folder(false)
+	pair := favorite.paired()
+	if !pair && w.pairAvailable() {
+		// A new favorite offers the pair with the folders the panes show.
+		if local {
+			serverFolder = w.folder(false).path
+		} else {
+			localFolder = w.folder(true).path
+		}
+	}
+	*b = sftpBookmarkEditor{
+		open: true, editing: editing, local: local, pair: pair,
+		kept: editing && favorite.localOnly == "", shared: favorite.bookmark.shared,
+		sync: pair && favorite.bookmark.sync, original: favorite.bookmark, originalLocal: favorite.localOnly,
+		fields: [3]text.Editor{*text.NewEditor(favorite.bookmark.name), *text.NewEditor(localFolder), *text.NewEditor(serverFolder)},
 	}
 }
 
-func (w *sftpWindow) saveBookmark() {
-	b := &w.bookmark
-	if !b.open {
-		return
-	}
+// saveBookmark keeps what the editor shows, in place of the favorite being
+// edited when there is one. A favorite with a server folder is the
+// connection's; this computer's folder on its own is kept for every session.
+// Saving never moves the panes.
+func (w sftpPlaceBrowser) saveBookmark() {
+	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
 	for i := range b.fields {
 		if _, composing := b.fields[i].Composition(); composing {
 			return
 		}
 	}
-	name := cleanBookmarkName(b.fields[0].String())
-	local, remote := strings.TrimSpace(b.fields[1].String()), strings.TrimSpace(b.fields[2].String())
-	if name == "" || !validBookmarkLocal(local) || b.sync && local == "" || !validSyncDirectory(remote) || len(remote) > 2048 {
-		b.errorText = w.owner.messages.SFTPWindow.BookmarkInvalid
+	local, server := strings.TrimSpace(b.fields[1].String()), strings.TrimSpace(b.fields[2].String())
+	if !b.pair {
+		// Without the pair only the side whose star was pressed is kept.
+		if b.local {
+			server = ""
+		} else {
+			local = ""
+		}
+	}
+	if !validFavoriteFolders(local, server, b.sync) {
+		b.errorText = m.FavoriteInvalid
 		return
 	}
 	if local != "" {
 		local = filepath.Clean(local)
 	}
-	bookmark := sftpBookmark{host: w.session.host.CatalogID, name: name, local: local, path: path.Clean(remote), shared: b.shared, sync: b.sync}
-	if b.shared {
+	if server == "" {
+		w.saveLocalFavorite(local)
+		return
+	}
+	w.saveConnectionFavorite(sftpBookmark{
+		host: w.session.host.CatalogID, path: path.Clean(server), name: cleanBookmarkName(b.fields[0].String()),
+		local: local, shared: b.shared, sync: b.sync,
+	})
+}
+
+// validFavoriteFolders says whether a favorite may keep the folders the editor
+// shows: at least one, each an absolute path of its side's rules, and both
+// when it restores synchronized browsing.
+func validFavoriteFolders(local, server string, sync bool) bool {
+	return (local != "" || server != "") && validBookmarkLocal(local) &&
+		(server == "" || validSyncDirectory(server) && len(server) <= 2048) &&
+		!(sync && (local == "" || server == ""))
+}
+
+// saveConnectionFavorite keeps a favorite of the connection. One edited in
+// place replaces itself; a new one, or one moved to another scope, needs room
+// there.
+func (w sftpPlaceBrowser) saveConnectionFavorite(bookmark sftpBookmark) {
+	b, state, m := &w.view.bookmark, w.owner, w.owner.messages.SFTPWindow
+	if bookmark.shared {
 		bookmark.host = ""
 	}
 	if bookmark.host == "" && !bookmark.shared {
-		b.errorText = w.owner.messages.SFTPWindow.BookmarkInvalid
+		b.errorText = m.FavoriteInvalid
 		return
 	}
 	index := -1
-	if b.editing {
-		index = slices.Index(w.owner.sftpBookmarks, b.original)
-	}
-	if slices.ContainsFunc(w.owner.sftpBookmarks, func(other sftpBookmark) bool {
-		return other.host == bookmark.host && other.shared == bookmark.shared && other.name == bookmark.name && (!b.editing || other != b.original)
-	}) {
-		b.errorText = w.owner.messages.SFTPWindow.ProfileNameExists
-		return
+	if b.editing && b.kept {
+		index = slices.Index(state.sftpBookmarks, b.original)
 	}
 	changingScope := index >= 0 && (b.original.shared != bookmark.shared || b.original.host != bookmark.host)
-	if (index < 0 || changingScope) && w.owner.bookmarkScopeSize(bookmark.host, bookmark.shared) >= maxBookmarksPerHost {
-		b.errorText = w.owner.messages.SFTPWindow.BookmarkLimit
+	if (index < 0 || changingScope) && state.bookmarkScopeSize(bookmark.host, bookmark.shared) >= maxBookmarksPerHost ||
+		index < 0 && len(state.sftpBookmarks) >= maxBookmarks {
+		b.errorText = m.FavoriteLimit
 		return
 	}
-	if index >= 0 {
-		w.owner.sftpBookmarks[index] = bookmark
-	} else {
-		if w.owner.bookmarkScopeSize(bookmark.host, bookmark.shared) >= maxBookmarksPerHost || len(w.owner.sftpBookmarks) >= maxBookmarks {
-			b.errorText = w.owner.messages.SFTPWindow.BookmarkLimit
-			return
-		}
-		w.owner.sftpBookmarks = append(w.owner.sftpBookmarks, bookmark)
+	if b.editing && !b.kept {
+		// The favorite was this computer's folder on its own; the connection keeps it now.
+		w.forgetLocalFavorite(b.originalLocal)
 	}
+	if index >= 0 {
+		state.sftpBookmarks[index] = bookmark
+	} else {
+		state.sftpBookmarks = append(state.sftpBookmarks, bookmark)
+	}
+	w.favoriteSaved()
+}
+
+// saveLocalFavorite keeps directory as one of this computer's folders on its
+// own. A folder kept already needs no second entry: an edited favorite then
+// gives way to it.
+func (w sftpPlaceBrowser) saveLocalFavorite(directory string) {
+	b, state := &w.view.bookmark, w.owner
+	// The favorite edited: a record of the connection's, or this computer's
+	// own entry, which keeps its place in the list.
+	connection, index := -1, -1
+	if b.editing && b.kept {
+		connection = slices.Index(state.sftpBookmarks, b.original)
+	} else if b.editing {
+		index = localFavoriteIndex(state.sftpLocalBookmarks, b.originalLocal)
+	}
+	kept := localFavoriteIndex(state.sftpLocalBookmarks, directory)
+	if index < 0 && kept < 0 && len(state.sftpLocalBookmarks) >= maxBookmarksPerHost {
+		b.errorText = w.owner.messages.SFTPWindow.FavoriteLimit
+		return
+	}
+	if connection >= 0 {
+		state.sftpBookmarks = slices.Delete(state.sftpBookmarks, connection, connection+1)
+	}
+	switch {
+	case index < 0 && kept < 0:
+		state.sftpLocalBookmarks = append(state.sftpLocalBookmarks, directory)
+	case index >= 0 && kept >= 0 && kept != index:
+		state.sftpLocalBookmarks = slices.Delete(state.sftpLocalBookmarks, index, index+1)
+	case index >= 0:
+		state.sftpLocalBookmarks[index] = directory
+	}
+	w.favoriteSaved()
+}
+
+func (w sftpPlaceBrowser) forgetLocalFavorite(directory string) {
+	if index := localFavoriteIndex(w.owner.sftpLocalBookmarks, directory); index >= 0 {
+		w.owner.sftpLocalBookmarks = slices.Delete(w.owner.sftpLocalBookmarks, index, index+1)
+	}
+}
+
+// favoriteSaved ends a saved edit: the favorites are kept and the editor
+// closes.
+func (w sftpPlaceBrowser) favoriteSaved() {
 	w.owner.save()
-	b.original, b.editing, b.errorText = bookmark, true, ""
+	w.view.bookmark.open = false
 	if w.owner.options.Invalidate != nil {
 		w.owner.options.Invalidate()
 	}
 }
 
-func (w *sftpWindow) removeWindowBookmark(bookmark sftpBookmark) {
-	if index := slices.Index(w.owner.sftpBookmarks, bookmark); index >= 0 {
-		w.owner.sftpBookmarks = slices.Delete(w.owner.sftpBookmarks, index, index+1)
-		w.owner.save()
+// removeBookmark forgets the favorite being edited and closes the editor.
+func (w sftpPlaceBrowser) removeBookmark() {
+	b := &w.view.bookmark
+	if !b.open || !b.editing {
+		return
+	}
+	w.removeFavorite(sftpFavorite{localOnly: b.originalLocal, bookmark: b.original})
+	b.open = false
+	if w.owner.options.Invalidate != nil {
+		w.owner.options.Invalidate()
 	}
 }
 
-func (w *sftpWindow) clickBookmarkEditor(id gfx.ID) {
+func (w sftpPlaceBrowser) clickBookmarkEditor(id gfx.ID) {
+	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
 	switch id {
 	case hitSFTPBookmarkCancel:
-		w.bookmark.open = false
+		b.open = false
 	case hitSFTPBookmarkSave:
 		w.saveBookmark()
-	case hitSFTPProfileOpen:
-		w.openProfileDraft()
-	case hitSFTPProfileNew:
-		w.bookmark.editing, w.bookmark.focusName = false, true
-		w.bookmark.fields[0] = text.Editor{}
-		w.bookmark.errorText = ""
-	case hitSFTPProfileDelete:
-		if w.bookmark.editing {
-			w.removeWindowBookmark(w.bookmark.original)
-			w.bookmark.editing = false
-			w.bookmark.fields[0] = text.Editor{}
-		}
-	case hitSFTPProfileScope:
-		w.bookmark.scopeOpen = !w.bookmark.scopeOpen
-	case hitSFTPProfileScopeDismiss:
-		w.bookmark.scopeOpen = false
-		w.bookmark.focusScope = true
-	case hitSFTPProfileSite, hitSFTPProfileShared:
-		if id == hitSFTPProfileSite && w.session.host.CatalogID == "" {
-			return
-		}
-		w.bookmark.shared = id == hitSFTPProfileShared
-		w.bookmark.scopeOpen = false
-		w.bookmark.focusScope = true
-		w.bookmark.errorText = ""
+	case hitSFTPBookmarkRemove:
+		w.removeBookmark()
+	case hitSFTPBookmarkPair:
+		// Synchronized browsing needs both folders.
+		b.pair, b.sync, b.errorText = !b.pair, b.sync && !b.pair, ""
 	case hitSFTPBookmarkSync:
-		w.bookmark.sync = !w.bookmark.sync
-	case hitSFTPBookmarkBrowse:
-		directory, err := w.owner.options.OpenDirectory(app.OpenDirectoryOptions{Title: w.owner.messages.SFTPWindow.BookmarkLocal})
-		if err == nil {
-			w.bookmark.fields[1] = *text.NewEditor(directory)
-		} else if !errors.Is(err, app.ErrCanceled) {
-			w.notices.show(w.owner.messages.SFTPWindow.BookmarkTitle, err.Error(), components.ToastError)
-		}
-	default:
-		if index, ok := id.In(hitSFTPProfileItems); ok {
-			profiles := w.visibleProfiles()
-			if index < len(profiles) {
-				w.selectProfile(profiles[index])
-			}
-		}
-	}
-}
-
-func (w *sftpWindow) openProfileDraft() {
-	b := &w.bookmark
-	for i := range b.fields {
-		if _, composing := b.fields[i].Composition(); composing {
+		b.sync = !b.sync
+	case hitSFTPBookmarkScope:
+		b.scopeOpen = !b.scopeOpen
+	case hitSFTPBookmarkScopeDismiss:
+		b.scopeOpen = false
+	case hitSFTPBookmarkScopeSite, hitSFTPBookmarkScopeShared:
+		// A host that was never saved has no connection to keep the favorite for.
+		if id == hitSFTPBookmarkScopeSite && w.session.host.CatalogID == "" {
 			return
 		}
+		b.shared = id == hitSFTPBookmarkScopeShared
+		b.scopeOpen = false
+		b.errorText = ""
+	case hitSFTPBookmarkBrowse:
+		directory, err := w.owner.options.OpenDirectory(app.OpenDirectoryOptions{Title: m.FavoriteLocal})
+		if err == nil {
+			b.fields[1] = *text.NewEditor(directory)
+		} else if !errors.Is(err, app.ErrCanceled) {
+			w.owner.fileOpenNotice(w.view.detached, m.DirectoryFavorites, err.Error(), components.ToastError)
+		}
 	}
-	local, remote := strings.TrimSpace(b.fields[1].String()), strings.TrimSpace(b.fields[2].String())
-	if !validBookmarkLocal(local) || b.sync && local == "" || !validSyncDirectory(remote) || len(remote) > 2048 {
-		b.errorText = w.owner.messages.SFTPWindow.BookmarkInvalid
-		return
-	}
-	if w.navigationBusy() || !w.connected() {
-		return
-	}
-	b.open = false
-	w.openPairedBookmark(sftpBookmark{local: local, path: path.Clean(remote), sync: b.sync})
 }
 
-// declareBookmarkDialog declares the saved profile editor as a dialog of the
-// page that hosts the window: the standalone window's page, or the workbench
-// page's file tab. Its fields and buttons keep the application's identities and
-// are painted into the slots the dialog leaves.
-func (w *sftpWindow) declareBookmarkDialog(viewport gfx.Rect) {
-	b, theme, m := &w.bookmark, w.owner.Theme(), w.owner.messages.SFTPWindow
-	bodyHeight := min(float32(400), max(float32(292), viewport.Height-208))
-	if b.errorText != "" {
-		bodyHeight += 24
+// bookmarkPage is the page that declares the favorite editor: the window's
+// own, or the workbench page when the file manager is a tab.
+func (w *sftpWindow) bookmarkPage() *ui.Page {
+	if w.window == nil {
+		return w.owner.windowPage()
 	}
-	focus := hitSFTPBookmarkFields.At(2)
-	if w.activeLocal {
-		focus = hitSFTPBookmarkFields.At(1)
+	return w.windowPage()
+}
+
+// dialogOpen reports whether a dialog of the view is open: one of its file
+// dialogs, or the favorite editor. Both are modal for the view: a shortcut
+// or a second dialog that waits for a file dialog waits for the editor too.
+func (view *sftpView) dialogOpen() bool {
+	return view.dialog != sftpDialogNone || view.bookmark.open
+}
+
+// declareSFTPBookmarkDialog declares the docked panel's favorite editor, when
+// the panel's star opened it, on the workbench page that hosts the panel.
+func (state *State) declareSFTPBookmarkDialog(session *Session) {
+	if session == nil || session.files == nil || !session.files.bookmark.open {
+		return
 	}
-	if b.focusName {
-		focus, b.focusName = hitSFTPBookmarkFields.At(0), false
+	sftpPlaceBrowser{owner: state, session: session, view: session.files}.declareBookmarkDialog()
+}
+
+// sftpBookmarkKey routes the keys of the docked panel's favorite editor, which
+// the workbench page declares with the file window's identities.
+func (state *State) sftpBookmarkKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if state.activeSection != sectionTerminal || !ok || session.files == nil || !session.files.bookmark.open {
+		return gfx.EventResult{}, false
 	}
-	if b.focusScope {
-		focus, b.focusScope = hitSFTPProfileScope, false
+	return sftpPlaceBrowser{owner: state, session: session, view: session.files}.bookmarkKey(event)
+}
+
+// bookmarkEditorField is the editor's field a target names, when the editor
+// is open on the view: what the page's text fields, the shortcuts and the
+// native text input of the docked panel resolve to.
+func (view *sftpView) bookmarkEditorField(target gfx.ID) (int, bool) {
+	if !view.bookmark.open {
+		return 0, false
 	}
-	// The surface is as tall as the body the editor asks for; the dialog layout
-	// adds the header and footer around it.
-	b.viewport = viewport
+	index, ok := target.In(hitSFTPBookmarkFields)
+	return index, ok && index < len(view.bookmark.fields)
+}
+
+// declareBookmarkDialog declares the favorite editor as a dialog of the page
+// that hosts the view: the docked panel's workbench page, the standalone
+// window's page, or the workbench page's file tab. Its fields and buttons
+// keep the application's identities, so each host dispatches them the same way.
+func (w sftpPlaceBrowser) declareBookmarkDialog() {
+	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
+	title, side := m.FavoriteAdd, 2
+	if b.editing {
+		title = m.FavoriteEdit
+	}
+	if b.local {
+		side = 1
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.BookmarkTitle, Description: m.BookmarkDescription, Width: 760,
-		Height: dialogContentHeight(ui.Canvas(), theme, viewport, 760, m.BookmarkDescription, bodyHeight),
-		Layer:  dialogLayer, Scope: hitSFTPBookmarkScope, CloseID: hitSFTPBookmarkCancel, InitialFocusID: focus,
+		Title: title, Width: 520, Layer: dialogLayer,
+		Scope: hitSFTPBookmarkDialog, CloseID: hitSFTPBookmarkCancel, InitialFocusID: hitSFTPBookmarkFields.At(side),
 	})
 	dialog.Body(func() {
 		w.declareBookmarkBody()
 	})
 	dialog.Footer(func() {
-		row := ui.Row().Fill().Gap((*ui.PageTheme()).Metrics.GapItem).Justify(ui.End).Items(ui.Center)
+		row := ui.Row().Fill().Gap((*ui.PageTheme()).Metrics.GapItem).Items(ui.Center)
 		row.Children(func() {
+			if b.editing {
+				ui.Button(m.FavoriteRemove).Danger().Hit(hitSFTPBookmarkRemove, m.FavoriteRemove).Shrink(0)
+			}
+			ui.Spacer().Grow(1)
 			ui.Button(w.owner.messages.Cancel).Secondary().Hit(hitSFTPBookmarkCancel, w.owner.messages.Cancel).Shrink(0)
-			ui.Button(m.ProfileOpen).Hit(hitSFTPProfileOpen, m.ProfileOpen).Shrink(0)
+			ui.Button(m.FavoriteSave).Primary().Hit(hitSFTPBookmarkSave, m.FavoriteSave).Shrink(0)
 		})
 	})
 }
 
-// declareBookmarkBody declares the editor's fields, the actions beside them, the
-// scope choice and the profile list. They are page controls now: the window's
-// click handler keeps their identities, and the page owns their keys and wheel.
-func (w *sftpWindow) declareBookmarkBody() {
-	b, theme, m := &w.bookmark, *ui.PageTheme(), w.owner.messages.SFTPWindow
+// declareBookmarkBody declares the editor's fields and switches: the folder
+// the star was pressed on, whether the other side's folder is kept with it,
+// and what a favorite of the connection is called and offered to. They are
+// page controls: the host's click handler dispatches their identities, and
+// the page owns their keys and wheel.
+func (w sftpPlaceBrowser) declareBookmarkBody() {
+	b, theme, m := &w.view.bookmark, *ui.PageTheme(), w.owner.messages.SFTPWindow
 	canvas := ui.Canvas()
-	column := ui.Column().Fill().Gap(8)
-	column.Children(func() {
-		ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
-			w.declareBookmarkField(1).Grow(1)
-			w.owner.declareIconButton(hitSFTPBookmarkBrowse, iconFolderOpen, m.BookmarkChooseLocal, false, iconButtonQuiet).Size(32, 32)
-		})
-		w.declareBookmarkField(2)
-		ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
-			w.declareBookmarkField(0).Grow(1)
-			scopeWidth := max(canvas.TextWidth(m.ProfileSite, theme.Metrics.FontSizeM), canvas.TextWidth(m.ProfileShared, theme.Metrics.FontSizeM)) + 36
-			value := m.ProfileSite
-			if b.shared {
-				value = m.ProfileShared
+	// Only a favorite with a server folder is the connection's, so only that
+	// one has a name and connections to be offered to.
+	connection := !b.local || b.pair
+	ui.Column().Fill().Gap(8).Children(func() {
+		w.declareBookmarkFolder(b.local)
+		if w.pairAvailable() {
+			pair := m.FavoritePairLocal
+			if b.local {
+				pair = m.FavoritePairRemote
 			}
-			b.scopeRow.For = hitSFTPProfileScope
-			scopeField := ui.FormField(&b.scopeRow, m.ProfileScope).
-				Width(max(132, scopeWidth)).Height(56).Shrink(0)
-			scopeField.Children(func() {
-				trigger := ui.Button(value).Small().Outline().Hit(hitSFTPProfileScope, value).Height(32)
-				w.declareBookmarkScopeMenu(trigger)
+			ui.Row().Height(32).Items(ui.Center).Children(func() {
+				ui.Checkbox(w.owner.pageFlag(b.pair), pair).Hit(hitSFTPBookmarkPair, pair).Grow(1)
 			})
-			room := func(label string) float32 { return max(56, canvas.TextWidth(label, theme.Metrics.FontSizeM)+24) }
-			bookmarkButtonRoom(room(m.ProfileNew), func() { ui.Button(m.ProfileNew).Small().Outline().Hit(hitSFTPProfileNew, m.ProfileNew).FillWidth() })
-			bookmarkButtonRoom(room(m.BookmarkSave), func() {
-				ui.Button(m.BookmarkSave).Small().ButtonRecipe(darkButtonRecipe).Hit(hitSFTPBookmarkSave, m.BookmarkSave).FillWidth()
+		}
+		if b.pair {
+			w.declareBookmarkFolder(!b.local)
+			ui.Row().Height(32).Items(ui.Center).Children(func() {
+				ui.Checkbox(w.owner.pageFlag(b.sync), m.FavoriteSync).Hit(hitSFTPBookmarkSync, m.FavoriteSync).Grow(1)
 			})
-			bookmarkButtonRoom(room(m.ProfileDelete), func() {
-				ui.Button(m.ProfileDelete).Small().Danger().Disabled(!b.editing).Hit(hitSFTPProfileDelete, m.ProfileDelete).FillWidth()
+		}
+		if connection {
+			ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
+				w.declareBookmarkField(0).Grow(1)
+				scopeWidth := max(canvas.TextWidth(m.FavoriteSite, theme.Metrics.FontSizeM), canvas.TextWidth(m.FavoriteShared, theme.Metrics.FontSizeM)) + 36
+				value := m.FavoriteSite
+				if b.shared {
+					value = m.FavoriteShared
+				}
+				b.scopeRow.For = hitSFTPBookmarkScope
+				scopeField := ui.FormField(&b.scopeRow, m.FavoriteScope).
+					Width(max(132, scopeWidth)).Height(56).Shrink(0)
+				scopeField.Children(func() {
+					trigger := ui.Button(value).Small().Outline().Hit(hitSFTPBookmarkScope, value).Height(32)
+					w.declareBookmarkScopeMenu(trigger)
+				})
 			})
-		})
-		ui.Row().Height(32).Items(ui.Center).Children(func() {
-			ui.Checkbox(w.owner.pageFlag(b.sync), m.ProfileSync).Hit(hitSFTPBookmarkSync, m.ProfileSync).Grow(1)
-		})
-		w.declareBookmarkProfileList()
+		}
 		if b.errorText != "" {
-			ui.TextSelectionArea(&b.errorTextSelection).Children(func() {
-				ui.Text(b.errorText).FontSize(theme.Metrics.FontSizeS).Color(w.owner.pal.danger).Ellipsis().Height(24).LineHeight(24)
-			})
+			ui.Text(b.errorText).FontSize(theme.Metrics.FontSizeS).Color(w.owner.pal.danger)
 		}
 	})
 }
 
+// declareBookmarkFolder declares the field of the folder on one side. This
+// computer's also gets the button that chooses a folder.
+func (w sftpPlaceBrowser) declareBookmarkFolder(local bool) {
+	m := w.owner.messages.SFTPWindow
+	if !local {
+		w.declareBookmarkField(2)
+		return
+	}
+	ui.Row().Height(56).Gap(8).Items(ui.End).Children(func() {
+		w.declareBookmarkField(1).Grow(1)
+		w.owner.declareIconButton(hitSFTPBookmarkBrowse, iconFolderOpen, m.FavoriteChooseLocal, false, iconButtonQuiet).Size(32, 32)
+	})
+}
+
 // declareBookmarkScopeMenu declares the scope choice's popup under its trigger:
-// this connection's profiles, or the shared ones.
-func (w *sftpWindow) declareBookmarkScopeMenu(trigger ui.Box) {
-	b, m := &w.bookmark, w.owner.messages.SFTPWindow
+// this connection's favorites, or the ones kept for all connections.
+func (w sftpPlaceBrowser) declareBookmarkScopeMenu(trigger ui.Box) {
+	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
 	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitSFTPProfileSite, Label: m.ProfileSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: w.session.host.CatalogID == ""})
-	rows.add(components.ContextMenuItem{ID: hitSFTPProfileShared, Label: m.ProfileShared, Kind: components.ContextMenuRadio, Selected: b.shared})
+	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeSite, Label: m.FavoriteSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: w.session.host.CatalogID == ""})
+	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeShared, Label: m.FavoriteShared, Kind: components.ContextMenuRadio, Selected: b.shared})
 	ui.Menu(trigger, &b.scopeOpen, func(menu *ui.MenuItems) {
 		rows.declare(menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
 	})
 }
 
-// declareBookmarkProfileList declares the saved profiles as a page scroll area:
-// one row each, named by the identity the editor's handler knows. Scrolling,
-// the wheel and the scrollbar are the page's.
-func (w *sftpWindow) declareBookmarkProfileList() {
-	b, theme, m := &w.bookmark, *ui.PageTheme(), w.owner.messages.SFTPWindow
-	profiles := w.visibleProfiles()
-	// The archive list keeps the border and the two-pixel inset the editor was
-	// painted with, so the list does not sit bare inside the dialog. The border
-	// eats one pixel of the inset on each side.
-	frame := ui.Column().Grow(1).Pad(1).Background(theme.Background).
-		Radius(theme.Metrics.RadiusItem()).Border(1, theme.Border.Mix(theme.MutedForeground, .25))
-	frame.Children(func() {
-		area := ui.Scroll().Grow(1).AlwaysScrollbars().ScrollbarIDs(hitSFTPProfileBar, gfx.ID{}).ScrollbarLabels(m.BookmarkTitle, "")
-		b.scroll = area.ScrollState()
-		if len(profiles) == 0 {
-			if b.emptyDraw == nil {
-				b.emptyDraw = func(d *ui.DrawContext) {
-					d.Canvas.LabelCenter(m.ProfileEmpty, d.Rect, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Color: theme.MutedForeground})
-				}
-			}
-			area = area.DrawOver(b.emptyDraw)
-		}
-		area.Children(func() {
-			if len(profiles) == 0 {
-				return
-			}
-			for index, profile := range profiles {
-				name := profile.name
-				if name == "" {
-					name = profile.path
-				}
-				description := profile.path
-				if profile.local != "" {
-					description = elideMiddleRunes(profile.local, 34) + "  ⇄  " + elideMiddleRunes(profile.path, 34)
-				}
-				if profile.sync {
-					description += " · " + m.ProfileQuickSync
-				}
-				selected := b.editing && b.original == profile
-				// The row is inset four pixels from the list's left and keeps the
-				// scrollbar's room on the right, as the painted row did.
-				ui.KeyInt(index)
-				row := ui.Row().Height(52).MarginSides(0, 14, 0, 4).PadX(8).Gap(8).Items(ui.Center).
-					HitWith(hitSFTPProfileItems.At(index), name, gfx.HitOptions{Role: gfx.RoleOption, Selected: selected}).
-					Hover(ui.Look{}.Background(theme.Accent))
-				if selected {
-					row = row.Background(theme.Accent)
-				}
-				row.Children(func() {
-					ui.Column().Grow(1).Gap(2).Children(func() {
-						ui.Text(name).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-						ui.Text(description).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis()
-					})
-					badge := m.ProfileSite
-					background, foreground, border := theme.Background, theme.Foreground, theme.Border
-					if profile.shared {
-						badge, background, foreground = m.ProfileShared, theme.Secondary, theme.SecondaryForeground
-					}
-					ui.Text(badge).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).
-						Color(foreground).Background(background).Border(1, border).Radius(999).
-						PadSides(6, 6, 2, 2).Shrink(0)
-				})
-			}
-		})
-	})
-}
-
-// declareBookmarkField declares text field i of the editor (name, local directory, remote
-// directory): a labelled row around a page text bound to the editor, whose title is the
-// field's label.
-func (w *sftpWindow) declareBookmarkField(i int) ui.Box {
-	b, m := &w.bookmark, w.owner.messages.SFTPWindow
-	label := [3]string{m.BookmarkName, m.BookmarkLocal, m.BookmarkRemote}[i]
+// declareBookmarkField declares text field i of the editor (name, local
+// directory, server directory): a labelled row around a page text bound to the
+// editor, whose title is the field's label.
+func (w sftpPlaceBrowser) declareBookmarkField(i int) ui.Box {
+	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
+	label := [3]string{m.FavoriteName, m.FavoriteLocal, m.FavoriteRemote}[i]
 	id := hitSFTPBookmarkFields.At(i)
 	if !b.fieldBound[i] {
 		b.fieldTexts[i].Bind(&b.fields[i])
@@ -514,24 +517,42 @@ func (w *sftpWindow) declareBookmarkField(i int) ui.Box {
 	return field
 }
 
-// darkButtonRecipe is the Save button's look: a near-black primary with a white label, whatever the
-// theme's primary is.
-func darkButtonRecipe(theme gfx.Theme, variant components.ButtonVariant, state gfx.State) components.ButtonLook {
-	theme.Primary, theme.PrimaryForeground = gfx.RGB(24, 24, 27), gfx.RGB(250, 250, 250)
-	return components.ButtonRecipe(theme, variant, state)
-}
-
-// bookmarkButtonRoom declares a button in the room the editor's rows give it: width wide and 32 tall,
-// the button at its own height from the top, as the buttons were painted in their slots.
-func bookmarkButtonRoom(width float32, button func()) {
-	ui.Column().Size(width, 32).Shrink(0).Children(button)
-}
-
-// bookmarkPage is the page that declares the bookmark dialog: the window's own,
-// or the workbench page when the file manager is a tab.
-func (w *sftpWindow) bookmarkPage() *ui.Page {
-	if w.window == nil {
-		return w.owner.windowPage()
+// bookmarkKey handles the keys of the open editor: Escape closes it without
+// saving, Enter saves from a field or the Save button, and Enter and Space
+// turn a switch that has the keys. The scope menu's own keys stay the page's.
+func (w sftpPlaceBrowser) bookmarkKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	b := &w.view.bookmark
+	if !b.open {
+		return gfx.EventResult{}, false
 	}
-	return w.windowPage()
+	// The open scope menu's focus trap owns Escape: let it dismiss the menu
+	// and leave the editor open.
+	if b.scopeOpen && event.Key == gfx.KeyEscape {
+		return gfx.EventResult{}, false
+	}
+	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if !event.Release && !event.Repeat && event.Modifiers == 0 && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) &&
+		(event.Target == hitSFTPBookmarkPair || event.Target == hitSFTPBookmarkSync) {
+		w.clickBookmarkEditor(event.Target)
+		return handled, true
+	}
+	if index, ok := event.Target.In(hitSFTPBookmarkFields); ok && index < len(b.fields) {
+		if _, composing := b.fields[index].Composition(); composing {
+			return gfx.EventResult{}, false
+		}
+	}
+	if event.Release || event.Repeat || event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
+	switch event.Key {
+	case gfx.KeyEscape:
+		b.open = false
+		return handled, true
+	case gfx.KeyEnter:
+		if _, field := event.Target.In(hitSFTPBookmarkFields); field || event.Target == hitSFTPBookmarkSave {
+			w.saveBookmark()
+			return handled, true
+		}
+	}
+	return gfx.EventResult{}, false
 }

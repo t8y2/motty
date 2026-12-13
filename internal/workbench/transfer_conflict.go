@@ -196,7 +196,7 @@ func (state *State) transferConflictView() *sftpView {
 		}
 	}
 	if state.activeSection == sectionTerminal && state.filesPanelShown() {
-		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.dialog != sftpDialogNone {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.dialogOpen() {
 			return nil
 		}
 	}
@@ -221,7 +221,7 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
 		return false
 	}
-	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
+	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.view.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {

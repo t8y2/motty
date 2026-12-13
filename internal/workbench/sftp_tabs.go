@@ -433,8 +433,8 @@ func (state *State) declareSFTPTab() {
 		}
 		state.declareSFTPTabContent(w, bounds)
 	})
-	if w.bookmark.open && w.view.worker != nil {
-		w.declareBookmarkDialog(bounds)
+	if w.view.bookmark.open && w.view.worker != nil {
+		w.placeBrowser().declareBookmarkDialog()
 	}
 	if w.view.worker != nil && w.view.dialog != sftpDialogNone {
 		state.declareSFTPDialog(bounds, w.view)
@@ -443,7 +443,6 @@ func (state *State) declareSFTPTab() {
 	w.declarePlacesMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
-	w.declareProfileQuickMenu()
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }
 
@@ -513,9 +512,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		w.paintDrag(canvas)
 	}
 	w.notices.paintAt(canvas, state.Theme(), bounds, state.toastPlacement.position())
-	if !w.ui.profileQuickOpen {
-		w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
-	}
+	w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	if !w.pendingFocus.IsZero() {
 		canvas.RequestFocus(w.pendingFocus)
 		w.pendingFocus = gfx.ID{}

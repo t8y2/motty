@@ -2754,8 +2754,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case tree.Within(id.Scope(), sftpWindowHits):
 		// The hand-painted controls of the file-manager tab keep the window's
 		// own identities; the workbench page routes the press to its window.
+		// The docked panel's favorite editor is declared in this page with the
+		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
+			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -3785,6 +3789,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	}
 	if state.modal == modalNone {
 		if result, handled := state.sftpTabKey(event); handled {
+			return result
+		}
+		if result, handled := state.sftpBookmarkKey(event); handled {
 			return result
 		}
 		if result, handled := state.documentTabKey(event); handled {

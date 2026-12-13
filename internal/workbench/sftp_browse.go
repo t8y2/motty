@@ -317,7 +317,11 @@ func (w *sftpWindow) openPairedBookmark(bookmark sftpBookmark) {
 		return
 	}
 	if !filepath.IsAbs(bookmark.local) {
-		w.notices.show(w.owner.messages.SFTPWindow.BookmarkTitle, w.owner.messages.SFTPWindow.BookmarkInvalid, components.ToastError)
+		// A local folder kept on another operating system is not a folder here.
+		// The server's is, and it opens on its own.
+		w.browse.enabled, w.browse.pending = false, nil
+		w.navigate(false, bookmark.path)
+		w.notices.show(w.owner.messages.SFTPWindow.DirectoryFavorites, fmt.Sprintf(w.owner.messages.SFTPWindow.FavoriteLocalUnavailableFmt, bookmark.local), components.ToastWarning)
 		return
 	}
 	w.cancelDrag()

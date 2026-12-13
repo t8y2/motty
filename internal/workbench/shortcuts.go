@@ -1268,7 +1268,7 @@ func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action short
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || (session.files.editPath == "" && session.files.dialog == sftpDialogNone) {
+	if !ok || session.files == nil || (session.files.editPath == "" && !session.files.dialogOpen()) {
 		return gfx.EventResult{}, false
 	}
 	_, target, embedded := state.decodePaneHit(event.Target)

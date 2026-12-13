@@ -139,7 +139,7 @@ func (state *State) declareSFTPPanel() {
 	starred := places.directoryFavorite(local)
 	starIcon, starHint := uint8(iconStar), messages.SFTPWindow.FavoriteAdd
 	if starred {
-		starIcon, starHint = iconStarSolid, messages.SFTPWindow.FavoriteRemove
+		starIcon, starHint = iconStarSolid, messages.SFTPWindow.FavoriteEdit
 	}
 	paneIcon, paneHint := uint8(iconHardDrive), messages.Tools.PaneLocal
 	if local {
@@ -509,7 +509,7 @@ func (state *State) declareSFTPPanel() {
 	}
 	if view.bookmarksOpen {
 		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(s.crumbs, ui.Start)
+		places.declareDirectoryPlaces(s.crumbs, ui.Start, sftpPlacesMenuWidth)
 	}
 }
 
@@ -854,21 +854,26 @@ func (state *State) declareSFTPResultLabel(folder *sftpFolder, row *sftpRow, nam
 
 // elideSFTPFolder shortens a folder path that does not fit by dropping folders
 // from its middle: the first and as many of the last as fit, with an ellipsis
-// between. fits says whether a text fits the room.
+// between. fits says whether a text fits the room. The path keeps its own
+// separator: the slash of a server's path, or the backslash of a Windows path.
 func elideSFTPFolder(dir string, fits func(string) bool) string {
 	if fits(dir) {
 		return dir
 	}
-	parts := strings.Split(dir, "/")
+	separator := "/"
+	if back, slash := strings.IndexByte(dir, '\\'), strings.IndexByte(dir, '/'); back >= 0 && (slash < 0 || back < slash) {
+		separator = "\\"
+	}
+	parts := strings.Split(dir, separator)
 	if len(parts) < 3 {
 		return dir
 	}
 	for keep := len(parts) - 2; keep >= 1; keep-- {
-		if candidate := parts[0] + "/…/" + strings.Join(parts[len(parts)-keep:], "/"); fits(candidate) {
+		if candidate := parts[0] + separator + "…" + separator + strings.Join(parts[len(parts)-keep:], separator); fits(candidate) {
 			return candidate
 		}
 	}
-	return parts[0] + "/…/" + parts[len(parts)-1]
+	return parts[0] + separator + "…" + separator + parts[len(parts)-1]
 }
 
 // declareSFTPAddress declares where the panel or a pane is: the page path field

@@ -92,7 +92,11 @@ const (
 	sftpDownloadAsk     = "ask"
 )
 
-// sftpBookmark is a folder kept for a host, which the host's catalog id names.
+// sftpBookmark is a favorite folder kept for a host, which the host's catalog id
+// names: path is the server's folder, and local, when set, is this computer's
+// folder beside it, so that opening the favorite moves both panes and sync
+// restores synchronized browsing between them. A shared favorite has no host
+// and is offered to every connection; name is the label it is listed under.
 type sftpBookmark struct {
 	host, path   string
 	name, local  string
@@ -114,10 +118,10 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.openSFTPLinkDialog(view)
 	case id == hitSFTPSaveLinkAs && !view.busy:
 		state.openSFTPSaveLinkAs(view)
-	case id == hitSFTPBookmarkToggle:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(false)
-	case id == hitSFTPLocalStar:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(true)
+	case id == hitSFTPBookmarkToggle, id == hitSFTPLocalStar:
+		// The star keeps the folder a side shows: the editor opens on the
+		// favorite that keeps it already, or on a new one for it.
+		sftpPlaceBrowser{owner: state, session: session, view: view}.editFolderFavorite(id == hitSFTPLocalStar)
 	case id == hitSFTPBookmarkList:
 		sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
 	case id == hitSFTPLocalPlaces:
