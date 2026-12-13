@@ -318,6 +318,99 @@ func TestCrossWindowDropOntoABorrowedPane(t *testing.T) {
 	})
 }
 
+func TestCopyingAServersFolderOntoItselfQueuesNothing(t *testing.T) {
+	state, w, firstRemote, _, _, _ := paneBorrowFixture(t)
+	first := mustSession(t, state, w.session.ID)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, first))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	if w.left.view.sessionID != w.session.ID {
+		t.Fatalf("the borrowed pane shows session %d, want %d", w.left.view.sessionID, w.session.ID)
+	}
+	// A source read that never returns would keep a copy in flight, so a copy
+	// queued by mistake cannot pass by finishing before the check.
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
+	defer close(gated.gate)
+	conn := w.session.conn.(*fakeConn)
+	conn.mu.Lock()
+	conn.sftp = gated
+	conn.mu.Unlock()
+	w.queueEntries(true, []sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}}, "/home/test/", "/home/test")
+	for range 3 {
+		w.pump()
+	}
+	if queued := w.queueCount(); queued != 0 {
+		t.Fatalf("copying a server's folder onto itself queued %d transfers", queued)
+	}
+	if !noticeShown(w, w.owner.messages.SFTPWindow.SameFolderNotCopied) {
+		t.Fatal("the dropped copy gave no notice")
+	}
+}
+
+func TestPastingAServersFolderOntoItselfQueuesNothing(t *testing.T) {
+	state, w, firstRemote, _, _, _ := paneBorrowFixture(t)
+	first := mustSession(t, state, w.session.ID)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, first))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
+	defer close(gated.gate)
+	conn := w.session.conn.(*fakeConn)
+	conn.mu.Lock()
+	conn.sftp = gated
+	conn.mu.Unlock()
+	// The system clipboard holds a file of its own: a refused paste must not
+	// fall through to uploading it into this folder.
+	local := filepath.Join(t.TempDir(), "from-explorer.txt")
+	if err := os.WriteFile(local, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clipFiles := []string{local}
+	state.options.ClipboardFiles = func() ([]string, error) { return clipFiles, nil }
+	state.setSFTPRemoteClipboard(sftpClipboard{
+		view: w.left.view, sourceDir: "/home/test", open: w.left.view.openFiles,
+		entries: []sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}},
+		osFiles: clipFiles,
+	})
+	w.pasteClipboard()
+	if transfers := w.view.worker.Transfers(nil); len(transfers) != 0 {
+		t.Fatalf("the refused paste queued %d files from the system clipboard", len(transfers))
+	}
+	for range 3 {
+		w.pump()
+	}
+	if queued := w.queueCount(); queued != 0 {
+		t.Fatalf("pasting a server's folder onto itself queued %d transfers", queued)
+	}
+	if !noticeShown(w, w.owner.messages.SFTPWindow.SameFolderNotCopied) {
+		t.Fatal("the dropped paste gave no notice")
+	}
+}
+
+func TestCopyingBetweenFoldersOfOneServerQueuesACopy(t *testing.T) {
+	state, w, firstRemote, _, _, _ := paneBorrowFixture(t)
+	first := mustSession(t, state, w.session.ID)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, first))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
+	defer close(gated.gate)
+	conn := w.session.conn.(*fakeConn)
+	conn.mu.Lock()
+	conn.sftp = gated
+	conn.mu.Unlock()
+	firstRemote.mu.Lock()
+	firstRemote.entries["/home/test/docs"] = nil
+	firstRemote.mu.Unlock()
+	w.queueEntries(true, []sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}}, "/home/test", "/home/test/docs")
+	for range 3 {
+		w.pump()
+	}
+	if queued := w.queueCount(); queued != 1 {
+		t.Fatalf("copying between two folders of one server queued %d transfers, want 1", queued)
+	}
+	if noticeShown(w, w.owner.messages.SFTPWindow.SameFolderNotCopied) {
+		t.Fatal("a copy between different folders was refused")
+	}
+}
+
 func TestSwitchingAwayFromABorrowedPaneDropsItsViewState(t *testing.T) {
 	state, w, _, second, _, _ := paneBorrowFixture(t)
 	workspace := paneWorkspace(t, state, second)
