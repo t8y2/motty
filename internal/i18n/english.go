@@ -1998,6 +1998,7 @@ var englishAISettings = AISettingsMessages{
 	ModelProbeTip:     "Probe: uses a few tokens or a small amount of subscription quota.",
 	ModelProbing:      "Probing...",
 	ModelProbeSkipped: "Skipped",
+	ProbeTimedOut:     "Probe timed out",
 	ModelProbeFailed:  "Failed",
 	ModelTagReasoning: "reasoning",
 
