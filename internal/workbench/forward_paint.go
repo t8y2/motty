@@ -182,7 +182,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 			label := forward.cells[column]
 			if column == 2 {
 				if target := forward.listenerURL(); target != "" {
-					ui.Button(label).Link().Width(width).Height(height).Shrink(0).
+					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
 						Tooltip(target)
 					continue
