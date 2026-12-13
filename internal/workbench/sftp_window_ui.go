@@ -81,8 +81,11 @@ type sftpWindowUI struct {
 	size    gfx.Size
 	// bounds is the rectangle the view occupies in its canvas: the whole window
 	// for a native one, the tab's rectangle when hosted in the main window.
-	bounds       gfx.Rect
-	list         [2]gfx.Rect
+	bounds gfx.Rect
+	list   [2]gfx.Rect
+	// listRows is where each pane's rows show: the list without the gutters it
+	// keeps clear, so a press in a gutter maps to the row on its line.
+	listRows     [2]gfx.Rect
 	offset       [2]float32
 	offsetSynced [2]float32
 	typeahead    [2]components.MenuTypeahead
@@ -529,6 +532,12 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		}
 	}
 	folder.visibleRows = max(1, int(viewportHeight/sftpRowHeight))
+	w.ui.listRows[side] = gfx.Rect{
+		X:      listBounds.X + sftpMarqueeGutter,
+		Y:      listBounds.Y + sftpMarqueeGutter,
+		Width:  max(listBounds.Width-catalogBarGutter-2*sftpMarqueeGutter, 0),
+		Height: viewportHeight,
+	}
 	if len(folder.rows) == 0 {
 		label := m.SFTPEmpty
 		if folder.filterInputEditor().String() != "" {
@@ -589,7 +598,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 	if showTree {
 		listWidth = max(listWidth-treeWidth-directoryTreeGap, 0)
 	}
-	viewportRowWidth := max(listWidth-catalogBarGutter, 0)
+	viewportRowWidth := max(listWidth-catalogBarGutter-2*sftpMarqueeGutter, 0)
 
 	columnAreaWidth := max(viewportRowWidth-16, 0)
 	columns := w.owner.sftpColumnMetrics(columnAreaWidth, sftpColumnNameGap)
@@ -712,9 +721,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 			w.owner.declareLocalCoverage(folder, hitSFTPWindowCoverage)
 		}
 		s.header = ui.Row().Width(viewportRowWidth).Height(20).Clip()
+		headerInset := sftpMarqueeGutter
 		if showTree {
-			s.header.MarginSides(0, 0, 0, treeWidth+directoryTreeGap)
+			headerInset += treeWidth + directoryTreeGap
 		}
+		s.header.MarginSides(0, 0, 0, headerInset)
 		var columnDrag *sftpColumnHeaderDrag
 		if w.owner.sftpColumnReorderAvailable() {
 			columnDrag = w.ensureColumnDrag(side)
@@ -771,7 +782,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 				}
 				s.list = ui.List(&folder.list, len(folder.rows), func(row ui.ListRow) {
 					w.declareListRow(row, side, bounds.Width, contentRowWidth, columns)
-				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, catalogBarGutter, bottomPad, 0).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
+				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(sftpMarqueeGutter, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
 					folder.takeSFTPListChoice()
@@ -1003,7 +1014,7 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 	if valid {
 		bounds := w.ui.list[sideIndex(local)]
 		if row >= 0 {
-			bounds.Y += float32(row)*sftpRowHeight - w.ui.offset[sideIndex(local)]
+			bounds.Y = w.ui.listRows[sideIndex(local)].Y + float32(row)*sftpRowHeight - w.ui.offset[sideIndex(local)]
 			bounds.Height = sftpRowHeight
 		}
 		canvas.Clip(w.ui.list[sideIndex(local)])
@@ -1037,7 +1048,7 @@ func (w *sftpWindow) paintForeignDrag(canvas *gfx.Canvas) {
 	}
 	bounds := w.ui.list[side]
 	if w.foreign.row >= 0 {
-		bounds.Y += float32(w.foreign.row)*sftpRowHeight - w.ui.offset[side]
+		bounds.Y = w.ui.listRows[side].Y + float32(w.foreign.row)*sftpRowHeight - w.ui.offset[side]
 		bounds.Height = sftpRowHeight
 	}
 	label, glyph := w.owner.messages.SFTPWindow.DropUploadHint, uint8(iconSFTPUpload)
