@@ -509,8 +509,10 @@ func TestARunningTransferKeepsGoingWhenTheRestOfTheWindowIsUsed(t *testing.T) {
 	if !session.term.transferHoldsInput {
 		t.Fatal("the terminal still accepts input during the transfer")
 	}
-	before := shell.typed()
-	if session.term.send([]byte("ls\n")) || shell.typed() != before {
+	// The receiver keeps answering the sender meanwhile, so the shell may see
+	// more protocol frames here: only the keystroke must not reach it.
+	before := len(shell.typed())
+	if sent := session.term.send([]byte("ls\n")); sent || strings.Contains(shell.typed()[before:], "ls\n") {
 		t.Fatal("a keystroke was written into the transfer")
 	}
 	state.Click(hitTransferDismiss)
