@@ -110,7 +110,7 @@ func (w sftpPlaceBrowser) navigationBusy() bool {
 	return !w.view.local && w.view.busy
 }
 func (w sftpPlaceBrowser) connected() bool {
-	return w.session.hasServer() && w.view.worker != nil && w.session.phase == sshconn.PhaseConnected
+	return !w.session.isLocal() && w.session.canBrowseFiles() && w.view.worker != nil && w.session.phase == sshconn.PhaseConnected
 }
 func (w sftpPlaceBrowser) cancelDrag() {
 	if w.view.detached != nil {
