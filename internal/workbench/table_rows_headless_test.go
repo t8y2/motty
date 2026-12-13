@@ -94,7 +94,21 @@ func TestForwardListenerLinkOpensTheClickedRowsAddress(t *testing.T) {
 	state.forwards[1].runner = runner
 	state.selectForward(state.forwards[0].ID)
 	session := openWorkbenchSession(t, state)
-	for _, hit := range session.Snapshot().Hits {
+	snapshot := session.Snapshot()
+	heading, ok := textBoundsFromSnapshot(snapshot, state.messages.ForwardColumnListener)
+	if !ok {
+		t.Fatal("missing listener heading")
+	}
+	for _, forward := range state.forwards {
+		address, ok := textBoundsFromSnapshot(snapshot, forward.cells[2])
+		if !ok {
+			t.Fatalf("missing listener %q", forward.cells[2])
+		}
+		if address.X != heading.X {
+			t.Errorf("listener %q starts at x=%v, want heading x=%v", forward.cells[2], address.X, heading.X)
+		}
+	}
+	for _, hit := range snapshot.Hits {
 		if hit.ID == hitForwardListenerLinks.At(int(state.forwards[0].ID)) {
 			t.Fatal("stopped forward exposed a listener link")
 		}
