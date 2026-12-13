@@ -301,13 +301,11 @@ func externalEditIdle(edit *externalEdit) bool {
 }
 
 // viewHoldsUnsettledEdit reports an external edit of the view that a switch
-// would lose: its copy holds content the server does not have, or a read or a
-// send is on its way. Releasing the view removes that copy and stops watching
-// it, so such a switch is refused until the edit settles.
+// would lose: its copy holds content the server does not have, or a save is on
+// its way. Releasing the view removes that copy and stops watching it, so such
+// a switch is refused until the edit settles. A read on its way is not a loss:
+// the copy it was going to write does not exist yet, or is the server's own.
 func (state *State) viewHoldsUnsettledEdit(view *sftpView) bool {
-	if opening := &state.edits.opening; opening.active && opening.view == view {
-		return true
-	}
 	for index := range state.edits.list {
 		if edit := &state.edits.list[index]; edit.view == view && !externalEditSettled(edit) {
 			return true
@@ -1028,9 +1026,17 @@ func (state *State) dropViewExternalEdits(view *sftpView) {
 	}
 	clear(state.edits.list[len(kept):])
 	state.edits.list = kept
-	if state.edits.opening.view == view {
-		state.edits.opening.active, state.edits.opening.worker = false, nil
-		state.edits.opening.remaining = nil
-		state.edits.opening.view = nil
+	if opening := &state.edits.opening; opening.view == view {
+		// The read is dropped here, so the editor will not open. Say so where
+		// the drop happens: a release deferred for a copy in flight keeps the
+		// read alive, and must not claim it failed before that.
+		if opening.active {
+			if origin := view.detached; origin != nil && !origin.closed {
+				state.fileOpenNotice(origin, path.Base(opening.remote), state.messages.SFTPWindow.OpenDropped, components.ToastInfo)
+			}
+		}
+		opening.active, opening.worker = false, nil
+		opening.remaining = nil
+		opening.view = nil
 	}
 }

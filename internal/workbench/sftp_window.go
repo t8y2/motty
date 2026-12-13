@@ -348,7 +348,13 @@ func (w *sftpWindow) syncPaneConnection(local bool) bool {
 	}
 	source, ok := w.owner.sessionByIDPointer(pane.session.ID)
 	if !ok || source.conn == nil || source.conn.Status().Phase != sshconn.PhaseConnected {
-		return false
+		// The terminal is between connections. The view keeps the worker it has,
+		// so keep draining it: a copy in flight only settles through that pump,
+		// and the pane follows the new connection once there is one. The
+		// tradeoff is that a terminal that never reconnects leaves the pane on a
+		// worker whose connection is gone, where freezing it would have shown
+		// nothing; draining it keeps a transfer's progress and its result.
+		return pane.view.worker != nil
 	}
 	if source.conn != pane.sourceConn || pane.view.worker == nil {
 		pane.session.conn = source.conn
@@ -885,6 +891,36 @@ func (w *sftpWindow) dialogView() *sftpView {
 		}
 	}
 	return w.view
+}
+
+// statusView is the view whose status, error and deletion the status line
+// reports. A borrowed pane writes its own errors, deletions and archive work
+// into its own view, so the window's own view is not enough: a deletion or an
+// archive under way wins, since it brings a cancel the user must be able to
+// reach, then an error on show. With nothing to act on, the active pane's
+// status leads, and any other view's recent status follows.
+func (w *sftpWindow) statusView() *sftpView {
+	views := w.windowViews()
+	for _, view := range views {
+		if view != nil && (view.deletingRemote() || view.extracting || view.compression != nil) {
+			return view
+		}
+	}
+	for _, view := range views {
+		if view != nil && view.errorText != "" {
+			return view
+		}
+	}
+	active := w.paneView(w.activeLocal)
+	if active != nil && active.status != "" {
+		return active
+	}
+	for _, view := range views {
+		if view != nil && view.status != "" {
+			return view
+		}
+	}
+	return active
 }
 
 // viewLeft reports that a view is the left pane's, whose tree, offsets and

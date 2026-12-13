@@ -143,6 +143,7 @@ var EnglishMessages = Messages{
 		QueueRejectedFmt:    "%d items could not be queued. Try again later.",
 		PaneBusy:            "This pane is busy. Try again when its transfer or edit finishes.",
 		DualLocalNotAllowed: "Both panes cannot show This computer at the same time.",
+		OpenDropped:         "The pane was left; the file being opened was not opened.",
 		SelectedFmt:         "%d selected", CopyName: "Copy file name", CopyPath: "Copy full path", CopyCurrentPath: "Copy current path", CopyFiles: "Copy files", CutFiles: "Cut files", PasteFiles: "Paste files",
 		PropertiesTitle: "File properties", PropertiesName: "Name", PropertiesPath: "Full path", PropertiesType: "Type", PropertiesSize: "Size", PropertiesModified: "Modified",
 		PropertiesPermissions: "Permissions", PropertiesOwner: "Owner", PropertiesGroup: "Group", PropertiesLinkTarget: "Link target",
