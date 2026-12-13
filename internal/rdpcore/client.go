@@ -3868,6 +3868,14 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 	var pixels []byte
 	var x, y, w, h int
 
+	// Framebuffer size for clamping glyph opaque rectangles ("erase to the end
+	// of the line" carries a literal 0x7FFE width). Zero means "unknown", which
+	// the renderer treats as a large cap.
+	fbW, fbH := 0, 0
+	if c.framebuf != nil {
+		fbW, fbH = c.framebuf.Width, c.framebuf.Height
+	}
+
 	switch ord.Type {
 	case orders.OrderGlyphIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderGlyphIndex(
@@ -3882,7 +3890,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastIndex(
-			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastIndexFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,
@@ -3892,7 +3900,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastGlyph:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastGlyph(
-			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastGlyphFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,

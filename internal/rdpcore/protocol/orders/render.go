@@ -4,6 +4,78 @@ import (
 	"encoding/binary"
 )
 
+// resolveFastOpaqueRect returns the effective opaque rectangle of a
+// FastIndex/FastGlyph order (MS-RDPEGDI 2.2.2.2.1.1.2.14). The server encodes a
+// rectangle that equals the text background compactly: OpLeft/OpRight are 0
+// when they match BkLeft/BkRight, and when OpBottom is -32768 the low four bits
+// of OpTop are OPRECT_*_ABSENT flags naming which edges equal the background
+// rectangle (the "erase to the end of the line" form uses 0x0D, so only the
+// right edge is sent). Reading those fields literally makes the rectangle
+// empty, so the background is never painted and the text cells stay
+// transparent — the framebuffer then keeps whatever was underneath.
+func resolveFastOpaqueRect(bkLeft, bkTop, bkRight, bkBottom, opLeft, opTop, opRight, opBottom int16) (int16, int16, int16, int16) {
+	if opBottom == -32768 {
+		flags := uint8(opTop) & 0x0F
+		if flags&0x01 != 0 { // OPRECT_BOTTOM_ABSENT
+			opBottom = bkBottom
+		}
+		if flags&0x02 != 0 { // OPRECT_RIGHT_ABSENT
+			opRight = bkRight
+		}
+		if flags&0x04 != 0 { // OPRECT_TOP_ABSENT
+			opTop = bkTop
+		}
+		if flags&0x08 != 0 { // OPRECT_LEFT_ABSENT
+			opLeft = bkLeft
+		}
+	}
+	if opLeft == 0 {
+		opLeft = bkLeft
+	}
+	if opRight == 0 {
+		opRight = bkRight
+	}
+	return opLeft, opTop, opRight, opBottom
+}
+
+// clampOpaqueRectToScreen bounds a resolved opaque rectangle to the
+// framebuffer. A FastIndex/FastGlyph "erase to the end of the line" order can
+// carry OpRight = 0x7FFE; without this the render buffer would be sized to that
+// literal width.
+func clampOpaqueRectToScreen(opLeft, opTop, opRight, opBottom int16, fbW, fbH int) (int16, int16, int16, int16) {
+	if fbW <= 0 {
+		fbW = 8192
+	}
+	if fbH <= 0 {
+		fbH = 8192
+	}
+	if opLeft < 0 {
+		opLeft = 0
+	}
+	if opTop < 0 {
+		opTop = 0
+	}
+	if int(opRight) > fbW {
+		opRight = int16(fbW)
+	}
+	if int(opBottom) > fbH {
+		opBottom = int16(fbH)
+	}
+	return opLeft, opTop, opRight, opBottom
+}
+
+// resolveFastOrigin maps the FastIndex/FastGlyph x/y sentinel (-32768, meaning
+// "same as BkLeft/BkTop") to the background rectangle origin.
+func resolveFastOrigin(x, y, bkLeft, bkTop int16) (int16, int16) {
+	if x == -32768 {
+		x = bkLeft
+	}
+	if y == -32768 {
+		y = bkTop
+	}
+	return x, y
+}
+
 // RenderOpaqueRect renders an OpaqueRect order into an RGBA pixel buffer.
 // serverBpp is needed when the server uses 15/16bpp and the three color bytes
 // encode a 16-bit value rather than individual R/G/B components.
@@ -48,16 +120,22 @@ func RenderGlyphIndex(buf []byte, s *GlyphIndexState, cache *GlyphCache, serverB
 }
 
 // RenderFastIndex renders a FastIndex primary order into an RGBA pixel buffer.
-// Transparent background pixels have alpha=0; use BlendRect to blit.
-func RenderFastIndex(buf []byte, s *FastIndexState, cache *GlyphCache, serverBpp int, pal *[256][3]byte) (
+// Transparent background pixels have alpha=0; use BlendRect to blit. fbW/fbH
+// are the framebuffer size, used only to clamp an "erase to end of line"
+// opaque rectangle so the buffer is not sized to the literal 0x7FFE sentinel.
+func RenderFastIndex(buf []byte, s *FastIndexState, cache *GlyphCache, serverBpp int, pal *[256][3]byte, fbW, fbH int) (
 	pixels []byte, x, y, w, h int, outBuf []byte) {
 	ulCharInc := uint8(s.FDrawing)
 	flAccel := uint8(s.FDrawing >> 8)
+	opL, opT, opR, opB := resolveFastOpaqueRect(s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
+		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom)
+	opL, opT, opR, opB = clampOpaqueRectToScreen(opL, opT, opR, opB, fbW, fbH)
+	gx, gy := resolveFastOrigin(s.X, s.Y, s.BkLeft, s.BkTop)
 	return renderGlyphs(buf, cache, s.CacheID, flAccel, ulCharInc,
 		s.ForeColor, s.BackColor,
 		s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
-		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom,
-		s.X, s.Y, s.VarBytes[:s.VarLen], serverBpp, pal, 0)
+		opL, opT, opR, opB,
+		gx, gy, s.VarBytes[:s.VarLen], serverBpp, pal, 0)
 }
 
 // renderGlyphs renders glyph text into a pixel buffer.
@@ -354,11 +432,15 @@ func RenderFastIndexFB(fb []byte, fbW, fbH int, s *FastIndexState, cache *GlyphC
 	x, y, w, h int) {
 	ulCharInc := uint8(s.FDrawing)
 	flAccel := uint8(s.FDrawing >> 8)
+	opL, opT, opR, opB := resolveFastOpaqueRect(s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
+		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom)
+	opL, opT, opR, opB = clampOpaqueRectToScreen(opL, opT, opR, opB, fbW, fbH)
+	gx, gy := resolveFastOrigin(s.X, s.Y, s.BkLeft, s.BkTop)
 	return renderGlyphsFB(fb, fbW, fbH, cache, s.CacheID, flAccel, ulCharInc,
 		s.ForeColor, s.BackColor,
 		s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
-		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom,
-		s.X, s.Y, s.VarBytes[:s.VarLen], serverBpp, pal, 0)
+		opL, opT, opR, opB,
+		gx, gy, s.VarBytes[:s.VarLen], serverBpp, pal, 0)
 }
 
 // RenderFastGlyphFB renders a FastGlyph order directly into the framebuffer.
@@ -387,11 +469,16 @@ func RenderFastGlyphFB(fb []byte, fbW, fbH int, s *FastIndexState, cache *GlyphC
 	var singleGlyph [1]byte
 	singleGlyph[0] = glyphIdx
 
+	opL, opT, opR, opB := resolveFastOpaqueRect(s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
+		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom)
+	opL, opT, opR, opB = clampOpaqueRectToScreen(opL, opT, opR, opB, fbW, fbH)
+	gx, gy := resolveFastOrigin(s.X, s.Y, s.BkLeft, s.BkTop)
+
 	return renderGlyphsFB(fb, fbW, fbH, cache, cacheID, flAccel, ulCharInc,
 		s.ForeColor, s.BackColor,
 		s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
-		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom,
-		s.X, s.Y, singleGlyph[:], serverBpp, pal, 0)
+		opL, opT, opR, opB,
+		gx, gy, singleGlyph[:], serverBpp, pal, 0)
 }
 
 // renderGlyphsFB renders glyph text directly into the framebuffer.
@@ -414,9 +501,10 @@ func renderGlyphsFB(fb []byte, fbW, fbH int, cache *GlyphCache,
 		glyphX = bkLeft
 	}
 
-	// NOTE: opBottom=0x8000 sentinel is NOT converted here.
-	// When opBottom is the sentinel, boxcy is very negative, so the
-	// fillRect call draws nothing.
+	// For FastIndex/FastGlyph the opaque-rectangle sentinel (OpBottom=-32768)
+	// and the OpLeft/OpRight==BkLeft/BkRight forms are already resolved by
+	// resolveFastOpaqueRect before this call, so opLeft..opBottom here is the
+	// effective rectangle. GlyphIndex passes its explicit rectangle.
 
 	bgR, bgG, bgB := ColourToRGBA(backColor, serverBpp, pal)
 	boxW := int(opRight) - int(opLeft)
