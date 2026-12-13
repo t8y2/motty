@@ -151,7 +151,7 @@ func Open(client *ssh.Client) (Remote, error) {
 }
 
 // OpenContext starts an independent SFTP channel on an existing SSH
-// connection. Canceling startup ends only that channel, not the SSH transport.
+// connection. Canceling ctx ends only that channel, not the SSH transport.
 func OpenContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
@@ -196,8 +196,10 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if err != nil {
 		return openedRemote(nil, err)
 	}
-	stop := context.AfterFunc(ctx, channel.Abort)
-	defer stop()
+	stream := &sftpChannelStream{
+		AbortableChannel: channel,
+		stop:             context.AfterFunc(ctx, channel.Abort),
+	}
 	go func() {
 		for {
 			select {
@@ -214,7 +216,7 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	go io.Copy(io.Discard, channel.Stderr())
 
 	if err := ctx.Err(); err != nil {
-		channel.Abort()
+		_ = stream.Close()
 		return nil, err
 	}
 	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
@@ -223,23 +225,19 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	}
 	var opened *sftp.Client
 	if err == nil {
-		opened, err = sftp.NewClientPipe(channel, sftpChannelWriter{channel})
+		opened, err = sftp.NewClientPipe(stream, stream)
 	}
 	if canceled := ctx.Err(); canceled != nil {
-		channel.Abort()
+		_ = stream.Close()
+		if opened != nil {
+			_ = opened.Close()
+		}
 		return nil, canceled
 	}
 	if err != nil {
-		channel.Abort()
+		_ = stream.Close()
 	}
 	return openedRemote(opened, err)
-}
-
-type sftpChannelWriter struct{ ssh.AbortableChannel }
-
-func (ch sftpChannelWriter) Close() error {
-	ch.Abort()
-	return nil
 }
 
 func openedRemote(opened *sftp.Client, err error) (Remote, error) {

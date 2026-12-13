@@ -52,6 +52,43 @@ func (r *revocableDesktopSFTPRemote) Close() error {
 	return r.workbenchSFTPRemote.Close()
 }
 
+type revocableDesktopSFTPUploadRemote struct {
+	*revocableDesktopSFTPRemote
+	opened chan string
+	stall  bool
+}
+
+func (r revocableDesktopSFTPUploadRemote) Lstat(name string) (os.FileInfo, error) {
+	return r.workbenchSFTPRemote.Lstat(name)
+}
+
+func (r revocableDesktopSFTPUploadRemote) OpenTransferFile(name string, flags int) (sftpclient.TransferFile, error) {
+	f, err := r.workbenchSFTPRemote.OpenTransferFile(name, flags)
+	if err != nil || flags == os.O_RDONLY {
+		return f, err
+	}
+	select {
+	case r.opened <- name:
+	default:
+	}
+	if !r.stall {
+		return f, nil
+	}
+	return &revocableDesktopSFTPFile{TransferFile: f, remote: r.revocableDesktopSFTPRemote}, nil
+}
+
+type revocableDesktopSFTPFile struct {
+	sftpclient.TransferFile
+	remote *revocableDesktopSFTPRemote
+}
+
+func (f *revocableDesktopSFTPFile) Write([]byte) (int, error) {
+	r := f.remote
+	r.startOnce.Do(func() { close(r.started) })
+	<-r.closed
+	return 0, os.ErrClosed
+}
+
 type desktopSFTPStalledConnection struct {
 	Connection
 	started chan struct{}
@@ -295,6 +332,51 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 			state.Wake()
 		})
 	}
+
+	t.Run("revoke host during upload write", func(t *testing.T) {
+		blocked := revocableDesktopSFTPUploadRemote{
+			revocableDesktopSFTPRemote: &revocableDesktopSFTPRemote{
+				workbenchSFTPRemote: remote.workbenchSFTPRemote,
+				started:             make(chan struct{}), closed: make(chan struct{}),
+			},
+			opened: make(chan string, 1), stall: true,
+		}
+		t.Cleanup(func() { _ = blocked.Close() })
+		conn.mu.Lock()
+		conn.sftp, conn.sftpErr = blocked, nil
+		conn.mu.Unlock()
+		const target = "/blocked-upload.zip"
+		if r := call("sftp_upload", args(src, target)); r.IsError {
+			t.Fatal(r.Content[0].Text)
+		}
+		waitDesktopSFTPStarted(t, state, blocked.started)
+		state.applyAgentHostMode(agentHostModeNone)
+		waitDesktopSFTPCanceled(t, hub)
+		if _, err := blocked.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("revoked upload promoted its destination: %v", err)
+		}
+		select {
+		case <-conn.shell(t).Done():
+			t.Fatal("revocation closed the SSH shell")
+		default:
+		}
+		oldStage := <-blocked.opened
+		state.applyAgentHostMode(agentHostModeAll)
+		retry := blocked
+		retry.stall = false
+		conn.mu.Lock()
+		conn.sftp = retry
+		conn.mu.Unlock()
+		wait("sftp_upload", src, target, "completed", false)
+		select {
+		case stage := <-blocked.opened:
+			if stage == oldStage {
+				t.Fatal("new upload reused the canceled upload's staging path")
+			}
+		default:
+			t.Fatal("new upload did not open a staging file")
+		}
+	})
 
 	t.Run("revoke host during transfer", func(t *testing.T) {
 		blocked := &revocableDesktopSFTPRemote{workbenchSFTPRemote: remote.workbenchSFTPRemote,

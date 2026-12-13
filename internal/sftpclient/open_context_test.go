@@ -74,6 +74,42 @@ func TestOpenContextPerformsSFTP(t *testing.T) {
 	}
 }
 
+func TestOpenContextCancellationEndsOnlyItsSubsystem(t *testing.T) {
+	client, _ := sudoTestClient(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	remote, err := OpenContext(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		_ = remote.(interface{ Wait() error }).Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the canceled subsystem did not close")
+	}
+	if file, err := remote.Open("config.yaml"); err == nil {
+		_ = file.Close()
+		t.Fatal("the canceled subsystem still serves file requests")
+	}
+	next, err := OpenContext(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	file, err := next.Open("config.yaml")
+	if err != nil {
+		t.Fatalf("shared SSH connection is no longer usable: %v", err)
+	}
+	_ = file.Close()
+}
+
 func startupTestServer(t *testing.T, stall string) (*ssh.Client, <-chan struct{}, chan struct{}, <-chan struct{}) {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)

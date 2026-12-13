@@ -402,7 +402,7 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	}
 	var queued bool
 	if upload {
-		_, queued = worker.QueueUpload(checked, args.RemotePath, false, policy)
+		_, queued = worker.QueueIsolatedUpload(checked, args.RemotePath, policy)
 	} else {
 		_, queued = worker.QueueDownload(args.RemotePath, checked, false, policy)
 	}
