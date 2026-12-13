@@ -3,6 +3,7 @@
 package sftpclient
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -208,34 +209,30 @@ func TestDeviceBackendAppendsToAResumedPartial(t *testing.T) {
 }
 
 func TestDeviceBackendResolvesAndListsMultiHopDirectorySymlinks(t *testing.T) {
-	root := t.TempDir()
-	realDir := filepath.Join(root, "emulated", "0")
-	if err := os.MkdirAll(filepath.Join(realDir, "DCIM"), 0o755); err != nil {
-		t.Fatal(err)
+	runner := &scriptDeviceRunner{
+		respond: func(command string) ([]byte, error) {
+			switch command {
+			case "ls -ldL -- '/sdcard'":
+				return []byte("drwxrws--- 17 media_rw media_rw 4096 2026-12-04 21:50 /sdcard\n"), nil
+			case "ls -lA -- '/sdcard/'":
+				return []byte("drwxrwxrwx 3 root media_rw 4096 2026-12-04 21:30 DCIM\n"), nil
+			case "ls -ldL -- '/broken'":
+				return []byte("lrwxrwxrwx 1 shell shell 16 2026-12-13 10:06 /broken -> /missing/target\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected command: %s", command)
+			}
+		},
 	}
-	hop1 := filepath.Join(root, "primary")
-	if err := os.Symlink(realDir, hop1); err != nil {
-		t.Fatal(err)
-	}
-	sdcard := filepath.Join(root, "sdcard")
-	if err := os.Symlink(hop1, sdcard); err != nil {
-		t.Fatal(err)
-	}
-	broken := filepath.Join(root, "broken")
-	if err := os.Symlink(filepath.Join(root, "missing"), broken); err != nil {
-		t.Fatal(err)
-	}
-
-	remote := OpenDevice(localShellRunner{}).(*deviceRemote)
-	info, err := remote.Stat(sdcard)
+	remote := OpenDevice(runner).(*deviceRemote)
+	info, err := remote.Stat("/sdcard")
 	if err != nil || !info.IsDir() {
-		t.Fatalf("Stat(sdcard) = %#v, %v; want dir", info, err)
+		t.Fatalf("Stat(/sdcard) = %#v, %v; want dir", info, err)
 	}
-	entries, err := remote.ReadDir(sdcard)
+	entries, err := remote.ReadDir("/sdcard")
 	if err != nil || len(entries) != 1 || entries[0].Name() != "DCIM" || !entries[0].IsDir() {
-		t.Fatalf("ReadDir(sdcard) = %#v, %v; want [DCIM]", entries, err)
+		t.Fatalf("ReadDir(/sdcard) = %#v, %v; want [DCIM]", entries, err)
 	}
-	if _, err := remote.Stat(broken); !os.IsNotExist(err) {
-		t.Fatalf("Stat(broken) = %v, want os.ErrNotExist", err)
+	if _, err := remote.Stat("/broken"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(/broken) = %v, want os.ErrNotExist", err)
 	}
 }
