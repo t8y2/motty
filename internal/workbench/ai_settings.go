@@ -1570,6 +1570,9 @@ func (state *State) aiDeleteModel(row int) {
 		return
 	}
 	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
+	if state.ai.cfg.probeErrModel == model.Name {
+		state.ai.cfg.probeErrModel = ""
+	}
 	state.aiWrote()
 }
 
@@ -1875,7 +1878,7 @@ func (state *State) aiSetProbeResult(providerID, modelName string, res probe.Res
 	if providerID == cfg.selected {
 		if res.Status == probe.StatusFailed && cfg.probingModel == modelName && res.Error != "" {
 			cfg.probeErrModel = modelName
-		} else if res.Status == probe.StatusSuccess && cfg.probeErrModel == modelName {
+		} else if cfg.probeErrModel == modelName && (res.Status == probe.StatusRunning || res.Status == probe.StatusSuccess) {
 			cfg.probeErrModel = ""
 		}
 	}

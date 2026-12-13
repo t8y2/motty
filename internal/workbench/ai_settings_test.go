@@ -996,7 +996,11 @@ func TestAIModelDeleteAction(t *testing.T) {
 		}
 	}
 	clickPaintedHit(t, driver, hitAISetModelUse.At(0))
+	state.ai.cfg.probeErrModel = "zeta"
 	clickPaintedHit(t, driver, hitAISetModelDelete.At(1))
+	if state.ai.cfg.probeErrModel != "" {
+		t.Fatal("deleted model retained its probe error")
+	}
 	if got := state.aiModelList(provider.ID); len(got) != 1 || got[0].Name != "alpha" {
 		t.Fatalf("models after removing zeta = %v, want only alpha", got)
 	}

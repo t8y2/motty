@@ -180,7 +180,7 @@ func TestAIProbeDialogChoicesMoveWithArrowKeys(t *testing.T) {
 	}
 }
 
-// TestAIModelProbeRetry checks that only a matching success clears the timeout.
+// TestAIModelProbeRetry checks that a batch retry cannot revive a single-model error.
 func TestAIModelProbeRetry(t *testing.T) {
 	state := newSettingsWorld(t, newLister("model-1")).state
 	cfg := &state.ai.cfg
@@ -193,8 +193,16 @@ func TestAIModelProbeRetry(t *testing.T) {
 		t.Fatalf("unexpected timeout message: %q", got)
 	}
 	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusSuccess})
+	if cfg.probeErrModel != "" {
+		t.Fatal("successful retry retained the probe error")
+	}
+	cfg.probingModel = "model-1"
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusFailed, Error: "single failure"})
+	cfg.probingModel = ""
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusRunning})
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusFailed, Error: "batch failure"})
 	if got, failed := state.aiModelsStatus(); failed || got != "" {
-		t.Fatalf("stale message after retry: %q", got)
+		t.Fatalf("batch retry restored the banner: %q", got)
 	}
 }
 
