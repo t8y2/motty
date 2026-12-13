@@ -1995,8 +1995,8 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 
 // claimDesktopFocus gives the keyboard back to the remote desktop that asked
 // for it in this paint, unless the click before it put the keyboard in a text
-// field: one of Motty's own fields (the assistant's message box, a search, a
-// path) keeps what the user clicked it for, as in any remote desktop client,
+// field or a keyboard-navigable list/tree row or combobox (such as the session
+// manager's host list or filter): those keep what the user clicked them for,
 // until a click on the picture takes the keyboard to the remote again. A
 // button, a tab or a menu entry types nothing, so the desktop has it back.
 func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
@@ -2006,8 +2006,11 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 	}
 	state.desktopFocus = gfx.ID{}
 	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
+		if state.hostsPanelOwnsTreeFocus(focused) {
+			return
+		}
 		for _, hit := range canvas.Hits() {
-			if hit.ID == focused && hit.Role == gfx.RoleTextField {
+			if hit.ID == focused && (hit.Role == gfx.RoleTextField || hit.Role == gfx.RoleOption || hit.Role == gfx.RoleCombobox) {
 				return
 			}
 		}

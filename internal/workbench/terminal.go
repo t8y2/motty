@@ -3213,6 +3213,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
 		return state.scrollSFTP(session.files, event)
 	}
+	// The session manager's tree takes its own scrollable wheels through the
+	// page; any wheel left over inside the panel (its header, search/filter
+	// bars, an unfilled list, a list at its end, or a modifier+wheel) stays in
+	// the panel instead of leaking to the desktop or terminal behind/beside it.
+	if state.hostsPanelVisible() && pointInRect(event.X, event.Y, state.hostsPanel.bounds) {
+		return gfx.EventResult{Handled: true}
+	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {
 		// The wheel scrolls the pane under the pointer and leaves the active
 		// pane where it is: activation is for a press. The bodies are part of the
