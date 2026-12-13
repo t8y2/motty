@@ -1056,6 +1056,7 @@ func (page *settingsPage) button(id gfx.ID, label string, style aiButtonStyle, d
 	button := ui.Button(label).Small().Hit(id, label)
 	switch style {
 	case aiButtonPrimary:
+		button = button.Primary()
 	case aiButtonDanger:
 		button = button.DangerOutline()
 	default:

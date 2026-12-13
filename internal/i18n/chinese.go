@@ -1998,6 +1998,7 @@ var chineseAISettings = AISettingsMessages{
 	ModelProbeTip:     "测速：消耗少量token/订阅额度",
 	ModelProbing:      "测速中...",
 	ModelProbeSkipped: "已跳过",
+	ProbeTimedOut:     "探测超时",
 	ModelProbeFailed:  "失败",
 	ModelTagReasoning: "推理",
 

@@ -252,6 +252,7 @@ type aiSettingsUI struct {
 	fetchErr           string
 	fetchUnsupported   bool
 	modelErr           string
+	probeErrModel      string
 	notice             string // why the last change could not be stored
 	clearedDone        bool
 	copied             aiCopyState
@@ -1029,6 +1030,7 @@ func (state *State) aiInspectProvider(providerID string) {
 	if cfg.selected != providerID {
 		state.cancelAIFetch()
 		cfg.selected, cfg.modelsExpanded, cfg.modelErr = providerID, false, ""
+		cfg.probeErrModel = ""
 		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
 		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
@@ -1269,6 +1271,7 @@ func (state *State) aiSubmitProvider() {
 	if cfg.editID == "" {
 		state.cancelAIFetch()
 		cfg.selected, cfg.modelsExpanded = provider.ID, false
+		cfg.probeErrModel = ""
 		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported, cfg.modelErr = false, "", false, ""
 	}
 	if connectionChanged {
@@ -1362,6 +1365,7 @@ func (state *State) aiDeleteProvider(id string) {
 		state.aiCancelProbe()
 	}
 	if cfg.selected == id {
+		cfg.probeErrModel = ""
 		cfg.selected, cfg.modelsExpanded, cfg.fetched, cfg.modelErr = "", false, false, ""
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
 	}
@@ -1566,6 +1570,9 @@ func (state *State) aiDeleteModel(row int) {
 		return
 	}
 	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
+	if state.ai.cfg.probeErrModel == model.Name {
+		state.ai.cfg.probeErrModel = ""
+	}
 	state.aiWrote()
 }
 
@@ -1684,6 +1691,7 @@ func (state *State) aiStartModelFetch(provider store.Provider) {
 	client := state.aiProvider(provider)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}
+	cfg.probeErrModel = ""
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
 	cfg.fetchUnsupported = false
 	key := provider.APIKey
@@ -1867,6 +1875,13 @@ func (state *State) aiSetProbeResult(providerID, modelName string, res probe.Res
 		cfg.probeResults[providerID] = pm
 	}
 	pm[modelName] = res
+	if providerID == cfg.selected {
+		if res.Status == probe.StatusFailed && cfg.probingModel == modelName && res.Error != "" {
+			cfg.probeErrModel = modelName
+		} else if cfg.probeErrModel == modelName && (res.Status == probe.StatusRunning || res.Status == probe.StatusSuccess) {
+			cfg.probeErrModel = ""
+		}
+	}
 }
 
 func (state *State) aiIsProbing(providerID, modelName string) bool {
@@ -1905,7 +1920,7 @@ func (state *State) aiProbeConcurrency() int {
 
 func (state *State) aiProbeTimeout() time.Duration {
 	if state.ai.cfg.probeTimeout <= 0 {
-		return 15 * time.Second
+		return probe.DefaultTimeout
 	}
 	return state.ai.cfg.probeTimeout
 }
@@ -1942,9 +1957,6 @@ func (state *State) aiProbeSingleModel(row int) {
 				return
 			}
 			s.aiSetProbeResult(provider.ID, model.Name, res)
-			if res.Status == probe.StatusFailed && res.Error != "" {
-				s.ai.cfg.modelErr = fmt.Sprintf("%s: %s", model.Name, res.Error)
-			}
 			if s.ai.cfg.probeCancel != nil && s.ai.cfg.probingModel == model.Name {
 				s.ai.cfg.probeCancel = nil
 				s.ai.cfg.probingProvider = ""

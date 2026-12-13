@@ -395,9 +395,19 @@ func (state *State) aiProviderMeta(provider store.Provider) string {
 func (state *State) aiModelsStatus() (string, bool) {
 	cfg := &state.ai.cfg
 	m := state.messages.AISettings
-	switch {
-	case cfg.modelErr != "":
+	if cfg.modelErr != "" {
 		return cfg.modelErr, true
+	}
+	if name := cfg.probeErrModel; name != "" {
+		if res, ok := state.aiGetProbeResult(cfg.selected, name); ok && res.Status == probe.StatusFailed {
+			message := res.Error
+			if res.TimedOut {
+				message = m.ProbeTimedOut
+			}
+			return fmt.Sprintf("%s: %s", name, message), true
+		}
+	}
+	switch {
 	case cfg.fetched && cfg.fetchErr != "":
 		return fmt.Sprintf(m.ModelsFailedFmt, cfg.fetchErr), true
 	case cfg.fetched && cfg.fetchUnsupported:
@@ -626,6 +636,8 @@ func (state *State) paintAIModels(page *settingsPage) {
 						} else if ms >= 800 {
 							probeColor = pal.warning
 						}
+					case hasRes && res.TimedOut:
+						probeText, probeColor = "✗ "+m.ProbeTimedOut, pal.danger
 					case hasRes && res.Status == probe.StatusFailed:
 						probeText, probeColor = "✗ "+m.ModelProbeFailed, pal.danger
 					case hasRes && res.Status == probe.StatusSkipped:

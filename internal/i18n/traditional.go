@@ -1998,6 +1998,7 @@ var traditionalAISettings = AISettingsMessages{
 	ModelProbeTip:     "測速：消耗少量token/訂閱額度",
 	ModelProbing:      "測速中...",
 	ModelProbeSkipped: "已跳過",
+	ProbeTimedOut:     "探測逾時",
 	ModelProbeFailed:  "失敗",
 	ModelTagReasoning: "推理",
 

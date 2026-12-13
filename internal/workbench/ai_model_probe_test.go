@@ -180,6 +180,32 @@ func TestAIProbeDialogChoicesMoveWithArrowKeys(t *testing.T) {
 	}
 }
 
+// TestAIModelProbeRetry checks that a batch retry cannot revive a single-model error.
+func TestAIModelProbeRetry(t *testing.T) {
+	state := newSettingsWorld(t, newLister("model-1")).state
+	cfg := &state.ai.cfg
+	cfg.selected, cfg.probingModel = "provider", "model-1"
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusFailed, Error: context.DeadlineExceeded.Error(), TimedOut: true})
+	cfg.probingModel = ""
+	state.aiSetProbeResult("provider", "model-2", probe.Result{Status: probe.StatusSuccess})
+	state.aiSetProbeResult("other", "model-1", probe.Result{Status: probe.StatusSuccess})
+	if got, failed := state.aiModelsStatus(); !failed || got != "model-1: "+state.messages.AISettings.ProbeTimedOut {
+		t.Fatalf("unexpected timeout message: %q", got)
+	}
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusSuccess})
+	if cfg.probeErrModel != "" {
+		t.Fatal("successful retry retained the probe error")
+	}
+	cfg.probingModel = "model-1"
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusFailed, Error: "single failure"})
+	cfg.probingModel = ""
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusRunning})
+	state.aiSetProbeResult("provider", "model-1", probe.Result{Status: probe.StatusFailed, Error: "batch failure"})
+	if got, failed := state.aiModelsStatus(); failed || got != "" {
+		t.Fatalf("batch retry restored the banner: %q", got)
+	}
+}
+
 func TestAIModelProbeConcurrencyAndTimeoutOptions(t *testing.T) {
 	world := newSettingsWorld(t, newLister("model-1"))
 	state := world.state
@@ -188,8 +214,8 @@ func TestAIModelProbeConcurrencyAndTimeoutOptions(t *testing.T) {
 	if got := state.aiProbeConcurrency(); got != 4 {
 		t.Fatalf("expected default concurrency 4, got %d", got)
 	}
-	if got := state.aiProbeTimeout(); got != 15*time.Second {
-		t.Fatalf("expected default timeout 15s, got %v", got)
+	if got := state.aiProbeTimeout(); got != 30*time.Second {
+		t.Fatalf("expected default timeout 30s, got %v", got)
 	}
 
 	// The choices are in the probe dialog.
