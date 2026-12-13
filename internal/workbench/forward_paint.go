@@ -180,17 +180,15 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				continue
 			}
 			label := forward.cells[column]
-			cell := ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
-			if column != 2 {
-				continue
+			if column == 2 {
+				if target := forward.listenerURL(); target != "" {
+					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
+						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
+						Tooltip(target)
+					continue
+				}
 			}
-			if target := forward.listenerURL(); target != "" {
-				cell.LineHeight(height).Weight(gfx.WeightMedium).Color(theme.Primary).
-					HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
-					Tooltip(target).Radius(theme.Metrics.RadiusControl).
-					Focus(ui.Look{}.Ring(theme.Metrics.FocusRing(), withAlpha(theme.Ring, 0.5))).
-					DrawOver(paintForwardListenerUnderline)
-			}
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
@@ -207,20 +205,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
-}
-
-// Underline only the visible part of the address, even when the column is narrow.
-func paintForwardListenerUnderline(d *ui.DrawContext) {
-	if (!d.State.Hovered && !d.State.Pressed) || d.Node.LineCount == 0 {
-		return
-	}
-	bounds := d.Frame.ContentRect(d.Node)
-	line := d.Frame.Lines[d.Node.LineFirst]
-	width := d.Canvas.TextWidthWeight(line, d.Node.FontSize, d.Node.Weight)
-	d.Canvas.Fill(gfx.Rect{
-		X: bounds.X, Y: bounds.Y + bounds.Height/2 + d.Node.FontSize*0.6,
-		Width: min(width, bounds.Width), Height: 1,
-	}, d.Theme.Primary)
 }
 
 // paintForwardsWorkspace paints the forwards page's empty state into the slot
