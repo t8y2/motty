@@ -295,6 +295,7 @@ func (state *State) declareSideDrawerFiles(bodyRect gfx.Rect, origin gfx.Point, 
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 		state.declareSFTPDialog(gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height}, session.files)
 	}
+	state.declareSFTPBookmarkDialog(session)
 }
 
 func (state *State) declareSideDrawerCommands(bodyRect gfx.Rect) {

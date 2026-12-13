@@ -84,7 +84,7 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	}
 	local := view.local
 	folder := view.active()
-	if !folder.filterOpen || view.dialog != sftpDialogNone || view.editPath != "" {
+	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
 		return nil
 	}
 	input := &folder.filterInput
@@ -218,7 +218,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialog != sftpDialogNone {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPFilter && local.Scope() != hitSFTPEntryList && !session.files.active().onListRow(local) {

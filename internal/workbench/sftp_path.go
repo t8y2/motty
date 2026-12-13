@@ -73,7 +73,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 		local.Scope() != hitSFTPEntryList && local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListRow(local) {
 		return gfx.EventResult{}, false
 	}
-	if !state.filesPanelShown() || session.files.editPath != "" || session.files.dialog != sftpDialogNone || !session.files.local && session.files.busy {
+	if !state.filesPanelShown() || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)
@@ -88,7 +88,7 @@ func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.dialog != sftpDialogNone || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
 		return gfx.EventResult{}, false
 	}
 	view := session.files

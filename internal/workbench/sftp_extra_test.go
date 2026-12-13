@@ -211,28 +211,42 @@ func TestConflictDialogCanSkipWhatExists(t *testing.T) {
 		t.Fatalf("skipping overwrote the file: %q", content)
 	}
 }
-
-func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) {
+func TestFavoritesAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
+	browser := sftpPlaceBrowser{owner: state, session: session, view: view}
 	clickSFTPRow(t, state, view, "docs")
 	state.Click(hitSFTPOpenEntry)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
+	// The panel's star opens the editor on the folder; saving keeps the folder
+	// for this host.
 	state.Click(hitSFTPBookmarkToggle)
-	if marks := (sftpPlaceBrowser{owner: state, session: session, view: view}).directoryFavorites(); len(marks) != 1 || marks[0].path != "/home/test/docs" {
-		t.Fatalf("bookmarks = %v", marks)
+	if !view.bookmark.open || view.bookmark.local || view.bookmark.editing || view.bookmark.fields[2].String() != "/home/test/docs" {
+		t.Fatalf("the star did not open the editor on the folder: open=%v local=%v editing=%v fields=%q",
+			view.bookmark.open, view.bookmark.local, view.bookmark.editing, view.bookmark.fields[2].String())
 	}
-	// The star shows it.
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, contextID(hitSFTPBookmarkToggle)); !ok {
-		t.Fatal("no bookmark star")
+	state.Click(hitSFTPBookmarkSave)
+	if marks := browser.favorites(false); len(marks) != 1 || marks[0].bookmark.path != "/home/test/docs" || view.bookmark.open {
+		t.Fatalf("favorites = %+v", marks)
+	}
+	// The star says the folder is kept.
+	starHint := func() string {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		star, ok := hitByID(&canvas, contextID(hitSFTPBookmarkToggle))
+		if !ok {
+			t.Fatal("no favorite star")
+		}
+		return star.Label
+	}
+	if hint := starHint(); hint != state.messages.SFTPWindow.FavoriteEdit {
+		t.Fatalf("the star of a favorited folder says %q", hint)
 	}
 
 	// Kept across a restart, for that host only.
 	reopened := newTestState(t, state.options)
 	if len(reopened.sftpBookmarks) != 1 || reopened.sftpBookmarks[0].host != session.host.CatalogID {
-		t.Fatalf("restored bookmarks = %+v", reopened.sftpBookmarks)
+		t.Fatalf("restored favorites = %+v", reopened.sftpBookmarks)
 	}
 
 	// Going up and choosing it from the list returns to it.
@@ -242,7 +256,7 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 	if !view.bookmarksOpen {
 		t.Fatal("the list did not open")
 	}
-	canvas.Reset()
+	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if !containsCanvasHitLabel(&canvas, gfx.RoleMenuItem, "/home/test/docs") {
 		t.Fatal("the list has no entry")
@@ -254,12 +268,12 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 		if text.Value == "/home/test/docs" {
 			listed = true
 			if text.Layer == 0 {
-				t.Fatalf("the bookmark's text is on the page layer, under the file rows")
+				t.Fatalf("the favorite's text is on the page layer, under the file rows")
 			}
 		}
 	}
 	if !listed {
-		t.Fatal("the bookmark is not painted in the list")
+		t.Fatal("the favorite is not painted in the list")
 	}
 	state.Click(hitSFTPBookmarkItemList.At(0))
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
@@ -267,10 +281,18 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 		t.Fatal("the list stayed open after a choice")
 	}
 
-	// The star again removes it.
+	// The star on the kept folder opens the favorite for editing, where Remove
+	// forgets it.
 	state.Click(hitSFTPBookmarkToggle)
-	if marks := (sftpPlaceBrowser{owner: state, session: session, view: view}).directoryFavorites(); len(marks) != 0 {
-		t.Fatalf("bookmarks after removing = %v", marks)
+	if !view.bookmark.open || !view.bookmark.editing {
+		t.Fatal("the star on a favorited folder did not open the favorite for editing")
+	}
+	state.Click(hitSFTPBookmarkRemove)
+	if marks := browser.favorites(false); len(marks) != 0 || view.bookmark.open {
+		t.Fatalf("favorites after removing = %+v", marks)
+	}
+	if hint := starHint(); hint != state.messages.SFTPWindow.FavoriteAdd {
+		t.Fatalf("the star of a folder without a favorite says %q", hint)
 	}
 }
 

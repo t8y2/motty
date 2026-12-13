@@ -14,17 +14,46 @@ import (
 	"motty/internal/i18n"
 )
 
-func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
+// A folder kept on its own and a pair are favorites of one list. Each star
+// opens the editor on the favorite of its pane's folder: the pair the panes
+// are showing when one keeps them, otherwise a new favorite of that folder
+// alone. This computer's folders are not shared configuration.
+func TestSFTPSingleFolderFavoritesAndPairsAreKeptTogetherAndSurviveRestart(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
 	w.session.host.CatalogID = "favorite-host"
 	state.sftpBookmarks = []sftpBookmark{
-		{host: "favorite-host", name: "project-a", local: dir, path: "/home/test"},
-		{host: "favorite-host", name: "project-b", local: filepath.Join(dir, "tree"), path: "/home/test"},
+		{host: "favorite-host", name: "project-a", local: filepath.Join(dir, "a"), path: "/srv/a"},
+		{host: "favorite-host", name: "project-b", local: filepath.Join(dir, "tree"), path: "/srv/b"},
 	}
-	w.click(hitSFTPLocalStar)
-	w.click(hitSFTPBookmarkToggle)
-	if w.bookmark.open || len(w.visibleProfiles()) != 2 || len(w.directoryFavorites()) != 1 || !w.directoryFavorite(true) || !w.directoryFavorite(false) {
-		t.Fatal("directory stars changed paired profiles")
+	browser := w.placeBrowser()
+	// Neither pane's folder is kept yet: each star opens a new favorite, saved
+	// for its own side.
+	pressFavoriteStar(t, w, view, true)
+	if w.view.bookmark.editing || !w.view.bookmark.local {
+		t.Fatal("this computer's star did not open a new favorite of its folder")
+	}
+	w.click(hitSFTPBookmarkSave)
+	pressFavoriteStar(t, w, view, false)
+	if w.view.bookmark.editing || w.view.bookmark.local {
+		t.Fatal("the server's star did not open a new favorite of its folder")
+	}
+	w.click(hitSFTPBookmarkSave)
+	if len(state.sftpBookmarks) != 3 || state.sftpBookmarks[2].path != "/home/test" || state.sftpBookmarks[2].local != "" ||
+		!slices.Equal(state.sftpLocalBookmarks, []string{dir}) || !w.directoryFavorite(true) || !w.directoryFavorite(false) {
+		t.Fatalf("single folders were not kept on their own side: %+v %v", state.sftpBookmarks, state.sftpLocalBookmarks)
+	}
+	// Each list offers the pairs that name one of its folders, then the side's
+	// own folder.
+	for _, local := range []bool{false, true} {
+		favorites := browser.favorites(local)
+		own := sftpFavorite{bookmark: state.sftpBookmarks[2]}
+		if local {
+			own = sftpFavorite{localOnly: dir}
+		}
+		if len(favorites) != 3 || favorites[0].bookmark.name != "project-a" || favorites[1].bookmark.name != "project-b" || favorites[2] != own {
+			t.Fatalf("local=%v favorites = %+v", local, favorites)
+		}
 	}
 	// Receiving shared configuration must never reset this computer's folders.
 	shared := state.snapshot()
@@ -39,7 +68,7 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 	}
 	restored, _, err := loadState(file)
 	if err != nil || len(restored.SFTPBookmarks) != 3 || !slices.Equal(restored.SFTPLocalBookmarks, []string{dir}) {
-		t.Fatalf("same-server-path profiles or favorites were lost: %+v, %v", restored.SFTPBookmarks, err)
+		t.Fatalf("pairs or favorites were lost: %+v, %v", restored.SFTPBookmarks, err)
 	}
 	state.restoreSFTPLocalFavorites([]string{dir, filepath.Join(dir, "."), "relative/folder", ""})
 	if !slices.Equal(state.sftpLocalBookmarks, []string{dir}) {
@@ -59,18 +88,40 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 			t.Fatal("local favorites leaked into synced records")
 		}
 	}
-	w.click(hitSFTPBookmarkToggle)
-	w.click(hitSFTPLocalStar)
-	if len(w.visibleProfiles()) != 2 || len(w.directoryFavorites()) != 0 || len(state.sftpLocalBookmarks) != 0 {
-		t.Fatal("unbookmarking removed a named profile")
+	// Each star opens the favorite of its pane's folder, where Remove forgets
+	// it and nothing else.
+	pressFavoriteStar(t, w, view, false)
+	if !w.view.bookmark.editing || w.view.bookmark.original != state.sftpBookmarks[2] {
+		t.Fatalf("the server's star did not open the folder's favorite: %+v", w.view.bookmark.original)
 	}
-	w.openDirectoryPlaces(false)
-	w.window.Invalidate()
-	host.windows[0].view.Driver().Pump()
-	host.windows[0].view.Rest()
-	for _, label := range host.windows[0].view.Snapshot().Texts {
-		if label.Value == state.messages.SFTPWindow.BookmarkAdd || label.Value == "project-a" {
-			t.Fatal("server directory menu still contains paired profile actions")
+	w.click(hitSFTPBookmarkRemove)
+	pressFavoriteStar(t, w, view, true)
+	if !w.view.bookmark.editing || w.view.bookmark.kept || w.view.bookmark.originalLocal != dir {
+		t.Fatalf("this computer's star did not open the folder's favorite: editing=%v kept=%v original=%q",
+			w.view.bookmark.editing, w.view.bookmark.kept, w.view.bookmark.originalLocal)
+	}
+	w.click(hitSFTPBookmarkRemove)
+	if len(state.sftpBookmarks) != 2 || len(state.sftpLocalBookmarks) != 0 || w.directoryFavorite(true) || w.directoryFavorite(false) {
+		t.Fatalf("removing the single folders changed the pairs: %+v %v", state.sftpBookmarks, state.sftpLocalBookmarks)
+	}
+	// The lists offer the pairs as the favorites they are, by their names.
+	for _, local := range []bool{false, true} {
+		w.openDirectoryPlaces(local)
+		w.window.Invalidate()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		view.Rest()
+		listed := map[string]bool{}
+		for _, hit := range view.Snapshot().Hits {
+			if hit.Role == gfx.RoleMenuItem {
+				listed[hit.Label] = true
+			}
+		}
+		for _, name := range []string{"project-a", "project-b"} {
+			if !listed[name] {
+				t.Fatalf("local=%v: the list does not offer the saved pair %q: %v", local, name, listed)
+			}
 		}
 	}
 }
@@ -79,7 +130,9 @@ func TestSFTPLocalPlacesNavigationAndMissingFavoritesUseGlobalNotices(t *testing
 	state, w, _, host, dir := dualSFTPFixture(t, 1.25)
 	state.setLanguage(i18n.Chinese)
 	view := host.windows[0].view
+	// This computer's star keeps the pane's folder on its own.
 	dualClickID(t, view, hitSFTPLocalStar)
+	dualClickID(t, view, hitSFTPBookmarkSave)
 	w.navigate(true, filepath.Join(dir, "tree"))
 	dualWait(t, state, w, view, func() bool { return !w.navigationBusy() })
 	dualClickID(t, view, hitSFTPLocalPlaces)
@@ -127,6 +180,7 @@ func TestSFTPLocalPlacesLayoutAtDifferentScales(t *testing.T) {
 		state.setLanguage(i18n.Chinese)
 		view := host.windows[0].view
 		w.click(hitSFTPLocalStar)
+		w.click(hitSFTPBookmarkSave)
 		for _, light := range []bool{true, false} {
 			if light {
 				state.setAppearance(appearanceLight)

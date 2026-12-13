@@ -57,10 +57,16 @@ var (
 	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
 	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
 	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset     = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss  = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
 	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
 	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
 	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
 	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey     = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp  = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormFormatHelp = tree.ID(aiSettingsHits, "ai-set-form-format-help")
 	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
 	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
 	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
@@ -183,7 +189,13 @@ type aiSettingsUI struct {
 	editID string
 	kind   string
 	// preset is the entry of aiPresets the form was last filled from.
-	preset         int
+	preset int
+	// presetOpen shows the provider picker under the form's preset field, and
+	// presetFocus asks for the keyboard in its list as it opens. The two lists
+	// keep their rows, pointers and scroll between paints.
+	presetOpen     bool
+	presetFocus    bool
+	presetLists    [2]ui.ListState
 	name           text.Editor
 	baseURL        text.Editor
 	modelsURL      text.Editor
@@ -646,11 +658,19 @@ func (state *State) aiDialogClick(id gfx.ID) {
 			state.aiStopCLILogin()
 		}
 	case aiDialogProvider:
-		switch id {
-		case hitAISetFormClose, hitAISetFormCancel:
+		switch {
+		case id == hitAISetFormClose, id == hitAISetFormCancel:
 			state.aiCloseDialog()
-		case hitAISetFormSubmit:
+		case id == hitAISetFormSubmit:
 			state.aiSubmitProvider()
+		case id == hitAISetFormPreset:
+			cfg.presetOpen = !cfg.presetOpen
+			cfg.presetFocus = cfg.presetOpen
+		case id.Scope() == hitAISetPresetRow:
+			if index, ok := id.In(hitAISetPresetRow); ok {
+				state.aiChoosePreset(index)
+				cfg.presetOpen = false
+			}
 		}
 	case aiDialogDelete:
 		switch id {
@@ -757,6 +777,7 @@ func (state *State) aiCloseDialog() {
 	cfg.cliAutoPath, cfg.cliPathMissing = "", false
 	cfg.proxyHadPassword = false
 	cfg.formKeyShown = false
+	cfg.presetOpen, cfg.presetFocus = false, false
 	// The import candidates hold credentials in memory; closing the dialog is
 	// also how they are forgotten.
 	cfg.importStep, cfg.importErr = aiImportSources, ""

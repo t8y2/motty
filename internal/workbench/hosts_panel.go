@@ -828,6 +828,19 @@ func (state *State) hostsPanelGroupFromHit(id gfx.ID) (int, bool) {
 	return 0, false
 }
 
+// hostsPanelOwnsTreeFocus reports whether id is a host row, group row, or
+// group disclosure inside the visible session manager tree.
+func (state *State) hostsPanelOwnsTreeFocus(id gfx.ID) bool {
+	if id.IsZero() || !state.hostsPanelVisible() {
+		return false
+	}
+	if _, ok := state.hostsPanelHostFromHit(id); ok {
+		return true
+	}
+	_, ok := state.hostsPanelGroupFromHit(id)
+	return ok
+}
+
 // connectHostsPanelHost opens a host the same way the hosts page does.
 func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	state.hostsPanel.chooseOne(host.ID)

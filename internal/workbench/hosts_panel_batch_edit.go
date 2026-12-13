@@ -252,7 +252,7 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 			updated.Credential = batch.credential
 		}
 		if form.selectedFields[batchKey] {
-			updated.Auth, updated.Identity = authPrivateKey, batch.identity
+			updated.Auth, updated.Identity, updated.AppendTOTP = authPrivateKey, batch.identity, false
 		}
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))
