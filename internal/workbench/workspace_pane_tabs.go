@@ -6,7 +6,7 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-// workspacePaneTabsHeight is the strip of tabs a one-pane-at-a-time workspace
+// workspacePaneTabsHeight is the strip of tabs a tabbed workspace
 // keeps above its terminal.
 const workspacePaneTabsHeight = float32(36)
 
@@ -15,39 +15,42 @@ const workspacePaneTabWidth = float32(160)
 
 var hitWorkspacePaneTabs = tree.Sub(workspaceHeaderHits, tree.Name("pane-tabs"))
 
-// workspaceTabbed reports whether the workspace shows one pane at a time.
+// workspaceTabbed reports whether the workspace uses a strip of tabs.
 func (state *State) workspaceTabbed(workspaceID layoutcore.WorkspaceID) bool {
 	return state.managedWorkspaceLayouts[workspaceID].Tabbed()
 }
 
-// declareWorkspacePaneTabs declares the strip that picks the pane a tabbed
-// workspace shows. The panes keep running, and keep their size, while another
-// is in front. The strip is a page Tabs: a click or the arrow keys move its
-// choice, and the paint that found a new choice makes that pane active.
+// Each tab is a contiguous subtree. Cache its first pane alongside the
+// workspace view, so a change of focus inside a split keeps the same label.
+func (state *State) refreshWorkspacePaneTabs(id layoutcore.WorkspaceID) {
+	indices := state.workspacePaneTabIndices[:0]
+	state.workspacePaneTabActive = -1
+	layout, _ := state.deck.Layout(id)
+	var previous layoutcore.NodeID
+	for i, pane := range state.panes {
+		root := layout.TabRoot(layoutcore.SessionID(pane.ID))
+		if i == 0 || previous != root {
+			indices = append(indices, i)
+			previous = root
+		}
+		if pane.Active {
+			state.workspacePaneTabActive = indices[len(indices)-1]
+		}
+	}
+	state.workspacePaneTabIndices = indices
+}
+
 func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	workspaceID := state.deck.ActiveWorkspace()
 	if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) || state.activeSection != sectionTerminal {
 		return
 	}
-	labels, indices := state.workspacePaneTabLabels[:0], state.workspacePaneTabIndices[:0]
-	active := -1
-	for index, pane := range state.panes {
-		label := state.messages.LabelNewTab
-		if session, ok := state.sessionByIDPointer(pane.SessionID); ok {
-			label = session.Title
-		}
-		labels = append(labels, label)
-		indices = append(indices, index)
-		if pane.Active {
-			active = index
-		}
-	}
-	state.workspacePaneTabLabels, state.workspacePaneTabIndices = labels, indices
+	active := state.workspacePaneTabActive
 	if active < 0 {
 		return
 	}
 	state.workspacePaneTabChoice = active
-	width := float32(len(labels)) * workspacePaneTabWidth
+	width := float32(len(state.workspacePaneTabIndices)) * workspacePaneTabWidth
 	width = min(width, max(frame.Width-20, 0))
 	pal := state.pal
 	strip := ui.Stack().Absolute().
@@ -62,16 +65,27 @@ func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 				Line().Width(width)
 		})
 	})
-	if choice := state.workspacePaneTabChoice; choice != active && choice >= 0 && choice < len(state.panes) {
-		pane := state.panes[choice].ID
-		ui.After(func() { state.activatePane(workspaceID, pane) })
+	if choice := state.workspacePaneTabChoice; choice != active {
+		ui.After(func() { state.selectWorkspacePaneTab(choice) })
 	}
 }
 
-// workspacePaneTabLabel names one tab of the strip by its pane index.
+func (state *State) selectWorkspacePaneTab(index int) {
+	id := state.deck.ActiveWorkspace()
+	layout, ok := state.deck.Layout(id)
+	if !ok || index < 0 || index >= len(state.panes) || index == state.workspacePaneTabActive {
+		return
+	}
+	focus := layout.TabFocus(layoutcore.SessionID(state.panes[index].ID))
+	state.activatePane(id, layoutcore.PaneID(focus))
+}
+
 func (state *State) workspacePaneTabLabel(index int) string {
-	if index < 0 || index >= len(state.workspacePaneTabLabels) {
+	if index < 0 || index >= len(state.panes) {
 		return ""
 	}
-	return state.workspacePaneTabLabels[index]
+	if session, ok := state.sessionByIDPointer(state.panes[index].SessionID); ok {
+		return session.Title
+	}
+	return state.messages.LabelNewTab
 }

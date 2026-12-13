@@ -401,10 +401,17 @@ func (state *State) terminalFindKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		if event.Modifiers&gfx.ModifierShift != 0 {
 			delta = -1
 		}
-		session.term.find.move(session.term.screen, state.messages, delta)
+		state.navigateTerminalFind(session, delta)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// Navigation confirms the query even if the bar stays open for another search.
+func (state *State) navigateTerminalFind(session *Session, delta int) {
+	find := &session.term.find
+	state.recordFindHistory(find.editor.String())
+	find.move(session.term.screen, state.messages, delta)
 }
 
 func (state *State) clickTerminalFind(id gfx.ID) bool {
@@ -438,9 +445,9 @@ func (state *State) clickTerminalFind(id gfx.ID) bool {
 	case hitTerminalFindHistory:
 		state.findHistoryOpen = true
 	case hitTerminalFindPrevious:
-		session.term.find.move(session.term.screen, state.messages, -1)
+		state.navigateTerminalFind(session, -1)
 	case hitTerminalFindNext:
-		session.term.find.move(session.term.screen, state.messages, 1)
+		state.navigateTerminalFind(session, 1)
 	case hitTerminalFindClose:
 		state.closeTerminalFind(session)
 	}
@@ -495,7 +502,7 @@ func cleanFindHistory(saved []string) []string {
 // and without duplicates, bounded by terminalFindHistoryMax, and saves it so the
 // next session offers the same list.
 func (state *State) recordFindHistory(query string) {
-	if strings.TrimSpace(query) == "" {
+	if strings.TrimSpace(query) == "" || (len(state.terminalFindHistory) > 0 && state.terminalFindHistory[0] == query) {
 		return
 	}
 	history := make([]string, 0, min(len(state.terminalFindHistory)+1, terminalFindHistoryMax))
@@ -508,9 +515,6 @@ func (state *State) recordFindHistory(query string) {
 			break
 		}
 		history = append(history, previous)
-	}
-	if slices.Equal(history, state.terminalFindHistory) {
-		return
 	}
 	state.terminalFindHistory = history
 	state.save()

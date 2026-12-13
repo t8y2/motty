@@ -165,7 +165,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			}
 			page.group(messages.ShortcutsGlobalGroup, func() {
 				page.actionRow(messages.ShortcutGlobalToggle, description, false,
-					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonOutline})
+					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonDefault})
 			})
 		}
 		if primaryModifier == gfx.ModifierMeta {
@@ -189,7 +189,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			for action := shortcutAction(1); action < shortcutActionCount; action++ {
 				page.actionRow(state.shortcutActionLabel(action), "", false,
-					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonOutline})
+					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonDefault})
 			}
 		})
 		page.group(messages.Completion.KeysGroup, func() {
@@ -259,14 +259,14 @@ func (state *State) declareShortcutCaptureDialog() {
 	})
 	dialog.Footer(func() {
 		var actions [3]components.ButtonAction
-		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline}
+		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonDefault}
 		count := 1
 		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
 			hasBinding = state.globalToggleShortcut.Valid()
 		}
 		if hasBinding {
-			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
+			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonDefault}
 			count++
 		}
 		actions[count] = components.ButtonAction{ID: hitShortcutCaptureCancel, Label: messages.Cancel, Variant: components.ButtonSecondary}

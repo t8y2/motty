@@ -384,7 +384,7 @@ func (w *sftpWindow) canRefreshRemote() bool {
 	return w != nil && !w.closed && w.connected() && w.view != nil && w.view.worker != nil && w.view.path != "" &&
 		!w.view.busy && !w.view.dropping && !w.listBlocked() && !w.navigationBusy() &&
 		!w.drag.armed && !w.drag.active && !w.foreign.active &&
-		w.view.editPath == "" && !w.view.pathEditing && !w.view.lfolder.pathEditing && !w.ui.profileQuickOpen
+		w.view.editPath == "" && !w.view.pathEditing && !w.view.lfolder.pathEditing
 }
 
 // followSFTPViews moves every open file panel for the session to directory: the
@@ -511,7 +511,7 @@ func (state *State) followSFTPUserBusy(session *Session, view *sftpView) bool {
 	if window == nil {
 		return false
 	}
-	return window.listBlocked() || window.ui.profileQuickOpen
+	return window.listBlocked()
 }
 
 // followLocalTerminalDirectory moves a local terminal's panel to the folder its

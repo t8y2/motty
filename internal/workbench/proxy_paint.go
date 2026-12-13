@@ -485,14 +485,14 @@ func (state *State) declareProxyDialog() {
 	dialog.Body(func() { state.declareProxyDialogBody() })
 	dialog.Footer(func() {
 		if state.proxyEditor.editing && state.proxyEditor.fromHostForm {
-			if dialogButton(messages.Tools.HostJumpClear, components.ButtonDestructive, false).Clicked() {
+			if dialogButton(messages.Tools.HostJumpClear, components.ButtonDanger, false).Clicked() {
 				ui.After(func() { state.openProxyDeleteConfirm(state.proxyEditor.routeID, true) })
 			}
 		}
 		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
 		}
-		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submitLabel, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickProxyDialog(hitProxyDialogSubmit) })
 		}
 	})
@@ -612,7 +612,7 @@ func (state *State) declareProxyDeleteConfirmDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitProxyDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitProxyDeleteConfirmSubmit, Label: messages.ProxyActionDelete, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitProxyDeleteConfirmSubmit, Label: messages.ProxyActionDelete, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -635,7 +635,7 @@ func (state *State) declareProxyBatchDeleteConfirmDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitProxyBatchDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitProxyBatchDeleteConfirmSubmit, Label: fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, count), Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitProxyBatchDeleteConfirmSubmit, Label: fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, count), Variant: components.ButtonDanger},
 		)
 	})
 }

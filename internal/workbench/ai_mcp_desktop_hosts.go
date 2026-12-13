@@ -155,6 +155,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		if session == nil {
 			return nil, errors.New("could not create a terminal tab")
 		}
+		session.mcpOwner = gate.OutputOwner(ctx)
 		state.invalidateWindow()
 		status := "connecting"
 		if aiSessionInfo(session).Ready {

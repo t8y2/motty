@@ -30,6 +30,10 @@ func (deck *Deck) MoveWorkspace(id WorkspaceID, index int) error {
 // makes it active. Split always puts the new pane after its target; Insert is
 // for a pane that has to go before it, or take a ratio.
 func (deck *Deck) Insert(workspaceID WorkspaceID, target PaneID, axis Axis, ratio float32, placement Placement) (PaneID, error) {
+	return deck.insert(workspaceID, target, axis, ratio, placement, false)
+}
+
+func (deck *Deck) insert(workspaceID WorkspaceID, target PaneID, axis Axis, ratio float32, placement Placement, inTab bool) (PaneID, error) {
 	workspace, ok := deck.workspace(workspaceID)
 	if !ok {
 		return 0, ErrWorkspaceNotFound
@@ -42,11 +46,11 @@ func (deck *Deck) Insert(workspaceID WorkspaceID, target PaneID, axis Axis, rati
 	}
 	ratio = min(max(ratio, MinPaneRatio), MaxPaneRatio)
 	paneID := deck.allocatePaneID()
-	if err := workspace.layout.Split(SessionID(target), SessionID(paneID), axis, ratio, placement); err != nil {
+	if err := workspace.layout.split(SessionID(target), SessionID(paneID), axis, ratio, placement, inTab); err != nil {
 		return 0, err
 	}
 	workspace.panes = append(workspace.panes, Pane{ID: paneID})
-	workspace.activePane = paneID
+	workspace.focusPane(paneID)
 	workspace.revision++
 	deck.activeWorkspace = workspaceID
 	return paneID, nil

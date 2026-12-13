@@ -39,6 +39,11 @@ type ToolsMessages struct {
 	HighlightImportAllSkippedFmt string
 	HighlightImportTooLarge      string
 	HighlightImportResultFmt     string
+	HighlightImportInvalidJSON   string
+	HighlightExport              string
+	HighlightExportPickerTitle   string
+	HighlightExportNothing       string
+	HighlightExportResultFmt     string
 	HighlightKindText            string
 	HighlightKindRegex           string
 	HighlightKindTextCase        string
@@ -540,6 +545,7 @@ type ToolsMessages struct {
 	FieldLine              string
 	FieldLinePlaceholder   string
 	FieldBaudRates         string
+	FieldCustomBaudRate    string
 	FieldFlow              string
 	FlowNone               string
 	FlowHardware           string
@@ -616,6 +622,10 @@ type ToolsMessages struct {
 	FilesParallel                                  string
 	FilesPathInput                                 string
 	FilesPathStyle                                 string
+	FilesLocalDoubleClick                          string
+	FilesOpenInMotty                               string
+	FilesOpenLocally                               string
+	FilesDoubleClickUpload                         string
 	FilesPathDescription                           string
 	FilesPathBreadcrumbs                           string
 	FilesPathLabel                                 string
@@ -697,11 +707,14 @@ type ToolsMessages struct {
 	FilesCustomEditorUnavailable    string
 	TipNewLink                      string
 	LinkTitle                       string
+	LinkSaveAs                      string
 	LinkName                        string
 	LinkTarget                      string
 	LinkErrorName                   string
 	LinkErrorTarget                 string
 	LinkCreatingFmt                 string
+	LinkSaveAsDescription           string
+	LinkErrorSameName               string
 	LinkCreatedFmt                  string
 	LinkBroken                      string
 	Bookmarks                       string

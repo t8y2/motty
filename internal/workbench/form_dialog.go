@@ -326,14 +326,14 @@ func (state *State) declareFormDialog() {
 			{ID: hitFormCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 		}
 		if form.back != nil {
-			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonDefault})
 		}
 		if form.test != nil {
-			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonOutline, Disabled: form.testRunning})
+			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonDefault, Disabled: form.testRunning})
 		}
-		variant := components.ButtonDefault
+		variant := components.ButtonPrimary
 		if form.danger {
-			variant = components.ButtonDestructive
+			variant = components.ButtonDanger
 		}
 		label := form.submit
 		if form.submitLabel != nil {

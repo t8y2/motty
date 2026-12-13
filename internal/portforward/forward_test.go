@@ -151,6 +151,9 @@ func TestForwardReportsRemoteDialFailureAndKeepsListening(t *testing.T) {
 	waitFor(t, func(status Status) bool {
 		return status.Active == 0 && status.Accepted == 1 && status.LastError != nil
 	}, forward)
+	if !forward.Status().Listening {
+		t.Fatal("a refused connection stopped the listener")
+	}
 	if !strings.Contains(forward.Status().LastError.Error(), "remote refused") {
 		t.Fatalf("last error = %v", forward.Status().LastError)
 	}
@@ -162,6 +165,25 @@ func TestForwardReportsRemoteDialFailureAndKeepsListening(t *testing.T) {
 		return status.Accepted == 2 && status.LastError == nil
 	}, forward)
 	_ = recovered.Close()
+}
+
+func TestForwardReportsWhenItsListenerStops(t *testing.T) {
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:0",
+		Destination:   "127.0.0.1:80",
+		Dial:          (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forward.Close()
+	if !forward.Status().Listening {
+		t.Fatal("new forward is not listening")
+	}
+	if err := forward.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func(status Status) bool { return !status.Listening }, forward)
 }
 
 func TestForwardRejectsUnsafeOrInvalidConfiguration(t *testing.T) {

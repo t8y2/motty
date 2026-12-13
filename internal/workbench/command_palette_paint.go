@@ -227,7 +227,10 @@ func (state *State) declareCommandPaletteBarToggle() {
 		if checked {
 			fill, boxBorder = pal.accent, pal.accent
 		}
-		ui.Stack().Size(side, side).Shrink(0).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
+		// A Stack puts a sized child at its content's start, so the mark is
+		// centred explicitly: left at the start it sits off-centre by half the
+		// box's inset, which reads as a crooked tick.
+		ui.Stack().Size(side, side).Shrink(0).Items(ui.Center).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
 			if checked {
 				ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
 			}

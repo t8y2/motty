@@ -96,16 +96,21 @@ type terminalPrediction struct {
 	// answers.
 	sealed bool
 
+	// Without a shell marker, only predict erasing back to where typing
+	// began. Unlike anchorX this column stays put as echoes arrive.
+	inputStartX int
+
 	ops     [maxTerminalPredictionOps]predictionOp
 	opCount int
 
 	// Snapshot of the confirmed cursor row when the oldest pending op was sent
 	// (or after the last confirmed reconciliation).
-	anchorX, anchorY int
-	baseCols         int
-	baseEditEnd      int
-	baseInline       [terminalPredictionInlineCols]term.Cell
-	baseOverflow     []term.Cell
+	anchorX, anchorY          int
+	baseRowID, baseRowVersion uint64
+	baseCols                  int
+	baseEditEnd               int
+	baseInline                [terminalPredictionInlineCols]term.Cell
+	baseOverflow              []term.Cell
 
 	// Predicted row state obtained by replaying ops[0:opCount] on base.
 	predCursorX  int
@@ -137,6 +142,7 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.phase = terminalPredictionIdle
 	prediction.proven = false
 	prediction.sealed = false
+	prediction.inputStartX = 0
 	prediction.opCount = 0
 	prediction.confirmed = 0
 	prediction.predCursorX = 0
@@ -289,6 +295,7 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 	}
 	prediction.baseCols = cols
 	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
+	prediction.baseRowID, prediction.baseRowVersion = screen.LiveCursorStamp()
 	prediction.baseEditEnd = predictionRowEditEnd(base, cols, cursor.X)
 	return true
 }
@@ -347,6 +354,9 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 		prediction.reset()
 		return wasVisible
 	}
+	if prediction.phase == terminalPredictionIdle && prediction.inputStartX == 0 {
+		prediction.inputStartX = prediction.anchorX
+	}
 	prevCount := prediction.opCount
 	for offset := 0; offset < len(input); {
 		r, size := utf8.DecodeRune(input[offset:])
@@ -377,6 +387,21 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 	return wasVisible || prediction.visibleAt(now)
 }
 
+// A shell marker can also cover recalled text that was already on the line
+// when typing began. Only use it on the same physical line as the cursor.
+func (prediction *terminalPrediction) atInputStart(screen *term.Terminal) bool {
+	start := prediction.inputStartX
+	if input, ok := screen.InputStart(); ok {
+		if cursor, ok := screen.CursorPoint(); ok && input.Line == cursor.Line {
+			start = input.Column
+		}
+	}
+	if prediction.opCount > 0 {
+		return prediction.predCursorX <= start
+	}
+	return prediction.anchorX <= start
+}
+
 // key records a predicted editing or cursor-movement key (Backspace, Delete,
 // Left, Right). It returns (handled, redraw): handled is false for any key the
 // prediction engine does not model (which the caller resets or seals).
@@ -391,6 +416,11 @@ func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte,
 	wasVisible, proceed := prediction.prepareInput(screen, now, proof, true)
 	if !proceed {
 		return true, wasVisible != prediction.visibleAt(now)
+	}
+	if (kind == predictionOpBackspace || kind == predictionOpLeft) && prediction.atInputStart(screen) {
+		// The key is already on its way to the shell. Keep any pending
+		// edits visible until their echoes arrive, even on repeated keys.
+		return true, false
 	}
 	if prediction.opCount >= len(prediction.ops) {
 		prediction.reset()
@@ -434,7 +464,18 @@ func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte,
 func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.Duration) bool {
 	wasVisible := prediction.visibleAt(now)
 	if prediction.opCount == 0 {
+		start := prediction.inputStartX
 		prediction.reset()
+		// A bell or title update between edits is no proof of echo, but
+		// it doesn't move the boundary of an unchanged input line either.
+		if start > 0 {
+			id, version := screen.LiveCursorStamp()
+			cursor := screen.Cursor()
+			if id == prediction.baseRowID && version == prediction.baseRowVersion &&
+				cursor.X == prediction.anchorX && cursor.Y == prediction.anchorY {
+				prediction.inputStartX = start
+			}
+		}
 		return wasVisible
 	}
 	cols, _ := screen.Size()

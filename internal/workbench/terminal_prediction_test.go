@@ -866,6 +866,86 @@ func TestTerminalPredictionBackspaceUnconfirmedAndConfirmed(t *testing.T) {
 	}
 }
 
+// Holding Backspace past an empty command must leave the prompt intact, even
+// while the server has yet to echo the last real deletion (#2955).
+func TestWorkbenchPredictedBackspaceStopsAtPrompt(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	advance := slowLink(state)
+	const prompt = "root@localhost:~# "
+	shell.say(prompt)
+	state.Wake()
+	for _, char := range []string{"a", "b"} {
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: char})
+		advance(80 * time.Millisecond)
+		shell.say(char)
+		state.Wake()
+	}
+
+	shell.input = nil
+	for i := 0; i < 4; i++ {
+		key(state, 0, gfx.KeyEvent{Key: gfx.KeyBackspace, Repeat: i > 0})
+		if i > 0 {
+			if x, ok := session.term.prediction.caretX(state.now()); !ok || x != len(prompt) {
+				t.Fatalf("after %d backspaces: predicted caret = %d, visible = %v, want %d", i+1, x, ok, len(prompt))
+			}
+		}
+	}
+	if _, texts := paintedTexts(state); !containsExact(texts, strings.TrimSpace(prompt)) {
+		t.Fatalf("prediction erased the prompt or restored deleted text: %q", texts)
+	}
+	advance(80 * time.Millisecond)
+	shell.say("\b \b\b \b")
+	state.Wake()
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyBackspace, Repeat: true})
+	if session.term.prediction.visibleAt(state.now()) {
+		t.Fatal("predicted a deletion inside the prompt after the echo")
+	}
+	if len(shell.input) != 5 {
+		t.Fatalf("expected all five backspaces to reach the shell, got %q", shell.input)
+	}
+}
+
+func TestTerminalPredictionBackspaceAfterBell(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ "))
+	var prediction terminalPrediction
+	now := time.Second
+	prediction.input(screen, []byte("ab"), now, false, 1)
+	echoed(screen, &prediction, "ab", now+80*time.Millisecond)
+	echoed(screen, &prediction, "\a", now+90*time.Millisecond)
+
+	// The first deletion gives fresh echo proof after the bell. The next
+	// two must still stop at the original typing position.
+	now += 100 * time.Millisecond
+	prediction.key(screen, []byte{0x7f}, now, false, 2)
+	echoed(screen, &prediction, "\b \b", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+	prediction.key(screen, []byte{0x7f}, now, false, 3)
+	prediction.key(screen, []byte{0x7f}, now, false, 4)
+	if x, ok := prediction.caretX(now); !ok || x != 2 {
+		t.Fatalf("predicted caret after bell = %d, visible = %v, want column 2", x, ok)
+	}
+}
+
+func TestTerminalPredictionUsesMarkedInputStartForRecalledText(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.SetPromptToken("test")
+	screen.Write([]byte("$ \x1b]133;B;motty=test\x07界"))
+	var prediction terminalPrediction
+	now := time.Second
+	prediction.input(screen, []byte("a"), now, true, 1)
+	echoed(screen, &prediction, "a", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+	// The shell's marker precedes both the recalled wide character and our edit.
+	prediction.key(screen, []byte{0x7f}, now, true, 2)
+	prediction.key(screen, []byte{0x08}, now, true, 3)
+	prediction.key(screen, []byte("\x1b[D"), now, true, 4)
+	if x, ok := prediction.caretX(now); !ok || x != 2 {
+		t.Fatalf("predicted caret = %d, visible = %v, want column 2", x, ok)
+	}
+}
+
 // Left/Right cursor movement, mid-line insert, mid-line backspace and forward
 // delete must all update the predicted caret and row immediately, including
 // wide CJK characters and Application Cursor Keys mode.

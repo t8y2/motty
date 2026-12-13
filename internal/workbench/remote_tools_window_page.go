@@ -181,7 +181,7 @@ func (w *remoteToolsWindow) declareActions() {
 		for i := 0; i < count; i++ {
 			action := actions[i]
 			button := ui.Button(action.Label).Small().Shrink(0)
-			button = button.Variant(remoteToolsVariant(action.Variant))
+			button = remoteToolsButton(button, action.Variant)
 			if action.Disabled {
 				button = button.Disabled(true)
 			}
@@ -328,9 +328,9 @@ func (w *remoteToolsWindow) declareFormDialog() {
 				})
 			}
 		}
-		submit := ui.Button(form.submit).Small().Shrink(0)
+		submit := ui.Button(form.submit).Primary().Small().Shrink(0)
 		if form.danger {
-			submit = submit.Destructive()
+			submit = submit.Danger()
 		}
 		if form.count == 0 {
 			submit = submit.AutoFocus()
