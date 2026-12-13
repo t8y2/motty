@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"testing"
 
 	"motty/internal/configstore"
@@ -60,5 +61,30 @@ func TestAddingAHostAfterAWindowValueAnotherBuildWrote(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the added host did not survive a restart")
+	}
+}
+
+func TestLocalPatchUpdatesWorkspaceListWrittenByAnotherBuild(t *testing.T) {
+	before := []byte(`{"deck":{"version":1,"workspaces":[{"id":1,"title":"Local","pane_maximized":false}],"future_option":true}}`)
+	after := []byte(`{"deck":{"version":1,"workspaces":[{"id":1,"title":"Renamed"}]}}`)
+	patch, err := localPatch(before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := patch.Apply(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Deck struct {
+			Workspaces   []struct{ Title string }
+			FutureOption bool `json:"future_option"`
+		}
+	}
+	if err := json.Unmarshal(result, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Deck.FutureOption || len(saved.Deck.Workspaces) != 1 || saved.Deck.Workspaces[0].Title != "Renamed" {
+		t.Fatalf("saved window: %s", result)
 	}
 }

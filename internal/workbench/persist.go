@@ -55,6 +55,7 @@ type savedState struct {
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
+	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
@@ -181,6 +182,7 @@ type savedState struct {
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
+	SFTPLocalDoubleClick      string       `json:"sftp_local_double_click,omitempty"`
 	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
@@ -297,6 +299,7 @@ type savedState struct {
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
 	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
+	HostsPanelDetailed     bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
 	MuxKind                uint8            `json:"mux_kind,omitempty"`
@@ -659,6 +662,7 @@ func (state *State) snapshot() savedState {
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
 		HorizontalTabWidth:         state.horizontalTabWidth,
+		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		NumberDuplicateTabs:        state.numberDuplicateTabs,
@@ -772,6 +776,7 @@ func (state *State) snapshot() savedState {
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
+		SFTPLocalDoubleClick:       state.sftpLocalDoubleClick,
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
@@ -977,6 +982,7 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
@@ -1284,6 +1290,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
+	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
@@ -1366,6 +1373,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.hostSide.open = saved.HostTreeOpen
 	state.hostsPanel.open, state.hostsPanel.stale = saved.HostsPanelOpen, true
+	state.hostsPanel.detailed = saved.HostsPanelDetailed
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}

@@ -334,7 +334,7 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 		if ui.Button(m.Cancel).Outline().Small().Shrink(0).Clicked() {
 			ui.After(onCancel)
 		}
-		if ui.Button(m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
+		if ui.Button(m.SudoConfirmEnable).Primary().Icon(lucideIcons[iconShield]).Small().Shrink(0).
 			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
 			ui.After(onSubmit)
 		}

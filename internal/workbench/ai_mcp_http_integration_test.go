@@ -168,6 +168,11 @@ type mcpHTTPTestResult struct {
 
 func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args string, answer ...bool) mcpHTTPTestResult {
 	t.Helper()
+	return mcpHTTPToolCallOwned(t, state, address, token, "", name, args, answer...)
+}
+
+func mcpHTTPToolCallOwned(t *testing.T, state *State, address, token, owner, name, args string, answer ...bool) mcpHTTPTestResult {
+	t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
 	type reply struct {
 		result mcpHTTPTestResult
@@ -182,6 +187,9 @@ func mcpHTTPToolCall(t *testing.T, state *State, address, token, name, args stri
 		}
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer "+token)
+		if owner != "" {
+			request.Header.Set("Mcp-Session-Id", owner)
+		}
 		// Each call is its own tool call: a pooled connection from before a
 		// settings change would reach the server this test just restarted and
 		// fail with EOF.

@@ -157,31 +157,12 @@ func TestNewTabButtonSitsOnTheTabsCentreLine(t *testing.T) {
 	}
 }
 
-// Horizontal tabs size to their titles: a longer name takes more room than a
+// Horizontal tabs are adaptive by default: a longer name takes more room than a
 // short one, up to the configured maximum, and never below the minimum a tab
-// needs for its chrome. A crowded strip shrinks them to the minimum (covered by
+// needs for its chrome. A crowded strip narrows them to the minimum (covered by
 // TestLockedTabKeepsItsTitleRoomInACrowdedStrip).
 func TestHorizontalTabsSizeToTheirTitles(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	const longTitle = "production-database-replica-eu-west-1-primary"
-	shortID, _, err := state.deck.Create("db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	longID, _, err := state.deck.Create(longTitle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.deck.ActivateWorkspace(longID)
-	state.activeSessionID = 0
-	state.activeSection = sectionTerminal
-	state.rebuildTabOptions()
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	geometry := state.chrome.geometry
-	short := geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(shortID)}))
-	long := geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(longID)}))
-	maximum := state.horizontalTabMaxWidth()
+	short, long, maximum := paintShortAndLongTabs(t, tabWidthAdaptive)
 	if short < barTabMin || long < barTabMin {
 		t.Fatalf("a tab is narrower than the minimum %v: short %v, long %v", barTabMin, short, long)
 	}
@@ -194,4 +175,44 @@ func TestHorizontalTabsSizeToTheirTitles(t *testing.T) {
 	if long < maximum*0.99 {
 		t.Fatalf("a long title should reach the maximum width %v, got %v", maximum, long)
 	}
+}
+
+// With the uniform width mode every horizontal tab takes the same width, as in
+// Chrome and Windows Terminal: a short name and a long one are equal, both the
+// configured maximum while the strip has room, narrowed together when it is not.
+func TestUniformHorizontalTabsShareOneWidth(t *testing.T) {
+	short, long, maximum := paintShortAndLongTabs(t, tabWidthUniform)
+	if short != long {
+		t.Fatalf("uniform tabs of different titles must share one width: short %v, long %v", short, long)
+	}
+	if short != maximum {
+		t.Fatalf("with room to spare a uniform tab should take the maximum %v, got %v", maximum, short)
+	}
+}
+
+// paintShortAndLongTabs lays out one tab named "db" and one with a long name in
+// the given width mode, returning both settled widths and the configured maximum.
+func paintShortAndLongTabs(t *testing.T, mode horizontalTabWidthMode) (short, long, maximum float32) {
+	t.Helper()
+	state := newTestState(t, testOptions(t))
+	const longTitle = "production-database-replica-eu-west-1-primary"
+	shortID, _, err := state.deck.Create("db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	longID, _, err := state.deck.Create(longTitle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.setHorizontalTabWidthMode(mode)
+	state.deck.ActivateWorkspace(longID)
+	state.activeSessionID = 0
+	state.activeSection = sectionTerminal
+	state.rebuildTabOptions()
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	geometry := state.chrome.geometry
+	short = geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(shortID)}))
+	long = geometry.widthAt(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(longID)}))
+	return short, long, state.horizontalTabMaxWidth()
 }

@@ -118,7 +118,9 @@ func TestWorkspacePaneToolsThroughWindowDriver(t *testing.T) {
 	for _, connection := range world.conns {
 		finishWorkspaceConnection(t, state, connection)
 	}
-	view, err := headless.Open(state.WindowConfig(app.Config{Title: "Workspace actions", Width: 960, Height: 600,
+	// The rail shows every enabled entry (#2921) and the menu's button closes
+	// it, so the window must be tall enough for the whole rail.
+	view, err := headless.Open(state.WindowConfig(app.Config{Title: "Workspace actions", Width: 960, Height: 800,
 		Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
 		OnResize: state.Resize}), nil, headless.Options{})
 	if err != nil {

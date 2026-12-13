@@ -487,7 +487,7 @@ func (t *Terminal) restoreCursor() {
 		t.charsets, t.gl = [4]charset{}, 0
 		return
 	}
-	t.cx, t.cy = min(s.x, t.cols-1), min(s.y, t.rows-1)
+	t.cx, t.cy = min(s.x, t.cols-1), clampInt(s.y, 0, t.rows-1)
 	t.pend, t.pen, t.modes.Origin = s.pend, s.pen, s.origin
 	t.charsets, t.gl = s.charsets, s.gl
 }
@@ -496,6 +496,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
@@ -749,7 +750,7 @@ func (t *Terminal) answerModeQuery(mode int, private bool) {
 	t.send(b)
 }
 
-func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;22c"...)) }
+func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...)) }
 
 func (t *Terminal) deviceStatus(private bool) {
 	switch t.arg(0, 0) {

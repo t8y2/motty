@@ -14,7 +14,8 @@ import (
 
 func sftpMenuRowIDs(rows menuRows) map[gfx.ID]bool {
 	ids := make(map[gfx.ID]bool, rows.count)
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if !entry.separator {
 			ids[entry.item.ID] = true
 		}
@@ -184,8 +185,8 @@ func TestDualPaneMenuCopiesTheSelectedFileName(t *testing.T) {
 	dualClickID(t, view, dualRow(t, w, false, "notes.txt"))
 	var named bool
 	rows := w.windowMenuRows()
-	for i := range rows.entries[:rows.count] {
-		named = named || rows.entries[i].item.ID == hitSFTPWindowMenuCopyName
+	for i := range rows.count {
+		named = named || rows.entry(i).item.ID == hitSFTPWindowMenuCopyName
 	}
 	if !named {
 		t.Fatal("the dual-pane file menu lacks the copy file name row")

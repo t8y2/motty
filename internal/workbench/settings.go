@@ -847,17 +847,18 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices        = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
-	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
-	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
-	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
-	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
-	settingsInterfaceChoices       = [...]bool{false, true}
-	settingsTabDoubleClickChoices  = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
-	settingsCloseChoices           = [...]closeAction{closeToTray, closeQuits}
-	settingsKeepWindowsChoices     = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
-	settingsRelaunchChoices        = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
-	settingsUpdateSourceChoices    = [...]update.Source{update.SourceOfficial, update.SourceCNB}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
+	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
+	settingsToolbarPositionChoices        = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
+	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
+	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
+	settingsInterfaceChoices              = [...]bool{false, true}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
+	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
+	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
+	settingsUpdateSourceChoices           = [...]update.Source{update.SourceOfficial, update.SourceCNB}
 )
 
 // settingsUpdateSourceLabel names an update source for its choice row.
@@ -916,6 +917,13 @@ func (state *State) settingsTabOrientationLabel(orientation tabOrientation) stri
 		return state.messages.SettingsTabsVertical
 	}
 	return state.messages.SettingsTabsHorizontal
+}
+
+func (state *State) settingsHorizontalTabWidthModeLabel(mode horizontalTabWidthMode) string {
+	if mode == tabWidthUniform {
+		return state.messages.SettingsTabsWidthUniform
+	}
+	return state.messages.SettingsTabsWidthAdaptive
 }
 
 func (state *State) horizontalTabWidthLabel() string {
@@ -1159,6 +1167,14 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		state.localShellMenu.open = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	// The provider picker opens from its field as a select does: the keys that
+	// would open one on the platform, and Down as a menu opens.
+	if cfg := &state.ai.cfg; cfg.dialog == aiDialogProvider && !cfg.presetOpen &&
+		event.Target == hitAISetFormPreset && !event.Release &&
+		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace || event.Key == gfx.KeyDown) {
+		cfg.presetOpen, cfg.presetFocus = true, true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return state.settingsScrollKey(event)

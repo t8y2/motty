@@ -127,6 +127,10 @@ func (state *State) declareBatchCredentialSelect(batch *hostBatchEditState, disa
 	choices := make([]string, 0, len(state.credentials)+1)
 	choices = append(choices, "")
 	for _, entry := range state.credentials {
+		// A password source only takes password identities.
+		if entry.usesKey() {
+			continue
+		}
 		choices = append(choices, entry.ID)
 	}
 	ui.Select(&batch.credential, choices, func(id string) string {
@@ -205,7 +209,7 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		}
 	}
 	if form.selectedFields[batchCredential] && batch.credential != "" {
-		if _, ok := state.credentialByID(batch.credential); !ok {
+		if entry, ok := state.credentialByID(batch.credential); !ok || entry.usesKey() {
 			return m.HostsPanel.ChooseOneAuthentication
 		}
 	}
@@ -248,7 +252,7 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 			updated.Credential = batch.credential
 		}
 		if form.selectedFields[batchKey] {
-			updated.Auth, updated.Identity = authPrivateKey, batch.identity
+			updated.Auth, updated.Identity, updated.AppendTOTP = authPrivateKey, batch.identity, false
 		}
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))

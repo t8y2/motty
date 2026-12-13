@@ -119,8 +119,8 @@ func (state *State) declareQuitKeepWindowsDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitQuitKeepWindowsCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitQuitKeepWindowsDiscard, Label: messages.QuitKeepWindowsDiscard, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitQuitKeepWindowsKeep, Label: messages.QuitKeepWindowsKeep, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitQuitKeepWindowsDiscard, Label: messages.QuitKeepWindowsDiscard, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitQuitKeepWindowsKeep, Label: messages.QuitKeepWindowsKeep, Variant: components.ButtonPrimary},
 		)
 	})
 }

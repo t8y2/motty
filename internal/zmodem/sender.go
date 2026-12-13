@@ -53,6 +53,7 @@ type Sender struct {
 	trace   trace
 
 	position uint32
+	rewinds  uint64
 	// waitAck is set after a subpacket the receiver has to answer, until it does.
 	waitAck bool
 	ackPos  uint32
@@ -92,7 +93,7 @@ func NewSender(files []SendFile, options SendOptions) *Sender {
 }
 
 func (s *Sender) Progress() Progress {
-	progress := Progress{Files: s.sent, Sending: true}
+	progress := Progress{Files: s.sent, Sending: true, Rewinds: s.rewinds}
 	if s.index < len(s.files) && (s.state == sWaitRPOS || s.state == sData || s.state == sWaitEOF) {
 		file := s.files[s.index]
 		progress.Name, progress.Size, progress.Done = file.Name, file.Size, int64(s.position)
@@ -245,6 +246,9 @@ func (s *Sender) header(h header) {
 		// Unsent bytes belong to the stream the receiver just rejected.
 		if s.state == sData || s.state == sWaitEOF {
 			s.out = s.out[:0]
+			if h.position < s.position {
+				s.rewinds++
+			}
 		}
 		s.resumeAt, s.resumeHeld = h.position, true
 		s.position, s.waitAck, s.blocks = h.position, false, 0

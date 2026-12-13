@@ -325,11 +325,13 @@ func (state *State) terminalPaneAt(x, y float32) (*Session, gfx.Rect, bool) {
 // upload reaches, so it is left out.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	session, bounds, ok := state.terminalPaneAt(x, y)
-	if !ok || !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
+	if !ok || session.isLocal() || !session.canBrowseFiles() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
 		return terminalDrop{}, false
 	}
 	directory := ""
-	if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+	if validSyncDirectory(session.term.reportedDirectory.Path) {
+		directory = session.term.reportedDirectory.Path
+	} else if cwd, ok := session.term.screen.WorkingDirectory(); ok {
 		directory = cwd.Path
 	} else if session.files != nil {
 		directory = session.files.path

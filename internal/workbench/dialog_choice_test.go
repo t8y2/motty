@@ -13,7 +13,7 @@ import (
 
 // hostChoicePaint is tall enough to lay out every row of the host form,
 // including the Advanced section, without clipping a choice away.
-var hostChoicePaint = gfx.Size{Width: 1400, Height: 1400}
+var hostChoicePaint = gfx.Size{Width: 1400, Height: 1800}
 
 // hostChoiceIn finds a dialog Choice's segment by label.
 func hostChoiceIn(canvas *gfx.Canvas, label string) (gfx.Hit, bool) {

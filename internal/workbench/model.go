@@ -317,6 +317,8 @@ func (host *Host) finish() {
 // presentation state: conn owns the network, term holds the screen and the
 // shell, the other fields are what the window last read from the connection.
 type Session struct {
+	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
+	mcpOwner         string
 	remoteLogs       *remoteLogView
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
@@ -547,7 +549,8 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
-	disconnected       bool // the user ended the connection on purpose; the closed status that follows is not a failure
+	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration
 	reconnectPending   bool

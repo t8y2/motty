@@ -137,7 +137,7 @@ func (state *State) declareSnippetVariablesDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(m.SnippetVarRun, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})

@@ -80,7 +80,7 @@ func (state *State) paintSidebarSettingsRow(page *settingsPage) {
 		editor.summaryShown, editor.summaryTotal, editor.summaryFormat = shown, total, m.SettingsSidebarShownFmt
 	}
 	page.actionRow(m.SettingsSidebar, editor.summary, false,
-		components.ButtonAction{ID: hitSidebarSettingsOpen, Label: m.Toolbars.Customize, Variant: components.ButtonOutline})
+		components.ButtonAction{ID: hitSidebarSettingsOpen, Label: m.Toolbars.Customize, Variant: components.ButtonDefault})
 }
 
 func (state *State) openSidebarSettings() {
@@ -188,7 +188,7 @@ func (state *State) declareSidebarSettingsBody() {
 // declareSidebarSettingsFooter declares the dialog's actions in its footer.
 func (state *State) declareSidebarSettingsFooter() {
 	m := state.messages
-	state.dialogActionFooter(components.ButtonAction{ID: hitSidebarSettingsShowAll, Label: m.SettingsSidebarShowAll, Variant: components.ButtonOutline},
+	state.dialogActionFooter(components.ButtonAction{ID: hitSidebarSettingsShowAll, Label: m.SettingsSidebarShowAll, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitSidebarSettingsClose, Label: m.Toolbars.Close, Variant: components.ButtonSecondary},
 	)
 }

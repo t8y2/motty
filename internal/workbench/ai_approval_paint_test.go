@@ -34,7 +34,7 @@ func TestTheApprovalButtonsSurfaceIsPaintedOverTheCard(t *testing.T) {
 
 	canvas, _ := paintAt(state, panelWide)
 	approve := panelHit(t, canvas, hitAIApprove)
-	want := components.ButtonRecipe(state.Theme(), components.ButtonDefault, gfx.State{}).Background
+	want := components.ButtonRecipe(state.Theme(), components.ButtonPrimary, gfx.State{}).Background
 	center := gfx.Point{
 		X: approve.Bounds.X + approve.Bounds.Width/2,
 		Y: approve.Bounds.Y + approve.Bounds.Height/2,

@@ -6,11 +6,12 @@ import (
 	"strconv"
 	"strings"
 
+	"motty/internal/serial"
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/serial"
-	"motty/internal/sshconn"
 )
 
 // The protocol part of the host dialog: which way the host is reached, and for
@@ -310,9 +311,6 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 	*slots = hostEndpointSlots{}
 	m, tools := state.messages, state.messages.Tools
 	addressRowHeight := rowHeight
-	if state.hasPasswordTOTPControl() {
-		addressRowHeight -= passwordTOTPRowHeight
-	}
 	detectLabel := tools.ADBDetect
 	if editor.adbScanning {
 		detectLabel = tools.ADBDetecting
@@ -496,6 +494,11 @@ func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight flo
 			form.authBox = ui.Select(&editor.auth, choices[:count], state.authLabel).Label(label)
 			if form.authBox.Changed() {
 				editor.identityOpen, editor.credentialOpen = false, false
+				// The old method's identity and key do not belong to the new one.
+				editor.identity, editor.credential = "", ""
+				if !editor.auth.usesPassword() {
+					editor.appendTOTP = false
+				}
 				state.dialogError = ""
 				ui.After(func() { state.prefillKeyPassphrase() })
 			}
@@ -506,6 +509,8 @@ func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight flo
 // hostBaudWidth is the width of the common-rate select beside the line field:
 // six digits and the chevron fit.
 const hostBaudWidth = 126
+
+const customSerialBaud = "custom"
 
 // serialLineSeparator splits a line into its rate and frame, as serial.ParseLine
 // does.
@@ -531,14 +536,14 @@ func serialLineBaud(line string) string {
 	return strconv.Itoa(rate)
 }
 
-// baudChoices lists the common rates and, at the end, the rate the line holds
-// when it is not one of them: a select shows its value only among its choices.
+// baudChoices includes the current rate so a custom value stays visible in the
+// select, and ends with the action to edit the line's rate directly.
 func baudChoices(choices []string, current string) []string {
 	choices = append(choices, serialBaudPresets[:]...)
 	if current != "" && !slices.Contains(serialBaudPresets[:], current) {
 		choices = append(choices, current)
 	}
-	return choices
+	return append(choices, customSerialBaud)
 }
 
 // declareHostBaudSelect declares the common baud rates as a page select beside
@@ -548,13 +553,29 @@ func (state *State) declareHostBaudSelect(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	form.baudChoice = serialLineBaud(editor.value(fieldPort))
 	form.baudChoices = baudChoices(form.baudChoices[:0], form.baudChoice)
-	label := state.messages.Tools.FieldBaudRates
+	tools := state.messages.Tools
 	parent.Children(func() {
 		ui.FormField(&form.baudField, "").FillWidth().Height(rowHeight).Children(func() {
-			form.baudBox = ui.Select(&form.baudChoice, form.baudChoices, nil).
-				Label(label).Placeholder("…")
+			form.baudBox = ui.Select(&form.baudChoice, form.baudChoices, func(choice string) string {
+				if choice == customSerialBaud {
+					return tools.FieldCustomBaudRate
+				}
+				return choice
+			}).Label(tools.FieldBaudRates).Placeholder("…")
 			if form.baudBox.Changed() {
-				editor.chooseBaud(form.baudChoice)
+				if form.baudChoice == customSerialBaud {
+					line := editor.port.String()
+					rest := strings.TrimLeftFunc(line, serialLineSeparator)
+					start := len(line) - len(rest)
+					end := strings.IndexFunc(rest, serialLineSeparator)
+					if end < 0 {
+						end = len(rest)
+					}
+					editor.port.SetSelection(text.Range{Start: start, End: start + end})
+					ui.Canvas().RequestFocusOnce(hitDialogPort)
+				} else {
+					editor.chooseBaud(form.baudChoice)
+				}
 				state.dialogError = ""
 			}
 		})
@@ -1006,20 +1027,24 @@ func (state *State) hostDialogExtra() float32 {
 const otpButtonsRow = 38
 
 func (state *State) hasPasswordTOTPControl() bool {
-	editor := &state.editor
-	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
+	return state.editor.supportsPasswordTOTP()
 }
 
-// Use the space below the password input and take the rest from the gap after
-// the address row. The checkbox fits without shifting the rest of the form.
+// The password TOTP checkbox is its own row under the credentials, so it keeps the
+// dialog's normal gap below the password field instead of being squeezed into it.
+// Its above margin is zero because the field row's own trailing gap already
+// supplies the room over the box.
 const (
-	passwordTOTPAbove     = -12
-	passwordTOTPBelow     = 4
+	passwordTOTPAbove     = 0
+	passwordTOTPBelow     = 10
 	passwordTOTPRowHeight = passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
 )
 
 func (state *State) hostEndpointHeight() float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.hasPasswordTOTPControl() {
+		height += passwordTOTPRowHeight
+	}
 	if state.hasPasswordTOTPControl() && state.editor.appendTOTP {
 		height += otpFieldHeight + otpButtonsRow
 	}
@@ -1028,11 +1053,7 @@ func (state *State) hostEndpointHeight() float32 {
 
 func (state *State) declarePasswordTOTP() {
 	label := state.messages.Tools.AppendTOTP
-	row := ui.Row().Height(dialogCheckHeight).Items(ui.Center).MarginSides(passwordTOTPAbove, 0, passwordTOTPBelow, 2).Children(func() {
-		ui.Checkbox(state.pageFlag(state.editor.appendTOTP), label).
-			Height(dialogCheckHeight).Hit(hitDialogAppendTOTP, label).HitExact().Grow(1)
-	})
-	state.noteCheck(hitDialogAppendTOTP, row)
+	state.declareDialogCheck(hitDialogAppendTOTP, label, state.editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
 	if state.editor.appendTOTP {
 		state.declareHostOTPRows()
 	}

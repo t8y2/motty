@@ -221,7 +221,7 @@ func (state *State) declareWorkspaceSave() {
 		if ui.Button(messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveCancel) })
 		}
-		if ui.Button(messages.WorkspaceDraftSave).Shrink(0).Clicked() {
+		if ui.Button(messages.WorkspaceDraftSave).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveSubmit) })
 		}
 	})

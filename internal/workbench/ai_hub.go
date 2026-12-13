@@ -232,7 +232,8 @@ func mcpModeFromSetting(value string) gate.Mode {
 // can be edited only with full access.
 func hubCatalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
-	return append(catalog, desktopHostTools()...)
+	catalog = append(catalog, desktopHostTools()...)
+	return append(catalog, desktopSessionTools()...)
 }
 
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
@@ -506,6 +507,10 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if name == mcpHostUpdate || name == mcpTerminalOpen {
 		defer cancel()
 		return hub.runDesktopHostTool(ctx, name, raw)
+	}
+	if name == mcpSessionReconnect || name == mcpSessionClose {
+		defer cancel()
+		return hub.runDesktopSessionTool(ctx, name, raw)
 	}
 	return hub.gate().Run(ctx, name, raw)
 }

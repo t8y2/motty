@@ -823,13 +823,33 @@ func (state *State) layoutCommandRows(sections []commandSection, grouped bool, v
 	return max(y-commandsTagGap, 0)
 }
 
+// commandGroupInk is a group's colour as the bar's heading ink: the folder
+// colour the Snippets page paints, held to a readable contrast against the bar's
+// own ground so a bright colour (yellow) stays legible on either theme. A group
+// without a colour keeps the muted ink.
+func (state *State) commandGroupInk(group string, ground gfx.Color) gfx.Color {
+	accent := hostAccent(state.snippets.groupColor(group))
+	if accent.Alpha == 0 {
+		return state.pal.muted
+	}
+	for range tabColorSofteningSteps {
+		if inkContrast(accent, ground) >= tabColorInkFloor {
+			return accent
+		}
+		accent = accent.Mix(state.pal.text, 0.15)
+	}
+	return accent
+}
+
 // paintCommandHeading draws a group's heading: a chevron that says whether its
 // commands are listed, and the group's name. Clicking it folds or unfolds the
 // group. The sidebar heading spans the row; the strip's is only as wide as its
 // text.
 func (state *State) paintCommandHeading(canvas *gfx.Canvas, rect gfx.Rect, section commandSection, id gfx.ID, hoverFill bool) {
 	theme := state.Theme()
-	color := state.pal.muted
+	// The group's colour is the folder colour the Snippets page paints, so the
+	// same group reads as the same group in the bar; ungrouped keeps the muted ink.
+	color := state.commandGroupInk(section.key, state.workspaceStripGround())
 	if canvas.Hovered() == id {
 		color = state.pal.text
 		if hoverFill {
@@ -1223,6 +1243,12 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	theme := state.Theme()
 	fill := state.pal.surfaceHot
 	border := withAlpha(state.pal.line, 0.9)
+	// A grouped command shows a faint wash of its group's colour, the same
+	// colour the Snippets page gives the group's folder, so the chips under a
+	// coloured heading share it. Ungrouped and hover/pressed keep the plain fill.
+	if group := state.snippets.groupColor(entry.Group); hostAccent(group).Alpha > 0 {
+		fill = tintHostSurface(fill, group, 0.10)
+	}
 	if canvas.Hovered() == id {
 		fill = withAlpha(state.pal.accent, 0.16)
 		border = withAlpha(state.pal.accent, 0.55)
