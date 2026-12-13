@@ -89,7 +89,7 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", username, "\x00",
 		editor.auth, editor.identity, "\x00", editor.credential, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
 		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword, "\x00",
-		editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
+		editor.supportsPasswordTOTP() && editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
 }
 
 // draftSecrets answers the secrets typed into the form ahead of the vault's own,

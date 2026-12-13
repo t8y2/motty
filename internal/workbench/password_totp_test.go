@@ -455,3 +455,119 @@ func TestMissingPasswordTOTPDoesNotSendTheBasePassword(t *testing.T) {
 		t.Fatal("the password was sent without its required TOTP code")
 	}
 }
+
+func TestSwitchingSSHAuthToNonPasswordClearsAppendTOTPAndAllowsSaving(t *testing.T) {
+	methods := []struct {
+		name  string
+		auth  hostAuth
+		label func(*State) string
+	}{
+		{name: "private-key", auth: authPrivateKey, label: func(s *State) string { return s.messages.AuthPrivateKey }},
+		{name: "agent", auth: authAgent, label: func(s *State) string { return s.messages.AuthAgent }},
+	}
+	if sshconn.KerberosAvailable {
+		methods = append(methods, struct {
+			name  string
+			auth  hostAuth
+			label func(*State) string
+		}{name: "kerberos", auth: authKerberos, label: func(s *State) string { return s.messages.AuthKerberos }})
+	}
+	for _, method := range methods {
+		t.Run(method.name, func(t *testing.T) {
+			state, _ := otpState(t)
+			state.Click(hitAddHost)
+			paintAt(state, gfx.Size{Width: 1400, Height: 900})
+			state.Click(hitDialogAppendTOTP)
+			if !state.editor.appendTOTP {
+				t.Fatal("append TOTP checkbox did not enable")
+			}
+
+			// Switching between password-capable methods keeps the toggle enabled.
+			chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthPassword)
+			if !state.editor.appendTOTP {
+				t.Fatal("switching to password authentication unexpectedly cleared appendTOTP")
+			}
+
+			// Switching to a non-password method hides the checkbox, clears appendTOTP,
+			// and lets the user save without entering a TOTP secret.
+			chooseSelectOption(t, state, state.messages.FieldAuthentication, method.label(state))
+			canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+			if _, visible := hitByID(canvas, hitDialogAppendTOTP); visible {
+				t.Fatal("non-password authentication still shows the append TOTP checkbox")
+			}
+			if state.editor.appendTOTP {
+				t.Fatal("switching to non-password authentication left editor.appendTOTP set")
+			}
+
+			typeInto(state, hitDialogLabel, "Keyed-"+method.name)
+			typeInto(state, hitDialogAddress, method.name+".example.com")
+			typeInto(state, hitDialogUser, "deploy")
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone {
+				t.Fatalf("could not save host after switching to %s: %s", method.name, state.dialogError)
+			}
+			added := state.hosts[len(state.hosts)-1]
+			if added.Auth != method.auth || added.AppendTOTP {
+				t.Fatalf("saved host auth=%v appendTOTP=%v, want auth=%v appendTOTP=false", added.Auth, added.AppendTOTP, method.auth)
+			}
+		})
+	}
+}
+
+func TestEditingAppendTOTPHostToNonPasswordAllowsRemovingOTP(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitDialogAppendTOTP)
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("setup save failed: %s", state.dialogError)
+	}
+
+	editProduction(t, state)
+	paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthPrivateKey)
+	state.Click(hitDialogAdvanced)
+	paintAt(state, gfx.Size{Width: 1400, Height: 1200})
+	state.Click(hitDialogOTPRemove)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("could not remove OTP after switching to private key: %s", state.dialogError)
+	}
+	if state.hosts[0].Auth != authPrivateKey || state.hosts[0].AppendTOTP {
+		t.Fatalf("edited host auth=%v appendTOTP=%v, want auth=private-key appendTOTP=false", state.hosts[0].Auth, state.hosts[0].AppendTOTP)
+	}
+	if _, found, err := state.secrets.vault.Get(prodOTPName); err != nil || found {
+		t.Fatalf("OTP secret was not removed from vault (found=%v err=%v)", found, err)
+	}
+}
+
+func TestNonPasswordSSHTransportDropsAppendTOTP(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auth hostAuth
+		wire string
+	}{
+		{name: "key", auth: authPrivateKey, wire: "key"},
+		{name: "agent", auth: authAgent, wire: "agent"},
+		{name: "kerberos", auth: authKerberos, wire: "kerberos"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var restored Host
+			if !restored.applyTransport(savedTransport{Protocol: "ssh", Authentication: tc.wire, AppendTOTP: true}) {
+				t.Fatalf("applyTransport rejected %s", tc.wire)
+			}
+			if restored.AppendTOTP {
+				t.Fatalf("applyTransport kept AppendTOTP for %s", tc.wire)
+			}
+			host := Host{Protocol: protocolSSH, CatalogID: prodCatalogID, Auth: tc.auth, AppendTOTP: true}
+			if host.transport().AppendTOTP {
+				t.Fatalf("transport() serialized AppendTOTP for %s", tc.wire)
+			}
+			catalog := hostCatalog{}
+			if secret := catalog.passwordTOTPSecret(host, sshconn.Endpoint{}, sshconn.EndpointTarget); secret != "" {
+				t.Fatalf("passwordTOTPSecret returned %q for %s", secret, tc.wire)
+			}
+		})
+	}
+}
