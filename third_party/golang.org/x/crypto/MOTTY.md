@@ -76,3 +76,13 @@ additions are Motty's own, not an upstream patch: keep them until `x/crypto`
 implements `aes192-cbc` and `aes256-cbc` itself. The ML-DSA build can return to
 upstream once Motty builds with Go 1.27. Nothing else in this tree differs from
 v0.60.0.
+
+`ssh/session.go`: `Session.Closed` returns a channel that is closed once the
+session's channel is closed on both ends (the peer answered or sent the close,
+or the connection ended). `Wait` reports that only for a started command, so a
+caller that gives up on a session, before or after starting its command, had no
+way to learn when the server let go of it. Servers bound the sessions one
+connection may carry (OpenSSH's `MaxSessions`), and Motty waits for a canceled
+command's session to be released before it asks for a shell in its place
+(`sshconn.WithChannelRelease`). `internal/sshconn/command_test.go` covers it
+through a relay that holds the server's answer.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -518,5 +520,150 @@ func TestSingleChannelBannerRefusesCommandsWithoutOpeningExec(t *testing.T) {
 	}
 	if harness.conn.Status().Phase != PhaseConnected {
 		t.Fatalf("connection phase = %v, want PhaseConnected", harness.conn.Status().Phase)
+	}
+}
+
+// holdingRelay carries one client connection to a server and can hold back
+// what the server sends, as a slow link would.
+type holdingRelay struct {
+	listener net.Listener
+	mu       sync.Mutex
+	cond     *sync.Cond
+	held     bool
+}
+
+func startHoldingRelay(t *testing.T, server *testServer) *holdingRelay {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &holdingRelay{listener: listener}
+	relay.cond = sync.NewCond(&relay.mu)
+	t.Cleanup(func() {
+		listener.Close()
+		relay.release()
+	})
+	host, port := server.host()
+	go func() {
+		client, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		upstream, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+		if err != nil {
+			client.Close()
+			return
+		}
+		go func() {
+			_, _ = io.Copy(upstream, client)
+			upstream.Close()
+		}()
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := upstream.Read(buffer)
+			if n > 0 {
+				relay.mu.Lock()
+				for relay.held {
+					relay.cond.Wait()
+				}
+				relay.mu.Unlock()
+				if _, err := client.Write(buffer[:n]); err != nil {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		client.Close()
+	}()
+	return relay
+}
+
+func (relay *holdingRelay) port() uint16 {
+	return uint16(relay.listener.Addr().(*net.TCPAddr).Port)
+}
+
+func (relay *holdingRelay) hold() {
+	relay.mu.Lock()
+	relay.held = true
+	relay.mu.Unlock()
+}
+
+func (relay *holdingRelay) release() {
+	relay.mu.Lock()
+	relay.held = false
+	relay.cond.Broadcast()
+	relay.mu.Unlock()
+}
+
+// A command canceled under WithChannelRelease returns only once the server
+// has closed its session: until then the session may still hold the last
+// place the server allows a connection. Without it a canceled command returns
+// at once, as before.
+func TestACanceledCommandUnderChannelReleaseWaitsForTheServersClose(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		started := make(chan struct{}, 1)
+		server := startServer(t, func(server *testServer) {
+			server.password = "pw"
+			server.command = func(_ string, channel ssh.Channel) {
+				started <- struct{}{}
+				_, _ = io.Copy(io.Discard, channel)
+			}
+		})
+		relay := startHoldingRelay(t, server)
+		harness := dial(t, server, func(config *Config) { config.Port = relay.port() })
+		harness.phase(PhaseHostKeyPrompt)
+		harness.conn.TrustHostKey(false)
+		harness.phase(PhasePasswordPrompt)
+		harness.conn.SubmitPassword("pw")
+		harness.phase(PhaseConnected)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		if release {
+			ctx = WithChannelRelease(ctx)
+		}
+		result := make(chan error, 1)
+		go func() {
+			_, err := harness.conn.RunCommand(ctx, "wait", 32)
+			result <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the command did not reach the server")
+		}
+		relay.hold() // the server's answer to the close is kept back
+		cancel()
+		if !release {
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("error = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("a command canceled without WithChannelRelease waited for the server")
+			}
+			relay.release()
+			continue
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("the command returned (%v) before the server closed its session", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		relay.release()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the command did not return once the server closed its session")
+		}
+		if harness.conn.Status().Phase != PhaseConnected {
+			t.Fatalf("connection phase = %v", harness.conn.Status().Phase)
+		}
 	}
 }

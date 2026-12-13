@@ -563,22 +563,85 @@ func TestATerminalOpenedWhileAMuxAttachIsReadWaitsForTheReading(t *testing.T) {
 
 // A held-back shell is not held for longer than a reading should take: one
 // that hangs would keep the terminal from its shell for the command's whole
-// time limit.
-func TestAShellHeldForAMuxReadingIsNotHeldForever(t *testing.T) {
+// time limit. Past the wait the reading is canceled, and the shell is asked
+// for only once the canceled reading has returned, its session released; the
+// canceled reading is not taken for a list.
+func TestAShellHeldForAMuxReadingCancelsItAndWaitsForItsRelease(t *testing.T) {
 	listing := muxTwoSessions
 	state, world, source := muxSharedHost(t, &listing)
 	state.mux.attachPoll = time.Millisecond
 	state.mux.shellWait = 20 * time.Millisecond
 	state.openMuxSession(source, muxsession.Tmux, "a", false)
 	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
-	started, release := muxHeldTab(world.shared[0], func() string { return muxTwoSessions })
-	defer close(release)
+	tab := world.shared[0]
+	started := make(chan struct{}, 64)
+	var mu sync.Mutex
+	canceled, returned := 0, 0
+	tab.mu.Lock()
+	tab.runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		mu.Lock()
+		canceled++
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond) // the server takes a while to let go
+		mu.Lock()
+		returned++
+		mu.Unlock()
+		return nil, ctx.Err()
+	}
+	tab.mu.Unlock()
 	waitUntil(t, state, "the watch reading", func() bool { return len(started) > 0 })
 	if err := state.openCommandTab(source, "top", "top"); err != nil {
 		t.Fatal(err)
 	}
 	opened := world.shared[1]
 	waitUntil(t, state, "the new terminal's shell", func() bool { return muxShells(opened) == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if canceled == 0 || returned == 0 {
+		t.Fatalf("the shell was asked for while the reading ran (canceled %d, returned %d)", canceled, returned)
+	}
+	if data := state.muxData(source); data.err != "" {
+		t.Fatalf("the canceled reading was taken for a list: %q", data.err)
+	}
+}
+
+// A watch reading refused for want of a session, that a later reading took
+// the place of, says nothing about the list on show: that later reading may
+// have used the last session and found the host from before the attach. The
+// watch goes on.
+func TestARefusedSupersededMuxWatchReadingDoesNotEndTheWatch(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.mux.attachPoll = time.Millisecond
+	state.mux.attachPollMax = time.Millisecond
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	tab := world.shared[0]
+	started, release := make(chan struct{}, 64), make(chan struct{})
+	var mu sync.Mutex
+	readings := 0
+	tab.mu.Lock()
+	tab.runCommand = func(context.Context, string, int) ([]byte, error) {
+		mu.Lock()
+		readings++
+		first := readings == 1
+		mu.Unlock()
+		if first {
+			started <- struct{}{}
+			<-release
+			return nil, &ssh.OpenChannelError{Reason: ssh.ConnectionFailed, Message: "open failed"}
+		}
+		return muxAnswer("a\t1\t1\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n"), nil
+	}
+	tab.mu.Unlock()
+	waitUntil(t, state, "the watch reading", func() bool { return len(started) > 0 })
+	landed := false
+	state.readMux(source, muxsession.Tmux, func(*State, muxReading) { landed = true })
+	waitUntil(t, state, "the later reading", func() bool { return landed })
+	close(release)
+	waitUntil(t, state, "a attached", func() bool { return muxShowsAttached(state, source, "a") })
 }
 
 // The other way round: while a terminal on the host is asking for its shell,

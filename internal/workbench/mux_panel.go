@@ -92,9 +92,10 @@ type muxPanel struct {
 // watch is the one that waits for a shell, not the other way round.
 type muxWatchRead struct {
 	deferred []uint32
-	// released are the terminals that waited muxShellWait and ask for their
-	// shells without waiting any longer.
-	released []uint32
+	// cancel ends the reading. A terminal that has waited muxShellWait cancels
+	// it rather than ask for its shell beside it, and the reading returns once
+	// the server has let go of its session (sshconn.WithChannelRelease).
+	cancel context.CancelFunc
 }
 
 // muxDeferShell holds back the shell of session while a reading that watches
@@ -104,30 +105,27 @@ func (state *State) muxDeferShell(session *Session) bool {
 	if session.isLocal() {
 		return false
 	}
-	read := state.mux.watchReads[muxKeyOf(session)]
-	if read == nil || slices.Contains(read.released, session.ID) {
+	host := muxKeyOf(session)
+	read := state.mux.watchReads[host]
+	if read == nil {
 		return false
 	}
-	if !slices.Contains(read.deferred, session.ID) {
-		read.deferred = append(read.deferred, session.ID)
-		// A reading that hangs would hold the terminal back for as long as
-		// the command may run: past muxShellWait the shell is asked for all
-		// the same.
-		id := session.ID
+	if slices.Contains(read.deferred, session.ID) {
+		return true
+	}
+	if len(read.deferred) == 0 {
+		// A reading that hangs would hold the terminals back for as long as
+		// the command may run. Past muxShellWait it is canceled, and they ask
+		// for their shells once its session is released.
 		time.AfterFunc(cmp.Or(state.mux.shellWait, muxShellWait), func() {
 			state.aiPost(func(state *State) {
-				for _, read := range state.mux.watchReads {
-					if index := slices.Index(read.deferred, id); index >= 0 {
-						read.deferred = slices.Delete(read.deferred, index, index+1)
-						read.released = append(read.released, id)
-						if session, ok := state.sessionByIDPointer(id); ok {
-							state.openShell(session)
-						}
-					}
+				if state.mux.watchReads[host] == read {
+					read.cancel()
 				}
 			})
 		})
 	}
+	read.deferred = append(read.deferred, session.ID)
 	return true
 }
 
@@ -390,6 +388,12 @@ func (reading muxReading) complete() bool {
 // its answer unless a later reading was asked for meanwhile, and hands the
 // answer to done, if any, on the window thread.
 func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*State, muxReading)) {
+	state.readMuxWithin(context.Background(), session, kind, done)
+}
+
+// readMuxWithin is readMux under parent: a reading canceled through it is not
+// recorded, and the list keeps what it showed.
+func (state *State) readMuxWithin(parent context.Context, session *Session, kind muxsession.Kind, done func(*State, muxReading)) {
 	host, runner := muxKeyOf(session), muxRunner(session)
 	data := &state.mux.view(host).kinds[kind]
 	data.serial++ // a reading already on its way is older than this one
@@ -404,12 +408,12 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 		var output []byte
 		var err error
 		if ready, ok := runner.(muxCommandGate); ok {
-			login, stop := context.WithTimeout(context.Background(), muxLoginWait)
+			login, stop := context.WithTimeout(parent, muxLoginWait)
 			err = ready.CommandReady(login)
 			stop()
 		}
 		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+			ctx, cancel := context.WithTimeout(parent, remoteTimeout)
 			output, err = runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
 			cancel()
 		}
@@ -418,7 +422,11 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 		state.aiPost(func(state *State) {
 			if view := state.mux.hosts[host]; view != nil && view.kinds[kind].serial == serial {
 				data := &view.kinds[kind]
-				state.storeMuxReading(data, reading)
+				if parent.Err() != nil {
+					data.loading = false
+				} else {
+					state.storeMuxReading(data, reading)
+				}
 				if data.stale {
 					state.syncMux()
 				}
@@ -585,23 +593,25 @@ func (state *State) watchMuxAttach(tabID uint32, host muxHostKey, kind muxsessio
 			if state.mux.watchReads == nil {
 				state.mux.watchReads = make(map[muxHostKey]*muxWatchRead)
 			}
-			state.mux.watchReads[host] = &muxWatchRead{}
+			ctx, cancel := context.WithCancel(sshconn.WithChannelRelease(context.Background()))
+			state.mux.watchReads[host] = &muxWatchRead{cancel: cancel}
 			var serial uint32
-			state.readMux(tab, kind, func(state *State, reading muxReading) {
+			state.readMuxWithin(ctx, tab, kind, func(state *State, reading muxReading) {
+				canceled := ctx.Err() != nil
+				cancel()
 				state.muxWatchReadDone(host)
 				data := &state.mux.view(host).kinds[kind]
-				if sshconn.IsSessionRefused(reading.err) {
-					if data.serial == serial {
-						// Not the list's fault: what is on show still stands.
-						data.err, data.stale = "", true
-					}
+				if canceled || data.serial != serial {
+					// The reading gave way to a terminal's shell, or a later
+					// reading was asked for and this one was not kept. Either
+					// way the list on show has yet to say anything, whatever
+					// this reading found or was refused, so the watch goes on.
+					state.watchMuxAttach(tabID, host, kind, name, wait)
 					return
 				}
-				if data.serial != serial {
-					// A later reading was asked for and this one was not
-					// kept: the list on show has yet to say anything, so the
-					// watch goes on.
-					state.watchMuxAttach(tabID, host, kind, name, wait)
+				if sshconn.IsSessionRefused(reading.err) {
+					// Not the list's fault: what is on show still stands.
+					data.err, data.stale = "", true
 					return
 				}
 				if !muxAttachSettled(kind, reading, name) {
