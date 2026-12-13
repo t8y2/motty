@@ -252,22 +252,30 @@ func (state *State) finishFileOffers(view *desktopView) {
 	files.mu.Unlock()
 	pasted := false
 	for _, result := range results {
-		if result.request.key != "" && !errors.Is(result.err, desktop.ErrClipboardNotReady) {
-			files.sentKey = result.request.key
-		}
-		if result.err == nil {
-			files.dropped = result.request.dropped
-			pasted = true
-		} else if result.request.dropped {
-			files.dropped = false
-		}
-		if errors.Is(result.err, desktop.ErrClipboardNotReady) && !result.request.explicit {
-			files.sentKey = "" // the channel is still starting: offer again at the next sync
+		retryable := errors.Is(result.err, desktop.ErrClipboardNotReady) || errors.Is(result.err, desktop.ErrClipboardOff)
+		if !view.clipboard {
+			files.sentKey, files.dropped = "", false
+		} else {
+			if result.request.key != "" && !retryable {
+				files.sentKey = result.request.key
+			}
+			if result.err == nil {
+				files.dropped = result.request.dropped
+				pasted = true
+			} else if result.request.dropped {
+				files.dropped = false
+			}
+			if retryable && !result.request.explicit {
+				files.sentKey = "" // the channel is still starting or was off: offer again at the next sync
+			}
 		}
 		if result.err != nil {
 			if result.request.explicit {
 				state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)
 			}
+			continue
+		}
+		if !view.clipboard {
 			continue
 		}
 		text := state.desktopFilesOffered(result.offer)
@@ -279,7 +287,7 @@ func (state *State) finishFileOffers(view *desktopView) {
 	}
 	if files.pasteAfter && len(results) > 0 {
 		files.pasteAfter = false
-		if pasted {
+		if pasted && view.clipboard {
 			view.pasteChord()
 		}
 	}

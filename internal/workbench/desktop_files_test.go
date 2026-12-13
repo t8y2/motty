@@ -1046,3 +1046,157 @@ func TestWaitingRemoteFilesShowACardWithTheAnswer(t *testing.T) {
 		t.Fatal("the card stays after it was dismissed")
 	}
 }
+
+func clickDesktopClipboardSwitch(t *testing.T, state *State, session *Session) {
+	t.Helper()
+	size := gfx.Size{Width: 1400, Height: 900}
+	canvas := &gfx.Canvas{}
+	canvas.SetPixelScale(1)
+	state.Resize(size)
+	canvas.BeginFrame()
+	state.Paint(canvas, size)
+	canvas.EndFrame()
+	hit, ok := hitByID(canvas, state.paneIdentity(session, hitDesktopClipboard))
+	if !ok {
+		t.Fatal("the status line's clipboard switch was not painted")
+	}
+	state.Click(hit.ID)
+}
+
+// TestTogglingClipboardSharingReoffersCopiedFiles checks that turning clipboard
+// sharing off and back on from the status bar clears the file deduplication
+// cache so the same local clipboard files are offered again on paste.
+func TestTogglingClipboardSharingReoffersCopiedFiles(t *testing.T) {
+	remote := newFileDesktop()
+	remote.offer = desktop.FileOffer{Files: 1, Bytes: 1024}
+	paths := copiedFiles(t, "report.txt")
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardText:  func() (string, error) { return "", nil },
+	})
+
+	state.ClipboardChanged()
+	state.Wake()
+	waitForOffer(t, remote)
+	waitUntil(t, state, "the first offer to finish", func() bool { return !session.desk.files.busy() })
+	if got := remote.offered(); len(got) != 1 {
+		t.Fatalf("offered %d times, want 1", len(got))
+	}
+
+	// Turn clipboard sharing off, then back on without changing the local clipboard.
+	clickDesktopClipboardSwitch(t, state, session)
+	if session.desk.clipboard {
+		t.Fatal("clipboard sharing stayed on after clicking the switch")
+	}
+	clickDesktopClipboardSwitch(t, state, session)
+	if !session.desk.clipboard {
+		t.Fatal("clipboard sharing stayed off after clicking the switch again")
+	}
+
+	if !state.pasteFiles(session.desk) {
+		t.Fatal("pasteFiles did not handle the copied files")
+	}
+	waitForOffer(t, remote)
+	waitUntil(t, state, "the re-offer and paste to finish", func() bool {
+		return !session.desk.files.busy() && remote.pasted()
+	})
+	if got := remote.offered(); len(got) != 2 || !slices.Equal(got[1], paths) {
+		t.Fatalf("offered %v, want the same copied files re-offered after toggling sharing", got)
+	}
+}
+
+// TestTogglingClipboardSharingClearsDroppedFiles checks that disabling and
+// re-enabling clipboard sharing forgets previously dropped files that the
+// remote clipboard no longer holds.
+func TestTogglingClipboardSharingClearsDroppedFiles(t *testing.T) {
+	remote := newFileDesktop()
+	remote.offer = desktop.FileOffer{Files: 1, Bytes: 512}
+	paths := copiedFiles(t, "drop.txt")
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles: func() ([]string, error) { return nil, app.ErrNoFiles },
+		ClipboardText:  func() (string, error) { return "", nil },
+	})
+
+	state.dropDesktopFiles(session.desk, paths)
+	waitForOffer(t, remote)
+	waitUntil(t, state, "the drop to be recorded", func() bool { return session.desk.files.dropped })
+
+	clickDesktopClipboardSwitch(t, state, session)
+	clickDesktopClipboardSwitch(t, state, session)
+	if session.desk.files.dropped {
+		t.Fatal("dropped flag stayed set after toggling clipboard sharing")
+	}
+	if state.pasteFiles(session.desk) {
+		t.Fatal("pasteFiles pasted cleared dropped files")
+	}
+}
+
+// TestTurningClipboardSharingOffDismissesPendingRemoteFiles checks that
+// disabling clipboard sharing dismisses the pending receive card and releases
+// the server's waiting file list.
+func TestTurningClipboardSharingOffDismissesPendingRemoteFiles(t *testing.T) {
+	remote := newPromisingDesktop()
+	remote.list = desktop.ClipboardFileList{
+		Version: 11,
+		Files:   []desktop.FileListing{{Name: "archive.iso", Size: autoReceiveBytes + 1}},
+	}
+	remote.hasList = true
+	state, session := receiveOnlyState(t, remote)
+	state.pumpDesktop(session)
+	if !session.desk.pendingRemoteFiles() {
+		t.Fatal("pending remote file card did not appear")
+	}
+	want := fmt.Sprintf(state.messages.Tools.DesktopFilesPendingFmt, 1, formatBytes(autoReceiveBytes+1))
+	if _, texts := paintedTexts(state); !contains(texts, want) {
+		t.Fatalf("expected pending card text %q in %q", want, texts)
+	}
+
+	clickDesktopClipboardSwitch(t, state, session)
+	if session.desk.pendingRemoteFiles() {
+		t.Fatal("pending remote file card stayed visible after disabling clipboard sharing")
+	}
+	if got := remote.releasedVersions(); len(got) != 1 || got[0] != 11 {
+		t.Fatalf("released %v, want [11]", got)
+	}
+	if _, texts := paintedTexts(state); contains(texts, want) {
+		t.Fatalf("pending card text %q still painted after disabling clipboard sharing", want)
+	}
+}
+
+// TestInFlightFileOfferErrClipboardOffDoesNotPoisonSentKey checks that an
+// in-flight file offer failing with ErrClipboardOff while sharing is toggled
+// off does not cache sentKey and prevent re-offering once sharing returns.
+func TestInFlightFileOfferErrClipboardOffDoesNotPoisonSentKey(t *testing.T) {
+	remote := newFileDesktop()
+	remote.hold = true
+	remote.release = make(chan struct{})
+	remote.err = desktop.ErrClipboardOff
+	paths := copiedFiles(t, "race.txt")
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardText:  func() (string, error) { return "", nil },
+	})
+
+	state.syncClipboard(session.desk)
+	waitForOffer(t, remote)
+
+	// Toggle sharing off while the offer goroutine is still in flight.
+	clickDesktopClipboardSwitch(t, state, session)
+	close(remote.release)
+	waitUntil(t, state, "the failed offer to settle", func() bool { return !session.desk.files.busy() })
+
+	// Turn sharing back on and clear the error: the files must be offered again.
+	remote.mu.Lock()
+	remote.hold = false
+	remote.err = nil
+	remote.offer = desktop.FileOffer{Files: 1, Bytes: 256}
+	remote.mu.Unlock()
+	clickDesktopClipboardSwitch(t, state, session)
+
+	state.syncClipboard(session.desk)
+	waitForOffer(t, remote)
+	waitUntil(t, state, "the retry offer to finish", func() bool { return !session.desk.files.busy() })
+	if got := remote.offered(); len(got) != 2 || !slices.Equal(got[1], paths) {
+		t.Fatalf("offered %v, want the files re-offered after ErrClipboardOff", got)
+	}
+}
