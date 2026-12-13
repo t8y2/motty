@@ -346,4 +346,12 @@ type AISettingsMessages struct {
 	AgentOutcomeOK           string
 	AgentOutcomeFailed       string
 	AgentOutcomeRefused      string
+
+	// The provider picker's two columns: the providers Motty supports itself and
+	// the sponsored entries. FormGetKey is the button beside the key field of a
+	// form filled from a sponsor, which opens where the sponsor's readers get
+	// a key.
+	FormPresetSupported string
+	FormPresetSponsors  string
+	FormGetKey          string
 }

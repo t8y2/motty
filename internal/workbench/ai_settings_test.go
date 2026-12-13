@@ -373,7 +373,7 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	}
 	clickSettingsChoice(t, state, m.ProviderKindOpenAI)
 	canvas, texts := world.paint()
-	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); !ok || !contains(texts, m.FormFormatChatRoute) {
+	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); !ok || helpHint(canvas, hitAISetFormFormatHelp) != m.FormFormatChatRoute {
 		t.Fatalf("the OpenAI form has no request format: %v", texts)
 	}
 
@@ -381,8 +381,8 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	world.typeInto(t, hitAISetFormURL, "https://relay.example.com/v1")
 	world.typeInto(t, hitAISetFormKey, testSecretKey)
 	clickSettingsChoice(t, state, m.FormFormatResponses)
-	if _, texts = world.paint(); !contains(texts, m.FormFormatResponsesRoute) {
-		t.Fatalf("the route under the choice does not follow it: %v", texts)
+	if canvas, _ := world.paint(); helpHint(canvas, hitAISetFormFormatHelp) != m.FormFormatResponsesRoute {
+		t.Fatalf("the route the format's help icon shows does not follow the choice")
 	}
 	state.Click(hitAISetFormSubmit)
 	if len(state.ai.providers) != 1 || state.ai.providers[0].APIFormat != store.APIFormatResponses {
@@ -1641,6 +1641,164 @@ func TestAProviderCanStartFromAPresetAndKeepsAnyNameTypedByHand(t *testing.T) {
 	}
 	if saved.BaseURL != aiPresets[1].url || saved.Kind != store.KindOpenAI {
 		t.Fatalf("stored provider %+v", saved)
+	}
+}
+
+// TestTheProviderPickerIsAsWideAsItsField checks that the picker opens under the
+// provider field with the field's two edges, alone and with a sponsor's column beside
+// it, in a window the dialog fits and in one too narrow for it: the panel takes its
+// width from the field, so it neither hangs past the field nor stops short of it, and
+// its columns stay inside it and share it equally.
+func TestTheProviderPickerIsAsWideAsItsField(t *testing.T) {
+	for _, columns := range []string{"one", "two"} {
+		t.Run(columns+" columns", func(t *testing.T) {
+			// The picker's columns follow the table: whichever case the shipped
+			// table is not, a stand-in makes it.
+			saved := aiSponsorPresets
+			if columns == "one" {
+				aiSponsorPresets = nil
+			} else if len(saved) == 0 {
+				aiSponsorPresets = []int{aiPresetCustom}
+			}
+			t.Cleanup(func() { aiSponsorPresets = saved })
+			world := newSettingsWorld(t, newLister())
+			state := world.state
+			state.Click(hitAISetProviderAdd)
+			world.paint()
+			state.Click(hitAISetFormPreset)
+			want := 1
+			if columns == "two" {
+				want = 2
+			}
+			for _, size := range []gfx.Size{{Width: 1400, Height: 900}, {Width: 720, Height: 900}} {
+				var canvas gfx.Canvas
+				state.Paint(&canvas, size)
+				field, ok := hitByID(&canvas, hitAISetFormPreset)
+				if !ok {
+					t.Fatalf("the provider field is not painted at %v", size)
+				}
+				entry, ok := hitByID(&canvas, hitAISetPresetRow.At(aiSupportedPresets[0]))
+				if !ok {
+					t.Fatalf("the picker's first entry is not painted at %v", size)
+				}
+				// The panel is the opaque surface the entry sits in: the smallest
+				// one that holds it, under the dialog's own.
+				hits, panel := canvas.Hits(), gfx.Rect{}
+				for i := range hits {
+					if hit := &hits[i]; hit.Block && holds(hit.Bounds, entry.Bounds) &&
+						(panel.Width == 0 || hit.Bounds.Width < panel.Width) {
+						panel = hit.Bounds
+					}
+				}
+				if panel.Width == 0 {
+					t.Fatalf("the picker's panel is not painted at %v", size)
+				}
+				if panel.X != field.Bounds.X || panel.X+panel.Width != field.Bounds.X+field.Bounds.Width {
+					t.Fatalf("at %v the picker %v does not line up with its field %v", size, panel, field.Bounds)
+				}
+				m := state.messages.AISettings
+				widths := map[string]float32{}
+				for _, hit := range hits {
+					if hit.Role != gfx.RoleListBox || hit.Layer <= field.Layer {
+						continue
+					}
+					if hit.Bounds.X < panel.X || hit.Bounds.X+hit.Bounds.Width > panel.X+panel.Width {
+						t.Fatalf("at %v the column %q %v runs outside the panel %v", size, hit.Label, hit.Bounds, panel)
+					}
+					if hit.Label == m.FormPresetSupported || hit.Label == m.FormPresetSponsors {
+						widths[hit.Label] = hit.Bounds.Width
+					}
+				}
+				if len(widths) != want {
+					t.Fatalf("at %v the picker's columns are %v, not %d", size, widths, want)
+				}
+				for _, width := range widths {
+					if width != widths[m.FormPresetSupported] {
+						t.Fatalf("at %v the picker's columns are not as wide as each other: %v", size, widths)
+					}
+				}
+			}
+		})
+	}
+}
+
+// holds says whether outer contains inner.
+func holds(outer, inner gfx.Rect) bool {
+	return inner.X >= outer.X && inner.Y >= outer.Y && inner.X+inner.Width <= outer.X+outer.Width &&
+		inner.Y+inner.Height <= outer.Y+outer.Height
+}
+
+// helpHint is the note a field's help icon shows, or empty when there is none.
+func helpHint(canvas *gfx.Canvas, id gfx.ID) string {
+	hit, ok := hitByID(canvas, id)
+	if !ok {
+		return ""
+	}
+	return hit.Hint
+}
+
+// TestASponsorEntryFillsTheFormAndOffersWhereToGetAKey checks what a sponsor's
+// entry promises: choosing it fills the form with the sponsor's name and address,
+// the key row then ends with the button that opens where the sponsor's readers
+// get a key, and a provider that is not a sponsor has no such button.
+func TestASponsorEntryFillsTheFormAndOffersWhereToGetAKey(t *testing.T) {
+	if len(aiSponsorPresets) == 0 {
+		t.Skip("no sponsor entry in the preset table")
+	}
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	m := state.messages.AISettings
+	var opened []string
+	state.options.OpenURL = func(url string) error { opened = append(opened, url); return nil }
+	state.Click(hitAISetProviderAdd)
+	world.paint()
+	index := aiSponsorPresets[0]
+	sponsor := aiPresets[index]
+	state.Click(hitAISetFormPreset)
+	world.paint()
+	// The picker's row is picked as a list is: its press chooses it and the form
+	// closes the picker after filling.
+	clickPageLabel(t, state, gfx.RoleOption, state.aiPresetLabel(index))
+	cfg := &state.ai.cfg
+	if cfg.baseURL.String() != sponsor.address(state.language) || cfg.name.String() != sponsor.labelIn(state.language) || cfg.kind != sponsor.kind {
+		t.Fatalf("form after choosing the sponsor: url=%q name=%q kind=%q", cfg.baseURL.String(), cfg.name.String(), cfg.kind)
+	}
+	canvas, _ := world.paint()
+	if _, ok := hitByID(canvas, hitAISetFormGetKey); !ok {
+		t.Fatal("the form filled from a sponsor offers no way to get a key")
+	}
+	clickPageLabel(t, state, gfx.RoleButton, m.FormGetKey)
+	if len(opened) != 1 || opened[0] != sponsor.apiKeyURL {
+		t.Fatalf("the button opened %q, not where the sponsor's readers get a key (%q)", opened, sponsor.apiKeyURL)
+	}
+	// Choosing a provider that is not a sponsor takes the button away.
+	state.Click(hitAISetFormPreset)
+	world.paint()
+	builtin := aiSupportedPresets[0]
+	clickPageLabel(t, state, gfx.RoleOption, state.aiPresetLabel(builtin))
+	canvas, _ = world.paint()
+	if _, ok := hitByID(canvas, hitAISetFormGetKey); ok {
+		t.Fatalf("the form filled from %q offers a way to get a key", state.aiPresetLabel(builtin))
+	}
+}
+
+// TestTheProviderFormKeepsItsFieldNotesInAHelpIcon checks where the notes that
+// explain a field went: the proxy's protocols and the route a request format
+// sends to are the tip of the help icon beside the title, not a line on the form.
+func TestTheProviderFormKeepsItsFieldNotesInAHelpIcon(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	m := state.messages.AISettings
+	state.Click(hitAISetProviderAdd)
+	canvas, texts := world.paint()
+	if hint := helpHint(canvas, hitAISetFormProxyHelp); hint != m.FormProxyHelp {
+		t.Fatalf("the proxy title's help icon shows %q, not the proxy note", hint)
+	}
+	if hint := helpHint(canvas, hitAISetFormFormatHelp); hint != m.FormFormatChatRoute {
+		t.Fatalf("the format title's help icon shows %q, not the route of the chosen format", hint)
+	}
+	if contains(texts, m.FormProxyHelp) || contains(texts, m.FormFormatChatRoute) {
+		t.Fatalf("the notes are still painted as lines on the form: %v", texts)
 	}
 }
 
