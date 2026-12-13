@@ -58,14 +58,10 @@ func TestRemoteLogsWithCommandsBar(t *testing.T) {
 				if logsFirst {
 					click(hitServerLogs)
 				}
-				click(hitTerminalSnippets)
 				state.commands.placement = commandsPlacementSide
-				click(hitCommandsBarToggle)
-				if err := view.Keys("Escape"); err != nil {
-					t.Fatal(err)
-				}
-				if err := view.Rest(); err != nil {
-					t.Fatal(err)
+				click(hitTerminalSnippets)
+				if !state.commands.shown || state.commands.placement != commandsPlacementSide {
+					t.Fatal("the terminal snippets button did not open the command sidebar")
 				}
 				if !logsFirst {
 					click(hitServerLogs)

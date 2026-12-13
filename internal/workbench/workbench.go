@@ -2487,9 +2487,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	}
 	if id == hitTerminalSnippets {
-		// One button, one meaning: the picker, whatever the command bar's state.
-		// Its own checkbox above the search field is the way back while hidden.
-		state.openSnippetPicker()
+		state.openCommandsSidebar()
 		return
 	}
 	if id == hitLocalProxyOpen {

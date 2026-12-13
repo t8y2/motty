@@ -18,8 +18,7 @@ var commandsHits = tree.Feature("commands")
 var (
 	hitCommandsAdd  = tree.ID(commandsHits, "add")
 	hitCommandsMove = tree.ID(commandsHits, "move")
-	// hitCommandsClose hides the whole bar. Its tooltip points at the snippet
-	// picker, which is where the way back lives while the bar is hidden.
+	// hitCommandsClose hides the whole bar.
 	hitCommandsClose = tree.ID(commandsHits, "close")
 	// hitCommandsBarToggle is the picker's own checkbox for the bar, declared
 	// above the search field rather than inside the searchable list. It stays
@@ -1305,6 +1304,19 @@ func (state *State) toggleCommandBarFromPicker() {
 		state.commands.sortOpen = false
 	}
 	state.save()
+}
+
+func (state *State) openCommandsSidebar() {
+	if !state.commandsBarAvailable() {
+		state.openSnippetPicker()
+		return
+	}
+	wasShown, previous := state.commands.shown, state.commands.placement
+	state.commands.shown = true
+	state.setCommandsPlacement(commandsPlacementSide)
+	if !wasShown && previous == commandsPlacementSide {
+		state.save()
+	}
 }
 
 // setCommandsPlacement docks the bar at the bottom strip or beside the panes.

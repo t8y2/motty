@@ -19,7 +19,7 @@ func TestSnippetPickerSendsATypedCommandToTheCurrentTerminal(t *testing.T) {
 	state.Wake()
 	state.activeSection = sectionTerminal
 
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	app.TextEvent{Kind: app.TextInsert, Text: "uptime"}.Apply(state.EditorFor(hitSnippetSendInput))
 	state.Click(hitSendRun)
 	state.Click(hitSnippetSendButton)
@@ -27,7 +27,7 @@ func TestSnippetPickerSendsATypedCommandToTheCurrentTerminal(t *testing.T) {
 		t.Fatalf("modal = %d, the shell heard %q: with Enter off the command is typed and left for the user to run", state.modal, shell.typed())
 	}
 
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	if state.snippetSend.input.String() != "" {
 		t.Fatal("the previous command is still in the form")
 	}
@@ -53,7 +53,7 @@ func TestSendingACommandFromThePickerReturnsTheKeyboardToTheTerminal(t *testing.
 	state.Wake()
 	state.activeSection = sectionTerminal
 	want := state.activeTerminalFocusHit()
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	app.TextEvent{Kind: app.TextInsert, Text: "uptime"}.Apply(state.EditorFor(hitSnippetSendInput))
 	state.Click(hitSnippetSendButton)
 	if state.modal != modalNone || state.pendingFocus != want {
@@ -71,7 +71,7 @@ func TestSnippetPickerSendsOnlyToTheTickedTerminals(t *testing.T) {
 	state.Wake()
 	state.activeSection = sectionTerminal
 
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	clickSettingsChoice(t, state, state.messages.Tools.SendTargetChosen)
 	palette := &state.commandPalette
 	if len(palette.visible) != 1 || !palette.entries[palette.visible[0]].checkable {
