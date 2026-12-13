@@ -804,34 +804,39 @@ func (t *terminal) settledKnownPrompt() bool {
 // settledNestedPrompt reports whether an unintegrated child shell has echoed
 // and settled back at an empty familiar shell prompt after non-submitting line
 // edits (such as erasing typed text, history navigation, or empty-line keys),
-// including across a UI ClearScreen, or after an interactive child program
-// inside the nested shell (such as tmux, less, top, or a REPL) exited via a
-// non-submitting keystroke (Ctrl-B d, Ctrl-D, q) and returned to a clean prompt
-// on a different line ID.
+// including across a UI ClearScreen, or after an alternate-screen child program
+// inside the nested shell (such as tmux, less, or top) exited via a
+// non-submitting keystroke (Ctrl-B d, Ctrl-D, q), changing both the buffer
+// generation and cursor line ID before settling quietly at a clean prompt.
 func (t *terminal) settledNestedPrompt() bool {
 	if !t.promptDirty || !t.atCleanNestedPrompt() || !t.execQuiet(false) {
 		return false
 	}
-	if curID, _ := t.screen.LiveCursorStamp(); curID != t.inputLineID {
-		return true
+	if t.execEditedAtPrompt {
+		return !t.execPendingText && (t.execRowEchoed || !t.execInputPending)
 	}
-	return t.execEditedAtPrompt && !t.execPendingText && (t.execRowEchoed || !t.execInputPending)
+	if t.execLeftAltAfterInput && t.screen.BufferGeneration() != t.execInputBufferGen {
+		curID, _ := t.screen.LiveCursorStamp()
+		return curID != t.inputLineID
+	}
+	return false
 }
 
 type settledInputDebt struct {
-	dirty          bool
-	lines          int
-	editedAtPrompt bool
-	rowEchoed      bool
-	pendingText    bool
-	pendingLiteral bool
-	pendingCols    int
-	inputPending   bool
-	inputSawText   bool
-	clearOnly      bool
-	clearNeedEcho  bool
-	clearEchoed    bool
-	clearPrompt    string
+	dirty             bool
+	lines             int
+	editedAtPrompt    bool
+	rowEchoed         bool
+	pendingText       bool
+	pendingLiteral    bool
+	pendingCols       int
+	inputPending      bool
+	inputSawText      bool
+	leftAltAfterInput bool
+	clearOnly         bool
+	clearNeedEcho     bool
+	clearEchoed       bool
+	clearPrompt       string
 }
 
 // releaseSettledInput drops the input debt settledIntegratedPrompt,
@@ -845,47 +850,51 @@ func (t *terminal) releaseSettledInput() settledInputDebt {
 	}
 	if (t.promptDirty || t.submittedLines != 0) && t.settledIntegratedPrompt() {
 		debt := settledInputDebt{
-			dirty:          t.promptDirty,
-			lines:          t.submittedLines,
-			editedAtPrompt: t.execEditedAtPrompt,
-			rowEchoed:      t.execRowEchoed,
-			pendingText:    t.execPendingText,
-			pendingLiteral: t.execPendingLiteral,
-			pendingCols:    t.execPendingCols,
-			inputPending:   t.execInputPending,
-			inputSawText:   t.execInputSawText,
-			clearOnly:      t.execInputClearOnly,
-			clearNeedEcho:  t.execClearNeedEcho,
-			clearEchoed:    t.execClearEchoed,
-			clearPrompt:    t.execClearPrompt,
+			dirty:             t.promptDirty,
+			lines:             t.submittedLines,
+			editedAtPrompt:    t.execEditedAtPrompt,
+			rowEchoed:         t.execRowEchoed,
+			pendingText:       t.execPendingText,
+			pendingLiteral:    t.execPendingLiteral,
+			pendingCols:       t.execPendingCols,
+			inputPending:      t.execInputPending,
+			inputSawText:      t.execInputSawText,
+			leftAltAfterInput: t.execLeftAltAfterInput,
+			clearOnly:         t.execInputClearOnly,
+			clearNeedEcho:     t.execClearNeedEcho,
+			clearEchoed:       t.execClearEchoed,
+			clearPrompt:       t.execClearPrompt,
 		}
 		t.promptDirty, t.submittedLines = false, 0
 		t.execEditedAtPrompt, t.execRowEchoed = false, false
 		t.execPendingText, t.execPendingLiteral, t.execPendingCols = false, false, 0
 		t.execInputPending, t.execInputSawText = false, false
+		t.execLeftAltAfterInput = false
 		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 		t.execClearPrompt = ""
 		return debt
 	}
 	if t.settledClearPrompt() || t.settledKnownPrompt() || t.settledNestedPrompt() {
 		debt := settledInputDebt{
-			dirty:          t.promptDirty,
-			editedAtPrompt: t.execEditedAtPrompt,
-			rowEchoed:      t.execRowEchoed,
-			pendingText:    t.execPendingText,
-			pendingLiteral: t.execPendingLiteral,
-			pendingCols:    t.execPendingCols,
-			inputPending:   t.execInputPending,
-			inputSawText:   t.execInputSawText,
-			clearOnly:      t.execInputClearOnly,
-			clearNeedEcho:  t.execClearNeedEcho,
-			clearEchoed:    t.execClearEchoed,
-			clearPrompt:    t.execClearPrompt,
+			dirty:             t.promptDirty,
+			editedAtPrompt:    t.execEditedAtPrompt,
+			rowEchoed:         t.execRowEchoed,
+			pendingText:       t.execPendingText,
+			pendingLiteral:    t.execPendingLiteral,
+			pendingCols:       t.execPendingCols,
+			inputPending:      t.execInputPending,
+			inputSawText:      t.execInputSawText,
+			leftAltAfterInput: t.execLeftAltAfterInput,
+			clearOnly:         t.execInputClearOnly,
+			clearNeedEcho:     t.execClearNeedEcho,
+			clearEchoed:       t.execClearEchoed,
+			clearPrompt:       t.execClearPrompt,
 		}
 		t.promptDirty = false
 		t.execEditedAtPrompt, t.execRowEchoed = false, false
 		t.execPendingText, t.execPendingLiteral, t.execPendingCols = false, false, 0
 		t.execInputPending, t.execInputSawText = false, false
+		t.execLeftAltAfterInput = false
 		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 		t.execClearPrompt = ""
 		return debt
@@ -908,6 +917,9 @@ func (t *terminal) restoreSettledInput(debt settledInputDebt) {
 	if debt.inputPending && !t.execInputPending {
 		t.execInputPending = true
 		t.execInputSawText = debt.inputSawText
+	}
+	if debt.leftAltAfterInput {
+		t.execLeftAltAfterInput = true
 	}
 	if debt.clearOnly && !t.execInputClearOnly {
 		t.execInputClearOnly = true

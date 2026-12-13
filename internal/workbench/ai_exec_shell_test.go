@@ -25,6 +25,10 @@ type kindShell struct {
 
 func (shell kindShell) Kind() shellkind.Kind { return shell.kind }
 
+type refuseWriteShell struct{ *fakeShell }
+
+func (refuseWriteShell) Write([]byte) bool { return false }
+
 type aiExecOutcome struct {
 	result gate.ExecResult
 	err    error
@@ -2256,32 +2260,6 @@ func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
 		}
 	})
 
-	t.Run("tmux-no-altscreen-ctrl-b-d", func(t *testing.T) {
-		w := newNestedExecWorld(t)
-		w.tick(aiPromptQuiet + 100*time.Millisecond)
-		session := &w.state.sessions[0]
-
-		// tmux with alternate-screen off (or ConPTY): the prompt inside tmux
-		// looks like a familiar shell prompt, so Ctrl-B d sets both
-		// execEditedAtPrompt and execPendingText before tmux detaches to a new line.
-		w.state.typed(session, []byte("tmux\r"))
-		w.shell.say("tmux\r\n\x1b[Hroot@tmux-pane:~# ")
-		w.state.Wake()
-		w.tick(aiPromptQuiet + 100*time.Millisecond)
-
-		w.state.typed(session, []byte{2})
-		w.state.typed(session, []byte("d"))
-		w.shell.say("\r\n[detached (from session 0)]\r\nroot@host:~# ")
-		w.state.Wake()
-		w.tick(aiPromptQuiet + 100*time.Millisecond)
-
-		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-no-alt-tmux"})
-		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
-			t.Fatalf("beginExec after non-altscreen tmux detach = %v, %v (sent=%v dirty=%v edited=%v pendingText=%v)",
-				exec, err, exec != nil && exec.sent, w.term.promptDirty, w.term.execEditedAtPrompt, w.term.execPendingText)
-		}
-	})
-
 	t.Run("tmux-ctrl-d", func(t *testing.T) {
 		w := newNestedExecWorld(t)
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
@@ -2324,24 +2302,63 @@ func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
 		}
 	})
 
-	t.Run("python-ctrl-d", func(t *testing.T) {
+	t.Run("chunked-altscreen-exit-and-prompt", func(t *testing.T) {
 		w := newNestedExecWorld(t)
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 		session := &w.state.sessions[0]
 
-		w.state.typed(session, []byte("python3\r"))
-		w.shell.say("python3\r\n>>> ")
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
 		w.state.Wake()
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 
-		w.state.typed(session, []byte{4})
-		w.shell.say("\r\nroot@host:~# ")
-		w.state.Wake()
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		for _, chunk := range []string{"\x1b[?104", "9l", "[detached (from session 0)]\r\n", "root@ho", "st:~# "} {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 
-		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-python"})
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-chunked-tmux"})
 		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
-			t.Fatalf("beginExec after python Ctrl-D = %v, %v (sent=%v dirty=%v)", exec, err, exec != nil && exec.sent, w.term.promptDirty)
+			t.Fatalf("beginExec after chunked AltScreen exit = %v, %v (sent=%v dirty=%v leftAlt=%v)",
+				exec, err, exec != nil && exec.sent, w.term.promptDirty, w.term.execLeftAltAfterInput)
+		}
+	})
+
+	t.Run("rollback-on-refused-write", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.shell.say("\x1b[?1049l[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// First attempt fails to write: releaseSettledInput must be rolled back.
+		origShell := w.term.shell
+		w.term.shell = refuseWriteShell{w.shell}
+		if _, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo refused"}); !errors.Is(err, errExecRefuse) {
+			t.Fatalf("beginExec while write refused = %v; want errExecRefuse", err)
+		}
+		if !w.term.promptDirty || !w.term.execPendingText || !w.term.execInputPending || !w.term.execLeftAltAfterInput {
+			t.Fatalf("refused write did not roll back settled debt: dirty=%v pendingText=%v inputPending=%v leftAlt=%v",
+				w.term.promptDirty, w.term.execPendingText, w.term.execInputPending, w.term.execLeftAltAfterInput)
+		}
+
+		// Once writes are accepted again, recovery still succeeds.
+		w.term.shell = origShell
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo retry-ok"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after rollback = %v, %v (sent=%v)", exec, err, exec != nil && exec.sent)
 		}
 	})
 
@@ -2400,14 +2417,50 @@ func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
 		}
 	})
 
+	t.Run("unsafe-new-line-id-with-unechoed-typeahead", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		// Slow link: user types "rm -rf ~" at the nested prompt before echo arrives,
+		// and async server output (e.g. a background job notice + redrawn prompt)
+		// moves the cursor to a brand-new line ID showing a clean prompt.
+		w.state.typed(session, []byte("rm -rf ~"))
+		oldLineID := w.term.inputLineID
+		w.shell.say("\r\n[1]+  Done                    sleep 1\r\nroot@host:~# ")
+		w.state.Wake()
+		curID, _ := w.term.screen.LiveCursorStamp()
+		if curID == oldLineID {
+			t.Fatal("precondition failed: async prompt redraw did not move to a new line ID")
+		}
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec with new line ID + unechoed typeahead = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent onto unechoed typeahead after async newline: %q", got)
+		}
+	})
+
 	t.Run("unsafe-unechoed-typeahead-plus-ctrl-d", func(t *testing.T) {
 		w := newNestedExecWorld(t)
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 		session := &w.state.sessions[0]
 
-		// Slow link: user types text and Ctrl-D on the nested prompt before any echo arrives.
+		// Slow link: user types text and Ctrl-D on the nested prompt before echo arrives,
+		// even if async output moves the cursor to a new line ID.
 		w.state.typed(session, []byte("rm -rf"))
 		w.state.typed(session, []byte{4})
+		w.shell.say("\r\nroot@host:~# ")
+		w.state.Wake()
 		typedBefore := w.shell.typed()
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 
@@ -2441,8 +2494,11 @@ func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
 		w.state.Wake()
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 
-		// User starts typing on the restored nested prompt (unechoed).
+		// User starts typing on the restored nested prompt (unechoed), and async
+		// output moves the cursor to a new line ID.
 		w.state.typed(session, []byte("rm -rf"))
+		w.shell.say("\r\nroot@host:~# ")
+		w.state.Wake()
 		typedBefore := w.shell.typed()
 		w.tick(aiPromptQuiet + 100*time.Millisecond)
 
@@ -2507,6 +2563,12 @@ func TestReadTerminalScreenDoesNotTruncateTallTmuxWindow(t *testing.T) {
 	gotDefault := readTerminal(defaultArgs)
 	if !strings.Contains(gotDefault, "root@host:~#") || !strings.Contains(gotDefault, "[0] 0:bash*") {
 		t.Fatalf("default screen read truncated top prompt on tall tmux window:\n%q", gotDefault)
+	}
+
+	// Manually constructed Lines: 60 must still honor 60 and not silently widen to 500.
+	gotSixty := readTerminal(tools.TerminalReadArgs{Scope: tools.ScopeScreen, Lines: tools.DefaultReadLines})
+	if strings.Contains(gotSixty, "root@host:~#") || !strings.Contains(gotSixty, "[0] 0:bash*") {
+		t.Fatalf("manual Lines=60 should stay capped at 60:\n%q", gotSixty)
 	}
 
 	explicitArgs, err := tools.DecodeTerminalRead([]byte(`{"scope":"screen","lines":10}`))

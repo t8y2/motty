@@ -92,13 +92,16 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 		limit := min(args.Lines, maxScreenLines)
 		if args.Scope == tools.ScopeScrollback {
 			text = string(session.term.screen.AppendRetainedText(nil))
+			if limit <= 0 {
+				limit = tools.DefaultReadLines
+			}
 		} else {
 			text = session.term.screen.Text()
 			// A full-screen app like tmux places its status bar on the bottom
 			// row, so Screen.Text() spans all terminal rows. When the caller
-			// asked for the visible screen without an explicit line cap, keep
-			// every visible row instead of truncating the top rows at 60.
-			if !args.LinesExplicit && (args.Lines == 0 || args.Lines == tools.DefaultReadLines) {
+			// asked for the visible screen without an explicit line cap
+			// (Lines == 0), keep every visible row instead of truncating at 60.
+			if limit <= 0 {
 				limit = maxScreenLines
 			}
 		}
