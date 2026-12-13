@@ -465,9 +465,10 @@ type ListSessionsArgs struct{}
 type ListHostsArgs struct{}
 
 type TerminalReadArgs struct {
-	Session string `json:"session,omitempty"`
-	Lines   int    `json:"lines,omitempty"`
-	Scope   string `json:"scope,omitempty"`
+	Session       string `json:"session,omitempty"`
+	Lines         int    `json:"lines,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	LinesExplicit bool   `json:"-"`
 }
 
 type TerminalExecArgs struct {
@@ -639,6 +640,7 @@ func DecodeTerminalRead(raw []byte) (TerminalReadArgs, error) {
 			return a, fmt.Errorf("lines must be between 1 and %d", MaxReadLines)
 		}
 		a.Lines = *w.Lines
+		a.LinesExplicit = true
 	}
 	if w.Scope != nil {
 		if *w.Scope != ScopeScreen && *w.Scope != ScopeScrollback {

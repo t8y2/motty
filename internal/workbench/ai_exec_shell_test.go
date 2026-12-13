@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
@@ -2224,4 +2225,296 @@ func TestAssistantExecAfterDirtyClearScreenScenarios(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
+	t.Run("tmux-ctrl-b-d", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// Detach from tmux with Ctrl-B d (no newline), leaving promptDirty set
+		// and execEditedAtPrompt false while AltScreen was active.
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.shell.say("\x1b[?1049l[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-tmux-detach"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after tmux detach = %v, %v (sent=%v pending=%q dirty=%v pendingText=%v)",
+				exec, err, exec != nil && exec.sent, exec.pending, w.term.promptDirty, w.term.execPendingText)
+		}
+		if typed := w.shell.typed(); !strings.Contains(typed, "echo after-tmux-detach") {
+			t.Fatalf("command not typed: %q", typed)
+		}
+	})
+
+	t.Run("tmux-no-altscreen-ctrl-b-d", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		// tmux with alternate-screen off (or ConPTY): the prompt inside tmux
+		// looks like a familiar shell prompt, so Ctrl-B d sets both
+		// execEditedAtPrompt and execPendingText before tmux detaches to a new line.
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[Hroot@tmux-pane:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.shell.say("\r\n[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-no-alt-tmux"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after non-altscreen tmux detach = %v, %v (sent=%v dirty=%v edited=%v pendingText=%v)",
+				exec, err, exec != nil && exec.sent, w.term.promptDirty, w.term.execEditedAtPrompt, w.term.execPendingText)
+		}
+	})
+
+	t.Run("tmux-ctrl-d", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{4})
+		w.shell.say("\x1b[?1049l[exited]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-tmux-eof"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after tmux Ctrl-D = %v, %v (sent=%v dirty=%v)", exec, err, exec != nil && exec.sent, w.term.promptDirty)
+		}
+	})
+
+	t.Run("less-q", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("less /etc/hosts\r"))
+		w.shell.say("less /etc/hosts\r\n\x1b[?1049h\x1b[H127.0.0.1 localhost\r\n:")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte("q"))
+		w.shell.say("\x1b[?1049l\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-less"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after less q = %v, %v (sent=%v dirty=%v)", exec, err, exec != nil && exec.sent, w.term.promptDirty)
+		}
+	})
+
+	t.Run("python-ctrl-d", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("python3\r"))
+		w.shell.say("python3\r\n>>> ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{4})
+		w.shell.say("\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-python"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after python Ctrl-D = %v, %v (sent=%v dirty=%v)", exec, err, exec != nil && exec.sent, w.term.promptDirty)
+		}
+	})
+
+	t.Run("tmux-detach-then-ctrl-l", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.shell.say("\x1b[?1049l[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// Pressing Ctrl-L after detaching from tmux must release stale pending text
+		// and still allow terminal_exec once the redrawn prompt settles.
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2Jroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-ctrl-l"})
+		if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+			t.Fatalf("beginExec after tmux detach + Ctrl-L = %v, %v (sent=%v dirty=%v pendingText=%v)",
+				exec, err, exec != nil && exec.sent, w.term.promptDirty, w.term.execPendingText)
+		}
+	})
+
+	t.Run("unsafe-inside-tmux-altscreen", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		typedBefore := w.shell.typed()
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec inside tmux = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent while inside tmux AltScreen: %q", got)
+		}
+	})
+
+	t.Run("unsafe-unechoed-typeahead-plus-ctrl-d", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		// Slow link: user types text and Ctrl-D on the nested prompt before any echo arrives.
+		w.state.typed(session, []byte("rm -rf"))
+		w.state.typed(session, []byte{4})
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec with unechoed typeahead + Ctrl-D = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent despite unechoed typeahead + Ctrl-D: %q", got)
+		}
+	})
+
+	t.Run("unsafe-typeahead-after-tmux-detach", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.shell.say("\x1b[?1049l[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// User starts typing on the restored nested prompt (unechoed).
+		w.state.typed(session, []byte("rm -rf"))
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec with typeahead after tmux detach = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent despite typeahead after tmux detach: %q", got)
+		}
+	})
+}
+
+func TestReadTerminalScreenDoesNotTruncateTallTmuxWindow(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	state.Resize(gfx.Size{Width: 1200, Height: 1600})
+	term := state.sessions[0].term
+	shell.say("\x1b[?1049h\x1b[1;1Hroot@host:~# \x1b[70;1H[0] 0:bash*")
+	pumpUntil(t, state, "tall tmux screen", func() bool {
+		return term.screen.Modes().AltScreen && strings.Contains(term.screen.Text(), "[0] 0:bash*")
+	})
+	if gotLines := len(strings.Split(term.screen.Text(), "\n")); gotLines <= tools.DefaultReadLines {
+		t.Fatalf("precondition failed: screen lines = %d, want > %d", gotLines, tools.DefaultReadLines)
+	}
+
+	backend := &aiBackend{state: state}
+	readTerminal := func(args tools.TerminalReadArgs) string {
+		t.Helper()
+		type res struct {
+			text string
+			err  error
+		}
+		done := make(chan res, 1)
+		go func() {
+			text, err := backend.ReadTerminal(t.Context(), args)
+			done <- res{text: text, err: err}
+		}()
+		var got res
+		pumpUntil(t, state, "ReadTerminal", func() bool {
+			select {
+			case got = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		if got.err != nil {
+			t.Fatalf("ReadTerminal(%+v): %v", args, got.err)
+		}
+		return got.text
+	}
+
+	defaultArgs, err := tools.DecodeTerminalRead([]byte(`{"scope":"screen"}`))
+	if err != nil {
+		t.Fatalf("DecodeTerminalRead default: %v", err)
+	}
+	gotDefault := readTerminal(defaultArgs)
+	if !strings.Contains(gotDefault, "root@host:~#") || !strings.Contains(gotDefault, "[0] 0:bash*") {
+		t.Fatalf("default screen read truncated top prompt on tall tmux window:\n%q", gotDefault)
+	}
+
+	explicitArgs, err := tools.DecodeTerminalRead([]byte(`{"scope":"screen","lines":10}`))
+	if err != nil {
+		t.Fatalf("DecodeTerminalRead explicit: %v", err)
+	}
+	gotExplicit := readTerminal(explicitArgs)
+	if strings.Contains(gotExplicit, "root@host:~#") || !strings.Contains(gotExplicit, "[0] 0:bash*") {
+		t.Fatalf("explicit lines=10 should still return only the tail:\n%q", gotExplicit)
+	}
 }

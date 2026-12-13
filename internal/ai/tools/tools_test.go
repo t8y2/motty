@@ -125,7 +125,7 @@ func TestDecoders(t *testing.T) {
 		{"ls array", `[]`, ls, nil, true},
 
 		{"tr defaults", `{}`, tr, TerminalReadArgs{Lines: 60, Scope: "screen"}, false},
-		{"tr full", `{"session":"s1","lines":500,"scope":"scrollback"}`, tr, TerminalReadArgs{"s1", 500, "scrollback"}, false},
+		{"tr full", `{"session":"s1","lines":500,"scope":"scrollback"}`, tr, TerminalReadArgs{Session: "s1", Lines: 500, Scope: "scrollback", LinesExplicit: true}, false},
 		{"tr lines 0", `{"lines":0}`, tr, nil, true},
 		{"tr lines 501", `{"lines":501}`, tr, nil, true},
 		{"tr lines float", `{"lines":1.5}`, tr, nil, true},
