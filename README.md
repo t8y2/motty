@@ -62,6 +62,24 @@ the project, the packages and how to build it.
   </tr>
 </table>
 
+## Sponsors
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="Infistar" width="175" /></a>
+    </td>
+    <td>
+      Infistar puts Claude, GPT, Gemini, Grok, DeepSeek and 200+ other models behind one key: official
+      channels and 100% official models, down to 0.1% of list price, with a thousand routes switched
+      automatically and the recommendation of 100+ top open-source projects. Motty users get ¥5 of credit
+      by registering through this link; in Motty, choose “无限星河AI（Infistar）” under
+      Settings → AI assistant → Add provider.
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">Visit Infistar</a>
+    </td>
+  </tr>
+</table>
+
 ## Why Motty?
 
 <table>
