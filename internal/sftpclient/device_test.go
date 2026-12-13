@@ -206,3 +206,36 @@ func TestDeviceBackendAppendsToAResumedPartial(t *testing.T) {
 		t.Fatalf("close replace: %v", err)
 	}
 }
+
+func TestDeviceBackendResolvesAndListsMultiHopDirectorySymlinks(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "emulated", "0")
+	if err := os.MkdirAll(filepath.Join(realDir, "DCIM"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hop1 := filepath.Join(root, "primary")
+	if err := os.Symlink(realDir, hop1); err != nil {
+		t.Fatal(err)
+	}
+	sdcard := filepath.Join(root, "sdcard")
+	if err := os.Symlink(hop1, sdcard); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(root, "broken")
+	if err := os.Symlink(filepath.Join(root, "missing"), broken); err != nil {
+		t.Fatal(err)
+	}
+
+	remote := OpenDevice(localShellRunner{}).(*deviceRemote)
+	info, err := remote.Stat(sdcard)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("Stat(sdcard) = %#v, %v; want dir", info, err)
+	}
+	entries, err := remote.ReadDir(sdcard)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "DCIM" || !entries[0].IsDir() {
+		t.Fatalf("ReadDir(sdcard) = %#v, %v; want [DCIM]", entries, err)
+	}
+	if _, err := remote.Stat(broken); !os.IsNotExist(err) {
+		t.Fatalf("Stat(broken) = %v, want os.ErrNotExist", err)
+	}
+}
