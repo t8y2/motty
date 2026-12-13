@@ -265,6 +265,12 @@ func (state *State) pasteSFTPClipboard(view *sftpView) bool {
 		return state.pasteRemoteClipboardToLocal(view, clip, folder.path)
 	}
 	if !clip.empty() && clip.open != nil && !state.sftpClipboardSupersededByFiles(clip) {
+		// A paste into the folder the server rows came from has nothing to copy,
+		// and it must not fall through to the system clipboard's own files.
+		if state.sameRemoteFolderCopy(view, clip.copySource(), clip.sourceDir, folder.path) {
+			state.notifySameFolder(view)
+			return true
+		}
 		if queued, _ := state.queueRemoteCopies(view, clip.copySource(), clip.sourceDir, folder.path, clip.entries); queued > 0 {
 			return true
 		}
@@ -363,6 +369,12 @@ func (w *sftpWindow) pasteClipboard() {
 		return
 	}
 	if !clip.empty() && clip.open != nil && !w.owner.sftpClipboardSupersededByFiles(clip) {
+		// A paste into the folder the server rows came from has nothing to copy,
+		// and it must not fall through to the system clipboard's own files.
+		if w.owner.sameRemoteFolderCopy(view, clip.copySource(), clip.sourceDir, target) {
+			w.owner.notifySameFolder(view)
+			return
+		}
 		if queued, _ := w.owner.queueRemoteCopies(view, clip.copySource(), clip.sourceDir, target, clip.entries); queued > 0 {
 			w.notices.show(w.owner.messages.SFTPWindow.Title,
 				fmt.Sprintf(w.owner.messages.SFTPCopiedCountFmt, queued, target), components.ToastSuccess)

@@ -144,6 +144,7 @@ var TraditionalMessages = Messages{
 		PaneBusy:            "目前面板忙碌中，請等待傳輸或編輯結束後再切換。",
 		DualLocalNotAllowed: "兩個面板不能同時顯示本機。",
 		OpenDropped:         "面板已離開，正在開啟的檔案沒有開啟。",
+		SameFolderNotCopied: "來源與目標是同一個資料夾，未複製。",
 		SelectedFmt:         "已選擇 %d 項", CopyName: "複製檔案名稱", CopyPath: "複製完整路徑", CopyCurrentPath: "複製目前路徑", CopyFiles: "複製檔案", CutFiles: "剪下檔案", PasteFiles: "貼上檔案",
 		PropertiesTitle: "檔案屬性", PropertiesName: "名稱", PropertiesPath: "完整路徑", PropertiesType: "類型", PropertiesSize: "大小", PropertiesModified: "修改時間",
 		PropertiesPermissions: "權限", PropertiesOwner: "所有者", PropertiesGroup: "所屬組", PropertiesLinkTarget: "連結目標",

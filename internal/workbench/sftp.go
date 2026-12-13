@@ -2173,10 +2173,44 @@ func safeSFTPName(name string) bool {
 // copy is handed to them entirely (see queueDirectCopies) and this computer
 // only watches; a copy that cannot run that way streams through it instead.
 func (state *State) queueRemoteCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) (queued, rejected int) {
+	// A copy onto itself has nothing to do, whichever pane asked for it: a drag,
+	// either pane's paste. The server-run route would report a success it did
+	// not do and then fall back, and the relayed route would read what it
+	// overwrites. Answering nothing queued keeps the caller's own "copied N"
+	// message quiet; the pane says why instead.
+	if state.sameRemoteFolderCopy(dest, source, sourceDir, targetDir) {
+		state.notifySameFolder(dest)
+		return 0, 0
+	}
 	if state.queueDirectCopies(dest, source, sourceDir, targetDir, entries) {
 		return len(entries), 0
 	}
 	return state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+}
+
+// sameRemoteFolderCopy reports whether a server copy would write every entry
+// over the file it reads: the same server's folder on both sides. A source view
+// outlived by its clipboard leaves the copy to the servers, as it always did.
+func (state *State) sameRemoteFolderCopy(dest *sftpView, source remoteCopySource, sourceDir, targetDir string) bool {
+	if dest == nil || source.view == nil {
+		return false
+	}
+	sourceSession, sourceLive := state.sftpSession(source.view)
+	targetSession, targetLive := state.sftpSession(dest)
+	if !sourceLive || !targetLive {
+		return false
+	}
+	return sameCopyOntoItself(sourceSession, targetSession, sourceDir, targetDir)
+}
+
+// notifySameFolder says why a copy was dropped: the pane shows the folder the
+// files came from. A docked panel has no window of its own to say it in.
+func (state *State) notifySameFolder(dest *sftpView) {
+	if dest.detached != nil {
+		dest.detached.notifySameFolder()
+		return
+	}
+	state.fileNotices.show(state.messages.SFTPWindow.Title, state.messages.SFTPWindow.SameFolderNotCopied, components.ToastWarning)
 }
 
 // queueStreamedCopies is the relayed route: this computer reads from one

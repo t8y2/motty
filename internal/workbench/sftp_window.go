@@ -844,6 +844,27 @@ func (w *sftpWindow) windowViews() []*sftpView {
 	return views
 }
 
+// sameCopyOntoItself reports whether a remote copy would write each entry over
+// the file it reads: the same server's folder on both sides. A pane's session
+// names the server when both panes borrow it; otherwise two sessions compare by
+// the connection they share or the endpoint they dialed.
+func sameCopyOntoItself(source, target *Session, sourceDir, targetDir string) bool {
+	if source == nil || target == nil {
+		return false
+	}
+	sameServer := source.conn != nil && target.conn != nil && source.conn == target.conn ||
+		source.ID != 0 && source.ID == target.ID ||
+		// Matching endpoints do not prove one filesystem: a pane borrowing a
+		// container workspace dials the host's endpoint but shows the container's
+		// files, where the same path is another place.
+		(source.endpoint != (sshconn.Endpoint{}) && source.endpoint == target.endpoint &&
+			source.containerCommand == "" && target.containerCommand == "")
+	if !sameServer {
+		return false
+	}
+	return sameSFTPPath(false, cleanSFTPPath(false, sourceDir), cleanSFTPPath(false, targetDir))
+}
+
 // paneSession is the session a pane's server belongs to; nil for this computer.
 func (w *sftpWindow) paneSession(local bool) *Session {
 	pane := w.paneState(local)

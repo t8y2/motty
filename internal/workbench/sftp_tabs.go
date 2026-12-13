@@ -485,6 +485,12 @@ func (w *sftpWindow) notifyDualLocal() {
 	w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.messages.SFTPWindow.DualLocalNotAllowed, components.ToastWarning)
 }
 
+// notifySameFolder reports that a copy was dropped because it would write each
+// file over itself.
+func (w *sftpWindow) notifySameFolder() {
+	w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.messages.SFTPWindow.SameFolderNotCopied, components.ToastWarning)
+}
+
 // disposePaneView drops the view's documents, external edits and compression
 // state before its worker closes. The pane may already have left; only state
 // that pointed at this view is removed.
