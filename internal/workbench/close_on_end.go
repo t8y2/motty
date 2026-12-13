@@ -105,7 +105,13 @@ func (state *State) closeEndedSession(id uint32) {
 	if !ok {
 		return
 	}
+	tools := session.containerTools
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonNone)
 	state.closeSession(id)
 	state.leaveClosedTerminalOnly()
+	// A container shell opened from a tools window came from that window: an
+	// exit from the shell goes back to it, not to the terminal behind.
+	if tools != nil && !tools.closed && tools.window != nil {
+		tools.window.Show()
+	}
 }

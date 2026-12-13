@@ -1402,3 +1402,106 @@ func (h *remoteWindowHost) drain() {
 		fn()
 	}
 }
+
+// A reading that finishes asks the tools window for a frame. The application's
+// delivery runs the update without waking any window, so without that the
+// finished list stayed behind "Reading from the server" until the next pointer
+// move or key.
+func TestARemoteToolsWindowRepaintsWhenItsReadingFinishes(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, fake, _ := liveSession(t)
+		server := &remoteServer{}
+		fake.runCommand = server.run
+		useTestApplication(state, application)
+		source, _ := state.sessionByIDPointer(state.activeSessionID)
+		state.openRemoteToolsWindowTab(source, remoteContainers, true)
+		if len(state.remoteWindows) != 1 {
+			t.Fatal("tools window did not open")
+		}
+		w := state.remoteWindows[0]
+		var mu sync.Mutex
+		frames := 0
+		w.invalidate = func() {
+			mu.Lock()
+			frames++
+			mu.Unlock()
+		}
+		asked := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return frames
+		}
+		host.until(t, func() bool { return !w.ui.remote.loading })
+		if asked() == 0 || len(w.ui.remote.containers) == 0 {
+			t.Fatalf("the finished container list asked for %d frames (%d containers)", asked(), len(w.ui.remote.containers))
+		}
+		before := asked()
+		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabNetworks)
+		host.until(t, func() bool { return !w.ui.remote.loading })
+		if asked() == before {
+			t.Fatal("the finished network list asked for no frame")
+		}
+	})
+}
+
+// A container shell opened from the tools window says which container it is
+// in, under its terminal, and an exit from the shell goes back to the window it
+// came from rather than leaving the user at the terminal behind it.
+func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		world, options := newSharingWorld(t)
+		options.OpenContentWindow = application.OpenContentWindow
+		options.Post = func(fn func()) { application.Delivery().Post(fn) }
+		state := newTestState(t, options)
+		original := world.connectFirst(t, state)
+		source, _ := state.sessionByIDPointer(state.activeSessionID)
+		source.term.live = true
+		server := &remoteServer{}
+		original.mu.Lock()
+		original.runCommand = server.run
+		original.mu.Unlock()
+		state.openRemoteTools(source)
+		w := state.remoteWindows[0]
+		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabContainers)
+		host.until(t, func() bool { return !w.ui.remote.loading })
+		state.containerShellMode = containerShellBash
+		selectRemoteToolsWindowRow(w, 0)
+		name := w.ui.remote.containers[0].Name
+		w.act(hitRemoteShell)
+		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 2 })
+		if w.ui.remote.status != "" {
+			t.Fatalf("the tools window still says %q after the shell opened", w.ui.remote.status)
+		}
+		shell := &state.sessions[1]
+		if shell.containerName != name || shell.containerTools != w {
+			t.Fatalf("container tab name = %q, from the tools window: %v", shell.containerName, shell.containerTools == w)
+		}
+		if chrome, _ := state.terminalChromeForSession(shell.ID); chrome.bottom != containerBarHeight {
+			t.Fatalf("container tab keeps %v under its terminal, want the container strip", chrome.bottom)
+		}
+		if chrome, _ := state.terminalChromeForSession(source.ID); chrome.bottom != 0 {
+			t.Fatal("the host's own terminal shows a container strip")
+		}
+		shows := host.windows[0].shows
+		state.closeEndedSession(shell.ID)
+		if len(state.sessions) != 1 {
+			t.Fatal("the ended container tab did not close")
+		}
+		if host.windows[0].shows != shows+1 {
+			t.Fatal("an exit from the container shell did not bring the tools window back")
+		}
+	})
+}
+
+// A command tab that is no container shell has no container strip.
+func TestACommandTabHasNoContainerStrip(t *testing.T) {
+	listing := muxTwoSessions
+	state, _, source := muxSharedHost(t, &listing)
+	if err := state.openCommandTab(source, "top", "top"); err != nil {
+		t.Fatal(err)
+	}
+	session := &state.sessions[len(state.sessions)-1]
+	if session.containerName != "" || session.containerTools != nil {
+		t.Fatalf("a plain command tab took container %q", session.containerName)
+	}
+}

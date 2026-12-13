@@ -412,6 +412,11 @@ type Session struct {
 	// until the shell starts.
 	containerSudo         bool
 	containerSudoPassword string
+	// containerName is the container a container shell tab runs in, shown
+	// under its terminal. containerTools is the tools window it was opened
+	// from, brought back when the shell ends and the tab closes with it.
+	containerName  string
+	containerTools *remoteToolsWindow
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool

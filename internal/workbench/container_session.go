@@ -2,10 +2,14 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/localshell"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+	"motty/internal/workbench/icons"
 )
 
 // openContainerTab opens a shell inside a container in a new tab. An SSH host's
@@ -13,12 +17,17 @@ import (
 // login; a WSL host's tab starts in the same distribution, which runs the
 // container engine there. The command is constructed by remotetools.
 func (state *State) openContainerTab(sourceID uint32, name, command string) error {
+	// What the tab is a shell for goes to this tab only, opened or not.
+	defer func() { state.pendingContainerName, state.pendingContainerTools = "", nil }()
 	source, ok := state.sessionByIDPointer(sourceID)
 	if !ok || !state.remoteToolsOffered(source) {
 		return errors.New("the host is no longer connected")
 	}
 	if commandSystem(source) == sshconn.SystemWindows {
 		return errors.New("container shells are not supported on Windows hosts")
+	}
+	if remotetools.ValidName(name) {
+		state.pendingContainerName = name
 	}
 	if source.isLocal() {
 		return state.openLocalContainerTab(source, name, command)
@@ -116,4 +125,23 @@ func (state *State) openLocalCommandTab(source *Session, label, command string) 
 		state.save()
 	}
 	return nil
+}
+
+// containerBarHeight is the strip under a container shell's terminal.
+const containerBarHeight = 24
+
+// declareContainerBar says, at the bottom left of a container shell's tab,
+// which container the shell runs in: a container's prompt often names only a
+// generated host name, or nothing at all.
+func (state *State) declareContainerBar(session *Session, height float32) {
+	pal := state.pal
+	ui.Row().Height(height).FillWidth().Shrink(0).Items(ui.Center).PadSides(0, 10, 0, 10).
+		Background(state.terminalGround()).Children(func() {
+		ui.Row().Height(height-6).Items(ui.Center).PadSides(0, 8, 0, 8).Radius(radius.item).
+			Background(withAlpha(pal.accent, 0.14)).Children(func() {
+			ui.Icon(icons.LinuxDocker).Size(14, 14).Shrink(0).Color(pal.accent).MarginSides(0, 6, 0, 0)
+			ui.Text(fmt.Sprintf(state.messages.SessionContainerFmt, session.containerName)).
+				FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.accent).LineHeight(height - 6).Shrink(0)
+		})
+	})
 }
