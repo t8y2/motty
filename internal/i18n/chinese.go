@@ -2236,6 +2236,8 @@ var chineseTools = ToolsMessages{
 	SnippetDialogEditTitle:    "编辑快捷命令",
 	SnippetName:               "名称",
 	SnippetNamePlaceholder:    "例如：重启 nginx",
+	SnippetAlias:              "简写（可选）",
+	SnippetAliasPlaceholder:   "例如：gj",
 	SnippetCommand:            "命令",
 	SnippetCommandPlaceholder: "例如：systemctl restart nginx",
 	SnippetRun:                "发送后自动按回车",

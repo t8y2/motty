@@ -183,28 +183,28 @@ func snippetHintCandidate(line, command string) bool {
 }
 
 // snippetNamePrefixCandidate reports whether the line names a configured quick
-// command by the start of the name the user gave it (#2020). A name is a label,
-// not part of the command it stands for, so the workbench replaces the typed
-// text with the command instead of continuing it. The match is case-sensitive
-// on purpose: the same text is real terminal input, so a label that differs
-// only in case must not take over a command the user is typing.
+// command by the start of the name or alias the user gave it (#2020, #2913). A
+// name is a label, not part of the command it stands for, so the workbench
+// replaces the typed text with the command instead of continuing it. The match
+// is case-sensitive on purpose: the same text is real terminal input, so a label
+// that differs only in case must not take over a command the user is typing.
 func snippetNamePrefixCandidate(line string, entry snippet) bool {
-	if entry.Name == "" || !strings.HasPrefix(entry.Name, line) {
+	if !strings.HasPrefix(entry.Name, line) && !strings.HasPrefix(entry.Alias, line) {
 		return false
 	}
 	return snippetNameUsable(entry)
 }
 
 // snippetNameKeywordCandidate reports whether the line names a keyword inside
-// the quick command's name (#2156). The label is searched like text, not only
-// from its start, so "缓存" finds "更新系统并删除更新后的缓存". Every other
-// rule is the name match's own: a prefix wins because it says more, and a
+// the quick command's name or alias (#2156). The label is searched like text,
+// not only from its start, so "缓存" finds "更新系统并删除更新后的缓存". Every
+// other rule is the name match's own: a prefix wins because it says more, and a
 // secret-looking command is never named.
 func snippetNameKeywordCandidate(line string, entry snippet) bool {
-	if entry.Name == "" || strings.HasPrefix(entry.Name, line) {
+	if strings.HasPrefix(entry.Name, line) || strings.HasPrefix(entry.Alias, line) {
 		return false
 	}
-	return snippetNameUsable(entry) && snippetKeyword(line, entry.Name)
+	return snippetNameUsable(entry) && (snippetKeyword(line, entry.Name) || snippetKeyword(line, entry.Alias))
 }
 
 // snippetNameUsable reports whether a name match may be offered at all: the

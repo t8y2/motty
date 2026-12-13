@@ -20,7 +20,10 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	Name    string
+	Name string
+	// Alias is an optional short label the terminal suggests the snippet under,
+	// beside its name (#2913).
+	Alias   string
 	Command string
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
@@ -49,6 +52,8 @@ const (
 	// palette paint only the rows on screen, and the per-record limit below is
 	// the real bound on what one snippet may carry.
 	maxSnippetName = 80
+	// maxSnippetAlias bounds the optional alias typed to trigger a snippet.
+	maxSnippetAlias = 40
 	// maxSnippetCommand bounds one command. A snippet is one configstore record,
 	// and the store refuses a payload over its MaxPayload; the editor accepts up
 	// to this and submitSnippet refuses a command whose record would not fit
@@ -93,6 +98,7 @@ var (
 
 	// Inline editor controls on the Snippets page.
 	hitSnippetInlineName         = tree.ID(snippetsHits, "snippet-inline-name")
+	hitSnippetInlineAlias        = tree.ID(snippetsHits, "snippet-inline-alias")
 	hitSnippetInlineCommand      = tree.ID(snippetsHits, "snippet-inline-command")
 	hitSnippetInlineCommandHelp  = tree.ID(snippetsHits, "snippet-inline-command-help")
 	hitSnippetInlineGroup        = tree.ID(snippetsHits, "snippet-inline-group")
@@ -198,6 +204,7 @@ type snippetBlankMenu struct {
 // snippet across selection switches and page changes.
 type snippetInlineDraft struct {
 	name    string
+	alias   string
 	command string
 	error   string
 }
@@ -206,6 +213,7 @@ type snippetInlineDraft struct {
 // to view another snippet before finishing it.
 type snippetNewDraft struct {
 	name    string
+	alias   string
 	command string
 	snap    snippet
 	error   string
@@ -219,10 +227,14 @@ type snippetInlineEditor struct {
 	loadedIndex    int
 	loadedSnap     snippet
 	name           text.Editor
+	alias          text.Editor
 	command        text.Editor
 	nameForm       ui.FormFieldState
+	aliasForm      ui.FormFieldState
 	nameField      ui.Field
+	aliasField     ui.Field
 	nameBound      bool
+	aliasBound     bool
 	commandArea    dialogArea
 	groupPicker    components.SingleSelectState
 	groupSlot      ui.Box

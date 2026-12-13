@@ -916,7 +916,7 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 	focused := c.Canvas().Focused()
 	prevFocus := inline.lastFocus
 	inline.lastFocus = focused
-	if inline.dirty && (prevFocus == hitSnippetInlineName || prevFocus == hitSnippetInlineCommand) && focused != prevFocus {
+	if inline.dirty && (prevFocus == hitSnippetInlineName || prevFocus == hitSnippetInlineAlias || prevFocus == hitSnippetInlineCommand) && focused != prevFocus {
 		state.aiPost(func(state *State) {
 			if !state.closed && state.snippets.inline.dirty {
 				state.flushInlineSnippetSave()
@@ -953,6 +953,17 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 			inline.nameField.Invalid = inline.error == m.SnippetErrorName
 			ui.FormField(c, &inline.nameForm, m.SnippetName).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
 				field := ui.TextField(c, &inline.nameField, m.SnippetName, m.SnippetNamePlaceholder, ui.WithID(hitSnippetInlineName))
+				if field.Changed() {
+					state.applyInlineSnippetEdits()
+				}
+			})
+
+			if !inline.aliasBound {
+				inline.aliasField.Bind(&inline.alias)
+				inline.aliasBound = true
+			}
+			ui.FormField(c, &inline.aliasForm, m.SnippetAlias).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
+				field := ui.TextField(c, &inline.aliasField, m.SnippetAlias, m.SnippetAliasPlaceholder, ui.WithID(hitSnippetInlineAlias))
 				if field.Changed() {
 					state.applyInlineSnippetEdits()
 				}
@@ -1064,9 +1075,10 @@ func (state *State) stashInlineSnippetDraft() {
 	if !inline.draft {
 		return
 	}
-	if inline.name.String() != "" || inline.command.String() != "" {
+	if inline.name.String() != "" || inline.alias.String() != "" || inline.command.String() != "" {
 		inline.savedDraft = &snippetNewDraft{
 			name:    inline.name.String(),
+			alias:   inline.alias.String(),
 			command: inline.command.String(),
 			snap:    inline.loadedSnap,
 			error:   inline.error,
@@ -1085,12 +1097,14 @@ func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	inline.loadedValid = true
 	inline.loadedIndex = -1
 	inline.name = text.Editor{}
+	inline.alias = text.Editor{}
 	inline.command = text.Editor{}
 	inline.commandArea = dialogArea{}
 	inline.capturing = false
 	if saved := inline.savedDraft; saved != nil {
 		inline.loadedSnap = saved.snap
 		inline.name.Insert(saved.name)
+		inline.alias.Insert(saved.alias)
 		inline.command.Insert(saved.command)
 		inline.error = saved.error
 		inline.savedDraft = nil
@@ -1179,7 +1193,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 }
 
 func snippetsSameContent(a, b snippet) bool {
-	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
+	return a.Name == b.Name && a.Alias == b.Alias && a.Command == b.Command && a.Group == b.Group &&
 		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut
 }
 
@@ -1211,15 +1225,18 @@ func (state *State) syncInlineSnippet(force bool) {
 	inline.loadedIndex = form.selected
 	inline.loadedSnap = entry
 	inline.name = text.Editor{}
+	inline.alias = text.Editor{}
 	inline.command = text.Editor{}
 	inline.commandArea = dialogArea{}
 	inline.capturing = false
 	if draft := entry.inlineDraft; draft != nil {
 		inline.name.Insert(draft.name)
+		inline.alias.Insert(draft.alias)
 		inline.command.Insert(draft.command)
 		inline.error = draft.error
 	} else {
 		inline.name.Insert(entry.Name)
+		inline.alias.Insert(entry.Alias)
 		inline.command.Insert(entry.Command)
 		inline.error = ""
 	}
@@ -1297,7 +1314,7 @@ func (state *State) refreshInlineGroupOptions(value string) {
 }
 
 func (inline *snippetInlineEditor) composing() bool {
-	fields := [...]*text.Editor{&inline.name, &inline.command, &inline.groupPicker.Query}
+	fields := [...]*text.Editor{&inline.name, &inline.alias, &inline.command, &inline.groupPicker.Query}
 	for _, editor := range fields {
 		if marked, composing := editor.Composition(); composing && marked.Start != marked.End {
 			return true
@@ -1308,12 +1325,15 @@ func (inline *snippetInlineEditor) composing() bool {
 
 func (inline *snippetInlineEditor) abandonOther(target gfx.ID) {
 	switch target {
-	case hitSnippetInlineName, hitSnippetInlineCommand, hitSnippetInlineGroup:
+	case hitSnippetInlineName, hitSnippetInlineAlias, hitSnippetInlineCommand, hitSnippetInlineGroup:
 	default:
 		return
 	}
 	if target != hitSnippetInlineName {
 		inline.name.Unmark()
+	}
+	if target != hitSnippetInlineAlias {
+		inline.alias.Unmark()
 	}
 	if target != hitSnippetInlineCommand {
 		inline.command.Unmark()
@@ -1345,6 +1365,7 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	candidate := current
 	candidate.Name = cleanSnippetText(inline.name.String(), maxSnippetName)
+	candidate.Alias = cleanSnippetText(inline.alias.String(), maxSnippetAlias)
 	candidate.Command = sanitizeSnippetCommand(inline.command.String())
 	var validationErr string
 	switch {
@@ -1360,6 +1381,7 @@ func (state *State) applyInlineSnippetEdits() {
 		if !inline.draft {
 			form.list[form.selected].inlineDraft = &snippetInlineDraft{
 				name:    inline.name.String(),
+				alias:   inline.alias.String(),
 				command: inline.command.String(),
 				error:   validationErr,
 			}

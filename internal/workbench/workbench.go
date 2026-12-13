@@ -1877,6 +1877,8 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 				return &state.snippets.treeSearch
 			case hitSnippetInlineName:
 				return &state.snippets.inline.name
+			case hitSnippetInlineAlias:
+				return &state.snippets.inline.alias
 			case hitSnippetInlineCommand:
 				return &state.snippets.inline.command
 			case hitSnippetInlineGroup:

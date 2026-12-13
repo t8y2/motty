@@ -2236,6 +2236,8 @@ var englishTools = ToolsMessages{
 	SnippetDialogEditTitle:    "Edit snippet",
 	SnippetName:               "Name",
 	SnippetNamePlaceholder:    "for example: Restart nginx",
+	SnippetAlias:              "Alias (optional)",
+	SnippetAliasPlaceholder:   "for example: gj",
 	SnippetCommand:            "Command",
 	SnippetCommandPlaceholder: "systemctl restart nginx",
 	SnippetRun:                "Press Enter after sending it",

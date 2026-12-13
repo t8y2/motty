@@ -2236,6 +2236,8 @@ var traditionalTools = ToolsMessages{
 	SnippetDialogEditTitle:    "編輯快速指令",
 	SnippetName:               "名稱",
 	SnippetNamePlaceholder:    "例如：重啟 nginx",
+	SnippetAlias:              "簡寫（可選）",
+	SnippetAliasPlaceholder:   "例如：gj",
 	SnippetCommand:            "指令",
 	SnippetCommandPlaceholder: "例如：systemctl restart nginx",
 	SnippetRun:                "傳送後自動按Enter",

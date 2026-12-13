@@ -158,6 +158,8 @@ type ToolsMessages struct {
 	SnippetDialogEditTitle    string
 	SnippetName               string
 	SnippetNamePlaceholder    string
+	SnippetAlias              string
+	SnippetAliasPlaceholder   string
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
 	SnippetRun                string
