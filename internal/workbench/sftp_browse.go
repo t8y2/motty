@@ -129,7 +129,9 @@ func (w *sftpWindow) startBrowseNavigation(local bool, destination string) {
 }
 
 func (w *sftpWindow) startBrowseNavigationHistory(local bool, destination string, kind sftpNavigationKind, index int) {
-	if w.browse.enabled {
+	// Synchronization pairs this computer with one server; it has no meaning
+	// when the left pane is itself a server.
+	if w.browse.enabled && w.left.view == nil && w.right.view == nil && w.right.own {
 		counterpart, ok := browseCounterpart(local, w.browse.roots, destination, w.view.filenameEncoding)
 		if !ok {
 			w.browse.enabled = false
@@ -148,7 +150,8 @@ func (w *sftpWindow) readBrowseDirectory(local bool, destination string) {
 }
 
 func (w *sftpWindow) readBrowseDirectoryHistory(local bool, destination string, kind sftpNavigationKind, index int) {
-	if local {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	if !remote {
 		w.pendingLocal = destination
 		if err := w.owner.listLocalNavigation(w.view, destination, kind, index, false); err != nil {
 			w.pendingLocal = ""
@@ -159,22 +162,22 @@ func (w *sftpWindow) readBrowseDirectoryHistory(local bool, destination string, 
 		}
 		return
 	}
-	fresh := w.browse.pending != nil || w.view.pathRequest == destination
-	w.view.pathRequest = destination
-	nav := w.owner.beginSFTPNavigation(w.view, false, destination, kind, index)
+	fresh := w.browse.pending != nil || view.pathRequest == destination
+	view.pathRequest = destination
+	nav := w.owner.beginSFTPNavigation(view, false, destination, kind, index)
 	if fresh {
 		// A cached directory is optimistic UI, not proof that a paired folder
 		// still exists. Confirm both ends before enabling a saved pair.
-		w.owner.queueSFTPListing(w.view, destination, nav)
+		w.owner.queueSFTPListing(view, destination, nav)
 	} else {
-		w.owner.openSFTPDirectoryNavigation(w.view, destination, nav)
+		w.owner.openSFTPDirectoryNavigation(view, destination, nav)
 	}
-	if !w.view.busy {
-		w.view.pathRequest = ""
-		if fresh || w.view.path != destination {
+	if !view.busy {
+		view.pathRequest = ""
+		if fresh || view.path != destination {
 			err := errors.New(w.owner.messages.SFTPUnavailable)
 			if !w.browseListingFailed(false, destination, err) {
-				w.owner.showSFTPPathErrorAt(w.view, destination, err)
+				w.owner.showSFTPPathErrorAt(view, destination, err)
 			}
 		}
 	}

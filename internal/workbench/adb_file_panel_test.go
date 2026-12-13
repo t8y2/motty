@@ -53,6 +53,9 @@ func TestADBDirectoryFavoritesEnabledForSavedConnectedHost(t *testing.T) {
 	// The star opens the favorite editor; saving keeps the device directory,
 	// and Remove in the editor forgets it again.
 	state.Click(hitSFTPBookmarkToggle)
+	if !session.files.bookmark.open {
+		t.Fatal("the star did not open the favorite editor")
+	}
 	state.Click(hitSFTPBookmarkSave)
 	if marks := places.favorites(false); len(marks) != 1 || marks[0].bookmark.path != session.files.path {
 		t.Fatalf("favorites after star click = %+v, want [%q]", marks, session.files.path)
