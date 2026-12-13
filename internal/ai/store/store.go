@@ -169,11 +169,11 @@ var migrations = [...]string{
 	// version 14: a connection edit invalidates even a nonempty cached catalog.
 	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
 	// version 15: per-model context limits and pricing overrides.
-	`CREATE TABLE model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));`,
+	`CREATE TABLE IF NOT EXISTS model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));`,
 	// version 16: token and cost usage records.
-	`CREATE TABLE usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL); CREATE INDEX usage_conversation ON usage_records(conversation_id);`,
+	`CREATE TABLE IF NOT EXISTS usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS usage_conversation ON usage_records(conversation_id);`,
 	// version 17: durable checkpoints created by compaction.
-	`CREATE TABLE context_checkpoints(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL, digest BLOB NOT NULL, updated INTEGER NOT NULL);`,
+	`CREATE TABLE IF NOT EXISTS context_checkpoints(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL, digest BLOB NOT NULL, updated INTEGER NOT NULL);`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -281,6 +281,9 @@ func (s *Store) init() error {
 			return fmt.Errorf("ai store: migrate to v%d: %w", v+1, err)
 		}
 	}
+	if err := s.reconcileModelCatalogColumns(ctx); err != nil {
+		return fmt.Errorf("ai store: reconcile schema: %w", err)
+	}
 	var err error
 	if s.stAppend, err = s.db.PrepareContext(ctx,
 		`INSERT INTO messages(conversation_id, role, text, reasoning, tool_json, created) VALUES(?,?,?,?,?,?)`); err != nil {
@@ -294,6 +297,77 @@ func (s *Store) init() error {
 		return fmt.Errorf("ai store: prepare: %w", err)
 	}
 	return nil
+}
+
+// reconcileModelCatalogColumns repairs databases whose user_version came from
+// a branch with a different migration history. Both branches used the same
+// SQLite version numbers for different changes, so the number alone cannot
+// prove that these upstream model-catalog columns are present.
+func (s *Store) reconcileModelCatalogColumns(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ensure := func(table, name, declaration string) (bool, error) {
+		rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if err != nil {
+			return false, err
+		}
+		found := false
+		for rows.Next() {
+			var cid, notNull, primaryKey int
+			var column, columnType string
+			var defaultValue any
+			if err := rows.Scan(&cid, &column, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+				rows.Close()
+				return false, err
+			}
+			found = found || column == name
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if err := rows.Close(); err != nil {
+			return false, err
+		}
+		if found {
+			return false, nil
+		}
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+declaration); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	addedSelectedModel := false
+	for _, column := range []struct {
+		table, name, declaration string
+	}{
+		{"models", "manual", "manual INTEGER NOT NULL DEFAULT 0"},
+		{"providers", "selected_model", "selected_model TEXT NOT NULL DEFAULT ''"},
+		{"providers", "models_refreshed_at", "models_refreshed_at INTEGER NOT NULL DEFAULT 0"},
+		{"providers", "models_invalidated", "models_invalidated INTEGER NOT NULL DEFAULT 0"},
+	} {
+		added, err := ensure(column.table, column.name, column.declaration)
+		if err != nil {
+			return err
+		}
+		if column.name == "selected_model" {
+			addedSelectedModel = added
+		}
+	}
+	if addedSelectedModel {
+		if _, err := tx.ExecContext(ctx, `UPDATE providers SET selected_model=COALESCE((SELECT value FROM settings WHERE key='default_model.name'), '')
+			WHERE id=(SELECT value FROM settings WHERE key='default_model.provider')`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO models(provider_id,name,enabled)
+			SELECT id,'default',1 FROM providers WHERE kind LIKE '%-cli'`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Close releases the database. Subsequent calls fail.
