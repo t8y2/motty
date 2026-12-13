@@ -28,6 +28,26 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 ドキュメントは <https://motty.page/en/docs> にあります（サイトは英語と中国語のみ）。
 このファイルではプロジェクトそのもの、パッケージ、ビルド方法を扱います。
 
+## スポンサー
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="Infistar（無限星河AI）" width="175" /></a>
+    </td>
+    <td>
+      Infistar（無限星河AI）は、Claude、GPT、Gemini、Grok、DeepSeek など 200 以上のモデルを 1 つのキーに
+      まとめたサービスです。公式チャネル・100 ％ 公式モデルを定価の 0.1 ％から利用でき、千本の回線を
+      自動で切り替え、100 以上のトップ OSS プロジェクトが推薦しています。このリンクから登録すると
+      Motty ユーザーは ¥5 分がもらえます。Motty では「設定 → AI アシスタント → プロバイダーを追加」で
+      「无限星河AI（Infistar）」を選ぶだけです。
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">Infistar を開く</a>
+    </td>
+  </tr>
+</table>
+
+## スクリーンショット
+
 <table>
   <tr>
     <td width="50%" valign="top">
@@ -59,24 +79,6 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
     </td>
     <td width="50%" valign="top">
       <a href="assets/readme-settings-colors.png"><img src="assets/readme-settings-colors.png" alt="ライトの外観で表示した設定のターミナル配色" /></a>
-    </td>
-  </tr>
-</table>
-
-## スポンサー
-
-<table>
-  <tr>
-    <td align="center" valign="middle" width="200">
-      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="Infistar（無限星河AI）" width="175" /></a>
-    </td>
-    <td>
-      Infistar（無限星河AI）は、Claude、GPT、Gemini、Grok、DeepSeek など 200 以上のモデルを 1 つのキーに
-      まとめたサービスです。公式チャネル・100 ％ 公式モデルを定価の 0.1 ％から利用でき、千本の回線を
-      自動で切り替え、100 以上のトップ OSS プロジェクトが推薦しています。このリンクから登録すると
-      Motty ユーザーは ¥5 分がもらえます。Motty では「設定 → AI アシスタント → プロバイダーを追加」で
-      「无限星河AI（Infistar）」を選ぶだけです。
-      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">Infistar を開く</a>
     </td>
   </tr>
 </table>
