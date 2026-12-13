@@ -117,15 +117,20 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 			return
 		}
 		if params.action == 'q' {
-			// The reply goes out with the earlier images so the answers stay in
-			// the order the commands arrived.
-			status := "EINVAL:unsupported format"
-			if params.format == 0 || params.format == 24 || params.format == 32 || params.format == 100 {
-				status = "OK"
+			// Capability probes pair a=q with a synchronous sentinel such as
+			// DA1 and stop reading once the sentinel arrives, so a=q must
+			// reply synchronously in stream order during Write; queueing it
+			// for ApplyImages would let the sentinel overtake the answer.
+			status := "OK"
+			switch {
+			case params.medium != 0 && params.medium != 'd':
+				status = "EINVAL:only direct transmission is accepted"
+			case params.compression != 0 && params.compression != 'z':
+				status = "EINVAL:unsupported compression"
+			case params.format != 0 && params.format != 24 && params.format != 32 && params.format != 100:
+				status = "EINVAL:unsupported format"
 			}
-			t.queueImageJob(&imageJob{wake: t.imageWake, apply: func(t *Terminal, _ imageResult) {
-				t.replyKitty(params, status)
-			}})
+			t.replyKitty(params, status)
 			return
 		}
 	}
