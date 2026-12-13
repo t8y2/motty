@@ -187,6 +187,7 @@ func TestProbeCodexModel(t *testing.T) {
 	}{
 		{name: "reply", reply: "OK", want: StatusSuccess},
 		{name: "no reply", want: StatusFailed},
+		{name: "timeout", err: context.DeadlineExceeded, want: StatusFailed},
 		{name: "failed after reply", reply: "OK", err: errors.New("CLI failed"), want: StatusSuccess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,6 +200,9 @@ func TestProbeCodexModel(t *testing.T) {
 				return tc.err
 			}}
 			res := ProbeModel(context.Background(), store.Provider{Kind: store.KindCodexCLI}, "selected-model", client, 0)
+			if res.TimedOut != (tc.err == context.DeadlineExceeded) {
+				t.Fatalf("unexpected timeout flag: %+v", res)
+			}
 			if res.Status != tc.want {
 				t.Fatalf("got %+v, want status %v", res, tc.want)
 			}
