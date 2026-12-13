@@ -50,14 +50,17 @@ func TestADBDirectoryFavoritesEnabledForSavedConnectedHost(t *testing.T) {
 		t.Fatalf("Favorites dropdown %q: found=%v disabled=%v, want enabled", addLabel, addFound, addDisabled)
 	}
 
-	// Clicking the star adds and removes the device directory favorite.
+	// The star opens the favorite editor; saving keeps the device directory,
+	// and Remove in the editor forgets it again.
 	state.Click(hitSFTPBookmarkToggle)
-	if marks := places.directoryFavorites(); len(marks) != 1 || marks[0].path != session.files.path {
+	state.Click(hitSFTPBookmarkSave)
+	if marks := places.favorites(false); len(marks) != 1 || marks[0].bookmark.path != session.files.path {
 		t.Fatalf("favorites after star click = %+v, want [%q]", marks, session.files.path)
 	}
 	state.Click(hitSFTPBookmarkToggle)
-	if marks := places.directoryFavorites(); len(marks) != 0 {
-		t.Fatalf("favorites after unstar click = %+v, want empty", marks)
+	state.Click(hitSFTPBookmarkRemove)
+	if marks := places.favorites(false); len(marks) != 0 {
+		t.Fatalf("favorites after removing the favorite = %+v, want empty", marks)
 	}
 
 	// Negative counterexamples: disconnected ADB, local, and serial stay disconnected.
