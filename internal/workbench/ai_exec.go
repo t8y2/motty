@@ -801,13 +801,57 @@ func (t *terminal) settledKnownPrompt() bool {
 	return t.execRowEchoed || !t.execInputPending
 }
 
+type altExitState uint8
+
+const (
+	altExitNone    altExitState = iota
+	altExitPrefix               // saw tmux/screen detach prefix (Ctrl-B or Ctrl-A) in AltScreen
+	altExitArmed                // saw a single AltScreen exit key/chord with no subsequent input
+	altExitTainted              // extra input arrived after altExitArmed before AltScreen exited
+)
+
+// noteAltExitInput tracks whether input sent while AltScreen is active consists
+// strictly of a recognized exit keystroke (Ctrl-D, q/Q, or tmux/screen Ctrl-B d
+// / Ctrl-A d) with no trailing typeahead. Any extra input sent after the exit
+// keystroke before AltScreen actually leaves taints the transition so queued
+// typeahead cannot be mistaken for an empty prompt after ?1049l arrives.
+func (t *terminal) noteAltExitInput(p []byte) {
+	t.execLeftAltAfterInput = false
+	if !t.screen.Modes().AltScreen || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
+		t.execAltExit = altExitNone
+		return
+	}
+	switch t.execAltExit {
+	case altExitArmed, altExitTainted:
+		t.execAltExit = altExitTainted
+	case altExitPrefix:
+		if len(p) == 1 && p[0] == 'd' {
+			t.execAltExit = altExitArmed
+		} else {
+			t.execAltExit = altExitNone
+		}
+	default:
+		switch {
+		case len(p) == 1 && (p[0] == 4 || p[0] == 'q' || p[0] == 'Q'):
+			t.execAltExit = altExitArmed
+		case len(p) == 1 && (p[0] == 2 || p[0] == 1):
+			t.execAltExit = altExitPrefix
+		case len(p) == 2 && (p[0] == 2 || p[0] == 1) && p[1] == 'd':
+			t.execAltExit = altExitArmed
+		default:
+			t.execAltExit = altExitNone
+		}
+	}
+}
+
 // settledNestedPrompt reports whether an unintegrated child shell has echoed
 // and settled back at an empty familiar shell prompt after non-submitting line
 // edits (such as erasing typed text, history navigation, or empty-line keys),
 // including across a UI ClearScreen, or after an alternate-screen child program
-// inside the nested shell (such as tmux, less, or top) exited via a
-// non-submitting keystroke (Ctrl-B d, Ctrl-D, q), changing both the buffer
-// generation and cursor line ID before settling quietly at a clean prompt.
+// inside the nested shell (such as tmux, less, or top) exited via a recognized
+// non-submitting exit keystroke (Ctrl-B d, Ctrl-D, q) with no trailing
+// typeahead, changing both the buffer generation and cursor line ID before
+// settling quietly at a clean prompt.
 func (t *terminal) settledNestedPrompt() bool {
 	if !t.promptDirty || !t.atCleanNestedPrompt() || !t.execQuiet(false) {
 		return false

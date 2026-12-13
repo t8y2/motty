@@ -2515,6 +2515,72 @@ func TestAssistantExecRecoversAfterNestedChildProgramExit(t *testing.T) {
 			t.Fatalf("command sent despite typeahead after tmux detach: %q", got)
 		}
 	})
+
+	t.Run("unsafe-typeahead-after-ctrl-b-d-before-altscreen-exit", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("tmux\r"))
+		w.shell.say("tmux\r\n\x1b[?1049h\x1b[Hroot@host:~# \x1b[24;1H[0] 0:bash*")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		// User presses Ctrl-B d and immediately types "rm -rf ~" while the local
+		// screen is still in AltScreen; then ?1049l and the nested prompt arrive
+		// before the echo of "rm -rf ~".
+		w.state.typed(session, []byte{2})
+		w.state.typed(session, []byte("d"))
+		w.state.typed(session, []byte("rm -rf ~"))
+		w.shell.say("\x1b[?1049l[detached (from session 0)]\r\nroot@host:~# ")
+		w.state.Wake()
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec with typeahead after Ctrl-B d before ?1049l = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent onto unechoed typeahead typed before ?1049l: %q", got)
+		}
+	})
+
+	t.Run("unsafe-typeahead-after-less-q-before-altscreen-exit", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		session := &w.state.sessions[0]
+
+		w.state.typed(session, []byte("less /etc/hosts\r"))
+		w.shell.say("less /etc/hosts\r\n\x1b[?1049h\x1b[H127.0.0.1 localhost\r\n:")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte("q"))
+		w.state.typed(session, []byte("rm -rf ~"))
+		w.shell.say("\x1b[?1049l\r\nroot@host:~# ")
+		w.state.Wake()
+		typedBefore := w.shell.typed()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+		if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+			t.Fatalf("beginExec with typeahead after less q before ?1049l = %v, %v; want queued", exec, err)
+		}
+		w.tick(aiPromptWait)
+		w.state.checkPendingExec(w.term)
+		if !errors.Is(exec.startErr, errPromptNotReady) {
+			t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+		}
+		if got := w.shell.typed(); got != typedBefore {
+			t.Fatalf("command sent onto unechoed typeahead typed after less q: %q", got)
+		}
+	})
 }
 
 func TestReadTerminalScreenDoesNotTruncateTallTmuxWindow(t *testing.T) {
