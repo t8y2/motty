@@ -450,11 +450,11 @@ func directTarStageCommand(targetDir string) string {
 // only after both the source and the destination tar exited 0. $1 is the stage
 // name. Every top-level name is first reserved atomically, so an entry that
 // already exists (file, directory, or dangling symlink) is never touched:
-// regular files and symlinks by an exclusive create (set -C), directories by
-// mkdir -m 700, which also keeps a new directory private while it is filled.
-// Only then is the staged content copied in with cp -p, which restores the
-// source's modes. Rollback removes just what this run created: reserved files
-// and symlinks, and for directories the staged children and then rmdir, so
+// regular files by an exclusive create (set -C) followed by cp -p, symlinks by
+// an atomic no-replace ln -sT, and directories by mkdir -m 700 (keeping a new
+// directory private while it is filled) followed by cp -pPR to restore source
+// modes. Rollback removes just what this run created: reserved files and
+// symlinks, and for directories the staged children and then rmdir, so
 // anything another writer put there stays.
 func directTarPublishCommand(targetDir string, names []string) string {
 	var b strings.Builder
@@ -494,10 +494,9 @@ func directTarPublishCommand(targetDir string, names []string) string {
 	b.WriteString(`count=$((count + 1)); `)
 	b.WriteString(`cp -pPR "$src/." "./$name/" || exit 1; `)
 	b.WriteString(`elif [ -L "$src" ]; then `)
-	b.WriteString(`( set -C; : > "./$name" ) 2>/dev/null || { echo motty-direct-exists; exit 1; }; `)
-	b.WriteString(`count=$((count + 1)); `)
 	b.WriteString(`link=$(readlink -- "$src") || exit 1; `)
-	b.WriteString(`ln -sfn -- "$link" "./$name" || exit 1; `)
+	b.WriteString(`ln -sT -- "$link" "./$name" 2>/dev/null || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
+	b.WriteString(`count=$((count + 1)); `)
 	b.WriteString(`else `)
 	b.WriteString(`( set -C; : > "./$name" ) 2>/dev/null || { echo motty-direct-exists; exit 1; }; `)
 	b.WriteString(`count=$((count + 1)); `)

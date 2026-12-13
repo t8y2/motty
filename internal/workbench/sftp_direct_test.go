@@ -986,6 +986,59 @@ esac
 		})
 	}
 
+	// 6b. Publishing a symlink uses atomic no-replace ln -sT: normal publish
+	// preserves its target, and a competing file, dangling symlink, or
+	// directory is never overwritten or written into.
+	t.Run("PublishSymlinkAtomicNoReplace", func(t *testing.T) {
+		okDir := filepath.Join(root, "symlink-ok")
+		if err := os.MkdirAll(filepath.Join(okDir, ".motty-direct-stage.test"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/target/of-link", filepath.Join(okDir, ".motty-direct-stage.test", "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := publish(okDir, ".motty-direct-stage.test", []string{"link.txt"}, "", ""); err != nil {
+			t.Fatalf("publish symlink: %v\n%s", err, out)
+		}
+		if got, err := os.Readlink(filepath.Join(okDir, "link.txt")); err != nil || got != "/target/of-link" {
+			t.Fatalf("published symlink target = %q (err=%v)", got, err)
+		}
+		for _, race := range []struct{ kind, inject string }{
+			{"file", `printf keep > ./link.txt`},
+			{"dangling-symlink", `ln -s /nonexistent/theirs ./link.txt`},
+			{"directory", `mkdir ./link.txt && printf theirs > ./link.txt/theirs.txt`},
+		} {
+			t.Run(race.kind, func(t *testing.T) {
+				raceDir := filepath.Join(root, "symlink-race-"+race.kind)
+				newStage(t, raceDir, ".motty-direct-stage.test", map[string]string{"first.txt": "new1"})
+				if err := os.Symlink("/target/ours", filepath.Join(raceDir, ".motty-direct-stage.test", "link.txt")); err != nil {
+					t.Fatal(err)
+				}
+				out, err := publish(raceDir, ".motty-direct-stage.test", []string{"first.txt", "link.txt"}, race.inject, "")
+				if err == nil || !strings.Contains(out, "motty-direct-exists") {
+					t.Fatalf("expected symlink conflict on %s race, got err=%v out=%q", race.kind, err, out)
+				}
+				gone(t, filepath.Join(raceDir, "first.txt"))
+				gone(t, filepath.Join(raceDir, ".motty-direct-stage.test"))
+				switch race.kind {
+				case "file":
+					if got, _ := os.ReadFile(filepath.Join(raceDir, "link.txt")); string(got) != "keep" {
+						t.Fatalf("competing file was overwritten: %q", got)
+					}
+				case "dangling-symlink":
+					if got, _ := os.Readlink(filepath.Join(raceDir, "link.txt")); got != "/nonexistent/theirs" {
+						t.Fatalf("competing symlink was replaced: %q", got)
+					}
+				case "directory":
+					entries, _ := os.ReadDir(filepath.Join(raceDir, "link.txt"))
+					if len(entries) != 1 || entries[0].Name() != "theirs.txt" {
+						t.Fatalf("competing directory was modified: %v", entries)
+					}
+				}
+			})
+		}
+	})
+
 	// 7. Rolling back a published directory removes only what this run put in
 	// it: a file another writer added to it afterwards stays.
 	t.Run("RollbackKeepsAnotherWritersFile", func(t *testing.T) {
