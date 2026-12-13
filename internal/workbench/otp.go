@@ -95,7 +95,7 @@ func (catalog *hostCatalog) passwordTOTPSecret(target Host, endpoint sshconn.End
 	if role != sshconn.EndpointTarget {
 		host, _ = catalog.hostByConnection(endpoint.Host, endpoint.User, endpoint.Port)
 	}
-	if !host.AppendTOTP || !host.Protocol.supportsPasswordTOTP() {
+	if !host.AppendTOTP || !host.supportsPasswordTOTP() {
 		return ""
 	}
 	return hostSecretName(catalog.secretOwner(target, endpoint, role), hostOTPPart)
