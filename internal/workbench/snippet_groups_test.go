@@ -353,8 +353,7 @@ func TestSnippetPickerGroupsFoldAndStartClosed(t *testing.T) {
 	)
 	state.openSnippetPicker()
 	palette := &state.commandPalette
-	none := state.messages.Tools.SnippetFilterNone
-	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "#" + none}; !sameShape(got, want) {
+	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "b"}; !sameShape(got, want) {
 		t.Fatalf("picker rows %v, want every group closed: %v", got, want)
 	}
 
@@ -362,14 +361,17 @@ func TestSnippetPickerGroupsFoldAndStartClosed(t *testing.T) {
 	if state.modal != modalCommandPalette {
 		t.Fatal("opening a group closed the picker")
 	}
-	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "a", "#" + none}; !sameShape(got, want) {
+	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "a", "b"}; !sameShape(got, want) {
 		t.Fatalf("after opening Ops: %v, want %v", got, want)
+	}
+	if depth := palette.entries[palette.visible[3]].depth; depth != 0 {
+		t.Fatalf("ungrouped command b has depth %d, want 0", depth)
 	}
 	if palette.entries[palette.visible[palette.selected]].label != "Ops" {
 		t.Fatal("the group row lost the selection when it opened")
 	}
 	state.Click(hitCommandPaletteItems.At(pickerHeaderRow(t, state, "Ops")))
-	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "#" + none}; !sameShape(got, want) {
+	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "b"}; !sameShape(got, want) {
 		t.Fatalf("after closing Ops: %v, want %v", got, want)
 	}
 
@@ -387,7 +389,7 @@ func TestSnippetPickerGroupsFoldAndStartClosed(t *testing.T) {
 
 	state.closeCommandPalette()
 	state.openSnippetPicker()
-	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "#" + none}; !sameShape(got, want) {
+	if got, want := pickerShape(state), []string{"#Dev", "#Ops", "b"}; !sameShape(got, want) {
 		t.Fatalf("a reopened picker shows %v, want every group closed again", got)
 	}
 }

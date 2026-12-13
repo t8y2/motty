@@ -547,9 +547,8 @@ const (
 	workspaceDraftHostIndent = float32(16)
 )
 
-// The local rows and the hosts without a group fold under keys no group can
-// carry: a name is normalized to non-empty, and the zero byte ends a key just
-// as it ends the snippet picker's ungrouped one.
+// A leading zero byte keeps the local and ungrouped fold keys distinct from
+// host group names, which cannot contain control characters.
 const (
 	workspaceDraftLocalGroupKey = "\x00local"
 	workspaceDraftHostsGroupKey = "\x00hosts"
