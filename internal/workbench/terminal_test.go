@@ -296,7 +296,7 @@ func TestTheProgramsAnswersGoBackToIt(t *testing.T) {
 	shell.say("\x1b[c\x1b[6n")
 	state.Wake()
 	got := shell.typed()
-	if !strings.HasPrefix(got, "\x1b[?62;22c\x1b[") || !strings.HasSuffix(got, "R") {
+	if !strings.HasPrefix(got, "\x1b[?62;4;22c\x1b[") || !strings.HasSuffix(got, "R") {
 		t.Fatalf("answers = %q", got)
 	}
 }
