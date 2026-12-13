@@ -25,6 +25,24 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
 
 完整文档在 <https://motty.page/zh/docs>；本文件讲项目本身、安装包和怎么构建。
 
+## 赞助商
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="无限星河AI（Infistar）" width="175" /></a>
+    </td>
+    <td>
+      无限星河AI（Infistar）把 Claude、GPT、Gemini、Grok、DeepSeek 等 200 多个模型放在一个 Key 后面：
+      官方渠道、100% 官方纯血模型，低至官方 0.1 折；上千线路自动切换，100+ 顶级开源项目推荐。
+      Motty 用户通过这个链接注册直接送 ¥5，在「设置 → AI 助手 → 添加服务商」里选「无限星河AI（Infistar）」即可使用。
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">访问 Infistar</a>
+    </td>
+  </tr>
+</table>
+
+## 截图
+
 <table>
   <tr>
     <td width="50%" valign="top">
@@ -56,22 +74,6 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
     </td>
     <td width="50%" valign="top">
       <a href="assets/readme-settings-colors.png"><img src="assets/readme-settings-colors.png" alt="浅色外观下设置页里的终端配色方案" /></a>
-    </td>
-  </tr>
-</table>
-
-## 赞助商
-
-<table>
-  <tr>
-    <td align="center" valign="middle" width="200">
-      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="无限星河AI（Infistar）" width="175" /></a>
-    </td>
-    <td>
-      无限星河AI（Infistar）把 Claude、GPT、Gemini、Grok、DeepSeek 等 200 多个模型放在一个 Key 后面：
-      官方渠道、100% 官方纯血模型，低至官方 0.1 折；上千线路自动切换，100+ 顶级开源项目推荐。
-      Motty 用户通过这个链接注册直接送 ¥5，在「设置 → AI 助手 → 添加服务商」里选「无限星河AI（Infistar）」即可使用。
-      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">访问 Infistar</a>
     </td>
   </tr>
 </table>
