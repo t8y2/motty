@@ -610,11 +610,13 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if delta, ok := sftpHistoryButton(event); ok {
 		// The window is the file manager: its side buttons navigate the pane
 		// under the pointer, or the active pane when the press is elsewhere.
+		// The history belongs to the folder the pane shows, which is this
+		// computer's only when the pane is not a server.
 		local, inPane := w.targetSide(event.Target)
 		if !inPane {
 			local = w.activeLocal
 		}
-		w.owner.navigateSFTPHistory(w.view, local, delta)
+		w.owner.navigateSFTPHistory(w.paneView(local), w.folderKind(local), delta)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if w.drag.armed || w.drag.active {
@@ -708,13 +710,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) click(id gfx.ID) {
-	if w.owner.clickTransferConflict(w.view, id) {
-		return
-	}
-	if w.left.view != nil && w.owner.transferConflictShowing(w.left.view) && w.owner.clickTransferConflict(w.left.view, id) {
-		return
-	}
-	if w.right.view != nil && w.owner.transferConflictShowing(w.right.view) && w.owner.clickTransferConflict(w.right.view, id) {
+	if view := w.conflictView(); view != nil && w.owner.clickTransferConflict(view, id) {
 		return
 	}
 	defer w.invalidate()
@@ -1046,13 +1042,15 @@ func (w *sftpWindow) moveSplitter(event gfx.KeyEvent) (gfx.EventResult, bool) {
 }
 
 func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
-	if result, handled := w.owner.transferConflictKey(w.view, event); handled {
-		return result
+	if view := w.conflictView(); view != nil {
+		if result, handled := w.owner.transferConflictKey(view, event); handled {
+			return result
+		}
 	}
 	if event.Release {
 		return gfx.EventResult{}
 	}
-	if result := w.owner.sftpRenameKey(w.view, event); result.Handled {
+	if result := w.owner.sftpRenameKey(w.dialogView(), event); result.Handled {
 		return result
 	}
 	// The List submits Enter to the window; opening the row is the window's.
@@ -1170,7 +1168,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			isText = isText || event.Target == sftpWindowPath[side] || event.Target == sftpWindowFilter[side]
 		}
 		if local, fileControl := w.targetSide(event.Target); fileControl && !isText {
-			w.owner.navigateSFTPHistory(w.paneView(local), local, delta)
+			w.owner.navigateSFTPHistory(w.paneView(local), w.folderKind(local), delta)
 			return handled
 		}
 	}

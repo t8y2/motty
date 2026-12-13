@@ -70,8 +70,17 @@ type transferBatch struct {
 	policy                     sftpclient.ExistingPolicy
 	host                       *transferHost
 	filter                     int
-	view                       *sftpView // a window's own queue, not the center's filtered one
+	view                       *sftpView          // a window's own queue, not the center's filtered one
+	owners                     map[*sftpView]bool // views a window's queue covers; nil means view alone
 	title, description, action string
+}
+
+// owns reports whether a batch covers transfers of the view that ran them.
+func (batch transferBatch) owns(view *sftpView) bool {
+	if batch.owners != nil {
+		return batch.owners[view]
+	}
+	return view == batch.view
 }
 
 func transferFilterShows(filter int, snapshot sftpclient.TransferSnapshot) bool {
@@ -395,11 +404,27 @@ func (state *State) updateTransferSearch() {
 // window, so its queue can offer the same overwrite/skip choice as the center
 // without depending on the center's filters or another window's tasks.
 func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.ExistingPolicy) transferBatch {
+	return state.captureOwnedTransferBatch(view, map[*sftpView]bool{view: true}, policy)
+}
+
+// captureWindowTransferBatch captures the conflicting transfers of a file
+// window. Its queue is the window's, and its panes may read through views of
+// their own, so every view the window shows is included.
+func (state *State) captureWindowTransferBatch(w *sftpWindow, policy sftpclient.ExistingPolicy) transferBatch {
+	views := w.windowViews()
+	owners := make(map[*sftpView]bool, len(views))
+	for _, view := range views {
+		owners[view] = true
+	}
+	return state.captureOwnedTransferBatch(w.view, owners, policy)
+}
+
+func (state *State) captureOwnedTransferBatch(view *sftpView, owners map[*sftpView]bool, policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
-	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view}
+	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view, owners: owners}
 	for index := range center.entries {
 		entry := &center.entries[index]
-		if entry.owner != view {
+		if !owners[entry.owner] {
 			continue
 		}
 		if transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
@@ -460,7 +485,7 @@ func (state *State) dispatchTransferBatch(batch transferBatch) {
 			continue
 		}
 		if batch.view != nil {
-			if entry.owner != batch.view {
+			if !batch.owns(entry.owner) {
 				continue
 			}
 		} else if !state.transfers.shows(entry) || !transferFilterShows(batch.filter, entry.snapshot) ||

@@ -172,12 +172,12 @@ func (w *sftpWindow) clickQueueConflict(id gfx.ID) bool {
 		}
 		return true
 	case hitSFTPQueueSkipAll:
-		if batch := w.owner.captureViewTransferBatch(w.view, sftpclient.ExistingSkip); len(batch.targets) > 0 {
+		if batch := w.owner.captureWindowTransferBatch(w, sftpclient.ExistingSkip); len(batch.targets) > 0 {
 			w.owner.dispatchTransferBatch(batch)
 		}
 		return true
 	case hitSFTPQueueReplaceAll:
-		if batch := w.owner.captureViewTransferBatch(w.view, sftpclient.ExistingReplace); len(batch.targets) > 0 {
+		if batch := w.owner.captureWindowTransferBatch(w, sftpclient.ExistingReplace); len(batch.targets) > 0 {
 			view.queueBatch = batch
 		}
 		return true

@@ -102,7 +102,7 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.paneSession(local).host.System != sshconn.SystemWindows {
 			add(hitSFTPExtract, iconArchive, m.Tools.Extract)
 		}
-		if !w.view.approximate && entry.IsLink() {
+		if !view.approximate && entry.IsLink() {
 			add(hitSFTPSaveLinkAs, iconCopy, m.Tools.LinkSaveAs)
 		}
 	}
@@ -175,7 +175,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			w.owner.openSFTPLinkDialog(view)
 		}
 	case hitSFTPSaveLinkAs:
-		w.owner.openSFTPSaveLinkAs(w.view)
+		w.owner.openSFTPSaveLinkAs(view)
 	case hitSFTPEditExternal:
 		if !remote {
 			w.owner.openLocalExternal(view)
