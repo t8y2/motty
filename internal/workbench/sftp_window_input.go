@@ -472,7 +472,7 @@ func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, ro
 		return
 	}
 	target = folder.path
-	index := int((y - w.ui.list[side].Y + w.ui.offset[side]) / sftpRowHeight)
+	index := int((y - w.ui.listRows[side].Y + w.ui.offset[side]) / sftpRowHeight)
 	if index >= 0 && index < len(folder.rows) && folder.rows[index].entry.IsDir() && !folder.rows[index].entry.LinkBroken {
 		row = index
 		if local {
@@ -509,7 +509,8 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	}
 	// 1. Subfolder row in the same pane's file list.
 	if pointInRect(x, y, w.ui.list[side]) {
-		index := int((y - w.ui.list[side].Y + w.ui.offset[side]) / sftpRowHeight)
+		rows := w.ui.listRows[side]
+		index := int((y - rows.Y + w.ui.offset[side]) / sftpRowHeight)
 		if index >= 0 && index < len(folder.rows) {
 			entry := folder.rows[index].entry
 			if entry.IsDir() && !entry.LinkBroken {
@@ -520,9 +521,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 						dir:  targetDir,
 						row:  index,
 						rect: gfx.Rect{
-							X:      w.ui.list[side].X,
-							Y:      w.ui.list[side].Y + float32(index)*sftpRowHeight - w.ui.offset[side],
-							Width:  w.ui.list[side].Width,
+							X:      rows.X,
+							Y:      rows.Y + float32(index)*sftpRowHeight - w.ui.offset[side],
+							Width:  rows.Width,
 							Height: sftpRowHeight,
 						},
 						clip: w.ui.list[side],
@@ -1249,8 +1250,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		side := sideIndex(w.activeLocal)
 		top, bottom := float32(next)*sftpRowHeight, float32(next+1)*sftpRowHeight
 		w.ui.offset[side] = max(0, min(w.ui.offset[side], top))
-		if bottom > w.ui.offset[side]+w.ui.list[side].Height {
-			w.ui.offset[side] = bottom - w.ui.list[side].Height
+		if bottom > w.ui.offset[side]+w.ui.listRows[side].Height {
+			w.ui.offset[side] = bottom - w.ui.listRows[side].Height
 		}
 		handled.Focus = w.rowID(side, next)
 		handled.FocusVisible = true

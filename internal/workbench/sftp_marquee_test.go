@@ -47,6 +47,24 @@ func marqueeList() gfx.Rect {
 	return gfx.Rect{Y: 100, Width: 360, Height: 300}
 }
 
+// openSFTPMarqueePreview opens the workbench over state, with the docked file
+// panel showing, laid out as the marquee's end-to-end tests press it.
+func openSFTPMarqueePreview(t *testing.T, state *State) *headless.Session {
+	t.Helper()
+	preview, err := headless.Open(app.Config{
+		Title: "File panel marquee", Width: 1400, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnResize: state.Resize,
+	}, nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(preview.Close)
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	return preview
+}
+
 func TestSFTPMarqueeSelectsTheDraggedRange(t *testing.T) {
 	folder := marqueeFolder(10)
 	var m sftpMarquee
@@ -222,17 +240,7 @@ func TestSFTPMarqueeShiftClickWidensFromTheAnchor(t *testing.T) {
 func TestSFTPPanelMarqueeDragSelectsRows(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	preview, err := headless.Open(app.Config{
-		Title: "File panel marquee", Width: 1400, Height: 900, Tree: Tree(),
-		Paint: state.Paint, OnPointer: state.Pointer, OnResize: state.Resize,
-	}, nil, headless.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer preview.Close()
-	if err := preview.Rest(); err != nil {
-		t.Fatal(err)
-	}
+	preview := openSFTPMarqueePreview(t, state)
 	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
 	if !ok {
 		t.Fatal("missing file-list background")
@@ -332,5 +340,154 @@ func TestSFTPWindowMarqueeDragSelectsRows(t *testing.T) {
 	}
 	if got := marqueeSelectedString(folder); got != "" {
 		t.Fatalf("a background click left %q selected", got)
+	}
+}
+
+// The strips kept clear beside the rows are the list's background: a drag that
+// starts there selects the rows on its line, so a list whose rows fill it can
+// still be drag selected from its sides.
+func TestSFTPPanelMarqueeStartsInTheSideGutters(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	preview := openSFTPMarqueePreview(t, state)
+	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("missing file-list background")
+	}
+	folder := view.active()
+	if len(folder.rows) != 2 {
+		t.Fatalf("fixture has %d rows, want 2", len(folder.rows))
+	}
+	top := list.Bounds.Y + sftpRowHeight/2
+	bottom := top + sftpRowHeight
+	strips := []struct {
+		name string
+		x    float32
+	}{
+		{"left", list.Bounds.X + sftpMarqueeGutter/2},
+		{"right", list.Bounds.X + list.Bounds.Width - sftpMarqueeGutter/2},
+	}
+	for _, strip := range strips {
+		view.clearSelection()
+		if err := preview.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if err := preview.Press(strip.x, top); err != nil {
+			t.Fatal(err)
+		}
+		if err := preview.Move(strip.x, bottom); err != nil {
+			t.Fatal(err)
+		}
+		if err := preview.Release(strip.x, bottom); err != nil {
+			t.Fatal(err)
+		}
+		if err := preview.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if got := marqueeSelectedString(folder); got != "0,1" {
+			t.Fatalf("a drag in the %s strip selected %q, want 0,1", strip.name, got)
+		}
+	}
+	// The gutter above the first row starts a drag on its line too.
+	view.clearSelection()
+	if err := preview.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	x := list.Bounds.X + list.Bounds.Width/2
+	topEdge := list.Bounds.Y + sftpMarqueeGutter/2
+	if err := preview.Press(x, topEdge); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Move(x, topEdge+sftpMarqueeGutter+sftpRowHeight); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Release(x, topEdge+sftpMarqueeGutter+sftpRowHeight); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := marqueeSelectedString(folder); got != "0,1" {
+		t.Fatalf("a drag from the top gutter selected %q, want 0,1", got)
+	}
+	// A click in a strip is a click on the background: it clears the selection.
+	if err := preview.Click(list.Bounds.X+sftpMarqueeGutter/2, top); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := marqueeSelectedString(folder); got != "" {
+		t.Fatalf("a click in the left strip left %q selected", got)
+	}
+}
+
+// The window's panes keep the same strips: a drag from either side of the rows
+// selects them, and the pane the drag started in becomes the active one.
+func TestSFTPWindowMarqueeStartsInTheSideGutters(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	folder := &w.view.sftpFolder
+	if w.view.busy || len(folder.rows) != 2 {
+		t.Fatalf("fixture is not showing the server's rows: busy=%v rows=%d", w.view.busy, len(folder.rows))
+	}
+	list := w.ui.list[1]
+	if list.Width <= 2*sftpMarqueeGutter {
+		t.Fatalf("the remote list is too narrow to keep side strips: %+v", list)
+	}
+	top := list.Y + sftpRowHeight/2
+	bottom := top + sftpRowHeight
+	strips := []struct {
+		name string
+		x    float32
+	}{
+		{"left", list.X + sftpMarqueeGutter/2},
+		{"right", list.X + list.Width - sftpMarqueeGutter/2},
+	}
+	for _, strip := range strips {
+		folder.clearSelection()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Press(strip.x, top); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Move(strip.x, bottom); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Release(strip.x, bottom); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if got := marqueeSelectedString(folder); got != "0,1" {
+			t.Fatalf("a drag in the %s strip selected %q, want 0,1", strip.name, got)
+		}
+		if w.view.local || w.activeLocal {
+			t.Fatalf("the drag in the %s strip did not make the server's pane active: local=%v activeLocal=%v", strip.name, w.view.local, w.activeLocal)
+		}
+	}
+	// The gutter above the first row starts a drag on its line too.
+	folder.clearSelection()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	x := list.X + list.Width/2
+	topEdge := list.Y + sftpMarqueeGutter/2
+	if err := view.Press(x, topEdge); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(x, topEdge+sftpMarqueeGutter+sftpRowHeight); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(x, topEdge+sftpMarqueeGutter+sftpRowHeight); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := marqueeSelectedString(folder); got != "0,1" {
+		t.Fatalf("a drag from the top gutter selected %q, want 0,1", got)
 	}
 }

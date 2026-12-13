@@ -594,8 +594,8 @@ func (state *State) paintSFTPPanelDrag(canvas *gfx.Canvas, s *sftpPanelScratch, 
 				rowWidth = s.rowWidth
 			}
 			rect := gfx.Rect{
-				X:      body.X,
-				Y:      body.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
+				X:      s.listRows.X,
+				Y:      s.listRows.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
 				Width:  rowWidth,
 				Height: sftpRowHeight,
 			}
