@@ -78,7 +78,13 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 17
+// Keep the shared SQLite user_version at the upstream epoch. The feature-only
+// tables below are additive and older Motty builds safely ignore them.
+const schemaVersion = 14
+
+// legacyFeatureSchemaVersion is the last schema version written by the first
+// merged build, before feature-only data was moved out of user_version.
+const legacyFeatureSchemaVersion = 17
 
 var migrations = [...]string{
 	// version 1
@@ -168,12 +174,6 @@ var migrations = [...]string{
 	`ALTER TABLE providers ADD COLUMN models_refreshed_at INTEGER NOT NULL DEFAULT 0;`,
 	// version 14: a connection edit invalidates even a nonempty cached catalog.
 	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
-	// version 15: per-model context limits and pricing overrides.
-	`CREATE TABLE IF NOT EXISTS model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));`,
-	// version 16: token and cost usage records.
-	`CREATE TABLE IF NOT EXISTS usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS usage_conversation ON usage_records(conversation_id);`,
-	// version 17: durable checkpoints created by compaction.
-	`CREATE TABLE IF NOT EXISTS context_checkpoints(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL, digest BLOB NOT NULL, updated INTEGER NOT NULL);`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -245,7 +245,7 @@ func checkHeader(path string) error {
 	if n < len(hdr) || !bytes.HasPrefix(hdr, []byte(sqliteMagic)) {
 		return ErrCorrupt
 	}
-	if v := binary.BigEndian.Uint32(hdr[60:64]); v > schemaVersion {
+	if v := binary.BigEndian.Uint32(hdr[60:64]); v > legacyFeatureSchemaVersion {
 		return ErrTooNew
 	}
 	return nil
@@ -262,7 +262,28 @@ func (s *Store) init() error {
 		return ErrCorrupt
 	}
 	if ver > schemaVersion {
-		return ErrTooNew
+		if ver > legacyFeatureSchemaVersion {
+			return ErrTooNew
+		}
+		known, err := s.hasLegacyFeatureSchema(ctx, ver)
+		if err != nil {
+			return fmt.Errorf("ai store: inspect legacy schema: %w", err)
+		}
+		if !known {
+			return ErrTooNew
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
+		}
+		ver = schemaVersion
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -299,6 +320,29 @@ func (s *Store) init() error {
 	return nil
 }
 
+// hasLegacyFeatureSchema recognizes the version sequence written by the first
+// merged feature build. It is safe to lower only that marker because its extra
+// tables and columns are additive to the upstream schema.
+func (s *Store) hasLegacyFeatureSchema(ctx context.Context, version int) (bool, error) {
+	required := []string{"model_overrides"}
+	if version >= 16 {
+		required = append(required, "usage_records")
+	}
+	if version >= 17 {
+		required = append(required, "context_checkpoints")
+	}
+	for _, table := range required {
+		var found int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&found); err != nil {
+			return false, err
+		}
+		if found == 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // reconcileModelCatalogColumns repairs databases whose user_version came from
 // a branch with a different migration history. Both branches used the same
 // SQLite version numbers for different changes, so the number alone cannot
@@ -309,6 +353,16 @@ func (s *Store) reconcileModelCatalogColumns(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));`,
+		`CREATE TABLE IF NOT EXISTS usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL);`,
+		`CREATE INDEX IF NOT EXISTS usage_conversation ON usage_records(conversation_id);`,
+		`CREATE TABLE IF NOT EXISTS context_checkpoints(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL, digest BLOB NOT NULL, updated INTEGER NOT NULL);`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
 	ensure := func(table, name, declaration string) (bool, error) {
 		rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
 		if err != nil {
