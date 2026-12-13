@@ -2626,7 +2626,7 @@ var chineseTools = ToolsMessages{
 	TransferChooseFolder:          "选择文件夹",
 	TransferToFolderFmt:           "保存到“%s”",
 
-	FilesPanelGroup: "SFTP 面板", FilesWindowGroup: "双栏文件传输", FilesCommonGroup: "公共设置",
+	FilesPanelGroup: "SFTP 面板", FilesPanelsGroup: "连接时打开的面板", FilesWindowGroup: "双栏文件传输", FilesCommonGroup: "公共设置",
 
 	CatFiles:                             "文件",
 	FilesParallel:                        "并行传输数",
@@ -2635,6 +2635,9 @@ var chineseTools = ToolsMessages{
 	FilesPathBreadcrumbs:                 "面包屑",
 	FilesPathInput:                       "输入框",
 	FilesPanelAutoOpen:                   "默认显示SFTP面板",
+	FilesAIPanelAutoOpen:                 "默认显示AI面板",
+	FilesNotesPanelAutoOpen:              "默认显示笔记面板",
+	FilesMonitorPanelAutoOpen:            "默认显示资源监控面板",
 	FilesTransferAutoOpen:                "传输时自动显示传输中心",
 	FilesClearCompleted:                  "上传和下载完成后自动清除记录",
 	FilesClearCompletedDescription:       "成功上传或下载后清除该任务的传输记录。失败和待处理任务会保留。",

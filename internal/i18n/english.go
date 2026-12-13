@@ -2626,7 +2626,7 @@ var englishTools = ToolsMessages{
 	TransferChooseFolder:          "Choose folder",
 	TransferToFolderFmt:           "Save to “%s”",
 
-	FilesPanelGroup: "SFTP panel", FilesWindowGroup: "Dual-pane file transfer", FilesCommonGroup: "Shared settings",
+	FilesPanelGroup: "SFTP panel", FilesPanelsGroup: "Panels on connect", FilesWindowGroup: "Dual-pane file transfer", FilesCommonGroup: "Shared settings",
 
 	CatFiles:                             "Files",
 	FilesParallel:                        "Parallel transfers",
@@ -2635,6 +2635,9 @@ var englishTools = ToolsMessages{
 	FilesPathBreadcrumbs:                 "Breadcrumbs",
 	FilesPathInput:                       "Input field",
 	FilesPanelAutoOpen:                   "Show SFTP panel by default",
+	FilesAIPanelAutoOpen:                 "Show assistant panel by default",
+	FilesNotesPanelAutoOpen:              "Show notes panel by default",
+	FilesMonitorPanelAutoOpen:            "Show resources panel by default",
 	FilesTransferAutoOpen:                "Show transfers automatically",
 	FilesClearCompleted:                  "Clear completed uploads and downloads automatically",
 	FilesClearCompletedDescription:       "Remove records of successful uploads and downloads. Failed and pending tasks are kept.",

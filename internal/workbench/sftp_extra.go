@@ -51,6 +51,9 @@ var (
 	hitSettingsPathInput            = tree.ID(sftpHits, "settings-path-input")
 	hitSettingsFollowSetup          = tree.ID(sftpHits, "settings-follow-setup")
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
+	hitSettingsAIPanelAutoOpen      = tree.ID(sftpHits, "settings-ai-panel-auto-open")
+	hitSettingsNotesPanelAutoOpen   = tree.ID(sftpHits, "settings-notes-panel-auto-open")
+	hitSettingsMonitorPanelAutoOpen = tree.ID(sftpHits, "settings-monitor-panel-auto-open")
 	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
@@ -444,13 +447,18 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
 	page.groups(func() {
 		page.group(m.FilesPanelGroup, func() {
-			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonOutline})
+		})
+		page.group(m.FilesPanelsGroup, func() {
+			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
+			page.toggleRow(m.FilesAIPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelAssistant), hitSettingsAIPanelAutoOpen)
+			page.toggleRow(m.FilesNotesPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelNotes), hitSettingsNotesPanelAutoOpen)
+			page.toggleRow(m.FilesMonitorPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelMonitor), hitSettingsMonitorPanelAutoOpen)
 		})
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
@@ -525,6 +533,15 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.beginFilePreviewEdit()
 	case hitSettingsPanelAutoOpen:
 		state.sftpPanelAutoOpen = !state.sftpPanelAutoOpen
+		state.save()
+	case hitSettingsAIPanelAutoOpen:
+		state.toolbars.setAutoPanel(autoPanelAssistant, !state.toolbars.autoPanel(autoPanelAssistant))
+		state.save()
+	case hitSettingsNotesPanelAutoOpen:
+		state.toolbars.setAutoPanel(autoPanelNotes, !state.toolbars.autoPanel(autoPanelNotes))
+		state.save()
+	case hitSettingsMonitorPanelAutoOpen:
+		state.toolbars.setAutoPanel(autoPanelMonitor, !state.toolbars.autoPanel(autoPanelMonitor))
 		state.save()
 	case hitSettingsTransferAutoOpen:
 		state.sftpTransferAutoOpenOff = !state.sftpTransferAutoOpenOff
