@@ -520,8 +520,8 @@ func (state *State) switchHostAfterKeyVerification(result hostKeyDeployResult, r
 		return false, hostKeyDeployErrorRouteChanged, "Public key installed, but the connection route changed during verification. Login settings were kept."
 	}
 	after := before
-	after.Auth, after.Identity = authPrivateKey, fingerprint
-	if before.Auth == after.Auth && before.Identity == after.Identity {
+	after.Auth, after.Identity, after.AppendTOTP = authPrivateKey, fingerprint, false
+	if before.Auth == after.Auth && before.Identity == after.Identity && before.AppendTOTP == after.AppendTOTP {
 		return true, "", ""
 	}
 	state.replaceHost(index, before, after)

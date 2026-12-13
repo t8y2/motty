@@ -499,6 +499,10 @@ func (editor *hostEditor) cancelADBScan() {
 	editor.adbDevices = nil
 }
 
+func (editor *hostEditor) supportsPasswordTOTP() bool {
+	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
+}
+
 func (editor *hostEditor) load(host Host) {
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
@@ -536,7 +540,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
-	editor.appendTOTP = host.Protocol.supportsPasswordTOTP() && host.AppendTOTP
+	editor.appendTOTP = host.supportsPasswordTOTP() && host.AppendTOTP
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
 	editor.auth, editor.identity, editor.credential = host.Auth, host.Identity, host.Credential
@@ -652,7 +656,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		User:       username,
 		Protocol:   editor.protocol,
 		Encoding:   editor.encoding,
-		AppendTOTP: editor.protocol.supportsPasswordTOTP() && editor.appendTOTP,
+		AppendTOTP: editor.supportsPasswordTOTP() && editor.appendTOTP,
 	}
 	if host.isWSL() {
 		host.Address, host.User = editor.wslDistro, ""

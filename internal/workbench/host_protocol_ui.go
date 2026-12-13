@@ -504,6 +504,9 @@ func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight flo
 				editor.identityOpen, editor.credentialOpen = false, false
 				// The old method's identity and key do not belong to the new one.
 				editor.identity, editor.credential = "", ""
+				if !editor.auth.usesPassword() {
+					editor.appendTOTP = false
+				}
 				state.dialogError = ""
 				ui.After(func() { state.prefillKeyPassphrase() })
 			}
@@ -1034,8 +1037,7 @@ func (state *State) hostDialogExtra() float32 {
 const otpButtonsRow = 38
 
 func (state *State) hasPasswordTOTPControl() bool {
-	editor := &state.editor
-	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
+	return state.editor.supportsPasswordTOTP()
 }
 
 // The password TOTP checkbox is its own row under the credentials, so it keeps the
