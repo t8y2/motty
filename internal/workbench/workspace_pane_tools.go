@@ -26,6 +26,11 @@ func workspacePaneToolsCapacity(width float32) int {
 	return min(3, max(0, int((width-144)/(barToolSize+barToolGap))-1))
 }
 
+// compactWorkspacePaneTools fills the pane-tools menu with the actions not kept
+// beside the pane title and adds the menu's button to the rail. The rail itself
+// keeps every entry the toolbar settings show, in the places it puts them, as
+// a standalone terminal's rail does (#2921): compaction only decides what the
+// menu lists.
 func (state *State) compactWorkspacePaneTools(tools []barTool, session uint32, width float32) []barTool {
 	menu := &state.workspacePaneTools
 	if menu.session != session {
@@ -36,21 +41,20 @@ func (state *State) compactWorkspacePaneTools(tools []barTool, session uint32, w
 	}
 	menu.count = 0
 	capacity := workspacePaneToolsCapacity(width)
-	var visible [maxBarTools]barTool
-	count := 0
+	kept := 0
 	for _, tool := range tools {
 		// The latency readout is a status, not an action: it never disappears
 		// into the compact pane-tools menu.
-		if tool.id == hitToolbarLatency || (count < capacity && (tool.id == hitSFTPOpen || tool.id == hitRemoteStats || tool.id == hitPaneClose)) {
-			tool.groupEnd = false
-			visible[count] = tool
-			count++
-		} else {
-			menu.items[menu.count] = tool
-			menu.count++
+		if tool.id == hitToolbarLatency {
+			continue
 		}
+		if kept < capacity && terminalToolbarCompactVisible(tool.id) {
+			kept++
+			continue
+		}
+		menu.items[menu.count] = tool
+		menu.count++
 	}
-	tools = append(tools[:0], visible[:count]...)
 	if menu.count > 0 {
 		tools = append(tools, barTool{id: hitWorkspacePaneTools, icon: iconEllipsis, hint: state.messages.WorkspacePaneTools, style: iconButtonQuiet})
 	}

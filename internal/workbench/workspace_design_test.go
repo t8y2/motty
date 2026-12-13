@@ -109,10 +109,13 @@ func TestWorkspacePaneToolsPreserveAvailabilityAndDismissForNewFocus(t *testing.
 	for _, connection := range world.conns {
 		finishWorkspaceConnection(t, state, connection)
 	}
-	canvas, _ := paintAt(state, gfx.Size{Width: 960, Height: 600})
+	// The rail shows every enabled entry (#2921) and the menu's button closes
+	// it, so the window must be tall enough for the whole rail.
+	size := gfx.Size{Width: 960, Height: 800}
+	canvas, _ := paintAt(state, size)
 	panelHit(t, canvas, hitWorkspacePaneTools)
 	state.Click(hitWorkspacePaneTools)
-	canvas, _ = paintAt(state, gfx.Size{Width: 960, Height: 600})
+	canvas, _ = paintAt(state, size)
 	if state.workspaceHeaderMenu != workspaceHeaderMenuTools {
 		t.Fatal("terminal actions menu did not open")
 	}
@@ -139,7 +142,7 @@ func TestWorkspacePaneToolsPreserveAvailabilityAndDismissForNewFocus(t *testing.
 	// A launch opens on the first pane, so the focus that dismisses the menu
 	// is a move to any other one.
 	state.ActivatePane(state.sessions[1].ID)
-	paintAt(state, gfx.Size{Width: 960, Height: 600})
+	paintAt(state, size)
 	if state.workspaceHeaderMenu != workspaceHeaderMenuNone {
 		t.Fatal("menu kept actions targeting a previous pane")
 	}

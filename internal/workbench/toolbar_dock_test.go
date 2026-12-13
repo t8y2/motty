@@ -378,13 +378,18 @@ func TestToolbarDockManagedCompactionUsesActualVisibleSide(t *testing.T) {
 	if reserve := state.toolbarDockSideReserveFor(true, true); reserve != state.terminalToolbarMetrics().railExtent {
 		t.Fatalf("managed menu did not reserve the terminal default side: %.1f", reserve)
 	}
-	if reserve := state.toolbarDockSideReserveFor(false, true); reserve != 0 {
-		t.Fatalf("managed menu reserved its obsolete configured side: %.1f", reserve)
+	// #2921: the workspace rail follows the toolbar settings, so the enabled
+	// action also keeps the side the reader placed it on.
+	if reserve := state.toolbarDockSideReserveFor(false, true); reserve != state.terminalToolbarMetrics().railExtent {
+		t.Fatalf("managed rail did not reserve the enabled action's configured side: %.1f", reserve)
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 	if hit, ok := hitByID(&canvas, hitWorkspacePaneTools); !ok || hit.Bounds.X+hit.Bounds.Width > size.Width/2 {
 		t.Fatalf("managed menu was not painted on the terminal default side: %+v, %t", hit.Bounds, ok)
+	}
+	if hit, ok := hitByID(&canvas, hitConnExport); !ok || hit.Bounds.X < size.Width/2 {
+		t.Fatalf("enabled action was not painted on its configured side: %+v, %t", hit.Bounds, ok)
 	}
 
 	for index := range entries {
