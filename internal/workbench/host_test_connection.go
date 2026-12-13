@@ -87,7 +87,7 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 	}
 	return sha256.Sum256([]byte(fmt.Sprint(
 		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", username, "\x00",
-		editor.auth, editor.identity, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
+		editor.auth, editor.identity, "\x00", editor.credential, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
 		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword, "\x00",
 		editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
 }
@@ -241,11 +241,12 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 	}
 	password, savedName := "", ""
 	if status.EndpointRole == sshconn.EndpointTarget {
-		password = test.password
-		if password == "" && state.hostCatalog.usesCredential(test.draft) {
-			// A host that takes a saved identity's password has no password of
-			// its own in the form, and saving the form would not write one.
+		if state.hostCatalog.usesPasswordCredential(test.draft) {
+			// A host that takes a saved identity's password ignores any
+			// standalone password still held in the form's hidden field.
 			savedName = credentialSecretName(test.draft.Credential)
+		} else {
+			password = test.password
 		}
 	} else {
 		savedName = state.hostCatalog.passwordSecret(test.draft, status.Endpoint, status.EndpointRole)
