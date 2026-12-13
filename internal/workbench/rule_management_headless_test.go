@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -114,6 +115,65 @@ func TestRuleManagerNativeImportFiltersBeforeOpeningList(t *testing.T) {
 		if state.highlighting.rules[index].Preset != "" {
 			t.Fatalf("select-all chose preset %q", state.highlighting.rules[index].Preset)
 		}
+	}
+}
+
+func TestRuleManagerNativeHighlightExportAndNamedImport(t *testing.T) {
+	for _, layout := range []struct {
+		name          string
+		width, height int
+		scale         float64
+		language      i18n.Language
+	}{{"desktop", 1400, 900, 1, i18n.Chinese}, {"narrow", 900, 600, 1.5, i18n.English}} {
+		t.Run(layout.name, func(t *testing.T) {
+			_, options := newWorld(t)
+			path := filepath.Join(t.TempDir(), "rules.json")
+			options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+			options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+			state := newTestState(t, options)
+			state.setLanguage(layout.language)
+			state.addCustomHighlight(highlightRule{Name: "服务错误", Pattern: "ERROR|FAIL", Regex: true, Color: highlight.Red, Off: true})
+			view := ruleManagerNativeView(t, state, layout.width, layout.height, layout.scale)
+			openRuleManagerNative(t, state, view, hitSettingsHighlightManage)
+			var buttons []gfx.Rect
+			for _, id := range []gfx.ID{hitRuleManagerDelete, hitRuleManagerImport, hitRuleManagerExport, hitRuleManagerAdd, hitRuleManagerClose} {
+				found := false
+				for _, hit := range view.Snapshot().Hits {
+					if hit.ID != id || hit.IsLabel {
+						continue
+					}
+					bounds := hit.Bounds
+					if bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.Width > state.viewport.Width || bounds.Y+bounds.Height > state.viewport.Height {
+						t.Fatalf("footer action %v is outside viewport: %+v", id, bounds)
+					}
+					for _, previous := range buttons {
+						if bounds.X < previous.X+previous.Width && previous.X < bounds.X+bounds.Width && bounds.Y < previous.Y+previous.Height && previous.Y < bounds.Y+bounds.Height {
+							t.Fatalf("footer actions overlap: %+v and %+v", bounds, previous)
+						}
+					}
+					buttons = append(buttons, bounds)
+					found = true
+					break
+				}
+				if !found {
+					t.Fatalf("footer action %v is not visible", id)
+				}
+			}
+			screenshotRuleManager(t, view, "highlight-export-"+layout.name)
+			clickRuleNative(t, view, hitRuleManagerExport)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var exported []highlightFileRule
+			if err := json.Unmarshal(data, &exported); err != nil || len(exported) != 1 || exported[0].Name != "服务错误" || !exported[0].Off {
+				t.Fatalf("native export = %s, error = %v", data, err)
+			}
+			clickRuleNative(t, view, hitRuleManagerImport)
+			if state.modal != modalRuleManager || state.customHighlightCount() != 1 {
+				t.Fatal("importing the export duplicated a rule or closed the list")
+			}
+		})
 	}
 }
 

@@ -19,6 +19,7 @@ var (
 	hitRuleManagerAll          = tree.ID(ruleManagerHits, "all")
 	hitRuleManagerAdd          = tree.ID(ruleManagerHits, "add")
 	hitRuleManagerImport       = tree.ID(ruleManagerHits, "import")
+	hitRuleManagerExport       = tree.ID(ruleManagerHits, "export")
 	hitRuleManagerDelete       = tree.ID(ruleManagerHits, "delete")
 	hitRuleManagerSelect       = tree.Sub(ruleManagerHits, tree.Name("select"))
 	hitRuleManagerEdit         = tree.Sub(ruleManagerHits, tree.Name("edit"))
@@ -116,6 +117,8 @@ func (state *State) clickRuleManager(id gfx.ID) {
 		}
 	case id == hitRuleManagerImport && manager.kind == ruleDeleteHighlight:
 		state.importHighlightRules()
+	case id == hitRuleManagerExport && manager.kind == ruleDeleteHighlight:
+		state.exportHighlightRules()
 	case id == hitRuleManagerDelete:
 		state.askDeleteSelectedRules()
 	}
@@ -192,6 +195,7 @@ func (state *State) declareRuleManager() {
 		}
 		if highlights {
 			actions = append(actions, components.ButtonAction{ID: hitRuleManagerImport, Label: state.messages.Tools.HighlightImport, Variant: components.ButtonDefault, Disabled: full})
+			actions = append(actions, components.ButtonAction{ID: hitRuleManagerExport, Label: state.messages.Tools.HighlightExport, Variant: components.ButtonDefault, Disabled: state.customHighlightCount() == 0})
 		}
 		actions = append(actions,
 			components.ButtonAction{ID: hitRuleManagerAdd, Label: add, Variant: components.ButtonDefault, Disabled: full},

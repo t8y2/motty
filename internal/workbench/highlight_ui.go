@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp/syntax"
 	"slices"
 	"strings"
@@ -429,17 +430,19 @@ func (state *State) moveHighlightRules(rows []int, to int) {
 	state.save()
 }
 
-// importHighlightRules reads the rules of a text file the user picked, in the
-// format highlight.ParseRules documents, and appends the ones that parse to
-// the user's rules. What the file holds beyond the room left under the cap is
-// skipped, and the result is reported in a notice, as the warnings are; the
-// file itself is never kept.
+// importHighlightRules reads a JSON or legacy text file the user picked and
+// appends the rules that parse to the user's rules. Rules beyond the room left
+// under the cap are skipped, and a notice reports the result; the file itself
+// is never kept.
 func (state *State) importHighlightRules() {
 	m := state.messages.Tools
 	title := m.HighlightImportPickerTitle
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   title,
-		Filters: []app.FileFilter{{Name: "Highlight rules", Pattern: "*.txt"}},
+		Title: title,
+		Filters: []app.FileFilter{
+			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
+			{Name: "Highlight rules (text)", Pattern: "*.txt"},
+		},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
@@ -457,7 +460,11 @@ func (state *State) importHighlightRules() {
 		state.showActionWarning(title, m.HighlightImportTooLarge)
 		return
 	}
-	parsed, skipped := highlight.ParseRules(string(data))
+	parsed, skipped, err := parseHighlightRulesFile(data, strings.EqualFold(filepath.Ext(paths[0]), ".json"))
+	if err != nil {
+		state.showActionWarning(title, m.HighlightImportInvalidJSON+" "+m.HighlightImportFormat)
+		return
+	}
 	if len(parsed) == 0 {
 		if skipped == 0 {
 			state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
@@ -467,10 +474,7 @@ func (state *State) importHighlightRules() {
 		return
 	}
 	imported, full := 0, false
-	for _, rule := range parsed {
-		candidate := highlightRule{
-			Pattern: rule.Pattern, Regex: rule.Regex, CaseSensitive: rule.CaseSensitive, Color: rule.Color,
-		}
+	for _, candidate := range parsed {
 		if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
 			return existing.Preset == "" && existing.sameMatch(candidate)
 		}) {
@@ -503,10 +507,10 @@ func (state *State) importHighlightRules() {
 	}
 }
 
-// maxHighlightImportBytes bounds what an import reads: the file is picked by
-// hand and only its first rules matter, so a mis-picked log is refused rather
-// than read whole on the interface thread.
-const maxHighlightImportBytes = 1 << 20
+// maxHighlightImportBytes bounds what an import reads. Two MiB fits every
+// custom rule at its maximum pattern length even when JSON escapes each byte
+// as six bytes, so a valid export can always be read back.
+const maxHighlightImportBytes = 2 << 20
 
 // readHighlightRules reads at most the bound and says when the file is larger.
 func readHighlightRules(path string) (data []byte, tooLarge bool, err error) {
