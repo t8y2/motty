@@ -1301,6 +1301,7 @@ func (state *State) Wake() {
 	state.pumpSessionLogs()
 	state.showNextPrompt()
 	state.drainAI()
+	state.advanceTabHover()
 	state.syncNoteWindows()
 	state.aiPumpCLILogin()
 	state.syncRemoteToolsWindows()

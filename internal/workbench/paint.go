@@ -191,6 +191,7 @@ func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
+	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
@@ -775,6 +776,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.tabHover = windowTabHover{}
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
@@ -850,6 +852,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 // the wheel over its backdrop: the panel keeps still behind it, as it did when
 // its list was painted by hand and the window's own handler saw the event first.
 func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}

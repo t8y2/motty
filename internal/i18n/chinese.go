@@ -408,6 +408,8 @@ var ChineseMessages = Messages{
 	SettingsTabsWidthUniform:                  "统一",
 	SettingsTabDoubleClick:                    "双击标签页",
 	SettingsTabDoubleClickNone:                "不做任何操作",
+	SettingsTabHover:                          "鼠标悬浮切换标签页",
+	SettingsTabHoverOff:                       "关闭",
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "显示标签编号",

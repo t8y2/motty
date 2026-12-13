@@ -408,6 +408,8 @@ var EnglishMessages = Messages{
 	SettingsTabsWidthUniform:                  "Uniform",
 	SettingsTabDoubleClick:                    "Double-click a tab",
 	SettingsTabDoubleClickNone:                "Do nothing",
+	SettingsTabHover:                          "Switch Tabs on Hover",
+	SettingsTabHoverOff:                       "Off",
 	SettingsTabsHorizontal:                    "Horizontal",
 	SettingsTabsVertical:                      "Vertical",
 	SettingsTabNumbers:                        "Tab numbers",
