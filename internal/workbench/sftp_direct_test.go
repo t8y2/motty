@@ -670,6 +670,13 @@ func TestDirectCopyScriptExecutesUnderRealPOSIXShell(t *testing.T) {
 	}
 
 	root := t.TempDir()
+	// On BSD/macOS hosts whose ln rejects -T, the tar fallback intentionally
+	// declines direct copy before transferring bytes; skip the tar-publish
+	// integration cases there.
+	if err := exec.Command("ln", "-sT", ".", filepath.Join(root, ".ln-t-probe")).Run(); err != nil {
+		t.Skip("host ln does not support -T")
+	}
+	_ = os.Remove(filepath.Join(root, ".ln-t-probe"))
 	srcDir := filepath.Join(root, "src dir")
 	dstDir := filepath.Join(root, "dst dir")
 	fakeBin := filepath.Join(root, "bin")
@@ -1037,6 +1044,90 @@ esac
 				}
 			})
 		}
+
+		// Red-before-green race: inject the competing entry during readlink
+		// (i.e. after a placeholder would have been created by set -C, right
+		// before ln runs). The old set -C + ln -sfn implementation silently
+		// overwrote the competing file here; atomic ln -sT refuses it.
+		t.Run("RaceDuringReadlink", func(t *testing.T) {
+			raceDir := filepath.Join(root, "symlink-race-readlink")
+			newStage(t, raceDir, ".motty-direct-stage.test", map[string]string{"first.txt": "new1"})
+			if err := os.Symlink("/target/ours", filepath.Join(raceDir, ".motty-direct-stage.test", "link.txt")); err != nil {
+				t.Fatal(err)
+			}
+			rlBin := filepath.Join(root, "rlbin")
+			if err := os.MkdirAll(rlBin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			realReadlink, err := exec.LookPath("readlink")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rlShim := `#!/bin/sh
+rm -f ./link.txt
+printf keep > ./link.txt
+exec ` + shellQuote(realReadlink) + ` "$@"
+`
+			if err := os.WriteFile(filepath.Join(rlBin, "readlink"), []byte(rlShim), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := publish(raceDir, ".motty-direct-stage.test", []string{"first.txt", "link.txt"}, "", rlBin)
+			if err == nil || !strings.Contains(out, "motty-direct-exists") {
+				t.Fatalf("expected conflict on readlink-window race, got err=%v out=%q", err, out)
+			}
+			gone(t, filepath.Join(raceDir, "first.txt"))
+			gone(t, filepath.Join(raceDir, ".motty-direct-stage.test"))
+			if got, readErr := os.ReadFile(filepath.Join(raceDir, "link.txt")); readErr != nil || string(got) != "keep" {
+				t.Fatalf("competing file was overwritten during symlink publish: %q (err=%v)", got, readErr)
+			}
+		})
+	})
+
+	// 6c. Regular-file placeholders are created with umask 077 (0600), so
+	// private files are never world-readable while cp -p is still copying.
+	t.Run("RegularFilePlaceholderIsPrivateDuringCopy", func(t *testing.T) {
+		dir := filepath.Join(root, "priv-file")
+		newStage(t, dir, ".motty-direct-stage.test", map[string]string{"secret.key": "top-secret", "public.txt": "hello"})
+		if err := os.Chmod(filepath.Join(dir, ".motty-direct-stage.test", "secret.key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, ".motty-direct-stage.test", "public.txt"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cpBin := filepath.Join(root, "privcpbin")
+		if err := os.MkdirAll(cpBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		modeLog := filepath.Join(root, "placeholder_mode.log")
+		cpShim := `#!/bin/sh
+for a; do last=$a; done
+if [ "$last" = "./secret.key" ]; then
+  ls -ld ./secret.key > ` + shellQuote(modeLog) + `
+fi
+exec ` + shellQuote(realCp) + ` "$@"
+`
+		if err := os.WriteFile(filepath.Join(cpBin, "cp"), []byte(cpShim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := publish(dir, ".motty-direct-stage.test", []string{"secret.key", "public.txt"}, "", cpBin); err != nil {
+			t.Fatalf("publish private file: %v\n%s", err, out)
+		}
+		midMode, err := os.ReadFile(modeLog)
+		if err != nil {
+			t.Fatalf("read placeholder mode log: %v", err)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(string(midMode)), "-rw-------") {
+			t.Fatalf("placeholder mode during copy = %q, want -rw-------", strings.TrimSpace(string(midMode)))
+		}
+		for name, want := range map[string]os.FileMode{"secret.key": 0o600, "public.txt": 0o644} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != want {
+				t.Fatalf("%s final mode = %o, want %o", name, info.Mode().Perm(), want)
+			}
+		}
 	})
 
 	// 7. Rolling back a published directory removes only what this run put in
@@ -1168,4 +1259,59 @@ exec /bin/sh -c "$*"`, 1)
 	if len(leftovers8) != 0 {
 		t.Fatalf("bad stage reply left entries behind: %v", leftovers8)
 	}
+
+	// 11. A BSD/macOS-like destination whose ln rejects -T fails the pre-check
+	// with motty-direct-no-tool before any tar bytes move, allowing clean relay
+	// fallback without leaving temp directories behind.
+	t.Run("DestLnWithoutTFlagFallsBackBeforeTransfer", func(t *testing.T) {
+		bsdDir := filepath.Join(root, "bsd-dest")
+		bsdBin := filepath.Join(root, "bsdbin")
+		bsdTmp := filepath.Join(root, "bsdtmp")
+		for _, dir := range []string{bsdDir, bsdBin, bsdTmp} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(bsdBin, "ssh"), []byte(sshShim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realLn, err := exec.LookPath("ln")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bsdLnShim := `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    -*T*)
+      echo "ln: illegal option -- T" >&2
+      exit 1
+      ;;
+  esac
+done
+exec ` + shellQuote(realLn) + ` "$@"
+`
+		if err := os.WriteFile(filepath.Join(bsdBin, "ln"), []byte(bsdLnShim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		knownHosts9 := filepath.Join(root, ".motty-known_hosts.bsdln")
+		if err := os.WriteFile(knownHosts9, []byte("host ssh-ed25519 AAAA\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script9 := plan.buildScript(bsdDir, knownHosts9, directSourceCaps{ssh: true, tar: true})
+		cmd9 := exec.Command("/bin/sh", "-c", script9)
+		cmd9.Env = append(os.Environ(), "PATH="+bsdBin+":"+os.Getenv("PATH"), "TMPDIR="+bsdTmp)
+		out9, err9 := cmd9.CombinedOutput()
+		if err9 == nil || !strings.Contains(string(out9), "motty-direct-no-tool") {
+			t.Fatalf("expected motty-direct-no-tool when dest ln rejects -T, got err=%v out=%q", err9, out9)
+		}
+		if strings.Contains(string(out9), "motty-direct-tar-started") {
+			t.Fatalf("tar must not start when dest ln rejects -T: %q", out9)
+		}
+		if entries, _ := os.ReadDir(bsdDir); len(entries) != 0 {
+			t.Fatalf("destination was modified despite ln -T probe failure: %v", entries)
+		}
+		if entries, _ := os.ReadDir(bsdTmp); len(entries) != 0 {
+			t.Fatalf("ln -T probe leaked temp entries in TMPDIR: %v", entries)
+		}
+	})
 }

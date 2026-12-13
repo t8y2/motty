@@ -498,7 +498,7 @@ func directTarPublishCommand(targetDir string, names []string) string {
 	b.WriteString(`ln -sT -- "$link" "./$name" 2>/dev/null || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
 	b.WriteString(`count=$((count + 1)); `)
 	b.WriteString(`else `)
-	b.WriteString(`( set -C; : > "./$name" ) 2>/dev/null || { echo motty-direct-exists; exit 1; }; `)
+	b.WriteString(`( umask 077; set -C; : > "./$name" ) 2>/dev/null || { if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; fi; exit 1; }; `)
 	b.WriteString(`count=$((count + 1)); `)
 	b.WriteString(`cp -p -- "$src" "./$name" || exit 1; `)
 	b.WriteString(`fi; `)
@@ -517,7 +517,10 @@ func directDestPrecheck(paths []string, checkRsync, checkTar bool) string {
 		probes = append(probes, "command -v rsync >/dev/null 2>&1 && echo motty-dest-rsync")
 	}
 	if checkTar {
-		probes = append(probes, "command -v tar >/dev/null 2>&1 && echo motty-dest-tar")
+		// Verify that the destination ln supports -T (GNU and BusyBox); BSD/macOS
+		// ln rejects -T, so probing here lets direct copy fall back to relay
+		// before any bytes move.
+		probes = append(probes, `if command -v tar >/dev/null 2>&1; then _d=$(mktemp -d "${TMPDIR:-/tmp}/.motty-ln.XXXXXX" 2>/dev/null) && { ln -sT . "$_d/l" 2>/dev/null && echo motty-dest-tar; rm -rf "$_d"; }; fi`)
 	}
 	if len(probes) == 0 {
 		return checks
