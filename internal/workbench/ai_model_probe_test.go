@@ -486,3 +486,223 @@ func TestAIModelSearchFiltersCollapsesAndClears(t *testing.T) {
 		t.Fatalf("expected provider switch to clear model search, got %q", got)
 	}
 }
+
+type blockingProbeClient struct {
+	*lister
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingProbeClient) Stream(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.release:
+		ch := make(chan llm.Event)
+		close(ch)
+		return ch, nil
+	}
+}
+
+// TestAIProbeAllCancelWithoutManualSelection checks that clicking Cancel Probe
+// cancels an active batch probe (and does not re-open the confirmation dialog)
+// when entering AI settings without clicking a provider row first, and that
+// single-model probe failures are shown for the default selected provider.
+func TestAIProbeAllCancelWithoutManualSelection(t *testing.T) {
+	client := &blockingProbeClient{
+		lister:  newLister("gpt-4o", "gpt-4o-mini"),
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	defer close(client.release)
+
+	world := newSettingsWorldWith(t, client.lister, func(options *Options) {
+		options.AIProvider = func(store.Provider) llm.Provider { return client }
+	})
+	state := world.state
+	db := world.db(t)
+	provider := store.Provider{ID: "p-http", Name: "HTTP Provider", Kind: store.KindOpenAI, Enabled: true}
+	if err := db.SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels(provider.ID, []store.Model{
+		{ProviderID: provider.ID, Name: "gpt-4o", Enabled: true},
+		{ProviderID: provider.ID, Name: "gpt-4o-mini", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	// Simulate initial entry to AI settings: no provider row has been clicked.
+	state.ai.cfg.selected = ""
+
+	state.Click(hitAISetModelProbeAll)
+	if state.ai.cfg.dialog != aiDialogProbe {
+		t.Fatalf("first click opened dialog %v, want aiDialogProbe", state.ai.cfg.dialog)
+	}
+	state.Click(hitAISetProbeStart)
+	<-client.started
+
+	if state.ai.cfg.probeCancel == nil || state.ai.cfg.probingProvider != provider.ID {
+		t.Fatalf("expected active batch probe for %q, got cancel=%v provider=%q",
+			provider.ID, state.ai.cfg.probeCancel != nil, state.ai.cfg.probingProvider)
+	}
+	canvas, _ := world.paint()
+	if hit, ok := hitByID(canvas, hitAISetModelProbeAll); !ok || hit.Label != state.messages.AISettings.ModelsProbeCancel {
+		t.Fatalf("probe button during active batch probe = %+v, want label %q", hit, state.messages.AISettings.ModelsProbeCancel)
+	}
+
+	// Clicking the Cancel button must cancel the probe rather than re-opening the dialog.
+	state.Click(hitAISetModelProbeAll)
+	if state.ai.cfg.dialog == aiDialogProbe {
+		t.Fatal("clicking Cancel Probe re-opened the probe confirmation dialog")
+	}
+	if state.ai.cfg.probeCancel != nil || state.ai.cfg.probingProvider != "" {
+		t.Fatalf("clicking Cancel Probe did not cancel probe: cancel=%v provider=%q",
+			state.ai.cfg.probeCancel != nil, state.ai.cfg.probingProvider)
+	}
+
+	// Adjacent scenario: single-model probe failure banner when cfg.selected == "".
+	state.ai.cfg.probingModel = "gpt-4o"
+	state.aiSetProbeResult(provider.ID, "gpt-4o", probe.Result{
+		Status: probe.StatusFailed,
+		Error:  "upstream timeout",
+	})
+	state.ai.cfg.probingModel = ""
+	if got, failed := state.aiModelsStatus(); !failed || got != "gpt-4o: upstream timeout" {
+		t.Fatalf("aiModelsStatus() with implicit selection = (%q, %v), want (%q, true)", got, failed, "gpt-4o: upstream timeout")
+	}
+}
+
+// TestAIAddAndDeleteProviderResetsModelFilterAndSearch checks that adding a new
+// provider or deleting the currently inspected provider resets both modelFilter
+// and modelSearch so stale criteria never hide the newly shown provider's models.
+func TestAIAddAndDeleteProviderResetsModelFilterAndSearch(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	db := world.db(t)
+
+	p1 := store.Provider{ID: "p1", Name: "Alpha", Kind: store.KindOpenAI, Enabled: true}
+	if err := db.SaveProvider(p1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels(p1.ID, []store.Model{
+		{ProviderID: p1.ID, Name: "gpt-4o", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.ai.cfg.selected = p1.ID
+
+	// Apply both a non-All filter and a search query on p1.
+	state.ai.cfg.modelFilter = aiModelFilterInUse
+	world.typeInto(t, hitAISetModelSearch, "gpt-4o")
+	world.paint()
+
+	// Add a new provider through the UI dialog.
+	added := world.addOpenAI(t, "Beta", "https://api.example.com/v1", "key-456")
+
+	if state.ai.cfg.modelFilter != aiModelFilterAll {
+		t.Fatalf("modelFilter after adding provider = %v, want aiModelFilterAll", state.ai.cfg.modelFilter)
+	}
+	if got := state.ai.cfg.modelSearch.String(); got != "" {
+		t.Fatalf("modelSearch after adding provider = %q, want empty", got)
+	}
+	if state.ai.cfg.modelSearchLast != "" {
+		t.Fatalf("modelSearchLast after adding provider = %q, want empty", state.ai.cfg.modelSearchLast)
+	}
+
+	// Re-apply a filter and delete the currently inspected provider.
+	state.ai.cfg.modelFilter = aiModelFilterInUse
+	state.aiDeleteProvider(added.ID)
+
+	if state.ai.cfg.modelFilter != aiModelFilterAll {
+		t.Fatalf("modelFilter after deleting inspected provider = %v, want aiModelFilterAll", state.ai.cfg.modelFilter)
+	}
+}
+
+// TestAIPanelCLIDefaultModelLabel checks that the AI chat panel model chip and
+// bottom model picker menu render the localized CLI default label for all CLI
+// provider kinds (not just Codex CLI), while keeping literal "default" for HTTP.
+func TestAIPanelCLIDefaultModelLabel(t *testing.T) {
+	cliKinds := []string{
+		store.KindCodexCLI,
+		store.KindClaudeCLI,
+		store.KindOpenCodeCLI,
+		store.KindPiCLI,
+		store.KindQoderCLI,
+		store.KindCursorCLI,
+	}
+	for _, kind := range cliKinds {
+		t.Run(kind, func(t *testing.T) {
+			world := newSettingsWorld(t, newLister())
+			state := world.state
+			db := world.db(t)
+
+			p := store.Provider{ID: "p-" + kind, Name: "CLI " + kind, Kind: kind, Enabled: true}
+			if err := db.SaveProvider(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SaveModels(p.ID, []store.Model{
+				{ProviderID: p.ID, Name: "default", Enabled: true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			state.reloadAI()
+			state.ai.modelProvider = p.ID
+			state.ai.modelName = "default"
+
+			wantLabel := state.messages.AISettings.CLIDefaultModel
+			wantText := p.Name + " · " + wantLabel
+			if got, ok := state.aiModelText(); !ok || got != wantText {
+				t.Fatalf("aiModelText() = (%q, %v), want (%q, true)", got, ok, wantText)
+			}
+			if got := state.aiCurrentModelLabel(); got != wantLabel {
+				t.Fatalf("aiCurrentModelLabel() = %q, want %q", got, wantLabel)
+			}
+
+			providers := state.aiMenuProviders()
+			if len(providers) != 1 || len(providers[0].models) != 1 {
+				t.Fatalf("aiMenuProviders() = %+v, want 1 provider with 1 model", providers)
+			}
+			if got := providers[0].models[0].label; got != wantLabel {
+				t.Fatalf("aiMenuProviders() default model label = %q, want %q", got, wantLabel)
+			}
+		})
+	}
+
+	// Negative counterexample: HTTP provider with a model named "default" keeps literal "default".
+	t.Run("http-default-literal", func(t *testing.T) {
+		world := newSettingsWorld(t, newLister())
+		state := world.state
+		db := world.db(t)
+
+		p := store.Provider{ID: "p-http", Name: "OpenAI", Kind: store.KindOpenAI, Enabled: true}
+		if err := db.SaveProvider(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveModels(p.ID, []store.Model{
+			{ProviderID: p.ID, Name: "default", Enabled: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		state.reloadAI()
+		state.ai.modelProvider = p.ID
+		state.ai.modelName = "default"
+
+		wantText := p.Name + " · default"
+		if got, ok := state.aiModelText(); !ok || got != wantText {
+			t.Fatalf("HTTP aiModelText() = (%q, %v), want (%q, true)", got, ok, wantText)
+		}
+		if got := state.aiCurrentModelLabel(); got != "default" {
+			t.Fatalf("HTTP aiCurrentModelLabel() = %q, want %q", got, "default")
+		}
+		providers := state.aiMenuProviders()
+		if len(providers) != 1 || len(providers[0].models) != 1 || providers[0].models[0].label != "default" {
+			t.Fatalf("HTTP aiMenuProviders() = %+v, want literal %q", providers, "default")
+		}
+	})
+}
