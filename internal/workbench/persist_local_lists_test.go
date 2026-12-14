@@ -13,7 +13,7 @@ import (
 // list's stored bytes differ from what this build re-encodes; the save must
 // still go through instead of reporting "configuration changed".
 func TestAddingAHostAfterAWindowValueAnotherBuildWrote(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	path := dir + "/state.json"
 	if err := saveState(path, savedState{Hosts: sampleHosts}); err != nil {
 		t.Fatal(err)

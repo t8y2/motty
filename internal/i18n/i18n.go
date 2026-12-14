@@ -111,8 +111,7 @@ type Messages struct {
 	// Completion holds the command completion's texts; see completion.go.
 	Completion CompletionMessages
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.
-	SSHSync SSHSyncMessages
-	// Sections holds the redesigned Settings categories, groups and progressive disclosure texts.
+	SSHSync  SSHSyncMessages
 	Sections SettingsSectionMessages
 	// Desktop holds the remote-desktop tabs' texts; see desktop.go.
 	Desktop DesktopMessages
@@ -326,6 +325,8 @@ type Messages struct {
 	SettingsTabsWidthUniform                  string
 	SettingsTabDoubleClick                    string
 	SettingsTabDoubleClickNone                string
+	SettingsTabHover                          string
+	SettingsTabHoverOff                       string
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
@@ -622,11 +623,16 @@ type Messages struct {
 	HostCatalog      HostCatalogMessages
 	ExportHosts      string
 	ImportCatalog    string
-	ImportMenu       string
-	Connect          string
-	ColumnName       string
-	HostsEmpty       string
-	HostsEmptySub    string
+	// ImportCatalogExcel and ExportHostsExcel are the spreadsheet's entries
+	// beside the catalog's own: the catalog file is the whole backup, the sheet
+	// is the connection list to read and fill in.
+	ImportCatalogExcel string
+	ExportHostsExcel   string
+	ImportMenu         string
+	Connect            string
+	ColumnName         string
+	HostsEmpty         string
+	HostsEmptySub      string
 
 	// OpenSSH config import.
 	SSHConfigImport             string
@@ -663,6 +669,7 @@ type Messages struct {
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
+	FieldPasswordDropHint   string
 	FieldPasswordCopyHint   string
 	FieldAuthentication     string
 	AuthAutomatic           string
@@ -796,6 +803,26 @@ type Messages struct {
 	HostCatalogImportPasswordTitle       string
 	HostCatalogImportPasswordDescription string
 	HostCatalogImportUnlock              string
+
+	// The host spreadsheet: its columns, and what importing and exporting one
+	// says. The column names are the file's contract, so an import accepts them
+	// in every interface language.
+	HostCatalogExcel                      HostCatalogExcelMessages
+	HostCatalogExcelPickerTitle           string
+	HostCatalogExcelImportFailed          string
+	HostCatalogExcelExportFailedFmt       string
+	HostCatalogExcelNoHeader              string
+	HostCatalogExcelProblemFmt            string
+	HostCatalogExcelMoreProblemsFmt       string
+	HostCatalogExcelNoAddress             string
+	HostCatalogExcelBadProtocolFmt        string
+	HostCatalogExcelBadPortFmt            string
+	HostCatalogExcelBadRow                string
+	HostCatalogExcelSerialLine            string
+	HostCatalogExcelPasswordsFmt          string
+	HostCatalogExcelIncludePasswords      string
+	HostCatalogExcelPlaintextNote         string
+	HostCatalogExcelPasswordReadFailedFmt string
 
 	// Shown when the search box matches no saved host.
 	NoMatches    string

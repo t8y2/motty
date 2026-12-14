@@ -137,9 +137,6 @@ func (world *settingsWorld) paint() (*gfx.Canvas, []string) {
 // does when a person edits the number.
 func setAISteps(t *testing.T, state *State, steps int) {
 	t.Helper()
-	if !state.settings.advOpen[settingsAdvAssistant] {
-		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
-	}
 	state.Click(hitAISetStepsValue)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
@@ -391,9 +388,7 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	if len(state.ai.providers) != 1 || state.ai.providers[0].APIFormat != store.APIFormatResponses {
 		t.Fatalf("stored providers = %v", state.ai.providers)
 	}
-	if _, texts = world.paint(); !slices.ContainsFunc(texts, func(text string) bool {
-		return strings.HasPrefix(text, "OpenAI-compatible  ·  "+m.ProviderFormatResponses+"  ·  https://relay.example.com/v1")
-	}) {
+	if _, texts = world.paint(); !contains(texts, "OpenAI-compatible  ·  "+m.ProviderFormatResponses+"  ·  https://relay.example.com/v1  ·  key saved") {
 		t.Fatalf("the provider row does not name the protocol: %v", texts)
 	}
 
@@ -921,36 +916,6 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	}
 }
 
-func TestAIDefaultModelPickerSwitchesBetweenProviderSelections(t *testing.T) {
-	world := newSettingsWorld(t, newLister())
-	state := world.state
-	db := world.db(t)
-	for _, id := range []string{"alpha", "beta"} {
-		if err := db.SaveProvider(store.Provider{ID: id, Name: id, Kind: store.KindOpenAI, Enabled: true}); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.SaveModels(id, []store.Model{{Name: "chat", Enabled: true}}); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.SetProviderModel(id, "chat"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.SetPreferredProvider("alpha"); err != nil {
-		t.Fatal(err)
-	}
-	state.reloadAI()
-	world.paint()
-	if got := state.ai.cfg.defaultModelChoice; got != "alpha\x00chat" {
-		t.Fatalf("initial default = %q, want alpha's chat model", got)
-	}
-	state.aiSetGlobalDefaultModel("beta", "chat")
-	world.paint()
-	if got := state.ai.cfg.defaultModelChoice; got != "beta\x00chat" || !state.aiIsDefault("alpha", "chat") {
-		t.Fatalf("default = %q, provider selections = %v", got, state.ai.providerModels)
-	}
-}
-
 func TestAIModelsThatAreNotForChatCannotBeAddedByName(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
@@ -1078,7 +1043,6 @@ func TestAIStepsFieldAdjustsAndAcceptsTypedCounts(t *testing.T) {
 func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	m := state.messages.AISettings
 	for _, label := range []string{m.RiskHigh, "120", "8 MiB"} {
 		clickSettingsChoice(t, state, label)
@@ -1106,7 +1070,6 @@ func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 	if again.ai.settings != want {
 		t.Fatalf("a new window has %+v, want %+v", again.ai.settings, want)
 	}
-	again.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	canvas, _ := paintedSettings(again)
 	for _, id := range []gfx.ID{hitAISetRedact, hitAISetHistory} {
 		if hit, ok := hitByID(canvas, id); !ok || hit.Checked {
@@ -1357,7 +1320,6 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	world.addOpenAI(t, "Work", "", "k")
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	state.ai.settings.defaultProvider = "" // Keep the fallback provider's Use button focusable.
 	canvas, _ := world.paint()
 	// The page's Choices are named in the settings workspace page, not in the
@@ -1387,8 +1349,8 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	want := []gfx.ID{
 		hitAISetProviderEdit.At(0), hitAISetProviderUse.At(0), hitAISetProviderDelete.At(0), hitAISetProviderSwitch.At(0), hitAISetProviderAdd,
 		hitAISetFetchModels, hitAISetModelUse.At(1), hitAISetModelSwitch.At(1), hitAISetModelAdd,
-		choice(state.messages.AISettings.RiskLow), hitAISetHistory, hitAISetClearHistory,
-		hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"), hitAISetRedact,
+		choice(state.messages.AISettings.RiskLow), hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"),
+		hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
 	}
 	for _, id := range []gfx.ID{hitAISetProviderRow.At(0), hitAISetModelInput, hitAISetStepsValue} {
 		if !slices.Contains(order, id) {
@@ -1416,7 +1378,6 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	}
 
 	state.selectSettingsCategory(settingsMCP)
-	state.Click(hitAISetMCPEnabled)
 	canvas, _ = world.paint()
 	order = stops(canvas)
 	mcpObserve, ok := settingsChoiceIn(canvas, state.messages.AISettings.MCPModeObserve)
@@ -1455,7 +1416,7 @@ func TestSettingsPageScrollsToTheAssistantSection(t *testing.T) {
 	state.Paint(&canvas, size)
 	var visible bool
 	for _, text := range canvas.Texts() {
-		if text.Value == state.messages.AISettings.BehaviourTitle && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
+		if text.Value == state.messages.AISettings.Instructions && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
 			visible = true
 		}
 	}
@@ -2033,5 +1994,50 @@ func TestAIModelFilterAndSortLayout(t *testing.T) {
 				t.Errorf("[%v w=%.0f] sort right=%.1f leaves the workspace edge %.1f", language, winWidth, sortRight, workspace.X+workspace.Width)
 			}
 		}
+	}
+}
+
+// TestCustomInstructions verifies the local draft, save and clear flow and prompt boundaries.
+func TestCustomInstructions(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	canvas, _ := world.paint()
+	if hit, ok := hitByID(canvas, hitAIInstructions); !ok || !hit.Multiline {
+		t.Fatal("missing multiline instructions field")
+	}
+	const draft = "Use short replies.\n先确认主机。"
+	state.ai.cfg.instructions = draft
+	state.reloadAISettings()
+	if state.ai.settings.instructions != "" || state.ai.cfg.instructions != draft {
+		t.Fatal("reload published or discarded the draft")
+	}
+	state.Click(hitAISaveInstructions)
+	again := world.open(t)
+	if again.ai.cfg.instructions != draft || again.ai.settings.instructions != draft {
+		t.Fatal("instructions did not survive reopening")
+	}
+	system := agent.DefaultSystem("host", again.ai.settings.instructions)
+	if !strings.Contains(system, "Security:") || !strings.Contains(system, draft+"\n\nOpen sessions:\nhost") {
+		t.Fatal("expected preferences between the built-in rules and session data")
+	}
+	limit := strings.Repeat("中", agent.MaxInstructionRunes-1) + "a"
+	again.ai.cfg.instructions = limit
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || !strings.Contains(agent.DefaultSystem("", limit), limit) {
+		t.Fatal("expected 256 characters to be saved and sent")
+	}
+	tooLong := limit + "文"
+	again.ai.cfg.instructions = tooLong
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || again.ai.cfg.instructions != tooLong {
+		t.Fatal("oversized draft changed saved instructions or was truncated")
+	}
+	if agent.DefaultSystem("", tooLong) != agent.DefaultSystem("", "") {
+		t.Fatal("oversized instructions reached the system prompt")
+	}
+	again.ai.cfg.instructions = ""
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != "" || agent.DefaultSystem("", "  ") != agent.DefaultSystem("", "") {
+		t.Fatal("clearing instructions should restore the default prompt")
 	}
 }

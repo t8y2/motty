@@ -30,9 +30,6 @@ func TestSFTPPathSettingPreservesBreadcrumbsByDefaultAndSavesTheChoice(t *testin
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	if !state.settings.advOpen[settingsAdvFiles] {
-		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
-	}
 	// The path bar setting is in the shared settings group, below the initial viewport.
 	state.settings.jump = state.messages.Tools.FilesPathStyle
 	paint()
@@ -64,9 +61,6 @@ func TestSFTPPathSettingPreservesBreadcrumbsByDefaultAndSavesTheChoice(t *testin
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	if !state.settings.advOpen[settingsAdvFiles] {
-		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
-	}
 	state.settings.jump = state.messages.Tools.FilesPathStyle
 	paint()
 	clickSettingsChoice(t, state, state.settingsPathLabel(false))
@@ -154,9 +148,6 @@ func TestSFTPPathStyleSelectorSupportsKeyboardAndSearch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	if !state.settings.advOpen[settingsAdvFiles] {
-		state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
-	}
 	row := state.messages.Tools.FilesPathStyle
 	from := settingsChoiceHitInRow(t, state, row, state.settingsPathLabel(false))
 	to := settingsChoiceHitInRow(t, state, row, state.settingsPathLabel(true))
@@ -166,7 +157,7 @@ func TestSFTPPathStyleSelectorSupportsKeyboardAndSearch(t *testing.T) {
 	}
 	var rove gfx.Canvas
 	rove.BeginEventPass(result.Activate, gfx.ClickInfo{})
-	state.Paint(&rove, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&rove, gfx.Size{Width: 1400, Height: 900})
 	rove.EndEventPass()
 	if !state.sftpPathInput {
 		t.Fatal("the right arrow did not select the input field")
@@ -181,7 +172,7 @@ func TestSFTPPathStyleSelectorSupportsKeyboardAndSearch(t *testing.T) {
 	}
 	rove.Reset()
 	rove.BeginEventPass(result.Activate, gfx.ClickInfo{})
-	state.Paint(&rove, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&rove, gfx.Size{Width: 1400, Height: 900})
 	rove.EndEventPass()
 	if state.sftpPathInput {
 		t.Fatal("left arrow did not select breadcrumbs")

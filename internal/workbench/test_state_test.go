@@ -12,7 +12,17 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/linkwatch"
 	"motty/internal/localshell"
+	"motty/internal/vault"
 )
+
+// A shared vault's stamper keeps its window alive. Forget it when the test
+// that owns the profile ends, after all its windows and subtests have closed.
+func testProfileDir(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() { vault.Forget(filepath.Join(dir, "vault.json")) })
+	return dir
+}
 
 // newTestState is New for a test that may open the assistant's database: the
 // state is closed when the test ends, because Windows cannot delete an open file.
@@ -22,7 +32,7 @@ func newTestState(t testing.TB, options Options) *State {
 		// Left empty, it and an empty StatePath default to the user's own Motty
 		// folder: a test would open the real config.db and stamp it with this
 		// build's format.
-		options.KnownHostsPath = filepath.Join(t.TempDir(), "known_hosts")
+		options.KnownHostsPath = filepath.Join(testProfileDir(t), "known_hosts")
 	}
 	if options.PreferredLanguages == nil {
 		// The tests read English; the machine running them may not speak it.
@@ -95,6 +105,7 @@ func newTestState(t testing.TB, options Options) *State {
 		options.Invalidator = new(app.Invalidator)
 	}
 	state := New(options)
+	previousMenuState := menuLabelState
 	menuLabelState = state
 	// The shells a Windows computer offers are whatever is installed on it, and
 	// naming WSL distributions starts wsl.exe: a test sees one shell and no
@@ -113,6 +124,7 @@ func newTestState(t testing.TB, options Options) *State {
 	state.update.firstDelay, state.update.every = time.Hour, time.Hour
 	t.Cleanup(func() {
 		state.Close()
+		menuLabelState = previousMenuState
 		eventCanvasesMu.Lock()
 		delete(eventCanvases, state)
 		eventCanvasesMu.Unlock()

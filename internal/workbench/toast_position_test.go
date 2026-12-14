@@ -15,7 +15,6 @@ func TestTheNoticePositionSettingMovesTheNotices(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsLayout)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvLayout)))
 
 	state.fileNotices.show("Saved", "the change is in place", components.ToastInfo)
 	canvas, _ := paintAt(state, gfx.Size{Width: 900, Height: 700})

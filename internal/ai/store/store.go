@@ -895,17 +895,6 @@ func (s *Store) SetSetting(key, value string) error {
 	return wrapDB(err)
 }
 
-func (s *Store) SetSettings(settings map[string]string) error {
-	return s.tx(func(tx *sql.Tx) error {
-		for key, value := range settings {
-			if _, err := tx.Exec(setSettingSQL, key, value); err != nil {
-				return wrapDB(err)
-			}
-		}
-		return nil
-	})
-}
-
 // ---- conversations ----
 
 // Conversation is a chat thread.

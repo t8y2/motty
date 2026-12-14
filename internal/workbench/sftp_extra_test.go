@@ -422,7 +422,6 @@ func TestLocalDoubleClickSettingIsOptInAndSaved(t *testing.T) {
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
 	for _, action := range []string{localDoubleClickUpload, localDoubleClickSystem, ""} {
 		clickSettingsChoice(t, state, state.localDoubleClickLabel(action))
 		if got := newTestState(t, state.options).sftpLocalDoubleClick; got != action {
@@ -441,9 +440,8 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2200})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1600})
 	for _, id := range []gfx.ID{
 		hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
 		hitSettingsConfigureColumns, hitSettingsDownloadDirectory, hitSettingsDownloadAsk,

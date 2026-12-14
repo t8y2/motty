@@ -96,7 +96,6 @@ func TestWorkspacePanesSettingRowStepsAndSaves(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsLayout)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvLayout)))
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 8000})
 	if _, ok := hitByID(&canvas, hitSettingsWorkspacePanesValue); !ok {
@@ -119,7 +118,6 @@ func TestWorkspacePanesSettingCommitsTypedLimitOnEnter(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsLayout)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvLayout)))
 	driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 2400})
 	clickPaintedHit(t, driver, hitSettingsWorkspacePanesValue)
 	if err := driver.Type("4"); err != nil {

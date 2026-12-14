@@ -672,18 +672,12 @@ func (state *State) paintHelpIcon(canvas *gfx.Canvas, id gfx.ID, hint string, bo
 // switch for all of it and the way to its rules, where they are added, edited,
 // ordered and imported.
 func (state *State) paintHighlightSettings(page *settingsPage) {
-	page.group(state.messages.Tools.HighlightGroup, func() {
-		state.paintHighlightRows(page)
-	})
-}
-
-func (state *State) paintHighlightRows(page *settingsPage) {
 	m := state.messages.Tools
-	page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
-	if !state.highlighting.off {
+	page.group(m.HighlightGroup, func() {
+		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
 			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
-	}
+	})
 }
 
 // restoreHighlightRules rebuilds the list from a saved state. The saved rules
@@ -824,8 +818,14 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
+		// A chord a built-in action or an earlier snippet has is not given twice.
+		if chord, ok := entry.shortcut(); ok && validForSnippet(chord) && state.chordOwner(chord, len(state.snippets.list)) == "" {
+			clean.Shortcut = chord
+		}
 		state.snippets.list = append(state.snippets.list, clean)
 	}
+	// A shortcut kept by a build before it traveled with the snippet goes to the
+	// first snippet of that name that has none.
 	for _, entry := range saved.SnippetShortcuts {
 		chord, ok := keymap.Parse(gfx.Modifiers(entry.Modifiers), entry.Key)
 		if !ok {

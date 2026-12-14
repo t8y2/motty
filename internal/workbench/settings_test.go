@@ -372,7 +372,6 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	clickSettingsChoice(t, state, state.settingsReconnectLabel(reconnectForever))
 	state.selectSettingsCategory(settingsTerminal)
-	state.settings.advOpen[settingsAdvTerminal] = true
 	clickSettingsChoice(t, state, state.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoice(t, state, state.settingsOptionLabel(terminalOptionMeta))
 	for range 4 {
@@ -448,7 +447,6 @@ func TestSettingsChoicesAndWorkspaceSurviveRestart(t *testing.T) {
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionKeepAlive, first.settingsKeepAliveLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionReconnect, first.settingsReconnectLabel(reconnectThree))
 	first.selectSettingsCategory(settingsTerminal)
-	first.settings.advOpen[settingsAdvTerminal] = true
 	clickSettingsChoice(t, first, first.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoice(t, first, first.settingsOptionLabel(terminalOptionMeta))
 	first.Click(hitSettingsFontSizeUp)
@@ -510,7 +508,6 @@ func TestSettingsApplyScrollbackToExistingTerminalsAndReliabilityToNewConnection
 	if terminal.screen.ScrollbackLimit() != 1000 {
 		t.Fatalf("existing terminal scrollback max = %d", terminal.screen.ScrollbackLimit())
 	}
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	typeScrollback(t, state, "100000")
 	if terminal.screen.ScrollbackLimit() != 100000 || state.terminalScrollback != 100000 {
 		t.Fatalf("existing terminal scrollback max = %d, setting = %d", terminal.screen.ScrollbackLimit(), state.terminalScrollback)
@@ -559,14 +556,11 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		}
 	}
 	m := state.messages
-	state.settings.advOpen[settingsAdvTerminal] = true
 
 	rove(settingsTerminal, m.SettingsTerminalOption, state.settingsOptionLabel(terminalOptionText), state.settingsOptionLabel(terminalOptionMeta),
 		func() bool { return state.terminalOption == terminalOptionMeta })
 	rove(settingsTerminal, m.Tools.PaddingRow, m.Tools.PaddingNormal, m.Tools.PaddingRoomy,
 		func() bool { return state.terminalPad == padRoomy })
-	rove(settingsTerminal, m.Tools.CursorShapeRow, state.settingsCursorStyleLabel(cursorBlock), state.settingsCursorStyleLabel(cursorBar),
-		func() bool { return state.terminalCursorStyle == cursorBar })
 	rove(settingsTerminal, m.Tools.CursorThicknessRow, m.Tools.CursorNormal, m.Tools.CursorThick,
 		func() bool { return state.terminalCursorThickness == cursorThick })
 	rove(settingsTerminal, m.Tools.GutterRow, m.Tools.GutterOff, m.Tools.GutterNumbers,

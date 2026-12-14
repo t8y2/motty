@@ -53,6 +53,50 @@ func TestLaunchTextReadsWhatPeopleTypeAtACommandLine(t *testing.T) {
 	}
 }
 
+// A 4A gateway launches Xshell with the destination after -url and the name of
+// the server behind the gateway after -newtab. That name is the session's
+// label, not another destination.
+func TestLaunchTextReadsAnXshellTabName(t *testing.T) {
+	const url = "ssh://maxxd:[OTP]123456@##@10.0.0.9:ssh:22:accuser@203.0.113.5:22"
+	args := []string{"-url", url, "-newtab", "10.0.0.9"}
+	text, label, link, interactiveOnly := launchText(args)
+	if text != url || label != "10.0.0.9" || !link || interactiveOnly {
+		t.Fatalf("launchText(%q) = %q, %q, %v, %v", args, text, label, link, interactiveOnly)
+	}
+	parsed, err := parseConnection(text)
+	if err != nil {
+		t.Fatalf("the Xshell URL %q did not parse: %v", text, err)
+	}
+	if parsed.user != "maxxd" || parsed.host != "203.0.113.5" || parsed.port != 22 ||
+		parsed.password != "[OTP]123456@##@10.0.0.9:ssh:22:accuser" {
+		t.Fatalf("parsed %+v, want maxxd@203.0.113.5:22 with the 4A ticket", parsed)
+	}
+}
+
+func TestAnXshellTabNameNamesTheLinkSession(t *testing.T) {
+	state, world, _ := launchState(t)
+	state.Launch([]string{"-url", "ssh://bob:secret@gateway.example.com:2222", "-newtab", "Server-A"})
+	state.Wake()
+	if state.modal != modalOpenLink {
+		t.Fatalf("modal %d, want the link question", state.modal)
+	}
+	if description := state.launchDescription(); !strings.Contains(description, "Server-A") || strings.Contains(description, "secret") {
+		t.Fatalf("description %q does not name the tab without showing the password", description)
+	}
+	state.Click(hitLaunchConnect)
+	state.Wake()
+	if len(world.configs) != 1 {
+		t.Fatalf("dialed %d connections, want 1", len(world.configs))
+	}
+	config := world.configs[0]
+	if config.Host != "gateway.example.com" || config.Port != 2222 || config.User != "bob" {
+		t.Fatalf("dialed %+v, want bob@gateway.example.com:2222", config)
+	}
+	if len(state.sessions) != 1 || state.sessions[0].Title != "Server-A" {
+		t.Fatalf("sessions %d, want one titled %q", len(state.sessions), "Server-A")
+	}
+}
+
 func TestLaunchTextReadsTheInteractiveOnlyRequest(t *testing.T) {
 	for _, test := range []struct {
 		args []string
@@ -711,7 +755,6 @@ func TestRelaunchChoiceOpensAWindowWithoutChangingOtherLaunches(t *testing.T) {
 	options.Raise = func() { raised++ }
 	first := newTestState(t, options)
 	openGeneralSettings(first)
-	first.settings.advOpen[settingsAdvGeneral] = true
 	_, texts := paintedTexts(first)
 	if !contains(texts, first.messages.Tools.GeneralRelaunch) {
 		t.Fatal("the relaunch choice is missing from General settings")
@@ -751,7 +794,6 @@ func TestRelaunchChoiceOpensAWindowWithoutChangingOtherLaunches(t *testing.T) {
 		t.Fatal("the new-window choice did not survive a restart")
 	}
 	openGeneralSettings(second)
-	second.settings.advOpen[settingsAdvGeneral] = true
 	clickSettingsChoice(t, second, second.messages.Tools.GeneralRelaunchRaise)
 	second.Launch(nil)
 	second.Wake()
@@ -767,7 +809,6 @@ func TestRelaunchUsesChoiceChangedInAnotherWindow(t *testing.T) {
 	// The first window only shows the row; the launch happens in the second.
 	pair.first.options.NewWindow = func() error { return nil }
 	openGeneralSettings(pair.first)
-	pair.first.settings.advOpen[settingsAdvGeneral] = true
 	clickSettingsChoice(t, pair.first, pair.first.messages.Tools.GeneralRelaunchNewWindow)
 	pair.second.Launch(nil)
 	pair.second.Wake()

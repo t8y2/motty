@@ -592,6 +592,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsInputClick:
 		state.terminalInputClickOff = !state.terminalInputClickOff
 		state.save()
+	case id == hitSettingsWordWrap:
+		state.toggleTerminalWordWrap()
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()

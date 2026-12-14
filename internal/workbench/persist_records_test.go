@@ -68,6 +68,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"desktop_fullscreen_bar_y":         true,
 
 		"tab_double_click":        true,
+		"tab_hover_delay_ms":      true,
 		"tab_numbers":             true,
 		"vertical_tabs_grouping":  true,
 		"vertical_tabs_width":     true,
@@ -593,7 +594,7 @@ func TestChangedSavedFieldsRecognizesOneFieldChanges(t *testing.T) {
 
 func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	state := newTestState(t, options)
 	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")

@@ -502,7 +502,9 @@ func TestInjectionFailsFastOnFishParseError(t *testing.T) {
 
 // A directoryOnly pty hook must never be typed into a Windows host (even if its
 // bastion banner hid the Windows OS name), a Windows PowerShell/cmd prompt, or
-// an interactive bastion asset menu such as [usmshell]$.
+// anything but a POSIX shell's own prompt: an appliance that names a standard
+// SSH implementation opens on a menu, and no command session reached the host
+// to prove otherwise (issues #3020, #2820).
 func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -514,6 +516,11 @@ func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 		{name: "PowerShell prompt", screenText: "Windows PowerShell\r\nPS C:\\Users\\admin> ", wantKind: shellkind.PowerShell},
 		{name: "cmd prompt", screenText: "Microsoft Windows [Version 10.0.22631]\r\nC:\\Users\\admin>", wantKind: shellkind.Cmd},
 		{name: "Sangfor usmshell menu", screenText: "Bastion CLI\r\n[usmshell]$ "},
+		{name: "JumpServer asset menu", screenText: "Assets\r\nOpt> "},
+		{name: "asset table row under the cursor", screenText: "UsmShell\r\nNUM  NAME   IP:PORT\r\n  1   web-01   10.0.0.1:22   ssh   root   prod"},
+		{name: "menu help text under the cursor", screenText: "\"  Quit: Use \":q<Enter>\".\r\n\"  Sorting: Use \"ctrl+s\" to change sorting mode between IP and NAME, and \"s\" to reverse the list."},
+		{name: "prompt typed into", screenText: "[root@uos ~]# ls"},
+		{name: "command output under the cursor", screenText: "[root@uos ~]# cat /etc/os-release\r\nNAME=\"UOS Server 20\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			screen := term.New(80, 24, 0)
@@ -546,6 +553,43 @@ func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 			}
 			if shell.kind != tc.wantKind {
 				t.Fatalf("shell kind=%v, want %v", shell.kind, tc.wantKind)
+			}
+		})
+	}
+}
+
+// The other way round: the same blind hook still reaches a POSIX login shell
+// at its prompt, which is what a bastion that permits only the interactive
+// shell leaves on the pty (#2752, #2844). A fail-closed check that kept every
+// screen would fix the menus by dropping this.
+func TestDirectoryOnlyPtyFallbackTypesIntoPOSIXPrompts(t *testing.T) {
+	for _, prompt := range []string{
+		"$ ", "# ", "bash-5.1$ ", "sh-4.4# ", "uos-server% ",
+		"user@host:~$ ", "root@uos:~# ", "user@host:/var/log$ ",
+		"[root@uos ~]# ", "[user@host ~]$ ", "user@host ~ $ ", "~/project $ ", "/var/log # ",
+		"[中文用户@主机 ~]$ ",
+	} {
+		t.Run(prompt, func(t *testing.T) {
+			screen := term.New(80, 24, 0)
+			screen.Write([]byte("Welcome to UOS Server 20\r\n" + prompt))
+			t0 := &terminal{screen: screen, folderToken: "dir-token", integrated: true}
+			shell := &setKindShell{fakeShell: &fakeShell{}}
+			t0.shell = shell
+			session := &Session{term: t0, host: Host{System: sshconn.SystemLinux}}
+			state := &State{}
+			line := sshconn.PtyDirectoryIntegration("dir-token", "")
+			t0.injection = terminalInjection{
+				phase: injectionWaiting, probed: true,
+				probe: shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true},
+			}
+			t0.injection.queue([]byte("help\r"))
+
+			state.beginInjection(session)
+			if t0.injection.phase != injectionSuppressing {
+				t.Fatalf("phase=%v, want the hook typed into prompt %q", t0.injection.phase, prompt)
+			}
+			if got := string(shell.input); got != line {
+				t.Fatalf("shell received %d bytes, want only the %d-byte hook", len(got), len(line))
 			}
 		})
 	}
@@ -723,5 +767,182 @@ func TestWorkbenchOsmSSHBastionInstallsPtyHookAndFollowsDirectory(t *testing.T) 
 	}
 	if screen := session.term.screen.Text(); strings.Contains(screen, "_motty_hist_on") {
 		t.Fatalf("injected hook echo leaked to screen:\n%s", screen)
+	}
+}
+
+// shellAwaitsAnswer is the classification the injection trigger relies on. A
+// shell command prompt and an unanswered question both leave text after the
+// cursor, but only the question must keep the activation line away.
+func TestShellAwaitsAnswerClassifiesPrompts(t *testing.T) {
+	for _, test := range []struct {
+		row  string
+		want bool
+	}{
+		{"[Oh My Zsh] Would you like to check for updates? [Y/n]: ", true}, // issue #3067
+		{"Do you want to continue? ", true},
+		{"[sudo] password for me: ", true},
+		{"Continue? [y/N] ", true},
+		{"Enter the value: ", true},
+		{">>> ", true}, // python REPL
+		{"user@host:~$ ", false},
+		{"root@host:/etc# ", false},
+		{"simzsh$ ", false},
+		{"% ", false},
+		{"❯ ", false},
+		// A directory named after a secret word is still an ordinary prompt:
+		// the classifier must not treat "secret"/"token" in a path as a question.
+		{"user@host:~/secret-project$ ", false},
+		{"user@host:~/tokens$ ", false},
+		{"", false},
+		{"   ", false},
+	} {
+		if got := shellAwaitsAnswer(test.row); got != test.want {
+			t.Errorf("shellAwaitsAnswer(%q) = %v, want %v", test.row, got, test.want)
+		}
+	}
+}
+
+// A startup file that blocks on a prompt (oh-my-zsh's update check asks
+// "[Oh My Zsh] Would you like to check for updates? [Y/n]: " before the shell is
+// interactive) must not receive the activation line: the shell would read it as
+// the answer and the question — which the user has to answer — would be erased.
+// The injection fails open and leaves the shell to the user (issue #3067).
+func TestInjectionLeavesAStartupQuestionToTheUser(t *testing.T) {
+	const token = "omz-token"
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("[Oh My Zsh] Would you like to check for updates? [Y/n]: "))
+	t0 := &terminal{screen: screen, folderToken: token, integrated: true}
+	shell := &fakeShell{}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:      injectionWaiting,
+		probed:     true,
+		probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-omz-token; ready\n"},
+		outputSeen: true,
+		lastOutput: 0,
+	}
+
+	state.advanceInjection(session, 5*time.Second)
+
+	if len(shell.input) != 0 {
+		t.Fatalf("the activation line was typed into the update prompt: %q", shell.input)
+	}
+	if t0.injection.phase != injectionFailed || t0.integrated {
+		t.Fatalf("phase = %v integrated = %v, want the injection failed open so the user keeps the prompt", t0.injection.phase, t0.integrated)
+	}
+}
+
+// Before the shell draws its prompt its cursor line is empty (the last output
+// ended in a newline). The activation line typed then would sit in the pty as
+// typeahead for a startup read to consume, so the injection waits for the
+// prompt instead of writing, and gives up (fail open) if none comes in time.
+func TestInjectionWaitsForAShellPromptThatHasNotBeenDrawn(t *testing.T) {
+	const token = "wait-token"
+	screen := term.New(80, 24, 0) // nothing drawn yet
+	t0 := &terminal{screen: screen, folderToken: token, integrated: true}
+	shell := &fakeShell{}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:      injectionWaiting,
+		probed:     true,
+		probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-wait-token; ready\n"},
+		outputSeen: true,
+		lastOutput: 0,
+	}
+
+	state.advanceInjection(session, 5*time.Second)
+	if len(shell.input) != 0 {
+		t.Fatalf("the activation line was typed before the shell drew a prompt: %q", shell.input)
+	}
+	if t0.injection.phase != injectionWaiting {
+		t.Fatalf("phase = %v, want the injection still waiting for the prompt", t0.injection.phase)
+	}
+	if t0.injection.promptWaitAt != 5*time.Second {
+		t.Fatalf("promptWaitAt = %v, want the wait to start at 5s", t0.injection.promptWaitAt)
+	}
+
+	state.advanceInjection(session, 5*time.Second+injectionTimeout+time.Second)
+	if len(shell.input) != 0 {
+		t.Fatalf("the activation line was typed while waiting for a prompt that never came: %q", shell.input)
+	}
+	if t0.injection.phase != injectionFailed || t0.integrated {
+		t.Fatalf("phase = %v integrated = %v, want the injection failed open", t0.injection.phase, t0.integrated)
+	}
+}
+
+// A shell that has drawn an ordinary prompt (no question) still gets the
+// activation line, so the guard against startup questions does not turn off
+// integration for the common case. A fancy prompt that ends in a symbol must
+// keep integrating too.
+func TestInjectionTypesOnceTheShellDrewAnOrdinaryPrompt(t *testing.T) {
+	for _, prompt := range []string{"user@host:~$ ", "❯ "} {
+		const token = "ok-token"
+		line := " : motty-ok-token; ready\n"
+		screen := term.New(80, 24, 0)
+		screen.Write([]byte(prompt))
+		t0 := &terminal{screen: screen, folderToken: token, integrated: true}
+		shell := &fakeShell{}
+		t0.shell = shell
+		session := &Session{term: t0}
+		state := &State{}
+		t0.injection = terminalInjection{
+			phase:      injectionWaiting,
+			probed:     true,
+			probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: line},
+			outputSeen: true,
+			lastOutput: 0,
+		}
+
+		state.advanceInjection(session, 5*time.Second)
+
+		if t0.injection.phase != injectionSuppressing {
+			t.Fatalf("prompt %q: phase = %v, want the activation line typed", prompt, t0.injection.phase)
+		}
+		if got := string(shell.input); got != line {
+			t.Fatalf("prompt %q: shell received %q, want the activation line", prompt, got)
+		}
+	}
+}
+
+// Waiting for a prompt must not cost a shell that is merely slow: once a slow
+// startup finally draws an ordinary prompt, the activation line is typed and
+// integration proceeds (the wait is not a failure on its own).
+func TestInjectionTypesAfterASlowStartupDrawsItsPrompt(t *testing.T) {
+	const token = "slow-token"
+	line := " : motty-slow-token; ready\n"
+	screen := term.New(80, 24, 0) // still starting up: no prompt drawn
+	t0 := &terminal{screen: screen, folderToken: token, integrated: true}
+	shell := &fakeShell{}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:      injectionWaiting,
+		probed:     true,
+		probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: line},
+		outputSeen: true,
+		lastOutput: 0,
+	}
+
+	state.advanceInjection(session, 5*time.Second)
+	if len(shell.input) != 0 {
+		t.Fatalf("typed before the prompt was drawn: %q", shell.input)
+	}
+
+	// The slow startup ends and draws an ordinary prompt.
+	screen.Write([]byte("user@host:~$ "))
+	t0.injection.lastOutput = 5 * time.Second
+	t0.injection.outputSeen = true
+	state.advanceInjection(session, 5*time.Second+injectionQuiet+time.Millisecond)
+
+	if t0.injection.phase != injectionSuppressing {
+		t.Fatalf("phase = %v, want the activation line typed once the prompt appeared", t0.injection.phase)
+	}
+	if got := string(shell.input); got != line {
+		t.Fatalf("shell received %q, want the activation line", got)
 	}
 }

@@ -192,7 +192,7 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	mode = mcpModeFromSetting(read("ai.mcp.mode"))
 	stdio = mcpModeFromSetting(read(agentModeSetting))
 	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
-	fixedPort, err = parseMCPFixedPort(read(aiMCPFixedPortSetting))
+	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
 	if err != nil {
 		return false, mode, "", 0, 0, stdio, err
 	}

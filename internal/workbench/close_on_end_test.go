@@ -22,6 +22,17 @@ func TestCloseOnEndPolicyReadsItsSavedChoices(t *testing.T) {
 	}
 }
 
+func TestRestoreConnectionDefaultsClosesCleanExits(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.closeOnEnd = closeOnEndAlways
+	state.save()
+	state.restoreSettingsDefaults(settingsConnection)
+	if state.closeOnEnd != closeOnEndClean || newTestState(t, options).closeOnEnd != closeOnEndClean {
+		t.Fatal("restoring Connection defaults did not restore clean-exit handling across restart")
+	}
+}
+
 // The default closes a session that exits on its own: a clean "exit" takes its
 // pane with it, so the tab goes when it is the last pane.
 func TestAnEndedSessionClosesItsTabByDefault(t *testing.T) {

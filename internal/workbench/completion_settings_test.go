@@ -107,7 +107,6 @@ func TestCompletionControlsAndKeysHaveSeparateSettingsHomes(t *testing.T) {
 				}
 			}
 			state.selectSettingsCategory(settingsShortcuts)
-			state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvShortcuts)))
 			canvas.Reset()
 			// The page draws the rows in view only, and the completion keys come
 			// last, after every configurable shortcut: the window holds them all.
@@ -260,7 +259,7 @@ func canvasHasText(canvas *gfx.Canvas, value string) bool {
 }
 
 func TestNewRemovesLegacyDownloadedCatalog(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	legacy := filepath.Join(dir, "completion", "catalog.bin")
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)

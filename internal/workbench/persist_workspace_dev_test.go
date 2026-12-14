@@ -520,7 +520,7 @@ func TestExistingReleaseWritePreservesDevelopmentAndUnknownLocalValues(t *testin
 }
 
 func TestReleaseWorkspaceSaveAfterDevelopmentLaunchKeepsTheDevelopmentWorkspace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.db")
+	path := filepath.Join(testProfileDir(t), "config.db")
 	saveReleaseState(t, path, releaseWorkspaceFixture())
 	saveDevelopmentWorkspace(t, path, `{
 		"workspace":"terminal",
@@ -646,7 +646,7 @@ func TestDevelopmentWorkspaceOnlySaveKeepsSharedRecordsAndDoesNotScheduleSync(t 
 }
 
 func TestDevelopmentWorkspaceDoesNotBypassTooNewProtection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.db")
+	path := filepath.Join(testProfileDir(t), "config.db")
 	store, err := configstore.Open(path, configFormat+1)
 	if err != nil {
 		t.Fatal(err)

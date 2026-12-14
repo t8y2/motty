@@ -24,7 +24,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "d3d11_low_memory_uploads", "tray_icon_off", "close_action",
+			"language", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action",
 			"keep_windows_on_exit", "relaunch_action", "close_window_confirm",
 		},
 	}
@@ -32,7 +32,7 @@ var (
 		fields: []string{
 			"terminal_only", "tab_orientation", "horizontal_tab_width", "horizontal_tab_width_mode",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping", "tab_title_mode", "terminal_tab_title",
-			"tab_double_click", "tab_numbers", "number_duplicate_tabs", "workspace_max_panes",
+			"tab_double_click", "tab_hover_delay_ms", "tab_numbers", "number_duplicate_tabs", "workspace_max_panes",
 			"background_output_alerts", "toast_position",
 			"hidden_nav", "nav_order", "hide_app_navigation", "rdp_floating_hosts",
 			"terminal_toolbar_position", "terminal_toolbar_size",
@@ -55,6 +55,7 @@ var (
 	terminalDefaults = settingsDefaults{fields: []string{
 		"terminal_transparency", "terminal_blur", "terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
+		"terminal_word_wrap_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
 		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
@@ -186,6 +187,5 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 		state.applySFTPSettings()
 		state.invalidateSFTPWindows()
 	}
-	state.markSettingsModifiedDirty()
 	state.save()
 }

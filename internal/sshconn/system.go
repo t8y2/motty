@@ -107,7 +107,7 @@ func standardImplementation(banner string) bool {
 // RouterOS and Ruijie RGOS. Each one serves its vendor's command line, never
 // a shell. A device that names a general server (Junos and Arista serve
 // OpenSSH) or hides its name is only known by the host's own setting.
-var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
+var deviceSoftware = [...]string{"cisco", "huawei", "h3c", "comware", "vrp", "rosssh", "rgos"}
 
 // DeviceSoftware returns the software token a server's identification string
 // names: the part after "SSH-2.0-" up to the first "-", "_" or space. It is

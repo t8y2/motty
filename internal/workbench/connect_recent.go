@@ -100,7 +100,7 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 			return
 		}
 		search := strings.ToLower(item.label + " " + item.detail)
-		if !matchesSearchWords(search, keywords) {
+		if !matchesConnectWords(search, item.label, keywords) {
 			return
 		}
 		group := ""

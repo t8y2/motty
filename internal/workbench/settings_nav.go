@@ -160,12 +160,12 @@ func (state *State) settingsCategoryName(category settingsCategory) string {
 func (state *State) openSettingsCategory(category settingsCategory) {
 	state.openSettings()
 	state.clearSettingsSearch()
-	state.settings.onlyModified = false
 	state.selectSettingsCategory(category)
 	state.settingsScroll = 0
 }
 
 func (state *State) selectSettingsCategory(category settingsCategory) bool {
+	state.settings.onlyModified = false
 	if category == settingsSecurity && state.settingsCategory != category && state.appProtection != nil {
 		state.appProtection.supportChecked = false
 	}
@@ -178,8 +178,6 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category == settingsFiles {
 		state.refreshEditors()
 	}
-	state.settings.hostTagsDrawerOpen = false
-	state.settings.syncScopeDrawerOpen = false
 	if state.settingsCategory == category {
 		return false
 	}
@@ -195,7 +193,7 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	return true
 }
 
-// nav declares the category list: the page's title, the modified-items pill,
+// nav declares the category list: the page's title,
 // the search box and one entry per category grouped under four lightweight
 // section headings.
 func (page *settingsPage) nav(width float32) {

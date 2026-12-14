@@ -65,7 +65,7 @@ func TestCLILoginIsExplicitLocalSensitiveAndCancelable(t *testing.T) {
 	if !strings.Contains(s.ai.login.term.screen.Text(), "PRIVATE_AUTH_URL") {
 		t.Fatal("login output not displayed")
 	}
-	if strings.Contains(s.aiContext(), "PRIVATE_AUTH_URL") || strings.Contains(s.aiSessionSummary(), "Auth") {
+	if strings.Contains(s.aiContext(), "PRIVATE_AUTH_URL") || strings.Contains(s.aiSessionSummary(s.aiTarget()), "Auth") {
 		t.Fatal("auth output leaked to AI")
 	}
 	input := s.TerminalInput(app.TextInputContext{ID: hitAICLILoginTerminal, Terminal: true})

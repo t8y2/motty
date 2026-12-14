@@ -31,8 +31,8 @@ type snippet struct {
 	// choice does; Run then decides only the last line. Without it the lines go
 	// as one paste.
 	Lines bool
-	// Shortcut sends the snippet from the terminal; the zero chord is none. It is
-	// kept on this device only: the modifier that is free differs by platform.
+	// Shortcut sends the snippet from the terminal; the zero chord is none. It
+	// travels with the snippet, its primary modifier read per platform.
 	Shortcut keymap.Chord
 	// Icon is the glyph the page lists the snippet with; the zero value is the
 	// automatic command glyph every snippet had before icons could be chosen.

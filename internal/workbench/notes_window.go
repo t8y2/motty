@@ -74,12 +74,7 @@ func (d *fileDocument) syncNoteWindow() bool {
 	source, title := n.body.String(), n.title.String()
 	changed := v.missing != missing || v.source != source || v.title != title
 	if missing && !v.missing || v.source != source {
-		if n.imageCancel != nil {
-			n.imageCancel()
-			n.imageCancel = nil
-		}
-		n.imageToken++
-		n.images, n.imageSource = nil, ""
+		n.clearNoteImages()
 		n.view.clearPreviewSelection()
 		n.error = ""
 	}
