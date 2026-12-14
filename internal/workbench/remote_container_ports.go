@@ -23,8 +23,8 @@ func remoteHostNetwork(networks string) bool {
 
 // remoteContainerPortsTip is the tip of a container's ports cell: every
 // published port on its own line, which the cell's few pills cannot all show;
-// or that the container is on the host network; or that it publishes nothing,
-// with its whole ID. The networks it is on follow.
+// or that the container is on the host network; or that it publishes nothing.
+// The networks it is on follow.
 func (state *State) remoteContainerPortsTip(record *remoteRow) string {
 	m := state.messages.Tools
 	var lines []string
@@ -42,9 +42,6 @@ func (state *State) remoteContainerPortsTip(record *remoteRow) string {
 	}
 	if networks := strings.TrimSpace(record.networks); networks != "" {
 		lines = append(lines, fmt.Sprintf(m.RemoteContainerNetworksFmt, strings.ReplaceAll(networks, ",", ", ")))
-	}
-	if record.containerID != "" {
-		lines = append(lines, "ID: "+record.containerID)
 	}
 	return strings.Join(lines, "\n")
 }

@@ -234,6 +234,28 @@ func TestContainersReadTheNetworksEachContainerIsOn(t *testing.T) {
 	}
 }
 
+// Podman lists a container's networks comma-separated as docker does, and its
+// labels as a JSON map: both read the same.
+func TestContainersReadPodmansNetworks(t *testing.T) {
+	runner := &stubRunner{handler: func(command string) ([]byte, error) {
+		return []byte(strings.Join([]string{
+			`5e1c9a7b3d04|shop-db|docker.io/library/postgres:16|running|Up 3 hours|0.0.0.0:5432->5432/tcp, 127.0.0.1:9187->9187/tcp|shop_default,backend|{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}`,
+			`8b2d4f6a1c05|cache|docker.io/library/redis:7|running|Up 3 hours||podman|{}`,
+		}, "\n")), nil
+	}}
+	containers, err := Containers(context.Background(), runner)
+	if err != nil || len(containers) != 2 {
+		t.Fatalf("containers=%+v err=%v", containers, err)
+	}
+	if got := containers[0]; got.Networks != "shop_default,backend" || got.Ports != "0.0.0.0:5432->5432/tcp, 127.0.0.1:9187->9187/tcp" ||
+		got.ComposeProject != "shop" || got.ComposeService != "db" {
+		t.Fatalf("podman container on two networks: %+v", got)
+	}
+	if got := containers[1]; got.Networks != "podman" || got.Ports != "" {
+		t.Fatalf("podman container on the default network: %+v", got)
+	}
+}
+
 // An engine whose ps template has no networks lists the containers without
 // them rather than failing.
 func TestContainersWithoutANetworksFieldStillList(t *testing.T) {

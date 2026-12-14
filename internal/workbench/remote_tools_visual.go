@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -283,29 +282,9 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 	style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
 
 	// Pre-parse all parts so we know the total count before painting anything.
-	var parts []string
-	rest := ports
-	for rest != "" {
-		var part string
-		if idx := strings.IndexByte(rest, ','); idx >= 0 {
-			part, rest = strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:])
-		} else {
-			part, rest = strings.TrimSpace(rest), ""
-		}
-		if part == "" {
-			continue
-		}
-		part = strings.TrimPrefix(part, "0.0.0.0:")
-		part = strings.TrimPrefix(part, "[::]:")
-		part = strings.TrimPrefix(part, ":::")
-		part = strings.TrimPrefix(part, "127.0.0.1:")
-		// Docker lists a port published on every address once for IPv4 and
-		// once for IPv6: one pill stands for both.
-		if slices.Contains(parts, part) {
-			continue
-		}
-		parts = append(parts, part)
-	}
+	// A port published on every address is one pill for IPv4 and IPv6; one
+	// bound to a single address, such as 127.0.0.1 alone, keeps its address.
+	parts := remoteContainerPortList(ports)
 
 	// First pass: try to fit badges without reserving space for "+N".
 	// This lets rows where all ports fit display them all without truncation.
