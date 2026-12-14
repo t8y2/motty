@@ -298,3 +298,83 @@ func findGitMSYS2SSHAgent(t *testing.T) string {
 	}
 	return ""
 }
+
+// PuTTY Pageant publishes its agent on \\.\pipe\pageant.<user>.<hash>, a name
+// Pageant derives from the user name and an obscured "Pageant". The computed
+// name must have that shape and stay stable across calls.
+func TestPageantPipeNameShape(t *testing.T) {
+	name := pageantPipeName()
+	if !strings.HasPrefix(name, pageantPipePrefix) {
+		t.Fatalf("pageant pipe name %q lacks the %q prefix", name, pageantPipePrefix)
+	}
+	rest := strings.TrimPrefix(name, pageantPipePrefix)
+	dot := strings.LastIndexByte(rest, '.')
+	if dot <= 0 {
+		t.Fatalf("pageant pipe name %q has no user/hash split", name)
+	}
+	suffix := rest[dot+1:]
+	if len(suffix) != 64 {
+		t.Fatalf("pageant hash %q is %d hex digits, want 64", suffix, len(suffix))
+	}
+	for _, c := range suffix {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			t.Fatalf("pageant hash %q is not lower-case hex", suffix)
+		}
+	}
+	if again := pageantPipeName(); again != name {
+		t.Fatalf("pageant pipe name is not stable: %q then %q", name, again)
+	}
+}
+
+// A Pageant listening on its own pipe is found as the system agent and signs
+// through the connection, which is the login path a Windows user running PuTTY
+// instead of the OpenSSH agent service relies on.
+func TestPageantPipeIsDiscoveredAndSigns(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: private, Comment: "pageant-key"}); err != nil {
+		t.Fatal(err)
+	}
+	address := pageantPipeName()
+	listener, err := winio.ListenPipe(address, nil)
+	if err != nil {
+		t.Skipf("cannot create a pipe at %s (a real Pageant may own it): %v", address, err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				_ = agent.ServeAgent(keyring, connection)
+			}()
+		}
+	}()
+
+	if got := pageantAgentAddress(); got != address {
+		t.Fatalf("pageantAgentAddress = %q, want %q", got, address)
+	}
+	link, err := dialAgent(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	signers, err := agent.NewClient(link).Signers()
+	if err != nil || len(signers) != 1 {
+		t.Fatalf("Signers = %v, %v", signers, err)
+	}
+	data := []byte("probe")
+	signature, err := signers[0].Sign(rand.Reader, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signers[0].PublicKey().Verify(data, signature); err != nil {
+		t.Fatalf("signature from the Pageant pipe did not verify: %v", err)
+	}
+}
