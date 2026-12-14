@@ -62,10 +62,64 @@ func TestInputMoveAcrossSoftWrap(t *testing.T) {
 	}
 }
 
+func TestInputMoveAcrossPastedNewlinesAndSoftWrap(t *testing.T) {
+	screen := promptTerminal(12, "\x1b[?2004h")
+	screen.BeginMultilineInput()
+	screen.Write([]byte("curl url \\\r\n  -H 'long header'\r\n  -b 你好"))
+
+	for _, tc := range []struct {
+		position Position
+		want     int
+	}{
+		{Position{Row: 0, Column: 7}, -32},
+		{Position{Row: 0, Column: 11}, -28},
+		{Position{Row: 1, Column: 2}, -24},
+		{Position{Row: 2, Column: 3}, -11},
+		{Position{Row: 3, Column: 6}, -2},
+	} {
+		if got, ok := screen.InputMove(tc.position); !ok || got != tc.want {
+			t.Errorf("click %+v: got %d, %v; want %d, true", tc.position, got, ok, tc.want)
+		}
+	}
+
+	screen.Write([]byte("\x1b[1;8H")) // The shell moved the cursor back to the URL.
+	if got, ok := screen.InputMove(Position{Row: 3, Column: 5}); !ok || got != 30 {
+		t.Errorf("move forward across newlines: got %d, %v; want 30, true", got, ok)
+	}
+	if _, ok := screen.InputMove(Position{Row: 4, Column: 0}); ok {
+		t.Error("moved below the editable input")
+	}
+	screen.Write([]byte("\x1b[?2004l\x1b[?2004h"))
+	if _, ok := screen.InputMove(Position{Row: 3, Column: 5}); ok {
+		t.Error("reused the old edit buffer after the shell left bracketed paste mode")
+	}
+}
+
+func TestInputMoveIgnoresRightPromptAcrossPastedNewline(t *testing.T) {
+	screen := promptTerminal(24, "\x1b[16CRIGHT\x1b[21D\x1b[?2004h")
+	screen.BeginMultilineInput()
+	screen.Write([]byte("echo \\\r\n  arg"))
+	if got, ok := screen.InputMove(Position{Row: 0, Column: 6}); !ok || got != -8 {
+		t.Errorf("move across right prompt row: got %d, %v; want -8, true", got, ok)
+	}
+	if got, ok := screen.InputMove(Position{Row: 0, Column: 14}); !ok || got != -6 {
+		t.Errorf("click past the end of the first row: got %d, %v; want -6, true", got, ok)
+	}
+}
+
+func TestInputMoveSkipsPaddingBeforeWideCharacterWrap(t *testing.T) {
+	screen := promptTerminal(7, "\x1b[?2004h")
+	screen.BeginMultilineInput()
+	screen.Write([]byte("abcd你z\r\nnext"))
+	if got, ok := screen.InputMove(Position{Row: 0, Column: 2}); !ok || got != -11 {
+		t.Errorf("move across wide character wrap: got %d, %v; want -11, true", got, ok)
+	}
+}
+
 func TestInputMoveRefusesWhatItCannotPlace(t *testing.T) {
 	click := Position{Row: 0, Column: 4}
 	// A line that ends with a hard newline is not one editable line.
-	term := promptTerminal(40, "echo \\\r\n> more")
+	term := promptTerminal(40, "\x1b[?2004hecho \\\r\n> more")
 	if _, ok := term.InputMove(click); ok {
 		t.Error("moved across a hard line break")
 	}
