@@ -1,9 +1,55 @@
 package mosh
 
 import (
+	"net"
 	"testing"
 	"time"
 )
+
+type resizeTestConn struct{ net.PacketConn }
+
+func (resizeTestConn) SetReadDeadline(time.Time) error { return nil }
+
+// A resize action already encoded into an in-flight state is part of that
+// state's action count. Replacing it with a later size makes the server's ACK
+// of the old state look like it acknowledged the new size too.
+func TestClientResizeAfterPreparedStateAppendsANewAction(t *testing.T) {
+	ocb, err := NewOCB(make([]byte, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{
+		conn:             resizeTestConn{},
+		transport:        NewTransport(ocb, false, newByteState()),
+		sentActionCounts: make(map[uint64]int),
+		actions:          []UserInstruction{{Width: 40, Height: 24}},
+	}
+	client.fillPending(time.Now())
+
+	client.Resize(80, 24)
+
+	if len(client.actions) != 2 {
+		t.Fatalf("actions = %+v, want the prepared resize and a new full-width action", client.actions)
+	}
+	if got := client.actions[1]; got.Width != 80 || got.Height != 24 {
+		t.Fatalf("new resize = %+v, want 80x24", got)
+	}
+}
+
+// Before a state carries the resize, successive sizes still coalesce so a
+// pointer drag does not queue every intermediate frame.
+func TestClientResizeBeforePreparedStateUpdatesInPlace(t *testing.T) {
+	client := &Client{
+		conn:    resizeTestConn{},
+		actions: []UserInstruction{{Width: 40, Height: 24}},
+	}
+	client.Resize(60, 24)
+	client.Resize(80, 24)
+
+	if len(client.actions) != 1 || client.actions[0].Width != 80 || client.actions[0].Height != 24 {
+		t.Fatalf("actions = %+v, want one coalesced 80x24 resize", client.actions)
+	}
+}
 
 // A long session must not keep every keystroke it ever sent once the server has
 // acknowledged it, and the indices that point into the action log must follow
@@ -17,6 +63,7 @@ func TestClientCompactsAcknowledgedActions(t *testing.T) {
 	client := &Client{
 		actions:          actions,
 		ackedActions:     400,
+		encodedActions:   600,
 		pendingInputs:    []pendingInput{{id: 9, actionEnd: 600}},
 		sentActionCounts: map[uint64]int{3: 600},
 	}
@@ -24,6 +71,9 @@ func TestClientCompactsAcknowledgedActions(t *testing.T) {
 
 	if len(client.actions) != 200 || client.ackedActions != 0 {
 		t.Fatalf("actions=%d acked=%d, want 200 and 0", len(client.actions), client.ackedActions)
+	}
+	if client.encodedActions != 200 {
+		t.Fatalf("encoded actions = %d, want 200", client.encodedActions)
 	}
 	if len(client.pendingInputs) != 1 || client.pendingInputs[0].actionEnd != 200 {
 		t.Fatalf("pending input end = %v, want 200", client.pendingInputs)
