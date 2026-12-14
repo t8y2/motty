@@ -163,16 +163,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
-	if !managed {
-		hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
-		tabReady, allReady := state.broadcastAvailable()
-		enabled := tabReady || allReady
-		if state.broadcasting(session.ID) {
-			hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
-			enabled = true
-		}
-		tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
+	// The broadcast entry follows the toolbar settings in every tab, as the
+	// other entries do (#2921): a workspace's rail shows it where a standalone
+	// terminal's would, beside the switch of the workspace header.
+	hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
+	tabReady, allReady := state.broadcastAvailable()
+	enabled := tabReady || allReady
+	if state.broadcasting(session.ID) {
+		hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
+		enabled = true
 	}
+	tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
 	ordered := state.orderToolbarTools(toolbarTerminal, tools, false)
 	if session.showLog && !session.term.live {
 		ordered = append(ordered, barTool{})
@@ -183,10 +184,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		}
 	}
 	if managed {
+		// The rail keeps every enabled entry where the toolbar settings put it,
+		// as a standalone terminal's rail does; in a workspace the compaction
+		// only fills the pane-tools menu (#2921).
 		ordered = state.compactWorkspacePaneTools(ordered, session.ID, state.viewport.Width)
 	}
 	// The latency readout is a status, not an action: it stays on the shared
-	// rail (compaction keeps it visible) and is placed by the toolbar layout.
+	// rail (the pane-tools menu never lists it) and is placed by the toolbar layout.
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {

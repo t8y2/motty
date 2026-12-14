@@ -1154,7 +1154,7 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 	}
-	if state.settingsCategory == settingsGeneral {
+	if state.settingsCategory == settingsLayout {
 		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {
 			return result, true
 		}
@@ -1170,6 +1170,14 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		state.localShellMenu.open = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	// The provider picker opens from its field as a select does: the keys that
+	// would open one on the platform, and Down as a menu opens.
+	if cfg := &state.ai.cfg; cfg.dialog == aiDialogProvider && !cfg.presetOpen &&
+		event.Target == hitAISetFormPreset && !event.Release &&
+		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace || event.Key == gfx.KeyDown) {
+		cfg.presetOpen, cfg.presetFocus = true, true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return state.settingsScrollKey(event)

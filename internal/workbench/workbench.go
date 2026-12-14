@@ -588,8 +588,8 @@ type State struct {
 	pumpOpen      bool
 	tabOptions    []components.TabOption
 	workspaceTabs []layoutcore.WorkspaceInfo
-	// workspacePaneTabLabels is the tab strip's labels, reused every frame.
-	workspacePaneTabLabels  []string
+	// Each entry is the index of the first pane of a tab in panes.
+	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
 	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
 	// the arrows move; the paint that finds it changed makes that pane active.
@@ -874,6 +874,7 @@ type State struct {
 	menuBarSig           string
 	menuBarTerminalInput bool
 	menuBarInactive      bool
+	windowInactive       bool
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
@@ -1365,6 +1366,7 @@ type State struct {
 	deck                            layoutcore.Deck
 	workspaceViewCacheID            layoutcore.WorkspaceID
 	workspaceViewRevision           uint64
+	workspaceViewTabbed             bool
 	workspaceViewBuilds             uint64
 	workspaceStatusPanes            [layoutcore.MaxPanes]layoutcore.Pane
 	pendingWorkspace                layoutcore.WorkspaceID
@@ -2753,8 +2755,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case tree.Within(id.Scope(), sftpWindowHits):
 		// The hand-painted controls of the file-manager tab keep the window's
 		// own identities; the workbench page routes the press to its window.
+		// The docked panel's favorite editor is declared in this page with the
+		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
+			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -2932,9 +2938,6 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
-	}
-	if activeBefore != 0 && activeBefore != paneID {
-		_ = state.deck.ActivatePane(workspaceID, activeBefore)
 	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
@@ -3483,7 +3486,7 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
 		return result
 	}
-	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
+	if result, handled := state.stepperPointer(event, settingsLayout, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
@@ -3648,6 +3651,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return state.desktopPointer(session, event)
 		}
 	}
+	if result, handled := state.sftpMarqueePointer(event); handled {
+		return result
+	}
 	if result, handled := state.sftpMenuPointer(event); handled {
 		return result
 	}
@@ -3784,6 +3790,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	}
 	if state.modal == modalNone {
 		if result, handled := state.sftpTabKey(event); handled {
+			return result
+		}
+		if result, handled := state.sftpBookmarkKey(event); handled {
 			return result
 		}
 		if result, handled := state.documentTabKey(event); handled {

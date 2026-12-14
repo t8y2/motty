@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"motty/internal/i18n"
+	"motty/internal/portforward"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/portforward"
 )
 
 // forwardSectionUI is what the forwards page's declaration leaves for its paint.
@@ -174,21 +176,29 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		element = element.Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
 	}
 	element.Children(func() {
-		for column := range 5 {
+		for column, label := range forward.cells {
 			width := state.forwardColumns[column].Width
 			if width <= 0 {
 				continue
 			}
-			label := forward.cells[column]
 			if column == 2 {
 				if target := forward.listenerURL(); target != "" {
-					ui.Button(label).Link().Width(width).Height(height).Shrink(0).
+					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
 						Tooltip(target)
 					continue
 				}
 			}
 			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
+		}
+		if width := state.forwardColumns[4].Width; width > 0 {
+			label, color := forward.status.badge(messages, state.pal)
+			ui.Row().Width(width).Shrink(0).PadX(pad).Items(ui.Center).Children(func() {
+				ui.Badge(label).MaxWidthPercent(100).Height(22).PadX(7).PadY(0).Radius(11).
+					Background(withAlpha(color, 0.14)).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().EllipsisTooltip(true)
+				})
+			})
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
@@ -205,6 +215,25 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
+}
+
+func (status forwardStatus) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
+	switch status {
+	case forwardHostUnavailable:
+		return messages.ForwardHostUnavailable, pal.danger
+	case forwardStoppedError:
+		return messages.ForwardStoppedError, pal.danger
+	case forwardRunningError:
+		return messages.ForwardRunningError, pal.danger
+	case forwardWaiting:
+		return messages.ForwardWaiting, pal.warning
+	case forwardStarting:
+		return messages.ForwardStarting, pal.warning
+	case forwardRunning:
+		return messages.ForwardRunning, pal.success
+	default:
+		return messages.ForwardStopped, pal.muted
+	}
 }
 
 // paintForwardsWorkspace paints the forwards page's empty state into the slot

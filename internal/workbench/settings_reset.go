@@ -48,7 +48,7 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "appearance_follow_terminal", "animations_off", "corners", "icon_color",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
 		},
 	}

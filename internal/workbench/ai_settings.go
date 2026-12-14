@@ -57,10 +57,16 @@ var (
 	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
 	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
 	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset     = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss  = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
 	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
 	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
 	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
 	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey     = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp  = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormFormatHelp = tree.ID(aiSettingsHits, "ai-set-form-format-help")
 	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
 	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
 	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
@@ -183,7 +189,13 @@ type aiSettingsUI struct {
 	editID string
 	kind   string
 	// preset is the entry of aiPresets the form was last filled from.
-	preset         int
+	preset int
+	// presetOpen shows the provider picker under the form's preset field, and
+	// presetFocus asks for the keyboard in its list as it opens. The two lists
+	// keep their rows, pointers and scroll between paints.
+	presetOpen     bool
+	presetFocus    bool
+	presetLists    [2]ui.ListState
 	name           text.Editor
 	baseURL        text.Editor
 	modelsURL      text.Editor
@@ -243,6 +255,7 @@ type aiSettingsUI struct {
 	fetchErr           string
 	fetchUnsupported   bool
 	modelErr           string
+	probeErrModel      string
 	notice             string // why the last change could not be stored
 	clearedDone        bool
 	copied             aiCopyState
@@ -577,7 +590,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetFetchModels:
 		state.aiFetchModels()
 	case id == hitAISetModelProbeAll:
-		if cfg.probeCancel != nil && cfg.probingProvider == cfg.selected && cfg.probingModel == "" {
+		if selected, ok := state.aiSelectedProvider(); ok && cfg.probeCancel != nil && cfg.probingProvider == selected.ID && cfg.probingModel == "" {
 			state.aiProbeAllModels()
 		} else {
 			cfg.dialog = aiDialogProbe
@@ -649,11 +662,19 @@ func (state *State) aiDialogClick(id gfx.ID) {
 			state.aiStopCLILogin()
 		}
 	case aiDialogProvider:
-		switch id {
-		case hitAISetFormClose, hitAISetFormCancel:
+		switch {
+		case id == hitAISetFormClose, id == hitAISetFormCancel:
 			state.aiCloseDialog()
-		case hitAISetFormSubmit:
+		case id == hitAISetFormSubmit:
 			state.aiSubmitProvider()
+		case id == hitAISetFormPreset:
+			cfg.presetOpen = !cfg.presetOpen
+			cfg.presetFocus = cfg.presetOpen
+		case id.Scope() == hitAISetPresetRow:
+			if index, ok := id.In(hitAISetPresetRow); ok {
+				state.aiChoosePreset(index)
+				cfg.presetOpen = false
+			}
 		}
 	case aiDialogDelete:
 		switch id {
@@ -760,6 +781,7 @@ func (state *State) aiCloseDialog() {
 	cfg.cliAutoPath, cfg.cliPathMissing = "", false
 	cfg.proxyHadPassword = false
 	cfg.formKeyShown = false
+	cfg.presetOpen, cfg.presetFocus = false, false
 	// The import candidates hold credentials in memory; closing the dialog is
 	// also how they are forgotten.
 	cfg.importStep, cfg.importErr = aiImportSources, ""
@@ -952,6 +974,15 @@ func (state *State) aiScrub(message, key string) string {
 	return message
 }
 
+// aiInspectedProviderID returns the provider ID currently shown in AI settings,
+// falling back to cfg.selected when no provider list is populated.
+func (state *State) aiInspectedProviderID() string {
+	if provider, ok := state.aiSelectedProvider(); ok {
+		return provider.ID
+	}
+	return state.ai.cfg.selected
+}
+
 // aiSelectedProvider lists the inspected provider, the default model's provider,
 // or the first configured provider.
 func (state *State) aiSelectedProvider() (store.Provider, bool) {
@@ -1011,6 +1042,7 @@ func (state *State) aiInspectProvider(providerID string) {
 	if cfg.selected != providerID {
 		state.cancelAIFetch()
 		cfg.selected, cfg.modelsExpanded, cfg.modelErr = providerID, false, ""
+		cfg.probeErrModel = ""
 		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
 		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
@@ -1249,9 +1281,7 @@ func (state *State) aiSubmitProvider() {
 		return
 	}
 	if cfg.editID == "" {
-		state.cancelAIFetch()
-		cfg.selected, cfg.modelsExpanded = provider.ID, false
-		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported, cfg.modelErr = false, "", false, ""
+		state.aiInspectProvider(provider.ID)
 	}
 	if connectionChanged {
 		if selected, ok := state.aiSelectedProvider(); ok {
@@ -1337,15 +1367,19 @@ func (state *State) aiDeleteProvider(id string) {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
+	inspected, hasInspected := state.aiSelectedProvider()
 	if cfg.fetch != nil && cfg.fetch.providerID == id {
 		state.cancelAIFetch()
 	}
 	if cfg.probingProvider == id {
 		state.aiCancelProbe()
 	}
-	if cfg.selected == id {
+	if cfg.selected == id || (hasInspected && inspected.ID == id) {
+		cfg.probeErrModel = ""
 		cfg.selected, cfg.modelsExpanded, cfg.fetched, cfg.modelErr = "", false, false, ""
+		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
+		cfg.modelFilter = aiModelFilterAll
 	}
 	state.aiWrote()
 }
@@ -1548,6 +1582,9 @@ func (state *State) aiDeleteModel(row int) {
 		return
 	}
 	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
+	if state.ai.cfg.probeErrModel == model.Name {
+		state.ai.cfg.probeErrModel = ""
+	}
 	state.aiWrote()
 }
 
@@ -1682,6 +1719,7 @@ func (state *State) aiStartModelFetch(provider store.Provider) {
 	client := state.aiProvider(provider)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}
+	cfg.probeErrModel = ""
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
 	cfg.fetchUnsupported = false
 	key := provider.APIKey
@@ -1865,6 +1903,13 @@ func (state *State) aiSetProbeResult(providerID, modelName string, res probe.Res
 		cfg.probeResults[providerID] = pm
 	}
 	pm[modelName] = res
+	if providerID != "" && providerID == state.aiInspectedProviderID() {
+		if res.Status == probe.StatusFailed && cfg.probingModel == modelName && res.Error != "" {
+			cfg.probeErrModel = modelName
+		} else if cfg.probeErrModel == modelName && (res.Status == probe.StatusRunning || res.Status == probe.StatusSuccess) {
+			cfg.probeErrModel = ""
+		}
+	}
 }
 
 func (state *State) aiIsProbing(providerID, modelName string) bool {
@@ -1903,7 +1948,7 @@ func (state *State) aiProbeConcurrency() int {
 
 func (state *State) aiProbeTimeout() time.Duration {
 	if state.ai.cfg.probeTimeout <= 0 {
-		return 15 * time.Second
+		return probe.DefaultTimeout
 	}
 	return state.ai.cfg.probeTimeout
 }
@@ -1940,9 +1985,6 @@ func (state *State) aiProbeSingleModel(row int) {
 				return
 			}
 			s.aiSetProbeResult(provider.ID, model.Name, res)
-			if res.Status == probe.StatusFailed && res.Error != "" {
-				s.ai.cfg.modelErr = fmt.Sprintf("%s: %s", model.Name, res.Error)
-			}
 			if s.ai.cfg.probeCancel != nil && s.ai.cfg.probingModel == model.Name {
 				s.ai.cfg.probeCancel = nil
 				s.ai.cfg.probingProvider = ""

@@ -63,11 +63,17 @@ func (file *gateFile) Read(destination []byte) (int, error) {
 	}
 	return count, nil
 }
-func (file *gateFile) Write([]byte) (int, error)      { return 0, os.ErrPermission }
-func (file *gateFile) Seek(int64, int) (int64, error) { return 0, nil }
-func (file *gateFile) Close() error                   { return nil }
-func (file *gateFile) Sync() error                    { return nil }
-func (file *gateFile) Truncate(int64) error           { return nil }
+func (file *gateFile) Write([]byte) (int, error) { return 0, os.ErrPermission }
+func (file *gateFile) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		file.sent = int(offset / chunk)
+		return offset, nil
+	}
+	return int64(file.sent * chunk), nil
+}
+func (file *gateFile) Close() error         { return nil }
+func (file *gateFile) Sync() error          { return nil }
+func (file *gateFile) Truncate(int64) error { return nil }
 func (file *gateFile) Stat() (os.FileInfo, error) {
 	return fakeInfo{name: file.name, size: int64(file.remote.chunks * chunk), mode: 0o600}, nil
 }

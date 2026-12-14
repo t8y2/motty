@@ -394,7 +394,7 @@ func (state *State) paintTerminalFindSummaryRows(page *settingsPage) {
 	}{
 		{findPreferenceForeground, m.Foreground, 104, hitFindForeground},
 		{findPreferenceBackground, m.Background, 104, hitFindBackground},
-		{findPreferenceOpacity, m.Opacity, 182, hitFindSettingsOpacity},
+		{findPreferenceOpacity, m.Opacity, 182, gfx.ID{}},
 		{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
 	} {
 		page.lineFor(setting.id, setting.label, "", setting.width, func() {

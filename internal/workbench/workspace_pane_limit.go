@@ -70,7 +70,7 @@ const (
 	workspacePanesStepperWidth = float32(190)
 )
 
-// paintWorkspacePanesSetting declares the General page's pane-ceiling row.
+// paintWorkspacePanesSetting declares the Layout page's pane-ceiling row.
 func (state *State) paintWorkspacePanesSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription, workspacePanesStepperWidth, func() {

@@ -416,7 +416,7 @@ func TestRenderFastGlyphInline(t *testing.T) {
 		0xF0, 0xF0, 0xF0, 0xF0, // 4 rows, 1 byte each
 	})
 
-	pixels, x, y, w, h, _ := RenderFastGlyph(nil, s, &cache, 24, nil)
+	pixels, x, y, w, h, _ := RenderFastGlyph(nil, s, &cache, 24, nil, 800, 600)
 	if pixels == nil {
 		t.Fatal("RenderFastGlyph returned nil pixels")
 	}
@@ -468,5 +468,95 @@ func TestParseGlyphDataV2RejectsShortBitmap(t *testing.T) {
 	data := []byte{0x00, 0x00, 0x04, 0x04, 0xF0, 0xF0, 0xF0}
 	if _, ok := parseGlyphDataV2(data); ok {
 		t.Fatal("parseGlyphDataV2 accepted a truncated bitmap")
+	}
+}
+
+func TestResolveFastOpaqueRect(t *testing.T) {
+	// Background rect: (10,20)-(18,30).
+	const bkL, bkT, bkR, bkH = 10, 20, 18, 30
+	tests := []struct {
+		name                       string
+		opL, opT, opR, opB         int16
+		wantL, wantT, wantR, wantB int16
+	}{
+		{"all-absent 0x0F", 0, 0x0F, 0, -32768, bkL, bkT, bkR, bkH},
+		{"erase-to-end 0x0D", 0, 0x0D, 32766, -32768, bkL, bkT, 32766, bkH},
+		{"zero left/right substitute", 0, 20, 0, 30, bkL, 20, bkR, 30},
+		{"explicit rect kept", 12, 22, 16, 28, 12, 22, 16, 28},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, top, r, b := resolveFastOpaqueRect(bkL, bkT, bkR, bkH, tt.opL, tt.opT, tt.opR, tt.opB)
+			if l != tt.wantL || top != tt.wantT || r != tt.wantR || b != tt.wantB {
+				t.Errorf("resolved = (%d,%d,%d,%d), want (%d,%d,%d,%d)",
+					l, top, r, b, tt.wantL, tt.wantT, tt.wantR, tt.wantB)
+			}
+		})
+	}
+}
+
+// TestRenderFastIndexCompactOpaqueRectFillsBackground pins the fix for
+// MS-RDPEGDI 2.2.2.2.1.1.2.14's compact opaque rectangle: when the four edges
+// match the text background (0x0F), the cell background MUST be painted
+// opaque. Reading OpLeft/OpRight as literal zero made the rectangle empty, so
+// the pixels stayed transparent (alpha=0) and the compositor kept stale
+// content — the transparent ghosting seen on legacy GDI-order servers.
+func TestRenderFastIndexCompactOpaqueRectFillsBackground(t *testing.T) {
+	var cache GlyphCache
+	s := &FastIndexState{
+		CacheID:   0,
+		FDrawing:  0x0300,   // flAccel=SO_HORIZONTAL|DEFAULT, ulCharInc=0
+		BackColor: 0xFFFFFF, // text colour
+		ForeColor: 0x000000, // opaque-rectangle (background) colour
+		BkLeft:    0, BkTop: 0, BkRight: 8, BkBottom: 10,
+		OpLeft: 0, OpTop: 0x0F, OpRight: 0, OpBottom: -32768, // all four edges == bk
+		X: 0, Y: 0,
+	}
+	s.VarLen = 1
+	s.VarBytes[0] = 7 // one glyph index, not cached: only the background is drawn
+
+	pixels, x, y, w, h, _ := RenderFastIndex(nil, s, &cache, 24, nil, 800, 600)
+	if pixels == nil {
+		t.Fatal("RenderFastIndex returned nil pixels for a compact opaque rect")
+	}
+	if x != 0 || y != 0 || w != 8 || h != 10 {
+		t.Fatalf("rect = (%d,%d,%d,%d), want (0,0,8,10)", x, y, w, h)
+	}
+	for i := 3; i < w*h*4; i += 4 {
+		if pixels[i] != 0xFF {
+			t.Fatalf("background pixel %d has alpha %d, want 255 (opaque)", i/4, pixels[i])
+		}
+	}
+}
+
+// TestRenderFastIndexEraseToEndOfLineClamped mirrors the annotated FastGlyph
+// dump in MS-RDPEGDI 4.1.15: OpBottom=-32768 with OpTop=0x0D keeps the real
+// OpRight (0x7FFE = "erase all the way right"), which must be clamped to the
+// framebuffer and painted, not dropped because OpBottom is a sentinel.
+func TestRenderFastIndexEraseToEndOfLineClamped(t *testing.T) {
+	var cache GlyphCache
+	fbW, fbH := 200, 200
+	fb := make([]byte, fbW*fbH*4)
+	s := &FastIndexState{
+		CacheID:   6,
+		FDrawing:  0x0300,
+		BackColor: 0xFFFFFF,
+		ForeColor: 0x000000,
+		BkLeft:    139, BkTop: 177, BkRight: 147, BkBottom: 190,
+		OpLeft: 0, OpTop: 0x0D, OpRight: 32766, OpBottom: -32768,
+		X: -32768, Y: 187,
+	}
+	s.VarLen = 1
+	s.VarBytes[0] = 9
+
+	x, y, w, h := RenderFastIndexFB(fb, fbW, fbH, s, &cache, 24, nil)
+	if x != 139 || y != 177 || w != 200-139 || h != 13 {
+		t.Fatalf("dirty rect = (%d,%d,%d,%d), want (139,177,%d,13)", x, y, w, h, 200-139)
+	}
+	// A pixel that only the background fill can paint (right of the 8px glyph cell).
+	row := fbH - 1 - 180
+	off := row*fbW*4 + 150*4
+	if fb[off+3] != 0xFF {
+		t.Fatalf("pixel(150,180) alpha = %d, want 255 (opaque background fill)", fb[off+3])
 	}
 }
