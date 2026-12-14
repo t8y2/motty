@@ -257,6 +257,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.TerminalBottomRows, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
+	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)

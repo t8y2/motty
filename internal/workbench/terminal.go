@@ -615,6 +615,7 @@ func (state *State) configureTerminal(session *Session) {
 	}
 	session.term.screen.SetPromptToken(session.term.folderToken)
 	session.term.screen.SetDefaultCursor(state.terminalCursorStyle.termCursorStyle())
+	session.term.setUnwrapped(state.terminalWordWrapOff)
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
 	sessionID := session.ID
 	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }

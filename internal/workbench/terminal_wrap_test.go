@@ -8,6 +8,57 @@ import (
 	"motty/internal/term"
 )
 
+func TestTerminalWordWrapSettingPersistsAndResets(t *testing.T) {
+	options := freshOptions(t)
+	s := newTestState(t, options)
+	name := s.messages.Tools.MenuWordWrap
+	searchSettings(t, s, name)
+	found := -1
+	for i, result := range s.settings.results[:s.settings.count] {
+		if result.label == name {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		t.Fatal("word wrap missing from settings search")
+	}
+	s.Click(hitSettingsResultList.At(found))
+	var canvas gfx.Canvas
+	for range 2 {
+		canvas = gfx.Canvas{}
+		s.Paint(&canvas, gfx.Size{Width: 1200, Height: 840})
+	}
+	hit, ok := hitByID(&canvas, hitSettingsWordWrap)
+	if !ok || hit.Label != name || s.terminalWordWrapOff {
+		t.Fatal("expected a visible, enabled-by-default word wrap setting")
+	}
+	s.Click(hit.ID)
+	s.save()
+	reopened := newTestState(t, options)
+	if !reopened.terminalWordWrapOff {
+		t.Fatal("word wrap choice did not survive reopening")
+	}
+	reopened.restoreSettingsDefaults(settingsTerminal)
+	if reopened.terminalWordWrapOff {
+		t.Fatal("restoring terminal defaults left word wrap off")
+	}
+}
+
+func TestTerminalWordWrapMenuAndSettingAgree(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	session, _ := s.sessionByIDPointer(s.activeSessionID)
+	s.openTerminalMenu(session)
+	s.chooseTerminalMenu(hitTerminalMenuWordWrap)
+	if !s.snapshot().TerminalWordWrapOff || !session.term.unwrapActive() {
+		t.Fatal("menu did not update the saved preference and live terminal")
+	}
+	s.Click(hitSettingsWordWrap)
+	if s.terminalWordWrapOff || session.term.unwrapActive() {
+		t.Fatal("settings did not restore wrapping in the live terminal")
+	}
+}
+
 func TestTerminalWordWrapDragAndCopy(t *testing.T) {
 	s, session, g := selectionState()
 	live := session.term

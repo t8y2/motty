@@ -329,7 +329,7 @@ func (state *State) declareTerminalMenu() {
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
 	rows.add(components.ContextMenuItem{
-		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Kind: components.ContextMenuCheckbox,
+		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
 	// The gutter beside the columns is one window-wide choice, so its two halves
@@ -462,9 +462,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
 	case hitTerminalMenuWordWrap:
-		t := session.term
-		t.unwrapped = unwrappedView{enabled: !t.unwrapped.enabled}
-		t.links.clear()
+		state.toggleTerminalWordWrap()
 	case hitTerminalMenuGutterNumbers:
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:

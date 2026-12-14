@@ -23,6 +23,27 @@ type unwrappedView struct {
 	wheel         float32
 }
 
+func (state *State) toggleTerminalWordWrap() {
+	state.setTerminalWordWrap(!state.terminalWordWrapOff)
+	state.save()
+}
+
+func (state *State) setTerminalWordWrap(off bool) {
+	state.terminalWordWrapOff = off
+	for i := range state.sessions {
+		if t := state.sessions[i].term; t != nil {
+			t.setUnwrapped(off)
+		}
+	}
+}
+
+func (t *terminal) setUnwrapped(enabled bool) {
+	if t.unwrapped.enabled != enabled {
+		t.unwrapped = unwrappedView{enabled: enabled}
+		t.links.clear()
+	}
+}
+
 func (t *terminal) programOwnsGrid() bool {
 	return t.presentedAltScreen() || t.screen.Modes().Mouse != term.MouseOff
 }

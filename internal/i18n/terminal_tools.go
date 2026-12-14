@@ -1041,6 +1041,7 @@ type ToolsMessages struct {
 	MenuGutterNumbers               string
 	MenuGutterTime                  string
 	MenuWordWrap                    string
+	WordWrapDescription             string
 	MenuEncoding                    string
 	EncodingTipFmt                  string
 	StatusEncodingFmt               string
