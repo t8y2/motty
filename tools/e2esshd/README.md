@@ -54,6 +54,8 @@ With `E2E_ALLOW_EXEC=1` a command requested together with a terminal runs on a p
 
 `E2E_ONE_SESSION=1` allows one session channel per SSH connection: the first one accepted claims the transport and every later session channel is refused with `administratively prohibited ("open failed")`, as an embedded SSH server that binds a connection to its first service does. A file panel on such a server has to open a connection of its own (see `tools/e2e/sftp_separate_connection_e2e.txt`; the log says `session-refused session` when the second channel is turned away).
 
+`E2E_BASTION_MENU=1` changes the look of that menu into an appliance's: a box of help text over the asset table, with the cursor at the end of a sentence of help and no prompt on its line, which still reports an OpenSSH banner if `E2ESSHD_BANNER` says so. Combined with `E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.6p1` it is a bastion whose command sessions are refused while its pty is a menu, so shell integration's pty-only hook must leave it alone; what is typed there is logged as `bastion search=…` (see `tools/e2e/bastion_menu_e2e.txt`, issue #3020).
+
 `E2ESSHD_LARGE_TEXT_MIB=n` adds `large-preview.txt`, a plain text file of that many MiB, to the SFTP fixture. It exists for the document window's preview size bound, which only shows on a file larger than it (see `tools/e2e/file_preview_limit_e2e.txt`).
 
 It is its own module so the pty dependency never reaches the application.
