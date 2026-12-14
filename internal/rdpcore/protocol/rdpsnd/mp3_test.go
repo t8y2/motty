@@ -400,17 +400,55 @@ func TestEveryUnreadableWaveIsAGapInTheMP3Stream(t *testing.T) {
 		"a PDU too short to read": func(t *testing.T, h *Handler) {
 			h.ProcessPDU([]byte{sndcWave2, 0})
 		},
+		// The stream may go on after the close, as xrdp's does, or start
+		// anew.
+		"a close": func(t *testing.T, h *Handler) {
+			h.ProcessPDU(pdu(t, sndcClose, nil))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			handler, _ := newMP3Handler(t)
 			handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, xrdpTone(t)[0].audio))
-			if !handler.mp3.synced {
-				t.Fatal("the stream did not start")
+			if !handler.mp3.synced || len(handler.mp3.pending) == 0 {
+				t.Fatal("the stream did not start part way through a frame")
 			}
 			send(t, handler)
 			if handler.mp3.synced || !handler.mp3.gapped {
 				t.Error("the stream went on as if nothing was lost")
 			}
 		})
+	}
+}
+
+// A wave that ends on a frame leaves nothing to show the stream goes on
+// after a gap: the decoder starts afresh, and the sound after the lost MP3
+// is not noise.
+func TestAGapAfterAWholeFrameStartsTheStreamAfresh(t *testing.T) {
+	d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+	waves := xrdpTone(t)
+	var stream []byte
+	for _, w := range waves {
+		stream = append(stream, w.audio...)
+	}
+	// Cut the stream on frames: the first part ends on one.
+	at := 0
+	for i := 0; i < 8; i++ {
+		at += mp3FrameSize(stream[at:])
+	}
+	d.decode(stream[:at])
+	if !d.synced || len(d.pending) != 0 {
+		t.Fatalf("pending %d bytes after whole frames", len(d.pending))
+	}
+	d.gap()
+	if d.gapped {
+		t.Error("a gap with no frame held keeps the decoder")
+	}
+	// Frames are lost, then the stream goes on: the decoder starts afresh.
+	lost := at
+	for i := 0; i < 4; i++ {
+		lost += mp3FrameSize(stream[lost:])
+	}
+	if d.decode(stream[lost:]); d.dec == nil {
+		t.Fatal("the stream did not go on")
 	}
 }

@@ -538,6 +538,9 @@ func (h *Handler) Close() {
 // format it negotiated, sending no new formats, so the format and the player
 // stay; the player releases the output until the sound comes back.
 func (h *Handler) closeChannel() {
+	// xrdp encodes on after the close with the same encoder; a server that
+	// starts a new stream breaks it, which the decoder then finds.
+	h.dropped()
 	h.mu.Lock()
 	out := h.out
 	h.mu.Unlock()

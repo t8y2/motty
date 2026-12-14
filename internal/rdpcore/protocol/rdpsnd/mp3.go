@@ -90,7 +90,8 @@ type mp3Decoder struct {
 	pending []byte
 	synced  bool
 	// gapped tells that a wave came between, which may have dropped MP3
-	// bytes: the stream goes on only if a frame starts where it left off.
+	// bytes, while the decoder held part of a frame: the stream goes on only
+	// if that frame is followed by another.
 	gapped bool
 	// frame is the frame the decoder reads next.
 	frame frameSource
@@ -156,9 +157,11 @@ func (d *mp3Decoder) lost() {
 // bytes for it, which loses nothing, and where MP3 was no smaller, which
 // loses that wave's MP3; a wave the handler cannot read loses whatever it
 // carried. The decoder keeps the frame it holds part of and goes on only
-// where a header follows that frame, as out of sync.
+// where a header follows that frame, as out of sync. Holding no part of a
+// frame, it has nothing to show the stream goes on: it starts afresh.
 func (d *mp3Decoder) gap() {
-	d.synced, d.gapped = false, true
+	d.gapped = d.synced && len(d.pending) > 0
+	d.synced = false
 }
 
 // nextFrame returns the next whole frame of pending from at, and where the
