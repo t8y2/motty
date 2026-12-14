@@ -81,4 +81,19 @@ func TestWindowTabsSwitchAfterHoverDelay(t *testing.T) {
 		advance(16 * time.Millisecond)
 		assertActive(tab.want)
 	}
+
+	// A keyboard shortcut during the delay is deliberate: it must switch tabs
+	// and the old hover timer must not take the keyboard back when it expires.
+	state.tabHoverDelayMS = 1000
+	move(hitSettingsTab)
+	advance(100 * time.Millisecond)
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierControl); err != nil {
+		t.Fatal(err)
+	}
+	switched, _ := state.activeWindowTab()
+	if switched == terminalTab || switched == (windowTab{kind: windowTabSettings}) {
+		t.Fatalf("the tab shortcut left %+v active instead of switching to another tab", switched)
+	}
+	advance(time.Second)
+	assertActive(switched)
 }
