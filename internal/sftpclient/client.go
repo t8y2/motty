@@ -131,7 +131,11 @@ func (client remote) Close() error {
 	}
 	err := client.Client.Close()
 	if client.sshSession != nil {
-		if closeErr := client.sshSession.Close(); err == nil {
+		// Closing the subsystem's input ends it on the server, which then
+		// closes the channel; the SSH session answers that close on its own,
+		// and a later Close reports io.EOF for a session already closed. That
+		// is the session ending cleanly, not a failure of the caller's work.
+		if closeErr := client.sshSession.Close(); err == nil && !errors.Is(closeErr, io.EOF) {
 			err = closeErr
 		}
 	}
