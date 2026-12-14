@@ -9,6 +9,23 @@ import (
 	"motty/internal/ai/tools"
 )
 
+func TestTabSelectorDoesNotUseACollidingSessionID(t *testing.T) {
+	backend := &targetBackend{}
+	g := Gate{Backend: backend, Target: &SessionInfo{ID: "1", TabNumber: "2"},
+		References: []SessionInfo{{ID: "2", TabNumber: "1"}}, TabNumberRouting: true,
+		Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}}
+	ctx := context.Background()
+	if result := g.Run(ctx, tools.NameTerminalExec, []byte(`{"session":"1","command":"hostname"}`)); !result.IsError || backend.session != "" {
+		t.Fatalf("ambiguous selector reached the backend: %+v, session=%q", result, backend.session)
+	}
+	if result := g.Run(ctx, tools.NameTerminalExec, []byte(`{"session":"tab:1","command":"hostname"}`)); result.IsError || backend.session != "2" {
+		t.Fatalf("tab selector routed incorrectly: %+v, session=%q", result, backend.session)
+	}
+	if result := g.Run(ctx, tools.NameTerminalExec, []byte(`{"session":"session:1","command":"hostname"}`)); result.IsError || backend.session != "1" {
+		t.Fatalf("stable selector routed incorrectly: %+v, session=%q", result, backend.session)
+	}
+}
+
 func TestReferencedCommandsFollowTheApprovalScopeAndNameTheirTarget(t *testing.T) {
 	backend := &targetBackend{}
 	primary := SessionInfo{ID: "1", Title: "A", Address: "a:22"}

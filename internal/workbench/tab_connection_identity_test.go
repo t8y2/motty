@@ -88,9 +88,31 @@ func TestRenamingATabToAnExistingNameKeepsIt(t *testing.T) {
 	}
 }
 
-func TestAITargetOptionsNameConnectionsBySessionID(t *testing.T) {
+func TestAITargetOptionsMatchReorderedTabNumbers(t *testing.T) {
 	state := targetTestWorld(t, quietModel{"ok"})
+	state.setTabNumbers(true)
+	workspace, _, _ := state.deck.PaneForSession(layoutcore.SessionID(state.sessions[1].ID))
+	if err := state.deck.MoveWorkspace(workspace, 0); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	state.openSettings()
+	state.settingsTabAnchor = windowTab{kind: windowTabStart}
+	canvas, _ := paintedTexts(state)
+	numbers := make(map[layoutcore.WorkspaceID]string)
+	for _, tab := range state.chrome.bar.tabs {
+		if tab.workspace.ID != 0 {
+			numbers[tab.workspace.ID] = paintedTabNumber(canvas, tab)
+		}
+	}
+	if numbers[workspace] != "2" {
+		t.Fatalf("moved tab number = %q, want 2 after Settings", numbers[workspace])
+	}
 	options := state.aiTargetOptions()
+	if len(options) != 3 || options[1].ID != hitAITargets.At(int(state.sessions[1].ID)) ||
+		options[2].ID != hitAITargets.At(int(state.sessions[0].ID)) {
+		t.Fatal("the connection list did not follow the reordered tabs")
+	}
 	found := 0
 	for _, option := range options {
 		index, isConnection := option.ID.In(hitAITargets)
@@ -101,7 +123,8 @@ func TestAITargetOptionsNameConnectionsBySessionID(t *testing.T) {
 		if !ok {
 			continue
 		}
-		want := sessionHandle(session.ID) + ":" + session.Title
+		owner, _, _ := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+		want := numbers[owner] + ":" + session.Title
 		if option.Label != want {
 			t.Fatalf("connection %d label = %q, want %q", session.ID, option.Label, want)
 		}
@@ -112,20 +135,28 @@ func TestAITargetOptionsNameConnectionsBySessionID(t *testing.T) {
 	}
 }
 
-func TestAITargetTriggerShowsTheConnectionID(t *testing.T) {
+func TestAITargetTriggerFollowsTabPositionWithoutChangingConnection(t *testing.T) {
 	state := targetTestWorld(t, quietModel{"ok"})
 	session := &state.sessions[0]
 	state.renameSession(session, "claude")
 	state.aiChooseOnlyTarget(hitAITargets.At(int(session.ID)))
 	state.ai.open = true
 	_, texts := paintAt(state, panelWide)
-	want := sessionHandle(session.ID) + ":claude"
-	if !hasText(texts, want) {
-		t.Fatalf("the target trigger does not show %q", want)
+	if !hasText(texts, "1:claude") {
+		t.Fatal("the target trigger does not show the first tab number")
+	}
+	workspace, _, _ := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if err := state.deck.MoveWorkspace(workspace, 1); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	_, texts = paintAt(state, panelWide)
+	if !hasText(texts, "2:claude") || state.aiTarget().ID != sessionHandle(session.ID) {
+		t.Fatal("moving the tab did not update the trigger while keeping its connection")
 	}
 }
 
-func TestAITargetCaptionKeepsTheConnectionIDWhenElided(t *testing.T) {
+func TestAITargetCaptionKeepsTheTabNumberWhenElided(t *testing.T) {
 	var panel aiPanel
 	var canvas gfx.Canvas
 	for _, value := range []string{
