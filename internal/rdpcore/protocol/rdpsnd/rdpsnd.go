@@ -218,6 +218,20 @@ func (p *player) run() {
 	}
 }
 
+// flush discards the sound still waiting for the output, which the server has
+// stopped, and confirms it as enqueue confirms the sound it drops. A wave the
+// output is already writing finishes; the output stays open for the sound
+// that follows.
+func (p *player) flush() {
+	p.mu.Lock()
+	dropped := p.queue
+	p.queue, p.queued = nil, 0
+	p.mu.Unlock()
+	for _, w := range dropped {
+		confirm(w.send, w.timestamp, w.block, p.log)
+	}
+}
+
 // close stops the goroutine and releases the output. Sound not yet written is
 // discarded. Closing the output first lets a Write that is waiting for room
 // return.
@@ -317,17 +331,17 @@ func (h *Handler) Close() {
 }
 
 // closeChannel handles SNDC_CLOSE: the server has stopped playing, as it does
-// when the sound pauses or one track ends before the next. It releases the
-// output but keeps the negotiated format: the server sends no new formats
-// before it plays again, and its next waves name the same format, for which
-// play opens a new output.
+// when the sound pauses or one track ends before the next. The server plays
+// again with waves in the format it negotiated, without new formats, so the
+// format and the output stay; only the sound still queued is dropped. Keeping
+// the output open means resuming never waits for the device on the receive
+// goroutine, and an idle output plays silence on every backend.
 func (h *Handler) closeChannel() {
 	h.mu.Lock()
 	out := h.out
-	h.out = nil
 	h.mu.Unlock()
 	if out != nil {
-		out.close()
+		out.flush()
 	}
 }
 
@@ -342,30 +356,8 @@ func (h *Handler) closePlayer() {
 	}
 }
 
-// reopen opens an output for the negotiated format after SNDC_CLOSE released
-// the last one. It reports nil when the output cannot be opened, and the wave
-// is then confirmed unplayed; the format is dropped too, so that later waves
-// do not try the device again until the server negotiates anew.
-func (h *Handler) reopen(format audioFormat) *player {
-	var writer io.WriteCloser
-	err := fmt.Errorf("no output")
-	if h.output != nil {
-		writer, err = h.output(format.SampleRate, format.Channels)
-	}
-	if err != nil {
-		h.log.Warn("rdpsnd: cannot reopen the output", "rate", format.SampleRate,
-			"channels", format.Channels, "error", err)
-		h.mu.Lock()
-		h.clientFormat = nil
-		h.mu.Unlock()
-		return nil
-	}
-	return h.setPlayer(writer, &format)
-}
-
-// setPlayer replaces the player, closing the one it replaces, and returns the
-// new one.
-func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) *player {
+// setPlayer replaces the player, closing the one it replaces.
+func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) {
 	next := newPlayer(out, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
 	h.mu.Lock()
 	previous := h.out
@@ -375,7 +367,6 @@ func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) *player {
 	if previous != nil {
 		previous.close()
 	}
-	return next
 }
 
 func (h *Handler) serverFormatsPDU(body []byte) {
@@ -550,17 +541,14 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	h.confirm(timestamp, block)
 	h.mu.Lock()
 	out := h.out
-	format := h.clientFormat
+	negotiated := h.clientFormat != nil
 	h.mu.Unlock()
-	if format == nil || formatNo != 0 {
+	if !negotiated || formatNo != 0 {
 		if len(audio) > 0 {
 			h.log.Debug("rdpsnd: audio for an unoffered format", "format", formatNo)
 		}
 		h.confirm(timestamp, block)
 		return
-	}
-	if out == nil && len(audio) > 0 {
-		out = h.reopen(*format)
 	}
 	if out != nil && len(audio) > 0 && out.enqueue(audio, timestamp, block, h.send) {
 		return
