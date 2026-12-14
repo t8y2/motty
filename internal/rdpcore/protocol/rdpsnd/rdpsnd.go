@@ -360,14 +360,12 @@ func (h *Handler) reopen(format audioFormat) *player {
 		h.mu.Unlock()
 		return nil
 	}
-	h.setPlayer(writer, &format)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.out
+	return h.setPlayer(writer, &format)
 }
 
-// setPlayer replaces the player, closing the one it replaces.
-func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) {
+// setPlayer replaces the player, closing the one it replaces, and returns the
+// new one.
+func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) *player {
 	next := newPlayer(out, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
 	h.mu.Lock()
 	previous := h.out
@@ -377,6 +375,7 @@ func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) {
 	if previous != nil {
 		previous.close()
 	}
+	return next
 }
 
 func (h *Handler) serverFormatsPDU(body []byte) {
