@@ -906,6 +906,80 @@ func TestWorkbenchPredictedBackspaceStopsAtPrompt(t *testing.T) {
 	}
 }
 
+// A Tab completion redraws the input row without ending it: the boundary
+// Backspace stops at is still where typing on that row began (#3036).
+func TestTerminalPredictionBackspaceStopsAtInputStartAfterTabCompletion(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ "))
+	var prediction terminalPrediction
+	now := time.Second
+
+	prediction.input(screen, []byte("cd wr"), now, false, 1)
+	echoed(screen, &prediction, "cd wr", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+
+	prediction.seal()
+	echoed(screen, &prediction, "k/", now)
+	now += 100 * time.Millisecond
+
+	// The first Backspace probes; its echo then proves the row again.
+	prediction.key(screen, []byte{0x7f}, now, false, 2)
+	echoed(screen, &prediction, "\b \b", now+80*time.Millisecond)
+	now += 100 * time.Millisecond
+	for i := 0; i < 12; i++ {
+		prediction.key(screen, []byte{0x7f}, now, false, uint64(3+i))
+	}
+	if x, ok := prediction.caretX(now); !ok || x != 2 {
+		t.Fatalf("predicted caret after holding Backspace = %d (ok=%v), want the input start 2", x, ok)
+	}
+}
+
+// Tab completion redraws the line on the same input row and resets the guess.
+// Holding Backspace afterwards must still stop at the prompt, not erase it
+// (#3036).
+func TestWorkbenchPredictedBackspaceStopsAtPromptAfterTabCompletion(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	advance := slowLink(state)
+	const prompt = "root@host:~$ "
+	shell.say(prompt)
+	state.Wake()
+	for _, ch := range []string{"c", "d", " ", "w", "r"} {
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: ch})
+		advance(80 * time.Millisecond)
+		shell.say(ch)
+		state.Wake()
+	}
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyTab})
+	advance(80 * time.Millisecond)
+	shell.say("k/")
+	state.Wake()
+	if got := screenText(state, 0); got != prompt+"cd wrk/" {
+		t.Fatalf("after Tab completion the screen = %q", got)
+	}
+
+	shell.input = nil
+	for i := 0; i < 12; i++ {
+		key(state, 0, gfx.KeyEvent{Key: gfx.KeyBackspace, Repeat: i > 0})
+		if i == 0 {
+			advance(80 * time.Millisecond)
+			shell.say("\b \b")
+			state.Wake()
+		}
+		if i >= 1 {
+			if _, texts := paintedTexts(state); !containsSubstring(texts, strings.TrimSpace(prompt)) {
+				t.Fatalf("after %d backspaces the prompt was erased: %q", i+1, texts)
+			}
+		}
+	}
+	if x, ok := session.term.prediction.caretX(state.now()); !ok || x != len(prompt) {
+		t.Fatalf("predicted caret after holding Backspace = %d (ok=%v), want the prompt end %d", x, ok, len(prompt))
+	}
+	if len(shell.input) != 12 {
+		t.Fatalf("expected all 12 backspaces to reach the shell, got %d", len(shell.input))
+	}
+}
+
 func TestTerminalPredictionBackspaceAfterBell(t *testing.T) {
 	screen := term.New(80, 24, 0)
 	screen.Write([]byte("$ "))
