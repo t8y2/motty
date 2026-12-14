@@ -411,6 +411,15 @@ func (state *State) beginInjection(session *Session) {
 			state.failInjection(session)
 			return
 		}
+		// Nothing but the screen says what the pty holds: no command session
+		// reached this host, and a server that names a standard implementation
+		// can still open on an appliance's menu. The line is typed only into a
+		// shell's own prompt; anything else a login shows (a bastion's asset
+		// list, its help text) is left to the user, unintegrated.
+		if !screenShowsPOSIXPrompt(t.screen) {
+			state.failInjection(session)
+			return
+		}
 	}
 	if !injection.subshellActive {
 		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
@@ -571,17 +580,15 @@ var (
 )
 
 // screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
-// banner (such as OsmSSH) did not identify the target OS or shell: if the
-// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
-// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+// banner did not identify the target OS or shell: if the quiet screen already
+// shows a Windows PowerShell/cmd prompt, Bash/Zsh syntax must not be typed into
+// it.
 func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 	if screen == nil {
 		return shellkind.Unknown, false
 	}
 	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
 	switch {
-	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
-		return shellkind.Unknown, true
 	case windowsPowerShellPrompt.MatchString(row):
 		return shellkind.PowerShell, true
 	case windowsCmdPrompt.MatchString(row):
@@ -590,6 +597,36 @@ func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 		return shellkind.PowerShell, true
 	}
 	return shellkind.Unknown, false
+}
+
+// posixShellPrompt matches the command prompt of a POSIX login shell: the
+// default PS1 of sh, Bash and Zsh (bare, "bash-5.1$", "host%"), a user and host
+// with or without a working directory ("user@host:~", "[root@uos ~]",
+// "user@host ~"), and a working directory on its own ("~", "/var/log"). Each
+// ends in `$`, `#` or `%`. A theme symbol is not matched: it is no evidence of
+// the shell family the hook is written for. A `>` is not either, nor a
+// bracketed name alone, because an appliance's menu line has whatever shape
+// its vendor chose ("[usmshell]$", "Opt>"), as has an asset's row or a sentence
+// of its help text.
+var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
+	`\[[^\[\]\n]*[\s@/~][^\[\]\n]*\]\s*`,            // [user@host ~], [root@uos ~] #
+	`(?:(?:[\w.-]+@)?[\w.-]+:)?(?:~|\$|/)[^\s]*\s*`, // user@host:~/dir, host:~#, ~/dir, /var/log
+	`[\w.-]+@[\w.-]+\s+[^\s]+\s*`,                   // user@host ~ $
+	`(?:bash|sh|zsh|dash|ksh|ash)(?:-[\d.]+)?`,      // bash-5.1$
+	``, // bare $ # %
+}, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
+
+// screenShowsPOSIXPrompt reports whether the cursor sits at the command prompt
+// of a POSIX login shell: the cells before it on its line are such a prompt.
+func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
+	if screen == nil {
+		return false
+	}
+	cursor := screen.Cursor()
+	// By cells, not by bytes of RowText: a wide character before the cursor
+	// takes two of the former and three of the latter.
+	before, ok := screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	return ok && posixShellPrompt.MatchString(string(before))
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the
