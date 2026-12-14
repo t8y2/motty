@@ -130,7 +130,7 @@ Download the package for your platform from the
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
-| Linux (amd64, arm64) | `.deb`, `.tar.gz` |
+| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz` |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
