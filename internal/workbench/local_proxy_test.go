@@ -351,7 +351,7 @@ func TestLocalProxySystemPortSelection(t *testing.T) {
 
 func TestLocalProxyPreferencesStayLocalAndRestoreStopped(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	state := newTestState(t, options)
 	state.localProxyPort, state.localProxyPortSet = 9345, true
 	state.save()
@@ -395,7 +395,7 @@ func TestLocalProxyPreferencesStayLocalAndRestoreStopped(t *testing.T) {
 
 func TestLocalProxyUnselectedPortIsNotRememberedByOrdinarySave(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	state := newTestState(t, options)
 	state.save()
 	restored := newTestState(t, options)

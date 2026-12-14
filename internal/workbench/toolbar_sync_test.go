@@ -281,7 +281,7 @@ func TestLegacyLocalToolbarPreferencesArePromotedAndSharedRecordsWin(t *testing.
 	for _, sharedReset := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy-custom", true: "shared-reset"}[sharedReset], func(t *testing.T) {
 			_, options := newWorld(t)
-			options.StatePath = filepath.Join(t.TempDir(), "config.db")
+			options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 			prefs := customSyncToolbars()
 			raw, err := json.Marshal(prefs.snapshot())
 			if err != nil {

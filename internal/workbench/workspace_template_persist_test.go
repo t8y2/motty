@@ -209,7 +209,7 @@ func mustWorkspaceTemplate(t testing.TB, name string, hosts []string, columns ui
 
 func testConfigPath(t testing.TB) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), "config.db")
+	return filepath.Join(testProfileDir(t), "config.db")
 }
 
 func recordPayloadJSON(t testing.TB, ord int64, data []byte) []byte {

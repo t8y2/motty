@@ -22,6 +22,33 @@ func collected[T any](ref weak.Pointer[T]) bool {
 	return false
 }
 
+func TestTemporaryProfilesReleaseTheirWindows(t *testing.T) {
+	var shared, direct, defaults weak.Pointer[State]
+	t.Run("profile", func(t *testing.T) {
+		options := testOptions(t)
+		first := newTestState(t, options)
+		if first.secrets.vault == nil {
+			t.Fatal("the test profile has no vault")
+		}
+		t.Run("another window", func(t *testing.T) {
+			newTestState(t, options)
+		})
+		window := newTestState(t, options)
+		if window.secrets.vault != first.secrets.vault {
+			t.Fatal("a subtest discarded the parent profile's shared vault")
+		}
+		shared = weak.Make(window)
+		// The settings tests also open windows directly, bypassing newTestState.
+		settings := New(freshOptions(t))
+		t.Cleanup(settings.Close)
+		direct = weak.Make(settings)
+		defaults = weak.Make(newTestState(t, Options{}))
+	})
+	if !collected(shared) || !collected(direct) || !collected(defaults) {
+		t.Fatal("a window is still reachable after its temporary profile was cleaned up")
+	}
+}
+
 // Closing a tab releases its terminal, scrollback and file panel. The session
 // used to stay referenced by the slice's backing array, so closing a heavy tab
 // did not give its memory back.

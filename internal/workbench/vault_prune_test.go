@@ -13,7 +13,7 @@ import (
 // toward the vault file, and sync, the other place that prunes them, never runs
 // there.
 func TestStartPrunesSecretTombstonesPastTheSyncWindow(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := testOptions(t)
 	options.StatePath = filepath.Join(dir, "state.json")
 	options.KnownHostsPath = filepath.Join(dir, "known_hosts")

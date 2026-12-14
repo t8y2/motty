@@ -12,7 +12,7 @@ import (
 // host saved so each window has something to open.
 func windowsOnOneStorePaths(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.db")
+	path := filepath.Join(testProfileDir(t), "config.db")
 	if err := saveState(path, savedState{Hosts: sampleHosts}); err != nil {
 		t.Fatal(err)
 	}

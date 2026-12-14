@@ -13,7 +13,7 @@ import (
 // that sync snippets show the same colors.
 func TestSnippetGroupColorsAreAssignedAndSurviveReload(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	state := newTestState(t, options)
 	addTestSnippets(state,
 		snippet{Name: "deploy", Command: "kubectl apply -f staging/", Group: "Ops"},
@@ -94,7 +94,7 @@ func TestSnippetGroupDeleteDropsItsColor(t *testing.T) {
 // name and command do.
 func TestSnippetIconSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	state := newTestState(t, options)
 	addTestSnippets(state,
 		snippet{Name: "deploy", Command: "kubectl apply -f staging/", Group: "Ops", Icon: snippetIconRun},
@@ -131,7 +131,7 @@ func TestUnknownSnippetIconFallsBackToAuto(t *testing.T) {
 // color table is filled in when the page is built.
 func TestSnippetGroupsFromBeforeColorsStayExplicit(t *testing.T) {
 	options := freshOptions(t)
-	options.StatePath = filepath.Join(t.TempDir(), "config.db")
+	options.StatePath = filepath.Join(testProfileDir(t), "config.db")
 	store, err := configstore.Open(options.StatePath, 29)
 	if err != nil {
 		t.Fatal(err)
