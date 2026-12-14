@@ -561,7 +561,11 @@ func containerInspectRows(inspect remotetools.ContainerDetails, m i18n.ToolsMess
 		{m.RemoteContainerCreated, inspect.Created.Format("2006-01-02 15:04:05 MST")},
 		{m.RemoteContainerCommand, processText(inspect.Command)},
 		{m.RemoteContainerImageID, processText(shortContainerImageID(inspect.ImageID))},
-		{m.RemoteContainerRestartPolicy, processText(inspect.RestartPolicy)},
+	}
+	// An engine that reports no restart policy (nerdctl's Docker-compatible
+	// inspect) has not said "no", so the row is left out rather than filled in.
+	if inspect.RestartPolicy != "" {
+		rows = append(rows, [2]string{m.RemoteContainerRestartPolicy, processText(inspect.RestartPolicy)})
 	}
 	for _, port := range inspect.Ports {
 		rows = append(rows, [2]string{m.RemoteContainerPorts, port})
@@ -912,7 +916,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 	if state.isRemoteChinese() {
 		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
 	}
-	bannerText := fmt.Sprintf("docker top %s — %s", shortID, hintText)
+	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.CLI(), shortID, hintText)
 	ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.blueBorder, rp.blueSoft)

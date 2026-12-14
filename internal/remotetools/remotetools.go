@@ -25,8 +25,9 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoContainerRuntime means the server has neither Docker nor Podman.
-	ErrNoContainerRuntime = errors.New("remotetools: neither docker nor podman is installed")
+	// ErrNoContainerRuntime means the server has neither Docker, Podman nor
+	// nerdctl (containerd).
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman nor nerdctl is installed")
 	// ErrContainerPermission means the engine is installed but its socket
 	// refuses the login user, which a privileged run can get past.
 	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
@@ -290,8 +291,17 @@ const portsContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Imag
 const basicContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}' 2>&1"
 const legacyContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}' 2>&1"
 
+// nerdctlContainerCommand reads the container list from nerdctl, which reaches
+// containerd. Its listing has no State or Networks template fields, but knows
+// the status, published ports, Compose labels and the network label nerdctl
+// stores on the container.
+const nerdctlContainerCommand = `docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "nerdctl/networks"}}' 2>&1`
+
 // Containers lists every container, running ones first.
 func Containers(ctx context.Context, runner Runner) ([]Container, error) {
+	if runtime, known := runnerRuntime(runner); known && runtime == RuntimeContainerd {
+		return nerdctlContainers(ctx, runner)
+	}
 	output, err := runner.RunCommand(ctx, containerCommand, maxOutput)
 	withNetworks := err == nil
 	if err != nil && missingTemplateField(output, "Networks") {
@@ -318,6 +328,86 @@ func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 		return nil, &Failure{Message: line, Err: err}
 	}
 	return parseContainers(output, withNetworks)
+}
+
+// nerdctlContainers reads nerdctl's listing. Its engine is containerd, whose
+// CLI reports a container's status line instead of the separate State field
+// Docker has, so the state is derived from the status. A version without the
+// Label method still lists the four fields every nerdctl prints.
+func nerdctlContainers(ctx context.Context, runner Runner) ([]Container, error) {
+	output, err := runner.RunCommand(ctx, nerdctlContainerCommand, maxOutput)
+	if err != nil && templateFieldError(output) {
+		output, err = runner.RunCommand(ctx, legacyContainerCommand, maxOutput)
+		if err == nil {
+			return parseLegacyContainers(output)
+		}
+	}
+	if err != nil {
+		text := strings.TrimSpace(string(output))
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
+		}
+		if text == "" {
+			return nil, err
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return nil, &Failure{Message: line, Err: err}
+	}
+	return parseNerdctlContainers(output)
+}
+
+// parseNerdctlContainers reads the eight columns nerdctlContainerCommand
+// prints. Docker's "{{.Networks}}" is a comma-separated list; nerdctl keeps the
+// same names as a JSON array in its own label.
+func parseNerdctlContainers(output []byte) ([]Container, error) {
+	var list []Container
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 8)
+		if len(parts) != 8 || !validName(parts[0]) {
+			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		c := Container{
+			ID:             parts[0],
+			Name:           parts[1],
+			Image:          parts[2],
+			State:          stateFromStatus(parts[3]),
+			Status:         parts[3],
+			Ports:          strings.TrimSpace(parts[4]),
+			ComposeProject: strings.TrimSpace(parts[5]),
+			ComposeService: strings.TrimSpace(parts[6]),
+			Networks:       nerdctlNetworkNames(parts[7]),
+		}
+		list = append(list, c)
+		if len(list) == maxItems {
+			break
+		}
+	}
+	sort.SliceStable(list, func(a, b int) bool { return list[a].Running() && !list[b].Running() })
+	return list, nil
+}
+
+// nerdctlNetworkNames reads the JSON string array nerdctl stores in the
+// nerdctl/networks label as docker ps' comma-separated network names.
+func nerdctlNetworkNames(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return ""
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(label), &names); err != nil {
+		return ""
+	}
+	clean := names[:0]
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			clean = append(clean, name)
+		}
+	}
+	return strings.Join(clean, ", ")
 }
 
 func stateFromStatus(status string) string {

@@ -793,12 +793,18 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 			badgeText = strings.ToUpper(sys[:1]) + sys[1:]
 		}
 	} else if w.ui.remote.runtimeKnown {
-		if w.ui.remote.runtime == remotetools.RuntimePodman {
+		switch w.ui.remote.runtime {
+		case remotetools.RuntimePodman:
 			iconGlyph = lucideIcons[iconPodman]
 			iconColor = rp.purple
 			badgeText = "Podman"
 			badgeBg, badgeFg = rp.purpleSoft, rp.purple
-		} else {
+		case remotetools.RuntimeContainerd:
+			iconGlyph = lucideIcons[iconContainerd]
+			iconColor = rp.green
+			badgeText = "containerd"
+			badgeBg, badgeFg = rp.greenSoft, rp.green
+		default:
 			badgeText = "Docker"
 			badgeBg, badgeFg = rp.blueSoft, rp.blue
 		}
