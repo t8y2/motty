@@ -1,0 +1,290 @@
+package rdpsnd
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"os"
+	"testing"
+)
+
+// mp3Format is the MP3 format xrdp offers.
+func mp3Format(rate uint32) audioFormat {
+	return audioFormat{
+		Tag:        waveFormatMP3,
+		Channels:   2,
+		SampleRate: rate,
+		AvgBytes:   176400,
+		BlockAlign: 4,
+		Extra:      []byte{0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0xb6, 0x00, 0x01, 0x00, 0x71, 0x05},
+	}
+}
+
+// xrdpWave is one wave as xrdp sends it: MP3, or PCM where MP3 did not make
+// it smaller.
+type xrdpWave struct {
+	mp3   bool
+	audio []byte
+}
+
+// xrdpTone returns the waves xrdp sends for one second of a 440 Hz tone on
+// the left and 660 Hz on the right, encoded as xrdp's chansrv encodes: one
+// lame encoder at quality 7 for 11520-byte waves of 44.1 kHz stereo.
+func xrdpTone(t *testing.T) []xrdpWave {
+	t.Helper()
+	data, err := os.ReadFile("testdata/xrdp-mp3-tone.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waves []xrdpWave
+	for len(data) > 0 {
+		if len(data) < 5 {
+			t.Fatal("truncated wave")
+		}
+		n := int(binary.LittleEndian.Uint32(data[1:5]))
+		waves = append(waves, xrdpWave{mp3: data[0] == 1, audio: data[5 : 5+n]})
+		data = data[5+n:]
+	}
+	return waves
+}
+
+func waveIn(t *testing.T, formatNo uint16, block byte, audio []byte) []byte {
+	t.Helper()
+	body := make([]byte, 12+len(audio))
+	binary.LittleEndian.PutUint16(body[2:4], formatNo)
+	body[4] = block
+	copy(body[12:], audio)
+	return pdu(t, sndcWave2, body)
+}
+
+// playWaves sends the waves as xrdp does and returns the PCM played once
+// every wave is confirmed.
+func playWaves(t *testing.T, handler *Handler, captured *capture, waves []xrdpWave) []byte {
+	t.Helper()
+	for i, w := range waves {
+		formatNo := uint16(0)
+		if w.mp3 {
+			formatNo = mp3FormatNo
+		}
+		handler.ProcessPDU(waveIn(t, formatNo, byte(i), w.audio))
+	}
+	eventually(t, "every wave confirmed as played", func() bool {
+		blocks := confirmations(captured)
+		for i := range waves {
+			if blocks[byte(i)] < 2 {
+				return false
+			}
+		}
+		return true
+	})
+	return captured.writer.played()
+}
+
+// toneFrequencies returns the frequencies of the left and right channels of
+// PCM between two times, counted by zero crossings.
+func toneFrequencies(pcm []byte, from, to float64) (left, right float64) {
+	start, end := int(from*44100), int(to*44100)
+	if end*4 > len(pcm) {
+		end = len(pcm) / 4
+	}
+	crossings := [2]int{}
+	for i := start + 1; i < end; i++ {
+		for c := 0; c < 2; c++ {
+			before := int16(binary.LittleEndian.Uint16(pcm[(i-1)*4+c*2:]))
+			now := int16(binary.LittleEndian.Uint16(pcm[i*4+c*2:]))
+			if (before < 0) != (now < 0) {
+				crossings[c]++
+			}
+		}
+	}
+	seconds := float64(end-start) / 44100
+	return float64(crossings[0]) / 2 / seconds, float64(crossings[1]) / 2 / seconds
+}
+
+func assertTone(t *testing.T, pcm []byte, from, to float64) {
+	t.Helper()
+	left, right := toneFrequencies(pcm, from, to)
+	if math.Abs(left-440) > 5 || math.Abs(right-660) > 5 {
+		t.Errorf("played %.0f Hz left and %.0f Hz right from %.2fs to %.2fs, want 440 and 660", left, right, from, to)
+	}
+}
+
+func newMP3Handler(t *testing.T) (*Handler, *capture) {
+	t.Helper()
+	handler, captured := newTestHandler(t)
+	handler.ProcessPDU(serverFormats(t, 6, pcm(44100, 2), pcm(22050, 2), mp3Format(44100)))
+	captured.pdus = nil
+	return handler, captured
+}
+
+func clientFormats(t *testing.T, captured *capture) []audioFormat {
+	t.Helper()
+	sent := captured.sent()
+	if len(sent) < 1 || sent[0][0] != sndcFormats {
+		t.Fatalf("first response is not a formats PDU: %v", sent)
+	}
+	body := sent[0][sndProlog:]
+	var formats []audioFormat
+	offset := formatsHeader
+	for i := 0; i < int(binary.LittleEndian.Uint16(body[14:16])); i++ {
+		format, used, err := parseFormat(body, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		formats = append(formats, format)
+		offset += used
+	}
+	return formats
+}
+
+func TestMP3IsOfferedAfterPCMAtItsRate(t *testing.T) {
+	handler, captured := newTestHandler(t)
+	handler.ProcessPDU(serverFormats(t, 6, pcm(44100, 2), mp3Format(44100)))
+	formats := clientFormats(t, captured)
+	if len(formats) != 2 || formats[0].Tag != waveFormatPCM || formats[1].Tag != waveFormatMP3 {
+		t.Fatalf("offered %+v, want PCM then MP3", formats)
+	}
+	// The server finds its format by its fields and data: they come back as
+	// the server sent them.
+	if want := mp3Format(44100); formats[1].SampleRate != want.SampleRate || formats[1].AvgBytes != want.AvgBytes ||
+		formats[1].BlockAlign != want.BlockAlign || !bytes.Equal(formats[1].Extra, want.Extra) {
+		t.Errorf("offered MP3 %+v, want %+v", formats[1], want)
+	}
+}
+
+func TestMP3IsNotOfferedForAnotherOutput(t *testing.T) {
+	for name, c := range map[string]struct {
+		server []audioFormat
+		output func(uint32, uint16) (io.WriteCloser, error)
+	}{
+		// The PCM played is at 48 kHz; MP3 decodes to 44.1 kHz.
+		"another rate": {server: []audioFormat{pcm(48000, 2), mp3Format(44100)}},
+		// An MPEG-2 rate, whose frames this client does not read.
+		"an MPEG-2 rate": {server: []audioFormat{pcm(22050, 2), mp3Format(22050)}},
+		// The output takes one channel; MP3 decodes to two.
+		"one channel": {
+			server: []audioFormat{pcm(44100, 2), pcm(44100, 1), mp3Format(44100)},
+			output: func(_ uint32, channels uint16) (io.WriteCloser, error) {
+				if channels != 1 {
+					return nil, errors.New("stereo is not available")
+				}
+				return &captureWriter{}, nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			captured := &capture{writer: &captureWriter{}}
+			output := c.output
+			if output == nil {
+				output = func(uint32, uint16) (io.WriteCloser, error) { return captured.writer, nil }
+			}
+			handler := NewHandler(captured.send, output, nil)
+			handler.ProcessPDU(serverFormats(t, 6, c.server...))
+			if formats := clientFormats(t, captured); len(formats) != 1 || formats[0].Tag != waveFormatPCM {
+				t.Errorf("offered %+v, want PCM alone", formats)
+			}
+		})
+	}
+}
+
+func TestXrdpMP3WavesPlayTheirSound(t *testing.T) {
+	handler, captured := newMP3Handler(t)
+	waves := xrdpTone(t)
+	played := playWaves(t, handler, captured, waves)
+	// The encoder holds back its last frames until more sound comes: all but
+	// those play.
+	if seconds := float64(len(played)) / 4 / 44100; seconds < 0.9 || seconds > 1.1 {
+		t.Errorf("played %.2fs of sound, want about 1s", seconds)
+	}
+	assertTone(t, played, 0.1, 0.9)
+}
+
+func TestXrdpMP3PlaysOnWhereTheStreamBreaks(t *testing.T) {
+	for name, c := range map[string]func([]xrdpWave) []xrdpWave{
+		// A client connecting to a server whose encoder already ran.
+		"joined part way": func(waves []xrdpWave) []xrdpWave { return waves[5:] },
+		// xrdp sends a wave as PCM where MP3 is no smaller, dropping its MP3
+		// bytes.
+		"a wave sent as PCM": func(waves []xrdpWave) []xrdpWave {
+			out := append([]xrdpWave(nil), waves...)
+			out[4] = xrdpWave{audio: make([]byte, 11520)}
+			return out
+		},
+		"bytes that are no MP3": func(waves []xrdpWave) []xrdpWave {
+			out := append([]xrdpWave(nil), waves[:4]...)
+			noise := make([]byte, 3000)
+			for i := range noise {
+				noise[i] = byte(i*7 + i/3)
+			}
+			out = append(out, xrdpWave{mp3: true, audio: noise})
+			return append(out, waves[4:]...)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, captured := newMP3Handler(t)
+			played := playWaves(t, handler, captured, c(xrdpTone(t)))
+			// The sound after the break is the tone.
+			seconds := float64(len(played)) / 4 / 44100
+			if seconds < 0.6 {
+				t.Fatalf("played %.2fs of sound, want the rest of the tone", seconds)
+			}
+			assertTone(t, played, seconds-0.4, seconds-0.05)
+		})
+	}
+}
+
+func TestAnMP3WaveIsConfirmedWhileItCompletesNoFrame(t *testing.T) {
+	handler, captured := newMP3Handler(t)
+	waves := xrdpTone(t)
+	// The first bytes of a frame: nothing to play yet.
+	handler.ProcessPDU(waveIn(t, mp3FormatNo, 1, waves[0].audio[:100]))
+	eventually(t, "the wave's confirmations", func() bool { return confirmations(captured)[1] == 2 })
+	if played := captured.writer.played(); len(played) != 0 {
+		t.Errorf("played %d bytes, want nothing", len(played))
+	}
+}
+
+func TestRenegotiationStartsTheMP3StreamAfresh(t *testing.T) {
+	handler, captured := newMP3Handler(t)
+	waves := xrdpTone(t)
+	// Half a stream, then the server negotiates again and starts over.
+	handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, waves[0].audio[:700]))
+	handler.ProcessPDU(serverFormats(t, 6, pcm(44100, 2), mp3Format(44100)))
+	captured.mu.Lock()
+	captured.pdus = nil
+	captured.mu.Unlock()
+	played := playWaves(t, handler, captured, waves)
+	assertTone(t, played, 0.1, 0.9)
+}
+
+// FuzzMP3Decoder feeds the decoder what a server could send as MP3 waves.
+func FuzzMP3Decoder(f *testing.F) {
+	tone := make([]byte, 0, 1<<14)
+	data, err := os.ReadFile("testdata/xrdp-mp3-tone.bin")
+	if err != nil {
+		f.Fatal(err)
+	}
+	for len(data) >= 5 {
+		n := int(binary.LittleEndian.Uint32(data[1:5]))
+		tone = append(tone, data[5:5+n]...)
+		data = data[5+n:]
+	}
+	f.Add(tone[:2000], 300)
+	f.Add(tone[1000:3000], 7)
+	f.Fuzz(func(t *testing.T, stream []byte, cut int) {
+		d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+		if cut < 1 {
+			cut = 1
+		}
+		for len(stream) > 0 {
+			n := min(cut, len(stream))
+			if pcm := d.decode(stream[:n]); len(pcm)%mp3PCMFrame != 0 {
+				t.Fatalf("decoded %d bytes, not whole frames", len(pcm))
+			}
+			stream = stream[n:]
+		}
+	})
+}

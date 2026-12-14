@@ -85,6 +85,9 @@ type Handler struct {
 
 	serverFormats []audioFormat
 	version       uint16
+	// mp3 decodes the waves of the MP3 format offered after the PCM one, or
+	// is nil when none is. The receive goroutine alone uses it.
+	mp3 *mp3Decoder
 
 	mu           sync.Mutex
 	clientFormat *audioFormat
@@ -518,6 +521,7 @@ func (h *Handler) Reset() {
 	h.pending = false
 	h.serverFormats = nil
 	h.version = 0
+	h.mp3 = nil
 	h.closePlayer()
 }
 
@@ -595,11 +599,16 @@ func (h *Handler) serverFormatsPDU(body []byte) {
 	}
 
 	h.closePlayer()
+	h.mp3 = nil
 	chosen, writer := h.chooseFormat()
 	if chosen != nil {
 		h.setPlayer(writer, chosen)
 		h.log.Debug("rdpsnd: negotiated PCM",
 			"rate", chosen.SampleRate, "channels", chosen.Channels)
+		if offer := mp3Offer(h.serverFormats, chosen); offer != nil {
+			h.mp3 = newMP3Decoder(*offer, h.log)
+			h.log.Debug("rdpsnd: offering MP3", "rate", offer.SampleRate)
+		}
 	}
 	h.sendClientFormats()
 	if h.version >= qualityModeVersion {
@@ -654,6 +663,9 @@ func (h *Handler) sendClientFormats() {
 	formats := []audioFormat(nil)
 	if h.clientFormat != nil {
 		formats = append(formats, *h.clientFormat)
+		if h.mp3 != nil {
+			formats = append(formats, h.mp3.format)
+		}
 	}
 	size := formatsHeader
 	for i := range formats {
@@ -752,6 +764,11 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	out := h.out
 	negotiated := h.clientFormat != nil
 	h.mu.Unlock()
+	if negotiated && formatNo == mp3FormatNo && h.mp3 != nil {
+		// The PCM of the frames this wave completes plays, and confirms
+		// the wave, as a PCM wave does.
+		audio, formatNo = h.mp3.decode(audio), 0
+	}
 	if !negotiated || formatNo != 0 {
 		if len(audio) > 0 {
 			h.log.Debug("rdpsnd: audio for an unoffered format", "format", formatNo)
