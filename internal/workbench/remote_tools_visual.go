@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -298,6 +299,11 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 		part = strings.TrimPrefix(part, "[::]:")
 		part = strings.TrimPrefix(part, ":::")
 		part = strings.TrimPrefix(part, "127.0.0.1:")
+		// Docker lists a port published on every address once for IPv4 and
+		// once for IPv6: one pill stands for both.
+		if slices.Contains(parts, part) {
+			continue
+		}
 		parts = append(parts, part)
 	}
 
@@ -516,7 +522,14 @@ func (state *State) paintRemoteSingleCell(
 		case 4: // State -> glowing status pill!
 			paintRemoteStatusPill(canvas, cell, rp, record.state, state.remoteStatusLabel(record.state, textVal))
 			return
-		case 5: // Ports pills (or short ID fallback)
+		case 5: // Ports pills, the host network, or the short ID
+			if strings.TrimSpace(record.ports) == "" && remoteHostNetwork(record.networks) {
+				pad := float32(8)
+				pillH := float32(20)
+				paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-pillH)/2, pillH, m.RemoteContainerHostNetwork,
+					gfx.TextStyle{Size: 11, Color: rp.amber}, rp.amberSoft, rp.border, gfx.Color{}, false, cell.Width-2*pad)
+				return
+			}
 			paintRemotePortPills(canvas, cell, rp, record.ports, record.shortID)
 			return
 		case 6: // Network throughput (mono, right)

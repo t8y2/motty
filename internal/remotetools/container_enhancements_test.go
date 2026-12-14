@@ -212,3 +212,40 @@ func TestAnnotateProcessContainers(t *testing.T) {
 		t.Fatalf("expected host proc 1 unannotated, got %+v", annotated[1])
 	}
 }
+
+// The listing reads each container's networks, between its ports and labels,
+// even when a raw label holds a '|'.
+func TestContainersReadTheNetworksEachContainerIsOn(t *testing.T) {
+	runner := &stubRunner{handler: func(command string) ([]byte, error) {
+		return []byte(strings.Join([]string{
+			`9a4f1b2c8e01|shop-api|shop/api:v2|running|Up 2 hours|0.0.0.0:8080->80/tcp, [::]:8080->80/tcp|shop_default,metrics|"com.docker.compose.project=shop,note=a|b"`,
+			`3c8e7a1f4b02|agent|agent:1|running|Up 5 hours||host|"com.docker.compose.service=agent"`,
+		}, "\n")), nil
+	}}
+	containers, err := Containers(context.Background(), runner)
+	if err != nil || len(containers) != 2 || len(runner.commands) != 1 || !strings.Contains(runner.commands[0], "{{.Networks}}") {
+		t.Fatalf("containers=%+v commands=%q err=%v", containers, runner.commands, err)
+	}
+	if got := containers[0]; got.Ports != "0.0.0.0:8080->80/tcp, [::]:8080->80/tcp" || got.Networks != "shop_default,metrics" || got.ComposeProject != "shop" {
+		t.Fatalf("first container: %+v", got)
+	}
+	if got := containers[1]; got.Ports != "" || got.Networks != "host" || got.ComposeService != "agent" {
+		t.Fatalf("host network container: %+v", got)
+	}
+}
+
+// An engine whose ps template has no networks lists the containers without
+// them rather than failing.
+func TestContainersWithoutANetworksFieldStillList(t *testing.T) {
+	runner := &stubRunner{handler: func(command string) ([]byte, error) {
+		if strings.Contains(command, "{{.Networks}}") {
+			return []byte("template: :1:60: executing \"\" at <.Networks>: can't evaluate field Networks in type *ps.psContext\n"), errors.New("exit status 125")
+		}
+		return []byte("9a4f1b2c8e01|shop-api|shop/api:v2|running|Up 2 hours|0.0.0.0:8080->80/tcp|{}\n"), nil
+	}}
+	containers, err := Containers(context.Background(), runner)
+	if err != nil || len(containers) != 1 || len(runner.commands) != 2 || strings.Contains(runner.commands[1], "Networks") ||
+		containers[0].Ports != "0.0.0.0:8080->80/tcp" || containers[0].Networks != "" {
+		t.Fatalf("containers=%+v commands=%q err=%v", containers, runner.commands, err)
+	}
+}
