@@ -55,7 +55,7 @@ func TestSameHostTabsGetNumberedNamesAndHoverIDs(t *testing.T) {
 		if hit.Label != want.title {
 			t.Fatalf("tab label = %q, want %q", hit.Label, want.title)
 		}
-		if wantHint := sessionHandle(want.session.ID) + ":" + want.title; hit.Hint != wantHint {
+		if wantHint := sessionHandle(want.session.ID) + ":" + want.title + "\n" + want.session.Address; hit.Hint != wantHint {
 			t.Fatalf("tab hint = %q, want %q", hit.Hint, wantHint)
 		}
 	}

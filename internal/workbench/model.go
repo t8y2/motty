@@ -346,9 +346,24 @@ type Session struct {
 	// must not allocate, so the number and label are joined only when they
 	// change; tabHintID catches a session moved to another window, which gives
 	// it a new number.
-	tabHint           string
-	tabHintLabel      string
-	tabHintID         uint32
+	tabHint      string
+	tabHintLabel string
+	tabHintID    uint32
+	// tabDetail caches the connection, tags and notes block a tab's hover
+	// adds below its identity. A warm tab strip must not allocate, so the
+	// block is rebuilt only when one of its inputs changes.
+	tabDetail        string
+	tabDetailAddress string
+	tabDetailTags    string
+	tabDetailNotes   string
+	tabDetailLabel   string
+	tabDetailValid   bool
+	// tabLead caches the identity line followed by tabDetail, for the same
+	// reason: joining them every frame would allocate on a steady strip.
+	tabLead           string
+	tabLeadBase       string
+	tabLeadDetail     string
+	tabLeadValid      bool
 	tabLockedHintBase string
 	tabLockedHintText string
 	tabLockedHint     string
