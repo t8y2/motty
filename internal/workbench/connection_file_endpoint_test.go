@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -38,10 +41,10 @@ func TestSameFileEndpointComparesWorkingDirectory(t *testing.T) {
 		return &endpointProbeRemote{cwd: "/home/user"}, nil
 	}
 
-	if !sameFileEndpoint(open, primary, &endpointProbeRemote{cwd: "/home/user"}) {
+	if same, err := sameFileEndpoint(context.Background(), open, primary, &endpointProbeRemote{cwd: "/home/user"}); !same || err != nil {
 		t.Fatal("the same working directory should read as the same endpoint")
 	}
-	if sameFileEndpoint(open, primary, &endpointProbeRemote{cwd: "/var/bastion"}) {
+	if same, err := sameFileEndpoint(context.Background(), open, primary, &endpointProbeRemote{cwd: "/var/bastion"}); same || err != nil {
 		t.Fatal("a different working directory should read as a different endpoint")
 	}
 }
@@ -55,21 +58,107 @@ func TestSameFileEndpointKeepsDedicatedWhenPrimaryUnavailable(t *testing.T) {
 	dedicated := &endpointProbeRemote{cwd: "/home/user"}
 
 	openErr := func(*ssh.Client) (sftpclient.Remote, error) { return nil, errors.New("primary refused") }
-	if !sameFileEndpoint(openErr, primary, dedicated) {
+	if same, err := sameFileEndpoint(context.Background(), openErr, primary, dedicated); !same || err != nil {
 		t.Fatal("an unopenable primary backend should keep the dedicated transport")
 	}
 
 	openNoDir := func(*ssh.Client) (sftpclient.Remote, error) {
 		return &endpointProbeRemote{getErr: errors.New("no directory")}, nil
 	}
-	if !sameFileEndpoint(openNoDir, primary, dedicated) {
+	if same, err := sameFileEndpoint(context.Background(), openNoDir, primary, dedicated); !same || err != nil {
 		t.Fatal("a primary backend without a working directory should keep the dedicated transport")
 	}
 
 	openOK := func(*ssh.Client) (sftpclient.Remote, error) {
 		return &endpointProbeRemote{cwd: "/home/user"}, nil
 	}
-	if !sameFileEndpoint(openOK, primary, &endpointProbeRemote{getErr: errors.New("no directory")}) {
+	if same, err := sameFileEndpoint(context.Background(), openOK, primary, &endpointProbeRemote{getErr: errors.New("no directory")}); !same || err != nil {
 		t.Fatal("a dedicated backend without a working directory should be kept")
+	}
+}
+
+// A gateway can leave REALPATH unanswered while the terminal stays live.
+// Getwd must have returned before the comparison reports a timeout.
+type silentEndpoint struct {
+	endpointProbeRemote
+	started, closedCh, returned chan struct{}
+	once                        sync.Once
+}
+
+func (r *silentEndpoint) Getwd() (string, error) {
+	close(r.started)
+	<-r.closedCh
+	close(r.returned)
+	return "", io.EOF
+}
+
+func (r *silentEndpoint) Close() error {
+	r.once.Do(func() { close(r.closedCh) })
+	return nil
+}
+
+func TestSameFileEndpointCancelsTheBlockedRequest(t *testing.T) {
+	for _, side := range []string{"primary", "dedicated"} {
+		t.Run(side, func(t *testing.T) {
+			silent := &silentEndpoint{started: make(chan struct{}), closedCh: make(chan struct{}), returned: make(chan struct{})}
+			var probe, dedicated sftpclient.Remote = silent, &endpointProbeRemote{cwd: "/"}
+			if side == "dedicated" {
+				probe, dedicated = dedicated, probe
+			}
+			open := func(*ssh.Client) (sftpclient.Remote, error) { return probe, nil }
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				same, err := sameFileEndpoint(ctx, open, &ssh.Client{}, dedicated)
+				if same {
+					err = errors.New("accepted an unverified endpoint")
+				}
+				done <- err
+			}()
+			select {
+			case <-silent.started:
+			case <-time.After(time.Second):
+				t.Fatal("no directory comparison")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("endpoint comparison = %v", err)
+				}
+			case <-time.After(time.Second):
+				_ = silent.Close()
+				t.Fatal("stalled endpoint still running")
+			}
+			select {
+			case <-silent.returned:
+			default:
+				t.Fatal("left a pending Getwd")
+			}
+		})
+	}
+}
+
+func TestSameFileEndpointRejectsTimedOutProbe(t *testing.T) {
+	for _, phase := range []string{"open", "primary", "dedicated"} {
+		t.Run(phase, func(t *testing.T) {
+			probe, dedicated := &endpointProbeRemote{}, &endpointProbeRemote{}
+			if phase == "primary" {
+				probe.getErr = context.DeadlineExceeded
+			} else if phase == "dedicated" {
+				dedicated.getErr = context.DeadlineExceeded
+			}
+			open := func(*ssh.Client) (sftpclient.Remote, error) {
+				if phase == "open" {
+					return nil, context.DeadlineExceeded
+				}
+				return probe, nil
+			}
+			same, err := sameFileEndpoint(context.Background(), open, &ssh.Client{}, dedicated)
+			if same || !errors.Is(err, context.DeadlineExceeded) || !dedicated.closed || phase != "open" && !probe.closed {
+				t.Fatalf("same=%v err=%v primary closed=%v dedicated closed=%v", same, err, probe.closed, dedicated.closed)
+			}
+		})
 	}
 }

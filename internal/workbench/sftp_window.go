@@ -157,12 +157,11 @@ func (w *sftpWindow) startBrowser() {
 		w.sourceConn = connection
 	}
 	w.clearDirectoryTreeRequests()
-	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	// Wake both windows when a transfer changes. w.invalidate alone only
 	// repaints the detached window, leaving the transfer center in the main
 	// window showing a completed upload as still running until some other
 	// event invalidates it (closing the file window used to be that event).
-	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
+	w.view.startFileWorker(func() Connection { return connection }, mode, state.notifyForView(&w.session, w.view))
 	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
 	local, remote := w.initialLocal, w.initialRemote
@@ -411,8 +410,7 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 
 	connection, mode := w.session.conn, w.session.host.Transfer
 	w.boundConn = connection
-	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
-	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
+	w.view.startFileWorker(func() Connection { return connection }, mode, state.notifyForView(&w.session, w.view))
 	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
 

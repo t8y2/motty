@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -20,10 +21,17 @@ type filesTransport struct {
 
 // A desktop drop may ask for files after the panel closes or reconnects.
 // Bind its opener to this transport, which can switch to a dedicated connection.
-func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode) {
-	transport := &filesTransport{conn: connection}
-	view.transport = transport
-	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(transport.connection(), mode) }
+func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode, notify func()) {
+	view.transport = &filesTransport{conn: connection}
+	view.startFileWorker(view.transport.connection, mode, notify)
+}
+
+func (view *sftpView) startFileWorker(connection func() Connection, mode transferMode, notify func()) {
+	open := func(ctx context.Context) (sftpclient.Remote, error) {
+		return openRemoteFilesContext(ctx, connection(), mode)
+	}
+	view.openFiles = func() (sftpclient.Remote, error) { return open(context.Background()) }
+	view.worker = sftpclient.NewWorkerContext(open, notify)
 }
 
 func (transport *filesTransport) connection() Connection {

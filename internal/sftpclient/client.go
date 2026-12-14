@@ -2,12 +2,14 @@
 package sftpclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -80,8 +82,9 @@ type transferRemote interface {
 }
 
 type remoteLiveness struct {
-	dead  atomic.Bool
-	alive atomic.Pointer[func() bool]
+	dead     atomic.Bool
+	alive    atomic.Pointer[func() bool]
+	activity chan struct{}
 }
 
 type remote struct {
@@ -142,10 +145,73 @@ func IsChannelNoise(err error) bool {
 
 // Open starts one SFTP subsystem over an authenticated SSH connection.
 func Open(client *ssh.Client) (Remote, error) {
+	return OpenContext(context.Background(), client)
+}
+
+// OpenContext stops waiting for an unresponsive subsystem when the caller
+// leaves. The returned remote is independent of ctx after startup.
+func OpenContext(ctx context.Context, client *ssh.Client) (Remote, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return openWithContext(ctx, client)
+}
+
+// Only the new file channel belongs to this handshake. A gateway can leave
+// the channel request or SFTP version exchange unanswered while the same SSH
+// connection still carries a working terminal.
+func openWithContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
 	}
-	opened, err := sftp.NewClient(client)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	liveness := &remoteLiveness{activity: make(chan struct{}, 1)}
+	type result struct {
+		client *sftp.Client
+		err    error
+	}
+	ready := make(chan result)
+	go func() {
+		session, err := client.NewSession()
+		var opened *sftp.Client
+		if err == nil {
+			if ctx.Err() != nil {
+				// The server accepted the channel after the caller left.
+				_ = session.Close()
+				return
+			}
+			stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+			opened, err = startSubsystem(session, liveness.activity)
+			if !stop() {
+				// The deadline is already closing this channel. Do not let
+				// the resulting EOF look like a refusal and trigger SCP.
+				if opened != nil {
+					_ = opened.Close()
+				}
+				return
+			}
+			if err != nil {
+				_ = session.Close()
+			}
+		}
+		select {
+		case ready <- result{opened, err}:
+		case <-ctx.Done():
+			if opened != nil {
+				_ = session.Close()
+				_ = opened.Close()
+			}
+		}
+	}()
+	var opened *sftp.Client
+	var err error
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("sftp: start subsystem: %w", ctx.Err())
+	case r := <-ready:
+		opened, err = r.client, r.err
+	}
 	if err != nil {
 		// Any text ahead of the version packet reads as a length far past the
 		// limit, and the library reports only that: it keeps no unexported type
@@ -155,12 +221,55 @@ func Open(client *ssh.Client) (Remote, error) {
 		}
 		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
 	}
-	liveness := &remoteLiveness{}
 	go func() {
 		_ = opened.Wait()
 		liveness.dead.Store(true)
 	}()
 	return remote{Client: opened, liveness: liveness}, nil
+}
+
+// Mark received bytes so a large directory that is still streaming never
+// trips the idle deadline. Coalesce progress between observations.
+type subsystemReader struct {
+	io.Reader
+	activity chan<- struct{}
+}
+
+func (r subsystemReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		select {
+		case r.activity <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func startSubsystem(session *ssh.Session, activity chan<- struct{}) (*sftp.Client, error) {
+	in, err := session.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	go io.Copy(io.Discard, stderr)
+	if err := session.RequestSubsystem("sftp"); err != nil {
+		return nil, err
+	}
+	// StdinPipe.Close only sends EOF. pkg/sftp then waits for the server
+	// to close its end, potentially forever behind a stalled request. Close
+	// this subsystem's entire SSH channel to unblock both directions.
+	return sftp.NewClientPipe(subsystemReader{out, activity}, struct {
+		io.Writer
+		io.Closer
+	}{in, session})
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {

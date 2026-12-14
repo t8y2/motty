@@ -136,7 +136,15 @@ func submitReusablePassword(conn Connection, password string) {
 // and falling back cleanly to SessionClient when a separate transport is not
 // possible (see sshconn.FileClient).
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	return conn.openFileRemote(context.Background(), sftpclient.Open)
+	return conn.OpenSFTPContext(context.Background())
+}
+
+// OpenSFTPContext lets the file panel stop an in-flight handshake or endpoint
+// comparison without taking down the shell or the shared SSH transport.
+func (conn realConn) OpenSFTPContext(ctx context.Context) (sftpclient.Remote, error) {
+	return conn.openFileRemote(ctx, func(client *ssh.Client) (sftpclient.Remote, error) {
+		return sftpclient.OpenContext(ctx, client)
+	})
 }
 
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
@@ -170,7 +178,8 @@ func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) 
 		return nil, err
 	}
 	remote, err := open(client)
-	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) &&
+		!sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
 		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
 			client = fresh
 			remote, err = open(fresh)
@@ -179,43 +188,76 @@ func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) 
 	if err != nil {
 		return nil, err
 	}
-	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(open, primary, remote) {
-		// The dedicated transport answered on a different endpoint than the
-		// shell (a gateway that reopened its menu): read the files over the
-		// primary connection, which the shell already proved is the asset the
-		// user selected.
+	primary, perr := conn.Conn.SessionClient(ctx)
+	if ctx.Err() != nil {
 		remote.Close()
-		conn.Conn.InvalidateFileClient(client)
-		primaryRemote, oerr := open(primary)
-		if oerr != nil {
-			return nil, oerr
+		return nil, ctx.Err()
+	}
+	if perr == nil && primary != client {
+		same, checkErr := sameFileEndpoint(ctx, open, primary, remote)
+		if checkErr != nil {
+			return nil, fmt.Errorf("sftp: verify file endpoint: %w", checkErr)
 		}
-		client, remote = primary, primaryRemote
+		if !same {
+			// The dedicated transport answered on a different endpoint than the
+			// shell (a gateway that reopened its menu): read the files over the
+			// primary connection, which the shell already proved is the asset the
+			// user selected.
+			remote.Close()
+			conn.Conn.InvalidateFileClient(client)
+			primaryRemote, oerr := open(primary)
+			if oerr != nil {
+				return nil, oerr
+			}
+			client, remote = primary, primaryRemote
+		}
 	}
 	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
 }
 
-// sameFileEndpoint reports whether the file backend opened on the primary
-// connection reaches the same place as the one on the dedicated transport, by
-// comparing their working directory. It answers true when the primary backend
-// cannot be opened or reports no directory: the dedicated transport is then
-// kept, as there is nothing to compare against and it is the only transport the
-// server exposed for files.
-func sameFileEndpoint(open func(*ssh.Client) (sftpclient.Remote, error), primary *ssh.Client, dedicated sftpclient.Remote) bool {
+// sameFileEndpoint keeps the dedicated backend if the server explicitly
+// refuses another session or reports no directory. A timeout is different:
+// the gateway may still be answering for a different host. On cancellation
+// close both file channels and wait for the directory request to unwind.
+func sameFileEndpoint(ctx context.Context, open func(*ssh.Client) (sftpclient.Remote, error), primary *ssh.Client, dedicated sftpclient.Remote) (bool, error) {
 	probe, err := open(primary)
 	if err != nil {
-		return true
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			dedicated.Close()
+			return false, err
+		}
+		return true, nil
 	}
-	defer probe.Close()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		probe.Close()
+		dedicated.Close()
+		close(closed)
+	})
 	want, err := probe.Getwd()
-	if err != nil {
-		return true
+	var got string
+	if err == nil && ctx.Err() == nil {
+		got, err = dedicated.Getwd()
 	}
-	got, err := dedicated.Getwd()
-	if err != nil {
-		return true
+	if !stop() {
+		<-closed
+		return false, ctx.Err()
 	}
-	return want == got
+	probe.Close()
+	if ctx.Err() != nil {
+		dedicated.Close()
+		return false, ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		dedicated.Close()
+		return false, err
+	}
+	return err != nil || want == got, nil
 }
 
 // Exec runs one bounded, non-PTY SSH command and preserves its exit status.
@@ -235,6 +277,18 @@ var errNoSCP = errors.New("scp: this connection cannot use SCP")
 // SFTP and falls back to SCP only when the server refuses the SFTP subsystem,
 // never for a connection that failed.
 func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	return openRemoteFilesContext(context.Background(), conn, mode)
+}
+
+func openRemoteFilesContext(ctx context.Context, conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	openSFTP := func() (sftpclient.Remote, error) {
+		if opener, ok := conn.(interface {
+			OpenSFTPContext(context.Context) (sftpclient.Remote, error)
+		}); ok {
+			return opener.OpenSFTPContext(ctx)
+		}
+		return conn.OpenSFTP()
+	}
 	scp, canSCP := conn.(scpOpener)
 	switch mode {
 	case transferSCP:
@@ -243,13 +297,13 @@ func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, err
 		}
 		return scp.OpenSCP()
 	case transferAuto:
-		remote, err := conn.OpenSFTP()
+		remote, err := openSFTP()
 		if err != nil && canSCP && sftpclient.IsSubsystemRefused(err) {
 			return scp.OpenSCP()
 		}
 		return remote, err
 	}
-	return conn.OpenSFTP()
+	return openSFTP()
 }
 
 // Options configures the parts of the workbench that touch the outside world.

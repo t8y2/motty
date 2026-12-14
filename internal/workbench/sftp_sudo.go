@@ -191,14 +191,15 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		// another channel on the session's transport (see sftp_connection.go).
 		connection = view.dedicated.conn
 	}
-	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	if elevated {
 		opener := connection.(interface {
 			OpenSudoSFTP(string) (sftpclient.Remote, error)
 		})
 		view.openFiles = func() (sftpclient.Remote, error) { return opener.OpenSudoSFTP(password) }
+		view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(session, view))
+	} else {
+		view.startFileWorker(func() Connection { return connection }, mode, state.notifyForView(session, view))
 	}
-	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(session, view))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	// The tree prefetch must run on the replacement worker: the unelevated
