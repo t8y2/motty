@@ -274,6 +274,7 @@ type Container struct {
 	State          string // running, exited, paused, ...
 	Status         string // the human line: "Up 2 hours"
 	Ports          string // published ports summary from docker ps
+	Networks       string // the networks docker ps lists, "host" for the host network
 	ComposeProject string // com.docker.compose.project label when present
 	ComposeService string // com.docker.compose.service label when present
 }
@@ -284,13 +285,18 @@ func (container Container) Running() bool { return container.State == "running" 
 // Paused reports whether the container is paused.
 func (container Container) Paused() bool { return container.State == "paused" }
 
-const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
+const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{.Networks}}|{{json .Labels}}' 2>&1"
+const portsContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
 const basicContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}' 2>&1"
 const legacyContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}' 2>&1"
 
 // Containers lists every container, running ones first.
 func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 	output, err := runner.RunCommand(ctx, containerCommand, maxOutput)
+	withNetworks := err == nil
+	if err != nil && missingTemplateField(output, "Networks") {
+		output, err = runner.RunCommand(ctx, portsContainerCommand, maxOutput)
+	}
 	if err != nil && (missingTemplateField(output, "Ports") || missingTemplateField(output, "Labels") || strings.Contains(string(output), `function "json" not defined`)) {
 		output, err = runner.RunCommand(ctx, basicContainerCommand, maxOutput)
 	}
@@ -311,7 +317,7 @@ func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 		line, _, _ := strings.Cut(text, "\n")
 		return nil, &Failure{Message: line, Err: err}
 	}
-	return ParseContainers(output)
+	return parseContainers(output, withNetworks)
 }
 
 func stateFromStatus(status string) string {
@@ -361,6 +367,18 @@ func parseLegacyContainers(output []byte) ([]Container, error) {
 // extended seven-column format (with ports and JSON or raw labels) and the
 // five-column format used by older engines and existing fixtures.
 func ParseContainers(output []byte) ([]Container, error) {
+	return parseContainers(output, false)
+}
+
+// parseContainers reads the listing; withNetworks says the output is the
+// eight-column format, whose networks sit between the ports and the labels.
+// The command that ran decides it, not the line: labels may hold a '|'. A
+// line of seven columns still reads as the format without networks.
+func parseContainers(output []byte, withNetworks bool) ([]Container, error) {
+	columns := 7
+	if withNetworks {
+		columns = 8
+	}
 	var list []Container
 	lastExtended := false
 	for _, line := range strings.Split(string(output), "\n") {
@@ -368,8 +386,8 @@ func ParseContainers(output []byte) ([]Container, error) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "|", 7)
-		if len(parts) != 7 && len(parts) != 5 {
+		parts := strings.SplitN(line, "|", columns)
+		if len(parts) != columns && len(parts) != 7 && len(parts) != 5 {
 			// Guard against engines/fixtures that emit raw multiline label
 			// values (such as OCI image descriptions with embedded newlines).
 			if lastExtended && len(list) > 0 {
@@ -400,9 +418,12 @@ func ParseContainers(output []byte) ([]Container, error) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
 		c := Container{ID: parts[0], Name: parts[1], Image: parts[2], State: parts[3], Status: parts[4]}
-		if len(parts) == 7 {
+		if len(parts) >= 7 {
 			c.Ports = strings.TrimSpace(parts[5])
-			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[6])
+			if len(parts) == 8 {
+				c.Networks = strings.TrimSpace(parts[6])
+			}
+			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[len(parts)-1])
 			lastExtended = true
 		} else {
 			lastExtended = false
