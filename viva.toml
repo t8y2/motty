@@ -5,7 +5,7 @@
 [app]
 name = "Motty"
 id = "dev.motty.app"
-version = "0.4.77"
+version = "0.4.78"
 executable = "motty"
 package = "./cmd/motty"
 icon = "assets/icon.png"
