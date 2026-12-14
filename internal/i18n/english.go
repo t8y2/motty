@@ -737,6 +737,7 @@ var EnglishMessages = Messages{
 	EditHost:        "Edit",
 	CopyHost:        "Copy",
 	CopyHostTo:      "Copy to",
+	QuickCopyHost:   "Quick Copy",
 	CopyHostAndEdit: "Duplicate and Edit",
 	PasteHost:       "Paste",
 	DeleteHost:      "Delete",

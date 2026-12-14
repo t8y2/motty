@@ -737,6 +737,7 @@ var ChineseMessages = Messages{
 	EditHost:        "编辑",
 	CopyHost:        "复制",
 	CopyHostTo:      "复制到",
+	QuickCopyHost:   "快速复制",
 	CopyHostAndEdit: "复制并编辑",
 	PasteHost:       "粘贴",
 	DeleteHost:      "删除",

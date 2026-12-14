@@ -26,6 +26,7 @@ const (
 var (
 	hitHostRowConnect = tree.Sub(shellHits, tree.Name("host-row-connect"))
 	hitHostRowEdit    = tree.Sub(shellHits, tree.Name("host-row-edit"))
+	hitHostRowCopy    = tree.Sub(shellHits, tree.Name("host-row-copy"))
 	hitHostRowDelete  = tree.Sub(shellHits, tree.Name("host-row-delete"))
 )
 
@@ -79,7 +80,7 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		return false
 	}
 	switch id.Scope() {
-	case hitHostRowConnect, hitHostRowEdit, hitHostRowDelete:
+	case hitHostRowConnect, hitHostRowEdit, hitHostRowCopy, hitHostRowDelete:
 		host, ok := state.hostByID(uint32(item(id)))
 		if !ok || state.hostView != hostViewList || state.hostSort.enabled {
 			return true
@@ -92,6 +93,8 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 			}
 		case hitHostRowEdit:
 			state.openEditHostID(host.ID)
+		case hitHostRowCopy:
+			state.copyHostsToGroup([]uint32{host.ID}, host.Group)
 		case hitHostRowDelete:
 			// A row action always targets just that row, even in a multi-selection.
 			state.hostActionIDs = append(state.hostActionIDs[:0], host.ID)

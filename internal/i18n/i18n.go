@@ -618,6 +618,7 @@ type Messages struct {
 	NewGroup         string
 	EditHost         string
 	CopyHost         string
+	QuickCopyHost    string
 	CopyHostTo       string
 	CopyHostAndEdit  string
 	PasteHost        string

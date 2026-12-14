@@ -737,6 +737,7 @@ var TraditionalMessages = Messages{
 	EditHost:        "編輯",
 	CopyHost:        "複製",
 	CopyHostTo:      "複製到",
+	QuickCopyHost:   "快速複製",
 	CopyHostAndEdit: "複製並編輯",
 	PasteHost:       "貼上",
 	DeleteHost:      "刪除",

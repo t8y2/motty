@@ -119,8 +119,9 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 	}
 	// Reserve the same space for actions in the header and every host row.
 	list.dataWidth = list.rowWidth
-	if !state.hostSort.enabled && list.rowWidth-hostRowActionsWidth-16 >= lead+indent+100 {
-		list.dataWidth -= hostRowActionsWidth + 16
+	actions := min(max(list.rowWidth*0.15, 132), 204) + hostActionInset
+	if !state.hostSort.enabled && list.rowWidth-actions >= lead+indent+100 {
+		list.dataWidth -= actions
 	}
 	notes := state.hostNotesColumnVisible()
 	c.layout(list.dataWidth, lead+indent, state.hostFields, notes)

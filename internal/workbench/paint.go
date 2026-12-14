@@ -3255,27 +3255,40 @@ func (state *State) declareHostListRowContent(d *hostRowDrawer) {
 		state.declareHostGroupTreeRow(d, max(contentWidth-38, 0))
 	case hostTreeHost:
 		host := state.hosts[entry.HostIndex]
+		hover := ui.Canvas().Hovered()
+		id := int(host.ID)
+		d.hovered = hover == state.hostList.tree.RowID(d.index) || hover == state.hostList.tree.DisclosureID(d.index) ||
+			hover == hitHostCheckList.At(id) || hover == hitHostRowConnect.At(id) || hover == hitHostRowEdit.At(id) ||
+			hover == hitHostRowCopy.At(id) || hover == hitHostRowDelete.At(id)
 		width := state.hostList.dataWidth
 		state.declareHostTreeRow(d, width, left, host)
 		if width < state.hostList.rowWidth {
-			state.declareHostRowActions(host)
+			state.declareHostRowActions(host, state.hostList.rowWidth-width-hostActionInset, d.hovered)
 		}
 	}
 }
 
 const (
-	hostActionButtonWidth = 30
-	hostRowActionsWidth   = 3*hostActionButtonWidth + 6 // three pixels of padding on each side
+	hostActionInset      = 16
+	hostActionPadding    = 4
+	hostActionGap        = 2
+	hostRowActionsHeight = 36
 )
 
 // declareHostRowActions anchors the controls to the tree's trailing edge,
 // independently of the group depth and the visible fields.
-func (state *State) declareHostRowActions(host Host) {
+func (state *State) declareHostRowActions(host Host, width float32, hovered bool) {
 	m, pal := state.messages, state.pal
+	fill, edge := withAlpha(pal.surface, 0.55), withAlpha(pal.line, 0.65)
+	if hovered {
+		fill, edge = pal.surface, mixColor(pal.line, pal.muted, 0.22)
+	}
 	_, busy := state.rdpHostMenuSessions(host)
 	id := int(host.ID)
-	ui.Row().Absolute().Right(0).Top((hostRowHeight-32)/2).Size(hostRowActionsWidth, 32).
-		PadX(3).Items(ui.Center).Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
+	buttonWidth := (width - 2*hostActionPadding - 3*hostActionGap) / 4
+	iconSize := min(max(buttonWidth/2, 16), 20)
+	ui.Row().Absolute().Right(0).Top((hostRowHeight-hostRowActionsHeight)/2).Size(width, hostRowActionsHeight).
+		PadX(hostActionPadding).Gap(hostActionGap).Items(ui.Center).Children(func() {
 		for i, action := range [...]struct {
 			id           gfx.ID
 			label        string
@@ -3284,21 +3297,23 @@ func (state *State) declareHostRowActions(host Host) {
 		}{
 			{hitHostRowConnect.At(id), m.Connect, iconPlug, pal.accent, pal.accent},
 			{hitHostRowEdit.At(id), m.EditHost, iconPencil, pal.muted, pal.text},
+			{hitHostRowCopy.At(id), m.QuickCopyHost, iconCopy, pal.muted, pal.text},
 			{hitHostRowDelete.At(id), m.DeleteHost, iconTrash, pal.muted, pal.danger},
 		} {
 			disabled := i == 0 && busy
 			opts := gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: action.label}
-			button := ui.ButtonBase(action.label).Size(hostActionButtonWidth, 26).Shrink(0).Radius(radius.control).
+			button := ui.ButtonBase(action.label).Size(buttonWidth, 28).Shrink(0).Radius(radius.control).
+				Background(fill).Border(1, edge).
 				HitWith(action.id, action.label, opts)
 			if disabled {
 				action.color = pal.faint
 			} else {
-				button.Hover(ui.Look{}.Background(withAlpha(action.hover, 0.09))).
-					Pressed(ui.Look{}.Background(withAlpha(action.hover, 0.16))).
+				button.Hover(ui.Look{}.Background(mixColor(pal.surface, action.hover, 0.14)).Border(mixColor(edge, action.hover, 0.45))).
+					Pressed(ui.Look{}.Background(mixColor(pal.surface, action.hover, 0.22))).
 					Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5)))
 			}
 			button.Children(func() {
-				content := ui.Icon(lucideIcons[action.icon]).Size(16, 16).Color(action.color)
+				content := ui.Icon(lucideIcons[action.icon]).Size(iconSize, iconSize).Color(action.color)
 				if !disabled {
 					content.StateFrom(button).Hover(ui.Look{}.Color(action.hover)).Pressed(ui.Look{}.Color(action.hover))
 				}
@@ -3473,8 +3488,7 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 		if tip := d.tip.tooltip(state, host); tip != "" {
 			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
 		}
-		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)
-		background := state.paintHostTreeRow(canvas, row, content, host, hovered)
+		background := state.paintHostTreeRow(canvas, row, content, host, d.hovered)
 		state.paintHostTreeRowControls(canvas, row, host, d, background)
 	}
 }

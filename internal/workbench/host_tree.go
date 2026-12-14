@@ -75,6 +75,7 @@ type hostCatalogList struct {
 type hostRowDrawer struct {
 	owner      *State
 	index      int
+	hovered    bool
 	fn         func(*ui.DrawContext)
 	avatar     ui.Box
 	light      ui.Box
