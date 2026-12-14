@@ -25,6 +25,9 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
+	if !restoring && state.toolbars.autoPanel(autoPanelMonitor) && (session.isLocal() || session.hasServer()) {
+		context.MonitorOpen = true
+	}
 	context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
 	if !restoring {
 		if state.sftpPanelWidth > 0 {
@@ -35,4 +38,12 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 		}
 	}
 	_ = state.deck.SetContext(id, context)
+	if !restoring {
+		if state.toolbars.autoPanel(autoPanelNotes) {
+			state.noteSidebarFor(id).open = true
+		}
+		if state.toolbars.autoPanel(autoPanelAssistant) && (!state.monitorShown(id) || state.monitorAndAICanCoexist(id, state.viewport)) {
+			state.setAIPanelOpen(true)
+		}
+	}
 }

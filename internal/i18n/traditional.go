@@ -2686,7 +2686,7 @@ var traditionalTools = ToolsMessages{
 	TransferChooseFolder:          "選擇資料夾",
 	TransferToFolderFmt:           "儲存到「%s」",
 
-	FilesPanelGroup: "SFTP 面板", FilesWindowGroup: "雙欄檔案傳輸", FilesCommonGroup: "公共設定",
+	FilesPanelGroup: "SFTP 面板", FilesPanelsGroup: "連線時開啟的面板", FilesWindowGroup: "雙欄檔案傳輸", FilesCommonGroup: "公共設定",
 
 	CatFiles:                             "檔案",
 	FilesParallel:                        "並行傳輸數",
@@ -2699,6 +2699,9 @@ var traditionalTools = ToolsMessages{
 	FilesPathBreadcrumbs:                 "麵包屑",
 	FilesPathInput:                       "輸入框",
 	FilesPanelAutoOpen:                   "預設顯示SFTP面板",
+	FilesAIPanelAutoOpen:                 "預設顯示AI面板",
+	FilesNotesPanelAutoOpen:              "預設顯示筆記面板",
+	FilesMonitorPanelAutoOpen:            "預設顯示資源監控面板",
 	FilesTransferAutoOpen:                "傳輸時自動顯示傳輸中心",
 	FilesClearCompleted:                  "上傳和下載完成後自動清除記錄",
 	FilesClearCompletedDescription:       "成功上傳或下載後清除該任務的傳輸記錄。失敗和待處理任務會保留。",

@@ -607,6 +607,9 @@ type ToolsMessages struct {
 	// The file panel.
 	CatFiles                                       string
 	FilesPanelAutoOpen                             string
+	FilesAIPanelAutoOpen                           string
+	FilesNotesPanelAutoOpen                        string
+	FilesMonitorPanelAutoOpen                      string
 	FilesDirectoryTree                             string
 	FilesPreviewLimit                              string
 	FilesPreviewLimitDescription                   string
@@ -1525,6 +1528,7 @@ type ToolsMessages struct {
 	FilesClearCompleted, FilesClearCompletedDescription string
 
 	FilesPanelGroup                               string
+	FilesPanelsGroup                              string
 	FilesDefaultSort, FilesDefaultSortDescription string
 	FilesSortName                                 string
 	FilesSortCreatedDesc                          string
