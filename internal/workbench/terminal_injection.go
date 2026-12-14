@@ -131,6 +131,11 @@ type terminalInjection struct {
 	lastOutput time.Duration // when it last wrote while this was waiting
 	outputSeen bool
 	started    time.Duration // when the script was typed
+	// promptWaitAt is when this injection first wanted to type but found the
+	// shell had not drawn a prompt yet (its cursor line was empty). The
+	// activation line must not be written before then, so the wait is bounded:
+	// past injectionTimeout the shell runs unintegrated instead.
+	promptWaitAt time.Duration
 
 	// subshell tracks a pending re-injection after a login command switches
 	// to an interactive subshell; subshellActive marks an in-flight re-injection
@@ -333,6 +338,32 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		} else if now-injection.since < injectionGrace {
 			return
 		}
+		row := t.screen.RowText(t.screen.Cursor().Y)
+		if strings.TrimSpace(row) == "" {
+			// The shell's output ends on a fresh line: it has not drawn a prompt
+			// yet, so it is still starting up. Writing the activation line now
+			// would only leave it in the pty's input buffer as typeahead, for
+			// whatever reads next to consume — a startup update prompt takes it
+			// as its answer — and the first prompt would be lost. Wait for the
+			// shell to draw its prompt; new output wakes the pump, so only the
+			// overall deadline needs a frame.
+			if injection.promptWaitAt == 0 {
+				injection.promptWaitAt = now
+			}
+			if now-injection.promptWaitAt >= injectionTimeout {
+				state.failInjection(session)
+			}
+			return
+		}
+		if shellAwaitsAnswer(row) {
+			// The shell is waiting for the user to answer something it printed —
+			// a startup question such as oh-my-zsh's update prompt, a secret
+			// prompt, or a REPL. The activation line would be read as that answer
+			// and the question erased. Leave the shell to the user and run
+			// unintegrated (ADR 0025's fail-open).
+			state.failInjection(session)
+			return
+		}
 		state.beginInjection(session)
 	case injectionSuppressing:
 		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
@@ -506,6 +537,34 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
+// awaitsReplyPrompt matches a yes/no question a program ends its line with,
+// such as a startup tool's "[Y/n]" or "[y/N]".
+var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|n/y|yes/no)\)`)
+
+// shellAwaitsAnswer reports whether the cursor line is a prompt that is waiting
+// for the user to type an answer, rather than the shell's own command prompt: a
+// startup question (oh-my-zsh's "[Oh My Zsh] Would you like to check for
+// updates? [Y/n]: ", an installer's "...? "), a secret prompt, or a line-editing
+// program's prompt. The integration must never type its activation line into one
+// of these: the shell reads it as the answer, and the question — which the user
+// had to answer — is erased from the screen. A shell command prompt leaves its
+// last character as `$`, `#`, `%`, `>` or a theme symbol, never a bare `:`/`?`,
+// so the question shapes below do not catch it.
+func shellAwaitsAnswer(row string) bool {
+	line := strings.TrimRight(row, " \t")
+	if line == "" {
+		return false
+	}
+	if cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
+		return true
+	}
+	if strings.HasSuffix(line, ":") || strings.HasSuffix(line, "?") ||
+		strings.HasSuffix(line, "：") || strings.HasSuffix(line, "？") {
+		return true
+	}
+	return false
+}
+
 var (
 	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
 	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
@@ -636,7 +695,21 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 				continue
 			}
 			if injection.outputSeen {
-				canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+				if now-injection.lastOutput < injectionQuiet {
+					canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+					continue
+				}
+				// Quiet, but a prompt the shell has not drawn yet leaves the
+				// cursor line empty; its prompt is output and will wake the pump,
+				// so only the deadline that fails the injection open needs a
+				// frame (a genuine shell prompt draws text on the cursor line).
+				if strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y)) == "" {
+					if injection.promptWaitAt != 0 {
+						canvas.RequestFrameIn(max(injection.promptWaitAt+injectionTimeout-now, time.Millisecond))
+					}
+					continue
+				}
+				canvas.RequestFrameIn(time.Millisecond)
 			} else {
 				canvas.RequestFrameIn(max(injection.since+injectionGrace-now, time.Millisecond))
 			}
