@@ -404,3 +404,84 @@ func TestHostGridHeaderClickTogglesGroup(t *testing.T) {
 		t.Fatal("clicking the group header did not toggle the group")
 	}
 }
+
+func TestHostGridSelectAllKeepsKeyboardFocusWhenCleared(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		name := "wide"
+		if compact {
+			name = "compact"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := nestedHostGroupState(t)
+			state.hostView = hostViewGrid
+			size := gfx.Size{Width: 1400, Height: 900}
+			if compact {
+				state.ai.open, state.ai.panelWidth = true, 5000
+				size.Width = 1262
+			}
+			view := gridPageWindow(t, state, size)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			press := func(key string) {
+				t.Helper()
+				must(view.Keys(key))
+				must(view.Rest())
+			}
+			selectAll := func() (gfx.Hit, bool) {
+				return hitByIDSnapshot(view.Snapshot().Hits, hitHostSelectAll)
+			}
+			must(view.Rest())
+			if state.chrome.headerPlan.compactHostControls != compact {
+				t.Fatal("fixture did not reach the expected toolbar layout")
+			}
+			if _, ok := selectAll(); ok {
+				t.Fatal("the untouched grid should hide select-all")
+			}
+
+			firstID := hitHostCheckList.At(int(state.hosts[0].ID))
+			revealHostGridCheckbox(t, view, firstID)
+			first, ok := hitByIDSnapshot(view.Snapshot().Hits, firstID)
+			if !ok {
+				t.Fatal("could not reveal the first host checkbox")
+			}
+			must(view.Click(first.Bounds.X+first.Bounds.Width/2, first.Bounds.Y+first.Bounds.Height/2))
+			must(view.Rest())
+			for steps := len(view.Snapshot().Hits) + 1; steps > 0 && view.Snapshot().Focused != hitHostSelectAll; steps-- {
+				press("Shift+Tab")
+			}
+			if view.Snapshot().Focused != hitHostSelectAll {
+				t.Fatal("keyboard could not reach select-all")
+			}
+
+			press("Space")
+			if len(state.hostSelections) != len(state.hosts) {
+				t.Fatal("Space did not select all hosts")
+			}
+			press("Space")
+			if len(state.hostSelections) != 0 {
+				t.Fatal("Space did not clear the selection")
+			}
+			box, visible := selectAll()
+			if focused := view.Snapshot().Focused; !visible || box.Checked || box.Mixed || focused != hitHostSelectAll {
+				t.Fatalf("after clearing, select-all visible=%v checked=%v mixed=%v focus=%s", visible, box.Checked, box.Mixed, tree.Text(focused))
+			}
+
+			press("Space")
+			if len(state.hostSelections) != len(state.hosts) {
+				t.Fatal("Space did not select all hosts again")
+			}
+			press("Space")
+			press("Tab")
+			if focused := view.Snapshot().Focused; focused == (gfx.ID{}) || focused == hitHostSelectAll {
+				t.Fatalf("Tab did not advance from select-all: focus=%s", tree.Text(focused))
+			}
+			if _, ok := selectAll(); ok {
+				t.Fatal("the empty select-all stayed visible after focus left")
+			}
+		})
+	}
+}

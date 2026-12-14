@@ -1844,6 +1844,7 @@ type hostsHeaderPlan struct {
 	actionWidths                 [7]float32
 	actionsCondensed             bool
 	showChips, showGroupControls bool
+	showGridSelectAll            bool
 	compactHostControls          bool
 	sideVisible                  bool
 }
@@ -2061,6 +2062,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
 	plan.anySelected = layout.anySelected
+	// Space can clear the selection while this checkbox still has keyboard focus.
+	plan.showGridSelectAll = state.hostView == hostViewGrid &&
+		(plan.anySelected || canvas.FocusVisible() == hitHostSelectAll)
 	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
@@ -2124,6 +2128,10 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		// select-all box and the controls.
 		const chipRowPad = float32(30) // the row's left and right padding
 		room := layout.main.Width - chipRowPad - hostHeaderRowGap
+		if plan.showGridSelectAll {
+			checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+			room -= checkWidth + 12
+		}
 		if !plan.compactHostControls {
 			room -= viewControlsWidth + 2*hostHeaderRowGap
 			if state.hostView != hostViewGrid {
@@ -2236,10 +2244,10 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 		Width(layout.rightHeader.Width).Height(layout.rightHeader.Height).Children(func() {
 		if plan.compactHostControls {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
+				if plan.showGridSelectAll {
+					declareSelectAll()
+				}
 				if plan.anySelected {
-					if grid {
-						declareSelectAll()
-					}
 					state.declareHostBatchBar(plan)
 				} else {
 					if plan.showChips {
@@ -2258,7 +2266,7 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 			})
 		} else {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				if !grid || plan.anySelected {
+				if !grid || plan.showGridSelectAll {
 					declareSelectAll()
 				}
 				if plan.anySelected {
