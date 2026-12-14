@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 )
 
 // mp3Format is the MP3 format xrdp offers.
@@ -70,16 +71,10 @@ func playWaves(t *testing.T, handler *Handler, captured *capture, waves []xrdpWa
 			formatNo = mp3FormatNo
 		}
 		handler.ProcessPDU(waveIn(t, formatNo, byte(i), w.audio))
+		// One wave at a time, as the server paces them: the queue holds
+		// half a second.
+		eventually(t, "the wave confirmed as played", func() bool { return confirmations(captured)[byte(i)] >= 2 })
 	}
-	eventually(t, "every wave confirmed as played", func() bool {
-		blocks := confirmations(captured)
-		for i := range waves {
-			if blocks[byte(i)] < 2 {
-				return false
-			}
-		}
-		return true
-	})
 	return captured.writer.played()
 }
 
@@ -102,6 +97,17 @@ func toneFrequencies(pcm []byte, from, to float64) (left, right float64) {
 	}
 	seconds := float64(end-start) / 44100
 	return float64(crossings[0]) / 2 / seconds, float64(crossings[1]) / 2 / seconds
+}
+
+// assertNoNoise fails when a sample is far louder than the tone, as the
+// sound of a frame decoded with the wrong data is.
+func assertNoNoise(t *testing.T, pcm []byte) {
+	t.Helper()
+	for i := 0; i+1 < len(pcm); i += 2 {
+		if v := int16(binary.LittleEndian.Uint16(pcm[i:])); v > 12000 || v < -12000 {
+			t.Fatalf("sample %d at %.3fs is %d: noise, not the tone of 8000 at most", i/2, float64(i)/4/44100, v)
+		}
+	}
 }
 
 func assertTone(t *testing.T, pcm []byte, from, to float64) {
@@ -200,6 +206,7 @@ func TestXrdpMP3WavesPlayTheirSound(t *testing.T) {
 		t.Errorf("played %.2fs of sound, want about 1s", seconds)
 	}
 	assertTone(t, played, 0.1, 0.9)
+	assertNoNoise(t, played)
 }
 
 func TestXrdpMP3PlaysOnWhereTheStreamBreaks(t *testing.T) {
@@ -232,6 +239,8 @@ func TestXrdpMP3PlaysOnWhereTheStreamBreaks(t *testing.T) {
 				t.Fatalf("played %.2fs of sound, want the rest of the tone", seconds)
 			}
 			assertTone(t, played, seconds-0.4, seconds-0.05)
+			// Nor does the break itself sound.
+			assertNoNoise(t, played)
 		})
 	}
 }
@@ -287,4 +296,36 @@ func FuzzMP3Decoder(f *testing.F) {
 			stream = stream[n:]
 		}
 	})
+}
+
+// A wave full of headers that start no stream is passed over in one sweep:
+// the decoder runs on the receive goroutine, which the screen waits for.
+func TestAnMP3WaveOfFalseHeadersIsPassedOverQuickly(t *testing.T) {
+	wave := bytes.Repeat([]byte{0xFF, 0xFB, 0x10, 0x00, 0x00, 0x00}, maxWaveBytes/6)
+	d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+	start := time.Now()
+	if pcm := d.decode(wave); len(pcm) != 0 {
+		t.Errorf("decoded %d bytes from no stream", len(pcm))
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("took %v to pass over %d bytes", took, len(wave))
+	}
+	if len(d.pending) > 2000 {
+		t.Errorf("kept %d bytes after passing over them", len(d.pending))
+	}
+}
+
+// xrdp drops the MP3 of a wave it sends as PCM: the frame begun before it
+// does not go on in the wave after it.
+func TestAPCMWaveEndsTheMP3FrameBegunBeforeIt(t *testing.T) {
+	handler, _ := newMP3Handler(t)
+	waves := xrdpTone(t)
+	handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, waves[0].audio[:700]))
+	if len(handler.mp3.pending) == 0 {
+		t.Fatal("no frame begun")
+	}
+	handler.ProcessPDU(waveIn(t, 0, 1, make([]byte, 11520)))
+	if len(handler.mp3.pending) != 0 || handler.mp3.synced {
+		t.Errorf("kept %d bytes of the frame begun before the PCM wave", len(handler.mp3.pending))
+	}
 }

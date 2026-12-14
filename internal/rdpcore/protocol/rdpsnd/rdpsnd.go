@@ -764,10 +764,17 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	out := h.out
 	negotiated := h.clientFormat != nil
 	h.mu.Unlock()
-	if negotiated && formatNo == mp3FormatNo && h.mp3 != nil {
-		// The PCM of the frames this wave completes plays, and confirms
-		// the wave, as a PCM wave does.
-		audio, formatNo = h.mp3.decode(audio), 0
+	if negotiated && h.mp3 != nil {
+		switch formatNo {
+		case mp3FormatNo:
+			// The PCM of the frames this wave completes plays, and
+			// confirms the wave, as a PCM wave does.
+			audio, formatNo = h.mp3.decode(audio), 0
+		case 0:
+			// xrdp sends a wave as PCM where MP3 is no smaller, and drops
+			// the MP3 it encoded for it.
+			h.mp3.lost()
+		}
 	}
 	if !negotiated || formatNo != 0 {
 		if len(audio) > 0 {

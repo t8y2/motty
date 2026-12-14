@@ -20,9 +20,6 @@ const mp3FormatNo = 1
 // of 16 bits.
 const mp3PCMFrame = 1152 * 4
 
-// maxMP3Pending bounds the bytes kept while no frame is found.
-const maxMP3Pending = 1 << 16
-
 var (
 	mp3Bitrates    = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
 	mp3SampleRates = [4]int{44100, 48000, 32000, 0}
@@ -85,8 +82,14 @@ type mp3Decoder struct {
 	pending []byte
 	synced  bool
 	// frame is the frame the decoder reads next.
-	frame  frameSource
-	dec    *mp3.Decoder
+	frame frameSource
+	dec   *mp3.Decoder
+	// reservoir counts the bytes of audio before the next frame that dec
+	// holds: a frame whose audio begins further back decodes to noise.
+	reservoir int
+	// clean tells whether the state dec carries from frame to frame, the
+	// overlap of its transform and its filter bank, is that of whole frames.
+	clean  bool
 	pcm    []byte
 	frames [mp3PCMFrame]byte
 }
@@ -100,42 +103,49 @@ func newMP3Decoder(format audioFormat, log *slog.Logger) *mp3Decoder {
 func (d *mp3Decoder) decode(wave []byte) []byte {
 	d.pcm = d.pcm[:0]
 	d.pending = append(d.pending, wave...)
+	at := 0
 	for {
-		frame, ok := d.nextFrame()
+		frame, next, ok := d.nextFrame(at)
+		at = next
 		if !ok {
 			break
 		}
 		d.decodeFrame(frame)
 	}
-	if len(d.pending) > maxMP3Pending {
-		// No frame in that much: keep only what may begin one.
-		d.pending = d.pending[:copy(d.pending, d.pending[len(d.pending)-3:])]
-		d.synced = false
-	}
+	d.pending = d.pending[:copy(d.pending, d.pending[at:])]
 	return d.pcm
 }
 
-// nextFrame cuts the next whole frame off pending. Out of sync, a header
-// counts only when another follows the frame it starts, so a header-like
-// pair of bytes inside other data is passed over.
-func (d *mp3Decoder) nextFrame() ([]byte, bool) {
-	for len(d.pending) >= 4 {
-		size := mp3FrameSize(d.pending)
+// lost tells the decoder that MP3 bytes were lost, as they are when xrdp
+// sends a wave as PCM: the frame it holds part of does not go on in the next
+// wave.
+func (d *mp3Decoder) lost() {
+	d.pending = d.pending[:0]
+	d.synced = false
+}
+
+// nextFrame returns the next whole frame of pending from at, and where the
+// search goes on. Out of sync, a header counts only when another follows the
+// frame it starts, so a header-like pair of bytes inside other data is passed
+// over. What is left from the offset it returns may still begin a frame.
+func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
+	p := d.pending
+	for len(p)-at >= 4 {
+		size := mp3FrameSize(p[at:])
 		if size == 0 {
 			d.synced = false
-			at := 1
-			for at < len(d.pending)-1 && (d.pending[at] != 0xFF || d.pending[at+1]&0xFE != 0xFA) {
+			at++
+			for at < len(p)-1 && (p[at] != 0xFF || p[at+1]&0xFE != 0xFA) {
 				at++
 			}
-			d.pending = d.pending[:copy(d.pending, d.pending[at:])]
 			continue
 		}
 		if !d.synced {
-			if len(d.pending) < size+4 {
-				return nil, false
+			if len(p)-at < size+4 {
+				return nil, at, false
 			}
-			if mp3FrameSize(d.pending[size:]) == 0 {
-				d.pending = d.pending[:copy(d.pending, d.pending[1:])]
+			if mp3FrameSize(p[at+size:]) == 0 {
+				at++
 				continue
 			}
 			// Bytes were lost before this frame: the audio the decoder kept
@@ -143,17 +153,29 @@ func (d *mp3Decoder) nextFrame() ([]byte, bool) {
 			d.dec = nil
 			d.synced = true
 		}
-		if len(d.pending) < size {
-			return nil, false
+		if len(p)-at < size {
+			return nil, at, false
 		}
-		frame := d.pending[:size]
-		d.pending = d.pending[size:]
-		if len(d.pending) == 0 {
-			d.pending = d.pending[:0:0]
-		}
-		return frame, true
+		return p[at : at+size], at + size, true
 	}
-	return nil, false
+	return nil, at, false
+}
+
+// mp3MainData returns how many bytes before a frame its audio begins, and
+// how many bytes of audio the frame carries.
+func mp3MainData(frame []byte) (begin, size int) {
+	side := 4
+	if frame[1]&1 == 0 {
+		side += 2 // CRC
+	}
+	sideInfo := 32
+	if frame[3]>>6 == 3 {
+		sideInfo = 17 // one channel
+	}
+	if len(frame) < side+sideInfo {
+		return 0, 0
+	}
+	return int(frame[side])<<1 | int(frame[side+1])>>7, len(frame) - side - sideInfo
 }
 
 // decodeFrame decodes one whole frame into pcm. go-mp3 reads exactly one
@@ -170,7 +192,9 @@ func (d *mp3Decoder) decodeFrame(frame []byte) {
 		}
 	}()
 	d.frame.data = frame
+	begin, size := mp3MainData(frame)
 	if d.dec == nil {
+		d.reservoir, d.clean = 0, true
 		// NewDecoder decodes the first frame; Read below returns its PCM.
 		dec, err := mp3.NewDecoder(&d.frame)
 		if err != nil {
@@ -188,7 +212,17 @@ func (d *mp3Decoder) decodeFrame(frame []byte) {
 		d.frame.data = nil
 		return
 	}
-	d.pcm = append(d.pcm, d.frames[:n]...)
+	// A frame whose audio begins before the frames the decoder has read
+	// plays nothing; it still fills the reservoir for the frames after it.
+	// Neither does the frame after it, which the noise it decoded to still
+	// sounds in.
+	whole := begin <= d.reservoir
+	if whole && d.clean {
+		d.pcm = append(d.pcm, d.frames[:n]...)
+	}
+	d.clean = whole
+	// go-mp3 keeps the bytes this frame reached back to and its own.
+	d.reservoir = min(begin, d.reservoir) + size
 }
 
 // frameSource hands go-mp3 the frame being decoded.
