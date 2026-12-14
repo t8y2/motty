@@ -916,6 +916,36 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	}
 }
 
+func TestAIDefaultModelPickerSwitchesBetweenProviderSelections(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	db := world.db(t)
+	for _, id := range []string{"alpha", "beta"} {
+		if err := db.SaveProvider(store.Provider{ID: id, Name: id, Kind: store.KindOpenAI, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveModels(id, []store.Model{{Name: "chat", Enabled: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetProviderModel(id, "chat"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetPreferredProvider("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	world.paint()
+	if got := state.ai.cfg.defaultModelChoice; got != "alpha\x00chat" {
+		t.Fatalf("initial default = %q, want alpha's chat model", got)
+	}
+	state.aiSetGlobalDefaultModel("beta", "chat")
+	world.paint()
+	if got := state.ai.cfg.defaultModelChoice; got != "beta\x00chat" || !state.aiIsDefault("alpha", "chat") {
+		t.Fatalf("default = %q, provider selections = %v", got, state.ai.providerModels)
+	}
+}
+
 func TestAIModelsThatAreNotForChatCannotBeAddedByName(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state

@@ -248,11 +248,93 @@ const (
 	aiStepsControlWidth = float32(160)
 )
 
+var hitAIDefaultModelSelect = tree.ID(settingsHits, "ai-default-model-select")
+
+type aiDefaultModelChoice struct {
+	key    string
+	label  string
+	detail string
+	search string
+}
+
+func (state *State) paintAIDefaultModelCard(page *settingsPage) {
+	m, pal := state.messages.AISettings, state.pal
+	cfg := &state.ai.cfg
+	options := cfg.defaultModelOptions[:0]
+	keys := cfg.defaultModelKeys[:0]
+	activeProvider, activeModel := state.aiDefaultModel()
+	for _, provider := range state.ai.providers {
+		if !provider.Enabled {
+			continue
+		}
+		isCLI := store.IsCLIKind(provider.Kind)
+		selected := state.aiProviderModel(provider)
+		addModel := func(model store.Model) {
+			fullLabel := state.aiModelLabel(isCLI, model)
+			primary, groupSuffix, hasGroup := strings.Cut(fullLabel, " · ")
+			detail := provider.Name
+			if hasGroup && strings.TrimSpace(groupSuffix) != "" {
+				detail = provider.Name + " · " + strings.TrimSpace(groupSuffix)
+			} else {
+				primary = fullLabel
+			}
+			key := provider.ID + "\x00" + model.Name
+			keys = append(keys, key)
+			options = append(options, aiDefaultModelChoice{
+				key:    key,
+				label:  primary,
+				detail: detail,
+				search: provider.Name + " " + model.Name + " " + fullLabel,
+			})
+		}
+		listed := false
+		for _, model := range state.ai.models {
+			if model.ProviderID != provider.ID || (!model.Enabled && model.Name != selected) || !state.aiOffersModel(provider.ID, model.Name) {
+				continue
+			}
+			listed = listed || model.Name == selected
+			addModel(model)
+		}
+		if selected != "" && !listed {
+			addModel(store.Model{Name: selected})
+		}
+	}
+	cfg.defaultModelOptions = options
+	cfg.defaultModelKeys = keys
+	page.group(m.AIDefaultModelGroup, func() {
+		controlWidth := min(max(min(float32(320), max(float32(210), page.width*0.44)), 0), max(page.width-60, 0))
+		if len(options) == 0 {
+			page.lineWith(m.AIDefaultModelRow, m.AIDefaultModelDesc, controlWidth, func() {
+				ui.Text(m.AIDefaultModelNone).FontSize(metrics.FontSizeS).Color(pal.muted).TextEnd()
+			})
+			return
+		}
+		cfg.defaultModelChoice = activeProvider + "\x00" + activeModel
+		page.lineWith(m.AIDefaultModelRow, m.AIDefaultModelDesc, controlWidth, func() {
+			combo := ui.Combobox(&cfg.defaultModelChoice, cfg.defaultModelKeys, nil, m.AIDefaultModelRow).
+				Describe(func(i int) ui.ComboboxOption {
+					opt := cfg.defaultModelOptions[i]
+					return ui.ComboboxOption{Label: opt.label, Detail: opt.detail, Search: opt.search}
+				}).
+				Placeholder(m.AIDefaultModelSearchPH).
+				Empty(m.ModelsSearchEmpty).
+				Width(controlWidth).
+				Hit(hitAIDefaultModelSelect, m.AIDefaultModelRow)
+			if combo.Changed() {
+				if providerID, modelName, ok := strings.Cut(cfg.defaultModelChoice, "\x00"); ok && providerID != "" && modelName != "" {
+					ui.After(func() { state.aiSetGlobalDefaultModel(providerID, modelName) })
+				}
+			}
+		})
+	})
+}
+
 // paintAISettings paints the assistant's category: providers, models and how
 // it behaves.
 func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
+		state.paintAIDefaultModelCard(page)
 		state.paintAIProviders(page)
 		state.paintAICLIAuth(page)
 		state.paintAIModels(page)
