@@ -742,6 +742,8 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 	// otherwise servers that expect the command first deadlock.
 	if client.secure && code/100 == 1 {
 		secure := tls.Client(data, &tls.Config{ServerName: client.serverName(), MinVersion: tls.VersionTLS12, ClientSessionCache: client.tlsSession, RootCAs: client.config.tlsRootCAs})
+		// ponytail: bound a stalled data handshake like a command reply. Upgrade path: expose a transfer handshake timeout in Config.
+		_ = data.SetDeadline(time.Now().Add(client.timeout))
 		if err := secure.Handshake(); err != nil {
 			_ = data.Close()
 			client.clearData(data)
@@ -761,6 +763,7 @@ func (client *Client) startLocked(line string) (net.Conn, error) {
 			return nil, net.ErrClosed
 		}
 		data = secure
+		_ = data.SetDeadline(time.Time{})
 	}
 	// An immediate 2xx means the transfer is already complete; no completion
 	// reply will follow, so Close must not wait for one.

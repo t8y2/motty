@@ -52,6 +52,8 @@ type fakeServer struct {
 	dropFinalReply bool
 	// hangTransfer makes transfer data stall until the connection is closed.
 	hangTransfer bool
+	// passiveRefusal is the reply EPSV answers with, to exercise the PASV fallback.
+	passiveRefusal string
 	// dropDataAfterBytes writes this many bytes then closes data (RETR) without 226, to simulate interrupt.
 	dropDataAfterBytes int
 	// deny maps a path to a reply code (e.g. 553 permission denied) for SIZE/LIST/MLSD.
@@ -257,6 +259,10 @@ func (server *fakeServer) handle(conn net.Conn) {
 		case "PASV":
 			say("227 Entering Passive Mode (127,0,0,1,195,233)")
 		case "EPSV":
+			if server.passiveRefusal != "" {
+				say(server.passiveRefusal)
+				continue
+			}
 			say("229 Entering Extended Passive Mode (|||50153|)")
 		case "LIST", "MLSD", "RETR", "STOR", "APPE":
 			server.mu.Lock()
@@ -468,6 +474,25 @@ func TestClientAcceptsAMultilineGreeting(t *testing.T) {
 	client := server.dial(t, Config{})
 	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
 		t.Fatalf("Getwd = %q, %v", cwd, err)
+	}
+}
+
+// A server that advertises EPSV but refuses it at transfer time must still
+// serve a download through PASV: a listing's FEAT is only a promise.
+func TestClientFallsBackToPASVWhenEPSVIsRefused(t *testing.T) {
+	server := newFakeServer(t)
+	server.passiveRefusal = "522 EPSV not allowed"
+	client := server.dial(t, Config{})
+	stream, err := client.OpenRead("/notes.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(stream)
+	if closeErr := stream.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil || string(body) != "hello ftp" {
+		t.Fatalf("PASV fallback read = %q, %v", body, err)
 	}
 }
 
