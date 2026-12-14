@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+
 	"motty/internal/ai/store"
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
@@ -178,14 +181,34 @@ type recordPayload struct {
 // being kept in memory and lost at the next start. The largest ordinal the
 // record format can carry makes the envelope an upper bound rather than a guess.
 func snippetRecordFits(entry snippet, order int) bool {
-	data, err := json.Marshal(savedSnippet{
-		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
-	})
+	data, err := json.Marshal(entry.saved(order))
 	if err != nil {
 		return false
 	}
 	payload, err := json.Marshal(recordPayload{Ord: 1 << 62, Data: data})
 	return err == nil && len(payload) <= configstore.MaxPayload
+}
+
+// saved is the snippet as a record or the state keeps it. The shortcut's
+// primary modifier is written as the primary one, not as the key it is on this
+// platform, so another platform reads it as its own.
+func (entry snippet) saved(order int) savedSnippet {
+	saved := savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	if entry.Shortcut.Valid() {
+		saved.Shortcut = entry.Shortcut.Name()
+		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
+		saved.ShortcutPrimary = entry.Shortcut.Modifiers&keymap.Primary != 0
+	}
+	return saved
+}
+
+// shortcut is the saved shortcut bound for this platform.
+func (saved savedSnippet) shortcut() (keymap.Chord, bool) {
+	modifiers := gfx.Modifiers(saved.ShortcutModifiers)
+	if saved.ShortcutPrimary {
+		modifiers |= keymap.Primary
+	}
+	return keymap.Parse(modifiers, saved.Shortcut)
 }
 
 // entityField is a list in the state that is stored a record per item.

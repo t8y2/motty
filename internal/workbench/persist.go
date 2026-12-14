@@ -231,7 +231,7 @@ type savedState struct {
 	Highlights           []savedHighlight    `json:"highlights,omitempty"`
 	Snippets             []savedSnippet      `json:"snippets,omitempty"`
 	SnippetGroups        []savedSnippetGroup `json:"snippet_groups,omitempty"`
-	SnippetShortcuts     []savedSnippetKey   `json:"snippet_shortcuts,omitempty"`
+	SnippetShortcuts     []savedSnippetKey   `json:"snippet_shortcuts,omitempty"` // read to move shortcuts kept before they were part of the snippet; no longer written
 	Autofill             []savedAutofill     `json:"autofill_rules,omitempty"`
 	Credentials          []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles        []savedProxyProfile `json:"proxy_profiles,omitempty"`
@@ -366,6 +366,13 @@ type savedSnippet struct {
 	Group   string `json:"group,omitempty"`
 	Icon    string `json:"icon,omitempty"`
 	Order   int    `json:"order,omitempty"`
+	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
+	// shortcut. They travel with the snippet, so the key is named as every
+	// platform names it and the primary modifier is recorded as "the primary
+	// one" rather than as Command or Control: each computer binds its own.
+	Shortcut          string `json:"shortcut,omitempty"`
+	ShortcutModifiers uint8  `json:"shortcut_modifiers,omitempty"`
+	ShortcutPrimary   bool   `json:"shortcut_primary,omitempty"`
 }
 
 // savedSnippetGroup is a snippet folder with what the snippets naming it cannot
@@ -379,9 +386,9 @@ type savedSnippetGroup struct {
 	Explicit *bool  `json:"explicit,omitempty"`
 }
 
-// savedSnippetKey is the shortcut of the snippet of that name. It lives apart
-// from the snippet, which is shared with other computers: the modifier a
-// shortcut can use differs by platform.
+// savedSnippetKey is the shortcut of the snippet of that name, as builds before
+// the shortcut was part of the snippet record kept it on this device only. It
+// is read so those shortcuts move into the snippet; it is no longer written.
 type savedSnippetKey struct {
 	Name      string `json:"name"`
 	Key       string `json:"key"`
@@ -838,12 +845,7 @@ func (state *State) snapshot() savedState {
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
-		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: index})
-		if entry.Shortcut.Valid() {
-			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
-				Name: entry.Name, Key: entry.Shortcut.Name(), Modifiers: uint8(entry.Shortcut.Modifiers),
-			})
-		}
+		saved.Snippets = append(saved.Snippets, entry.saved(index))
 	}
 	for _, group := range state.snippets.groups {
 		explicit := slices.ContainsFunc(state.snippets.customGroups, func(custom string) bool { return sameSnippetGroup(custom, group) })
