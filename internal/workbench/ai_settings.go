@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -618,7 +620,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetRedact:
 		state.aiPut("ai.redact", onOff(!state.ai.settings.redact))
 	case id == hitAISaveInstructions:
-		state.aiPut("ai.instructions", cfg.instructions)
+		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
+			state.aiPut("ai.instructions", cfg.instructions)
+		}
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:

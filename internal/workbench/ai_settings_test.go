@@ -2020,6 +2020,21 @@ func TestCustomInstructions(t *testing.T) {
 	if !strings.Contains(system, "Security:") || !strings.Contains(system, draft+"\n\nOpen sessions:\nhost") {
 		t.Fatal("expected preferences between the built-in rules and session data")
 	}
+	limit := strings.Repeat("中", agent.MaxInstructionRunes-1) + "a"
+	again.ai.cfg.instructions = limit
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || !strings.Contains(agent.DefaultSystem("", limit), limit) {
+		t.Fatal("expected 256 characters to be saved and sent")
+	}
+	tooLong := limit + "文"
+	again.ai.cfg.instructions = tooLong
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || again.ai.cfg.instructions != tooLong {
+		t.Fatal("oversized draft changed saved instructions or was truncated")
+	}
+	if agent.DefaultSystem("", tooLong) != agent.DefaultSystem("", "") {
+		t.Fatal("oversized instructions reached the system prompt")
+	}
 	again.ai.cfg.instructions = ""
 	again.Click(hitAISaveInstructions)
 	if again.ai.settings.instructions != "" || agent.DefaultSystem("", "  ") != agent.DefaultSystem("", "") {
