@@ -225,25 +225,22 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if pointLess(target, start) || pointLess(cursor, start) || start.Line < base || last-base >= count {
 		return 0, false
 	}
+	bottom := t.inputBottom(base, count, cursor)
 	for line := start.Line; line < last; line++ {
-		if !t.bufferLine(int(line-base)).wrapped && line >= t.multilineInputBottom {
+		if !t.bufferLine(int(line-base)).wrapped && line >= bottom {
 			return 0, false
 		}
 	}
 	row := t.bufferLine(int(target.Line - base))
 	if !row.wrapped {
 		var limit int
-		if target.Line <= t.multilineInputBottom {
-			first := 0
-			if target.Line == start.Line {
-				first = start.Column
-			}
-			limit = inputRowWidth(row, first)
+		if target.Line <= bottom {
+			limit = t.inputRowEnd(row, target.Line, cursor)
 		} else {
 			limit = row.contentWidth()
-		}
-		if cursor.Line == target.Line {
-			limit = max(limit, cursor.Column)
+			if cursor.Line == target.Line {
+				limit = max(limit, cursor.Column)
+			}
 		}
 		target.Column = min(target.Column, limit)
 	}
@@ -257,16 +254,52 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if pointLess(target, cursor) {
 		sign, from, to = -1, target, cursor
 	}
-	moves = t.charactersBetween(from, to, base)
+	moves = t.charactersBetween(from, to, base, cursor)
 	if moves > maxInputMove {
 		return 0, false
 	}
 	return sign * moves, true
 }
 
-// inputRowWidth finds the end of the editable text in a hard-broken row.
-// Shells can move across unwritten cells to paint a right prompt.
-func inputRowWidth(row *line, first int) int {
+// inputBottom is the last row of the multiline edit buffer, or zero when the
+// input is a single logical line. The shell's cursor can move back up and
+// delete the last rows (zsh clears them with EL and moves on), so the rows the
+// cursor has reached are only an upper bound: trailing rows below the cursor
+// that hold nothing are not part of the buffer any more.
+func (t *Terminal) inputBottom(base, count uint64, cursor Point) uint64 {
+	bottom := t.multilineInputBottom
+	for bottom > cursor.Line && bottom-base < count && t.bufferLine(int(bottom-base)).contentWidth() == 0 {
+		bottom--
+	}
+	return bottom
+}
+
+// inputRowEnd is one past the last column of the editable text in a hard-broken
+// row of a multiline input. The shell's cursor is always inside its buffer, so
+// it bounds the row from below.
+//
+// Past the first row, the text ends at the row's last written cell: a line
+// editor skips unchanged cells with cursor motion rather than rewriting them,
+// so an empty cell between written ones is an indent or a gap inside the
+// text, not the end of it. Only the row the prompt ends on can carry a right
+// prompt, painted after a gap of cells the shell never wrote.
+func (t *Terminal) inputRowEnd(row *line, number uint64, cursor Point) int {
+	var end int
+	if number == t.inputStart.Line {
+		end = inputFirstRowWidth(row, t.inputStart.Column)
+	} else {
+		end = row.contentWidth()
+	}
+	if number == cursor.Line {
+		end = max(end, cursor.Column)
+	}
+	return end
+}
+
+// inputFirstRowWidth finds the end of the editable text on the row the input
+// starts on. Shells can move across unwritten cells to paint a right prompt,
+// so the first unwritten cell after the input start ends the text.
+func inputFirstRowWidth(row *line, first int) int {
 	end := min(row.used, len(row.cells))
 	for column := first; column < end; column++ {
 		cell := row.cells[column]
@@ -279,7 +312,7 @@ func inputRowWidth(row *line, first int) int {
 
 // charactersBetween counts characters between buffer points. Crossing an
 // explicit newline takes one step, and crossing a screen wrap adds none.
-func (t *Terminal) charactersBetween(from, to Point, base uint64) int {
+func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) int {
 	total := 0
 	for line := from.Line; line <= to.Line; line++ {
 		first := 0
@@ -293,7 +326,7 @@ func (t *Terminal) charactersBetween(from, to Point, base uint64) int {
 				// A wide character can leave the last column unwritten.
 				stop = row.contentWidth()
 			} else {
-				stop = inputRowWidth(row, first)
+				stop = t.inputRowEnd(row, line, cursor)
 				total++
 			}
 		}

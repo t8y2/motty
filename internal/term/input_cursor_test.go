@@ -316,3 +316,113 @@ func TestInputSawTextAndLiveCursorStampDistinguishEditsFromMetadata(t *testing.T
 		t.Fatal("TakeInputSawText did not reset after being taken")
 	}
 }
+
+// zshEcho renders an edit buffer the way zsh's line editor repaints it after a
+// bracketed paste: rows end in CR CR LF, an empty row writes no character, and
+// a leading indent is crossed with cursor-right instead of written spaces, so
+// the cells it skips stay unwritten.
+func zshEcho(lines []string) string {
+	var out string
+	for i, l := range lines {
+		if i > 0 {
+			out += "\r\r\n"
+		}
+		indent := 0
+		for indent < len(l) && l[indent] == ' ' {
+			indent++
+		}
+		for range indent {
+			out += "\x1b[C"
+		}
+		if l[indent:] != "" {
+			out += l[indent:] + "\x1b[K"
+		} else {
+			out += "\x1b[K"
+		}
+	}
+	return out
+}
+
+// bufferOffset is the index into the joined edit buffer of the character a
+// click on (row, column) lands on, clamped to the end of that buffer line. The
+// prompt occupies the first row's leading columns.
+func bufferOffset(lines []string, prompt, row, column int) (offset int, ok bool) {
+	if row < 0 || row >= len(lines) {
+		return 0, false
+	}
+	if row == 0 {
+		if column < prompt {
+			return 0, false
+		}
+		column -= prompt
+	}
+	for _, l := range lines[:row] {
+		offset += len(l) + 1
+	}
+	return offset + min(column, len(lines[row])), true
+}
+
+func TestInputMoveMatchesTheEditBufferOfAZshPaste(t *testing.T) {
+	const prompt = 2
+	for _, lines := range [][]string{
+		{"a", "  b", "ccc"},
+		{"a", "", "ccc"},
+		{"echo \\", "  -n \\", "    hi"},
+	} {
+		for cursorAt := range []int{0, 1, 2} {
+			// The shell leaves its cursor at the end of one of the rows.
+			screen := promptTerminal(60, "\x1b[?2004h")
+			screen.BeginMultilineInput()
+			screen.Write([]byte(zshEcho(lines)))
+			row := len(lines) - 1 - cursorAt
+			if row < 0 {
+				continue
+			}
+			end := len(lines[row])
+			if row == 0 {
+				end += prompt
+			}
+			screen.Write([]byte("\x1b[" + itoa(row+1) + ";" + itoa(end+1) + "H"))
+			cursor, _ := bufferOffset(lines, prompt, row, end)
+			for r := 0; r < len(lines)+1; r++ {
+				for c := 0; c < 12; c++ {
+					want, inside := bufferOffset(lines, prompt, r, c)
+					got, ok := screen.InputMove(Position{Row: r, Column: c})
+					if !inside {
+						if ok {
+							t.Errorf("%q cursor row %d: click (%d,%d) outside the buffer moved %d", lines, row, r, c, got)
+						}
+						continue
+					}
+					if !ok || got != want-cursor {
+						t.Errorf("%q cursor row %d: click (%d,%d) = %d, %v; want %d", lines, row, r, c, got, ok, want-cursor)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestInputMoveRefusesRowsTheShellDeleted(t *testing.T) {
+	screen := promptTerminal(60, "\x1b[?2004h")
+	screen.BeginMultilineInput()
+	screen.Write([]byte(zshEcho([]string{"a", "b", "ccc"})))
+	if _, ok := screen.InputMove(Position{Row: 2, Column: 1}); !ok {
+		t.Fatal("the last row of the pasted input was not reachable")
+	}
+	// Delete the last row: the shell erases it and goes back to the end of the
+	// row above. Nothing is left to click on there, and a cursor key sent for
+	// it would be a key the shell cannot honour.
+	screen.Write([]byte("\r\x1b[K\x1b[A\x1b[1C"))
+	if _, ok := screen.InputMove(Position{Row: 2, Column: 1}); ok {
+		t.Error("a click on the row the shell deleted moved the cursor")
+	}
+	if got, ok := screen.InputMove(Position{Row: 0, Column: 2}); !ok || got != -3 {
+		t.Errorf("click on the first row after the delete = %d, %v; want -3, true", got, ok)
+	}
+	// Typing a new line brings the row back.
+	screen.Write([]byte("\r\r\nz"))
+	if got, ok := screen.InputMove(Position{Row: 2, Column: 0}); !ok || got != -1 {
+		t.Errorf("click on the re-created row = %d, %v; want -1, true", got, ok)
+	}
+}
