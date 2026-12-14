@@ -70,7 +70,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 // latency readout has its own switch under Settings > Show latency, so an
 // untouched layout keeps it out of the rail instead of turning it on.
 func toolbarDefaultEnabled(group toolbarGroup, key string) bool {
-	return !(group == toolbarTerminal && key == "latency" || group == toolbarWindow && key == "app-navigation")
+	return !(group == toolbarTerminal && (key == "latency" || key == "command-editor") || group == toolbarWindow && key == "app-navigation")
 }
 
 var toolbarDefaults = func() (defaults [3][]toolbarEntry) {

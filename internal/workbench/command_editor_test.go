@@ -12,6 +12,8 @@ import (
 
 func TestCommandEditorPanelEditsSavesAndSends(t *testing.T) {
 	state, _, _, shell := liveSession(t)
+	toolbarEntries := state.toolbars.customize(toolbarTerminal)
+	toolbarEntries[state.toolbarEntryRank(toolbarTerminal, "command-editor")].Enabled = true
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	view, err := headless.Open(state.WindowConfig(app.Config{
 		Width: 1200, Height: 900, Tree: Tree(),
@@ -94,7 +96,8 @@ func TestCommandEditorPanelEditsSavesAndSends(t *testing.T) {
 	typeText(title)
 	click(hitCommandEditorSave)
 	click(hitCommandEditorSend)
-	if got, want := shell.typed(), "printf '%s\\n' 你好\rpwd\r"; got != want {
+	click(hitPasteReviewWhole)
+	if got, want := shell.typed(), "printf '%s\\n' 你好\rpwd"; got != want {
 		t.Fatalf("shell input = %q, want %q", got, want)
 	}
 	click(hitCommandEditorClose)
@@ -124,19 +127,29 @@ func TestCommandEditorSendsOnlyToActivePane(t *testing.T) {
 	session.term.screen.Write([]byte("\x1b[?2004h"))
 	session.commandEditor.field.SetText("echo one\necho two\n")
 	state.sendCommandEditor(session)
-	const want = "\x1b[200~echo one\recho two\x1b[201~\r\n"
+	if state.modal != modalPasteReview || first.typed() != "" || second.typed() != "" {
+		t.Fatalf("shell input before confirmation: modal=%v first=%q second=%q", state.modal, first.typed(), second.typed())
+	}
+	state.Click(hitPasteReviewWhole)
+	const want = "\x1b[200~echo one\recho two\r\x1b[201~"
 	if got := second.typed(); got != want || first.typed() != "" {
 		t.Fatalf("shell input: first = %q, active = %q, want active = %q", first.typed(), got, want)
 	}
 	if len(state.commandEditorHistory) != 0 {
 		t.Fatalf("sending saved a draft: %+v", state.commandEditorHistory)
 	}
+	session.commandEditor.field.SetText("hostname")
+	state.sendCommandEditor(session)
+	const wantAfterSingleLine = want + "hostname\r\n"
+	if state.modal != modalNone || first.typed() != "" || second.typed() != wantAfterSingleLine {
+		t.Fatalf("single-line send: modal=%v first=%q second=%q", state.modal, first.typed(), second.typed())
+	}
 	state.Click(hitPanePrevious)
 	if state.activeSessionID != firstID {
 		t.Fatal("previous pane did not take focus")
 	}
 	state.sendCommandEditor(session)
-	if first.typed() != "" || second.typed() != want {
+	if first.typed() != "" || second.typed() != wantAfterSingleLine {
 		t.Fatalf("an inactive editor sent input: first=%q second=%q", first.typed(), second.typed())
 	}
 }

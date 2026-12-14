@@ -79,8 +79,16 @@ type pasteReviewUI struct {
 	box        ui.Box
 	bounds     gfx.Rect
 
-	waitForPrompt bool
-	promptVersion uint64 // prompt at which the user selected the wait option
+	waitForPrompt   bool
+	promptVersion   uint64 // prompt at which the user selected the wait option
+	currentPaneOnly bool
+}
+
+func (state *State) sendWholePaste(session *Session, value string, currentPaneOnly bool) bool {
+	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		return true
+	}
+	return state.typedWithBroadcast(session, encodeTerminalPaste(value, session.term), !currentPaneOnly)
 }
 
 // reviewTerminalPaste holds a multi-line paste for review and reports whether it
@@ -344,17 +352,12 @@ func (state *State) confirmPasteWhole() {
 		state.finishStalePasteReview()
 		return
 	}
-	payload := state.pasteReviewText()
-	if payload == "" || state.pasteReviewComposing() {
+	if !state.pasteReviewCanSend() {
 		return
 	}
+	payload, currentPaneOnly := state.pasteReviewText(), state.pasteReview.currentPaneOnly
 	state.closeModal()
-	// The preview may have been edited down to one line with a smart character;
-	// the guard sees the text that is actually about to be sent.
-	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: payload}) {
-		return
-	}
-	if !state.typed(session, encodeTerminalPaste(payload, session.term)) {
+	if !state.sendWholePaste(session, payload, currentPaneOnly) {
 		state.status = state.messages.PasteReview.Stopped
 	}
 }
@@ -370,11 +373,10 @@ func (state *State) confirmPasteLines() {
 		state.finishStalePasteReview()
 		return
 	}
-	value := state.pasteReviewText()
-	if value == "" || state.pasteReviewComposing() {
+	if !state.pasteReviewCanSend() {
 		return
 	}
-	options := pasteOptions{submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
+	options := pasteOptions{currentPaneOnly: state.pasteReview.currentPaneOnly, submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
 	if options.waitForPrompt {
 		if ready, _ := state.pasteReviewPrompt(session); !ready {
 			return

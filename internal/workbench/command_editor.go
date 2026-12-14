@@ -1,14 +1,13 @@
 package workbench
 
 import (
-	"bytes"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
 	"motty/internal/configstore"
-	"motty/internal/term"
 	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/gfx"
@@ -142,16 +141,15 @@ func (state *State) saveCommandEditor(session *Session) {
 		entry.ID = rand.Text()
 		updated = append([]commandEditorEntry{entry}, previous[:min(len(previous), commandEditorHistoryLimit-1)]...)
 	}
+	previousHistory := state.commandEditorHistory
+	state.commandEditorHistory = maps.Clone(previousHistory)
 	if state.commandEditorHistory == nil {
 		state.commandEditorHistory = make(map[string][]commandEditorEntry)
 	}
 	state.commandEditorHistory[host] = updated
 	if err := state.saveWithResultModeRecovery(false, false, true); err != nil {
-		if len(previous) == 0 {
-			delete(state.commandEditorHistory, host)
-		} else {
-			state.commandEditorHistory[host] = previous
-		}
+		// Discard the pending save before loading the latest history.
+		state.commandEditorHistory = previousHistory
 		if errors.Is(err, configstore.ErrConflict) {
 			err = errors.Join(err, state.reloadSettings())
 		}
@@ -164,7 +162,7 @@ func (state *State) saveCommandEditor(session *Session) {
 
 func (state *State) toggleCommandEditor() {
 	session, ok := state.terminalSideRailSession()
-	if !ok {
+	if !ok || session.commandEditorDesktop() {
 		return
 	}
 	if view := session.commandEditor; view != nil && view.open {
@@ -330,6 +328,10 @@ func (state *State) declareCommandEditorHistory(view *commandEditorView, history
 	})
 }
 
+func (session *Session) commandEditorDesktop() bool {
+	return session.desk != nil || session.host.isDesktop() || session.dialedProtocol.isDesktop()
+}
+
 func (session *Session) commandEditorCanSend() bool {
 	t := session.term
 	return t != nil && t.shell != nil && !t.ended && !t.transferHoldsInput
@@ -337,33 +339,39 @@ func (session *Session) commandEditorCanSend() bool {
 
 func (state *State) sendCommandEditor(session *Session) {
 	view := session.commandEditor
-	if view == nil || !view.open || session.ID != state.activeSessionID || view.editor.CompositionActive() {
+	if state.modal != modalNone || view == nil || !view.open || session.ID != state.activeSessionID ||
+		view.editor.CompositionActive() || session.commandEditorDesktop() {
 		return
 	}
 	command := view.editor.String()
 	if strings.TrimSpace(command) == "" {
 		return
 	}
-	m := state.messages.CommandEditor
-	if !session.commandEditorCanSend() {
+	var sent bool
+	if strings.ContainsAny(command, "\r\n") {
+		sent = state.pasteTerminalText(session, command, true)
+	} else {
+		sent = state.sendCommandEditorLine(session, command)
+	}
+	if !sent {
+		m := state.messages.CommandEditor
 		state.showActionWarning(m.Title, m.SendFailed)
-		return
+	}
+}
+
+func (state *State) sendCommandEditorLine(session *Session, command string) bool {
+	if !session.commandEditorCanSend() {
+		return false
 	}
 	state.completionFlushPendingCycle(session)
-	toSend := strings.TrimRight(command, "\r\n")
-	bracketed := session.term.screen.Modes().BracketedPaste && strings.ContainsAny(toSend, "\r\n")
-	logical := append(term.EncodePaste(toSend, bracketed), '\r')
+	logical := append([]byte(command), '\r')
 	wire := logical
 	if session.host.EnterCRLF {
-		if bracketed {
-			wire = append(slices.Clone(logical), '\n')
-		} else {
-			wire = bytes.ReplaceAll(logical, []byte("\r"), []byte("\r\n"))
-		}
+		wire = append(wire, '\n')
 	}
 	if !session.commandEditorCanSend() || !session.term.sendLogicalInput(wire, logical, true, true, false) {
-		state.showActionWarning(m.Title, m.SendFailed)
-		return
+		return false
 	}
 	state.pendingFocus = state.activeTerminalFocusHit()
+	return true
 }

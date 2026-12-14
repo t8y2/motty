@@ -66,6 +66,10 @@ const broadcastPaneLimit = 16
 // typed sends what the user typed to a session's shell and, when its tab is
 // broadcasting, to the shells of the other panes of the tab.
 func (state *State) typed(session *Session, input []byte) bool {
+	return state.typedWithBroadcast(session, input, true)
+}
+
+func (state *State) typedWithBroadcast(session *Session, input []byte, broadcast bool) bool {
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}
@@ -73,7 +77,7 @@ func (state *State) typed(session *Session, input []byte) bool {
 	if accepted {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, false)
 	}
 	return accepted
