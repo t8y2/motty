@@ -2048,6 +2048,9 @@ var chineseAISettings = AISettingsMessages{
 	ModelReasoningTagManual:   "思考: 自定",
 	ModelReasoningTagOff:      "思考: 关闭",
 
+	Instructions:            "自定义指令",
+	InstructionsDesc:        "设置 AI 助手的回答偏好和操作规范。指令保存在本机，随每次对话发送给所选服务商。请勿填写敏感信息。",
+	InstructionsPH:          "填写希望 AI 助手了解的背景信息或遵循的操作习惯。",
 	BehaviourTitle:          "助手行为",
 	AutoRun:                 "无需确认直接执行",
 	AutoRunDesc:             "不超过此风险等级的命令自行执行；高危命令始终先询问。",

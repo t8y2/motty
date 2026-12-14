@@ -2048,6 +2048,9 @@ var englishAISettings = AISettingsMessages{
 	ModelReasoningTagManual:   "Thinking: Custom",
 	ModelReasoningTagOff:      "Thinking: Off",
 
+	Instructions:            "Custom instructions",
+	InstructionsDesc:        "Set how the AI assistant should respond and perform tasks. Instructions are stored locally and sent to the selected provider with every conversation. Do not include sensitive information.",
+	InstructionsPH:          "Share context the AI assistant should know or practices you’d like it to follow.",
 	BehaviourTitle:          "Assistant behaviour",
 	AutoRun:                 "Run without asking",
 	AutoRunDesc:             "Commands up to this risk run on their own. Critical commands always ask first.",

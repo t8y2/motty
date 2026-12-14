@@ -2048,6 +2048,9 @@ var traditionalAISettings = AISettingsMessages{
 	ModelReasoningTagManual:   "思考： 自定",
 	ModelReasoningTagOff:      "思考： 關閉",
 
+	Instructions:            "自訂指令",
+	InstructionsDesc:        "設定 AI 助手的回答偏好和操作規範。指令儲存在本機，隨每次對話傳送給所選服務商。請勿填寫敏感資訊。",
+	InstructionsPH:          "填寫希望 AI 助手瞭解的背景資訊或遵循的操作習慣。",
 	BehaviourTitle:          "助手行為",
 	AutoRun:                 "無需確認直接執行",
 	AutoRunDesc:             "不超過此風險等級的指令自行執行；高危指令始終先詢問。",

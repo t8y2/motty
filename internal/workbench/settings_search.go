@@ -423,6 +423,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
 	row(settingsAssistant, ai.History, ai.HistoryDesc)
 	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
 
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
