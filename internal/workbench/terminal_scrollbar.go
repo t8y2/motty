@@ -57,7 +57,15 @@ func (s scrollbarSize) pixels() float32 {
 // the bar stays visible against the held snapshot so progress bars using DEC
 // mode 2026 do not flicker the scrollbar or drop its fade animation.
 func (t *terminal) terminalScrollbarShown() bool {
-	return !t.presentedAltScreen() && t.presentedScrollback() > 0
+	if t.presentedAltScreen() {
+		return false
+	}
+	if t.sync != nil || !t.foldsActive() || !t.hasFolds() {
+		return t.presentedScrollback() > 0
+	}
+	_, rows := t.screen.Size()
+	total, _ := t.displayScroll(rows)
+	return total > rows
 }
 
 // paintTerminalScrollbar paints the bar over the right edge of the grid, in the
@@ -110,8 +118,16 @@ func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, 
 		return
 	}
 	rows := int(math.Round(float64(t.scrollDrag.Offset / state.cellHeight)))
-	if want := screen.Scrollback() - rows; want != screen.ViewOffset() {
-		screen.Scroll(want - screen.ViewOffset())
+	var want int
+	if t.foldsActive() && t.hasFolds() {
+		_, screenRows := screen.Size()
+		total, _ := t.displayScroll(screenRows)
+		want = max(total-screenRows, 0) - rows
+	} else {
+		want = screen.Scrollback() - rows
+	}
+	if want != t.displayOffset {
+		t.scrollDisplay(want - t.displayOffset)
 	}
 }
 
@@ -126,6 +142,9 @@ func (state *State) terminalBarFade(canvas *gfx.Canvas, session *Session) float3
 	id := session.term.parts.At(terminalPartScrollbar)
 	now := canvas.Now()
 	offset := t.presentedViewOffset()
+	if t.foldsActive() && t.hasFolds() {
+		offset = t.displayOffset
+	}
 	hovered := canvas.Hovered()
 	over := t.scrollDrag.Dragging() || canvas.Pressed() == id || hovered == id || hovered == session.term.controlID
 	if offset != t.barOffset {
@@ -149,11 +168,16 @@ func (state *State) terminalBarFade(canvas *gfx.Canvas, session *Session) float3
 // The bar is as thick as the full-size scroll area the component draws.
 func (state *State) terminalScrollGeometry(session *Session, area gfx.Rect) base.ScrollAreaGeometry {
 	t := session.term
-	scrollback := t.presentedScrollback()
-	history := float32(scrollback) * state.cellHeight
+	scrollback, offset := t.presentedScrollback(), t.presentedScrollback()-t.presentedViewOffset()
+	if t.foldsActive() && t.hasFolds() {
+		_, rows := t.screen.Size()
+		total, displayOffset := t.displayScroll(rows)
+		scrollback, offset = max(total-rows, 0), displayOffset
+	}
+	history := float32(max(scrollback, 0)) * state.cellHeight
 	return base.LayoutScrollArea(area, gfx.Size{Width: area.Width, Height: area.Height + history},
 		base.ScrollAreaLayout{
-			OffsetY: float32(scrollback-t.presentedViewOffset()) * state.cellHeight,
+			OffsetY: float32(max(offset, 0)) * state.cellHeight,
 			BarSize: state.terminalScrollbarSize.pixels(),
 		})
 }
