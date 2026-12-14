@@ -620,11 +620,16 @@ type Messages struct {
 	HostCatalog      HostCatalogMessages
 	ExportHosts      string
 	ImportCatalog    string
-	ImportMenu       string
-	Connect          string
-	ColumnName       string
-	HostsEmpty       string
-	HostsEmptySub    string
+	// ImportCatalogExcel and ExportHostsExcel are the spreadsheet's entries
+	// beside the catalog's own: the catalog file is the whole backup, the sheet
+	// is the connection list to read and fill in.
+	ImportCatalogExcel string
+	ExportHostsExcel   string
+	ImportMenu         string
+	Connect            string
+	ColumnName         string
+	HostsEmpty         string
+	HostsEmptySub      string
 
 	// OpenSSH config import.
 	SSHConfigImport             string
@@ -794,6 +799,26 @@ type Messages struct {
 	HostCatalogImportPasswordTitle       string
 	HostCatalogImportPasswordDescription string
 	HostCatalogImportUnlock              string
+
+	// The host spreadsheet: its columns, and what importing and exporting one
+	// says. The column names are the file's contract, so an import accepts them
+	// in every interface language.
+	HostCatalogExcel                      HostCatalogExcelMessages
+	HostCatalogExcelPickerTitle           string
+	HostCatalogExcelImportFailed          string
+	HostCatalogExcelExportFailedFmt       string
+	HostCatalogExcelNoHeader              string
+	HostCatalogExcelProblemFmt            string
+	HostCatalogExcelMoreProblemsFmt       string
+	HostCatalogExcelNoAddress             string
+	HostCatalogExcelBadProtocolFmt        string
+	HostCatalogExcelBadPortFmt            string
+	HostCatalogExcelBadRow                string
+	HostCatalogExcelSerialLine            string
+	HostCatalogExcelPasswordsFmt          string
+	HostCatalogExcelIncludePasswords      string
+	HostCatalogExcelPlaintextNote         string
+	HostCatalogExcelPasswordReadFailedFmt string
 
 	// Shown when the search box matches no saved host.
 	NoMatches    string
