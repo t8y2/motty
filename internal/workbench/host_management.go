@@ -23,6 +23,12 @@ const (
 	hostDialogCopy
 )
 
+var (
+	hitHostRowConnect = tree.Sub(shellHits, tree.Name("host-row-connect"))
+	hitHostRowEdit    = tree.Sub(shellHits, tree.Name("host-row-edit"))
+	hitHostRowDelete  = tree.Sub(shellHits, tree.Name("host-row-delete"))
+)
+
 func (state *State) clickHostManagement(id gfx.ID) bool {
 	if state.clickHostPrivacy(id) {
 		return true
@@ -71,6 +77,27 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	}
 	if state.activeSection != sectionHosts || state.modal != modalNone {
 		return false
+	}
+	switch id.Scope() {
+	case hitHostRowConnect, hitHostRowEdit, hitHostRowDelete:
+		host, ok := state.hostByID(uint32(item(id)))
+		if !ok || state.hostView != hostViewList || state.hostSort.enabled {
+			return true
+		}
+		switch id.Scope() {
+		case hitHostRowConnect:
+			if _, busy := state.rdpHostMenuSessions(host); !busy {
+				state.selectedHostID = host.ID
+				state.openHostSession(host)
+			}
+		case hitHostRowEdit:
+			state.openEditHostID(host.ID)
+		case hitHostRowDelete:
+			// A row action always targets just that row, even in a multi-selection.
+			state.hostActionIDs = append(state.hostActionIDs[:0], host.ID)
+			state.openDeleteCapturedHosts()
+		}
+		return true
 	}
 	if state.clickHostScopeSelection(id) {
 		return true

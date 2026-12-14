@@ -59,8 +59,9 @@ type hostCatalogList struct {
 	viewport gfx.Rect
 	// rowWidth is the width the Tree gives each row, as the declaration worked
 	// it out from the bar's reserved strip; the row content is laid out to it.
-	rowWidth float32
-	columns  hostListColumns
+	rowWidth  float32
+	dataWidth float32
+	columns   hostListColumns
 	// drawers are reused row painters, one per row the Tree declares in a
 	// paint. They carry their own row index, so the Draw of each row reads the
 	// right row after the whole tree has been declared.

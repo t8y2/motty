@@ -117,8 +117,13 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 			indent = max(indent, float32(entry.Depth)*hostTreeIndent)
 		}
 	}
+	// Reserve the same space for actions in the header and every host row.
+	list.dataWidth = list.rowWidth
+	if !state.hostSort.enabled && list.rowWidth-hostRowActionsWidth-16 >= lead+indent+100 {
+		list.dataWidth -= hostRowActionsWidth + 16
+	}
 	notes := state.hostNotesColumnVisible()
-	c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
+	c.layout(list.dataWidth, lead+indent, state.hostFields, notes)
 	m := state.messages.Tools
 	labels := [hostColCount]string{m.FilesColumnName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus}
 	if c.fitPending {
@@ -126,10 +131,10 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 		k := c.visible[c.divider]
 		fit := state.hostColumnFit(ui.Canvas(), k, labels[k], lead)
 		c.resize(c.divider, fit-c.widths[k], true)
-		c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
+		c.layout(list.dataWidth, lead+indent, state.hostFields, notes)
 		ui.After(state.save)
 	}
-	ui.Stack().Absolute().Left(room.X).Top(room.Y - hostColumnHeaderHeight).Width(list.rowWidth).Height(hostColumnHeaderHeight).Children(func() {
+	ui.Stack().Absolute().Left(room.X).Top(room.Y - hostColumnHeaderHeight).Width(list.dataWidth).Height(hostColumnHeaderHeight).Children(func() {
 		ui.Row().Fill().Items(ui.Center).Children(func() {
 			for _, k := range c.visible[:c.count] {
 				pad := float32(0)

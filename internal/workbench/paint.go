@@ -3241,8 +3241,57 @@ func (state *State) declareHostListRowContent(d *hostRowDrawer) {
 	case hostTreeGroup:
 		state.declareHostGroupTreeRow(d, max(contentWidth-38, 0))
 	case hostTreeHost:
-		state.declareHostTreeRow(d, state.hostList.rowWidth, left, state.hosts[entry.HostIndex])
+		host := state.hosts[entry.HostIndex]
+		width := state.hostList.dataWidth
+		state.declareHostTreeRow(d, width, left, host)
+		if width < state.hostList.rowWidth {
+			state.declareHostRowActions(host)
+		}
 	}
+}
+
+const (
+	hostActionButtonWidth = 30
+	hostRowActionsWidth   = 3*hostActionButtonWidth + 6 // three pixels of padding on each side
+)
+
+// declareHostRowActions anchors the controls to the tree's trailing edge,
+// independently of the group depth and the visible fields.
+func (state *State) declareHostRowActions(host Host) {
+	m, pal := state.messages, state.pal
+	_, busy := state.rdpHostMenuSessions(host)
+	id := int(host.ID)
+	ui.Row().Absolute().Right(0).Top((hostRowHeight-32)/2).Size(hostRowActionsWidth, 32).
+		PadX(3).Items(ui.Center).Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
+		for i, action := range [...]struct {
+			id           gfx.ID
+			label        string
+			icon         uint8
+			color, hover gfx.Color
+		}{
+			{hitHostRowConnect.At(id), m.Connect, iconPlug, pal.accent, pal.accent},
+			{hitHostRowEdit.At(id), m.EditHost, iconPencil, pal.muted, pal.text},
+			{hitHostRowDelete.At(id), m.DeleteHost, iconTrash, pal.muted, pal.danger},
+		} {
+			disabled := i == 0 && busy
+			opts := gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: action.label}
+			button := ui.ButtonBase(action.label).Size(hostActionButtonWidth, 26).Shrink(0).Radius(radius.control).
+				HitWith(action.id, action.label, opts)
+			if disabled {
+				action.color = pal.faint
+			} else {
+				button.Hover(ui.Look{}.Background(withAlpha(action.hover, 0.09))).
+					Pressed(ui.Look{}.Background(withAlpha(action.hover, 0.16))).
+					Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5)))
+			}
+			button.Children(func() {
+				content := ui.Icon(lucideIcons[action.icon]).Size(16, 16).Color(action.color)
+				if !disabled {
+					content.StateFrom(button).Hover(ui.Look{}.Color(action.hover)).Pressed(ui.Look{}.Color(action.hover))
+				}
+			})
+		}
+	})
 }
 
 // declareHostGroupTreeRow declares a group row's content: the pin, the name and
