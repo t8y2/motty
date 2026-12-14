@@ -21,6 +21,7 @@ OUTPUT = I18N / "traditional.go"
 SIDE_CATALOGS = [
     "action_feedback.go",
     "code_editor.go",
+    "command_editor.go",
     "dashboard.go",
     "hosts_panel.go",
     "local_proxy.go",

@@ -80,6 +80,7 @@ type Messages struct {
 	SFTPWindow        SFTPWindowMessages
 	ModuleWindows     ModuleWindowsMessages
 	Transfers         TransferCenterMessages
+	CommandEditor     CommandEditorMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
 	// CodeEditor holds the code editor of the file window: find, replace and the
