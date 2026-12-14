@@ -175,6 +175,9 @@ type savedState struct {
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
 	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
+	AIPanelAutoOpen           bool         `json:"ai_panel_auto_open,omitempty"`
+	NotesPanelAutoOpen        bool         `json:"notes_panel_auto_open,omitempty"`
+	MonitorPanelAutoOpen      bool         `json:"monitor_panel_auto_open,omitempty"`
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
@@ -756,6 +759,9 @@ func (state *State) snapshot() savedState {
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
+		AIPanelAutoOpen:            state.aiPanelAutoOpen,
+		NotesPanelAutoOpen:         state.notesPanelAutoOpen,
+		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,

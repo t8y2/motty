@@ -1660,6 +1660,7 @@ func (state *State) goLive(session *Session) {
 		t.live = true
 		session.finished = state.now()
 	}
+	state.autoOpenMonitor(session)
 }
 
 // A Wake parses output for at most pumpBudget of window-thread time, in slices

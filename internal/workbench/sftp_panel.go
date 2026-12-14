@@ -25,9 +25,6 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
-	if !restoring && state.toolbars.autoPanel(autoPanelMonitor) && (session.isLocal() || session.hasServer()) {
-		context.MonitorOpen = true
-	}
 	context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
 	if !restoring {
 		if state.sftpPanelWidth > 0 {
@@ -39,11 +36,34 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	}
 	_ = state.deck.SetContext(id, context)
 	if !restoring {
-		if state.toolbars.autoPanel(autoPanelNotes) {
+		if state.notesPanelAutoOpen {
 			state.noteSidebarFor(id).open = true
 		}
-		if state.toolbars.autoPanel(autoPanelAssistant) && (!state.monitorShown(id) || state.monitorAndAICanCoexist(id, state.viewport)) {
+		if state.monitorPanelAutoOpen {
+			if state.autoMonitorPending == nil {
+				state.autoMonitorPending = make(map[layoutcore.WorkspaceID]bool)
+			}
+			state.autoMonitorPending[id] = true
+		}
+	}
+	if state.aiPanelAutoOpen && !state.autoPanelAIConsumed {
+		state.autoPanelAIConsumed = true
+		if !restoring && (!state.monitorShown(id) || state.monitorAndAICanCoexist(id, state.viewport)) {
 			state.setAIPanelOpen(true)
 		}
+	}
+}
+
+func (state *State) autoOpenMonitor(session *Session) {
+	if session == nil || !state.monitorPanelAutoOpen || session.ID != state.activeSessionID || state.activeSection != sectionTerminal {
+		return
+	}
+	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok || state.deck.ActiveWorkspace() != workspace || !state.autoMonitorPending[workspace] || !state.monitorOffered(session) {
+		return
+	}
+	delete(state.autoMonitorPending, workspace)
+	if !state.monitorShown(workspace) {
+		state.showMonitor()
 	}
 }

@@ -256,6 +256,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
+	state.autoOpenMonitor(state.contextSession())
 	state.syncMonitorTarget()
 	state.closeCompletionList()
 	if state.viewport.Width > 0 && state.viewport.Height > 0 {

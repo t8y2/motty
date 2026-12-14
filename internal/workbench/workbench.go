@@ -995,13 +995,22 @@ type State struct {
 	quitKeepWindows quitKeepWindowsPrompt
 	relaunchAction  relaunchAction
 	// The file panel's settings and the folders kept for each host.
-	sftpParallel       int
-	sftpKeepTimesOff   bool
-	sftpFollowOff      bool
-	sftpTerminalFollow bool
-	sftpPathInput      bool
-	sftpRenameOnClick  bool
-	sftpPanelAutoOpen  bool
+	sftpParallel         int
+	sftpKeepTimesOff     bool
+	sftpFollowOff        bool
+	sftpTerminalFollow   bool
+	sftpPathInput        bool
+	sftpRenameOnClick    bool
+	sftpPanelAutoOpen    bool
+	aiPanelAutoOpen      bool
+	notesPanelAutoOpen   bool
+	monitorPanelAutoOpen bool
+	// autoPanelAIConsumed limits the assistant's auto-open to the first
+	// workspace of this run, since assistant visibility is process-wide.
+	autoPanelAIConsumed bool
+	// autoMonitorPending names workspaces whose monitor should open once their
+	// first session is connected and live.
+	autoMonitorPending map[layoutcore.WorkspaceID]bool
 	sftpDirectoryTree  bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side

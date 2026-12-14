@@ -1408,6 +1408,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		}
 		if previousPhase != sshconn.PhaseConnected {
 			state.muxConnected(session)
+			state.autoOpenMonitor(session)
 		}
 	}
 	state.describe(session)

@@ -456,9 +456,9 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 		})
 		page.group(m.FilesPanelsGroup, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
-			page.toggleRow(m.FilesAIPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelAssistant), hitSettingsAIPanelAutoOpen)
-			page.toggleRow(m.FilesNotesPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelNotes), hitSettingsNotesPanelAutoOpen)
-			page.toggleRow(m.FilesMonitorPanelAutoOpen, "", state.toolbars.autoPanel(autoPanelMonitor), hitSettingsMonitorPanelAutoOpen)
+			page.toggleRow(m.FilesAIPanelAutoOpen, "", state.aiPanelAutoOpen, hitSettingsAIPanelAutoOpen)
+			page.toggleRow(m.FilesNotesPanelAutoOpen, "", state.notesPanelAutoOpen, hitSettingsNotesPanelAutoOpen)
+			page.toggleRow(m.FilesMonitorPanelAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorPanelAutoOpen)
 		})
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
@@ -535,13 +535,13 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpPanelAutoOpen = !state.sftpPanelAutoOpen
 		state.save()
 	case hitSettingsAIPanelAutoOpen:
-		state.toolbars.setAutoPanel(autoPanelAssistant, !state.toolbars.autoPanel(autoPanelAssistant))
+		state.aiPanelAutoOpen = !state.aiPanelAutoOpen
 		state.save()
 	case hitSettingsNotesPanelAutoOpen:
-		state.toolbars.setAutoPanel(autoPanelNotes, !state.toolbars.autoPanel(autoPanelNotes))
+		state.notesPanelAutoOpen = !state.notesPanelAutoOpen
 		state.save()
 	case hitSettingsMonitorPanelAutoOpen:
-		state.toolbars.setAutoPanel(autoPanelMonitor, !state.toolbars.autoPanel(autoPanelMonitor))
+		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
 		state.save()
 	case hitSettingsTransferAutoOpen:
 		state.sftpTransferAutoOpenOff = !state.sftpTransferAutoOpenOff
@@ -712,6 +712,9 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
+	state.aiPanelAutoOpen = saved.AIPanelAutoOpen
+	state.notesPanelAutoOpen = saved.NotesPanelAutoOpen
+	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree

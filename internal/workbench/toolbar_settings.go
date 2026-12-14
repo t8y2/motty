@@ -78,33 +78,9 @@ var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
 	return
 }()
 
-// autoPanel is a side panel that opens by itself when a terminal workspace
-// binds its first session. The files panel keeps its own setting.
-type autoPanel uint8
-
-const (
-	autoPanelAssistant autoPanel = iota
-	autoPanelNotes
-	autoPanelMonitor
-	autoPanelCount
-)
-
-var autoPanelKeys = [autoPanelCount]string{"assistant", "notes", "monitor"}
-
-func autoPanelFromKey(key string) (autoPanel, bool) {
-	for panel, name := range autoPanelKeys {
-		if name == key {
-			return autoPanel(panel), true
-		}
-	}
-	return 0, false
-}
-
 type toolbarPreferences struct {
 	layouts [3][]toolbarEntry
 	dock    []toolbarDockEntry
-	// autoPanels are the side panels a new terminal workspace opens on its own.
-	autoPanels [autoPanelCount]bool
 	// panelSides is set once the tools are known to stand where the panels
 	// are: a file this build or a later one wrote, or one migratePanelSides
 	// has moved the tools of.
@@ -120,8 +96,6 @@ type savedToolbars struct {
 	Dock     []toolbarDockEntry `json:"dock,omitempty"`
 	Position string             `json:"position,omitempty"`
 	Size     string             `json:"size,omitempty"`
-	// AutoPanels names the side panels a new terminal workspace opens by itself.
-	AutoPanels []string `json:"auto_panels,omitempty"`
 	// PanelSides marks tools placed by a build whose panels open beside them.
 	// Every such build writes it, so a record without it is from before, and
 	// is migrated once (migratePanelSides); it travels with the tools' places,
@@ -242,14 +216,6 @@ func toolbarSpecFor(group toolbarGroup, key string) (toolbarSpec, bool) {
 	return toolbarSpec{}, false
 }
 
-func (prefs *toolbarPreferences) autoPanel(panel autoPanel) bool {
-	return prefs.autoPanels[panel]
-}
-
-func (prefs *toolbarPreferences) setAutoPanel(panel autoPanel, on bool) {
-	prefs.autoPanels[panel] = on
-}
-
 func (prefs *toolbarPreferences) restore(saved *savedToolbars) {
 	*prefs = toolbarPreferences{}
 	if saved == nil {
@@ -260,27 +226,16 @@ func (prefs *toolbarPreferences) restore(saved *savedToolbars) {
 	prefs.layouts[toolbarSFTP] = normalizeToolbar(toolbarSFTP, saved.SFTP)
 	prefs.restoreDock(saved.Dock)
 	prefs.panelSides = saved.PanelSides
-	for _, key := range saved.AutoPanels {
-		if panel, ok := autoPanelFromKey(key); ok {
-			prefs.autoPanels[panel] = true
-		}
-	}
 }
 
 func (prefs *toolbarPreferences) snapshot() *savedToolbars {
-	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil && prefs.dock == nil && prefs.autoPanels == [autoPanelCount]bool{} {
+	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil && prefs.dock == nil {
 		return nil
 	}
-	saved := &savedToolbars{
+	return &savedToolbars{
 		Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock),
 		PanelSides: true,
 	}
-	for panel, key := range autoPanelKeys {
-		if prefs.autoPanels[panel] {
-			saved.AutoPanels = append(saved.AutoPanels, key)
-		}
-	}
-	return saved
 }
 
 // Keep layout and placement in one shared record. An explicit default layout
