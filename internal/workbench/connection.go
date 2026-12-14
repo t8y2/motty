@@ -2,14 +2,18 @@ package workbench
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -159,19 +163,23 @@ func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
 // before using it: a bastion or access gateway that binds each SSH connection to
 // the asset chosen on it serves its own file system on a fresh connection, so
 // the shell would sit on the selected asset while the file panel listed the
-// gateway's own directories (issues #2759 and #2857). The check opens the same
-// backend on the primary connection and compares the working directory; when it
-// cannot open there — a server that permits only one session per connection, or
-// refuses that backend — the dedicated transport is kept, since it is then the
-// only way to the files.
+// gateway's own directories (issues #2759, #2840, #2857). The check opens the
+// same backend on the primary connection and compares the working directory,
+// remote host identity, and directory listing; when they differ or cannot be
+// verified reliably (or when primary only succeeds once the dedicated session
+// closes), the primary backend is used directly and dedicated fallback is
+// latched on the connection. When the primary connection refuses another
+// session channel or carries banner noise, the dedicated transport is kept
+// intact.
 func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) (sftpclient.Remote, error)) (sftpclient.Remote, error) {
+	inputGen := conn.Conn.ShellInputGen()
 	client, err := conn.Conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	remote, err := open(client)
 	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
-		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
+		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil && fresh != client {
 			client = fresh
 			remote, err = open(fresh)
 		}
@@ -179,43 +187,253 @@ func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) 
 	if err != nil {
 		return nil, err
 	}
-	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(open, primary, remote) {
-		// The dedicated transport answered on a different endpoint than the
-		// shell (a gateway that reopened its menu): read the files over the
-		// primary connection, which the shell already proved is the asset the
-		// user selected.
-		remote.Close()
-		conn.Conn.InvalidateFileClient(client)
-		primaryRemote, oerr := open(primary)
-		if oerr != nil {
-			return nil, oerr
+	var endpoint *sshconn.FileSubsystem
+	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client {
+		resolvedClient, resolvedRemote, primaryUnavailable, endpointID, rerr := resolveFileEndpointWithIdentity(open, primary, client, remote)
+		if rerr != nil {
+			if sftpclient.IsSubsystemRefused(rerr) {
+				conn.Conn.RejectDedicatedFileClient(client)
+			}
+			return nil, rerr
 		}
-		client, remote = primary, primaryRemote
+		if resolvedClient == primary {
+			conn.Conn.RejectDedicatedFileClient(client)
+			endpoint = conn.Conn.NewFileSubsystem(resolvedClient, inputGen, false, true, endpointID)
+		} else {
+			endpoint = conn.Conn.NewFileSubsystem(resolvedClient, inputGen, primaryUnavailable, false, endpointID)
+		}
+		client, remote = resolvedClient, resolvedRemote
+	} else {
+		endpointID, _ := readRemoteHostIdentity(remote)
+		endpoint = conn.Conn.NewFileSubsystem(client, inputGen, false, true, endpointID)
 	}
-	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
+	live := sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) })
+	return sftpclient.WithEndpoint(live, endpoint), nil
 }
 
-// sameFileEndpoint reports whether the file backend opened on the primary
-// connection reaches the same place as the one on the dedicated transport, by
-// comparing their working directory. It answers true when the primary backend
-// cannot be opened or reports no directory: the dedicated transport is then
-// kept, as there is nothing to compare against and it is the only transport the
-// server exposed for files.
-func sameFileEndpoint(open func(*ssh.Client) (sftpclient.Remote, error), primary *ssh.Client, dedicated sftpclient.Remote) bool {
+// resolveFileEndpoint checks whether a dedicated file transport reaches the
+// same endpoint as the primary interactive connection, reusing the opened
+// primary probe when they differ so primary does not have to open a second
+// subsystem. When primary initially fails with an error other than a refused
+// channel or channel noise, dedicated is closed and primary is tried alone to
+// handle servers that allow only one concurrent file session across connections.
+func resolveFileEndpoint(open func(*ssh.Client) (sftpclient.Remote, error), primary, dedicatedClient *ssh.Client, dedicated sftpclient.Remote) (*ssh.Client, sftpclient.Remote, bool, error) {
+	c, r, unavail, _, err := resolveFileEndpointWithIdentity(open, primary, dedicatedClient, dedicated)
+	return c, r, unavail, err
+}
+
+func resolveFileEndpointWithIdentity(open func(*ssh.Client) (sftpclient.Remote, error), primary, dedicatedClient *ssh.Client, dedicated sftpclient.Remote) (*ssh.Client, sftpclient.Remote, bool, string, error) {
 	probe, err := open(primary)
 	if err != nil {
-		return true
+		if sshconn.IsChannelRefused(err) || sftpclient.IsChannelNoise(err) {
+			id, _ := readRemoteHostIdentity(dedicated)
+			return dedicatedClient, dedicated, true, id, nil
+		}
+		_ = dedicated.Close()
+		probe, err = open(primary)
+		if err == nil {
+			id, _ := readRemoteHostIdentity(probe)
+			return primary, probe, false, id, nil
+		}
+		if sftpclient.IsSubsystemRefused(err) {
+			return nil, nil, false, "", err
+		}
+		reopened, rerr := open(dedicatedClient)
+		if rerr != nil {
+			return nil, nil, false, "", rerr
+		}
+		// Only structural channel refusal or banner noise on primary marks
+		// primary as permanently unavailable; transient errors (timeouts,
+		// brief network glitches) must leave primaryUnavailable=false so
+		// later refreshes still re-verify against primary.
+		primaryRefused := sshconn.IsChannelRefused(err) || sftpclient.IsChannelNoise(err)
+		id, _ := readRemoteHostIdentity(reopened)
+		return dedicatedClient, reopened, primaryRefused, id, nil
 	}
-	defer probe.Close()
+	same, probeID, dedicatedID := remotesShareEndpointIdentity(probe, dedicated)
+	if same {
+		_ = probe.Close()
+		return dedicatedClient, dedicated, false, dedicatedID, nil
+	}
+	_ = dedicated.Close()
+	return primary, probe, false, probeID, nil
+}
+
+// remotesShareEndpoint reports whether probe (on the primary connection) and
+// dedicated reach the same target machine and directory. It refuses SCP remotes
+// to avoid spawning extra exec probes and conservatively returns false whenever
+// working directory, host identity, or directory listing cannot be established.
+func remotesShareEndpoint(probe, dedicated sftpclient.Remote) bool {
+	same, _, _ := remotesShareEndpointIdentity(probe, dedicated)
+	return same
+}
+
+func remotesShareEndpointIdentity(probe, dedicated sftpclient.Remote) (bool, string, string) {
+	if probe == nil || dedicated == nil {
+		return false, "", ""
+	}
+	if sftpclient.IsSCP(probe) || sftpclient.IsSCP(dedicated) {
+		return false, "", ""
+	}
+	probeID, ok1, dedicatedID, ok2 := readRemoteIdentityPair(readRemoteHostIdentity, probe, dedicated)
+	if !ok1 || !ok2 || probeID != dedicatedID {
+		return false, probeID, dedicatedID
+	}
 	want, err := probe.Getwd()
 	if err != nil {
-		return true
+		return false, probeID, dedicatedID
 	}
 	got, err := dedicated.Getwd()
 	if err != nil {
+		return false, probeID, dedicatedID
+	}
+	if want != got {
+		return false, probeID, dedicatedID
+	}
+	wantEntries, werr := probe.ReadDir(want)
+	if werr != nil {
+		return false, probeID, dedicatedID
+	}
+	gotEntries, gerr := dedicated.ReadDir(got)
+	if gerr != nil {
+		return false, probeID, dedicatedID
+	}
+	return sameDirectoryEntries(wantEntries, gotEntries), probeID, dedicatedID
+}
+
+const maxRemoteIdentityBytes = 4096
+
+// readRemoteHostIdentity reads OS-level machine and host-key discriminators
+// from r and hashes them into a stable fingerprint. Boot ID plus machine-id
+// must both be readable and non-empty so distinct Linux hosts or unprivileged
+// bastions with empty/identical home directories never match; additional
+// host/container discriminators catch containers sharing a host kernel. Returns
+// ("", false) whenever identity cannot be established reliably.
+func readRemoteHostIdentity(r sftpclient.Remote) (string, bool) {
+	if r == nil || sftpclient.IsSCP(r) {
+		return "", false
+	}
+	bootID, ok := readRemoteIdentityFile(r, "/proc/sys/kernel/random/boot_id")
+	if !ok {
+		return "", false
+	}
+	machineID, ok := readRemoteMachineID(r)
+	if !ok {
+		return "", false
+	}
+	h := sha256.New()
+	_, _ = io.WriteString(h, "boot:")
+	_, _ = io.WriteString(h, bootID)
+	_, _ = io.WriteString(h, "\x00machine:")
+	_, _ = io.WriteString(h, machineID)
+	for _, path := range []string{
+		"/etc/hostname",
+		"/proc/1/cgroup",
+		"/etc/ssh/ssh_host_ed25519_key.pub",
+		"/etc/ssh/ssh_host_ecdsa_key.pub",
+		"/etc/ssh/ssh_host_rsa_key.pub",
+	} {
+		val, present := readRemoteIdentityFile(r, path)
+		_, _ = io.WriteString(h, "\x00")
+		_, _ = io.WriteString(h, path)
+		if present {
+			_, _ = io.WriteString(h, "=1:")
+			_, _ = io.WriteString(h, val)
+		} else {
+			_, _ = io.WriteString(h, "=0")
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+func readRemoteMachineID(r sftpclient.Remote) (string, bool) {
+	if id, ok := readRemoteIdentityFile(r, "/etc/machine-id"); ok {
+		return id, true
+	}
+	return readRemoteIdentityFile(r, "/var/lib/dbus/machine-id")
+}
+
+func readRemoteIdentityPair(read func(sftpclient.Remote) (string, bool), a, b sftpclient.Remote) (string, bool, string, bool) {
+	var v1, v2 string
+	var ok1, ok2 bool
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		v1, ok1 = read(a)
+	}()
+	go func() {
+		defer wg.Done()
+		v2, ok2 = read(b)
+	}()
+	wg.Wait()
+	return v1, ok1, v2, ok2
+}
+
+func readRemoteIdentityFile(r sftpclient.Remote, path string) (string, bool) {
+	f, err := r.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRemoteIdentityBytes+1))
+	if err != nil || len(data) > maxRemoteIdentityBytes {
+		return "", false
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func sameDirectoryEntries(want, got []os.FileInfo) bool {
+	if len(want) != len(got) {
+		return false
+	}
+	if len(want) == 0 {
 		return true
 	}
-	return want == got
+	type dirEntrySig struct {
+		name    string
+		mode    os.FileMode
+		size    int64
+		modUnix int64
+	}
+	snapshot := func(infos []os.FileInfo) []dirEntrySig {
+		out := make([]dirEntrySig, len(infos))
+		for i, info := range infos {
+			out[i] = dirEntrySig{
+				name:    info.Name(),
+				mode:    info.Mode().Type(),
+				size:    info.Size(),
+				modUnix: info.ModTime().Unix(),
+			}
+		}
+		slices.SortFunc(out, func(a, b dirEntrySig) int {
+			if c := strings.Compare(a.name, b.name); c != 0 {
+				return c
+			}
+			if a.mode != b.mode {
+				return int(a.mode) - int(b.mode)
+			}
+			if a.size != b.size {
+				if a.size < b.size {
+					return -1
+				}
+				return 1
+			}
+			if a.modUnix < b.modUnix {
+				return -1
+			}
+			if a.modUnix > b.modUnix {
+				return 1
+			}
+			return 0
+		})
+		return out
+	}
+	return slices.Equal(snapshot(want), snapshot(got))
 }
 
 // Exec runs one bounded, non-PTY SSH command and preserves its exit status.

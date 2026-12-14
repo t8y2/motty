@@ -98,6 +98,9 @@ func (state *State) navigateSFTPDirectoryNavigation(view *sftpView, directory st
 	if view.terminalPath != "" {
 		// A cached listing is optimistic UI, not proof that this directory
 		// still exists. Reverse commands require a fresh successful read.
+		if _, reverified := state.prepareSFTPReverify(view, directory, false); reverified {
+			view.forgetListings()
+		}
 		state.queueSFTPListing(view, directory, nav)
 		if !view.busy {
 			view.terminalPath = ""

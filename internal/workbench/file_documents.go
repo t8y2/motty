@@ -52,6 +52,7 @@ type fileDocumentEvent struct {
 	diffRight                    string
 	diffGeneration               uint64
 	err                          error
+	endpointID                   string
 	saved, reinterpret, compared bool
 	diffTick, diffReady          bool
 }
@@ -102,6 +103,8 @@ type fileDocument struct {
 	previewMB               int
 	ready, busy, closed     bool
 	saveInFlight            bool // a save of this document was sent and has not answered
+	endpointID              string
+	endpointStale           bool
 	status, problem         string
 	confirm                 string
 	allowClose, afterClosed func()
@@ -207,7 +210,9 @@ func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) 
 	go func() {
 		for result := range worker.Results() {
 			if result.Operation == sftpclient.OperationOpenDocument {
-				d.owner.postFileEvent(decodeFileEvent(d, result.Data, result.Err))
+				event := decodeFileEvent(d, result.Data, result.Err)
+				event.endpointID = worker.LastEndpointIdentity()
+				d.owner.postFileEvent(event)
 			}
 			if result.Operation == sftpclient.OperationSaveDocument {
 				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, saved: true})
@@ -299,6 +304,7 @@ func (state *State) pumpFileWindows() {
 			continue
 		}
 		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
+		d.endpointID = event.endpointID
 		d.setText(event.decoded, event.err)
 		if !d.inMainTab && !m.hasTab(d) {
 			if err := m.present(d); err != nil {
@@ -381,8 +387,88 @@ func (d *fileDocument) dirty() bool {
 	return d.note == nil && d.image == nil && d.ready && d.editor.String() != d.original
 }
 
+func (d *fileDocument) markEndpointStale() {
+	if d == nil || d.local || d.closed || d.endpointStale {
+		return
+	}
+	d.endpointStale = true
+	d.ui.saveMenuOpen = false
+	if d.confirm == "save" || d.confirm == "reload" {
+		d.confirm = ""
+		d.confirmCloseAfter = false
+	}
+	if d.worker != nil {
+		d.worker.Close()
+		d.worker = nil
+	}
+	if d.comparison.active {
+		d.resetComparison()
+	}
+	msg := d.owner.messages.FileWindow.EndpointStale
+	d.status = msg
+	d.problem = msg
+	d.notices.show(d.name, msg, components.ToastWarning)
+	d.invalidateWindows()
+}
+
+func (d *fileDocument) saveAs(closeAfter bool) {
+	if d.busy || !d.ready {
+		return
+	}
+	m := d.owner.messages.FileWindow
+	var data []byte
+	if d.image != nil {
+		data = d.raw
+	} else {
+		var err error
+		data, err = filecontent.Encode(d.editor.String(), d.format, d.previewLimitBytes())
+		if err != nil {
+			d.problem = fmt.Sprintf(m.EncodingLoss, d.format.Encoding)
+			if !errors.Is(err, filecontent.ErrEncoding) {
+				d.problem = d.fileProblem(err)
+			}
+			d.notices.show(d.name, d.problem, components.ToastError)
+			d.invalidateWindows()
+			return
+		}
+	}
+	chosen, err := d.owner.options.SaveFile(app.SaveFileOptions{
+		Title:         m.SaveAs,
+		SuggestedName: d.name,
+	})
+	if errors.Is(err, app.ErrCanceled) || (err == nil && chosen == "") {
+		return
+	}
+	if err != nil {
+		d.notices.show(d.name, d.owner.messages.ActionFeedback.FilePickerFailed, components.ToastError)
+		d.invalidateWindows()
+		return
+	}
+	if err := writePrivateAtomic(chosen, data); err != nil {
+		d.notices.show(d.name, d.fileProblem(err), components.ToastError)
+		d.invalidateWindows()
+		return
+	}
+	d.confirm = ""
+	d.confirmCloseAfter = false
+	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
+	if closeAfter {
+		d.closeAllowed()
+		return
+	}
+	d.invalidateWindows()
+}
+
 func (d *fileDocument) requestSave(closeAfter bool) {
 	if d.note != nil || d.busy || !d.ready || d.image != nil {
+		return
+	}
+	if d.endpointStale {
+		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.invalidateWindows()
+		return
+	}
+	if !d.local && d.view != nil && d.view.reverifyPending {
 		return
 	}
 	d.ui.saveMenuOpen = false
@@ -414,6 +500,14 @@ func (d *fileDocument) requestSave(closeAfter bool) {
 
 func (d *fileDocument) saveDirect(closeAfter bool) {
 	if d.busy || !d.ready || d.image != nil {
+		return
+	}
+	if d.endpointStale {
+		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.invalidateWindows()
+		return
+	}
+	if !d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending)) {
 		return
 	}
 	if d.comparison.active {
@@ -535,7 +629,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 // A comparison is of the text as the server held it when it was read, so neither a reload nor
 // a new encoding, which would replace the editor under it, is offered while one is open.
 func (d *fileDocument) reload() {
-	if d.busy || d.comparison.active {
+	if d.busy || d.comparison.active || d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
 		return
 	}
 	d.confirm = ""
@@ -671,7 +765,7 @@ func (d *fileDocument) beginComparison() {
 		}
 		return
 	}
-	if d.busy || !d.ready || d.image != nil || d.local {
+	if d.busy || !d.ready || d.image != nil || d.local || d.endpointStale || (d.view != nil && d.view.reverifyPending) {
 		return
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
@@ -1015,6 +1109,9 @@ func (d *fileDocument) confirmComparisonUpload() {
 }
 
 func (d *fileDocument) canUploadComparison() bool {
+	if d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
+		return false
+	}
 	c := d.comparison
 	return c.active && !c.loading && !c.pending && !c.conflict && !c.oversized && !c.saving &&
 		c.result.Stats.Added+c.result.Stats.Removed > 0

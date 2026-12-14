@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -22,8 +23,9 @@ import (
 // with strictly quoted paths. The listing is whatever `ls` prints, so it is
 // approximate.
 type scpRemote struct {
-	start  scpclient.Start
-	client *scpclient.Client
+	start    scpclient.Start
+	client   *scpclient.Client
+	endpoint atomic.Pointer[EndpointVerifier]
 
 	mu     sync.Mutex
 	active map[*trackedChannel]struct{}
@@ -47,6 +49,28 @@ func NewSCP(start scpclient.Start) Remote {
 	remote := &scpRemote{start: start, active: map[*trackedChannel]struct{}{}}
 	remote.client = scpclient.New(remote.track)
 	return remote
+}
+
+// NeedsReverify reports whether the attached per-subsystem EndpointVerifier asks
+// for this backend to be reopened before the next browse/refresh.
+func (r *scpRemote) NeedsReverify(atInitialHome bool) bool {
+	if r == nil {
+		return false
+	}
+	if ep := r.endpoint.Load(); ep != nil && *ep != nil {
+		return (*ep).NeedsReverify(atInitialHome)
+	}
+	return false
+}
+
+func (r *scpRemote) EndpointIdentity() string {
+	if r == nil {
+		return ""
+	}
+	if ep := r.endpoint.Load(); ep != nil && *ep != nil {
+		return (*ep).EndpointIdentity()
+	}
+	return ""
 }
 
 // IsSCP reports whether remote is the SCP backend, whose listings are approximate.
