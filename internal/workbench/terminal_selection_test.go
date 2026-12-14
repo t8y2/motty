@@ -1077,10 +1077,11 @@ func TestRightClickPastesOnlyWhenChosenAndShiftKeepsTheMenu(t *testing.T) {
 	}
 }
 
-// A program that tracks the mouse (vim, tmux) used to receive the right button
-// instead of the terminal's "Right-click to paste" action, so the setting worked
-// in nano but did nothing there. The paste must win over mouse reporting.
-func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
+// A program that tracks the mouse (herdr, vim, tmux) owns the right button: its
+// own right-click menu must still open, so "Right-click to paste" must not take
+// the press from it even with the setting on. The setting pastes only when the
+// program leaves the mouse to the terminal.
+func TestRightClickOnAMouseTrackingProgramReachesTheProgram(t *testing.T) {
 	state, session, geometry := selectionState()
 	shell := &fakeShell{done: make(chan struct{})}
 	session.term.shell = shell
@@ -1097,8 +1098,9 @@ func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
 	}); !result.Handled {
 		t.Fatalf("right click was not handled: %+v", result)
 	}
-	if got := shell.typed(); got != "ls -la" {
-		t.Fatalf("right click in a mouse-tracking program sent %q, want the paste %q", got, "ls -la")
+	got := shell.typed()
+	if strings.Contains(got, "ls -la") || !strings.Contains(got, "\x1b[<") {
+		t.Fatalf("right click in a mouse-tracking program sent %q, want a mouse report, not the paste", got)
 	}
 }
 

@@ -537,19 +537,23 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
-	// "Right-click to paste" is a terminal action, so its press is taken before
-	// mouse reporting. A program that tracks the mouse (vim, tmux) would
-	// otherwise receive the right button and the setting would do nothing there,
-	// though it pastes in a program that leaves the mouse to the terminal. Shift
-	// still hands the press back, so the menu is one modifier away either way.
+	// The mouse belongs to a program that asked for it. A program that tracks
+	// the mouse (herdr, vim, tmux) receives the press first, the right button
+	// included, so its own right-click menu still opens: the terminal's
+	// "Right-click to paste" is a convenience only for a program that leaves
+	// the mouse to the terminal, handled below. Shift keeps the terminal's own
+	// menu one press away in both cases.
+	if result, handled := state.terminalMousePointer(session, event, position); handled {
+		result.Repaint = terminal.links.clear() || result.Repaint
+		return result
+	}
+	// The program left the mouse to the terminal, so this right-click is the
+	// terminal's own action: paste (copying a selection first, following
+	// copy-on-select) when the user chose that.
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
 		state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
 		terminal.links.clear()
 		return state.pasteFromRightClick(session)
-	}
-	if result, handled := state.terminalMousePointer(session, event, position); handled {
-		result.Repaint = terminal.links.clear() || result.Repaint
-		return result
 	}
 	previous := *selection
 	defer func() {
@@ -580,9 +584,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
-			// The paste/copy action already ran before mouse reporting; what
-			// reaches here is a Shift+right-click, or the setting turned off with
-			// a program that leaves the mouse to the terminal: both open the menu.
+			// What reaches here is a Shift+right-click, or the setting off with a
+			// program that leaves the mouse to the terminal: the menu is the
+			// terminal's own.
 			state.openTerminalMenu(session)
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
