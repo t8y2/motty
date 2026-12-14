@@ -3992,6 +3992,20 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
+	case gfx.KeyDelete:
+		// The detached file window already offers Delete on a selected row;
+		// the docked panel should not make the user reach for the toolbar.
+		// Only a plain press on one of the active side's rows counts, so the
+		// key keeps its meaning in the path field, the filter and the editor.
+		if event.Release || event.Repeat || event.Modifiers != 0 || !view.active().onListRow(event.Target) {
+			break
+		}
+		folder := view.active()
+		if folder.searching() || view.busy && !view.local || view.local && view.localBusy {
+			break
+		}
+		state.openSFTPDialog(view, sftpDialogDelete)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return gfx.EventResult{}, false
 }

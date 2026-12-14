@@ -799,6 +799,9 @@ func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
 	aiAutoRefreshAttempted.Store(otherAttempt, struct{}{})
 	t.Cleanup(func() { aiAutoRefreshAttempted.Delete(otherAttempt) })
 	state.reloadAI()
+	// The panel opens on the provider with a model to use, which is the other
+	// one here: the current provider is the one the user picks to refresh.
+	state.aiInspectProvider(current.ID)
 	state.Click(hitAISetFetchModels)
 	fetch := state.ai.cfg.fetch
 	if fetch == nil || fetch.providerID != current.ID {
