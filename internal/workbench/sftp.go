@@ -1031,6 +1031,14 @@ func (folder *sftpFolder) onListRow(id gfx.ID) bool {
 	return !folder.listRowsScope.IsZero() && id.Scope() == folder.listRowsScope
 }
 
+// onListSurface reports whether id is one of the folder's list as the keyboard
+// sees it: a row (the List's own identity, or the scope the rows had before
+// it was a List), or the list's background. A press on the background focuses
+// it and a marquee drag leaves it there, so list keys accept it like a row.
+func (folder *sftpFolder) onListSurface(id gfx.ID) bool {
+	return folder.onListRow(id) || id.Scope() == hitSFTPEntryList || id == hitSFTPListBackground
+}
+
 // onSFTPListRow is onListRow for the active session's folder.
 func (state *State) onSFTPListRow(id gfx.ID) bool {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -3914,7 +3922,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 		if state.activeSection == sectionTerminal && !event.Release && !event.Repeat && event.Modifiers == 0 &&
-			event.Key == gfx.KeyF2 && view.active().onListRow(event.Target) && state.beginSFTPRename(view) {
+			event.Key == gfx.KeyF2 && view.active().onListSurface(event.Target) && state.beginSFTPRename(view) {
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		if result, handled := state.sftpOwnershipKey(session.files, event); handled {
@@ -4029,9 +4037,9 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	case gfx.KeyDelete:
 		// The detached file window already offers Delete on a selected row;
 		// the docked panel should not make the user reach for the toolbar.
-		// Only a plain press on one of the active side's rows counts, so the
+		// Only a plain press on the active side's list counts, so the
 		// key keeps its meaning in the path field, the filter and the editor.
-		if event.Release || event.Repeat || event.Modifiers != 0 || !view.active().onListRow(event.Target) {
+		if event.Release || event.Repeat || event.Modifiers != 0 || !view.active().onListSurface(event.Target) {
 			break
 		}
 		folder := view.active()
