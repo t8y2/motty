@@ -100,7 +100,7 @@ func TestWorkspacePanesSettingRowStepsAndSaves(t *testing.T) {
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 8000})
 	if _, ok := hitByID(&canvas, hitSettingsWorkspacePanesValue); !ok {
-		t.Fatal("the pane ceiling row is not on the General page")
+		t.Fatal("the pane ceiling row is not on the Layout page")
 	}
 	if _, ok := hitByID(&canvas, hitSettingsWorkspacePanesPlus); !ok {
 		t.Fatal("the pane ceiling row has no + button")
@@ -111,5 +111,27 @@ func TestWorkspacePanesSettingRowStepsAndSaves(t *testing.T) {
 	}
 	if saved := state.snapshot(); saved.WorkspaceMaxPanes != layoutcore.DefaultMaxPanes+1 {
 		t.Fatalf("saved limit = %d", saved.WorkspaceMaxPanes)
+	}
+}
+
+func TestWorkspacePanesSettingCommitsTypedLimitOnEnter(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvLayout)))
+	driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 2400})
+	clickPaintedHit(t, driver, hitSettingsWorkspacePanesValue)
+	if err := driver.Type("4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.deck.PaneLimit(); got != 4 {
+		t.Fatalf("pane limit after Enter = %d, want 4", got)
+	}
+	if got := newTestState(t, options).workspacePanes(); got != 4 {
+		t.Fatalf("reloaded pane limit = %d, want 4", got)
 	}
 }

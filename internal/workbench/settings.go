@@ -1154,7 +1154,7 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 	}
-	if state.settingsCategory == settingsGeneral {
+	if state.settingsCategory == settingsLayout {
 		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {
 			return result, true
 		}
