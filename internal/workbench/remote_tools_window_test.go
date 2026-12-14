@@ -1482,6 +1482,9 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		if chrome, _ := state.terminalChromeForSession(source.ID); chrome.bottom != 0 {
 			t.Fatal("the host's own terminal shows a container strip")
 		}
+		if state.activeSessionID != shell.ID {
+			t.Fatal("the container shell did not open in front")
+		}
 		shows := host.windows[0].shows
 		state.closeEndedSession(shell.ID)
 		if len(state.sessions) != 1 {
@@ -1489,6 +1492,48 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		}
 		if host.windows[0].shows != shows+1 {
 			t.Fatal("an exit from the container shell did not bring the tools window back")
+		}
+	})
+}
+
+// A container shell that ends in a tab the user has left, with another tab in
+// front, closes without bringing its tools window, or the application, up.
+func TestAContainerShellEndingBehindAnotherTabLeavesTheToolsWindowAlone(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		world, options := newSharingWorld(t)
+		options.OpenContentWindow = application.OpenContentWindow
+		options.Post = func(fn func()) { application.Delivery().Post(fn) }
+		state := newTestState(t, options)
+		original := world.connectFirst(t, state)
+		source, _ := state.sessionByIDPointer(state.activeSessionID)
+		source.term.live = true
+		server := &remoteServer{}
+		original.mu.Lock()
+		original.runCommand = server.run
+		original.mu.Unlock()
+		state.openRemoteTools(source)
+		w := state.remoteWindows[0]
+		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabContainers)
+		host.until(t, func() bool { return !w.ui.remote.loading })
+		state.containerShellMode = containerShellBash
+		selectRemoteToolsWindowRow(w, 0)
+		w.act(hitRemoteShell)
+		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 2 })
+		shell := &state.sessions[1]
+		shellID, sourceID := shell.ID, source.ID
+		if shell.containerTools != w {
+			t.Fatal("the container shell does not know its tools window")
+		}
+		if !state.ActivatePane(sourceID) || state.activeSessionID != sourceID {
+			t.Fatal("the host's terminal did not come to the front")
+		}
+		shows := host.windows[0].shows
+		state.closeEndedSession(shellID)
+		if len(state.sessions) != 1 {
+			t.Fatal("the ended container tab did not close")
+		}
+		if host.windows[0].shows != shows {
+			t.Fatal("a container shell ending behind another tab brought the tools window up")
 		}
 	})
 }
