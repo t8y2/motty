@@ -236,7 +236,8 @@ func TestTwoPartWaveIsReassembled(t *testing.T) {
 	info[4] = 2
 	copy(info[8:12], audio[:4])
 	handler.ProcessPDU(pdu(t, sndcWave, info))
-	handler.ProcessPDU(pdu(t, sndcWave, append([]byte{0, 0, 0, 0}, audio[4:]...)))
+	// The Wave PDU has no header: padding, then the rest of the audio.
+	handler.ProcessPDU(append([]byte{0, 0, 0, 0}, audio[4:]...))
 	eventually(t, "both confirmations", func() bool { return len(captured.sent()) == 2 })
 	if got := captured.writer.played(); !bytes.Equal(got, audio) {
 		t.Errorf("played %v, want %v", got, audio)

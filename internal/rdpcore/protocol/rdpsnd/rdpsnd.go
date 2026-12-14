@@ -696,11 +696,10 @@ func (h *Handler) waveInfo(body []byte) {
 
 func (h *Handler) waveContinuation(data []byte) {
 	h.pending = false
-	if len(data) < sndProlog {
-		h.confirm(h.pendingTS, h.pendingBlk)
-		return
-	}
-	body := data[sndProlog:]
+	// The Wave PDU has no header (MS-RDPEA 2.2.3.4): four bytes of padding,
+	// where the four audio bytes the WaveInfo PDU carried go, then the rest
+	// of the audio.
+	body := data
 	if len(body) < 4 || len(body) > maxWaveBytes {
 		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body))
 		h.confirm(h.pendingTS, h.pendingBlk)
