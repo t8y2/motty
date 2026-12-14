@@ -104,8 +104,8 @@ func TestForwardDialogPersistsWithoutStarting(t *testing.T) {
 	if restored.Label != "Web" || restored.Mode != portforward.ModeLocal || restored.DestinationHost != "web.internal" || restored.DestinationPort != 8080 || restored.runner != nil || restored.pending {
 		t.Fatalf("restored forward = %+v", restored)
 	}
-	if restored.cells[4] != restarted.messages.ForwardStopped {
-		t.Fatalf("restored status = %q", restored.cells[4])
+	if restored.status != forwardStopped {
+		t.Fatalf("restored status = %v", restored.status)
 	}
 }
 
@@ -510,7 +510,7 @@ func TestRemoteForwardListenFailureCanRetry(t *testing.T) {
 	forward := &state.forwards[0]
 	state.Click(hitForwardRowToggleList.At(int(state.selectedForwardID)))
 	waitForward(t, state, func() bool { return !forward.starting && forward.lastError != "" })
-	if !strings.Contains(forward.lastError, wantErr.Error()) || forward.runner != nil || forward.cells[4] != state.messages.ForwardStoppedError {
+	if !strings.Contains(forward.lastError, wantErr.Error()) || forward.runner != nil || forward.status != forwardStoppedError {
 		t.Fatalf("failed remote start = %+v", *forward)
 	}
 
@@ -704,7 +704,7 @@ func TestForwardsSharingALocalPortRunOneAtATime(t *testing.T) {
 	if first.runner == nil {
 		t.Fatalf("the first forward did not start: %+v", *first)
 	}
-	if second.runner != nil || second.pending || second.lastError != state.messages.ErrForwardLocalTaken || second.cells[4] != state.messages.ForwardStoppedError {
+	if second.runner != nil || second.pending || second.lastError != state.messages.ErrForwardLocalTaken || second.status != forwardStoppedError {
 		t.Fatalf("the second forward after the tunnel connected = %+v", *second)
 	}
 	if !strings.Contains(state.status, state.messages.ErrForwardLocalTaken) {
@@ -749,7 +749,7 @@ func TestStartingAForwardOnATakenPortDoesNotDial(t *testing.T) {
 	state.selectedForwardID = state.forwards[1].ID
 	state.Click(hitForwardRowToggleList.At(int(state.selectedForwardID)))
 	second := &state.forwards[1]
-	if second.runner != nil || second.lastError != state.messages.ErrForwardLocalTaken || second.cells[4] != state.messages.ForwardStoppedError {
+	if second.runner != nil || second.lastError != state.messages.ErrForwardLocalTaken || second.status != forwardStoppedError {
 		t.Fatalf("refused start = %+v", *second)
 	}
 	if len(world.conns) != 1 || len(state.forwardTunnels) != 0 {
@@ -781,7 +781,7 @@ func TestRemoteForwardsSharingAPortOnOneHostRunOneAtATime(t *testing.T) {
 	state.selectedForwardID = state.forwards[1].ID
 	state.Click(hitForwardRowToggleList.At(int(state.selectedForwardID)))
 	second := &state.forwards[1]
-	if second.runner != nil || second.starting || second.lastError != state.messages.ErrForwardRemoteTaken || second.cells[4] != state.messages.ForwardStoppedError {
+	if second.runner != nil || second.starting || second.lastError != state.messages.ErrForwardRemoteTaken || second.status != forwardStoppedError {
 		t.Fatalf("conflicting remote start = %+v", *second)
 	}
 	if !strings.Contains(state.status, state.messages.ErrForwardRemoteTaken) {
@@ -884,8 +884,8 @@ func TestForwardDialsABackgroundTunnelWithoutATerminal(t *testing.T) {
 	if forward.runner != nil || forward.pending || forward.lastError != state.messages.ForwardConnectionClosed {
 		t.Fatalf("closed forward = %+v", *forward)
 	}
-	if forward.cells[4] != state.messages.ForwardStoppedError || len(state.forwardTunnels) != 0 {
-		t.Fatalf("closed status = %q tunnels=%d", forward.cells[4], len(state.forwardTunnels))
+	if forward.status != forwardStoppedError || len(state.forwardTunnels) != 0 {
+		t.Fatalf("closed status = %v tunnels=%d", forward.status, len(state.forwardTunnels))
 	}
 	if len(state.sessions) != 0 {
 		t.Fatalf("background forward opened %d terminal sessions", len(state.sessions))
@@ -1041,8 +1041,8 @@ func TestBackgroundForwardTunnelKeepsRetryingPastTheReconnectBudget(t *testing.T
 	if forward.runner != nil || !forward.pending || len(state.forwardTunnels) != 1 {
 		t.Fatalf("after the retry budget: forward=%+v tunnels=%d", *forward, len(state.forwardTunnels))
 	}
-	if forward.cells[4] != state.messages.ForwardWaiting {
-		t.Fatalf("status after the retry budget = %q, want the waiting state", forward.cells[4])
+	if forward.status != forwardWaiting {
+		t.Fatalf("status after the retry budget = %v, want the waiting state", forward.status)
 	}
 	tunnel := state.forwardTunnels[0]
 	if !tunnel.retryPending || tunnel.retryDue <= now {
@@ -1084,7 +1084,7 @@ func TestBackgroundForwardTunnelStopsOnRejectedCredentials(t *testing.T) {
 		status.Err = sshconn.ErrAuthFailed
 	})
 	state.Wake()
-	if len(state.forwardTunnels) != 0 || forward.pending || forward.cells[4] != state.messages.ForwardStoppedError {
+	if len(state.forwardTunnels) != 0 || forward.pending || forward.status != forwardStoppedError {
 		t.Fatalf("forward after a rejected login: forward=%+v tunnels=%d", *forward, len(state.forwardTunnels))
 	}
 	now += 30 * time.Second
@@ -1221,8 +1221,8 @@ func TestForwardResumesAfterAutomaticReconnect(t *testing.T) {
 	if forward.runner != nil || !forward.pending || forward.sessionID != sessionID || forward.lastError != "" {
 		t.Fatalf("waiting forward = %+v", *forward)
 	}
-	if forward.cells[4] != state.messages.ForwardWaiting {
-		t.Fatalf("waiting status = %q", forward.cells[4])
+	if forward.status != forwardWaiting {
+		t.Fatalf("waiting status = %v", forward.status)
 	}
 
 	*clock += time.Second
@@ -1270,8 +1270,8 @@ func TestForwardStopsWhenAutomaticReconnectGivesUp(t *testing.T) {
 	if forward.runner != nil || forward.pending || forward.lastError != state.messages.ForwardConnectionClosed {
 		t.Fatalf("forward after the last retry = %+v", *forward)
 	}
-	if forward.cells[4] != state.messages.ForwardStoppedError {
-		t.Fatalf("status after the last retry = %q", forward.cells[4])
+	if forward.status != forwardStoppedError {
+		t.Fatalf("status after the last retry = %v", forward.status)
 	}
 }
 
@@ -2254,6 +2254,9 @@ func TestForwardRuntimeRefusalShowsDeduplicatedNotice(t *testing.T) {
 	// Starting a forward does not produce speculative warnings before a connection is actually refused.
 	state.Click(hitForwardRowToggleList.At(int(refusedFwd.ID)))
 	waitForward(t, state, func() bool { return refusedFwd.runner != nil })
+	if want := "0 active · 0 accepted · 0 B up · 0 B down"; refusedFwd.status != forwardRunning || refusedFwd.detail != want {
+		t.Fatalf("running forward status = %v, detail = %q, want running and %q", refusedFwd.status, refusedFwd.detail, want)
+	}
 	if len(state.fileNotices.items) != 0 {
 		t.Fatalf("unexpected speculative notice on start: %+v", state.fileNotices.items)
 	}
@@ -2270,8 +2273,8 @@ func TestForwardRuntimeRefusalShowsDeduplicatedNotice(t *testing.T) {
 	if got := state.fileNotices.items[0]; got.title != "PermitOpen Refused" || got.detail != state.messages.ForwardRefusedHint {
 		t.Fatalf("notice = %+v, want title %q and detail %q", got, "PermitOpen Refused", state.messages.ForwardRefusedHint)
 	}
-	if refusedFwd.detail != state.messages.ForwardRefusedHint {
-		t.Fatalf("forward detail = %q, want %q", refusedFwd.detail, state.messages.ForwardRefusedHint)
+	if refusedFwd.status != forwardRunningError || refusedFwd.detail != state.messages.ForwardRefusedHint {
+		t.Fatalf("forward status = %v, detail = %q, want running with errors and %q", refusedFwd.status, refusedFwd.detail, state.messages.ForwardRefusedHint)
 	}
 
 	// Subsequent refused connections on the same running forward do not spam duplicate notices.

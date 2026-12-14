@@ -1195,7 +1195,7 @@ type Messages struct {
 	ForwardStoppedError           string
 	ForwardWaiting                string
 	ForwardStarting               string
-	ForwardRunningFmt             string
+	ForwardRunning                string
 	ForwardRunningError           string
 	ForwardTrafficFmt             string
 	ForwardHostUnavailable        string
