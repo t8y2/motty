@@ -228,7 +228,7 @@ func (state *State) declareHostsPanelActions() {
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelEdit, Label: m.HostsPanel.EditSelected})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: m.HostMenuSetJump})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: m.MoveHostGroup})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: m.CopyHostTo})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: m.CopyHostTo, Disabled: state.namedHostGroups() == 0})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: m.DeleteHost, Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(&state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
 }
