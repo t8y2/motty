@@ -64,6 +64,28 @@ func (t *terminal) terminalScrollbarShown() bool {
 // terminal's own colors since the application theme has no say in what the
 // terminal's ground looks like. fade scales the bar's opacity, 0 being hidden.
 func (state *State) paintTerminalScrollbar(canvas *gfx.Canvas, session *Session, geometry terminalGeometry) {
+	t := session.term
+	if t.unwrapActive() && t.unwrapped.limit > 0 && state.cellWidth > 0 {
+		t.pageIdentity(session.ID)
+		v := &t.unwrapped
+		id := t.parts.At(terminalPartHorizontalScrollbar)
+		area := geometry.area
+		area.X = geometry.left
+		area.Width = float32(geometry.cols) * state.cellWidth
+		bar := base.LayoutScrollArea(area,
+			gfx.Size{Width: area.Width + float32(v.limit)*state.cellWidth, Height: area.Height},
+			base.ScrollAreaLayout{OffsetX: float32(v.offset) * state.cellWidth, BarSize: state.terminalScrollbarSize.pixels()})
+		theme := state.Theme()
+		theme.Border = withAlpha(state.termPal.termFG, 0.38)
+		theme.MutedForeground = state.termPal.termFG
+		paintScrollbarBar(canvas, theme, bar, false, id, state.messages.Tools.ScrollbarLabel, "", true, false)
+		if state.modal == modalNone && state.activeSection == sectionTerminal {
+			v.drag.ContentWidth, v.drag.ViewportWidth, v.drag.OffsetX = bar.Content.Width, bar.Viewport.Width, bar.OffsetX
+			frame := base.Frame{Surface: canvas}
+			frame.DragScrollbar(&v.drag, id, bar, base.AxisX)
+			v.offset = min(v.limit, max(0, int(math.Round(float64(v.drag.OffsetX/state.cellWidth)))))
+		}
+	}
 	if !session.term.terminalScrollbarShown() || state.cellHeight <= 0 {
 		return
 	}

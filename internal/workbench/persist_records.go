@@ -325,6 +325,7 @@ var syncedSettings = map[string]bool{
 	"terminal_padding":             true,
 	"linux_ssh_bottom_rows":        true,
 	"terminal_gutter":              true,
+	"terminal_word_wrap_off":       true,
 	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
