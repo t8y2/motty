@@ -21,6 +21,9 @@ const (
 	DeviceVRP
 	// DeviceIOS is Cisco IOS and its IOS-XE descendants: show commands.
 	DeviceIOS
+	// DeviceComware is H3C's Comware: display commands on an angle-bracket
+	// prompt, with paging disabled by the current user's screen-length switch.
+	DeviceComware
 )
 
 func (vendor DeviceVendor) String() string {
@@ -29,6 +32,8 @@ func (vendor DeviceVendor) String() string {
 		return "VRP"
 	case DeviceIOS:
 		return "IOS"
+	case DeviceComware:
+		return "Comware"
 	}
 	return "unknown device"
 }
@@ -64,6 +69,8 @@ func commandsFor(vendor DeviceVendor) (deviceCommands, bool) {
 		return deviceCommands{cpu: "display cpu-usage", memory: "display memory-usage", interfaces: "display interface"}, true
 	case DeviceIOS:
 		return deviceCommands{cpu: "show processes cpu", memory: "show memory statistics", interfaces: "show interfaces"}, true
+	case DeviceComware:
+		return deviceCommands{cpu: "display cpu-usage", memory: "display memory", interfaces: "display interface"}, true
 	}
 	return deviceCommands{}, false
 }
@@ -272,11 +279,14 @@ func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceV
 	return console, nil
 }
 
-// pagingCommand disables paging for this console's session only; neither
-// command changes the device's saved configuration.
+// pagingCommand disables paging for this console's session only; none of these
+// commands changes the device's saved configuration.
 func pagingCommand(vendor DeviceVendor) string {
-	if vendor == DeviceIOS {
+	switch vendor {
+	case DeviceIOS:
 		return "terminal length 0"
+	case DeviceComware:
+		return "screen-length disable"
 	}
 	return "screen-length 0 temporary"
 }
@@ -407,7 +417,7 @@ var (
 // record's square ones.
 func findDevicePrompt(raw []byte, vendor DeviceVendor) (string, bool) {
 	switch vendor {
-	case DeviceVRP:
+	case DeviceVRP, DeviceComware:
 		if matches := deviceVRPUserPrompt.FindAll(raw, -1); len(matches) > 0 {
 			return string(matches[len(matches)-1]), true
 		}
@@ -483,11 +493,19 @@ func cleanConsoleOutput(raw []byte, command string) []byte {
 // that metric unavailable instead of inventing a value.
 
 var (
-	vrpCPU = regexp.MustCompile(`(?im)^[ \t]*CPU[ \t]+usage\b[^:\r\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*%`)
-	iosCPU = regexp.MustCompile(`(?im)^CPU utilization for five seconds:[ \t]*([0-9]+(?:\.[0-9]+)?)%`)
+	vrpCPU              = regexp.MustCompile(`(?im)^[ \t]*CPU[ \t]+usage\b[^:\r\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*%`)
+	iosCPU              = regexp.MustCompile(`(?im)^CPU utilization for five seconds:[ \t]*([0-9]+(?:\.[0-9]+)?)%`)
+	comwareCPUInline    = regexp.MustCompile(`(?im)^[^\r\n]*CPU(?:[ \t]+[0-9]+)?[ \t]+usage[ \t]*:[ \t]*([0-9]+(?:\.[0-9]+)?)%[ \t]+in[ \t]+last[ \t]+5[ \t]+seconds`)
+	comwareCPUContinued = regexp.MustCompile(`(?im)^[^\r\n]*CPU(?:[ \t]+[0-9]+)?[ \t]+usage[ \t]*:[ \t]*\r?\n[ \t]*([0-9]+(?:\.[0-9]+)?)%[ \t]+in[ \t]+last[ \t]+5[ \t]+seconds`)
+	comwareMemorySlot   = regexp.MustCompile(`(?im)^[ \t]*Mem[ \t]*:[ \t]*([0-9]+)[ \t]+([0-9]+)(?:[ \t]|$)`)
+	comwareMemoryTotal  = regexp.MustCompile(`(?im)^[ \t]*System[ \t]+Total[ \t]+Memory\(bytes\)[ \t]*:[ \t]*([0-9]+)`)
+	comwareMemoryUsed   = regexp.MustCompile(`(?im)^[ \t]*Total[ \t]+Used[ \t]+Memory\(bytes\)[ \t]*:[ \t]*([0-9]+)`)
 )
 
 func parseDeviceCPU(vendor DeviceVendor, output []byte) (float64, bool) {
+	if vendor == DeviceComware {
+		return parseComwareCPU(output)
+	}
 	pattern := vrpCPU
 	if vendor == DeviceIOS {
 		pattern = iosCPU
@@ -501,6 +519,26 @@ func parseDeviceCPU(vendor DeviceVendor, output []byte) (float64, bool) {
 		return 0, false
 	}
 	return percent, true
+}
+
+// parseComwareCPU keeps the busiest card's latest five-second rate. A chassis
+// reports one figure per slot (and sometimes per CPU), so averaging would hide
+// a hot line card behind idle supervisors or an empty slot.
+func parseComwareCPU(output []byte) (float64, bool) {
+	var busiest float64
+	found := false
+	for _, pattern := range []*regexp.Regexp{comwareCPUInline, comwareCPUContinued} {
+		for _, match := range pattern.FindAllSubmatch(output, -1) {
+			percent, err := strconv.ParseFloat(string(match[1]), 64)
+			if err != nil || percent < 0 || percent > 100 {
+				continue
+			}
+			if !found || percent > busiest {
+				busiest, found = percent, true
+			}
+		}
+	}
+	return busiest, found
 }
 
 var (
@@ -526,6 +564,9 @@ func parseDeviceMemory(vendor DeviceVendor, output []byte) (used, total uint64, 
 		}
 		return used, total, total > 0
 	}
+	if vendor == DeviceComware {
+		return parseComwareMemory(output)
+	}
 	totalMatch := vrpMemoryTotal.FindSubmatch(output)
 	usedMatch := vrpMemoryUsed.FindSubmatch(output)
 	if totalMatch == nil || usedMatch == nil {
@@ -545,6 +586,46 @@ func parseDeviceMemory(vendor DeviceVendor, output []byte) (used, total uint64, 
 		return 0, 0, false
 	}
 	return usedValue, totalValue, true
+}
+
+// parseComwareMemory supports the V7 per-slot table and the V5 summary seen on
+// S7500/S7506 chassis. Each Mem row is one card, so summing the rows describes
+// the whole chassis while leaving LowMem and HighMem out to avoid counting the
+// same physical memory twice.
+func parseComwareMemory(output []byte) (used, total uint64, ok bool) {
+	for _, match := range comwareMemorySlot.FindAllSubmatch(output, -1) {
+		slotTotal, err := strconv.ParseUint(string(match[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		slotUsed, err := strconv.ParseUint(string(match[2]), 10, 64)
+		if err != nil {
+			continue
+		}
+		total += slotTotal << 10
+		used += slotUsed << 10
+	}
+	if total == 0 || used > total {
+		total, used = 0, 0
+	}
+	if total > 0 {
+		return used, total, true
+	}
+
+	totalMatch := comwareMemoryTotal.FindSubmatch(output)
+	usedMatch := comwareMemoryUsed.FindSubmatch(output)
+	if totalMatch == nil || usedMatch == nil {
+		return 0, 0, false
+	}
+	total, err := strconv.ParseUint(string(totalMatch[1]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	used, err = strconv.ParseUint(string(usedMatch[1]), 10, 64)
+	if err != nil || total == 0 || used > total {
+		return 0, 0, false
+	}
+	return used, total, true
 }
 
 func memoryUnitScale(unit string) uint64 {
@@ -568,6 +649,10 @@ func memoryUnitScale(unit string) uint64 {
 var (
 	vrpPortPrefixes = []string{"gigabitethernet", "xgigabitethernet", "multige", "fastethernet", "ethernet", "10ge", "25ge", "40ge", "100ge", "5ge", "2.5ge", "xge", "ge"}
 	iosPortPrefixes = []string{"gigabitethernet", "tengigabitethernet", "twentynetgygige", "twentyfivegige", "fortygigabitethernet", "hundredgige", "twogigabitethernet", "fivegigabitethernet", "appgigabitethernet", "fastethernet", "ethernet", "serial", "gi", "te", "fo", "tw", "fi", "hu", "fa", "et", "se"}
+	// Comware exposes full and abbreviated physical port names. Link aggregation
+	// and VLAN interfaces are deliberately absent: their traffic duplicates the
+	// member ports' counters.
+	comwarePortPrefixes = []string{"gigabitethernet", "ten-gigabitethernet", "twentyfivegige", "fortygige", "hundredgige", "m-gigabitethernet", "m-ge", "ge", "xge", "fge", "hge"}
 )
 
 func isDevicePort(name string, prefixes []string) bool {
@@ -606,6 +691,12 @@ var (
 	iosOutputRate      = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+(?:minute|second)[ \t]+output[ \t]+rate[ \t]+([0-9]+)[ \t]+bits/sec`)
 	iosInputBytes      = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+input,[ \t]*([0-9]+)[ \t]+bytes`)
 	iosOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+output,[ \t]*([0-9]+)[ \t]+bytes`)
+
+	comwareInterfaceHeader = regexp.MustCompile(`(?im)^[ \t]*([A-Za-z0-9][A-Za-z0-9/.-]*)[ \t]+current[ \t]+state[ \t]*:[ \t]*(?:UP|[A-Za-z]+[ \t]+UP|DOWN|[A-Za-z]+[ \t]+DOWN)`)
+	comwareInputRate       = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+input(?:[ \t]+rate)?[ \t]*:[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareOutputRate      = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+output(?:[ \t]+rate)?[ \t]*:[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareInputBytes      = regexp.MustCompile(`(?im)^[ \t]*(?:Input[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+input)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
+	comwareOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*(?:Output[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+output)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
 )
 
 type deviceInterfaceBlock struct {
@@ -625,9 +716,13 @@ func parseDeviceInterfaces(vendor DeviceVendor, output []byte) []Network {
 	var blocks []deviceInterfaceBlock
 	header, inputRate, outputRate, inputBytes, outputBytes := vrpInterfaceHeader, vrpInputRate, vrpOutputRate, vrpInputBytes, vrpOutputBytes
 	prefixes := vrpPortPrefixes
-	if vendor == DeviceIOS {
+	switch vendor {
+	case DeviceIOS:
 		header, inputRate, outputRate, inputBytes, outputBytes = iosInterfaceHeader, iosInputRate, iosOutputRate, iosInputBytes, iosOutputBytes
 		prefixes = iosPortPrefixes
+	case DeviceComware:
+		header, inputRate, outputRate, inputBytes, outputBytes = comwareInterfaceHeader, comwareInputRate, comwareOutputRate, comwareInputBytes, comwareOutputBytes
+		prefixes = comwarePortPrefixes
 	}
 
 	// One pass over the lines keeps each rate with the interface header it
@@ -676,6 +771,9 @@ func parseDeviceInterfaces(vendor DeviceVendor, output []byte) []Network {
 		network.TotalsUnavailable = !block.hasBytes
 		if block.hasRate {
 			network.ReceivePerSecond, network.SendPerSecond = block.input/8, block.output/8
+			if vendor == DeviceComware {
+				network.ReceivePerSecond, network.SendPerSecond = block.input, block.output
+			}
 			network.HasRate = true
 		}
 		networks = append(networks, network)
