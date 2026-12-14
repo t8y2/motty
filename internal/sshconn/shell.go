@@ -193,7 +193,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		term = "xterm-256color"
 	}
 	size := config.Size()
-	if err := requestPty(session, term, size, ptyModes(config.Erase)); err != nil {
+	if err := requestPty(session, term, size, ptyModes(config.Erase, !config.SkipUTF8Locale)); err != nil {
 		session.Close()
 		return nil, fmt.Errorf("request pty: %w", err)
 	}
@@ -533,16 +533,33 @@ func (queue *inputQueue) close() {
 // Ctrl+H (term.EncodeKey).
 const deleteByte byte = 0x7f
 
+// ttyOpIUTF8 is RFC 8160's SSH PTY mode opcode for IUTF8 (opcode 42).
+// Enabling it lets the remote kernel line discipline (n_tty) erase whole
+// UTF-8 characters in canonical mode instead of single bytes, preventing
+// partial-byte leftovers or over-erasing into the shell prompt.
+const ttyOpIUTF8 uint8 = 42
+
 // ptyModes are the terminal modes a pty is asked for. They name the erase
 // character, as OpenSSH does from its own terminal: a system whose terminals
 // erase with Control+H by default, AIX and HP-UX among them, would otherwise
 // echo every Backspace as ^? instead of deleting. erase is the byte the
 // Backspace key sends, so the server erases what the key erases.
-func ptyModes(erase byte) ssh.TerminalModes {
+// When utf8 is true, IUTF8 is also requested; hosts configured for a legacy
+// non-UTF-8 remote charset leave it unset.
+func ptyModes(erase byte, utf8 bool) ssh.TerminalModes {
 	if erase == 0 {
 		erase = deleteByte
 	}
-	return ssh.TerminalModes{ssh.ECHO: 1, ssh.VERASE: uint32(erase), ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}
+	modes := ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.VERASE:        uint32(erase),
+		ssh.TTY_OP_ISPEED: 38400,
+		ssh.TTY_OP_OSPEED: 38400,
+	}
+	if utf8 {
+		modes[ttyOpIUTF8] = 1
+	}
+	return modes
 }
 
 // requestPty sends RFC 4254's pty-req for the given terminal. ssh.Session's own

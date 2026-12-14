@@ -543,7 +543,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 			return []byte(containerID + "|shop-api|shop/api:v2|running|Up 2 hours||com.docker.compose.project=shop,com.docker.compose.service=api\n"), nil
 		case strings.Contains(command, "docker stats"):
 			return nil, errors.New("no stats")
-		case strings.Contains(command, "docker exec "+containerID+" sh -c :"):
+		case strings.Contains(command, "docker exec "+containerID+" bash -c "):
 			return nil, nil
 		default:
 			return nil, errors.New("unexpected command: " + command)
@@ -573,7 +573,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 	clickRemoteToolsAction(t, state, hitRemoteShell)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 ||
-		world.shared[0].configs[0].Command != "docker exec -it "+containerID+" sh" {
+		world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash" {
 		t.Fatalf("compose child shell configs = %+v", world.shared)
 	}
 }
@@ -601,7 +601,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 				return []byte(containerID + "|shop-api|shop/api:v2|running|Up 2 hours||com.docker.compose.project=shop,com.docker.compose.service=api\n"), nil
 			case strings.Contains(command, "docker stats"):
 				return nil, errors.New("no stats")
-			case strings.Contains(command, "docker exec "+containerID+" sh -c :"):
+			case strings.Contains(command, "docker exec "+containerID+" bash -c "):
 				return nil, nil
 			default:
 				return nil, errors.New("unexpected command: " + command)
@@ -630,7 +630,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 		cw.actRow(hitRemoteShell)
 		host.until(t, func() bool { return !cw.ui.remote.loading && len(state.sessions) == 2 })
 		if cw.ui.remote.failed || cw.closed || len(world.shared) != 1 ||
-			world.shared[0].configs[0].Command != "docker exec -it "+containerID+" sh" {
+			world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash" {
 			t.Fatalf("compose window shell failed=%v status=%q closed=%v shared=%+v", cw.ui.remote.failed, cw.ui.remote.status, cw.closed, world.shared)
 		}
 	})
@@ -669,7 +669,7 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 			return []byte(`[{"Created":"2026-11-19T09:14:22Z","Image":"sha256:4d1f9b3a2e11","Config":{"Cmd":["/app/server"]},"HostConfig":{"RestartPolicy":{"Name":"always"}},"Mounts":[],"NetworkSettings":{"Ports":{},"Networks":{}}}]`), nil
 		case strings.Contains(command, "docker restart "):
 			return []byte("ok\n"), nil
-		case strings.Contains(command, "docker exec "+apiID+" sh -c :"):
+		case strings.Contains(command, "docker exec "+apiID+" bash -c "):
 			return nil, nil
 		default:
 			return nil, nil
@@ -721,7 +721,7 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 	}
 	clickRemoteToolsPageHit(t, state, shellHit)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
-	if len(world.shared) != 1 || world.shared[0].configs[0].Command != "docker exec -it "+apiID+" sh" {
+	if len(world.shared) != 1 || world.shared[0].configs[0].Command != "docker exec -it "+apiID+" bash" {
 		t.Fatalf("details Enter Shell failed from Compose tab: shared=%+v", world.shared)
 	}
 }
