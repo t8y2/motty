@@ -8,6 +8,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
+	layoutcore "motty/internal/workspace"
 )
 
 // requestCount reads how many model requests the scripted model has received.
@@ -124,6 +125,21 @@ func TestAIInterjectQueuesInAskModeAndSendsAfterTheRun(t *testing.T) {
 	}
 	if itemIndex(state, aiAssistant, "second answer") < 0 {
 		t.Fatalf("the queued question got no answer: %+v", state.ai.items)
+	}
+}
+
+func TestAIQueuedMessageReturnsToDraftAfterReorder(t *testing.T) {
+	state := targetTestWorld(t, quietModel{"ok"})
+	state.aiSetSelected([]uint32{state.sessions[0].ID, state.sessions[1].ID})
+	message := aiPendingMessage{text: "Read tab 1", route: state.aiPendingRoute("Read tab 1")}
+	workspace, _, _ := state.deck.PaneForSession(layoutcore.SessionID(state.sessions[1].ID))
+	if err := state.deck.MoveWorkspace(workspace, 0); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	state.aiFinishPending([]aiPendingMessage{message}, true)
+	if state.ai.run != nil || state.ai.input.String() != message.text || state.ai.notice == "" {
+		t.Fatal("the pending message was not returned for review after its target number changed")
 	}
 }
 

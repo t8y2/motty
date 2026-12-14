@@ -294,7 +294,14 @@ func (g Gate) refuseDesktop(name string, raw []byte) error {
 	if len(ids) == 0 {
 		ids = []string{args.Session}
 	}
-	for _, id := range ids {
+	for _, selector := range ids {
+		// The model names a session as tab:<number> or session:<id> as well as
+		// by its ID, so the selector is resolved the way the tool will resolve
+		// it. One that does not resolve is the tool's own error to report.
+		id, err := g.ResolveSession(selector)
+		if err != nil {
+			continue
+		}
 		info := *g.Target
 		if id != "" && id != g.Target.ID {
 			info = SessionInfo{}

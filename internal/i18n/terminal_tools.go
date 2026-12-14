@@ -1172,6 +1172,11 @@ type ToolsMessages struct {
 	RemoteColState                    string
 	RemoteColStatus                   string
 	RemoteColID                       string
+	RemoteContainerPortsTitle         string
+	RemoteContainerNoPorts            string
+	RemoteContainerHostNetwork        string
+	RemoteContainerHostNetworkTip     string
+	RemoteContainerNetworksFmt        string
 	RemoteColContainerMemory          string
 	RemoteColNetwork                  string
 	RemoteColHealth                   string

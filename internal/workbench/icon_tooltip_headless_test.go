@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -78,7 +79,12 @@ func TestTerminalTabDoesNotDisableHoverTooltips(t *testing.T) {
 	if err := view.Move(tabHit.Bounds.X+tabHit.Bounds.Width/2, tabHit.Bounds.Y+tabHit.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
-	if w.state.tooltip.Showing() != tabID || !tooltipShown(tabHit.Hint) {
+	lines := strings.Split(tabHit.Hint, "\n")
+	shown := true
+	for _, line := range lines {
+		shown = shown && tooltipShown(line)
+	}
+	if w.state.tooltip.Showing() != tabID || !shown {
 		t.Fatalf("hovering SSH tab after terminal Tab+Enter did not show tooltip %q (showing=%v)", tabHit.Hint, w.state.tooltip.Showing())
 	}
 

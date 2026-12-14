@@ -1450,7 +1450,7 @@ func (state *State) Close() {
 	state.noteActiveLocalDirectory()
 	state.save()
 	state.closeNoteWatches()
-	state.cancelNoteImages()
+	state.notes.clearNoteImages()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
@@ -1514,6 +1514,7 @@ func (state *State) Close() {
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
+		session.closeDesktop()
 		if session.conn != nil {
 			session.conn.Cancel()
 		}
@@ -2847,6 +2848,7 @@ func (state *State) closeSession(id uint32) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	session.closeDesktop()
 	if session.conn != nil {
 		session.conn.Cancel()
 	}
@@ -2869,6 +2871,7 @@ func (state *State) closeSession(id uint32) {
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
 	state.sessions = slices.Delete(state.sessions, index, index+1)
+	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
 	if state.deck.ActiveWorkspace() == 0 {
 		state.setActiveSection(sectionHosts)

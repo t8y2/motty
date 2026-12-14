@@ -28,7 +28,7 @@ type windowsOnOneStore struct {
 
 func newWindowsOnOneStore(t *testing.T) *windowsOnOneStore {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	path := filepath.Join(dir, "state.json")
 	if err := saveState(path, savedState{Hosts: sampleHosts}); err != nil {
 		t.Fatal(err)
