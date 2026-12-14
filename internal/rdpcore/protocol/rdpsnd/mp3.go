@@ -73,6 +73,17 @@ func mp3FrameSize(h []byte) int {
 	return 144000*bitrate/rate + int(h[2]>>1&1)
 }
 
+// frameSize returns the size of the frame whose header starts h, or 0 when h
+// does not start a frame at the negotiated rate: PCM at another rate would
+// play at the wrong speed.
+func (d *mp3Decoder) frameSize(h []byte) int {
+	size := mp3FrameSize(h)
+	if size == 0 || uint32(mp3SampleRates[(h[2]>>2)&3]) != d.format.SampleRate {
+		return 0
+	}
+	return size
+}
+
 // mp3Decoder decodes the MP3 waves of one negotiation into PCM. xrdp encodes
 // every wave with one encoder, so a wave neither starts nor ends on a frame:
 // a frame often spans two waves, and a frame's audio may begin in the frames
@@ -119,8 +130,9 @@ func (d *mp3Decoder) decode(wave []byte) []byte {
 	d.pcm = d.pcm[:0]
 	d.pending = append(d.pending, wave...)
 	at := 0
-	for {
-		if len(d.pcm)+mp3PCMFrame > maxMP3PCM {
+	for tried := 0; ; tried++ {
+		// Every frame tried counts, played or not: decoding is the cost.
+		if (tried+1)*mp3PCMFrame > maxMP3PCM {
 			// The rest of the wave is dropped: the stream goes on afresh
 			// from the next.
 			d.log.Debug("rdpsnd: MP3 wave decodes to too much sound", "bytes", len(wave))
@@ -171,7 +183,7 @@ func (d *mp3Decoder) gap() {
 func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
 	p := d.pending
 	for len(p)-at >= 4 {
-		size := mp3FrameSize(p[at:])
+		size := d.frameSize(p[at:])
 		if size == 0 {
 			// Past where the stream left off: whatever is found next does
 			// not continue it.
@@ -186,7 +198,7 @@ func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
 			if len(p)-at < size+4 {
 				return nil, at, false
 			}
-			if mp3FrameSize(p[at+size:]) == 0 {
+			if d.frameSize(p[at+size:]) == 0 {
 				d.gapped = false
 				at++
 				continue

@@ -481,3 +481,53 @@ func TestAFrameFoundPastAGapStartsTheStreamAfresh(t *testing.T) {
 		t.Error("the decoder of the stream before the gap decoded a frame past it")
 	}
 }
+
+// A wave of frames that decode to no sound costs no more than one that
+// decodes to the most a wave may carry: past as many frames, the rest of the
+// wave is dropped.
+func TestAnMP3WaveOfMutedFramesIsBounded(t *testing.T) {
+	stream := []byte(nil)
+	for _, w := range xrdpTone(t) {
+		stream = append(stream, w.audio...)
+	}
+	// Two frames in a row whose audio begins in the frames before them.
+	var a, b []byte
+	for at := 0; b == nil; {
+		size := mp3FrameSize(stream[at:])
+		next := stream[at+size:]
+		if begin, _ := mp3MainData(stream[at:]); begin > 0 {
+			if nextBegin, _ := mp3MainData(next); nextBegin > 0 {
+				a, b = stream[at:at+size], next[:mp3FrameSize(next)]
+			}
+		}
+		at += size
+	}
+	// Pairs of frames, each pair found afresh past a stray byte: the first of
+	// a pair reaches back before its decoder began, and the second carries
+	// its noise, so neither plays. The wave ends part way through a pair.
+	var wave []byte
+	for count := 0; count <= maxMP3PCM/mp3PCMFrame; count++ {
+		wave = append(append(append(wave, a...), b...), 0)
+	}
+	wave = append(append(wave, a...), b[:len(b)/2]...)
+	d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+	if pcm := d.decode(wave); len(pcm) != 0 {
+		t.Fatalf("played %d bytes of frames that do not play", len(pcm))
+	}
+	if len(d.pending) != 0 {
+		t.Error("decoded the wave on past the bound")
+	}
+}
+
+// Frames at another rate than the one negotiated are not the stream's: their
+// sound would play at the wrong speed.
+func TestMP3FramesAtAnotherRateAreNotPlayed(t *testing.T) {
+	stream := []byte(nil)
+	for _, w := range xrdpTone(t) {
+		stream = append(stream, w.audio...)
+	}
+	d := newMP3Decoder(mp3Format(48000), slog.New(slog.DiscardHandler))
+	if pcm := d.decode(stream); len(pcm) != 0 {
+		t.Errorf("played %d bytes of 44.1 kHz frames on a 48 kHz output", len(pcm))
+	}
+}
