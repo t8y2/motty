@@ -144,7 +144,6 @@ type Session struct {
 	stdinPipeWriter io.WriteCloser
 
 	exitStatus chan error
-	closed     chan struct{} // closed once the peer has closed the channel
 }
 
 // SendRequest sends an out-of-band channel request on the SSH channel
@@ -592,29 +591,11 @@ func newSession(ch Channel, reqs <-chan *Request) (*Session, error) {
 		ch: ch,
 	}
 	s.exitStatus = make(chan error, 1)
-	s.closed = make(chan struct{})
 	go func() {
 		s.exitStatus <- s.wait(reqs)
-		// wait can return before the channel closes (a malformed request);
-		// what comes after is refused until it does.
-		for msg := range reqs {
-			if msg.WantReply {
-				msg.Reply(false, nil)
-			}
-		}
-		close(s.closed)
 	}()
 
 	return s, nil
-}
-
-// Closed returns a channel that is closed once the session's channel is
-// closed on both ends: the peer answered or sent the close, or the connection
-// ended. Unlike Wait it needs no started command, so a caller that closes a
-// session it gave up on can learn when the server let go of it, and with it
-// of the place it held under the server's session limit.
-func (s *Session) Closed() <-chan struct{} {
-	return s.closed
 }
 
 // An ExitError reports unsuccessful completion of a remote command.

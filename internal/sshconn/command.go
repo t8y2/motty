@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -207,17 +206,13 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 		}
 	}
 	defer func() {
-		switch {
-		case operationCtx.Err() == nil:
-			session.Close()
-		case channelReleaseWanted(ctx):
-			_ = session.Signal(ssh.SIGTERM)
-			releaseSession(session)
-		default:
+		if operationCtx.Err() != nil {
 			go func() {
 				_ = session.Signal(ssh.SIGTERM)
 				session.Close()
 			}()
+		} else {
+			session.Close()
 		}
 	}()
 
@@ -262,75 +257,28 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 
 // SSH channel-open and exec acknowledgments can block independently of command
 // execution. Cancellation must reach the caller during establishment too. A
-// late channel is closed rather than leaked into a timed-out request; under
-// WithChannelRelease the caller waits for it to be opened and released.
+// late channel is closed rather than leaked into a timed-out request.
 func openCommandSession(ctx context.Context, client *ssh.Client) (*ssh.Session, error) {
 	type result struct {
 		session *ssh.Session
 		err     error
 	}
-	opened := make(chan result, 1)
+	opened := make(chan result)
 	go func() {
 		session, err := client.NewSession()
-		opened <- result{session, err}
-	}()
-	closeLate := func() {
-		if late := <-opened; late.session != nil {
-			late.session.Close()
+		select {
+		case opened <- result{session, err}:
+		case <-ctx.Done():
+			if session != nil {
+				session.Close()
+			}
 		}
-	}
+	}()
 	select {
 	case result := <-opened:
 		return result.session, classifyCommandSessionError(result.err)
 	case <-ctx.Done():
-	}
-	if !channelReleaseWanted(ctx) {
-		go closeLate()
 		return nil, ctx.Err()
-	}
-	limit := time.NewTimer(channelReleaseLimit)
-	defer limit.Stop()
-	select {
-	case late := <-opened:
-		if late.session != nil {
-			releaseSession(late.session)
-		}
-	case <-limit.C:
-		go closeLate()
-	}
-	return nil, ctx.Err()
-}
-
-// channelReleaseLimit bounds how long a canceled command under
-// WithChannelRelease waits for the server to let go of its session: a
-// connection that stopped answering would otherwise hold the caller forever.
-const channelReleaseLimit = 5 * time.Second
-
-type channelReleaseKey struct{}
-
-// WithChannelRelease marks ctx so that a command run under it, once canceled,
-// returns only after the server has closed the command's session channel, or
-// after channelReleaseLimit. A server bounds the sessions one connection may
-// carry (OpenSSH's MaxSessions); without the wait a session the caller gave up
-// on may still hold its place when the caller asks for another.
-func WithChannelRelease(ctx context.Context) context.Context {
-	return context.WithValue(ctx, channelReleaseKey{}, true)
-}
-
-func channelReleaseWanted(ctx context.Context) bool {
-	wanted, _ := ctx.Value(channelReleaseKey{}).(bool)
-	return wanted
-}
-
-// releaseSession closes session and waits, up to channelReleaseLimit, for
-// the server to close it too.
-func releaseSession(session *ssh.Session) {
-	session.Close()
-	limit := time.NewTimer(channelReleaseLimit)
-	defer limit.Stop()
-	select {
-	case <-session.Closed():
-	case <-limit.C:
 	}
 }
 
