@@ -338,6 +338,10 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	// idleConsole says this shell's channel is a console whose command line waits
+	// for a line by construction, so the probe needs no prompt proof; see
+	// idleKeepAliveConsole.
+	idleConsole bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -1217,10 +1221,12 @@ func (t *terminal) sendIdleKeepAlive(p []byte) bool {
 
 // configureIdleKeepAlive freezes the host's probe for this shell. A damaged
 // custom payload is no probe: the shell keeps the setting off until it connects
-// again with a valid one.
-func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
-	t.idleInterval, t.idlePayload = 0, nil
-	if local || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
+// again with a valid one. Whether the probe needs a prompt proof is frozen with
+// it: the session's channel is the same for the life of the shell.
+func (t *terminal) configureIdleKeepAlive(session *Session) {
+	t.idleInterval, t.idlePayload, t.idleConsole = 0, nil, false
+	host := session.host
+	if session.isLocal() || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
 		return
 	}
 	payload, err := host.idleInputBytes()
@@ -1228,6 +1234,7 @@ func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
 		return
 	}
 	t.idleInterval, t.idlePayload = host.IdleKeepAlive, payload
+	t.idleConsole = idleKeepAliveConsole(session)
 }
 
 // adoptIdleClock restarts this shell's idle measurement in a new window's clock
@@ -1613,7 +1620,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.shellWaiting = false
 	t.shellOpened = state.now()
 	t.idleLastInput = t.shellOpened
-	t.configureIdleKeepAlive(session.host, session.isLocal())
+	t.configureIdleKeepAlive(session)
 	state.armIdleKeepAlive(session, state.idleKeepAliveWait(session, t.idleLastInput), t.idleLastInput)
 	t.noShellTold = false
 	// A connection that drops takes the running program's teardown with it, so
