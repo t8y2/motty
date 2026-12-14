@@ -188,9 +188,10 @@ type terminal struct {
 	railEnabled           [maxBarTools]bool   // disabled actions stay visible but leave the keyboard order
 	railCount             int
 	scrollDrag            base.ScrollState // the bar's gesture, driven by viva's scrollbar drag
-	barOffset             int              // view offset the scrollbar last saw, to notice the view moving
-	barSince              time.Duration    // when the scrollbar was last lit
-	barLit                bool             // the scrollbar is lit or still lingering
+	unwrapped             unwrappedView
+	barOffset             int           // view offset the scrollbar last saw, to notice the view moving
+	barSince              time.Duration // when the scrollbar was last lit
+	barLit                bool          // the scrollbar is lit or still lingering
 
 	// label is the accessible name of the terminal, rebuilt only when the
 	// language or the address it is made from changes.
@@ -514,7 +515,7 @@ func (t *terminal) presentedViewOffset() int {
 
 func (t *terminal) presentedRow(row int) term.Row {
 	if t.sync != nil {
-		if row < 0 || row >= t.sync.rows {
+		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
 			return term.Row{}
 		}
 		return t.sync.lines[t.sync.visible+row]
@@ -2494,6 +2495,7 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	if caretX, ok := t.prediction.caretX(state.now()); ok {
 		cursor.X = caretX
 	}
+	geometry = t.caretGeometry(geometry, cursor.Y, state.cellWidth, state.cellHeight)
 	cells := 1
 	if t.preedit.Composing {
 		cells += displayCells(t.preedit.Value)
@@ -2693,7 +2695,7 @@ func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
 	if key == gfx.KeyPageDown {
 		delta = -delta
 	}
-	t.screen.Scroll(delta)
+	t.scrollLines(delta)
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
@@ -3316,7 +3318,21 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 			return gfx.EventResult{Handled: true}
 		}
 	}
-	_, rows := t.screen.Size()
+	cols, rows := t.screen.Size()
+	if t.unwrapActive() && t.unwrapped.limit > 0 && state.cellWidth > 0 {
+		dx := event.StepXIn(state.cellWidth, float32(cols)*state.cellWidth)
+		if dx == 0 && event.Modifiers&gfx.ModifierShift != 0 {
+			dx = event.StepYIn(state.cellWidth, float32(cols)*state.cellWidth)
+		}
+		if dx != 0 {
+			v := &t.unwrapped
+			v.wheel += dx / state.cellWidth
+			step := int(v.wheel)
+			v.wheel -= float32(step)
+			v.offset = min(v.limit, max(0, v.offset+step))
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	t.wheelY += event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
 	lines := int(t.wheelY)
 	if lines == 0 {
@@ -3334,7 +3350,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if t.screen.Scroll(-lines) {
+	if t.scrollLines(-lines) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{Handled: true}

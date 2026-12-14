@@ -3166,6 +3166,7 @@ var traditionalTools = ToolsMessages{
 	MenuSaveOutput:                  "將輸出儲存為文字",
 	MenuGutterNumbers:               "顯示行號",
 	MenuGutterTime:                  "顯示時間",
+	MenuWordWrap:                    "自動換行",
 	MenuEncoding:                    "終端機編碼",
 	EncodingTipFmt:                  "終端機編碼（%s）",
 	StatusEncodingFmt:               "終端機編碼已切換為 %s",

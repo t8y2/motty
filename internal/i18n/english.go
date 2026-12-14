@@ -3166,6 +3166,7 @@ var englishTools = ToolsMessages{
 	MenuSaveOutput:                  "Save output as text",
 	MenuGutterNumbers:               "Show line numbers",
 	MenuGutterTime:                  "Show timestamps",
+	MenuWordWrap:                    "Wrap long lines",
 	MenuEncoding:                    "Character encoding",
 	EncodingTipFmt:                  "Character encoding (%s)",
 	StatusEncodingFmt:               "Terminal encoding set to %s",
