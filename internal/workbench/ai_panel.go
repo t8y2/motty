@@ -792,7 +792,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		state.openSettingsCategory(settingsAssistant)
 		if ai.needLogin != "" {
 			id := ai.needLogin
-			ai.cfg.selected, ai.needLogin = id, ""
+			ai.needLogin = ""
+			state.aiInspectProvider(id)
 			state.aiStartCLILogin(id, false)
 		}
 	case id == hitAIModelChip:

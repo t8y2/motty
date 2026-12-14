@@ -399,7 +399,7 @@ func (state *State) aiModelsStatus() (string, bool) {
 		return cfg.modelErr, true
 	}
 	if name := cfg.probeErrModel; name != "" {
-		if res, ok := state.aiGetProbeResult(cfg.selected, name); ok && res.Status == probe.StatusFailed {
+		if res, ok := state.aiGetProbeResult(state.aiInspectedProviderID(), name); ok && res.Status == probe.StatusFailed {
 			message := res.Error
 			if res.TimedOut {
 				message = m.ProbeTimedOut
