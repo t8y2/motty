@@ -997,6 +997,8 @@ func TestIdleKeepAliveIgnoresDamagedSavedValues(t *testing.T) {
 // must not be the only thing the test checks.
 func TestArmIdleKeepAliveDispatchesThroughPost(t *testing.T) {
 	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+	// The probe is typed only at a proven prompt.
+	idleAtPrompt(session)
 	now := time.Duration(0)
 	state.options.Now = func() time.Duration { return now }
 	// Invalidate and PostAfter are called from any goroutine, so what they
