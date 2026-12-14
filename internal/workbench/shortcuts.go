@@ -724,6 +724,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpTabShortcut(event); handled {
 		return result
 	}
+	if result, handled := state.documentTabShortcut(event); handled {
+		return result
+	}
 	if result := state.noteEditingKey(event); result.Handled {
 		return result
 	}
@@ -854,6 +857,7 @@ func (state *State) terminalPasteChord() keymap.Chord {
 func (state *State) shortcutTextInput(target gfx.ID) bool {
 	context := app.TextInputContext{ID: target}
 	return state.EditorFor(target) != nil || state.SFTPTabInput(context) != nil ||
+		state.DocumentTabInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
 }
@@ -1264,7 +1268,7 @@ func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action short
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || (session.files.editPath == "" && session.files.dialog == sftpDialogNone) {
+	if !ok || session.files == nil || (session.files.editPath == "" && !session.files.dialogOpen()) {
 		return gfx.EventResult{}, false
 	}
 	_, target, embedded := state.decodePaneHit(event.Target)

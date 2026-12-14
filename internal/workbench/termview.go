@@ -201,57 +201,42 @@ func (cache *rowCache) rowWithLogical(line term.Row, cols, cursor int, covered c
 	return entry
 }
 
-// predictedRow prepares a copy of line with predicted text overlaid starting at
-// startCol, using the same run, ligature and column layout as a confirmed row
-// so replacing the guess with the server's echo moves no glyph and changes no
+// predictedRow prepares a copy of line with predicted local edits overlaid,
+// using the same run, ligature and column layout as a confirmed row so
+// replacing the guess with the server's echo moves no glyph and changes no
 // rasterizer. Neither line nor cache.entries is mutated.
-func (cache *rowCache) predictedRow(line term.Row, cols, cursor int, covered cellSpan, pal *palette, inactive bool, startCol int, text string) *rowEntry {
-	endCol := startCol
-	for _, r := range text {
-		w := term.Width(r)
-		if w <= 0 || endCol+w > cols {
-			break
-		}
-		endCol += w
+func (cache *rowCache) predictedRow(line term.Row, cols, cursor int, covered cellSpan, pal *palette, inactive bool, prediction *terminalPrediction) *rowEntry {
+	dirtyFrom, dirtyTo, predCells := prediction.dirtyRange()
+	if dirtyTo > cols {
+		dirtyTo = cols
 	}
 	baseLen := min(len(line.Cells), cols)
-	cellCount := max(baseLen, endCol)
+	cellCount := max(baseLen, dirtyTo)
 	if cap(cache.predCells) < cellCount {
 		cache.predCells = make([]term.Cell, cellCount)
 	}
 	cells := cache.predCells[:cellCount]
 	copy(cells, line.Cells[:baseLen])
 	clear(cells[baseLen:])
-	// Clear any wide character split across an overlay boundary.
-	if startCol > 0 && startCol < cellCount && cells[startCol].Attr&term.WideTail != 0 {
-		cells[startCol-1] = term.Cell{}
-	}
-	if endCol < cellCount && cells[endCol].Attr&term.WideTail != 0 {
-		cells[endCol] = term.Cell{}
-	}
-	col := startCol
-	for _, r := range text {
-		w := term.Width(r)
-		if w <= 0 || col+w > cols {
-			break
-		}
-		if w == 2 {
-			cells[col] = term.Cell{R: r, Attr: term.WideHead}
-			cells[col+1] = term.Cell{Attr: term.WideTail}
-		} else {
-			cells[col] = term.Cell{R: r}
-		}
-		col += w
-	}
 	marks := line.Marks
-	if len(marks) > 0 {
-		cache.predMarks = cache.predMarks[:0]
-		for _, mark := range marks {
-			if int(mark.Col) < startCol || int(mark.Col) >= col {
-				cache.predMarks = append(cache.predMarks, mark)
-			}
+	if dirtyFrom < dirtyTo && predCells != nil {
+		// Clear any wide character split across an overlay boundary.
+		if dirtyFrom > 0 && dirtyFrom < cellCount && cells[dirtyFrom].Attr&term.WideTail != 0 {
+			cells[dirtyFrom-1] = term.Cell{}
 		}
-		marks = cache.predMarks
+		if dirtyTo < cellCount && cells[dirtyTo].Attr&term.WideTail != 0 {
+			cells[dirtyTo] = term.Cell{}
+		}
+		copy(cells[dirtyFrom:dirtyTo], predCells[dirtyFrom:dirtyTo])
+		if len(marks) > 0 {
+			cache.predMarks = cache.predMarks[:0]
+			for _, mark := range marks {
+				if int(mark.Col) < dirtyFrom || int(mark.Col) >= dirtyTo {
+					cache.predMarks = append(cache.predMarks, mark)
+				}
+			}
+			marks = cache.predMarks
+		}
 	}
 	overlaid := line
 	overlaid.Cells = cells

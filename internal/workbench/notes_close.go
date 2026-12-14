@@ -56,8 +56,8 @@ func (s *State) declareNoteExit() {
 		Scope: hitNoteExitCancel, DismissID: hitNoteExitCancel, CloseID: hitNoteExitCancel, InitialFocusID: hitNoteExitCancel,
 	})
 	dialog.Footer(func() {
-		s.dialogActionFooter(components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改"), Variant: components.ButtonDestructive},
-			components.ButtonAction{ID: hitNoteExitCancel, Label: s.noteText("Cancel exit", "取消退出"), Variant: components.ButtonOutline},
+		s.dialogActionFooter(components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改"), Variant: components.ButtonDanger},
+			components.ButtonAction{ID: hitNoteExitCancel, Label: s.noteText("Cancel exit", "取消退出"), Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitNoteExitRetry, Label: s.noteText("Retry", "重试")})
 	})
 }

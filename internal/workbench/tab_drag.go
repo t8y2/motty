@@ -376,7 +376,7 @@ func (state *State) clearForeign(peer *State) {
 func (state *State) horizontalTabSlot(position float32, limit int) int {
 	strip := &state.tabStrip
 	geometry := state.chrome.geometry
-	if len(geometry.tabWidths) == 0 {
+	if len(geometry.layoutWidths) == 0 {
 		return min(max(int((position-strip.origin+strip.offset)/strip.pitch+0.5), 0), limit)
 	}
 	position += strip.offset - strip.origin

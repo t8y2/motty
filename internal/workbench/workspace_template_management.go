@@ -173,7 +173,7 @@ func (state *State) declareWorkspaceTemplateDeleteDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitWorkspaceTemplateDeleteCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitWorkspaceTemplateDeleteSubmit, Label: m.WorkspaceTemplateDeleteConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitWorkspaceTemplateDeleteSubmit, Label: m.WorkspaceTemplateDeleteConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }

@@ -92,7 +92,7 @@ var adapters = map[string]adapter{
 		help: []string{"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve", "--offline", "--help"},
 	},
 	store.KindQoderCLI: {
-		program: "qoder",
+		program: "qodercli",
 		required: []string{"--print", "--output-format", "--permission-mode", "--allowed-tools", "--mcp-config",
 			"--strict-mcp-config", "--setting-sources", "--settings", "--no-session-persistence", "--tools",
 			"--attachment", "--model"},

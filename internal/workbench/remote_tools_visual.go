@@ -1279,7 +1279,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 
 		case remoteVolumes, remoteNetworks:
 			ui.Spacer()
-			if ui.Button(m.RemoteCreate).Icon(lucideIcons[iconPlus]).Small().Shrink(0).
+			if ui.Button(m.RemoteCreate).Primary().Icon(lucideIcons[iconPlus]).Small().Shrink(0).
 				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
 				ui.After(func() { w.act(hitRemoteCreate) })
 			}
@@ -1458,7 +1458,7 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 			// Skip action 0 (clear selection), render the batch action buttons cleanly on the right.
 			for i := 1; i < count; i++ {
 				action := actions[i]
-				btn := ui.Button(action.Label).Small().Shrink(0).Variant(remoteToolsVariant(action.Variant))
+				btn := remoteToolsButton(ui.Button(action.Label).Small().Shrink(0), action.Variant)
 				if action.Disabled {
 					btn = btn.Disabled(true)
 				}

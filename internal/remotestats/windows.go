@@ -4,25 +4,25 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 )
 
 // UTF-8 interface names and metadata can exceed the Linux line budget on
 // high-core-count hosts. Keep a separate bound for this single JSON record.
 const maxWindowsLineBytes = 32 << 10
 
-const windowsCommandPrefix = `cmd.exe /d /s /c "echo `
-const windowsPowerShellPipe = "|powershell.exe "
+// The compressed script travels as one base64 literal inside a PowerShell
+// command, so the monitor needs neither cmd.exe nor a stdin pipe: a host whose
+// OpenSSH default shell is cmd.exe or PowerShell runs the same command. No
+// paths, host names or credentials enter the script.
+const windowsCommandPrefix = `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "& ([scriptblock]::Create(([IO.StreamReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('`
+const windowsPowerShellPipe = `')),[IO.Compression.CompressionMode]::Decompress))).ReadToEnd()))"`
 
-// PowerShell's encoded command works with both cmd.exe and PowerShell as an
-// OpenSSH default shell. No paths, host names or credentials enter the script.
 func WindowsCommand(seconds int, selected ...Metrics) string {
 	if !validInterval(seconds) {
 		seconds = 2
@@ -44,17 +44,10 @@ func encodeWindowsScript(script string) string {
 	writer := gzip.NewWriter(&compressed)
 	_, _ = writer.Write([]byte(script))
 	_ = writer.Close()
-	// Keep the payload out of the UTF-16 wrapper so cmd.exe's 8191-byte
-	// command-line limit still leaves room for the GPU probe. Both Windows
-	// OpenSSH shells accept this cmd.exe command and its ASCII input pipe.
+	// Compressing keeps the base64 literal inside cmd.exe's 8191-byte
+	// command-line limit even with the GPU probe in the script.
 	payload := base64.StdEncoding.EncodeToString(compressed.Bytes())
-	wrapper := `$memory=[IO.MemoryStream]::new([Convert]::FromBase64String([Console]::ReadLine()));$gzip=[IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionMode]::Decompress);& ([scriptblock]::Create(([IO.StreamReader]::new($gzip)).ReadToEnd()))`
-	u := utf16.Encode([]rune(wrapper))
-	data := make([]byte, len(u)*2)
-	for i, v := range u {
-		binary.LittleEndian.PutUint16(data[i*2:], v)
-	}
-	return windowsCommandPrefix + payload + windowsPowerShellPipe + "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data) + `"`
+	return windowsCommandPrefix + payload + windowsPowerShellPipe
 }
 
 func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics) *Worker {

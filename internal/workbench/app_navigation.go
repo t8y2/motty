@@ -47,7 +47,7 @@ func (state *State) appNavigationPagesHidden() bool {
 }
 
 func (state *State) appNavigationUsesMenu() bool {
-	return state.terminalPage() || state.activeSFTPWindow() != nil || state.verticalTabsInRail()
+	return state.terminalPage() || state.hasHostedTab() || state.verticalTabsInRail()
 }
 
 func (state *State) toggleAppNavigation() {

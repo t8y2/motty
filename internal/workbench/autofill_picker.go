@@ -67,7 +67,8 @@ func (state *State) passwordCandidates(session *Session, user string) []password
 		}
 	}
 	for _, entry := range state.credentials {
-		if seen[entry.ID] || user != "" && entry.User != "" && entry.User != user {
+		// A key identity has no password to send to a shell.
+		if entry.usesKey() || seen[entry.ID] || user != "" && entry.User != "" && entry.User != user {
 			continue
 		}
 		detail := entry.User

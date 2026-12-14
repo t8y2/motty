@@ -20,6 +20,18 @@ import (
 // computer. A record without an address means the same.
 const defaultForwardBindAddress = "127.0.0.1"
 
+type forwardStatus uint8
+
+const (
+	forwardStopped forwardStatus = iota
+	forwardWaiting
+	forwardStarting
+	forwardRunning
+	forwardRunningError
+	forwardStoppedError
+	forwardHostUnavailable
+)
+
 type forwardRecord struct {
 	ID          uint32
 	Label       string
@@ -60,8 +72,9 @@ type forwardRecord struct {
 	reviveSessionID uint32
 	lastError       string
 	refusedNotified bool
+	status          forwardStatus
 	detail          string
-	cells           [5]string
+	cells           [4]string
 }
 
 type forwardStartResult struct {
@@ -168,6 +181,37 @@ func (forward *forwardRecord) listenAddress() string {
 	return net.JoinHostPort(forward.listenHost(), strconv.Itoa(int(forward.LocalPort)))
 }
 
+// listenerURL returns the HTTP address a browser on this machine can use.
+// A proxy listener is not an HTTP origin, and remote loopback (or wildcard)
+// does not identify a browser destination on this machine.
+func (forward *forwardRecord) listenerURL() string {
+	if forward.LocalPort == 0 || forward.runner == nil || !forward.runner.Status().Listening {
+		return ""
+	}
+	host := forward.listenHost()
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return ""
+	}
+	switch forward.Mode {
+	case portforward.ModeLocal:
+		if ip.IsUnspecified() {
+			if ip.To4() != nil {
+				host = defaultForwardBindAddress
+			} else {
+				host = "::1"
+			}
+		}
+	case portforward.ModeRemote:
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(int(forward.LocalPort)))
+}
+
 // forwardBindKey names a forward in the device-local listener map. It is the
 // identity the shared records carry (see the "forwards" record key), so renaming a
 // forward on another device does not detach this device's address from it.
@@ -244,16 +288,17 @@ func (forward *forwardRecord) relayCommand() string {
 }
 
 func (forward *forwardRecord) refresh(messages i18n.Messages, hostAvailable bool) {
-	status := messages.ForwardStopped
+	forward.status = forwardStopped
 	forward.detail = forward.lastError
 	switch {
 	case !hostAvailable:
-		status = messages.ForwardHostUnavailable
+		forward.status = forwardHostUnavailable
+		forward.detail = ""
 	case forward.pending:
-		status = messages.ForwardWaiting
+		forward.status = forwardWaiting
 		forward.detail = ""
 	case forward.starting:
-		status = messages.ForwardStarting
+		forward.status = forwardStarting
 		forward.detail = ""
 	case forward.runner != nil:
 		runtime := forward.runner.Status()
@@ -261,17 +306,17 @@ func (forward *forwardRecord) refresh(messages i18n.Messages, hostAvailable bool
 		if runtime.LastError != nil {
 			forward.lastError = runtime.LastError.Error()
 			forward.detail = forwardFailureText(messages, *forward, runtime.LastError)
-			status = messages.ForwardRunningError
+			forward.status = forwardRunningError
 		} else {
 			forward.lastError = ""
 			forward.refusedNotified = false
-			forward.detail = fmt.Sprintf(messages.ForwardTrafficFmt, runtime.Accepted, runtime.Uploaded, runtime.Downloaded)
-			status = fmt.Sprintf(messages.ForwardRunningFmt, runtime.Active)
+			forward.detail = fmt.Sprintf(messages.ForwardTrafficFmt, runtime.Active, runtime.Accepted, runtime.Uploaded, runtime.Downloaded)
+			forward.status = forwardRunning
 		}
 	case forward.lastError != "":
-		status = messages.ForwardStoppedError
+		forward.status = forwardStoppedError
 	}
-	forward.cells = [5]string{forward.Label, forward.HostLabel, forward.displayListener(messages), forward.displayDestination(messages), status}
+	forward.cells = [4]string{forward.Label, forward.HostLabel, forward.displayListener(messages), forward.displayDestination(messages)}
 }
 
 // forwardFailureText is what a failed connection says in the page: a server
@@ -693,6 +738,14 @@ func (state *State) clickForwards(id gfx.ID) {
 	case id.Scope() == hitForwardRowList:
 		if row, ok := id.In(hitForwardRowList); ok && row >= 0 && row < len(state.forwards) {
 			state.selectForward(state.forwards[row].ID)
+		}
+	case id.Scope() == hitForwardListenerLinks:
+		if forwardID, ok := id.In(hitForwardListenerLinks); ok {
+			if forward, found := state.forwardByIDPointer(uint32(forwardID)); found {
+				if target := forward.listenerURL(); target != "" {
+					state.openExternal(target)
+				}
+			}
 		}
 	case id.Scope() == hitForwardRowEditList:
 		if forwardID, ok := id.In(hitForwardRowEditList); ok {

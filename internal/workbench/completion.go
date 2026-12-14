@@ -1042,11 +1042,13 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	for _, entry := range state.snippets.list {
 		if snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
-				Text:    entry.Command,
-				Insert:  entry.Command[len(line):],
-				Desc:    state.messages.Tools.SnippetsTitle,
-				Kind:    completion.KindCommand,
-				Snippet: true,
+				Text:         entry.Command,
+				Insert:       entry.Command[len(line):],
+				Desc:         state.messages.Tools.SnippetsTitle,
+				Kind:         completion.KindCommand,
+				Snippet:      true,
+				SnippetGroup: entry.Group,
+				SnippetIcon:  entry.Icon.saved(),
 			})
 		}
 	}
@@ -1068,12 +1070,14 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 			}
 			if snippetTypable(entry.Command) {
 				add(completion.Candidate{
-					Text:        entry.Command,
-					Insert:      entry.Command,
-					Desc:        entry.Name,
-					Kind:        completion.KindCommand,
-					ReplaceLine: true,
-					Snippet:     true,
+					Text:         entry.Command,
+					Insert:       entry.Command,
+					Desc:         entry.Name,
+					Kind:         completion.KindCommand,
+					ReplaceLine:  true,
+					Snippet:      true,
+					SnippetGroup: entry.Group,
+					SnippetIcon:  entry.Icon.saved(),
 				})
 				continue
 			}
@@ -1084,6 +1088,8 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 				Snippet:      true,
 				SnippetSend:  true,
 				SnippetIndex: index,
+				SnippetGroup: entry.Group,
+				SnippetIcon:  entry.Icon.saved(),
 			})
 		}
 	}
@@ -1829,22 +1835,26 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		})
 		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			// A path and a quick command each carry the glyph their row stands
-			// for: the file or folder, or the lightning the sidebar uses for the
-			// user's quick commands. A command or option borrowed from history
-			// or the catalog gets no invented glyph, and the column they leave
-			// empty keeps every row's text on one line.
-			icon := lucideIcons[iconSnippets]
-			if candidate.Kind == completion.KindPath {
-				icon = lucideIcons[iconFile]
-				if candidate.Dir {
-					icon = lucideIcons[iconFolderOpen]
+			// for: the file or folder, or the icon the user gave the quick
+			// command (the lightning when it kept the automatic one). A command
+			// or option borrowed from history or the catalog gets no invented
+			// glyph, and the column they leave empty keeps every row's text on
+			// one line.
+			icon := state.completionRowIcon(candidate)
+			iconColor := state.pal.faint
+			tinted := false
+			if candidate.Snippet {
+				if accent := hostAccent(state.snippets.groupColor(candidate.SnippetGroup)); accent.Alpha > 0 {
+					// A quick command's glyph carries its group's colour, the same
+					// marking the Snippets page puts on the group's folder, so the
+					// row says which group it belongs to here as it does there.
+					iconColor, tinted = accent, true
 				}
 			}
-			iconColor := state.pal.faint
 			switch {
 			case selected:
 				iconColor = state.pal.onAccent
-			case hovered:
+			case hovered && !tinted:
 				iconColor = state.pal.text
 			}
 			iconRect := gfx.Rect{
@@ -1872,6 +1882,19 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		// not the parent they share.
 		canvas.Label(canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width), text, textStyle)
 	}
+}
+
+// completionRowIcon is the glyph a row shows: a path's file or the folder it
+// opens, the icon the user gave a quick command, or the automatic command mark
+// for a quick command that kept it.
+func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon {
+	if candidate.Kind == completion.KindPath {
+		if candidate.Dir {
+			return lucideIcons[iconFolderOpen]
+		}
+		return lucideIcons[iconFile]
+	}
+	return state.snippetIconArt(snippetIconFrom(candidate.SnippetIcon))
 }
 
 // completionWidth measures the widest row, within the list's bounds.

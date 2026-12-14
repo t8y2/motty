@@ -40,6 +40,7 @@ type savedAIModel struct {
 	Enabled     bool   `json:"enabled,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
 	Discovered  bool   `json:"discovered,omitempty"`
+	Manual      bool   `json:"manual,omitempty"`
 }
 
 // savedAIProviders is the HTTP providers for the state, or nil while the assistant's
@@ -71,7 +72,7 @@ func (state *State) savedAIProviderCollection(cli bool) *[]savedAIProvider {
 		for _, model := range ai.models {
 			if model.ProviderID == provider.ID {
 				entry.Models = append(entry.Models, savedAIModel{
-					Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+					Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered, Manual: model.Manual,
 				})
 			}
 		}
@@ -130,7 +131,7 @@ func (state *State) importAIProviderCollections(http, cli *[]savedAIProvider) {
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
 			models = append(models, store.Model{
-				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered, Manual: model.Manual,
 			})
 		}
 		_ = db.SaveModels(entry.ID, models)
@@ -187,7 +188,7 @@ func (state *State) adoptRecordedProviders(db *store.Store) {
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
 			models = append(models, store.Model{
-				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered, Manual: model.Manual,
 			})
 		}
 		_ = db.SaveModels(entry.ID, models)

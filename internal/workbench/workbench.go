@@ -215,6 +215,7 @@ var (
 var (
 	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
 	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
@@ -447,7 +448,10 @@ const (
 	// one's surface. Drawers paint before the modal pass, so they take a layer
 	// below dialogLayer and never share it with a dialog.
 	drawerLayer = uint16(500)
-	dialogLayer = uint16(600)
+	// A floating AI approval card sits above drawers so an open monitor drawer
+	// never covers it, and below dialogs so modals stay on top.
+	aiApprovalPopupLayer = uint16(550)
+	dialogLayer          = uint16(600)
 	// hoverCardLayer is a page's pointer preview: above the page's menus, below
 	// the tooltip so the tooltip's text never shares a layer with another
 	// overlay.
@@ -483,6 +487,8 @@ const (
 	// sectionWorkspaces is the saved-workspace library. It follows the existing
 	// section values so adding it does not renumber them.
 	sectionWorkspaces
+	// sectionDocument is a file or note editor hosted as a tab in the main window.
+	sectionDocument
 )
 
 // State owns the complete interactive state of the window.
@@ -517,8 +523,12 @@ type State struct {
 	sftpWindows map[uint32]*sftpWindow
 	// sftpTabs are the file managers hosted in the main window, in tab order.
 	// They are runtime-only and never enter the persisted workspace deck.
-	sftpTabs      []*sftpWindow
-	activeSFTPTab uint32
+	sftpTabs          []*sftpWindow
+	activeSFTPTab     uint32
+	documentTabs      []*fileDocument
+	activeDocumentTab uint32
+	nextDocumentTabID uint32
+	documentTabRect   gfx.Rect
 	// settingsTab is the settings page's tab on the window bar. It is open from
 	// the moment settings are opened until the tab is closed, and whenever the
 	// settings section is in front it is open.
@@ -578,8 +588,8 @@ type State struct {
 	pumpOpen      bool
 	tabOptions    []components.TabOption
 	workspaceTabs []layoutcore.WorkspaceInfo
-	// workspacePaneTabLabels is the tab strip's labels, reused every frame.
-	workspacePaneTabLabels  []string
+	// Each entry is the index of the first pane of a tab in panes.
+	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
 	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
 	// the arrows move; the paint that finds it changed makes that pane active.
@@ -588,6 +598,7 @@ type State struct {
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
 	horizontalTabWidth     int
+	horizontalTabWidthMode horizontalTabWidthMode
 	tabDoubleClick         tabDoubleClickAction
 	tabNumbers             bool // each tab shows its place number next to the name
 	numberDuplicateTabs    bool
@@ -771,23 +782,24 @@ type State struct {
 
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
-	pendingFocus      gfx.ID
-	tabsClose         tabsClose
-	sessionLink       sessionLink
-	hostDialogMode    hostDialogMode
-	hostDialogID      uint32
-	ruleDelete        ruleDelete
-	ruleManager       ruleManagerUI
-	hostTest          hostTest
-	hostDialogText    string
-	identityCountText string
-	forwardCountText  string
-	forwardStarts     chan forwardStartResult
-	proxyCountText    string
-	hostImportResult  hostImportResult
-	sessionImport     sessionImportPreview
-	mobaEncoding      mobaEncodingPrompt
-	knownHosts        knownHostsView
+	pendingFocus       gfx.ID
+	tabsClose          tabsClose
+	sessionLink        sessionLink
+	hostDialogMode     hostDialogMode
+	hostDialogID       uint32
+	hostDialogOriginal *Host
+	ruleDelete         ruleDelete
+	ruleManager        ruleManagerUI
+	hostTest           hostTest
+	hostDialogText     string
+	identityCountText  string
+	forwardCountText   string
+	forwardStarts      chan forwardStartResult
+	proxyCountText     string
+	hostImportResult   hostImportResult
+	sessionImport      sessionImportPreview
+	mobaEncoding       mobaEncodingPrompt
+	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -862,6 +874,7 @@ type State struct {
 	menuBarSig           string
 	menuBarTerminalInput bool
 	menuBarInactive      bool
+	windowInactive       bool
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
@@ -1010,14 +1023,15 @@ type State struct {
 	quitKeepWindows quitKeepWindowsPrompt
 	relaunchAction  relaunchAction
 	// The file panel's settings and the folders kept for each host.
-	sftpParallel       int
-	sftpKeepTimesOff   bool
-	sftpFollowOff      bool
-	sftpTerminalFollow bool
-	sftpPathInput      bool
-	sftpRenameOnClick  bool
-	sftpPanelAutoOpen  bool
-	sftpDirectoryTree  bool
+	sftpParallel         int
+	sftpKeepTimesOff     bool
+	sftpFollowOff        bool
+	sftpTerminalFollow   bool
+	sftpPathInput        bool
+	sftpLocalDoubleClick string
+	sftpRenameOnClick    bool
+	sftpPanelAutoOpen    bool
+	sftpDirectoryTree    bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by
@@ -1352,6 +1366,7 @@ type State struct {
 	deck                            layoutcore.Deck
 	workspaceViewCacheID            layoutcore.WorkspaceID
 	workspaceViewRevision           uint64
+	workspaceViewTabbed             bool
 	workspaceViewBuilds             uint64
 	workspaceStatusPanes            [layoutcore.MaxPanes]layoutcore.Pane
 	pendingWorkspace                layoutcore.WorkspaceID
@@ -2574,6 +2589,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clearBroadcast()
 		state.setActiveSection(sectionForwards)
 		state.save()
+	case state.documentTabClick(id):
 	case state.clickNotes(id):
 	case id == hitSnippets:
 		state.clearBroadcast()
@@ -2735,8 +2751,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case tree.Within(id.Scope(), sftpWindowHits):
 		// The hand-painted controls of the file-manager tab keep the window's
 		// own identities; the workbench page routes the press to its window.
+		// The docked panel's favorite editor is declared in this page with the
+		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
+			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -2753,6 +2773,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id.Scope() == fileTabList:
 		state.activateSFTPTab(uint32(item(id)))
+	case id.Scope() == docTabCloseList:
+		if doc := state.documentTabByID(uint32(item(id))); doc != nil {
+			state.requestCloseDocumentTab(doc)
+		}
+	case id.Scope() == docTabList:
+		state.activateDocumentTab(uint32(item(id)))
 	case id == hitSettingsTabClose:
 		state.closeSettingsTab()
 	case id == hitSettingsTab:
@@ -2909,9 +2935,6 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
 	}
-	if activeBefore != 0 && activeBefore != paneID {
-		_ = state.deck.ActivatePane(workspaceID, activeBefore)
-	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)
@@ -2937,6 +2960,12 @@ func (state *State) closeActivePaneOrTab() {
 	if state.activeSection == sectionSFTP {
 		if manager := state.activeSFTPWindow(); manager != nil {
 			state.requestCloseSFTPTab(manager)
+		}
+		return
+	}
+	if state.activeSection == sectionDocument {
+		if doc := state.activeDocumentTabWindow(); doc != nil {
+			state.requestCloseDocumentTab(doc)
 		}
 		return
 	}
@@ -3042,6 +3071,7 @@ func (state *State) openHostDialog() {
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 }
@@ -3323,8 +3353,10 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.remoteLogPointer(event); handled {
 		return result
 	}
-	if result := state.notesPointer(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesPointer(event); result.Handled {
+			return result
+		}
 	}
 	if result := state.toolbarDockPointer(event); result.Handled {
 		return result
@@ -3458,6 +3490,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	}
 	if state.modal == modalNone {
 		if result, handled := state.sftpTabPointer(event); handled {
+			return result
+		}
+		if result, handled := state.documentTabPointer(event); handled {
 			return result
 		}
 	}
@@ -3612,6 +3647,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return state.desktopPointer(session, event)
 		}
 	}
+	if result, handled := state.sftpMarqueePointer(event); handled {
+		return result
+	}
 	if result, handled := state.sftpMenuPointer(event); handled {
 		return result
 	}
@@ -3750,6 +3788,12 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		if result, handled := state.sftpTabKey(event); handled {
 			return result
 		}
+		if result, handled := state.sftpBookmarkKey(event); handled {
+			return result
+		}
+		if result, handled := state.documentTabKey(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.modalFilePropertiesKey(event); handled {
 		return result
@@ -3802,8 +3846,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.tabInlineKey(event); handled {
 		return result
 	}
-	if result := state.notesKey(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesKey(event); result.Handled {
+			return result
+		}
 	}
 	if result, handled := state.workspaceCardsKey(event); handled {
 		return result
@@ -4087,7 +4133,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	tabScope := event.Target.Scope()
-	pageTab := tabScope == fileTabList || event.Target == hitSettingsTab
+	pageTab := tabScope == fileTabList || tabScope == docTabList || event.Target == hitSettingsTab
 	if tabScope != hitTabList && !pageTab {
 		return gfx.EventResult{}
 	}

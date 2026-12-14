@@ -44,6 +44,9 @@ type ContextStateDTO struct {
 type PaneDTO struct {
 	ID        PaneID    `json:"id"`
 	SessionID SessionID `json:"session,omitempty"`
+	// Store focus on the pane so it follows the new ID on import and
+	// stays out of reusable layout templates.
+	TabFocused bool `json:"tab_focused,omitempty"`
 }
 
 // DTO returns a deep, deterministic snapshot in workspace and visual pane
@@ -66,7 +69,9 @@ func (deck *Deck) DTO() DeckDTO {
 		entry.Panes = make([]PaneDTO, 0, len(visual))
 		for _, item := range visual {
 			pane, _ := workspace.pane(PaneID(item))
-			entry.Panes = append(entry.Panes, PaneDTO{ID: pane.ID, SessionID: pane.SessionID})
+			entry.Panes = append(entry.Panes, PaneDTO{
+				ID: pane.ID, SessionID: pane.SessionID, TabFocused: workspace.layout.hasTabFocus(item),
+			})
 		}
 		dto.Workspaces[index] = entry
 	}
@@ -106,6 +111,9 @@ func RestoreDeckLimit(dto DeckDTO, limit int) (Deck, error) {
 		}
 		for paneIndex, pane := range entry.Panes {
 			workspace.panes[paneIndex] = Pane{ID: pane.ID, SessionID: pane.SessionID}
+			if pane.TabFocused {
+				workspace.layout.rememberTabFocus(SessionID(pane.ID))
+			}
 			deck.nextPane = max(deck.nextPane, pane.ID)
 		}
 		deck.nextWorkspace = max(deck.nextWorkspace, entry.ID)

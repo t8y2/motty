@@ -226,7 +226,7 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 		}
 		aboveComposer.Children(func() {
 			if len(ai.approvals) > 0 {
-				state.declareAIApproval(body)
+				state.declareAIApproval(body, panel.rect.Height)
 			}
 			extras := func() {
 				if text := state.aiNoticeText(); text != "" {
@@ -460,7 +460,7 @@ func (state *State) aiApprovalNotesHeight(canvas *gfx.Canvas, approval *aiApprov
 // declareAIApproval declares the pinned question (a border is inside the padding,
 // hence one pixel less of it): what is asked, how risky it is,
 // the command, why, a safer way, the word that confirms it, and the answer.
-func (state *State) declareAIApproval(body *aiBody) {
+func (state *State) declareAIApproval(body *aiBody, maxDetailsHeight float32) {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
 	m := state.messages.AIPanel
 	approval := ai.approvals[0]
@@ -473,7 +473,7 @@ func (state *State) declareAIApproval(body *aiBody) {
 		title = m.EscalationTitle
 	}
 
-	ui.Column().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
+	ui.Column().FillWidth().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
 		ui.Row().Height(aiApprovalHeader).Items(ui.Start).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(20).Grow(1).MarginSides(8, 0, 0, 0)
 			state.declareAIApprovalTools(approval)
@@ -485,7 +485,7 @@ func (state *State) declareAIApproval(body *aiBody) {
 		})
 		// Let long details scroll while the confirmation field and actions stay in view.
 		ui.KeyInt(panel.approvalLay.key)
-		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(panel.rect.Height).Scrollbars().Children(func() {
+		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(max(maxDetailsHeight, panel.approvalLay.room)).Scrollbars().Children(func() {
 			state.declareAIApprovalDetails(approval)
 		})
 		if request.NeedsText {
@@ -519,9 +519,9 @@ func (state *State) declareAIApproval(body *aiBody) {
 			}
 			allowed := !request.NeedsText || strings.TrimSpace(ai.confirm.String()) == request.Confirm
 			ui.Button(declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0)
-			approve := ui.Button(approveLabel).Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
+			approve := ui.Button(approveLabel).Primary().Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
 			if !approval.escalation && request.Assessment.Level >= risk.High {
-				approve.Destructive()
+				approve.Danger()
 			}
 		})
 	})
@@ -551,6 +551,9 @@ func (state *State) declareAIApprovalTools(approval *aiApproval) {
 				size, hint = iconChevronsCollapse, m.ApprovalCollapse
 			}
 			state.declareIconButtonWithOptions(hitAIApprovalSize, size, hint, false, iconButtonQuiet, 0, gfx.HitOptions{Expanded: layout.expanded}).Size(20, 20)
+		}
+		if !state.aiPanelVisible() && state.fullscreenDesktop() == nil {
+			state.declareIconButton(hitAIApprovalOpenPanel, iconBot, m.Title, false, iconButtonQuiet).Size(20, 20)
 		}
 	})
 }
@@ -654,6 +657,19 @@ func (state *State) declareAIModePill() {
 	})
 }
 
+// aiCurrentModelLabel formats the panel's selected model for display.
+func (state *State) aiCurrentModelLabel() string {
+	provider, ok := state.aiProviderByID(state.ai.modelProvider)
+	if !ok {
+		return state.ai.modelName
+	}
+	model := state.aiCurrentModel()
+	if model == nil {
+		model = &store.Model{Name: state.ai.modelName}
+	}
+	return state.aiModelLabel(store.IsCLIKind(provider.Kind), *model)
+}
+
 // declareAIModelChip declares the pill in the message box that names the model and
 // opens the list of the others.
 func (state *State) declareAIModelChip() ui.Box {
@@ -662,7 +678,7 @@ func (state *State) declareAIModelChip() ui.Box {
 	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIModelChip || canvas.Hovered() == hitAIModelChip) || state.ai.panel.modelMenu {
 		fill = pal.surfaceHot
 	}
-	label := state.ai.modelName
+	label := state.aiCurrentModelLabel()
 	accessible := fmt.Sprintf(state.messages.AIPanel.ModelChooseFmt, label)
 	return ui.Row().Height(aiSendSize-4).PadX(9).Gap(5).Shrink(1).MinWidth(56).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
 		HitWith(hitAIModelChip, accessible, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.modelMenu}).Children(func() {
@@ -784,21 +800,23 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 		}
 		entry := aiMenuProvider{id: provider.ID, name: provider.Name, icon: aiProviderIcon(provider)}
 		selected := ai.modelProvider == provider.ID && ai.modelName != ""
+		providerModel := state.aiProviderModel(provider)
 		listed := false
+		isCLI := store.IsCLIKind(provider.Kind)
 		for _, model := range ai.models {
 			if model.ProviderID != provider.ID || len(entry.models) >= aiMenuModels {
 				continue
 			}
-			if !model.Enabled && !state.aiIsDefault(provider.ID, model.Name) {
+			if !model.Enabled && model.Name != providerModel {
 				continue
 			}
 			current := selected && model.Name == ai.modelName
 			listed = listed || current
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, model)
+			label := state.aiModelLabel(isCLI, model)
 			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current})
 		}
 		if selected && !listed {
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, store.Model{Name: ai.modelName})
+			label := state.aiModelLabel(isCLI, store.Model{Name: ai.modelName})
 			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true})
 		}
 		if len(entry.models) > 0 {

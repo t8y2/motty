@@ -508,7 +508,7 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 	if state.localProxyUI.docker {
 		return []components.ButtonAction{
 			{ID: hitLocalProxyDockerBack, Label: m.TerminalUsage, Variant: components.ButtonSecondary},
-			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonOutline},
+			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonDefault},
 		}
 	}
 	switch snapshot.Phase {
@@ -516,17 +516,17 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 		return []components.ButtonAction{{ID: hitLocalProxyStop, Label: state.messages.Cancel, Variant: components.ButtonSecondary}}
 	case localProxyConnected:
 		return []components.ButtonAction{
-			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDestructiveOutline},
-			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonDefault},
+			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDanger, Outline: true},
+			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonPrimary},
 		}
 	default:
 		if state.localProxyUI.retryCopy == hitLocalProxyStop || state.localProxyUI.retryCopy == hitLocalProxyDisableCopy {
 			return []components.ButtonAction{
 				{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonSecondary},
-				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonDefault},
+				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonPrimary},
 			}
 		}
-		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonDefault}}
+		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonPrimary}}
 	}
 }
 

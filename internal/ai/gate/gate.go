@@ -650,6 +650,19 @@ func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, su
 // askAs is ask that, when always is set, asks whatever the scope allows to
 // run unasked; only full access and a policy block still decide alone.
 func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
+	return g.authorize(ctx, Request{Tool: tool, Kind: kind, Session: session, Summary: summary, Assessment: assessment}, always, otherSessions...)
+}
+
+// AuthorizeAction applies the gate's mode and risk policy to an action that
+// the caller dispatches itself. Target authorization remains the caller's job.
+func (g Gate) AuthorizeAction(ctx context.Context, request Request) *Result {
+	if g.Mode == ModeObserve && request.Kind != tools.Read {
+		return &Result{Text: "this connection is read-only", IsError: true, Denied: true}
+	}
+	return g.authorize(ctx, request, false)
+}
+
+func (g Gate) authorize(ctx context.Context, request Request, always bool, otherSessions ...string) *Result {
 	policy := g.Policy
 	if g.Scope != nil {
 		policy.AutoUpTo = g.Scope.Level()
@@ -657,7 +670,7 @@ func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Ki
 	if g.Mode == ModeAuto && policy.AutoUpTo < risk.Medium {
 		policy.AutoUpTo = risk.Medium
 	}
-	decision := policy.Decide(assessment)
+	decision := policy.Decide(request.Assessment)
 	if always && decision == risk.DecisionAuto {
 		decision = risk.DecisionAsk
 	}
@@ -670,14 +683,13 @@ func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Ki
 	case risk.DecisionAuto:
 		return nil
 	case risk.DecisionBlock:
-		return &Result{Text: "blocked by policy: " + joinReasons(assessment), IsError: true, Denied: true}
+		return &Result{Text: "blocked by policy: " + joinReasons(request.Assessment), IsError: true, Denied: true}
 	}
 	if g.Approver == nil {
 		return &Result{Text: "needs the user's approval, which cannot be asked here", IsError: true, Denied: true}
 	}
-	request := Request{Tool: tool, Kind: kind, Session: session, Summary: summary, Assessment: assessment}
 	if g.Target != nil {
-		labels := []string{g.sessionLabel(session)}
+		labels := []string{g.sessionLabel(request.Session)}
 		for _, id := range otherSessions {
 			labels = append(labels, g.sessionLabel(id))
 		}

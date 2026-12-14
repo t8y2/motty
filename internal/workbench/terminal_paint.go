@@ -163,16 +163,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
-	if !managed {
-		hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
-		tabReady, allReady := state.broadcastAvailable()
-		enabled := tabReady || allReady
-		if state.broadcasting(session.ID) {
-			hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
-			enabled = true
-		}
-		tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
+	// The broadcast entry follows the toolbar settings in every tab, as the
+	// other entries do (#2921): a workspace's rail shows it where a standalone
+	// terminal's would, beside the switch of the workspace header.
+	hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
+	tabReady, allReady := state.broadcastAvailable()
+	enabled := tabReady || allReady
+	if state.broadcasting(session.ID) {
+		hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
+		enabled = true
 	}
+	tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
 	ordered := state.orderToolbarTools(toolbarTerminal, tools, false)
 	if session.showLog && !session.term.live {
 		ordered = append(ordered, barTool{})
@@ -183,10 +184,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		}
 	}
 	if managed {
+		// The rail keeps every enabled entry where the toolbar settings put it,
+		// as a standalone terminal's rail does; in a workspace the compaction
+		// only fills the pane-tools menu (#2921).
 		ordered = state.compactWorkspacePaneTools(ordered, session.ID, state.viewport.Width)
 	}
 	// The latency readout is a status, not an action: it stays on the shared
-	// rail (compaction keeps it visible) and is placed by the toolbar layout.
+	// rail (the pane-tools menu never lists it) and is placed by the toolbar layout.
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {
@@ -499,7 +503,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
-	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
+	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -509,12 +513,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if t.sync != nil && t.clock != nil {
 		canvas.RequestFrameIn(t.syncRemaining())
 	}
-	// caretX is where the next character goes: past the text typed ahead of the
-	// echo, so every cursor shape keeps showing an insertion point while the
-	// server catches up. It is the emulator's own column once nothing is pending.
+	// caretX is where the next character goes: at the predicted cursor while
+	// local edits or cursor moves are ahead of the server, or the emulator's
+	// own column once nothing is pending.
 	caretX := cursor.X
 	if predicting {
-		caretX += predictionCells
+		caretX = predCaretX
 	}
 	// The cursor blinks while the terminal has the keyboard and something is
 	// happening; it is solid from the moment it moves or the pane is entered.
@@ -586,7 +590,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block {
 			cursorCol = caretX
 		}
-		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {

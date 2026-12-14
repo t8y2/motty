@@ -73,6 +73,7 @@ const (
 	iconCopy
 	iconChevronRight
 	iconChevronDown
+	iconChevronUp
 	iconChevronsExpand
 	iconChevronsCollapse
 	iconSliders
@@ -168,7 +169,7 @@ func (state *State) terminalPage() bool {
 // hosts page: no other section card, no terminal pane and no file-manager tab
 // takes the workspace.
 func (state *State) paintsHostsPage() bool {
-	if state.terminalOnly || state.terminalPage() || state.activeSFTPWindow() != nil {
+	if state.terminalOnly || state.terminalPage() || state.hasHostedTab() {
 		return false
 	}
 	switch state.activeSection {
@@ -218,6 +219,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
 	state.syncSFTPTabs()
+	state.syncDocumentTabs()
+	state.rebuildFileTabOptions()
 	state.reveal.beginPaint()
 	state.chrome.flags.used, state.chrome.flags.stopCount = 0, 0
 	state.toolbarDock.count = 0
@@ -237,6 +240,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.reconcileDragHosts()
 	state.devBeginPaint()
 	state.fileManagerRect = gfx.Rect{}
+	state.documentTabRect = gfx.Rect{}
 	if state.activeSection != sectionSettings || state.settingsCategory != settingsTerminal {
 		state.localShellMenu.open = false
 	}
@@ -310,7 +314,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	picture := state.paintBackground(canvas, size)
 	terminal := state.terminalPage()
 	fileManager := state.activeSFTPWindow() != nil
-	fullPage := terminal || fileManager
+	documentTab := state.activeDocumentTabWindow() != nil
+	fullPage := terminal || fileManager || documentTab
 	chrome := &state.chrome
 	geometry := state.windowBarGeometry(canvas, size.Width)
 	activeIndex := -1
@@ -373,6 +378,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
+		state.paintAIPanel(canvas, size)
+	} else if documentTab {
+		state.paintDocumentTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
 	} else {
 		workspace := workspaceSlot.Rect().Inset(gfx.All(workspaceBorder))
@@ -525,9 +533,11 @@ type barTab struct {
 	workspace    layoutcore.WorkspaceInfo
 	fileSession  uint32
 	// settings marks the settings page's tab, which has no session or workspace.
-	settings    bool
-	id, closeID gfx.ID
-	background  gfx.Color
+	settings     bool
+	document     bool
+	documentNote bool
+	id, closeID  gfx.ID
+	background   gfx.Color
 	// base is the fill before tint colours it; the alert title is backed by it
 	// so its ink keeps the contrast it has on an uncoloured tab. tint is the
 	// tab colour, empty when the tab has none.
@@ -558,11 +568,13 @@ type barGeometry struct {
 	valid             bool
 	area, row         gfx.Rect
 	tabWidth          float32
-	// tabWidths holds each horizontal tab's requested content width and is the
-	// key a geometry rebuild compares against; layoutWidths is what the probe
-	// settled on once it shrank them to share the room, and is what the tabs are
-	// drawn at and the strip scrolls by.
+	// tabWidths holds each adaptive tab's requested content width and is part of
+	// the key a geometry rebuild compares against; it is nil for uniform tabs,
+	// which all ask for the same maximum. layoutWidths is what the probe settled
+	// on once it shared the room among the tabs, and is what the tabs are drawn at
+	// and the strip scrolls by.
 	tabWidths    []float32
+	widthMode    horizontalTabWidthMode
 	layoutWidths []float32
 }
 
@@ -620,13 +632,15 @@ func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked,
 	return min(maximum, max(natural, minimum))
 }
 
-// windowTabRequestedWidths returns each horizontal tab's content-sized width,
-// clamped to the configured maximum and the minimum a tab needs for its chrome.
-// It is what the tabs ask for; the probe then shrinks the sum to the room and the
-// settled widths become geometry.layoutWidths. The buffer is kept on chrome so a
-// repaint measures text but allocates nothing.
+// windowTabRequestedWidths returns each horizontal tab's requested width. In the
+// adaptive mode (the default) it is the tab's content width, clamped to the
+// configured maximum and the minimum a tab needs for its chrome; in the uniform
+// mode it is nil, so the probe asks every tab for the same maximum width. The
+// probe then shares the room among them and the settled widths become
+// geometry.layoutWidths. The buffer is kept on chrome so a repaint measures text
+// but allocates nothing.
 func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
-	if state.tabOrientation != tabsHorizontal {
+	if state.tabOrientation != tabsHorizontal || state.horizontalTabWidthMode == tabWidthUniform {
 		return nil
 	}
 	count := state.windowTabCount()
@@ -656,6 +670,10 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 					label = state.sftpFileTabTitle(fileTab)
 					break
 				}
+			}
+		case windowTabDocument:
+			if doc := state.documentTabByID(tab.id); doc != nil {
+				label, light = state.documentTabTitle(doc), false
 			}
 		case windowTabSettings:
 			label, light = state.messages.NavSettings, false
@@ -749,6 +767,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if base.OnActivate != nil {
 			base.OnActivate()
 		}
+		state.windowInactive = false
+		state.syncTerminalFocus()
 		if w := state.activeSFTPWindow(); w != nil && state.modal == modalNone {
 			w.activate()
 		}
@@ -758,6 +778,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
+		state.windowInactive = true
+		state.syncTerminalFocus()
 		state.discardBlurredStartupText(gfx.ID{})
 		if deactivate != nil {
 			return deactivate()
@@ -949,6 +971,7 @@ func (state *State) declareShell() {
 	if session := state.fullscreenDesktop(); session != nil {
 		state.declareDesktopBody(session, gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height})
 		state.declareTransferProgressCards()
+		state.declareAIApprovalPopup()
 		state.declareDashboardDialog()
 		state.declareAgentHostsDialog()
 		state.declareDashboardAddMenu()
@@ -996,9 +1019,11 @@ func (state *State) declareShell() {
 			state.declareHostsPanel()
 			state.declareMuxPanel()
 			state.declareNoteSidebar()
-		} else {
+		} else if state.activeSFTPWindow() != nil {
 			// The file-manager tab is part of the page like the panes.
 			state.declareSFTPTab()
+		} else {
+			state.declareDocumentTab()
 		}
 		// The sidebar is an overlay over the full-page workspace: it paints on
 		// the pane-chrome band and blocks presses on its blank surface.
@@ -1017,6 +1042,7 @@ func (state *State) declareShell() {
 		state.declareSettingsWorkspace()
 	}
 	state.declareAIPanel()
+	state.declareAIApprovalPopup()
 	// The command palette is a dialog of the window's own page: its search field,
 	// its list and its sort switch are page elements.
 	state.declareCommandPalette()
@@ -1057,9 +1083,10 @@ func (state *State) declareShell() {
 }
 
 // windowBarGeometry lays the bar out once without its contents to find out how
-// wide the tabs come out. Default-width tabs shrink together to barTabMin;
-// custom widths follow each tab's contents up to the configured maximum and
-// never shrink to fit.
+// wide the tabs come out. Adaptive tabs (the default) ask for their title's
+// content width up to the configured maximum; uniform tabs all ask for the same
+// maximum. Either way the probe narrows them together toward barTabMin when the
+// strip runs short.
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
@@ -1085,18 +1112,19 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
 		geometry.padLeft == padLeft && geometry.padRight == padRight &&
+		geometry.widthMode == state.horizontalTabWidthMode &&
 		slices.Equal(geometry.tabWidths, tabWidths) {
 		return *geometry
 	}
-	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths}
+	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths, widthMode: state.horizontalTabWidthMode}
 	if chrome.probePage == nil {
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
 	}
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
-	// The probe settled each tab's width after shrinking the sum to the room; it
-	// is what to draw at and scroll by. The requested widths, kept as their own
-	// copy, are the key the next paint compares to decide whether to lay out again.
+	// The probe settled each tab's width after sharing the room among them; it is
+	// what to draw at and scroll by. The requested widths, kept as their own copy,
+	// are part of the key the next paint compares to decide whether to lay out again.
 	layoutWidths := geometry.layoutWidths[:0]
 	for _, probeTab := range chrome.probeTabs {
 		layoutWidths = append(layoutWidths, probeTab.Rect().Width)
@@ -1109,22 +1137,22 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		broadcastLabel: broadcastLabel,
 		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
 		tabWidths:    append(geometry.tabWidths[:0], tabWidths...),
+		widthMode:    state.horizontalTabWidthMode,
 		layoutWidths: layoutWidths,
 	}
 	if len(chrome.probeTabs) > 0 {
-		// The scalar width stays the first tab's settled width, as before: the
-		// vertical file-tab strip and the one-tab scroll steps use it as a uniform
-		// pitch, and for a horizontal strip layoutWidths carries the real per-tab
-		// widths.
+		// The scalar width stays the first tab's settled width: the vertical
+		// file-tab strip and the one-tab scroll steps use it as a uniform pitch,
+		// and for a horizontal strip layoutWidths carries the real per-tab widths.
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
 	return *geometry
 }
 
 func (state *State) declareWindowTabProbe(geometry barGeometry, index int) barTab {
-	// Ask for the tab's content width; the row shrinks it toward the minimum when
-	// the tabs together do not fit, and the settled width is read back into
-	// layoutWidths after the probe.
+	// Adaptive tabs ask for their measured content width; uniform tabs fall back
+	// to the configured maximum. The row narrows them together toward the minimum
+	// when they do not fit, and the settled width is read back into layoutWidths.
 	width := state.horizontalTabMaxWidth()
 	if index >= 0 && index < len(geometry.tabWidths) {
 		width = geometry.tabWidths[index]
@@ -1158,6 +1186,7 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 			visibleFileTabs++
 		}
 	}
+	visibleFileTabs += state.documentTabCount()
 	visibleFileTabs += state.settingsTabCount()
 	settingsPlace := state.settingsTabPlace()
 	settingsDeclared := false
@@ -1194,10 +1223,10 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				bar.titleLabel = state.windowBarTitle()
 			}
 		}
-		// The room of the tabs and the new-tab button. Custom widths follow each
-		// tab's contents up to their maximum; default-width tabs shrink together to
-		// barTabMin. The new-tab button follows the last tab, or ends the room when
-		// they do not fit.
+		// The room of the tabs and the new-tab button. Adaptive tabs follow their
+		// titles up to the maximum; uniform tabs all take the maximum. Either way
+		// they narrow together to barTabMin when the strip runs short. The new-tab
+		// button follows the last tab, or ends the room when they do not fit.
 		tabRoom := ui.Stack().Grow(1).MarginSides(0, barGap, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
@@ -1317,6 +1346,22 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 							})
 							bar.tabs = append(bar.tabs, entry)
 						}
+						if settingsPlace == baseIndex+1 {
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
+							settingsDeclared = true
+						}
+					}
+					for _, doc := range state.documentTabs {
+						if doc == nil || doc.closed || !doc.inMainTab {
+							continue
+						}
+						baseIndex := len(state.workspaceTabs) + visibleFileIndex
+						visibleFileIndex++
+						first := float32(0)
+						if firstPending {
+							first, firstPending = -scroll, false
+						}
+						bar.tabs = append(bar.tabs, state.declareDocumentBarTab(doc, probe, geometry, len(bar.tabs), first, scroll))
 						if settingsPlace == baseIndex+1 {
 							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
@@ -1586,6 +1631,9 @@ func (state *State) windowBarTitle() string {
 	if manager := state.activeSFTPWindow(); manager != nil {
 		return state.sftpFileTabTitle(manager)
 	}
+	if doc := state.activeDocumentTabWindow(); doc != nil {
+		return state.documentTabTitle(doc)
+	}
 	if state.terminalPage() {
 		for _, tab := range state.workspaceTabs {
 			if tab.ID == state.deck.ActiveWorkspace() {
@@ -1748,7 +1796,7 @@ type chromeLayout struct {
 	probeArea, probeRow ui.Box
 	probeTabs           []ui.Box
 	// tabWidthsScratch is the reused buffer windowTabRequestedWidths fills, so a
-	// repaint measures each tab's title without allocating.
+	// repaint measures each adaptive tab's title without allocating.
 	tabWidthsScratch []float32
 	// lockup is where the sidebar header's logo is painted.
 	lockup ui.Box
@@ -3602,6 +3650,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconChevronRight:        icons.ChevronRight,
 	iconChevronLeft:         icons.ChevronLeft,
 	iconChevronDown:         icons.ChevronDown,
+	iconChevronUp:           icons.ChevronUp,
 	iconPaneMaximize:        remoteLogExpandIcon,
 	iconPaneRestore:         remoteLogRestoreIcon,
 	iconPin:                 icons.Pin,
@@ -3713,8 +3762,12 @@ func dialogButton(label string, variant components.ButtonVariant, disabled bool)
 // DialogSpec's InitialFocusID names a hit. Their actions stay in the central
 // click dispatcher.
 func (state *State) dialogActionFooter(actions ...components.ButtonAction) {
-	for _, action := range actions {
-		dialogButton(action.Label, action.Variant, action.Disabled).Hit(action.ID, action.Label)
+	for index, action := range actions {
+		variant := action.Variant
+		if variant == components.ButtonDefault && (len(actions) == 1 || index == len(actions)-1) {
+			variant = components.ButtonPrimary
+		}
+		dialogButton(action.Label, variant, action.Disabled).Hit(action.ID, action.Label)
 	}
 }
 
@@ -3722,8 +3775,12 @@ func (state *State) dialogActionFooter(actions ...components.ButtonAction) {
 // alert dialogs and the old Dialog.Actions gave their footer buttons, so a
 // footer whose surface was measured with 28px buttons keeps them 28px high.
 func (state *State) dialogActionFooterSmall(actions ...components.ButtonAction) {
-	for _, action := range actions {
-		dialogButton(action.Label, action.Variant, action.Disabled).Small().Hit(action.ID, action.Label)
+	for index, action := range actions {
+		variant := action.Variant
+		if variant == components.ButtonDefault && (len(actions) == 1 || index == len(actions)-1) {
+			variant = components.ButtonPrimary
+		}
+		dialogButton(action.Label, variant, action.Disabled).Small().Hit(action.ID, action.Label)
 	}
 }
 
@@ -3931,7 +3988,7 @@ func (state *State) declareHostDialogFooter(cancel, submit string) {
 			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
 		}
 		chrome.hostCancelButton = ui.Button(cancel).Secondary().Hit(hitDialogCancel, cancel)
-		chrome.hostSubmitButton = ui.Button(submit).Hit(hitDialogSubmit, submit)
+		chrome.hostSubmitButton = ui.Button(submit).Primary().Hit(hitDialogSubmit, submit)
 	})
 }
 
@@ -4117,7 +4174,7 @@ func (state *State) declareHostFormBody(title string) {
 					})
 					ui.Row().Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
 						ui.Button(state.messages.SettingsVaultForgetAll).Small().
-							DestructiveOutline().
+							DangerOutline().
 							Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
 					})
 				}
@@ -4323,7 +4380,7 @@ func (state *State) declareDeleteHostDialog() {
 	dialog.Body(func() { state.declareDeleteHostBody() })
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitHostDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitHostDeleteConfirm, Label: state.messages.DeleteHostConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitHostDeleteConfirm, Label: state.messages.DeleteHostConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -4388,7 +4445,7 @@ func (state *State) declareMoveHostGroupDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupCancel) })
 		}
-		if dialogButton(submit, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submit, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupSubmit) })
 		}
 	})
@@ -4447,7 +4504,7 @@ func (state *State) declareHostGroupDeleteDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupCancel) })
 		}
-		if dialogButton(m.Delete, components.ButtonDestructive, false).Clicked() {
+		if dialogButton(m.Delete, components.ButtonDanger, false).Clicked() {
 			ui.After(func() { state.clickMoveHostGroupDialog(hitMoveGroupSubmit) })
 		}
 	})
@@ -4653,9 +4710,9 @@ func (state *State) declareHostKeyDialog() {
 	dialog.Footer(func() {
 		actions := [...]components.ButtonAction{
 			{ID: hitHostKeyReject, Label: m.HostKeyReject, Variant: components.ButtonSecondary},
-			{ID: hitHostKeyOnce, Label: m.HostKeyOnce, Variant: components.ButtonOutline},
+			{ID: hitHostKeyOnce, Label: m.HostKeyOnce, Variant: components.ButtonDefault},
 			{ID: hitHostKeyTrust, Label: trustLabel},
-			{ID: hitHostKeyForget, Label: m.HostKeyForget, Variant: components.ButtonOutline},
+			{ID: hitHostKeyForget, Label: m.HostKeyForget, Variant: components.ButtonDefault},
 		}
 		count := 3
 		if canForgetServerIdentity(session) {
@@ -4727,7 +4784,7 @@ func (state *State) declarePasswordDialog() {
 		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickPassword(hitPasswordCancel) })
 		}
-		if dialogButton(m.Connect, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.Connect, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickPassword(hitPasswordSubmit) })
 		}
 	})
