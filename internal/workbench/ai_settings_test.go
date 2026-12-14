@@ -1416,7 +1416,7 @@ func TestSettingsPageScrollsToTheAssistantSection(t *testing.T) {
 	state.Paint(&canvas, size)
 	var visible bool
 	for _, text := range canvas.Texts() {
-		if text.Value == state.messages.AISettings.BehaviourTitle && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
+		if text.Value == state.messages.AISettings.Instructions && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
 			visible = true
 		}
 	}
@@ -1994,5 +1994,50 @@ func TestAIModelFilterAndSortLayout(t *testing.T) {
 				t.Errorf("[%v w=%.0f] sort right=%.1f leaves the workspace edge %.1f", language, winWidth, sortRight, workspace.X+workspace.Width)
 			}
 		}
+	}
+}
+
+// TestCustomInstructions verifies the local draft, save and clear flow and prompt boundaries.
+func TestCustomInstructions(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	canvas, _ := world.paint()
+	if hit, ok := hitByID(canvas, hitAIInstructions); !ok || !hit.Multiline {
+		t.Fatal("missing multiline instructions field")
+	}
+	const draft = "Use short replies.\n先确认主机。"
+	state.ai.cfg.instructions = draft
+	state.reloadAISettings()
+	if state.ai.settings.instructions != "" || state.ai.cfg.instructions != draft {
+		t.Fatal("reload published or discarded the draft")
+	}
+	state.Click(hitAISaveInstructions)
+	again := world.open(t)
+	if again.ai.cfg.instructions != draft || again.ai.settings.instructions != draft {
+		t.Fatal("instructions did not survive reopening")
+	}
+	system := agent.DefaultSystem("host", again.ai.settings.instructions)
+	if !strings.Contains(system, "Security:") || !strings.Contains(system, draft+"\n\nOpen sessions:\nhost") {
+		t.Fatal("expected preferences between the built-in rules and session data")
+	}
+	limit := strings.Repeat("中", agent.MaxInstructionRunes-1) + "a"
+	again.ai.cfg.instructions = limit
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || !strings.Contains(agent.DefaultSystem("", limit), limit) {
+		t.Fatal("expected 256 characters to be saved and sent")
+	}
+	tooLong := limit + "文"
+	again.ai.cfg.instructions = tooLong
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != limit || again.ai.cfg.instructions != tooLong {
+		t.Fatal("oversized draft changed saved instructions or was truncated")
+	}
+	if agent.DefaultSystem("", tooLong) != agent.DefaultSystem("", "") {
+		t.Fatal("oversized instructions reached the system prompt")
+	}
+	again.ai.cfg.instructions = ""
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != "" || agent.DefaultSystem("", "  ") != agent.DefaultSystem("", "") {
+		t.Fatal("clearing instructions should restore the default prompt")
 	}
 }

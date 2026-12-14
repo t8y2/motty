@@ -133,6 +133,7 @@ type aiSettings struct {
 	autoUpTo     risk.Level
 	maxSteps     int
 	maxTargets   int
+	instructions string
 	contextLines int
 	maxTextBytes int
 	redact       bool
@@ -408,6 +409,7 @@ func (state *State) reloadAISettings() {
 			settings.maxTextBytes <<= 20
 		}
 	})
+	read("ai.instructions", func(v string) { settings.instructions = v })
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
@@ -432,6 +434,9 @@ func (state *State) reloadAISettings() {
 		settings.defaultProvider = provider
 	}
 	if !failed {
+		if ai.cfg.instructions == ai.settings.instructions {
+			ai.cfg.instructions = settings.instructions
+		}
 		ai.settings = settings
 		ai.providerModels = selections
 		// The next question follows a reduced limit. A running request keeps
@@ -1018,7 +1023,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
 	}
-	system := agent.DefaultSystem(state.aiSessionSummary(target, references...)) + state.aiNoSessionNote(target, references...)
+	system := agent.DefaultSystem(state.aiSessionSummary(target, references...), ai.settings.instructions) + state.aiNoSessionNote(target, references...)
 	if fresh {
 		state.aiResetConversation()
 		ai.panel.history = false
