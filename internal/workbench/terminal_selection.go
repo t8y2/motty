@@ -427,6 +427,8 @@ type terminalSelectionMatchKey struct {
 }
 
 type terminalSelectionKey struct {
+	unwrapped             bool
+	offset                int
 	text                  terminalSelectionTextKey
 	viewOffset            int
 	geometry              terminalGeometry
@@ -443,6 +445,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		return nil
 	}
 	key := terminalSelectionKey{
+		unwrapped: t.unwrapActive(), offset: t.unwrapped.offset,
 		text: terminalSelectionTextKey{
 			anchor: t.selection.anchor, focus: t.selection.focus, block: t.selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
@@ -458,8 +461,15 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		selection.Text = t.selection.text(t.screen)
 	}
 	cols, rows := t.screen.Size()
-	for row := range rows {
-		if bounds := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); bounds.Width > 0 {
+	if t.unwrapActive() {
+		t.layoutUnwrapped(cols, rows, t.screen.Cursor())
+		rows = len(t.unwrapped.fragments)
+		geometry.area.X, geometry.area.Width = geometry.left, float32(cols)*cellWidth
+	}
+	for i := range rows {
+		f := t.fragment(i)
+		g := t.fragmentGeometry(geometry, f, cellWidth, cellHeight)
+		if bounds := t.selectedRowBounds(g, f.source, cols, cellWidth, cellHeight); bounds.Width > 0 {
 			selection.Bounds = append(selection.Bounds, bounds)
 		}
 	}
@@ -717,6 +727,9 @@ func (state *State) armSelectionScroll(session *Session, event gfx.PointerEvent,
 	geometry := state.terminalWindowLayout(session.ID)
 	_, rows := session.term.screen.Size()
 	bottom := geometry.top + float32(rows)*state.cellHeight
+	if session.term.unwrapActive() && state.cellWidth > 0 {
+		column = min(geometry.cols-1, max(0, int((event.X-geometry.left)/state.cellWidth)))
+	}
 	edge := selectionEdge{column: column, last: selection.edge.last, stepped: selection.edge.stepped}
 	var distance float32
 	switch {
@@ -757,7 +770,7 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		steps = min(int(elapsed/selectionScrollInterval), selectionScrollMaxSteps)
 		next = edge.last + time.Duration(steps)*selectionScrollInterval
 	}
-	if !terminal.screen.Scroll(edge.direction * edge.lines * steps) {
+	if !terminal.scrollLines(edge.direction * edge.lines * steps) {
 		selection.edge = selectionEdge{}
 		return
 	}
@@ -767,7 +780,13 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		row = rows - 1
 	}
 	selection.edge.last, selection.edge.stepped = next, true
-	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column})) {
+	position := term.Position{Row: row, Column: edge.column}
+	if terminal.unwrapActive() && terminal.sync == nil {
+		cols, rows := terminal.screen.Size()
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		position = terminal.unwrapped.position(edge.column, row)
+	}
+	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(position)) {
 		state.publishTerminalPrimary(terminal)
 	}
 }
@@ -910,6 +929,10 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 	}
 	if state.cellHeight > 0 {
 		row = int(math.Floor(float64((y - geometry.top) / state.cellHeight)))
+	}
+	if terminal.unwrapActive() && terminal.sync == nil {
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		return terminal.unwrapped.position(min(cols-1, max(0, column)), min(rows-1, max(0, row)))
 	}
 	return term.Position{
 		Row:    min(max(row, 0), min(geometry.rows, rows)-1),

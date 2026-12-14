@@ -123,6 +123,7 @@ const (
 	iconProcess
 	iconDirectoryTree
 	iconListTree
+	iconWrapText
 	iconFollowFolder
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
@@ -3752,6 +3753,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
+	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,

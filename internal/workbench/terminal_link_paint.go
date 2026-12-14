@@ -10,7 +10,7 @@ func (state *State) paintTerminalLink(canvas *gfx.Canvas, terminal *terminal, ge
 	if !ok {
 		return
 	}
-	line := terminal.screen.ViewLine(row)
+	line := terminal.screen.ViewLine(0) + row
 	from, to, ok := terminalLinkRowSpan(link, line, geometry.cols)
 	if !ok {
 		return

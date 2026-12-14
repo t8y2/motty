@@ -32,6 +32,7 @@ var (
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime    = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuWordWrap      = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 )
 
 // maxMenuActions bounds what the menu offers for the text under the pointer.
@@ -327,6 +328,10 @@ func (state *State) declareTerminalMenu() {
 		logLabel = messages.MenuOutputLogStop
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	rows.add(components.ContextMenuItem{
+		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
+		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
+	})
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
@@ -456,6 +461,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.saveTerminalOutput(session)
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
+	case hitTerminalMenuWordWrap:
+		state.toggleTerminalWordWrap()
 	case hitTerminalMenuGutterNumbers:
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:

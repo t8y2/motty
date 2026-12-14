@@ -36,6 +36,7 @@ const (
 const (
 	terminalPartScrollbar = iota
 	terminalPartGhostHint
+	terminalPartHorizontalScrollbar
 )
 
 // terminalPageRoot names one session's pane container in the window's identity
@@ -134,7 +135,7 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 		return gfx.EventResult{}
 	}
 	if part, ok := event.Target.In(session.term.parts); ok {
-		if part == terminalPartScrollbar {
+		if part == terminalPartScrollbar || part == terminalPartHorizontalScrollbar {
 			// The bar's press belongs to viva's scrollbar gesture, which runs while
 			// the grid is painted; the pointer routing leaves it to that paint.
 			return gfx.EventResult{}

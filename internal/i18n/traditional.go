@@ -3190,6 +3190,8 @@ var traditionalTools = ToolsMessages{
 	MenuSaveOutput:                  "將輸出儲存為文字",
 	MenuGutterNumbers:               "顯示行號",
 	MenuGutterTime:                  "顯示時間",
+	MenuWordWrap:                    "自動換行",
+	WordWrapDescription:             "關閉後，終端長行保持在同一行。拖曳底部捲軸或按住 Shift 滾動滑鼠滾輪即可橫向檢視。",
 	MenuEncoding:                    "終端機編碼",
 	EncodingTipFmt:                  "終端機編碼（%s）",
 	StatusEncodingFmt:               "終端機編碼已切換為 %s",

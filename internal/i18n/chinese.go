@@ -3190,6 +3190,8 @@ var chineseTools = ToolsMessages{
 	MenuSaveOutput:                  "将输出保存为文本",
 	MenuGutterNumbers:               "显示行号",
 	MenuGutterTime:                  "显示时间",
+	MenuWordWrap:                    "自动换行",
+	WordWrapDescription:             "关闭后，终端长行保持在一行。拖动底部滚动条或按住 Shift 滚动鼠标滚轮即可横向查看。",
 	MenuEncoding:                    "终端编码",
 	EncodingTipFmt:                  "终端编码（%s）",
 	StatusEncodingFmt:               "终端编码已切换为 %s",
