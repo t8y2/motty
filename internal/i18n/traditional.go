@@ -408,6 +408,8 @@ var TraditionalMessages = Messages{
 	SettingsTabsWidthUniform:                  "統一",
 	SettingsTabDoubleClick:                    "雙擊分頁",
 	SettingsTabDoubleClickNone:                "不做任何操作",
+	SettingsTabHover:                          "滑鼠懸停切換分頁",
+	SettingsTabHoverOff:                       "關閉",
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "顯示標籤編號",

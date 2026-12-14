@@ -204,6 +204,8 @@ func (state *State) activeWindowTab() (windowTab, bool) {
 
 // activateWindowTab brings a tab of the bar to the front.
 func (state *State) activateWindowTab(tab windowTab) bool {
+	// Another route changed the tab; a hover timer from the old tab is stale.
+	state.tabHover = windowTabHover{}
 	switch tab.kind {
 	case windowTabWorkspace:
 		if !state.activateWorkspace(layoutcore.WorkspaceID(tab.id)) {

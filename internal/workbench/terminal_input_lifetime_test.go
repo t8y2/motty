@@ -2,10 +2,65 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+func TestHoveringTerminalTabsSwitchesKeyboardInput(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		orientation tabOrientation
+	}{
+		{"horizontal", tabsHorizontal},
+		{"vertical", tabsVertical},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, world, _, first := liveSession(t)
+			firstTab := state.deck.ActiveWorkspace()
+			second := liveTab(t, state, world, 1).shell(t)
+			secondTab := state.deck.ActiveWorkspace()
+			state.setTabOrientation(test.orientation)
+			state.tabHoverDelayMS = 200
+			var now time.Duration
+			state.options.Now = func() time.Duration { return now }
+			driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 900})
+
+			hover := func(id gfx.ID) {
+				hit := hitOf(t, driver, id)
+				if err := driver.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				now += 200 * time.Millisecond
+				state.advanceTabHover()
+				if err := driver.Paint(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hover(hitTabList.At(int(firstTab)))
+			if state.deck.ActiveWorkspace() != firstTab {
+				t.Fatal("hovering the first tab did not activate it")
+			}
+			if err := driver.Type("first"); err != nil {
+				t.Fatal(err)
+			}
+			hover(hitTabList.At(int(secondTab)))
+			if state.deck.ActiveWorkspace() != secondTab {
+				t.Fatal("hovering the second tab did not activate it")
+			}
+			if err := driver.Type("second"); err != nil {
+				t.Fatal(err)
+			}
+			if got := first.typed(); got != "first" {
+				t.Errorf("first terminal received %q, want first", got)
+			}
+			if got := second.typed(); got != "second" {
+				t.Errorf("second terminal received %q, want second", got)
+			}
+		})
+	}
+}
 
 func TestTerminalTypingSurvivesClosingAnEarlierTab(t *testing.T) {
 	state, world, _, _ := liveSession(t)

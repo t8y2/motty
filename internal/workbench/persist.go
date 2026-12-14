@@ -57,6 +57,7 @@ type savedState struct {
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
 	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
+	TabHoverDelayMS            int                     `json:"tab_hover_delay_ms,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
@@ -673,6 +674,7 @@ func (state *State) snapshot() savedState {
 		HorizontalTabWidth:         state.horizontalTabWidth,
 		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
+		TabHoverDelayMS:            state.tabHoverDelayMS,
 		TabNumbers:                 state.tabNumbers,
 		NumberDuplicateTabs:        state.numberDuplicateTabs,
 		HiddenNav:                  state.hiddenNav.savedKeys(),
@@ -1297,6 +1299,10 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
 	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
+	if delay := normalizeTabHoverDelay(saved.TabHoverDelayMS); state.tabHoverDelayMS != delay {
+		state.tabHoverDelayMS = delay
+		state.tabHover = windowTabHover{}
+	}
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
 	state.setNavOrder(saved.NavOrder)

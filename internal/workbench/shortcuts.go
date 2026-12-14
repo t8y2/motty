@@ -492,6 +492,9 @@ func shortcutActionFromString(value string) shortcutAction {
 // to app.Config.OnShortcut so ordinary pages can own shortcuts without moving
 // text insertion, dead keys, or IME composition out of the native text path.
 func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	// Keyboard input cancels a pending hover switch before it can take the
+	// keyboard away from the tab the user just chose.
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() || state.modal == modalAppLock && state.appLockBusy() {
 		return state.appLockInputShortcut(event)
 	}
