@@ -453,7 +453,7 @@ func (state *State) refreshCommandPalette() {
 		}
 		if query != "" {
 			if palette.connect {
-				if !matchesSearchWords(entry.search, keywords) {
+				if !matchesConnectWords(entry.search, entry.label, keywords) {
 					continue
 				}
 			} else {

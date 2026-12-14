@@ -2,12 +2,13 @@ package workbench
 
 import (
 	"fmt"
-	"motty/internal/sshconn"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/sshconn"
 )
 
 func TestNewTabButtonAsksWhereToConnectAndMakesNoTabYet(t *testing.T) {
@@ -186,6 +187,58 @@ func TestNewTabPickerMatchesEverySpaceSeparatedKeywordInBothSortModes(t *testing
 			}
 			if got := pickerRowLabels(state); !slices.Equal(got, want) {
 				t.Fatalf("after switching sort, matches = %v", got)
+			}
+		})
+	}
+}
+
+// A Chinese host name is found by its pinyin in both sort modes, by the first
+// letter of each syllable and by the syllables themselves, while a name in
+// Latin letters keeps its own spelling.
+func TestNewTabPickerFindsChineseHostsByPinyin(t *testing.T) {
+	for _, recent := range []bool{false, true} {
+		name := "default"
+		if recent {
+			name = "recent"
+		}
+		t.Run(name, func(t *testing.T) {
+			options := testOptions(t)
+			if err := saveState(options.StatePath, savedState{Hosts: []savedHost{
+				{ID: "beijing", Label: "北京生产服务器", Address: "10.0.0.1", Port: 22},
+				{ID: "shanghai", Label: "上海备份", Address: "10.0.0.2", Port: 22},
+				{ID: "chongqing", Label: "重庆核心", Address: "10.0.0.3", Port: 22},
+				{ID: "latin", Label: "Backup host", Address: "10.0.0.4", Port: 22},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			state := newTestState(t, options)
+			state.Click(hitNewTab)
+			if recent {
+				clickSettingsChoice(t, state, state.messages.NewTabSortRecent)
+			}
+			for _, test := range [...]struct {
+				query string
+				want  []string
+			}{
+				{"bj", []string{"北京生产服务器"}},
+				{"beijing", []string{"北京生产服务器"}},
+				{"BJSC", []string{"北京生产服务器"}},
+				{"bj sc", []string{"北京生产服务器"}},
+				{"shengchan", []string{"北京生产服务器"}},
+				{"sh", []string{"北京生产服务器", "上海备份"}},
+				{"shanghai", []string{"上海备份"}},
+				{"cq", []string{"重庆核心"}},
+				{"zq", []string{"重庆核心"}},
+				{"backup", []string{"Backup host"}},
+				{"bk", nil},
+				{"xy", nil},
+			} {
+				state.commandPalette.search = text.Editor{}
+				state.commandPalette.search.Insert(test.query)
+				state.refreshCommandPalette()
+				if got := pickerRowLabels(state); !slices.Equal(got, test.want) {
+					t.Fatalf("%s picker %q = %v, want %v", name, test.query, got, test.want)
+				}
 			}
 		})
 	}
