@@ -15,14 +15,14 @@ func (kind hostConnectionType) matches(host Host) bool {
 		(host.Protocol != protocolSSH || kind.terminal() == host.Terminal)
 }
 
-func (state *State) hostTypeSelect(c ui.C, value *hostConnectionType) ui.Box {
-	return ui.Select(c, value, hostTypeFilters, state.hostConnectionChoiceLabel).
+func (state *State) hostTypeSelect(value *hostConnectionType) ui.Box {
+	return ui.Select(value, hostTypeFilters, state.hostConnectionChoiceLabel).
 		Label(state.messages.SessionLogs.FilterProtocol).Small()
 }
 
-func (state *State) declareHostsTypeFilter(c ui.C) {
-	if state.hostTypeSelect(c, &state.hostSearchType).Size(hostTypeSelectWidth, toolbarHeight).
+func (state *State) declareHostsTypeFilter() {
+	if state.hostTypeSelect(&state.hostSearchType).Size(hostTypeSelectWidth, toolbarHeight).
 		Shrink(0).MarginSides(0, 10, 0, 0).Disabled(state.hostSort.enabled).Changed() {
-		c.After(state.syncVisible)
+		ui.After(state.syncVisible)
 	}
 }

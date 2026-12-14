@@ -178,11 +178,12 @@ func TestPasswordPromptOfferFlipsAtTheBottom(t *testing.T) {
 
 func TestSudoAndNestedSSHPasswordOfferNative(t *testing.T) {
 	for _, scenario := range []struct {
-		name, output string
+		name, output, detail, secret string
 	}{
-		{"sudo", "$ sudo ls\r\n[sudo] password for deploy: "},
-		{"ssh", "$ ssh deploy@server-b\r\ndeploy@server-b's password: "},
-		{"scp", "$ scp file deploy@server-b:/tmp/\r\ndeploy@server-b's password: "},
+		{"sudo", "$ sudo ls\r\n[sudo] password for deploy: ", "deploy", "deploy-secret"},
+		{"ssh", "$ ssh deploy@server-b\r\ndeploy@server-b's password: ", "deploy", "deploy-secret"},
+		{"scp", "$ scp file deploy@server-b:/tmp/\r\ndeploy@server-b's password: ", "deploy", "deploy-secret"},
+		{"ssh-paren", "$ ssh root@server-b\r\n(root@server-b) Password: ", "root", "root-secret"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			w, invalidator := headlessAutofillWorld(t)
@@ -205,7 +206,7 @@ func TestSudoAndNestedSSHPasswordOfferNative(t *testing.T) {
 				t.Fatalf("pick %+v, typed %q", state.autofillRules.pick, w.shell.typed())
 			}
 			row, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAutofillPickItem.At(0))
-			if !ok || row.Description != "deploy" {
+			if !ok || row.Description != scenario.detail {
 				t.Fatalf("identity row missing its username: %+v, %v", row, ok)
 			}
 			if dir := os.Getenv("MOTTY_PASSWORD_PROMPT_SCREENSHOTS"); dir != "" {
@@ -219,7 +220,7 @@ func TestSudoAndNestedSSHPasswordOfferNative(t *testing.T) {
 			if err := view.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
 				t.Fatal(err)
 			}
-			if got := w.shell.typed(); got != "deploy-secret\r" {
+			if got := w.shell.typed(); got != scenario.secret+"\r" {
 				t.Fatalf("click typed %q", got)
 			}
 		})

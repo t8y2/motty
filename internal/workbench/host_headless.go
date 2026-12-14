@@ -223,10 +223,12 @@ func createSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 		if !protocolUsesCredential(protocol) {
 			return hostEditFailure("validation_error", "protocol %s does not sign in with a saved credential", protocol)
 		}
-		if _, ok := catalogCredentialByID(state.Credentials, credentialID); !ok {
+		entry, ok := catalogCredentialByID(state.Credentials, credentialID)
+		if !ok {
 			return hostEditFailure("not_found", "no saved credential has id %s", credentialID)
 		}
 		host.Credential = credentialID
+		applyCredentialAuth(&host.savedTransport, entry)
 	}
 	if profileID := strings.TrimSpace(derefString(a.ProxyProfileID)); profileID != "" {
 		if !catalogProxyProfileExists(state.ProxyProfiles, profileID) {
@@ -306,11 +308,15 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			if !protocolUsesCredential(protocolDisplayName(host.Protocol)) {
 				return hostEditFailure("validation_error", "this host's protocol does not sign in with a saved credential")
 			}
-			if _, ok := catalogCredentialByID(state.Credentials, credentialID); !ok {
+			entry, ok := catalogCredentialByID(state.Credentials, credentialID)
+			if !ok {
 				return hostEditFailure("not_found", "no saved credential has id %s", credentialID)
 			}
+			host.Credential = credentialID
+			applyCredentialAuth(&host.savedTransport, entry)
+		} else {
+			host.Credential = credentialID
 		}
-		host.Credential = credentialID
 	}
 	if a.ProxyProfileID != nil {
 		profileID := strings.TrimSpace(*a.ProxyProfileID)
@@ -561,6 +567,17 @@ func catalogCredentialByID(credentials []savedCredential, id string) (savedCrede
 	return savedCredential{}, false
 }
 
+// applyCredentialAuth makes a saved host sign in the way its identity does: a
+// key identity pins the key and switches the host to key authentication, so the
+// headless binding carries the login name and key the identity shares.
+func applyCredentialAuth(transport *savedTransport, entry savedCredential) {
+	if !strings.EqualFold(strings.TrimSpace(entry.Auth), "key") || strings.TrimSpace(entry.Key) == "" {
+		return
+	}
+	transport.Authentication = "key"
+	transport.Identity = strings.TrimSpace(entry.Key)
+}
+
 func catalogProxyProfileExists(profiles []savedProxyProfile, id string) bool {
 	for _, profile := range profiles {
 		if profile.ID == id {
@@ -629,9 +646,10 @@ func endpointIdentity(host savedHost) string {
 	return fmt.Sprintf("%s\x00%s\x00%d", protocolDisplayName(host.Protocol), strings.ToLower(strings.TrimSpace(host.Address)), effectiveSavedPort(host))
 }
 
-// rejectDuplicateHost refuses a create, or an update, that would repeat another
-// host's name in its group or its destination. skip is the index of the host
-// being updated, or -1 for a create.
+// rejectDuplicateHost refuses a create or update that repeats another host's
+// name in its group or a non-SSH destination. SSH profiles may share a
+// destination, for example when logging into a bastion with separate accounts.
+// skip is the index of the host being updated, or -1 for a create.
 func rejectDuplicateHost(hosts []savedHost, candidate savedHost, skip int) *hostEditOutcome {
 	for index, host := range hosts {
 		if index == skip {
@@ -641,7 +659,7 @@ func rejectDuplicateHost(hosts []savedHost, candidate savedHost, skip int) *host
 			outcome := hostEditFailure("conflict", "a host named %q already exists in group %q (id %s)", candidate.Label, normalizeHostGroupPath(candidate.Group), host.ID)
 			return &outcome
 		}
-		if endpointIdentity(host) == endpointIdentity(candidate) {
+		if !hostIsSSH(candidate) && endpointIdentity(host) == endpointIdentity(candidate) {
 			outcome := hostEditFailure("conflict", "a host at %s port %d already exists (id %s)", candidate.Address, effectiveSavedPort(candidate), host.ID)
 			return &outcome
 		}

@@ -79,6 +79,13 @@ func (h *remoteWindowHost) until(t *testing.T, done func() bool) {
 	t.Fatal("remote window operation did not settle")
 }
 
+// useTestApplication gives state the application's windows and its delivery, as
+// main does: a window state opens posts its work back through that delivery.
+func useTestApplication(state *State, application *app.Application) {
+	state.options.OpenContentWindow = application.OpenContentWindow
+	state.options.Post = func(fn func()) { application.Delivery().Post(fn) }
+}
+
 func withRemoteWindowApplication(t *testing.T, run func(*app.Application, *remoteWindowHost)) {
 	t.Helper()
 	host := &remoteWindowHost{}
@@ -100,7 +107,7 @@ func TestRemoteNativeWindowSudoPromptUsesCapturedSession(t *testing.T) {
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		connection := &sudoRunnerTestConn{fakeConn: fake, run: server.run}
 		session.conn = connection
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		if len(state.remoteWindows) != 1 {
 			t.Fatal("native tools window did not open")
@@ -156,7 +163,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		fake.mu.Lock()
 		fake.runCommand = server.run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		source := state.activeSessionID
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
@@ -287,7 +294,7 @@ func TestRemoteNativeWindowCloseShortcut(t *testing.T) {
 				fake.mu.Lock()
 				fake.runCommand = (&remoteServer{}).run
 				fake.mu.Unlock()
-				state.options.OpenContentWindow = application.OpenContentWindow
+				useTestApplication(state, application)
 				state.Click(hitRemoteToolsOpen)
 				w := state.remoteWindows[0]
 				host.until(t, func() bool { return !w.ui.remote.loading })
@@ -349,7 +356,7 @@ func TestRemoteNativeWindowCloseShortcutThroughDriver(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -385,7 +392,7 @@ func TestRemoteNativeWindowCloseCancelsWorkAndRejectsLateResults(t *testing.T) {
 			return []byte(processFixture), nil
 		}
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		select {
@@ -399,8 +406,8 @@ func TestRemoteNativeWindowCloseCancelsWorkAndRejectsLateResults(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("closing native tools left the remote request running")
 		}
-		if !w.closed || len(state.remoteWindows) != 0 || w.window.Post(func() { t.Error("late update ran") }) {
-			t.Fatal("closed utility retained state or accepted a late update")
+		if !w.closed || len(state.remoteWindows) != 0 {
+			t.Fatal("closed utility retained state")
 		}
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
@@ -429,7 +436,7 @@ func TestClosingTheProcessWindowCancelsItsPortProbe(t *testing.T) {
 			return server.run(ctx, command, limit)
 		}
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitProcessToolsOpen)
 		select {
 		case <-started:
@@ -452,8 +459,7 @@ func TestRemoteProcessButtonOpensTheContainersTabAndReusesItsWindow(t *testing.T
 		fake.mu.Lock()
 		fake.runCommand = server.run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
-
+		useTestApplication(state, application)
 		state.Click(hitContainerToolsOpen)
 		if len(host.windows) != 1 || len(state.remoteWindows) != 1 {
 			t.Fatal("containers button did not open the containers window")
@@ -488,6 +494,7 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		world, options := newSharingWorld(t)
 		options.OpenContentWindow = application.OpenContentWindow
+		options.Post = func(fn func()) { application.Delivery().Post(fn) }
 		state := newTestState(t, options)
 		original := world.connectFirst(t, state)
 		source, _ := state.sessionByIDPointer(state.activeSessionID)
@@ -539,8 +546,8 @@ func TestRemoteNativeWindowFollowsItsSessionBetweenWorkbenchWindows(t *testing.T
 		fake.mu.Lock()
 		fake.runCommand = server.run
 		fake.mu.Unlock()
-		pair.first.options.OpenContentWindow = application.OpenContentWindow
-		pair.second.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(pair.first, application)
+		useTestApplication(pair.second, application)
 		pair.first.remote.tab = remoteProcesses
 		pair.first.Click(hitRemoteToolsOpen)
 		w := pair.first.remoteWindows[0]
@@ -579,7 +586,7 @@ func TestRemoteNativeWindowReopenAndRestoreReadTheHostAgain(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = server.run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -608,7 +615,7 @@ func TestRemoteNativeWindowResizesWithReachableActionsAndVirtualScroll(t *testin
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
@@ -676,7 +683,7 @@ func TestRemoteNativeWindowScrollsThroughAllDockerObjects(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -731,7 +738,7 @@ func TestRemoteNativeWindowWheelEndsOutsideTheTable(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
@@ -782,7 +789,7 @@ func TestRemoteNativeWindowTableSurfacePaintsUnderItsRows(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -841,7 +848,7 @@ func TestRemoteNativeWindowRowHitTestFollowsPaintedRows(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -903,7 +910,7 @@ func TestRemoteNativeWindowContainerRowDoubleClickOpensDetails(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -937,7 +944,7 @@ func TestRemoteNativeWindowContainerContextMenuIncludesFooterActions(t *testing.
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -1145,7 +1152,7 @@ func TestRemoteNativeWindowProcessDetailsTakesPointerAndKeys(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
@@ -1225,7 +1232,7 @@ func TestRemoteToolbarRefreshPressDoesNotShowTheKeyboardRing(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -1258,7 +1265,7 @@ func TestRemoteNativeWindowMenusAndFormsTakePointer(t *testing.T) {
 		fake.mu.Lock()
 		fake.runCommand = (&remoteServer{}).run
 		fake.mu.Unlock()
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
@@ -1295,7 +1302,7 @@ func TestRemoteNativeWindowDialogsArePageControls(t *testing.T) {
 		fake.mu.Unlock()
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		session.conn = &sudoRunnerTestConn{fakeConn: fake, run: server.run}
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]

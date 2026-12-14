@@ -251,8 +251,8 @@ func (s *State) paintDashboardDeviceView(c *gfx.Canvas, p *monitoring.Panel, h H
 		return
 	}
 	if r.page == 1 {
-		positions := []float32{b.X + 12, b.X + b.Width*.36, b.X + b.Width*.52, b.X + b.Width*.68, b.X + b.Width*.84, b.X + b.Width - 10}
-		for i, label := range []string{m.Mount, m.Used, m.Total, m.Available, s.messages.Dashboard.Disk} {
+		positions := []float32{b.X + 12, b.X + b.Width*.30, b.X + b.Width*.40, b.X + b.Width*.50, b.X + b.Width*.60, b.X + b.Width*.72, b.X + b.Width*.84, b.X + b.Width - 10}
+		for i, label := range []string{m.Mount, m.Used, m.Total, m.Available, m.Read, m.Write, s.messages.Dashboard.Disk} {
 			monitorLabel(c, label, gfx.Rect{X: positions[i], Y: y, Width: positions[i+1] - positions[i] - 8, Height: 28}, 12, pal.muted, gfx.WeightMedium)
 		}
 		y += 30
@@ -265,7 +265,11 @@ func (s *State) paintDashboardDeviceView(c *gfx.Canvas, p *monitoring.Panel, h H
 			if disk.Virtual {
 				color = pal.muted
 			}
-			for i, value := range []string{disk.Path, monitorBytes(disk.Used), monitorBytes(disk.Total), monitorBytes(disk.Available), fmt.Sprintf("%.0f%%", disk.Percent)} {
+			read, write := "—", "—"
+			if disk.HasIO {
+				read, write = dashboardRate(disk.ReadBytesPerSecond), dashboardRate(disk.WriteBytesPerSecond)
+			}
+			for i, value := range []string{disk.Path, monitorBytes(disk.Used), monitorBytes(disk.Total), monitorBytes(disk.Available), read, write, fmt.Sprintf("%.0f%%", disk.Percent)} {
 				monitorLabel(c, value, gfx.Rect{X: positions[i], Y: y, Width: positions[i+1] - positions[i] - 10, Height: 32}, 13, color, gfx.WeightRegular)
 			}
 			y += 38

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/store"
@@ -326,5 +327,135 @@ func TestClosingCLILoginDialogDoesNotPaintReleasedTerminal(t *testing.T) {
 	clickPaintedHit(t, driver, hitAISetFormClose)
 	if s.ai.login != nil {
 		t.Fatal("closing the dialog did not stop the login")
+	}
+}
+
+func TestCLILoginModifyOtherKeysEnablesRawKeysAndEmitsSequences(t *testing.T) {
+	w := newSettingsWorld(t, newLister("default"))
+	s := w.state
+	s.terminalOption = terminalOptionMeta
+	var invalidator app.Invalidator
+	s.options.Invalidate = invalidator.Invalidate
+
+	path, _ := os.Executable()
+	db, _ := s.aiStore()
+	if err := db.SaveProvider(store.Provider{ID: "auth", Name: "Auth", Kind: "codex-cli", CLIPath: path, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.reloadAI()
+	shell := &fakeShell{done: make(chan struct{})}
+	s.options.CLIAuthStart = func(localshell.Config) (Shell, error) { return shell, nil }
+	s.Click(hitSettings)
+	s.selectSettingsCategory(settingsAssistant)
+	s.aiStartCLILogin("auth", false)
+	waitForCLILoginStart(t, s)
+	t.Cleanup(s.aiStopCLILogin)
+
+	var field app.TextInput
+	config := app.Config{
+		Title: "Motty CLI login MOK", Width: 1280, Height: 900, Tree: Tree(),
+		Invalidator: &invalidator, OnWake: s.Wake, Paint: s.Paint,
+		OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut,
+		OnScroll: s.Scroll, OnResize: s.Resize,
+		TextInput: func(c app.TextInputContext) *app.TextInput {
+			if input := s.TerminalInput(c); input != nil {
+				return input
+			}
+			if editor := s.EditorFor(c.ID); editor != nil {
+				field = app.TextInput{Editor: editor}
+				return &field
+			}
+			return nil
+		},
+	}
+	view, err := headless.Open(s.WindowConfig(config), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	driver := view.Driver()
+	clickPaintedHit(t, driver, hitAICLILoginTerminal)
+
+	pressChord := func(modifiers []gfx.Key, target gfx.Key, ch string) {
+		t.Helper()
+		for _, mod := range modifiers {
+			if err := driver.KeyDown(mod, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := driver.KeyDown(target, ch); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.KeyUp(target, ch); err != nil {
+			t.Fatal(err)
+		}
+		for i := len(modifiers) - 1; i >= 0; i-- {
+			if err := driver.KeyUp(modifiers[i], ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Before negotiation: legacy mode, no raw-key request, Shift+Enter stays CR.
+	if input := s.TerminalInput(app.TextInputContext{ID: hitAICLILoginTerminal, Terminal: true}); input == nil || input.KeyReleases {
+		t.Fatalf("legacy login terminal input unexpectedly requested raw keys: %+v", input)
+	}
+	if driver.HoldsKeys() {
+		t.Fatal("driver unexpectedly holds raw keys before login modifyOtherKeys negotiation")
+	}
+	shell.input = nil
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	if got := string(shell.input); got != "\r" {
+		t.Fatalf("legacy login Shift+Enter = %q, want %q", got, "\r")
+	}
+
+	// Negotiate modifyOtherKeys level 2 and verify query reply, KeyReleases, and emitted sequences.
+	shell.input = nil
+	shell.say("\x1b[>4;2m\x1b[?4m")
+	s.Wake()
+	if got := string(shell.input); got != "\x1b[>4;2m" {
+		t.Fatalf("login modifyOtherKeys query reply = %q, want %q", got, "\x1b[>4;2m")
+	}
+	invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if input := s.TerminalInput(app.TextInputContext{ID: hitAICLILoginTerminal, Terminal: true}); input == nil || !input.KeyReleases {
+		t.Fatalf("login modifyOtherKeys=2 did not request raw keys: %+v", input)
+	}
+	if !driver.HoldsKeys() {
+		t.Fatal("driver did not enable raw key delivery for login modifyOtherKeys=2")
+	}
+
+	shell.input = nil
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeySpace, "")    // Linux named-key path
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyUnknown, " ") // Windows/macOS text-key path
+	pressChord([]gfx.Key{gfx.KeyControlLeft, gfx.KeyShiftLeft}, gfx.KeyUnknown, "u")
+	pressChord([]gfx.Key{gfx.KeyAltLeft}, gfx.KeyUnknown, "x")
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyUnknown, "a")
+	pressChord(nil, gfx.KeyUnknown, "a")
+	want := "\x1b[27;2;13~" + "\x1b[27;2;32~" + "\x1b[27;2;32~" + "\x1b[27;6;85~" + "\x1b[27;3;120~" + "A" + "a"
+	if got := string(shell.input); got != want {
+		t.Fatalf("login modifyOtherKeys=2 input = %q, want %q", got, want)
+	}
+
+	// Disable modifyOtherKeys via CSI > 4 n and verify raw-key delivery turns back off.
+	shell.say("\x1b[>4n")
+	s.Wake()
+	invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if input := s.TerminalInput(app.TextInputContext{ID: hitAICLILoginTerminal, Terminal: true}); input == nil || input.KeyReleases {
+		t.Fatalf("login reset modifyOtherKeys still requests raw keys: %+v", input)
+	}
+	if driver.HoldsKeys() {
+		t.Fatal("driver still holds raw keys after login modifyOtherKeys reset")
+	}
+	shell.input = nil
+	pressChord([]gfx.Key{gfx.KeyShiftLeft}, gfx.KeyEnter, "")
+	if got := string(shell.input); got != "\r" {
+		t.Fatalf("login post-reset Shift+Enter = %q, want %q", got, "\r")
 	}
 }

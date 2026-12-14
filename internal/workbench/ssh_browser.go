@@ -27,10 +27,10 @@ var sshBrowserIcons = []gfx.Icon{icons.Globe, icons.BrowserChrome, icons.Browser
 func (state *State) paintSSHBrowserSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription, 0, func() {
-		selector := ui.Select(page.c, &state.sshBrowser, sshBrowserChoices, state.settingsSSHBrowserLabel).
+		selector := ui.Select(&state.sshBrowser, sshBrowserChoices, state.settingsSSHBrowserLabel).
 			Label(m.SettingsSSHBrowser).Icons(sshBrowserIcons)
 		if selector.Changed() {
-			page.c.After(state.save)
+			ui.After(state.save)
 		}
 	})
 }

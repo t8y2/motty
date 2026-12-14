@@ -117,6 +117,10 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 		session := &Session{host: host}
 		want, wantValid := state.sshConfigFor(session, host)
 		want.Notify = nil
+		// The window wires the detailed SSH trace to its own log; the headless
+		// catalog has no window and therefore no such hook.
+		want.DebugLog = nil
+		want.DebugEnabled = nil
 		// The window prepares the hardware-key agent its connections sign
 		// through; the headless catalog has no window to prepare one.
 		want.SecurityKeyAgent = nil

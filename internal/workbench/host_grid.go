@@ -255,41 +255,17 @@ func (state *State) clickHostView(id gfx.ID) bool {
 	return true
 }
 
-// hostGridColumns is how many cards fit across width.
+// hostGridColumns is how many cards fit across width. The count depends on the
+// width alone, never on which groups are open: folding a group must not change
+// the width of the cards in another group.
 func hostGridColumns(width float32) int {
 	return max(int((width+hostCardGap)/(hostCardMinWidth+hostCardGap)), 1)
-}
-
-// hostGridWidestRun is the number of hosts in the widest contiguous same-group
-// run between group boundaries: the columns a row can actually fill. A grid
-// never needs more columns than that, or widening the window past the point
-// where an empty column would fit would shrink every card although no card was
-// added.
-func (state *State) hostGridWidestRun() int {
-	widest, run, runGroup := 1, 0, -1
-	for _, entry := range state.hostTreeRows {
-		if entry.Kind == hostTreeGroup {
-			widest, run, runGroup = max(widest, run), 0, -1
-			continue
-		}
-		if entry.GroupIndex != runGroup {
-			widest, run, runGroup = max(widest, run), 0, entry.GroupIndex
-		}
-		run++
-	}
-	return max(widest, run)
-}
-
-// hostGridColumnCount is how many columns the grid shows at width: every column
-// that fits, but never more than the hosts to fill a row.
-func (state *State) hostGridColumnCount(width float32) int {
-	return min(hostGridColumns(width), state.hostGridWidestRun())
 }
 
 // hostGridMeasure returns the total card layout height at width when
 // targetHostID == 0, or the vertical offset of targetHostID when non-zero.
 func (state *State) hostGridMeasure(width float32, targetHostID uint32) (float32, bool) {
-	columns := state.hostGridColumnCount(width)
+	columns := hostGridColumns(width)
 	var height float32
 	run, lastHeaderGroup, runGroup := 0, -1, -1
 	flush := func() {
@@ -336,7 +312,7 @@ func (state *State) hostGridHeight(width float32) float32 {
 // Tree declares only its visible rows. The cards and group headers keep their
 // application identities, so the central click dispatch still owns them, while
 // the control places their parts in the page and routes their drag.
-func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
+func (state *State) declareHostGrid(bounds gfx.Rect) {
 	content := state.hostListHeight(bounds.Width)
 	_, geometry := hostListScrollArea(nil, state.Theme(), bounds, content, state.hostsScroll, state.hostListBarRevealed())
 	if geometry.MaxOffsetY > 0 {
@@ -345,7 +321,7 @@ func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
 		content = state.hostListHeight(geometry.Viewport.Width)
 		_, geometry = hostListScrollArea(nil, state.Theme(), bounds, content, state.hostsScroll, state.hostListBarRevealed())
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	if state.hostRevealID != 0 {
 		state.hostsScroll = state.sessionLogHostOffset(state.hostRevealID, geometry.Viewport.Width)
 		focus := hitHostList.At(int(state.hostRevealID))
@@ -369,7 +345,7 @@ func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
 	if state.hostGridHandlers.Pointer == nil {
 		state.hostGridHandlers.Pointer = state.hostGridPointer
 	}
-	ui.Control(c, state.messages.NavHosts, &state.hostGridHandlers).
+	ui.Control(state.messages.NavHosts, &state.hostGridHandlers).
 		Absolute().Left(viewport.X).Top(viewport.Y).Width(viewport.Width).Height(viewport.Height).Clip().
 		Draw(paint.draw)
 }
@@ -392,7 +368,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 		return
 	}
 	drag := state.ensureHostGridDrag()
-	columns := state.hostGridColumnCount(viewport.Width)
+	columns := hostGridColumns(viewport.Width)
 	cardWidth := (viewport.Width - float32(columns-1)*hostCardGap) / float32(columns)
 	state.beginHostSortPaint(canvas, viewport)
 	y := viewport.Y - state.hostsScroll

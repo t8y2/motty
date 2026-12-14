@@ -8,23 +8,23 @@ import (
 
 // declareNoteOverlays declares the menus, popovers and question of one notes
 // view: they are page overlays, over the section and over the note window.
-func (s *State) declareNoteOverlays(c ui.C, n *notesUI) {
+func (s *State) declareNoteOverlays(n *notesUI) {
 	v := &n.view
 	if v.menu != "" {
-		s.declareNoteMenu(c, n)
+		s.declareNoteMenu(n)
 	}
 	if v.popup == "tags" {
-		s.declareNoteTagPopup(c, n)
+		s.declareNoteTagPopup(n)
 	} else if v.popup == "hosts" {
-		s.declareNoteHostPopup(c, n)
+		s.declareNoteHostPopup(n)
 	}
 	if n.confirm != "" {
-		s.declareNoteConfirm(c, n)
+		s.declareNoteConfirm(n)
 	}
 }
 
 // declareNoteMenu declares the open tree or note menu under its trigger.
-func (s *State) declareNoteMenu(c ui.C, n *notesUI) {
+func (s *State) declareNoteMenu(n *notesUI) {
 	v := &n.view
 	var rows menuRows
 	add := func(id gfx.ID, label string) { rows.add(components.ContextMenuItem{ID: id, Label: label}) }
@@ -71,9 +71,9 @@ func (s *State) declareNoteMenu(c ui.C, n *notesUI) {
 		return
 	}
 	open := true
-	ui.Menu(c, anchor, &open, func(menu *ui.MenuItems) {
+	ui.Menu(anchor, &open, func(menu *ui.MenuItems) {
 		menu.WidthRange(210, 210)
-		rows.declare(c, menu, func(id gfx.ID) { s.click(id, true) })
+		rows.declare(menu, func(id gfx.ID) { s.click(id, true) })
 	})
 	if !open {
 		v.menu = ""
@@ -81,7 +81,7 @@ func (s *State) declareNoteMenu(c ui.C, n *notesUI) {
 }
 
 // declareNoteConfirm declares the question before a note or folder is deleted.
-func (s *State) declareNoteConfirm(c ui.C, n *notesUI) {
+func (s *State) declareNoteConfirm(n *notesUI) {
 	description := s.noteText("Delete this note?", "确认删除这篇笔记？")
 	if n.confirm == "folder" {
 		description = s.noteText("Contents move to the parent folder unless you choose Delete all contents.", "默认将内容移至上一级；也可选择删除全部内容。")
@@ -91,18 +91,17 @@ func (s *State) declareNoteConfirm(c ui.C, n *notesUI) {
 	}
 	open := true
 	_ = open
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: s.noteText("Confirm deletion", "确认删除"), Description: description, Width: 440, Layer: dialogLayer,
 		Scope: hitNoteConfirm, DismissID: hitNoteCancel, CloseID: hitNoteCancel, InitialFocusID: hitNoteCancel,
 	})
 	dialog.Footer(func() {
-		s.dialogActionFooter(c,
-			components.ButtonAction{ID: hitNoteCancel, Label: s.noteText("Cancel", "取消"), Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitNoteConfirm, Label: s.noteText("Confirm", "确认"), Variant: components.ButtonDestructive},
+		s.dialogActionFooter(components.ButtonAction{ID: hitNoteCancel, Label: s.noteText("Cancel", "取消"), Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitNoteConfirm, Label: s.noteText("Confirm", "确认"), Variant: components.ButtonDanger},
 		)
 		if n.confirm == "folder" {
 			label := s.noteText("Delete all contents", "删除全部内容")
-			dialogButton(c, label, components.ButtonDestructive, false).Hit(hitNoteDeleteAll, label)
+			dialogButton(label, components.ButtonDanger, false).Hit(hitNoteDeleteAll, label)
 		}
 	})
 }

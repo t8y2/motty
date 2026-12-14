@@ -12,7 +12,7 @@ import (
 )
 
 // aiPreset is a provider the add dialog can fill in: its name, which API it
-// speaks and its address. The last one is the custom entry, which fills in
+// speaks and its address. The last entry is the custom one, which fills in
 // nothing.
 type aiPreset struct {
 	label string
@@ -22,6 +22,17 @@ type aiPreset struct {
 	// urlZH is the address for the Chinese interface when the vendor runs a
 	// separate endpoint for mainland China.
 	urlZH string
+	// labelEN and labelTW are the name in the other interface languages, when it
+	// is not the same as label.
+	labelEN, labelTW string
+	// badge is what a sponsored entry offers, in each interface language. A
+	// badge makes the entry a sponsor: the picker lists sponsors in a column of
+	// their own, beside the providers Motty supports itself, and the key row of
+	// a form filled from the sponsor ends with the button that opens apiKeyURL,
+	// where its readers get a key. Keep sponsors above the custom entry, which
+	// stays last.
+	badge, badgeEN, badgeTW string
+	apiKeyURL               string
 }
 
 var aiPresets = [...]aiPreset{
@@ -36,33 +47,37 @@ var aiPresets = [...]aiPreset{
 	{label: "Ollama", icon: icons.AiOllama, kind: store.KindOpenAI, url: "http://localhost:11434/v1"},
 	{label: "Claude Code CLI", icon: icons.AiClaude, kind: store.KindClaudeCLI},
 	{label: "Codex CLI", icon: icons.AiOpenai, kind: store.KindCodexCLI},
-	{label: "OpenCode CLI", icon: icons.Terminal, kind: store.KindOpenCodeCLI},
+	{label: "OpenCode CLI", icon: icons.AiOpencode, kind: store.KindOpenCodeCLI},
 	{label: "Pi CLI", icon: icons.Bot, kind: store.KindPiCLI},
-	{label: "Qoder CLI", icon: icons.Terminal, kind: store.KindQoderCLI},
+	{label: "Qoder CLI", icon: icons.AiQoder, kind: store.KindQoderCLI},
+	{label: "Cursor CLI", icon: icons.AiCursor, kind: store.KindCursorCLI},
+	{label: "无限星河AI（Infistar）", icon: icons.AiInfistar, kind: store.KindOpenAI, url: "https://infistar.cc/v1",
+		badge: "低至 0.1 折", badgeEN: "Up to 99% off", badgeTW: "低至 0.1 折",
+		apiKeyURL: "https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"},
 	{icon: icons.Plug, kind: store.KindOpenAI}, // custom
 }
 
 const aiPresetCustom = len(aiPresets) - 1
 
-// aiPresetChoices numbers aiPresets for the form's Select, whose value is the
-// preset's index.
-var aiPresetChoices = func() []int {
-	choices := make([]int, len(aiPresets))
-	for index := range choices {
-		choices[index] = index
-	}
-	return choices
-}()
+// aiSupportedPresets and aiSponsorPresets are the picker's two columns, held as
+// indexes into aiPresets in the table's order: the providers Motty supports
+// itself, the custom entry at their bottom, and the sponsors, which are the
+// entries that carry a badge.
+var (
+	aiSupportedPresets, aiSponsorPresets = aiPresetColumns()
+)
 
-// aiPresetIcons is what the preset Select paints for each choice, indexed like
-// aiPresetChoices.
-var aiPresetIcons = func() []gfx.Icon {
-	icons := make([]gfx.Icon, len(aiPresetChoices))
-	for index, choice := range aiPresetChoices {
-		icons[index] = aiPresetIcon(choice)
+// aiPresetColumns divides aiPresets into the picker's two columns.
+func aiPresetColumns() (supported, sponsors []int) {
+	for index, preset := range aiPresets {
+		if preset.badge != "" {
+			sponsors = append(sponsors, index)
+			continue
+		}
+		supported = append(supported, index)
 	}
-	return icons
-}()
+	return supported, sponsors
+}
 
 func (preset aiPreset) address(language i18n.Language) string {
 	if language == i18n.Chinese && preset.urlZH != "" {
@@ -71,12 +86,51 @@ func (preset aiPreset) address(language i18n.Language) string {
 	return preset.url
 }
 
+// badgeText is what a sponsor offers, in the interface language. A provider that
+// is not a sponsor has none.
+func (preset aiPreset) badgeText(language i18n.Language) string {
+	switch language {
+	case i18n.Chinese:
+		return preset.badge
+	case i18n.TraditionalChinese:
+		return preset.badgeTW
+	}
+	return preset.badgeEN
+}
+
 // aiPresetLabel is what the preset is called in the list.
 func (state *State) aiPresetLabel(index int) string {
 	if index == aiPresetCustom {
 		return state.messages.AISettings.FormPresetCustom
 	}
-	return aiPresets[index].label
+	return aiPresets[index].labelIn(state.language)
+}
+
+// labelIn is the preset's name in the interface language: its own, or the name
+// it is given for that language.
+func (preset aiPreset) labelIn(language i18n.Language) string {
+	switch language {
+	case i18n.English:
+		if preset.labelEN != "" {
+			return preset.labelEN
+		}
+	case i18n.TraditionalChinese:
+		if preset.labelTW != "" {
+			return preset.labelTW
+		}
+	}
+	return preset.label
+}
+
+// aiSponsorPreset is the sponsor whose address the form is filled with, if any:
+// its key row then offers where the sponsor's readers get a key.
+func (state *State) aiSponsorPreset() (aiPreset, bool) {
+	cfg := &state.ai.cfg
+	index := aiPresetOf(store.Provider{Kind: cfg.kind, BaseURL: cfg.baseURL.String()})
+	if index == aiPresetCustom || aiPresets[index].apiKeyURL == "" {
+		return aiPreset{}, false
+	}
+	return aiPresets[index], true
 }
 
 // aiChoosePreset fills the form from a preset, the form's preset being the one

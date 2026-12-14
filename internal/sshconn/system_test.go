@@ -110,6 +110,7 @@ func TestStandardImplementation(t *testing.T) {
 		"SSH-2.0-Tailscale":                      true,
 		"SSH-2.0-OrbStack":                       true,
 		"SSH-2.0-BHostSSH_7.0":                   false,
+		"SSH-2.0-OsmSSH":                         false,
 		"SSH-2.0-SSHD_0.7.6":                     false,
 		"SSH-2.0-Erlang":                         false,
 		"SSH-2.0-Cisco-1.25":                     false,
@@ -117,6 +118,25 @@ func TestStandardImplementation(t *testing.T) {
 	} {
 		if got := standardImplementation(banner); got != want {
 			t.Errorf("standardImplementation(%q) = %v, want %v", banner, got, want)
+		}
+	}
+}
+
+func TestPtyShellImplementation(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": true,
+		"SSH-2.0-OsmSSH":                         true,
+		"SSH-2.0-OsmSSH_1.2":                     true,
+		"SSH-2.0-Go":                             false,
+		"SSH-2.0-JumpServer":                     false,
+		"SSH-2.0-BHostSSH_7.0":                   false,
+		"SSH-2.0-Cisco-1.25":                     false,
+		"SSH-2.0-Erlang":                         false,
+		"SSH-2.0-CustomOsmSSH":                   false,
+		"":                                       false,
+	} {
+		if got := ptyShellImplementation(banner); got != want {
+			t.Errorf("ptyShellImplementation(%q) = %v, want %v", banner, got, want)
 		}
 	}
 }
@@ -166,6 +186,7 @@ func TestInteractiveOnlyAndGatewayBanners(t *testing.T) {
 		"SSH-2.0-Cisco-1.25":                     true,
 		"SSH-2.0-Go":                             false,
 		"SSH-2.0-JumpServer":                     false,
+		"SSH-2.0-OsmSSH":                         false,
 		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
 		"SSH-2.0-Test":                           false,
 		"":                                       false,
@@ -181,6 +202,8 @@ func TestInteractiveOnlyAndGatewayBanners(t *testing.T) {
 		"SSH-2.0-KoKo_3.10.2":                    true,
 		"SSH-2.0-Teleport":                       true,
 		"SSH-2.0-Warpgate_0.10":                  true,
+		"SSH-2.0-OsmSSH":                         true,
+		"SSH-2.0-OsmSSH_1.2":                     true,
 		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
 		"SSH-2.0-dropbear_2022.83":               false,
 		"SSH-2.0-GopTest":                        false,

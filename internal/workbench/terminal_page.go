@@ -256,7 +256,7 @@ func (state *State) terminalPageText(session *Session, context app.TextInputCont
 // control, laid out in the pane's rectangle. bounds is the pane as the window
 // paints it; the page is one window-sized tree now, so the view keeps window
 // coordinates rather than a pane-local canvas.
-func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rect) {
+func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	t := session.term
 	if t == nil {
 		return
@@ -265,12 +265,7 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	if !ok {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
-	geometry := terminalGeometryForArea(gfx.Rect{
-		X:      bounds.X,
-		Y:      bounds.Y + chrome.top,
-		Width:  bounds.Width,
-		Height: max(bounds.Height-chrome.top, 0),
-	}, state.cellWidth, state.cellHeight, state.paddingFor(t))
+	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
@@ -300,44 +295,47 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	// do not own the notice, so changing focus does not resize the terminal.
 	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding)
 
-	c.Part(terminalPanePart)
-	ui.Column(c).Fill().Children(func() {
+	ui.Part(terminalPanePart)
+	ui.Column().Fill().Children(func() {
 		if inSplit || finding {
-			ui.Stack(c).Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
+			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
-					t.paintFind = state.declareFindBar(c, session)
+					t.paintFind = state.declareFindBar(session)
 				} else {
-					t.paintSpinner, t.paintLight = state.declarePaneBar(c, bounds.Width, title, status, session, !inactive)
+					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
 				}
-				ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
+				ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
 			})
 		}
-		c.Part(terminalBodyPart)
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
+		ui.Part(terminalBodyPart)
+		ui.Column().Grow(1).FillHeight().Children(func() {
 			if t.paintCommandNoticeShown {
-				state.declareWorkspaceCommandNotice(c, session)
+				state.declareWorkspaceCommandNotice(session)
 			}
 			switch {
 			case showingInputNotice:
-				state.declareTerminalInputNotice(c, session, bounds.Width)
+				state.declareTerminalInputNotice(session, bounds.Width)
 			case noticeReserved:
-				ui.Slot(c).Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
+				ui.Slot().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
-			c.Part(terminalControlPart)
+			ui.Part(terminalControlPart)
 			label := t.accessibleName(state.messages.LabelTerminalFmt, session.Address)
 			// The pointer follows what the program asked for, so it is read for
 			// each declaration, not once with the handlers.
 			t.handlers.Cursor = t.pointerCursor()
 			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
-			terminal := ui.Control(c, label, &t.handlers)
+			terminal := ui.Control(label, &t.handlers)
 			if session.ID == state.activeSessionID && !t.find.open {
 				terminal.AutoFocus()
 			}
 			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
+			if geometry.bottomGap > 0 {
+				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
+			}
 		})
 	})
-	state.declareCompletionList(c, session, bounds, geometry)
-	state.declareAutofillPick(c, session, bounds, geometry)
+	state.declareCompletionList(session, bounds, geometry)
+	state.declareAutofillPick(session, bounds, geometry)
 }
 
 // drawTerminalControl paints the grid inside the control's rectangle.

@@ -121,6 +121,37 @@ func TestGutterSettingPersists(t *testing.T) {
 	}
 }
 
+func TestTerminalMenuTurnsEachHalfOfTheGutterOn(t *testing.T) {
+	now := time.Second
+	state, _, _ := liveRecordingSession(t, &now)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTerminalGutter(gutterOff)
+
+	choose := func(id gfx.ID) {
+		t.Helper()
+		rightClick(state, session, 400, 300)
+		chooseMenu(t, state, id)
+	}
+
+	// Each row is a checkbox for its own half, so the other half survives.
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterNumbers {
+		t.Fatalf("gutter = %v after showing the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterBoth {
+		t.Fatalf("gutter = %v after showing the times", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterNumbers)
+	if state.terminalGutter != gutterTime {
+		t.Fatalf("gutter = %v after hiding the numbers", state.terminalGutter)
+	}
+	choose(hitTerminalMenuGutterTime)
+	if state.terminalGutter != gutterOff {
+		t.Fatalf("gutter = %v after hiding the times", state.terminalGutter)
+	}
+}
+
 // gutterCrossLine is the first line number that no longer fits the minimum
 // width, so the gutter grows by one digit there.
 func gutterCrossLine() int {
@@ -267,10 +298,20 @@ func TestGutterAutoWidthStaysMonotonicAcrossScrollAltScreenAndCursorMove(t *test
 	}
 	session.term.write([]byte("\x1b[?1049h\x1b[40;1H"))
 	state.fitTerminal(session)
-	if afterAlt := state.layoutForSession(session.ID); afterAlt != beforeAlt {
-		t.Fatalf("entering alt screen resized gutter: %+v -> %+v", beforeAlt, afterAlt)
+	// On the alternate screen the strip takes no columns, so the program gets the
+	// whole width. A cursor on the bottom row still does not grow the digit column.
+	altLayout := state.layoutForSession(session.ID)
+	if altLayout.left >= beforeAlt.left || altLayout.cols <= beforeAlt.cols {
+		t.Fatalf("alternate screen did not take the whole width: %+v -> %+v", beforeAlt, altLayout)
+	}
+	if got := session.term.gutterNumberChars(); got != gutterMinNumberChars {
+		t.Fatalf("alt-screen digits = %d, want %d", got, gutterMinNumberChars)
 	}
 	session.term.write([]byte("\x1b[?1049l"))
+	state.fitTerminal(session)
+	if restored := state.layoutForSession(session.ID); restored != beforeAlt {
+		t.Fatalf("leaving the alternate screen did not restore the gutter: %+v -> %+v", beforeAlt, restored)
+	}
 
 	// Now cross the minimum width on the main screen -> grows by one digit.
 	session.term.write([]byte(strings.Repeat("x\r\n", 40)))
@@ -321,6 +362,48 @@ func TestGutterAutoWidthResizesLiveShellOnWake(t *testing.T) {
 	}
 	if got := shell.lastResize(); got[0] != after.cols || got[1] != after.rows {
 		t.Fatalf("shell resize = %v, want [%d %d]", got, after.cols, after.rows)
+	}
+}
+
+// A full-screen program on the alternate screen gets the pane's whole width: the
+// line-number/time strip is not shown there and takes no columns, so tmux, vim
+// and less do not render beside a blank gutter. The refit runs after parsing
+// output like any other auto-width change, and leaving the alternate screen
+// reserves the strip again.
+func TestGutterGivesTheAlternateScreenTheWholeWidth(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.fitTerminal(session)
+	main := state.layoutForSession(session.ID)
+	resizesBefore := shell.resizeCount()
+
+	shell.say("\x1b[?1049h")
+	state.Wake()
+
+	alt := state.layoutForSession(session.ID)
+	if alt.left >= main.left || alt.cols <= main.cols {
+		t.Fatalf("alternate screen did not take the whole width: %+v -> %+v", main, alt)
+	}
+	if got := state.gutterWidthFor(session.term); got != 0 {
+		t.Fatalf("gutter width on the alternate screen = %v, want 0", got)
+	}
+	if cols, _ := session.term.screen.Size(); cols != alt.cols {
+		t.Fatalf("screen cols = %d, want %d", cols, alt.cols)
+	}
+	if shell.resizeCount() <= resizesBefore {
+		t.Fatalf("the full-width size was not told to the shell")
+	}
+	if got := shell.lastResize(); got[0] != alt.cols || got[1] != alt.rows {
+		t.Fatalf("shell resize = %v, want [%d %d]", got, alt.cols, alt.rows)
+	}
+
+	shell.say("\x1b[?1049l")
+	state.Wake()
+	if restored := state.layoutForSession(session.ID); restored != main {
+		t.Fatalf("leaving the alternate screen did not restore the gutter: %+v -> %+v", main, restored)
 	}
 }
 
@@ -532,5 +615,61 @@ func TestGutterStaysVisibleDuringSynchronizedUpdate(t *testing.T) {
 	}
 	if got := countExact(afterTexts, secondTime); got != 4 {
 		t.Fatalf("after sync: time %s painted %d times, want 4 in %q", secondTime, got, afterTexts)
+	}
+}
+
+// Clearing the screen (via UI ClearScreen, repeated CSI 2J/0J, or ConPTY
+// space-padded redraws after a clear/resize) must not leave ghost line numbers
+// or timestamps painted on blank rows below the cursor.
+func TestGutterHidesClearedAndErasedBlankRowsBelowCursor(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	clock := stamp
+	state.wallClock = func() int64 { return clock }
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+
+	// Fill several rows, then clear via CSI 2J twice (second clear exercises
+	// mainScreenCleared=true where eraseDisplay(2) erases lines in place) and
+	// repaint only row 0.
+	session.term.write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nfive"))
+	clock += 10
+	session.term.write([]byte("\x1b[2J\x1b[Hone\r\ntwo\r\nthree\r\nfour\r\nfive"))
+	clock += 10
+	session.term.write([]byte("\x1b[2J\x1b[HPS C:\\> "))
+	clearTime := time.Unix(clock, 0).Format("15:04:05")
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	texts := gutterTexts(&canvas)
+	if got := countExact(texts, clearTime); got != 1 {
+		t.Fatalf("after repeated CSI 2J: time %s painted %d times, want 1 in %q", clearTime, got, texts)
+	}
+
+	// CSI 0J (erase below cursor) and space-padded blank rows (as ConPTY sends
+	// on cls or maximize/restore redraws) must likewise stay hidden below cursor.
+	clock += 10
+	eraseTime := time.Unix(clock, 0).Format("15:04:05")
+	session.term.write([]byte("\r\nline 2\r\nline 3\r\nline 4\x1b[HPS C:\\> \x1b[0J"))
+	session.term.write([]byte("\x1b[3;1H     \x1b[1;9H"))
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	texts = gutterTexts(&canvas)
+	if got := countExact(texts, eraseTime); got != 1 {
+		t.Fatalf("after CSI 0J + space-padded row: time %s painted %d times, want 1 in %q", eraseTime, got, texts)
+	}
+
+	// UI ClearScreen must also paint only the kept prompt row.
+	clock += 10
+	session.term.write([]byte("\r\nalpha\r\nbeta\r\ngamma\r\nPS C:\\> "))
+	promptTime := time.Unix(clock, 0).Format("15:04:05")
+	clock += 10
+	session.term.clearScreen(state.messages)
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	texts = gutterTexts(&canvas)
+	if got := countExact(texts, promptTime); got != 1 {
+		t.Fatalf("after ClearScreen: time %s painted %d times, want 1 in %q", promptTime, got, texts)
 	}
 }

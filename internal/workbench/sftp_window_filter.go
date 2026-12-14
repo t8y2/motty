@@ -35,7 +35,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (bool, bool) {
 		}
 	}
 	switch id {
-	case hitSFTPLocationProfiles, hitSFTPProfileQuick, hitSFTPBrowseSync, hitSFTPLocalPlaces, hitSFTPLocalStar:
+	case hitSFTPBrowseSync, hitSFTPLocalPlaces, hitSFTPLocalStar:
 		return true, true
 	case hitSFTPBookmarkList, hitSFTPBookmarkToggle, hitSFTPNewLink, hitSFTPWindowUpload, hitSFTPWindowDownload:
 		return false, true
@@ -183,8 +183,8 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
 	if !local {
 		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
-		narrow := paneWidth < 400
-		if narrow {
+		if paneWidth < sftpPaneTransferWidth {
+			// The bar leaves out Upload and Download on a narrow pane: they are here instead.
 			rows.add(components.ContextMenuItem{ID: hitSFTPWindowUpload, Label: m.SFTPWindow.Upload, Icon: lucideIcons[iconSFTPUpload], Disabled: !w.canTransfer(true)})
 			rows.add(components.ContextMenuItem{ID: hitSFTPWindowDownload, Label: m.SFTPWindow.Download, Icon: lucideIcons[iconDownload], Disabled: !w.canTransfer(false)})
 		}
@@ -195,6 +195,15 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 // sftpPaneNavigationWidth is the pane width from which the bar shows Up and
 // Refresh; a narrower pane offers them in its More menu.
 const sftpPaneNavigationWidth = 340
+
+// sftpPaneTransferWidth is the server pane width from which the bar shows
+// Upload and Download; a narrower pane offers them in its More menu.
+const sftpPaneTransferWidth = 420
+
+// sftpPaneShortDateWidth is the pane width below which the modification time
+// shows as a short date. It is its own breakpoint: it happens to equal
+// sftpPaneTransferWidth, but the date column does not follow the bar.
+const sftpPaneShortDateWidth = 420
 
 // upDisabled reports whether a side cannot go up a folder now.
 func (w *sftpWindow) upDisabled(local bool) bool {
@@ -227,7 +236,7 @@ func (w *sftpWindow) headerMenuAvailable() bool {
 // backdrop covers the window bar too. The menu hangs off the More button's own
 // box: the page places it from the rectangle the control is laid out at, not the
 // one the declaration can read before layout.
-func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
+func (w *sftpWindow) declareHeaderMenus(anchors *[2]ui.Box) {
 	for side := range 2 {
 		folder := w.folder(side == 0)
 		if !folder.headerMenuOpen {
@@ -238,7 +247,7 @@ func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
 			continue
 		}
 		rows := w.headerMenuRows(side, w.ui.panes[side].bounds.Width)
-		w.owner.declareMenuOn(c, &folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
+		w.owner.declareMenuOn(&folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
 			// The menu's rows are the pane's own controls. The filter, its
 			// history and the editor answer to the dispatcher above; the folder
 			// size, New file, New folder, New link, Upload and Download are the

@@ -512,6 +512,14 @@ func (state *State) confirmBatchRemoveResources() {
 		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
 		return
 	}
+	if state.remote.tab == remoteImages {
+		for _, resource := range targets {
+			if resource.InUse {
+				state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				return
+			}
+		}
+	}
 	names := make([]string, 0, len(targets))
 	for _, r := range targets {
 		label := r.Key
@@ -572,7 +580,7 @@ func (state *State) runRemoteBatch(work func(context.Context, remotetools.Runner
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout*2)
 		defer cancel()
@@ -630,7 +638,7 @@ func (state *State) runPruneAction(target remotetools.PruneTarget) {
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout*2)
 		defer cancel()

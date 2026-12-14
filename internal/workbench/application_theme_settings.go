@@ -27,16 +27,16 @@ func (state *State) paintApplicationThemeSettings(page *settingsPage) {
 			state.paintApplicationColor(page, index)
 		}
 		page.lineWith(state.messages.Themes.ThemeActions, "", 260, func() {
-			ui.Row(page.c).Gap(8).Children(func() {
+			ui.Row().Gap(8).Children(func() {
 				advanced := state.messages.Themes.AdvancedColors
 				if state.applicationThemeUI.advanced {
 					advanced = state.messages.Themes.HideAdvancedColors
 				}
-				if ui.Button(page.c, advanced).Secondary().Shrink(0).Clicked() {
+				if ui.Button(advanced).Secondary().Shrink(0).Clicked() {
 					state.applicationThemeUI.advanced = !state.applicationThemeUI.advanced
 				}
-				if ui.Button(page.c, state.messages.Themes.Reset).Secondary().Shrink(0).Clicked() {
-					page.c.After(state.resetApplicationColors)
+				if ui.Button(state.messages.Themes.Reset).Secondary().Shrink(0).Clicked() {
+					ui.After(state.resetApplicationColors)
 				}
 			})
 		})
@@ -65,9 +65,9 @@ func (state *State) paintApplicationColor(page *settingsPage, index int) {
 	}
 	hex := applicationColorHex(shown)
 	page.lineFor(id, label, "", 132, func() {
-		ui.Row(page.c).Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(page.c, hex).Mono().FontSize(metrics.FontSizeS).Color(state.pal.muted).Grow(1)
-			ui.ColorPicker(page.c, picker, target, label, ui.WithID(id)).
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(hex).Mono().FontSize(metrics.FontSizeS).Color(state.pal.muted).Grow(1)
+			ui.ColorPicker(picker, target, label, ui.WithID(id)).
 				PanelLabels(components.ColorPickerLabels{
 					Color: label, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue, Hex: m.FieldColorCustom,
 					Clear: m.FindSettings.Reset, Cancel: m.Cancel, Apply: m.ColorPickerApply,

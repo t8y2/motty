@@ -38,14 +38,14 @@ const (
 // page at the pane's room. It shows as many hosts as the pane's height holds; the
 // rest are one click away under All hosts. The badges and footer buttons are
 // painted after the page, into the slots it leaves.
-func (state *State) declareNewTabPage(c ui.C, bounds gfx.Rect) {
+func (state *State) declareNewTabPage(bounds gfx.Rect) {
 	pal := state.pal
 	chrome := &state.chrome
 	chrome.newTabBadges = chrome.newTabBadges[:0]
 	chrome.newTabShells = ui.Box{}
 	chrome.newTabShown = min(newTabCardWidth, bounds.Width-48) >= 200
 	if !chrome.newTabShown {
-		ui.Column(c).Fill().Background(pal.workspace)
+		ui.Column().Fill().Background(pal.workspace)
 		return
 	}
 	m := state.messages
@@ -56,26 +56,26 @@ func (state *State) declareNewTabPage(c ui.C, bounds gfx.Rect) {
 	state.orderNewTabHosts(hosts)
 	local := localHost(m.LocalTerminalTitle)
 
-	ui.Column(c).Fill().PadSides(16, 0, 0, 0).Items(ui.Center).Justify(ui.Center).Background(pal.workspace).Children(func() {
-		ui.Column(c).Width(width).Shrink(0).MarginSides(0, 0, 48, 0).Children(func() {
-			ui.Text(c, m.NewTabConnectTo).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(26).MarginSides(0, 0, newTabTitle-26, 0)
-			ui.Stack(c).Children(func() {
-				ui.Row(c).Fill().Radius(radius.popup).Border(1, pal.line).Background(pal.surface)
-				ui.Column(c).Children(func() {
-					state.newTabRow(c, hitNewTabLocal, local, m.LocalTerminal, local.Address, hosts > 0, width, localShellSettingVisible())
+	ui.Column().Fill().PadSides(16, 0, 0, 0).Items(ui.Center).Justify(ui.Center).Background(pal.workspace).Children(func() {
+		ui.Column().Width(width).Shrink(0).MarginSides(0, 0, 48, 0).Children(func() {
+			ui.Text(m.NewTabConnectTo).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(26).MarginSides(0, 0, newTabTitle-26, 0)
+			ui.Stack().Children(func() {
+				ui.Row().Fill().Radius(radius.popup).Border(1, pal.line).Background(pal.surface)
+				ui.Column().Children(func() {
+					state.newTabRow(hitNewTabLocal, local, m.LocalTerminal, local.Address, hosts > 0, width, localShellSettingVisible())
 					for index := 0; index < hosts; index++ {
 						host := state.hosts[chrome.newTabOrder[index]]
-						state.newTabRow(c, hitNewTabHostList.At(index), host, host.Label, state.sessionAddress(host), index < hosts-1, width, false)
+						state.newTabRow(hitNewTabHostList.At(index), host, host.Label, state.sessionAddress(host), index < hosts-1, width, false)
 					}
 				})
 			})
-			ui.Row(c).Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-				chrome.newTabAdd = state.declareButtonSized(c, hitNewTabHostNew, m.AddHost, 0, false, false, true, 12, false).Size(toolbarButtonWidth(c.Canvas(), m.AddHost, false), 32).Self(ui.Center)
-				chrome.newTabAll = state.declareButtonSized(c, hitPaneChooseHost, m.NewTabAllHosts, 0, false, false, true, 12, false).Size(toolbarButtonWidth(c.Canvas(), m.NewTabAllHosts, false), 32).Self(ui.Center)
+			ui.Row().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
+				chrome.newTabAdd = state.declareButtonSized(hitNewTabHostNew, m.AddHost, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.AddHost, false), 32).Self(ui.Center)
+				chrome.newTabAll = state.declareButtonSized(hitPaneChooseHost, m.NewTabAllHosts, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.NewTabAllHosts, false), 32).Self(ui.Center)
 			})
 		})
 	})
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		if canvas.Clicked(hitNewTabHostNew) {
 			state.openHostDialog()
 		}
@@ -135,9 +135,9 @@ func (state *State) paintNewTabDetails(canvas *gfx.Canvas) {
 // secondary press as its menu; a row with shells has an arrow after the address,
 // which opens the menu of the shells this computer can start. A secondary press
 // on the row does too.
-func (state *State) newTabRow(c ui.C, id gfx.ID, host Host, title, address string, separator bool, width float32, shells bool) {
+func (state *State) newTabRow(id gfx.ID, host Host, title, address string, separator bool, width float32, shells bool) {
 	pal, m := state.pal, state.messages
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	if shells {
 		state.openLocalShellPickerOn(canvas, id, true)
 	}
@@ -148,33 +148,33 @@ func (state *State) newTabRow(c ui.C, id gfx.ID, host Host, title, address strin
 	if canvas != nil && (canvas.Hovered() == id || canvas.FocusVisible() == id) {
 		wash = pal.surfaceSoft
 	}
-	row := ui.Stack(c).Height(newTabRowHeight).HitWith(id, title, gfx.HitOptions{Role: gfx.RoleButton, Hint: address})
+	row := ui.Stack().Height(newTabRowHeight).HitWith(id, title, gfx.HitOptions{Role: gfx.RoleButton, Hint: address})
 	if row.Clicked() {
 		state.chooseNewTabRow(id)
 	}
 	row.Children(func() {
-		ui.Row(c).Fill().Margin(4).Radius(radius.control).Background(wash)
-		ui.Row(c).Fill().PadX(16).Items(ui.Center).Children(func() {
-			state.chrome.newTabBadges = append(state.chrome.newTabBadges, ui.Slot(c).Size(28, 28).MarginSides(0, 12, 0, 0))
-			ui.Text(c, title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Ellipsis()
-			ui.Spacer(c)
-			ui.Text(c, address).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).Ellipsis().Shrink(0).MaxWidth(width*0.4).MarginSides(0, 0, 0, 12)
+		ui.Row().Fill().Margin(4).Radius(radius.control).Background(wash)
+		ui.Row().Fill().PadX(16).Items(ui.Center).Children(func() {
+			state.chrome.newTabBadges = append(state.chrome.newTabBadges, ui.Slot().Size(28, 28).MarginSides(0, 12, 0, 0))
+			ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Ellipsis()
+			ui.Spacer()
+			ui.Text(address).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).Ellipsis().Shrink(0).MaxWidth(width*0.4).MarginSides(0, 0, 0, 12)
 			if id.Scope() == hitNewTabHostList {
 				edit := hitNewTabHostEdit.At(item(id))
 				var editWash gfx.Color
 				if canvas != nil && (canvas.Hovered() == edit || canvas.FocusVisible() == edit) {
 					editWash = pal.line
 				}
-				button := ui.Stack(c).Size(28, 28).Shrink(0).MarginSides(0, -8, 0, 0).HitWith(edit, m.EditHost, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.EditHost})
+				button := ui.Stack().Size(28, 28).Shrink(0).MarginSides(0, -8, 0, 0).HitWith(edit, m.EditHost, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.EditHost})
 				if button.Clicked() {
 					if host, ok := state.newTabHost(item(id)); ok {
 						state.openEditHostID(host.ID)
 					}
 				}
 				button.Children(func() {
-					ui.Row(c).Fill().Radius(radius.control).Background(editWash)
-					ui.Row(c).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, lucideIcons[iconPencil]).Size(14, 14).Color(pal.muted).Shrink(0)
+					ui.Row().Fill().Radius(radius.control).Background(editWash)
+					ui.Row().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Icon(lucideIcons[iconPencil]).Size(14, 14).Color(pal.muted).Shrink(0)
 					})
 				})
 			}
@@ -183,19 +183,19 @@ func (state *State) newTabRow(c ui.C, id gfx.ID, host Host, title, address strin
 				if canvas != nil && (canvas.Hovered() == hitNewTabShells || canvas.FocusVisible() == hitNewTabShells) {
 					arrowWash = pal.line
 				}
-				arrow := ui.Stack(c).Size(28, 28).Shrink(0).MarginSides(0, -8, 0, 0).HitWith(hitNewTabShells, m.LocalShellChoose, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.LocalShellChoose})
+				arrow := ui.Stack().Size(28, 28).Shrink(0).MarginSides(0, -8, 0, 0).HitWith(hitNewTabShells, m.LocalShellChoose, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.LocalShellChoose})
 				state.chrome.newTabShells = arrow
 				arrow.Children(func() {
-					ui.Row(c).Fill().Radius(radius.control).Background(arrowWash)
-					ui.Row(c).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, lucideIcons[iconChevronDown]).Size(14, 14).Color(pal.muted).Shrink(0)
+					ui.Row().Fill().Radius(radius.control).Background(arrowWash)
+					ui.Row().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Icon(lucideIcons[iconChevronDown]).Size(14, 14).Color(pal.muted).Shrink(0)
 					})
 				})
 			}
 		})
 		if separator {
-			ui.Column(c).Fill().Justify(ui.End).Children(func() {
-				ui.Divider(c).Background(withAlpha(pal.line, 0.6)).MarginX(16)
+			ui.Column().Fill().Justify(ui.End).Children(func() {
+				ui.Divider().Background(withAlpha(pal.line, 0.6)).MarginX(16)
 			})
 		}
 	})

@@ -153,6 +153,31 @@ func TestIntegrationCommandStartMarkerMatchesScripts(t *testing.T) {
 	}
 }
 
+// The integration wrapper must replace itself with the interactive shell via
+// exec so the shell becomes the PTY session leader and forwards SIGHUP to its
+// foreground process group when the terminal closes (issue #2742).
+func TestStartScriptExecsTheShellAsSessionLeader(t *testing.T) {
+	const token = "exec-token"
+	bashExec := `exec "$1" --rcfile "$_motty_dir/bashrc" -i`
+	zshExec := `exec "$1" -l`
+	if script := integrationScript("/bin/bash", token); !strings.Contains(script, bashExec) {
+		t.Errorf("bash integration script does not exec bash: %q", script)
+	}
+	if script := integrationScript("/bin/zsh", token); !strings.Contains(script, zshExec) {
+		t.Errorf("zsh integration script does not exec zsh: %q", script)
+	}
+	wsl := WSLIntegrationScript(token, "MOTTY_CD")
+	if !strings.Contains(wsl, bashExec) {
+		t.Errorf("WSL integration script does not exec bash: %q", wsl)
+	}
+	if !strings.Contains(wsl, zshExec) {
+		t.Errorf("WSL integration script does not exec zsh: %q", wsl)
+	}
+	if strings.Contains(wsl, `exit "$_motty_status"`) {
+		t.Errorf("WSL integration script still waits after launching the shell: %q", wsl)
+	}
+}
+
 // Zsh themes such as Powerlevel10k overwrite PROMPT after __motty_report runs,
 // stripping the PS1 133;B suffix. Verify that both startup and WSL scripts
 // install the tokenized zle-line-init fallback gated on CONTEXT=start.
@@ -372,5 +397,57 @@ func TestBashIntegrationGuardsDuplicatePromptCommandAndPS0(t *testing.T) {
 	}
 	if !strings.Contains(script, "*$'\\e]133;C__MOTTY_SUFFIX__\\a'*) ;;") {
 		t.Fatalf("bashHooks must guard against duplicate PS0 prefixing")
+	}
+}
+
+// OsmSSH is a bastion proxy banner (issue #2844): optional env requests and
+// auxiliary exec channels are withheld so a strict gateway cannot drop the
+// session, while PtyShellIntegration still offers the self-contained OSC 7
+// directory hook unless the host is interactive-only or Windows.
+func TestOsmSSHBastionOffersPtyIntegrationWithoutEnvOrExec(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		interactiveOnly bool
+		wantLine        bool
+	}{
+		{name: "direct session", wantLine: true},
+		{name: "interactive only", interactiveOnly: true, wantLine: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(server *testServer) {
+				server.password = "secret"
+				server.version = "SSH-2.0-OsmSSH"
+				server.envFatal = true
+				server.execFatal = true
+				server.shell = echoShell
+			})
+			h := dial(t, server, func(config *Config) {
+				config.InteractiveOnly = tc.interactiveOnly
+			})
+			h.phase(PhaseHostKeyPrompt)
+			h.conn.TrustHostKey(false)
+			h.phase(PhasePasswordPrompt)
+			h.conn.SubmitPassword("secret")
+			h.phase(PhaseConnected)
+
+			w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, IntegrateShell: true, IntegrationToken: "osm-token"})
+			w.until("shell greeting", func(output string) bool { return strings.Contains(output, "welcome\r\n$ ") })
+
+			if _, _, err := h.conn.ProbeShellResult(context.Background()); !errors.Is(err, ErrIntegrationUnavailable) {
+				t.Fatalf("ProbeShellResult err = %v, want ErrIntegrationUnavailable", err)
+			}
+			line, ok := h.conn.PtyShellIntegration("osm-token", "")
+			if tc.wantLine && (!ok || !strings.Contains(line, "motty-ready;osm-token")) {
+				t.Fatalf("PtyShellIntegration = (%q, %v), want directory hook", line, ok)
+			}
+			if !tc.wantLine && (ok || line != "") {
+				t.Fatalf("interactive-only OsmSSH offered pty hook (%q, %v)", line, ok)
+			}
+			if status := h.conn.Status(); status.Phase != PhaseConnected {
+				t.Fatalf("connection phase = %v, want PhaseConnected", status.Phase)
+			}
+			w.shell.Write([]byte("exit\r"))
+			w.waitDone()
+		})
 	}
 }

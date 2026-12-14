@@ -324,9 +324,9 @@ func (state *State) aiAppendQuestion(question, key, label string) {
 		break
 	}
 	if changed && label != "" {
-		state.ai.items = append(state.ai.items, aiItem{kind: aiTargetChange, text: label})
+		state.ai.appendItem(aiItem{kind: aiTargetChange, text: label})
 	}
-	state.ai.items = append(state.ai.items, aiItem{kind: aiUser, text: question, targetKey: key, targetLabel: label})
+	state.ai.appendItem(aiItem{kind: aiUser, text: question, targetKey: key, targetLabel: label})
 }
 
 // aiRequestReferences are the connections besides the default that a question

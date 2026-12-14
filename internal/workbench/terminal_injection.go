@@ -3,6 +3,8 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,6 +91,10 @@ type shellProbe struct {
 	kind shellkind.Kind
 	line string
 	err  error
+	// directoryOnly marks the pty-only fallback hook: it reports the folder
+	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
+	// integration adds, so the shell must not be taken as prompt-reporting.
+	directoryOnly bool
 }
 
 // terminalInjection is one shell's integration installation.
@@ -236,8 +242,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	prober, ok := session.conn.(interface {
-		ProbeShell(context.Context) (string, shellkind.Kind)
+		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
 		UploadIntegration(context.Context, string, string, string) (string, error)
+		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
 		return
@@ -257,11 +264,26 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		path, kind := prober.ProbeShell(ctx)
+		path, kind, probeErr := prober.ProbeShellResult(ctx)
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
 			return prober.UploadIntegration(ctx, path, token, directory)
 		})
+		// The uploaded integration needs a command session. A bastion that permits
+		// only the interactive shell refuses it (or the host is kept to that
+		// session), so the folder hook is typed into the pty instead, which needs
+		// no second channel. A shell the probe reached but the upload does not
+		// cover (anything but Bash/Zsh) is left unintegrated: its own syntax is
+		// not what the pty line installs.
+		if probe.line == "" {
+			fallback := probeErr != nil ||
+				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
+			if fallback {
+				if line, ok := prober.PtyShellIntegration(token, directory); ok {
+					probe = shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true}
+				}
+			}
+		}
 		result <- probe
 		if state.options.Invalidate != nil {
 			state.options.Invalidate()
@@ -344,6 +366,21 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 func (state *State) beginInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
+	if injection.probe.directoryOnly {
+		if session.host.System == sshconn.SystemWindows {
+			state.failInjection(session)
+			return
+		}
+		if kind, ok := screenShowsNonPOSIXShell(t.screen); ok {
+			if !injection.subshellActive && kind != shellkind.Unknown {
+				if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+					setter.SetKind(kind)
+				}
+			}
+			state.failInjection(session)
+			return
+		}
+	}
 	if !injection.subshellActive {
 		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
 			setter.SetKind(injection.probe.kind)
@@ -434,9 +471,12 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			injection.subshellActive = false
 			injection.parentProbe = shellProbe{}
 		}
-		if !t.integrated {
-			t.integrated = true
-		}
+		// The pty-only fallback hook does not report prompts, so a shell it
+		// installed into must not be taken as prompt-reporting: consumers such
+		// as the login command and the assistant would otherwise wait for an
+		// announcement that never comes. Folder following still works from its
+		// OSC 7 reports, which do not depend on this flag.
+		t.integrated = !injection.probe.directoryOnly
 		// The hidden echo ended the first prompt line, and the shell's next
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
@@ -464,6 +504,33 @@ func screenShowsNushell(screen *term.Terminal) bool {
 		return false
 	}
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
+}
+
+var (
+	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
+	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
+)
+
+// screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
+// banner (such as OsmSSH) did not identify the target OS or shell: if the
+// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
+// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
+	if screen == nil {
+		return shellkind.Unknown, false
+	}
+	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
+	switch {
+	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
+		return shellkind.Unknown, true
+	case windowsPowerShellPrompt.MatchString(row):
+		return shellkind.PowerShell, true
+	case windowsCmdPrompt.MatchString(row):
+		return shellkind.Cmd, true
+	case strings.HasSuffix(row, ">") && bytes.Contains(screen.AppendRetainedText(nil), []byte("Windows PowerShell")):
+		return shellkind.PowerShell, true
+	}
+	return shellkind.Unknown, false
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the

@@ -27,6 +27,7 @@ type MonitorMessages struct {
 	ProcessSearch, ProcessSearchPlaceholder, ProcessFullListHint                      string
 	MemoryInfoSection                                                                 string
 	MemoryTotal, MemoryFree, MemoryBuffers, MemoryCached, MemoryAvailable             string
+	Read, Write                                                                       string
 }
 
 var chineseMonitor = MonitorMessages{
@@ -55,6 +56,7 @@ var chineseMonitor = MonitorMessages{
 	ProcessFullListHint: "完整进程请打开「容器和进程」查看",
 	MemoryInfoSection:   "内存信息",
 	MemoryTotal:         "总内存", MemoryFree: "空闲", MemoryBuffers: "缓冲区", MemoryCached: "页面缓存", MemoryAvailable: "可用",
+	Read: "读取", Write: "写入",
 }
 
 var englishMonitor = MonitorMessages{
@@ -83,4 +85,5 @@ var englishMonitor = MonitorMessages{
 	ProcessFullListHint: "Open Containers & processes for the full list",
 	MemoryInfoSection:   "Memory",
 	MemoryTotal:         "Total", MemoryFree: "Free", MemoryBuffers: "Buffers", MemoryCached: "Cached", MemoryAvailable: "Available",
+	Read: "Read", Write: "Write",
 }

@@ -31,6 +31,50 @@ func TestDetailsPreservesMountNamesAndPrioritizesRealDisks(t *testing.T) {
 
 }
 
+// TestDetailsCommandListsNetworkAndFuseFilesystems guards #2879: df -l drops any
+// filesystem whose source looks remote (a JuiceFS source such as "JuiceFS:vol"
+// contains a colon), so object-store and NAS volumes never reached the monitor.
+func TestDetailsCommandListsNetworkAndFuseFilesystems(t *testing.T) {
+	if strings.Contains(detailsCommand, "-Pk -l") {
+		t.Fatal("df -l hides network and FUSE mounts, so JuiceFS and NAS volumes are never listed")
+	}
+	if !strings.Contains(detailsCommand, "df -Pk") {
+		t.Fatal("the disk listing no longer runs df -Pk")
+	}
+	if !strings.Contains(detailsCommand, "command -v timeout") || !strings.Contains(detailsCommand, "timeout 2") {
+		t.Fatal("the disk listing is not time-bounded, so one stale mount could stall every sample")
+	}
+}
+
+// TestDetailsKeepsMultipleJuiceFSMounts proves several network mounts that share
+// a cache disk are each kept with their own size instead of being dropped.
+func TestDetailsKeepsMultipleJuiceFSMounts(t *testing.T) {
+	data := detailsFixture +
+		"disk\t83886080\t10485760\t73400320\t13%\t0\t/jfs1\n" +
+		"disk\t94371840\t20971520\t73400320\t22%\t0\t/jfs2\n"
+	details, err := parseDetails([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Disk{}
+	for _, d := range details.Disks {
+		if d.Path == "/jfs1" || d.Path == "/jfs2" {
+			if d.Virtual {
+				t.Fatalf("JuiceFS mount %q was marked virtual", d.Path)
+			}
+			got[d.Path] = d
+		}
+	}
+	a, okA := got["/jfs1"]
+	b, okB := got["/jfs2"]
+	if !okA || !okB {
+		t.Fatalf("JuiceFS mounts dropped: %+v", details.Disks)
+	}
+	if a.Total == 0 || b.Total == 0 || a.Total == b.Total {
+		t.Fatalf("JuiceFS mounts report wrong size: jfs1=%d jfs2=%d", a.Total, b.Total)
+	}
+}
+
 func TestDetailsRejectsMalformedSystemAndBoundsOptionalRecords(t *testing.T) {
 	for _, data := range []string{"", "info\t0\t1\t1\t1\t1\tx", "info\t1\tNaN\t1\t1\t1\tx", strings.Repeat("x", maxDetailsOutput+1)} {
 		if _, err := parseDetails([]byte(data)); !errors.Is(err, ErrMalformed) {
@@ -100,6 +144,35 @@ func TestNetworkRatesHandleCounterResetAndNewInterfaces(t *testing.T) {
 	networkRates(&after, before, 2)
 	if after.Networks[0].ReceivePerSecond != 1000 || after.Networks[0].SendPerSecond != 500 || !after.Networks[0].HasRate || after.Networks[1].ReceivePerSecond != 0 || after.Networks[2].HasRate {
 		t.Fatalf("rates=%+v", after.Networks)
+	}
+}
+
+// A mount whose backing device is matched carries read/write throughput worked
+// out from the device's cumulative sectors; a mount with no counters keeps
+// HasIO false so the row shows nothing rather than a made-up zero.
+func TestDiskRatesReportThroughputAndSkipUnknownDevices(t *testing.T) {
+	line := func(mount, read, write, has string) string {
+		return "info\t1\t0\t0\t0\t100\tk\n" +
+			"disk\t1024000\t1\t1023999\t1%\t0\t" + mount + "\t" + read + "\t" + write + "\t" + has + "\n"
+	}
+	before, err := parseDetails([]byte(line("/data", "1000", "3000", "1") + line("/nofs", "0", "0", "0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := parseDetails([]byte(line("/data", "7000", "5000", "1") + line("/nofs", "0", "0", "0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskRates(&after, before, 2)
+	got := make(map[string]Disk, len(after.Disks))
+	for _, d := range after.Disks {
+		got[d.Path] = d
+	}
+	if data := got["/data"]; !data.HasIO || data.ReadBytesPerSecond != 6000*512/2 || data.WriteBytesPerSecond != 2000*512/2 {
+		t.Fatalf("/data io=%+v", data)
+	}
+	if got["/nofs"].HasIO {
+		t.Fatalf("unknown device invented IO: %+v", got["/nofs"])
 	}
 }
 

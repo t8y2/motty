@@ -51,28 +51,28 @@ func (state *State) windowBarStrip() *tabStrip {
 // reached with the pointer as well as the wheel. A click moves the tabs one tab
 // towards them. The arrows lie over the tab room rather than taking width from
 // it, so the tabs keep their layout, and they show only where a tab is hidden.
-func (state *State) declareWindowBarTabArrows(c ui.C) {
+func (state *State) declareWindowBarTabArrows() {
 	strip := state.windowBarStrip()
 	if strip.max <= 0 {
 		return
 	}
 	m := state.messages
-	ui.Row(c).Fill().MarginSides(0, barButtonSize, 0, 0).Items(ui.Center).Children(func() {
+	ui.Row().Fill().MarginSides(0, barButtonSize, 0, 0).Items(ui.Center).Children(func() {
 		if strip.offset > 0 {
-			state.declareWindowBarTabArrow(c, hitWindowBarTabsPrevious, iconChevronLeft, m.TabStripScrollLeft)
+			state.declareWindowBarTabArrow(hitWindowBarTabsPrevious, iconChevronLeft, m.TabStripScrollLeft)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if strip.offset < strip.max {
-			state.declareWindowBarTabArrow(c, hitWindowBarTabsNext, iconChevronRight, m.TabStripScrollRight)
+			state.declareWindowBarTabArrow(hitWindowBarTabsNext, iconChevronRight, m.TabStripScrollRight)
 		}
 	})
 }
 
 // declareWindowBarTabArrow declares one arrow on an opaque square, so the tab
 // under it does not show through the icon.
-func (state *State) declareWindowBarTabArrow(c ui.C, id gfx.ID, icon uint8, label string) {
-	ui.Row(c).Size(barButtonSize, barButtonSize).Shrink(0).Background(state.windowFrameColor()).Children(func() {
-		state.barIconButton(c, id, icon, label, "")
+func (state *State) declareWindowBarTabArrow(id gfx.ID, icon uint8, label string) {
+	ui.Row().Size(barButtonSize, barButtonSize).Shrink(0).Background(state.windowFrameColor()).Children(func() {
+		state.barIconButton(id, icon, label, "")
 	})
 }
 

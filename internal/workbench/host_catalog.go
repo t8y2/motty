@@ -527,7 +527,7 @@ func (state *State) inHostFilter(host Host) bool {
 }
 
 func (state *State) rebuildHostTreeRows() {
-	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, &state.hostSearchGroups, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded)
+	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, &state.hostSearchGroups, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded, true)
 	state.rebuildHostSideRows()
 	state.hostsPanel.stale = true
 }
@@ -541,8 +541,10 @@ func (state *State) rebuildHostTreeRows() {
 // filterOn narrows the tree to the group named filter, whose own header is then
 // not listed; flat leaves the group headers out altogether. open says whether a
 // group shows what is inside it: the hosts page lists the groups it has open,
-// a dialog keeps its own.
-func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool) []hostTreeRow {
+// a dialog keeps its own. withHosts lists the hosts filed in each group below its
+// header; the group tree beside the list passes false, so it shows only the
+// folders and the list beside it shows what they hold.
+func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool) []hostTreeRow {
 	var words []string
 	if search != nil {
 		words = search.words
@@ -597,15 +599,17 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 				}
 			}
 		}
-		for _, hostIndex := range visible {
-			if strings.TrimSpace(state.hosts[hostIndex].Group) != group.Name {
-				continue
+		if withHosts {
+			for _, hostIndex := range visible {
+				if strings.TrimSpace(state.hosts[hostIndex].Group) != group.Name {
+					continue
+				}
+				depth := uint8(max(0, int(group.Depth)+1-filterDepth))
+				if flat {
+					depth = 0
+				}
+				rows = append(rows, hostTreeRow{Kind: hostTreeHost, GroupIndex: groupIndex, HostIndex: hostIndex, Depth: depth})
 			}
-			depth := uint8(max(0, int(group.Depth)+1-filterDepth))
-			if flat {
-				depth = 0
-			}
-			rows = append(rows, hostTreeRow{Kind: hostTreeHost, GroupIndex: groupIndex, HostIndex: hostIndex, Depth: depth})
 		}
 	}
 	for groupIndex, group := range state.hostGroups {

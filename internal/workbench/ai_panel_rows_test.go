@@ -27,8 +27,8 @@ func TestApprovalExtrasTinyBudget(t *testing.T) {
 			canvas.SetTree(&tree)
 			page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: shellPageRoot, Theme: &state.theme})
 			var body aiBody
-			page.Draw(canvas, bounds, func(c ui.C) {
-				state.declareAIBottom(c, &body, composerMin)
+			page.Draw(canvas, bounds, func() {
+				state.declareAIBottom(&body, composerMin)
 			})
 			box := body.box.Rect()
 			details := body.approvalDetails.Rect()
@@ -74,10 +74,10 @@ func TestMessageRowIsMeasuredAtItsBuiltHeight(t *testing.T) {
 				canvas := new(gfx.Canvas)
 				canvas.SetTree(&tree)
 				page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: shellPageRoot, Theme: &state.theme})
-				page.Draw(canvas, gfx.Rect{Width: width, Height: 4000}, func(c ui.C) {
-					ui.List(c, &list, 1, func(lrow ui.ListRow) {
+				page.Draw(canvas, gfx.Rect{Width: width, Height: 4000}, func() {
+					ui.List(&list, 1, func(lrow ui.ListRow) {
 						root := lrow.Element.PadSides(aiGap, aiPad, aiGap, aiPad)
-						state.declareAIRow(root, aiRowFrame{c: lrow.C}, 0, &row, &item)
+						state.declareAIRow(root, aiRowFrame{}, 0, &row, &item)
 					}).Fill()
 				})
 				// The row keeps the gap above the conversation and below every row.

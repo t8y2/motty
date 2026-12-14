@@ -71,12 +71,12 @@ func (state *State) declareTransferFile(row ui.ListRow, parent *transferEntry, i
 		row.Element.Radius(radius.control).Border(1.5, pal.focus)
 	}
 	row.Element.Children(func() {
-		ui.Icon(row.C, icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
-		ui.Text(row.C, file.Path).Color(pal.text).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		ui.Icon(icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
+		ui.Text(file.Path).Color(pal.text).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
 		if file.Error != "" {
-			ui.Text(row.C, file.Error).Color(pal.danger).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+			ui.Text(file.Error).Color(pal.danger).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
 		}
-		ui.Text(row.C, label).Color(pal.muted).FontSize(metrics.FontSizeS).Shrink(0)
+		ui.Text(label).Color(pal.muted).FontSize(metrics.FontSizeS).Shrink(0)
 	})
 }
 

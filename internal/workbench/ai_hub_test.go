@@ -143,8 +143,11 @@ func TestAMediumRiskCommandFromAnExternalAgentWaitsForTheUserInThePanel(t *testi
 		state.Wake()
 		time.Sleep(2 * time.Millisecond)
 	}
-	if !state.ai.open {
-		t.Fatal("the question is not visible: the panel stayed closed")
+	if state.ai.open {
+		t.Fatal("the question should not force open the assistant sidebar")
+	}
+	if !state.aiApprovalPopupVisible() {
+		t.Fatal("the question is not visible: the floating approval popup stayed closed")
 	}
 	if strings.Contains(state.sessions[0].term.screen.Text(), "touch made-by-agent") {
 		t.Fatal("the command ran before the user answered")

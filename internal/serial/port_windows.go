@@ -276,19 +276,116 @@ func Ports() []Port {
 	if err != nil {
 		return nil
 	}
+	devices := friendlyNames()
 	var ports []Port
 	for _, name := range names {
-		if device, _, err := key.GetStringValue(name); err == nil && strings.HasPrefix(strings.ToUpper(device), "COM") {
-			ports = append(ports, Port{Device: device, Description: description(name)})
+		device, _, err := key.GetStringValue(name)
+		if err != nil || !strings.HasPrefix(strings.ToUpper(device), "COM") {
+			continue
 		}
+		// The ports class names the device; a port it does not cover keeps the
+		// name its driver path implies.
+		description := devices[device]
+		if description == "" {
+			description = descriptionOf(name)
+		}
+		ports = append(ports, Port{Device: device, Description: description})
 	}
 	sort.Slice(ports, func(i, j int) bool { return comNumber(ports[i].Device) < comNumber(ports[j].Device) })
 	return ports
 }
 
-// description names a port by its driver: \Device\Serial0 is a built-in port,
-// \Device\USBSER000 a USB one.
-func description(value string) string {
+// guidDevClassPorts is GUID_DEVCLASS_PORTS, the device class of COM ports.
+var guidDevClassPorts = windows.GUID{
+	Data1: 0x4D36E978,
+	Data2: 0xE325,
+	Data3: 0x11CE,
+	Data4: [8]byte{0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18},
+}
+
+// friendlyNames maps each present COM port to the name Windows gives its
+// device, e.g. "WCH USB-SERIAL Ch B". The device's PortName value is what ties
+// it to the port SERIALCOMM lists; the friendly name (or the description when
+// it has none) is what a person recognizes.
+func friendlyNames() map[string]string {
+	names := map[string]string{}
+	set, err := windows.SetupDiGetClassDevsEx(&guidDevClassPorts, "", 0, windows.DIGCF_PRESENT, 0, "")
+	if err != nil {
+		return names
+	}
+	defer set.Close()
+	for index := 0; ; index++ {
+		info, err := windows.SetupDiEnumDeviceInfo(set, index)
+		if err != nil {
+			break // no more devices
+		}
+		port, ok := devicePort(set, info)
+		if !ok {
+			continue
+		}
+		if name, ok := deviceName(set, info); ok {
+			names[port] = name
+		}
+	}
+	return names
+}
+
+// devicePort reads the "COM3" name a ports-class device registers.
+func devicePort(set windows.DevInfo, info *windows.DevInfoData) (string, bool) {
+	handle, err := set.OpenDevRegKey(info, windows.DICS_FLAG_GLOBAL, 0, windows.DIREG_DEV, registry.QUERY_VALUE)
+	if err != nil {
+		return "", false
+	}
+	key := registry.Key(handle)
+	defer key.Close()
+	port, _, err := key.GetStringValue("PortName")
+	if err != nil || port == "" {
+		return "", false
+	}
+	return port, true
+}
+
+// deviceName is a device's friendly name, falling back to its description.
+// Windows appends the port as "(COM3)", which the picker already shows, so it
+// is dropped.
+func deviceName(set windows.DevInfo, info *windows.DevInfoData) (string, bool) {
+	for _, property := range []windows.SPDRP{windows.SPDRP_FRIENDLYNAME, windows.SPDRP_DEVICEDESC} {
+		value, err := set.DeviceRegistryProperty(info, property)
+		if err != nil {
+			continue
+		}
+		name, ok := value.(string)
+		if !ok {
+			continue
+		}
+		if name = trimPortSuffix(name); name != "" {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// trimPortSuffix drops a trailing " (COM12)" from a device name.
+func trimPortSuffix(name string) string {
+	open := strings.LastIndex(name, "(COM")
+	if open < 0 || !strings.HasSuffix(name, ")") {
+		return name
+	}
+	number := name[open+len("(COM") : len(name)-1]
+	if number == "" {
+		return name
+	}
+	for _, r := range number {
+		if r < '0' || r > '9' {
+			return name
+		}
+	}
+	return strings.TrimSpace(name[:open])
+}
+
+// descriptionOf names a port by its driver path when SetupAPI gave no name:
+// \Device\Serial0 is a built-in port, \Device\USBSER000 a USB one.
+func descriptionOf(value string) string {
 	switch {
 	case strings.Contains(value, "USB"):
 		return "USB"

@@ -25,7 +25,7 @@ func startIntegratedIn(t *testing.T, program, home, directory string) (string, b
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(shell.Close)
+	t.Cleanup(func() { closeAndWait(t, shell) })
 	screen := term.New(120, 24, 0)
 	screen.SetPromptToken("dir-test-token")
 	ready := false

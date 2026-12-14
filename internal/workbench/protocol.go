@@ -152,6 +152,22 @@ func (host Host) isDesktop() bool {
 	return host.Protocol.isDesktop()
 }
 
+// supportsPasswordTOTP reports whether the host authenticates with a password
+// that can carry a TOTP suffix.
+func (host Host) supportsPasswordTOTP() bool {
+	return host.Protocol == protocolRDP || host.Protocol == protocolSSH && host.Auth.usesPassword()
+}
+
+// applyNewHostDefaults fills the choices a freshly created host starts with,
+// before the user changes any. A remote desktop shares its clipboard by default,
+// as the Windows remote desktop client's local clipboard redirect does; the
+// host editor carries the same default for a host its form creates.
+func (host *Host) applyNewHostDefaults() {
+	if host.isDesktop() {
+		host.Clipboard = true
+	}
+}
+
 // isRouteTarget reports whether a jump route can reach the host as its target:
 // an SSH host, whose connection the route extends, or a remote desktop, whose
 // port the route's jump host forwards. A jump itself is always an SSH host.
@@ -270,6 +286,8 @@ type savedTransport struct {
 	// console session instead of a new one, as mstsc /admin does. NoAudio is an
 	// RDP host's too: ask the server for no audio. StandardSecurity is an RDP
 	// host's as well: use Standard RDP Security alone, with no TLS or NLA.
+	// StandardFallback is an RDP host's too: accept Standard RDP Security from
+	// a server that offers nothing else, after asking for TLS and NLA.
 	// LegacyTLS is an RDP host's too: offer the RSA key exchange TLS suites
 	// that an old server requires. RawNTLM is an RDP host's as well: start
 	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
@@ -286,6 +304,7 @@ type savedTransport struct {
 	Microphone        bool `json:"microphone,omitempty"`
 	AllMonitors       bool `json:"all_monitors,omitempty"`
 	StandardSecurity  bool `json:"standard_security,omitempty"`
+	StandardFallback  bool `json:"standard_fallback,omitempty"`
 	TLSOnly           bool `json:"tls_only,omitempty"`
 	LegacyTLS         bool `json:"legacy_tls,omitempty"`
 	RawNTLM           bool `json:"raw_ntlm,omitempty"`
@@ -310,7 +329,7 @@ type savedTransport struct {
 func (host Host) transport() savedTransport {
 	transport := savedTransport{Proxy: savedHostProxy(host.Proxy), Credential: host.Credential,
 		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
-		AppendTOTP: host.Protocol.supportsPasswordTOTP() && host.AppendTOTP,
+		AppendTOTP: host.supportsPasswordTOTP() && host.AppendTOTP,
 		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
@@ -345,6 +364,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.StandardSecurity = host.StandardSecurity
+		transport.StandardFallback = host.StandardFallback
 		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
@@ -433,7 +453,6 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	switch transport.Protocol {
 	case "", "ssh":
 		host.Protocol = protocolSSH
-		host.AppendTOTP = transport.AppendTOTP
 		host.EnterCRLF = transport.EnterCRLF
 		if !transport.SSHOptions.Valid() {
 			return false
@@ -443,6 +462,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if host.Auth, ok = parseHostAuth(transport.Authentication); !ok {
 			return false
 		}
+		host.AppendTOTP = transport.AppendTOTP && host.Auth.usesPassword()
 		host.Identity = strings.TrimSpace(transport.Identity)
 		if host.Auth != authPrivateKey {
 			host.Identity = ""
@@ -511,6 +531,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.StandardSecurity = transport.StandardSecurity
+		host.StandardFallback = transport.StandardFallback
 		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM

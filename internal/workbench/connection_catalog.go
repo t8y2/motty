@@ -104,6 +104,12 @@ type connectEnv struct {
 	// ProxyCommandRefused, when set, is what every proxy command reports
 	// instead of running: an agent's connections start none.
 	ProxyCommandRefused error
+	// SSHDebugLog receives the redacted connection trace when detailed SSH
+	// logging is enabled.
+	SSHDebugLog func(format string, args ...any)
+	// SSHDebugEnabled is consulted for every line, so an open connection
+	// follows the switch after it changes.
+	SSHDebugEnabled func() bool
 }
 
 // passwordReader looks up a saved secret by name. *vault.Vault is one.
@@ -324,7 +330,14 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 			Methods:          sshconn.AuthPublicKey | sshconn.AuthKeyboardInteractive,
 			RequirePublicKey: true,
 		}
-		if fingerprint := strings.TrimSpace(host.Identity); fingerprint != "" {
+		// A key identity names the key to use when the host itself does not.
+		fingerprint := strings.TrimSpace(host.Identity)
+		if fingerprint == "" {
+			if entry, ok := catalog.credentialByID(host.Credential); ok && entry.usesKey() {
+				fingerprint = entry.Key
+			}
+		}
+		if fingerprint != "" {
 			authentication.IdentityFiles = []string{}
 			if identity, ok := catalog.identityForFingerprint(fingerprint); ok {
 				authentication.IdentityFiles = []string{identity.Path}
@@ -598,6 +611,8 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		InteractiveOnly:         host.InteractiveOnly,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
+		DebugLog:                env.SSHDebugLog,
+		DebugEnabled:            env.SSHDebugEnabled,
 		Proxy:                   proxy,
 	}
 	if env.Passwords != nil {
@@ -610,6 +625,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	chain, valid := catalog.proxyChainFor(host)
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
+	config.TrustTunnelHostKey = loopbackTunnel(host)
 	if !valid {
 		config.Host = ""
 	} else if len(chain) > 0 {

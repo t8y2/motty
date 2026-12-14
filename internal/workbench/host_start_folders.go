@@ -31,21 +31,21 @@ func (state *State) startFoldersHeight() float32 {
 	return advancedHeaderHeight
 }
 
-func (state *State) declareHostStartFolders(c ui.C) {
+func (state *State) declareHostStartFolders() {
 	editor, m := &state.editor, state.messages.Tools
 	form := &editor.form
-	ui.Column(c).Height(state.startFoldersHeight()).Children(func() {
-		form.body.startHeader, form.body.startIcon = state.declareHostSectionHeader(c, hitStartFolders, m.StartFolders, editor.startFoldersOpen)
+	ui.Column().Height(state.startFoldersHeight()).Children(func() {
+		form.body.startHeader, form.body.startIcon = state.declareHostSectionHeader(hitStartFolders, m.StartFolders, editor.startFoldersOpen)
 		if !editor.startFoldersOpen {
 			return
 		}
-		ui.Row(c).Height(hostFormRowHeight).Gap(8).Children(func() {
-			field := ui.Slot(c).Grow(1)
-			state.declareHostTextField(c, field, &form.localStartField, hitDialogLocalStartFolder, &editor.localStart, m.LocalStartFolder, "", false, hostFormRowHeight)
-			form.body.startBrowse = ui.Button(c, state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
+		ui.Row().Height(hostFormRowHeight).Gap(8).Children(func() {
+			field := ui.Slot().Grow(1)
+			state.declareHostTextField(field, &form.localStartField, hitDialogLocalStartFolder, &editor.localStart, m.LocalStartFolder, "", false, hostFormRowHeight)
+			form.body.startBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
 		})
-		field := ui.Slot(c).Height(hostFormRowHeight)
-		state.declareHostTextField(c, field, &form.remoteStartField, hitDialogRemoteStartFolder, &editor.remoteStart, m.RemoteStartFolder, "", false, hostFormRowHeight)
+		field := ui.Slot().Height(hostFormRowHeight)
+		state.declareHostTextField(field, &form.remoteStartField, hitDialogRemoteStartFolder, &editor.remoteStart, m.RemoteStartFolder, "", false, hostFormRowHeight)
 	})
 }
 

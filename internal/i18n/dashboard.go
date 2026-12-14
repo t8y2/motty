@@ -1,23 +1,23 @@
 package i18n
 
 type DashboardMessages struct {
-	Display, DisplayHint, DisplayViews, RestoreDisplay, NoDisplay, Fan, GPUUnavailable string
-	MountCount                                                                         string
-	SelectMatches, SortBy                                                              string
-	UnavailableHosts                                                                   string
-	NamePlaceholder, NotePlaceholder                                                   string
-	AllGroups, Ungrouped, GroupFilter, SelectedOnly, PickerCount                       string
-	OrderTab, OrderHint                                                                string
-	AddHosts, AddHint, Sort, SortPanel                                                 string
-	Selected, View, Metrics, Usage                                                     string
-	Host, Mount, Interface, Used, Total, Available, ReceivedTotal, SentTotal           string
-	Title, New, Edit, Delete, Start, Stop, Simple, Detailed, Search                    string
-	Name, Note, Hosts, HostSearch, Create, Save, Empty, EmptyHint                      string
-	NameRequired, DuplicateName, HostsRequired, DeletePrompt                           string
-	Sampling, Retention, Every, Minutes, Hours, Count, Collecting                      string
-	Waiting, Connecting, Live, Stopped, Failed, Unsupported, Missing, Updated          string
-	CPU, Memory, Disk, Network, Receive, Send, Terminal, Retry, PickerHint             string
-	ResizeColumn                                                                       string
+	Display, DisplayHint, DisplayViews, RestoreDisplay, NoDisplay, Fan, GPUUnavailable  string
+	MountCount                                                                          string
+	SelectMatches, SortBy                                                               string
+	UnavailableHosts                                                                    string
+	NamePlaceholder, NotePlaceholder                                                    string
+	AllGroups, Ungrouped, GroupFilter, SelectedOnly, PickerCount                        string
+	OrderTab, OrderHint                                                                 string
+	AddHosts, AddHint, Sort, SortPanel                                                  string
+	Selected, View, Metrics, Usage                                                      string
+	Host, Mount, Interface, Used, Total, Available, ReceivedTotal, SentTotal            string
+	Title, New, Edit, Delete, Start, Stop, Simple, Detailed, Search                     string
+	Name, Note, Hosts, HostSearch, Create, Save, Empty, EmptyHint                       string
+	NameRequired, DuplicateName, HostsRequired, DeletePrompt                            string
+	Sampling, Retention, Every, Minutes, Hours, Count, Collecting                       string
+	Waiting, Connecting, Live, Stopped, Failed, Unsupported, Missing, Updated           string
+	CPU, Memory, Disk, Network, Receive, Send, Read, Write, Terminal, Retry, PickerHint string
+	ResizeColumn                                                                        string
 }
 
 var chineseDashboard = DashboardMessages{
@@ -35,7 +35,7 @@ var chineseDashboard = DashboardMessages{
 	NameRequired: "请输入面板名称（最多 40 字）", DuplicateName: "已存在同名面板", HostsRequired: "请至少选择一台 SSH 主机", DeletePrompt: "删除此监控面板？正在进行的采集将停止，面板历史也会清除。",
 	Sampling: "采集", Retention: "保留", Every: "每 %d 秒", Minutes: "%d 分钟", Hours: "%d 小时", Count: "共 %d 台主机", Collecting: "%d / %d 主机采集中",
 	Waiting: "未开始", Connecting: "连接中", Live: "监控中", Stopped: "已停止", Failed: "采集失败", Unsupported: "暂不支持采集", Missing: "主机已移除", Updated: "最近更新",
-	CPU: "CPU", Memory: "内存", Disk: "磁盘", Network: "网络收发", Receive: "接收", Send: "发送", Terminal: "打开终端", Retry: "重试", PickerHint: "可跨分组选择 SSH 主机。创建后点击“开始监控”才会连接并采集。", ResizeColumn: "调整列宽",
+	CPU: "CPU", Memory: "内存", Disk: "磁盘", Network: "网络收发", Receive: "接收", Send: "发送", Read: "读取", Write: "写入", Terminal: "打开终端", Retry: "重试", PickerHint: "可跨分组选择 SSH 主机。创建后点击“开始监控”才会连接并采集。", ResizeColumn: "调整列宽",
 }
 var englishDashboard = DashboardMessages{
 	MountCount: "%d mounts",
@@ -52,5 +52,5 @@ var englishDashboard = DashboardMessages{
 	NameRequired: "Enter a panel name (up to 40 characters)", DuplicateName: "A panel with this name already exists", HostsRequired: "Select at least one SSH host", DeletePrompt: "Delete this monitoring panel? Collection will stop and its history will be cleared.",
 	Sampling: "Sample", Retention: "Retain", Every: "Every %ds", Minutes: "%d min", Hours: "%d h", Count: "%d hosts", Collecting: "%d / %d hosts collecting",
 	Waiting: "Not started", Connecting: "Connecting", Live: "Monitoring", Stopped: "Stopped", Failed: "Collection failed", Unsupported: "Unsupported", Missing: "Host removed", Updated: "Updated",
-	CPU: "CPU", Memory: "Memory", Disk: "Disk", Network: "Network", Receive: "Receive", Send: "Send", Terminal: "Open terminal", Retry: "Retry", PickerHint: "Select SSH hosts across groups. Creating a panel does not connect; use Start monitoring.", ResizeColumn: "Resize host column",
+	CPU: "CPU", Memory: "Memory", Disk: "Disk", Network: "Network", Receive: "Receive", Send: "Send", Read: "Read", Write: "Write", Terminal: "Open terminal", Retry: "Retry", PickerHint: "Select SSH hosts across groups. Creating a panel does not connect; use Start monitoring.", ResizeColumn: "Resize host column",
 }

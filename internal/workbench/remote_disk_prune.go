@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/remotetools"
 )
 
 var (
@@ -54,7 +55,7 @@ func (state *State) openRemoteDiskUsage() {
 	d.phraseBound = false
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		rows, err := remotetools.DiskUsage(ctx, runner)
@@ -154,7 +155,7 @@ func (state *State) pruneOptionCards() []pruneOptionCard {
 	}
 }
 
-func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
+func (state *State) declareRemoteDiskUsageDialog() {
 	d := &state.remote.diskUsage
 	if !d.open {
 		return
@@ -163,7 +164,7 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 		d.phraseField.Bind(&d.phraseEditor)
 		d.phraseBound = true
 	}
-	m, pal, theme := state.messages.Tools, state.pal, *c.Theme()
+	m, pal, theme := state.messages.Tools, state.pal, *ui.PageTheme()
 	rp := state.remoteColors()
 	options := state.pruneOptionCards()
 	active := options[0]
@@ -176,25 +177,25 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 	phrase := m.RemotePrunePhrase
 	canRun := !d.loading && (!active.risky || strings.TrimSpace(d.phraseEditor.String()) == phrase)
 
-	width := min(float32(780), max(c.Bounds().Width-32, 420))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	width := min(float32(780), max(ui.PageBounds().Width-32, 420))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteDiskUsageTitle, Description: m.RemoteDiskUsageHint,
 		Width: width, Layer: dialogLayer + 2, Scope: dialogScope,
 		DismissID: hitRemoteDiskUsageDismiss, CloseID: hitRemoteDiskUsageClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).FillWidth().Gap(12).PadSides(4, 4, 8, 4).Children(func() {
+		ui.Column().FillWidth().Gap(12).PadSides(4, 4, 8, 4).Children(func() {
 			// 4 custom-drawn Monitor-style metric cards from `docker system df`.
 			if d.loading {
-				ui.Row(c).Height(74).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(8).
+				ui.Row().Height(74).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(8).
 					Draw(func(dc *ui.DrawContext) { dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.recessed) }).Children(func() {
-					ui.Spinner(c).Size(16, 16)
-					ui.Text(c, m.RemoteDiskUsageLoading).FontSize(12.5).Color(pal.muted)
+					ui.Spinner().Size(16, 16)
+					ui.Text(m.RemoteDiskUsageLoading).FontSize(12.5).Color(pal.muted)
 				})
 			} else if d.failed {
-				ui.Paragraph(c, d.status, 4).FontSize(theme.Metrics.FontSizeM).Color(pal.danger)
+				ui.Paragraph(d.status, 4).FontSize(theme.Metrics.FontSizeM).Color(pal.danger)
 			} else if len(d.rows) > 0 {
-				ui.Row(c).Height(82).FillWidth().Shrink(0).Gap(10).Children(func() {
+				ui.Row().Height(82).FillWidth().Shrink(0).Gap(10).Children(func() {
 					for i := 0; i < len(d.rows) && i < 4; i++ {
 						row := d.rows[i]
 						reclaimColor := rp.muted
@@ -210,7 +211,7 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 							sub = "可回收 " + sub
 						}
 						lbl, val := row.Type, row.Size
-						ui.Slot(c).Grow(1).Basis(0).FillHeight().Draw(func(dc *ui.DrawContext) {
+						ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(dc *ui.DrawContext) {
 							paintRemoteMetricCard(dc.Canvas, dc.Rect, rp, lbl, val, sub, reclaimColor)
 						})
 					}
@@ -222,13 +223,13 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 			if state.isRemoteChinese() {
 				catHeading = "选择清理类别"
 			}
-			ui.Text(c, catHeading).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text)
+			ui.Text(catHeading).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text)
 			for rowIdx := 0; rowIdx < len(options); rowIdx += 2 {
-				ui.Row(c).FillWidth().Gap(8).Shrink(0).Children(func() {
+				ui.Row().FillWidth().Gap(8).Shrink(0).Children(func() {
 					for j := rowIdx; j < rowIdx+2 && j < len(options); j++ {
 						opt := options[j]
 						selected := d.selected == opt.target
-						card := ui.ButtonBase(c, opt.label).Grow(1).Basis(0).Height(68).Radius(8).PadSides(8, 12, 8, 12).Ghost().
+						card := ui.ButtonBase(opt.label).Grow(1).Basis(0).Height(68).Radius(8).PadSides(8, 12, 8, 12).Ghost().
 							Draw(func(dc *ui.DrawContext) {
 								borderCol, fillCol := rp.border, rp.recessed
 								if selected {
@@ -237,9 +238,9 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 								dc.Canvas.RoundedBorder(dc.Rect, 8, 1, borderCol, fillCol)
 							})
 						card.Children(func() {
-							ui.Column(c).Fill().Gap(4).Children(func() {
-								ui.Row(c).FillWidth().Items(ui.Center).Gap(6).Children(func() {
-									ui.Text(c, opt.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Ellipsis().Grow(1)
+							ui.Column().Fill().Gap(4).Children(func() {
+								ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
+									ui.Text(opt.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Ellipsis().Grow(1)
 									badgeText, badgeBg, badgeFg := "Safe", rp.greenSoft, rp.green
 									if state.isRemoteChinese() {
 										badgeText = "安全范围"
@@ -257,16 +258,16 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 											badgeText = "需确认"
 										}
 									}
-									ui.Row(c).Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
-										ui.Text(c, badgeText).FontSize(10.5).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
+									ui.Row().Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
+										ui.Text(badgeText).FontSize(10.5).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
 									})
 								})
-								ui.Text(c, opt.desc).FontSize(11).Color(rp.muted).Ellipsis().FillWidth()
+								ui.Text(opt.desc).FontSize(11).Color(rp.muted).Ellipsis().FillWidth()
 							})
 						})
 						if card.Clicked() {
 							target := opt.target
-							c.After(func() {
+							ui.After(func() {
 								d.selected = target
 								d.phraseEditor = *text.NewEditor("")
 								d.phraseBound = false
@@ -277,7 +278,7 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 			}
 
 			// Confirmation panel + inline phrase gate for risky prune targets.
-			ui.Column(c).FillWidth().Pad(12).Gap(8).Radius(8).
+			ui.Column().FillWidth().Pad(12).Gap(8).Radius(8).
 				Draw(func(dc *ui.DrawContext) {
 					borderCol := rp.border
 					if active.risky {
@@ -287,56 +288,56 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 					}
 					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, borderCol, rp.recessed)
 				}).Children(func() {
-				ui.Row(c).FillWidth().Items(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, active.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Grow(1)
+				ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+					ui.Text(active.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Grow(1)
 					if active.risky {
 						warnTag := "Phrase Required"
 						if state.isRemoteChinese() {
 							warnTag = "高危操作 · 需输入确认短语"
 						}
-						ui.Row(c).Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.redSoft).Items(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, warnTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
+						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.redSoft).Items(ui.Center).Shrink(0).Children(func() {
+							ui.Text(warnTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
 						})
 					} else if active.confirm {
 						confirmTag := "Deletes Writable Layer · Confirmation Required"
 						if state.isRemoteChinese() {
 							confirmTag = "清除可写层数据 · 需二次确认"
 						}
-						ui.Row(c).Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, confirmTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
+						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
+							ui.Text(confirmTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 						})
 					} else {
 						safeTag := "Safe Scope"
 						if state.isRemoteChinese() {
 							safeTag = "安全清理范围"
 						}
-						ui.Row(c).Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.greenSoft).Items(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, safeTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.green).Shrink(0)
+						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.greenSoft).Items(ui.Center).Shrink(0).Children(func() {
+							ui.Text(safeTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.green).Shrink(0)
 						})
 					}
 				})
-				ui.Text(c, active.desc).FontSize(11.5).Color(rp.muted).FillWidth()
+				ui.Text(active.desc).FontSize(11.5).Color(rp.muted).FillWidth()
 				if active.risky {
-					ui.Row(c).FillWidth().Items(ui.Center).Gap(10).MarginTop(2).Children(func() {
-						ui.Text(c, fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase)).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
-						ui.TextField(c, &d.phraseField, phrase, phrase).Width(180).Height(28).Shrink(0)
+					ui.Row().FillWidth().Items(ui.Center).Gap(10).MarginTop(2).Children(func() {
+						ui.Text(fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase)).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
+						ui.TextField(&d.phraseField, phrase, phrase).Width(180).Height(28).Shrink(0)
 					})
 				}
 			})
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(d.loading).Clicked() {
-			c.After(state.openRemoteDiskUsage)
+		if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(d.loading).Clicked() {
+			ui.After(state.openRemoteDiskUsage)
 		}
-		ui.Spacer(c)
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Small().Shrink(0).Clicked() {
-			c.After(state.closeRemoteDiskUsage)
+		ui.Spacer()
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Small().Shrink(0).Clicked() {
+			ui.After(state.closeRemoteDiskUsage)
 		}
-		runBtn := ui.Button(c, active.label).Destructive().Small().Shrink(0).Disabled(!canRun)
+		runBtn := ui.Button(active.label).Danger().Small().Shrink(0).Disabled(!canRun)
 		if runBtn.Clicked() {
 			target, label, needsConfirm, risky := active.target, active.label, active.confirm, active.risky
-			c.After(func() {
+			ui.After(func() {
 				if needsConfirm && !risky {
 					state.askPruneFromDiskUsage(target, label, false)
 					return
@@ -347,7 +348,7 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(state.closeRemoteDiskUsage)
+		ui.After(state.closeRemoteDiskUsage)
 	}
 }
 
@@ -406,7 +407,7 @@ func (state *State) openRemoteComposeConfig() {
 	d.loading, d.failed, d.status = true, false, m.RemoteComposeConfigLoading
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		content, truncated, err := remotetools.ReadComposeFile(ctx, runner, firstPath)
@@ -511,7 +512,7 @@ func paintYAMLLine(canvas *gfx.Canvas, rect gfx.Rect, rp remoteVisualColors, lin
 		gfx.Rect{X: x, Y: rect.Y, Width: max(right-x, 0), Height: rect.Height}, style)
 }
 
-func (state *State) declareRemoteComposeConfigDialog(c ui.C) {
+func (state *State) declareRemoteComposeConfigDialog() {
 	d := &state.remote.composeConfig
 	if !d.open {
 		return
@@ -521,71 +522,71 @@ func (state *State) declareRemoteComposeConfigDialog(c ui.C) {
 	}
 	m := state.messages.Tools
 	rp := state.remoteColors()
-	viewport := c.Bounds()
+	viewport := ui.PageBounds()
 	contentWidth := min(float32(740), max(viewport.Width-48, 380))
 	bodyHeight := min(float32(440), max(viewport.Height-170, 260))
 	desc := d.project
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), contentWidth, desc, bodyHeight) - smallDialogFooterAdjust(*c.Theme())
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, desc, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteComposeConfigTitle, Description: desc, Width: contentWidth, Height: height,
 		Layer: dialogLayer + 2, Scope: dialogScope,
 		DismissID: hitRemoteComposeCfgDismiss, CloseID: hitRemoteComposeCfgClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadSides(4, 6, 4, 6).Gap(8).Children(func() {
+		ui.Column().Fill().PadSides(4, 6, 4, 6).Gap(8).Children(func() {
 			// Compact file path & actions header strip
 			if d.path != "" {
 				copyPathLbl, copyAllLbl := "Copy Path", "Copy YAML"
 				if state.isRemoteChinese() {
 					copyPathLbl, copyAllLbl = "复制路径", "复制全文"
 				}
-				ui.Row(c).Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 10).Radius(8).Items(ui.Center).Gap(8).
+				ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 10).Radius(8).Items(ui.Center).Gap(8).
 					Draw(func(dc *ui.DrawContext) {
 						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
 					}).Children(func() {
-					ui.Icon(c, lucideIcons[iconFile]).Size(13, 13).Color(rp.blue).Shrink(0)
-					ui.Text(c, d.path).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
+					ui.Icon(lucideIcons[iconFile]).Size(13, 13).Color(rp.blue).Shrink(0)
+					ui.Text(d.path).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
 					if len(d.lines) > 0 {
 						lineLbl := fmt.Sprintf("%d lines", len(d.lines))
 						if state.isRemoteChinese() {
 							lineLbl = fmt.Sprintf("%d 行", len(d.lines))
 						}
-						ui.Row(c).Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(rp.card).Items(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, lineLbl).FontSize(10.5).Color(rp.faint).Shrink(0)
+						ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(rp.card).Items(ui.Center).Shrink(0).Children(func() {
+							ui.Text(lineLbl).FontSize(10.5).Color(rp.faint).Shrink(0)
 						})
 					}
-					if ui.Button(c, copyPathLbl).Outline().Small().Shrink(0).Clicked() {
+					if ui.Button(copyPathLbl).Outline().Small().Shrink(0).Clicked() {
 						path := d.path
-						c.After(func() { state.copyRemoteProcessValue(path) })
+						ui.After(func() { state.copyRemoteProcessValue(path) })
 					}
 					if d.content != "" {
-						if ui.Button(c, copyAllLbl).Outline().Small().Shrink(0).Clicked() {
+						if ui.Button(copyAllLbl).Outline().Small().Shrink(0).Clicked() {
 							body := d.content
-							c.After(func() { state.copyRemoteProcessValue(body) })
+							ui.After(func() { state.copyRemoteProcessValue(body) })
 						}
 					}
 				})
 			}
 			if d.truncated {
-				ui.Text(c, m.RemoteComposeConfigTruncated).FontSize(11).Color(rp.amber).Shrink(0)
+				ui.Text(m.RemoteComposeConfigTruncated).FontSize(11).Color(rp.amber).Shrink(0)
 			}
 
 			// Syntax-highlighted YAML viewer card with line-number gutter
-			ui.Column(c).Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
+			ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
 				notice, _ := state.remoteDetailNotice(d.loading, d.failed, d.status, "")
 				if notice != "" {
-					ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Gap(8).Children(func() {
+					ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Gap(8).Children(func() {
 						if d.loading {
-							ui.Spinner(c).Size(16, 16)
+							ui.Spinner().Size(16, 16)
 						}
 						fg := rp.muted
 						if d.failed {
 							fg = rp.red
 						}
-						ui.Wrap(c, notice).FontSize(12).Color(fg).TextCenter().MaxWidth(420)
+						ui.Wrap(notice).FontSize(12).Color(fg).TextCenter().MaxWidth(420)
 					})
 				} else {
-					ui.List(c, &d.list, len(d.lines), func(row ui.ListRow) {
+					ui.List(&d.list, len(d.lines), func(row ui.ListRow) {
 						if row.Index < 0 || row.Index >= len(d.lines) {
 							return
 						}
@@ -598,7 +599,7 @@ func (state *State) declareRemoteComposeConfigDialog(c ui.C) {
 							el = el.Hover(ui.Look{}.Background(rp.rowHover))
 						}
 						el.Children(func() {
-							ui.Slot(row.C).Fill().Draw(func(dc *ui.DrawContext) {
+							ui.Slot().Fill().Draw(func(dc *ui.DrawContext) {
 								canvas, rect := dc.Canvas, dc.Rect
 								gutterW := float32(42)
 								gutter := gfx.Rect{X: rect.X, Y: rect.Y, Width: gutterW, Height: rect.Height}
@@ -612,19 +613,19 @@ func (state *State) declareRemoteComposeConfigDialog(c ui.C) {
 						})
 					}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteComposeConfigTitle)
 				}
-				ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
+				ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
 					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, gfx.Color{})
 				})
 			})
 		})
 	})
 	dialog.Footer(func() {
-		if dialogButton(c, m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
-			c.After(state.closeRemoteComposeConfig)
+		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
+			ui.After(state.closeRemoteComposeConfig)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(state.closeRemoteComposeConfig)
+		ui.After(state.closeRemoteComposeConfig)
 	}
 }
 
@@ -696,7 +697,7 @@ func (state *State) openRemoteImageHistory() {
 	d.open, d.image, d.loading, d.failed, d.status = true, label, true, false, m.RemoteImageHistoryLoading
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	d.cancel = cancel
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := state.remoteCommandRunner(session)
 	go func() {
 		defer cancel()
 		layers, err := remotetools.ImageHistory(ctx, runner, res.Key)
@@ -728,25 +729,25 @@ func (state *State) closeRemoteImageHistory() {
 	d.open, d.loading, d.failed, d.status, d.layers = false, false, false, "", nil
 }
 
-func (state *State) declareRemoteImageHistoryDialog(c ui.C) {
+func (state *State) declareRemoteImageHistoryDialog() {
 	d := &state.remote.imageHistory
 	if !d.open {
 		return
 	}
 	m := state.messages.Tools
 	rp := state.remoteColors()
-	viewport := c.Bounds()
+	viewport := ui.PageBounds()
 	// Compact, structured dialog matching our main window aesthetic.
 	contentWidth := min(float32(780), max(viewport.Width-48, 400))
 	bodyHeight := min(float32(460), max(viewport.Height-170, 280))
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), contentWidth, d.image, bodyHeight) - smallDialogFooterAdjust(*c.Theme())
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, d.image, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteImageHistoryTitle, Description: d.image, Width: contentWidth, Height: height,
 		Layer: dialogLayer + 2, Scope: dialogScope,
 		DismissID: hitRemoteImageHistoryDismiss, CloseID: hitRemoteImageHistoryClose,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().PadSides(4, 6, 4, 6).Gap(8).Children(func() {
+		ui.Column().Fill().PadSides(4, 6, 4, 6).Gap(8).Children(func() {
 			// Summary badge strip
 			if !d.loading && !d.failed && len(d.layers) > 0 {
 				nonZero := 0
@@ -763,47 +764,47 @@ func (state *State) declareRemoteImageHistoryDialog(c ui.C) {
 					dataLbl = fmt.Sprintf("%d 个数据层", nonZero)
 					hintLbl = "点击任意层可在下方查看并一键复制完整构建指令"
 				}
-				ui.Row(c).Height(24).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
-					ui.Row(c).Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.blueSoft).Items(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, totalLbl).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
+				ui.Row().Height(24).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
+					ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.blueSoft).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(totalLbl).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
 					})
-					ui.Row(c).Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, dataLbl).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
+					ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(dataLbl).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 					})
-					ui.Text(c, hintLbl).FontSize(11.5).Color(rp.faint).Ellipsis().Grow(1)
+					ui.Text(hintLbl).FontSize(11.5).Color(rp.faint).Ellipsis().Grow(1)
 				})
 			}
 
 			// Structured layer history table card
-			ui.Column(c).Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
+			ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
 				// Table header
 				colSize, colID, colAge, colCmd := "Size", "Layer ID", "Created", "Instruction"
 				if state.isRemoteChinese() {
 					colSize, colID, colAge, colCmd = "大小", "层 ID", "创建于", "构建指令"
 				}
-				ui.Row(c).Height(30).FillWidth().Shrink(0).Background(rp.shell).PadSides(0, 10, 0, 8).Items(ui.Center).Children(func() {
-					ui.Text(c, "#").Width(32).FontSize(11).Weight(gfx.WeightMedium).Color(rp.faint).TextCenter().Shrink(0)
-					ui.Text(c, colSize).Width(78).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().PadSides(0, 8, 0, 0).Shrink(0)
-					ui.Text(c, colID).Width(96).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 8).Shrink(0)
-					ui.Text(c, colAge).Width(90).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 4).Shrink(0)
-					ui.Text(c, colCmd).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 6).Grow(1)
+				ui.Row().Height(30).FillWidth().Shrink(0).Background(rp.shell).PadSides(0, 10, 0, 8).Items(ui.Center).Children(func() {
+					ui.Text("#").Width(32).FontSize(11).Weight(gfx.WeightMedium).Color(rp.faint).TextCenter().Shrink(0)
+					ui.Text(colSize).Width(78).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().PadSides(0, 8, 0, 0).Shrink(0)
+					ui.Text(colID).Width(96).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 8).Shrink(0)
+					ui.Text(colAge).Width(90).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 4).Shrink(0)
+					ui.Text(colCmd).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).PadSides(0, 6, 0, 6).Grow(1)
 				})
-				ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+				ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 
 				notice, _ := state.remoteDetailNotice(d.loading, d.failed, d.status, "")
 				if notice != "" {
-					ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Gap(8).Children(func() {
+					ui.Column().Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Pad(16).Gap(8).Children(func() {
 						if d.loading {
-							ui.Spinner(c).Size(16, 16)
+							ui.Spinner().Size(16, 16)
 						}
 						fg := rp.muted
 						if d.failed {
 							fg = rp.red
 						}
-						ui.Wrap(c, notice).FontSize(12).Color(fg).TextCenter().MaxWidth(420)
+						ui.Wrap(notice).FontSize(12).Color(fg).TextCenter().MaxWidth(420)
 					})
 				} else {
-					ui.List(c, &d.list, len(d.layers), func(row ui.ListRow) {
+					ui.List(&d.list, len(d.layers), func(row ui.ListRow) {
 						if row.Index < 0 || row.Index >= len(d.layers) {
 							return
 						}
@@ -815,7 +816,7 @@ func (state *State) declareRemoteImageHistoryDialog(c ui.C) {
 							el = el.Hover(ui.Look{}.Background(rp.rowHover))
 						}
 						el.Children(func() {
-							ui.Slot(row.C).Fill().Draw(func(dc *ui.DrawContext) {
+							ui.Slot().Fill().Draw(func(dc *ui.DrawContext) {
 								canvas, rect := dc.Canvas, dc.Rect
 								x := rect.X
 								// # index
@@ -889,12 +890,12 @@ func (state *State) declareRemoteImageHistoryDialog(c ui.C) {
 								canvas.Unclip()
 							})
 							if row.Index+1 < len(d.layers) {
-								ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
+								ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
 							}
 						})
 					}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteImageHistoryTitle)
 				}
-				ui.Slot(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
+				ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
 					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, gfx.Color{})
 				})
 			})
@@ -912,28 +913,28 @@ func (state *State) declareRemoteImageHistoryDialog(c ui.C) {
 					copyLbl = "复制指令"
 					layerHeader = fmt.Sprintf("第 %d 层 · %s · %s", sel+1, layer.Size, layer.CreatedSince)
 				}
-				ui.Column(c).Height(80).FillWidth().Shrink(0).PadSides(8, 10, 8, 12).Gap(5).Radius(8).
+				ui.Column().Height(80).FillWidth().Shrink(0).PadSides(8, 10, 8, 12).Gap(5).Radius(8).
 					Draw(func(dc *ui.DrawContext) {
 						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
 					}).Children(func() {
-					ui.Row(c).Height(22).FillWidth().Items(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, layerHeader).FontSize(11).Weight(gfx.WeightMedium).Color(rp.muted).Grow(1)
-						if ui.Button(c, copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
+					ui.Row().Height(22).FillWidth().Items(ui.Center).Gap(8).Children(func() {
+						ui.Text(layerHeader).FontSize(11).Weight(gfx.WeightMedium).Color(rp.muted).Grow(1)
+						if ui.Button(copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
 							cmd := layer.CreatedBy
-							c.After(func() { state.copyRemoteProcessValue(cmd) })
+							ui.After(func() { state.copyRemoteProcessValue(cmd) })
 						}
 					})
-					ui.Paragraph(c, layer.CreatedBy, 2).FontSize(11.5).Color(rp.text).LineHeight(17).FillWidth()
+					ui.Paragraph(layer.CreatedBy, 2).FontSize(11.5).Color(rp.text).LineHeight(17).FillWidth()
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if dialogButton(c, m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
-			c.After(state.closeRemoteImageHistory)
+		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
+			ui.After(state.closeRemoteImageHistory)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(state.closeRemoteImageHistory)
+		ui.After(state.closeRemoteImageHistory)
 	}
 }

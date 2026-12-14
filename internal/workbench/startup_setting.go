@@ -106,7 +106,7 @@ func (state *State) paintStartupSettings(page *settingsPage) {
 // what a launch connects. A choice toggles and keeps the menu open, a press anywhere else
 // closes it and saves.
 func (state *State) declareStartupPicker(page *settingsPage) {
-	picker, m, c := &state.startupPicker, state.messages, page.c
+	picker, m := &state.startupPicker, state.messages
 	if picker.open && (!state.startupHostsSettingVisible() || state.modal != modalNone || !state.startupEnabled) {
 		picker.open = false
 	}
@@ -118,19 +118,19 @@ func (state *State) declareStartupPicker(page *settingsPage) {
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(m.SettingsStartupRow, m.SettingsStartupDescription, controlWidth, func() {
 		summary := state.startupSummary()
-		trigger := ui.Button(c, summary).Outline().Icon(lucideIcons[iconChevronDown]).Width(controlWidth).
+		trigger := ui.Button(summary).Outline().Icon(lucideIcons[iconChevronDown]).Width(controlWidth).
 			HitWith(hitSettingsStartupHosts, m.SettingsStartupRow, gfx.HitOptions{Role: gfx.RoleCombobox, Value: summary, Expanded: picker.open})
 		if !picker.open {
 			return
 		}
 		picker.shown = true
-		ui.PopupLayer(c, popupLayer)
-		ui.Menu(c, trigger, &picker.open, func(items *ui.MenuItems) {
+		ui.PopupLayer(popupLayer)
+		ui.Menu(trigger, &picker.open, func(items *ui.MenuItems) {
 			items.RowHeight(contextMenuRow)
 			choose := func(item ui.MenuItem, toggle func()) {
 				if item.Clicked() {
 					// A choice holds while the menu stays open.
-					c.After(func() { toggle(); picker.open = true; state.save() })
+					ui.After(func() { toggle(); picker.open = true; state.save() })
 				}
 			}
 			choose(items.Item(m.LocalTerminal).Checked(state.startupLocal), func() {

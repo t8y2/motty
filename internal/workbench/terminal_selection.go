@@ -38,6 +38,10 @@ type terminalSelection struct {
 	copied string
 }
 
+type terminalPrimaryOwner struct {
+	terminal *terminal
+}
+
 // terminalBlockModifiers is the chord held to start a block selection, by the
 // platform's own terminal: Option on macOS (Terminal), Alt on Windows (Windows
 // Terminal), and Ctrl+Alt on Linux (Konsole and Ghostty), where a window
@@ -298,7 +302,63 @@ func (state *State) selectAllTerminal(session *Session) bool {
 			selection.copied = text
 		}
 	}
+	state.publishTerminalPrimary(session.term)
 	return true
+}
+
+// publishTerminalPrimary mirrors the terminal's current selection into X11
+// PRIMARY independently of the optional CLIPBOARD copy-on-select preference.
+func (state *State) publishTerminalPrimary(terminal *terminal) {
+	if runtime.GOOS != "linux" || terminal == nil || state.options.SetPrimarySelection == nil {
+		return
+	}
+	if terminal.selection.selected {
+		if value := terminal.selection.text(terminal.screen); value != "" {
+			if err := state.options.SetPrimarySelection(value); err == nil {
+				*state.primaryOwnerRef() = terminalPrimaryOwner{terminal: terminal}
+			}
+			return
+		}
+	}
+	state.releaseTerminalPrimary(terminal)
+}
+
+func (state *State) primaryOwnerRef() *terminalPrimaryOwner {
+	if state.options.Group != nil {
+		return &state.options.Group.primaryOwner
+	}
+	return &state.primaryOwner
+}
+
+func (state *State) releaseTerminalPrimary(terminal *terminal) {
+	owner := state.primaryOwnerRef()
+	if owner.terminal != terminal {
+		return
+	}
+	if state.options.SetPrimarySelection != nil {
+		_ = state.options.SetPrimarySelection("")
+	}
+	*owner = terminalPrimaryOwner{}
+}
+
+func (state *State) releaseTerminalPrimaryOwner() {
+	owner := state.primaryOwnerRef()
+	if owner.terminal == nil {
+		return
+	}
+	if state.options.Group != nil {
+		found := false
+		for index := range state.sessions {
+			if state.sessions[index].term == owner.terminal {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return
+		}
+	}
+	state.releaseTerminalPrimary(owner.terminal)
 }
 
 // text is the selected text, wherever in the retained buffer it lies.
@@ -491,6 +551,13 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		result.Repaint = terminal.links.clear() || result.Repaint
 		return result
 	}
+	previous := *selection
+	defer func() {
+		if selection.selected != previous.selected || selection.anchor != previous.anchor ||
+			selection.focus != previous.focus || selection.block != previous.block {
+			state.publishTerminalPrimary(terminal)
+		}
+	}()
 	row := terminal.screen.Row(position.Row)
 	if position.Column < len(row.Cells) && row.Cells[position.Column].Attr&term.WideTail != 0 && position.Column > 0 {
 		position.Column--
@@ -501,7 +568,15 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
 			state.terminalMenu.open = false
-			state.pasteIntoTerminal(session)
+			if runtime.GOOS == "linux" {
+				if state.options.PrimarySelection != nil {
+					if value, err := state.options.PrimarySelection(); err == nil {
+						state.pasteTerminalText(session, value)
+					}
+				}
+			} else {
+				state.pasteIntoTerminal(session)
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
@@ -688,7 +763,9 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		row = rows - 1
 	}
 	selection.edge.last, selection.edge.stepped = next, true
-	selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column}))
+	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column})) {
+		state.publishTerminalPrimary(terminal)
+	}
 }
 
 // pointerCursor is the pointer over the grid. It is text the user selects, so

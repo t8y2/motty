@@ -39,7 +39,7 @@ func xshellLaunchPath(args []string) (string, bool) {
 // writing it into the host library. Loopback addresses get the tunnel policy
 // bastion clients need; other hosts open as a temporary target.
 func (state *State) openXshellFile(path string) {
-	result, err := sessionimport.ParseXshell(path)
+	result, err := sessionimport.ParseXshellLaunch(path)
 	if err != nil {
 		state.setActiveSection(sectionHosts)
 		state.status = fmt.Sprintf(state.messages.Tools.LaunchXshellFailedFmt, filepath.Base(path), err)
@@ -75,6 +75,10 @@ func hostFromSessionEntry(entry sessionimport.Entry) Host {
 		User:    entry.User,
 		Port:    port,
 	}
+	// A bastion writes the target's login password into the file for Xshell
+	// to use on its own. Answer this one connection with it and drop it; it is
+	// never saved with a host.
+	host.linkPassword = entry.Password
 	if entry.Protocol == sessionimport.Telnet {
 		host.Protocol = protocolTelnet
 		if entry.Port == 0 {

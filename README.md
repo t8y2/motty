@@ -27,6 +27,26 @@ need a second app for files or a browser tab for a screen.
 The full documentation lives at <https://motty.page/en/docs>; this file covers
 the project, the packages and how to build it.
 
+## Sponsors
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="Infistar" width="175" /></a>
+    </td>
+    <td>
+      Infistar puts Claude, GPT, Gemini, Grok, DeepSeek and 200+ other models behind one key: official
+      channels and 100% official models, down to 0.1% of list price, with a thousand routes switched
+      automatically and the recommendation of 100+ top open-source projects. Motty users get ¥5 of credit
+      by registering through this link; in Motty, choose “无限星河AI（Infistar）” under
+      Settings → AI assistant → Add provider.
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">Visit Infistar</a>
+    </td>
+  </tr>
+</table>
+
+## Screenshots
+
 <table>
   <tr>
     <td width="50%" valign="top">
@@ -366,6 +386,15 @@ and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
+
+The desktop HTTP server can also update an authorized SSH profile's label or
+login with `host_update` and open a fresh interactive terminal with
+`terminal_open`. Both tools take a `host_id` from `list_hosts` and follow the HTTP
+MCP access level: Observe denies them, Ask requests desktop approval, and Allow
+All runs them without that approval. They still require an authorized host, and
+normal SSH authentication still applies. The saved profile updates immediately;
+terminals already connected keep their SSH connection. Use the `session_id` returned
+by `terminal_open` once `list_sessions` shows it is ready.
 
 ### Backup and sync
 

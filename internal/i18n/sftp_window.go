@@ -1,20 +1,24 @@
 package i18n
 
 type SFTPWindowMessages struct {
-	LocalPlaces, DirectoryFavorites, CommonFolders, LocalDrives, FavoriteAdd, FavoriteRemove, FavoriteLimit string
+	LocalPlaces, DirectoryFavorites, CommonFolders, LocalDrives string
+	// A favorite keeps the folder a side shows. FavoritePair* keeps the other
+	// pane's folder with it, so that opening the favorite moves both panes, and
+	// FavoriteSync restores synchronized browsing when such a pair is opened.
+	FavoriteAdd, FavoriteEdit, FavoriteRemove, FavoriteLimit                                                string
+	FavoritePairLocal, FavoritePairRemote, FavoriteSync                                                     string
+	FavoriteScope, FavoriteSite, FavoriteShared                                                             string
+	FavoriteName, FavoriteLocal, FavoriteRemote                                                             string
+	FavoriteSave, FavoriteChooseLocal, FavoriteInvalid                                                      string
+	FavoriteLocalUnavailableFmt                                                                             string
 	LocalHome, LocalDesktop, LocalDownloads, LocalDocuments, LocalPictures, LocalMusic, LocalVideos         string
 	LocalMovies, LocalApplications                                                                          string
-	ProfileScope, BrowseRootLabel                                                                           string
-	ProfileSite, ProfileShared, ProfileNew, ProfileDelete, ProfileOpen, ProfileEmpty, ProfileNameExists     string
-	ProfileSync, ProfileQuickSync, ProfileChoose                                                            string
+	BrowseRootLabel                                                                                         string
 	DirectoryTree, ShowDirectoryTree, HideDirectoryTree, DirectoryTreeLoadFailedFmt, DirectoryTreeTruncated string
 	DirectoryTreeNeedsWidth                                                                                 string
 	BrowseSync, BrowseHint, BrowseRootsFmt, BrowseOutside, BrowseFailedFmt                                  string
 	BrowseCreateTitle, BrowseCreateDescriptionFmt, BrowseCreateConfirm, BrowsePause, BrowseCreateFailedFmt  string
 	LocalEditNotFile                                                                                        string
-	BookmarkTitle, BookmarkDescription, BookmarkName, BookmarkLocal, BookmarkRemote                         string
-	BookmarkSave, BookmarkAdd, BookmarkEdit, BookmarkChooseLocal                                            string
-	BookmarkInvalid, BookmarkLimit                                                                          string
 	ConnectingFmt                                                                                           string
 	Authenticate, AuthenticationHint                                                                        string
 	DropUploadHint, DropDownloadHint, DropCopyHint, DropMoveHint                                            string

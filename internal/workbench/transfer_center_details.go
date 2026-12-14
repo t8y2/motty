@@ -53,7 +53,6 @@ type transferDetails struct {
 	// slotHeight is the body slot's layout height: the title line and the
 	// padding the page's header would have taken, without its border.
 	slotHeight float32
-	c          ui.C
 	body       func()
 	draw       func(*ui.DrawContext)
 }
@@ -106,13 +105,13 @@ func (state *State) recordTransferDetailAnchors(canvas *gfx.Canvas) {
 
 // declareTransferCenterPreview declares the pointer preview of a transfer row
 // outside the list's clip, as a page Popover anchored on the row's trigger.
-func (state *State) declareTransferCenterPreview(c ui.C) {
+func (state *State) declareTransferCenterPreview() {
 	center, details := &state.transfers, &state.transfers.details
 	if !center.open || !state.transferCenterAvailable() || len(center.batch.targets) > 0 {
 		details.dismiss()
 		return
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	ref, anchor, width := details.current, details.currentBox, details.currentWidth
 	if width <= 0 {
 		// The clicked row was measured as the hovered one on the paint that
@@ -168,7 +167,7 @@ func (state *State) declareTransferCenterPreview(c ui.C) {
 	if details.pinned != 0 {
 		dismiss = hitTransfersDetailDismiss
 	}
-	details.c = c
+
 	if details.body == nil {
 		details.body = state.declareTransferCenterBody
 	}
@@ -185,7 +184,7 @@ func (state *State) declareTransferCenterPreview(c ui.C) {
 		NoDismiss: dismiss.IsZero(),
 		DismissID: dismiss, KeepOpenOnAnchor: true,
 	}
-	if ui.Popover(c, anchor, &details.open, spec, details.body) {
+	if ui.Popover(anchor, &details.open, spec, details.body) {
 		details.dismiss()
 	}
 }
@@ -195,7 +194,7 @@ func (state *State) declareTransferCenterPreview(c ui.C) {
 // edge, while the page's border and header would inset them a pixel more.
 func (state *State) declareTransferCenterBody() {
 	details := &state.transfers.details
-	ui.Slot(details.c).FillWidth().Height(details.slotHeight).Draw(details.draw)
+	ui.Slot().FillWidth().Height(details.slotHeight).Draw(details.draw)
 }
 
 type transferDetailField struct {

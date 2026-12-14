@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -17,6 +18,7 @@ import (
 // Group is the windows of a process.
 type Group struct {
 	protection    *applicationProtection
+	sshDebugLog   atomic.Bool
 	mu            sync.Mutex
 	members       []*State
 	historyClears map[string]*historyClearJob
@@ -25,6 +27,8 @@ type Group struct {
 	// remoteClip is the server files the user copied, from any window. The
 	// system clipboard cannot name a server path, so the process keeps them.
 	remoteClip sftpClipboard
+	// primaryOwner is the terminal that last claimed the process-wide selection.
+	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
 	// doing, and progressStep is the hundredth of the whole it was last told,
 	// with -1 for no bar; progressReported says it was told anything at all.

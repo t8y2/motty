@@ -296,6 +296,21 @@ func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr
 		info.Known = append(info.Known, ssh.FingerprintSHA256(known.Key))
 	}
 
+	// A one-shot bastion tunnel is trusted here: its random loopback endpoint
+	// has no stable identity to verify, and this launch is the user's consent.
+	if conn.config.TrustTunnelHostKey {
+		if info.Changed {
+			err = keys.rememberReplacing(hostname, key)
+		} else {
+			err = keys.remember(hostname, key)
+		}
+		if err != nil {
+			return fmt.Errorf("sshconn: remember host key: %w", err)
+		}
+		conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
+		return nil
+	}
+
 	response, err := conn.ask(PhaseHostKeyPrompt, func(status *Status) { status.HostKey = info })
 	if err != nil {
 		return err

@@ -58,6 +58,9 @@ authorized saved hosts.
 | Tool | Does |
 | --- | --- |
 | `list_sessions` | List open sessions. |
+| `list_hosts`, `terminal_open` | List authorized saved hosts and open a new interactive SSH tab for a `host_id` (desktop HTTP MCP only). |
+| `session_reconnect` | Reconnect an existing authorized SSH terminal in its original tab by `session_id` (desktop HTTP MCP only). |
+| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` in the same initialized MCP client session (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
 | `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
@@ -68,6 +71,15 @@ authorized saved hosts.
 | `rzsz_upload`, `rzsz_download` | Upload or download one file through the visible terminal with `rz` / `sz` (ZMODEM). Desktop HTTP MCP only. |
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
+
+The session tools respect the HTTP access level and the saved host's agent
+authorization. `session_reconnect` preserves the tab, its `session_id` and
+scrollback without replaying previous tool calls. It reports `ready`,
+`connecting` or `needs_attention`; check `list_sessions` for readiness and handle
+SSH authentication or host-key prompts in Motty. It does not restart a live or
+already connecting terminal. To close a tab through MCP, keep the same
+`Mcp-Session-Id` used when calling `terminal_open`; manually opened tabs, restored
+tabs and tabs created through a different MCP session cannot be closed this way.
 
 In Observe mode only the read tools are available. The note tools act on this
 computer's note library, not remote files: `note_query` is offered in Observe, Ask

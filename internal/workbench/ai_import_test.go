@@ -10,7 +10,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
 )
@@ -718,7 +717,7 @@ func TestAIImportDialogReadsItsButtonsInThePage(t *testing.T) {
 	})
 	state := world.state
 	importOpen(t, world)
-	view := func(c ui.C) { state.declareAIDialogs(c) }
+	view := func() { state.declareAIDialogs() }
 	page, canvas := drawDialogPage(t, state, view)
 	preview := pageHitByLabel(t, canvas, state.messages.AISettings.ImportPreview)
 	clickPageHit(t, state, page, canvas, view, preview)

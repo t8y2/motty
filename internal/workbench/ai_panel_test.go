@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
@@ -244,6 +245,9 @@ func TestShortcutAndPaletteToggleThePanel(t *testing.T) {
 		t.Fatalf("shortcut opened = %+v, open=%v", result, state.ai.open)
 	}
 	paintAt(state, panelWide)
+	// A real window delivers the second press to the focused control, which
+	// opening the panel put in its message box.
+	event.Target = hitAIInput
 	result = state.Shortcut(event)
 	if !result.Handled || state.ai.open || result.Focus != state.activeTerminalFocusHit() {
 		t.Fatalf("shortcut closed = %+v, open=%v", result, state.ai.open)
@@ -264,6 +268,41 @@ func TestShortcutAndPaletteToggleThePanel(t *testing.T) {
 	state.executeCommandPalette(found)
 	if !state.ai.open || state.modal != modalNone {
 		t.Fatalf("palette entry: open=%v modal=%v", state.ai.open, state.modal)
+	}
+}
+
+// The assistant toggle must dismiss the panel from its own message box. On
+// Windows and Linux the default chord is Alt+Shift+A, which carries no
+// Control/Command, so the guard that keeps plain and Alt/Shift chords with
+// text fields would otherwise swallow the very chord that opened the panel.
+// Bind that chord explicitly so the case holds on every platform.
+func TestAssistantToggleClosesFromItsMessageBox(t *testing.T) {
+	state, _ := panelState(t, nil)
+	chord := keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Char: 'a'}
+	if conflict, ok := state.shortcuts.bind(shortcutAssistant, chord); !ok {
+		t.Fatalf("bind assistant toggle: conflict=%v", conflict)
+	}
+	if result := state.Shortcut(gfx.KeyEvent{Modifiers: chord.Modifiers, Text: "a"}); !result.Handled || !state.ai.open {
+		t.Fatalf("toggle opened = %+v open=%v", result, state.ai.open)
+	}
+	paintAt(state, panelWide)
+	if result := state.Shortcut(gfx.KeyEvent{Modifiers: chord.Modifiers, Text: "a", Target: hitAIInput}); !result.Handled || state.ai.open {
+		t.Fatalf("toggle from the message box = %+v open=%v", result, state.ai.open)
+	}
+}
+
+// The exception is only the toggle's Alt chord over the assistant's own text
+// inputs. A plain letter bound to another action must still type into the
+// message box, exactly as it must in every other text field.
+func TestPlainBindingStillTypesInAssistantMessageBox(t *testing.T) {
+	state, _ := panelState(t, nil)
+	if conflict, ok := state.shortcuts.bind(shortcutCommandPalette, keymap.Chord{Char: 'x'}); !ok {
+		t.Fatalf("bind plain X: conflict=%v", conflict)
+	}
+	state.Click(hitAIToggle)
+	paintAt(state, panelWide)
+	if result := state.Shortcut(gfx.KeyEvent{Text: "x", Target: hitAIInput}); result.Handled || state.modal != modalNone {
+		t.Fatalf("a plain letter in the message box ran a shortcut: %+v modal=%d", result, state.modal)
 	}
 }
 

@@ -284,33 +284,33 @@ func (state *State) rebuildVerticalTabGroups(compact bool) {
 // list: a server header, then its connections indented beneath it. The rows keep
 // the identities the window names by hand, because tab dragging and the tree
 // keyboard address them.
-func (state *State) declareGroupedVerticalTabs(c ui.C, width float32, compact bool) {
+func (state *State) declareGroupedVerticalTabs(width float32, compact bool) {
 	view := &state.verticalTabs.grouped
 	for _, row := range view.rows {
 		if row.tab < 0 {
-			state.declareVerticalTabGroup(c, row.group, width)
+			state.declareVerticalTabGroup(row.group, width)
 			continue
 		}
 		indent := float32(0)
 		if row.indented {
 			indent = verticalTabIndent
 		}
-		ui.Row(c).Size(width, verticalTabHeight).Shrink(0).MarginSides(0, 0, barGap, 0).Children(func() {
+		ui.Row().Size(width, verticalTabHeight).Shrink(0).MarginSides(0, 0, barGap, 0).Children(func() {
 			if indent > 0 {
-				ui.Slot(c).Width(indent).Shrink(0)
+				ui.Slot().Width(indent).Shrink(0)
 			}
-			state.verticalTabs.tabs = append(state.verticalTabs.tabs, state.declareWorkspaceTab(c, state.workspaceTabs[row.tab], max(width-indent, 0), verticalTabHeight, 0, gfx.Point{Y: state.verticalTabs.scroll + state.tabStrip.lead}, true, compact, row.number))
+			state.verticalTabs.tabs = append(state.verticalTabs.tabs, state.declareWorkspaceTab(state.workspaceTabs[row.tab], max(width-indent, 0), verticalTabHeight, 0, gfx.Point{Y: state.verticalTabs.scroll + state.tabStrip.lead}, true, compact, row.number))
 		})
 	}
 }
 
-func (state *State) declareVerticalTabGroup(c ui.C, index int, width float32) {
+func (state *State) declareVerticalTabGroup(index int, width float32) {
 	view, pal := &state.verticalTabs.grouped, state.pal
 	group := &view.groups[index]
 	id := group.id()
 	expanded := !view.collapsed[group.key]
 	fill := pal.shell
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	if group.active {
 		fill = pal.surfaceHot
 	} else if canvas != nil && canvas.Hovered() == id {
@@ -320,13 +320,13 @@ func (state *State) declareVerticalTabGroup(c ui.C, index int, width float32) {
 	if expanded {
 		icon = iconChevronDown
 	}
-	ui.Row(c).Size(width, verticalTabHeight).Shrink(0).MarginSides(0, 0, barGap, 0).PadX(4).Gap(4).Items(ui.Center).
+	ui.Row().Size(width, verticalTabHeight).Shrink(0).MarginSides(0, 0, barGap, 0).PadX(4).Gap(4).Items(ui.Center).
 		Radius(radius.item).Background(fill).
 		HitWith(id, group.label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: expanded, Expandable: true, Selected: group.active, Hint: group.label}).Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Size(12, 12).Shrink(0).Color(pal.muted)
-		group.badge = ui.Slot(c).Size(18, 18).Shrink(0)
-		ui.Text(c, group.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).Ellipsis().Grow(1).Basis(0)
-		ui.Text(c, group.countText).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+		ui.Icon(lucideIcons[icon]).Size(12, 12).Shrink(0).Color(pal.muted)
+		group.badge = ui.Slot().Size(18, 18).Shrink(0)
+		ui.Text(group.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).Ellipsis().Grow(1).Basis(0)
+		ui.Text(group.countText).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
 	})
 	// The page reads the header's click in the event pass, as it reads any
 	// control it declares; the window's central dispatcher no longer collapses

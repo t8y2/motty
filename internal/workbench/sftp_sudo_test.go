@@ -300,7 +300,7 @@ func TestDocumentKeepsUnsavedEditsWhenSwitchingToPrivilegedSFTP(t *testing.T) {
 		state, session, fake, remote := openTestSFTP(t)
 		privileged := &sudoSFTPTestConn{fakeConn: fake, remote: remote}
 		session.conn = privileged
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		state.openFileWindow(session.files, "/home/test/notes.txt", false)
 		var document *fileDocument
 		deadline := time.Now().Add(5 * time.Second)
@@ -443,7 +443,8 @@ func TestExplicitSCPHostDoesNotOfferSFTPPrivilege(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	session.host.Transfer = transferSCP
 	rows := state.sftpMenuRows(session, session.files)
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := rows.entry(i)
 		if entry.item.ID == hitSFTPMenuSudo {
 			t.Fatal("an SCP-only host offered an SFTP sudo server")
 		}

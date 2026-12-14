@@ -140,10 +140,10 @@ func layoutNoteDetailTags(c *gfx.Canvas, labels []string, width, fontSize, paddi
 // declareNoteTagArea declares the note's tags over a region the page gives
 // them: the pills are painted by hand, while their remove and hint targets are
 // page controls, so the tooltip and the click reach the page's routing.
-func (s *State) declareNoteTagArea(c ui.C, n *notesUI, width float32, compact bool) float32 {
+func (s *State) declareNoteTagArea(n *notesUI, width float32, compact bool) float32 {
 	p := &n.page
 	theme := s.Theme()
-	padding, badgeHeight := components.BadgeExtent(c.Canvas(), theme, " ×")
+	padding, badgeHeight := components.BadgeExtent(ui.Canvas(), theme, " ×")
 	tags := noteWords(n.tags.String())
 	ordered, labels := []string{}, []string{}
 	for _, tag := range tags {
@@ -174,17 +174,17 @@ func (s *State) declareNoteTagArea(c ui.C, n *notesUI, width float32, compact bo
 		ordered = append(ordered, tag)
 		labels = append(labels, "     "+label)
 	}
-	items, height := layoutNoteTags(c.Canvas(), labels, width, theme.Metrics.FontSizeS, padding)
+	items, height := layoutNoteTags(ui.Canvas(), labels, width, theme.Metrics.FontSizeS, padding)
 	overflow := false
 	if compact {
-		items, height, overflow = layoutNoteDetailTags(c.Canvas(), labels, width, theme.Metrics.FontSizeS, padding, badgeHeight, n.view.tagsExpanded)
+		items, height, overflow = layoutNoteDetailTags(ui.Canvas(), labels, width, theme.Metrics.FontSizeS, padding, badgeHeight, n.view.tagsExpanded)
 	}
 	for i := range items {
 		items[i].tag = ordered[i]
 	}
 	p.tagItems = items
 	p.tagCompact = compact
-	stack := ui.Stack(c).FillWidth().Height(height).MarginSides(5, 20, 0, 20)
+	stack := ui.Stack().FillWidth().Height(height).MarginSides(5, 20, 0, 20)
 	stack.Children(func() {
 		for _, item := range items {
 			rect := item.bounds
@@ -204,10 +204,10 @@ func (s *State) declareNoteTagArea(c ui.C, n *notesUI, width float32, compact bo
 				}
 			}
 			removeID := hitNoteTagRemove.At(s.noteTagToken(item.tag))
-			ui.Slot(c).Absolute().Left(rect.X+rect.Width-22).Top(rect.Y).Size(22, rect.Height).
+			ui.Slot().Absolute().Left(rect.X+rect.Width-22).Top(rect.Y).Size(22, rect.Height).
 				HitWith(removeID, s.noteText("Remove tag ", "移除标签 ")+full, gfx.HitOptions{Role: gfx.RoleButton})
 			labelID := hitNoteTagHints.At(s.noteTagToken(item.tag))
-			hint := ui.Slot(c).Absolute().Left(rect.X).Top(rect.Y).Size(max(rect.Width-22, 0), rect.Height).
+			hint := ui.Slot().Absolute().Left(rect.X).Top(rect.Y).Size(max(rect.Width-22, 0), rect.Height).
 				HitWith(labelID, full, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 			if !isHost && !isGroup && item.truncated {
 				hint.Tooltip(item.tag)
@@ -219,10 +219,10 @@ func (s *State) declareNoteTagArea(c ui.C, n *notesUI, width float32, compact bo
 				icon, label = icons.ChevronUp, s.noteText("Collapse tags", "收起标签")
 			} else {
 				count := strconv.Itoa(len(labels) - len(items))
-				ui.Text(c, count).FontSize(theme.Metrics.FontSizeS).Color(s.pal.muted).
+				ui.Text(count).FontSize(theme.Metrics.FontSizeS).Color(s.pal.muted).
 					Absolute().Right(34).Top(0).Width(34)
 			}
-			s.declareNoteToolbarButton(c, hitNoteTagsExpand, label, icon, false).Absolute().Right(0).Top(0)
+			s.declareNoteToolbarButton(hitNoteTagsExpand, label, icon, false).Absolute().Right(0).Top(0)
 		}
 	})
 	stack.DrawOver(s.noteTagDraw(n))
@@ -278,7 +278,7 @@ func (s *State) paintNoteTagItems(c *gfx.Canvas, origin gfx.Rect, n *notesUI) {
 }
 
 // declareNoteTagPopup declares the tag picker over its trigger.
-func (s *State) declareNoteTagPopup(c ui.C, n *notesUI) {
+func (s *State) declareNoteTagPopup(n *notesUI) {
 	v := &n.view
 	p := &n.page
 	theme := s.Theme()
@@ -305,9 +305,9 @@ func (s *State) declareNoteTagPopup(c ui.C, n *notesUI) {
 			hasNew = true
 		}
 	}
-	width, maxHeight := s.notePopupSize(c, n)
+	width, maxHeight := s.notePopupSize(n)
 	innerWidth := max(1, width-2*m.PadSurface-12)
-	items, height := layoutNoteTags(c.Canvas(), filtered, innerWidth, m.FontSizeM, 32)
+	items, height := layoutNoteTags(ui.Canvas(), filtered, innerWidth, m.FontSizeM, 32)
 	contentHeight := min(2*m.PadSurface+38+height, maxHeight)
 	anchor, anchored := p.anchorBox(n)
 	if !anchored {
@@ -315,38 +315,38 @@ func (s *State) declareNoteTagPopup(c ui.C, n *notesUI) {
 		return
 	}
 	open := true
-	ui.Popover(c, anchor, &open, ui.PopoverSpec{
+	ui.Popover(anchor, &open, ui.PopoverSpec{
 		Scope: hitNoteDismiss, DismissID: hitNoteDismiss, ConsumeOutsidePress: true,
 		Side: s.notePopoverSide(), Align: ui.Start, Width: width, InitialFocusID: hitNotePicker,
 	}, func() {
-		ui.Row(c).Gap(6).Children(func() {
+		ui.Row().Gap(6).Children(func() {
 			p.picker.Bind(&v.picker)
-			field := ui.TextField(c, &p.picker, s.noteText("Search or add", "搜索或添加"), s.noteText("Search or add", "搜索或添加"), ui.WithID(hitNotePicker)).
+			field := ui.TextField(&p.picker, s.noteText("Search or add", "搜索或添加"), s.noteText("Search or add", "搜索或添加"), ui.WithID(hitNotePicker)).
 				Height(30).Grow(1)
 			if field.Submitted() && hasNew {
-				c.After(func() { s.click(hitNoteTagSubmit, true) })
+				ui.After(func() { s.click(hitNoteTagSubmit, true) })
 			}
-			add := ui.Button(c, s.noteText("Add", "新增")).Outline().Height(30).Shrink(0).Hit(hitNoteTagSubmit, s.noteText("Add", "新增"))
+			add := ui.Button(s.noteText("Add", "新增")).Outline().Height(30).Shrink(0).Hit(hitNoteTagSubmit, s.noteText("Add", "新增"))
 			if !hasNew {
 				add.Disabled(true)
 			}
 		})
 		var area ui.Box
 		if queryChanged {
-			area = ui.ScrollAt(c, 0)
+			area = ui.ScrollAt(0)
 		} else {
-			area = ui.Scroll(c)
+			area = ui.Scroll()
 		}
 		area.Height(max(0, contentHeight-2*m.PadSurface-38)).FillWidth().Scrollbars()
 		area.Children(func() {
-			ui.Flow(c).Gap(6).LineGap(6).FillWidth().Children(func() {
+			ui.Flow().Gap(6).LineGap(6).FillWidth().Children(func() {
 				for _, item := range items {
 					label := item.label
 					active := slices.Contains(selected, item.tag)
 					if active {
 						label = "✓ " + label
 					}
-					button := ui.Button(c, label).Height(28).Hit(hitNoteTagRows.At(s.noteTagToken(item.tag)), item.tag)
+					button := ui.Button(label).Height(28).Hit(hitNoteTagRows.At(s.noteTagToken(item.tag)), item.tag)
 					if active {
 						button.Secondary()
 					} else {

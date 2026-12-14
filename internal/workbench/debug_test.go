@@ -137,10 +137,20 @@ func TestDebugCaretBlinksAndRestsInTheBackground(t *testing.T) {
 		t.Fatal("the focused caret in the active window stopped asking for frames")
 	}
 
-	// In a background window it rests lit and the canvas comes to rest.
+	// In a background window it rests lit and the editor comes to rest. The
+	// controls above the editor include a loading switch that spins for as long
+	// as it shows, so the frame that is checked for rest paints the editor alone.
 	canvas.SetWindowActive(false)
-	if !paintDebug(&canvas, time.Hour+components.CaretBlinkHalf+time.Millisecond) {
+	background := time.Hour + components.CaretBlinkHalf + time.Millisecond
+	if !paintDebug(&canvas, background) {
 		t.Fatal("the caret in a background window is dark")
+	}
+	canvas.Reset()
+	canvas.BeginFrame()
+	state.paintDebugEditor(&canvas, state.Theme(), gfx.Rect{Width: 800, Height: 400}, state.devEditor())
+	canvas.EndFrame()
+	if !caretPainted(&canvas, state) {
+		t.Fatal("the caret in a background window is dark when the editor paints alone")
 	}
 	if _, ok := canvas.NextFrame(); ok {
 		t.Fatal("the caret in a background window still asks for a frame")

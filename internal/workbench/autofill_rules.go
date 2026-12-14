@@ -542,55 +542,55 @@ func (state *State) sendKindName(send autofill.Send) string {
 // ---------------------------------------------------------------------------
 // Painting
 
-func (state *State) declareAutofillDialog(c ui.C) {
+func (state *State) declareAutofillDialog() {
 	m := state.messages.Autofill
 	form := &state.autofillRules
 	title := m.DialogAddTitle
 	if form.editing != nil {
 		title = m.DialogEditTitle
 	}
-	row := dialogRowHeight(c.Theme())
+	row := dialogRowHeight(ui.PageTheme())
 	body := 3*row + 58 + 28 // name, pattern and scope; the sending choice; the box
 	if form.send == autofill.SendText {
 		body += row
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 600, "", withError(body, form.dialogError))
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 600, "", withError(body, form.dialogError))
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 600, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitAutofillClose, InitialFocusID: hitAutofillName,
 	})
-	dialog.Body(func() { state.declareAutofillBody(c) })
+	dialog.Body(func() { state.declareAutofillBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickAutofillDialog(hitAutofillCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickAutofillDialog(hitAutofillCancel) })
 		}
-		if dialogButton(c, m.Save, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickAutofillDialog(hitAutofillSubmit) })
+		if dialogButton(m.Save, components.ButtonPrimary, false).Clicked() {
+			ui.After(func() { state.clickAutofillDialog(hitAutofillSubmit) })
 		}
 	})
 }
 
 // declareAutofillBody lays out the rule editor: the name and pattern fields, the
 // sending choice, the fixed text when it sends one, the scope and the Enter box.
-func (state *State) declareAutofillBody(c ui.C) {
+func (state *State) declareAutofillBody() {
 	m, pal := state.messages.Autofill, state.pal
 	form := &state.autofillRules
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
-		state.declareAutofillField(c, 0, hitAutofillName, m.Name, m.NamePlaceholder, false)
-		state.declareAutofillField(c, 1, hitAutofillPattern, m.Pattern, m.PatternPlaceholder, false)
-		ui.Text(c, m.Send).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 4, 2)
-		ui.Row(c).Gap(8).Height(30).MarginSides(0, 0, 8, 0).Children(func() {
+		state.declareAutofillField(0, hitAutofillName, m.Name, m.NamePlaceholder, false)
+		state.declareAutofillField(1, hitAutofillPattern, m.Pattern, m.PatternPlaceholder, false)
+		ui.Text(m.Send).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 4, 2)
+		ui.Row().Gap(8).Height(30).MarginSides(0, 0, 8, 0).Children(func() {
 			for index, kind := range autofillSendKinds {
 				border, width := withAlpha(pal.line, 0.9), float32(1)
 				if form.send == kind.send {
 					border, width = pal.accent, 2
 				}
-				form.sendChoices[index] = ui.Row(c).Grow(1).Height(30).Items(ui.Center).PadX(12).Background(pal.terminal).
+				form.sendChoices[index] = ui.Row().Grow(1).Height(30).Items(ui.Center).PadX(12).Background(pal.terminal).
 					Radius(radius.control).Border(width, border).Children(func() {
-					ui.Text(c, state.sendKindName(kind.send)).FontSize(metrics.FontSizeM).Color(pal.text)
+					ui.Text(state.sendKindName(kind.send)).FontSize(metrics.FontSizeM).Color(pal.text)
 				})
 			}
 		})
@@ -599,13 +599,13 @@ func (state *State) declareAutofillBody(c ui.C) {
 			if form.editing != nil && form.editing.Send == autofill.SendText {
 				placeholder = m.FixedTextHint
 			}
-			state.declareAutofillField(c, 2, hitAutofillFixed, m.FixedText, placeholder, true)
+			state.declareAutofillField(2, hitAutofillFixed, m.FixedText, placeholder, true)
 		}
-		state.declareAutofillField(c, 3, hitAutofillScope, m.Scope, m.ScopePlaceholder, false)
-		state.declareDialogCheck(c, hitAutofillEnter, m.Enter, form.enter, 4, 0)
+		state.declareAutofillField(3, hitAutofillScope, m.Scope, m.ScopePlaceholder, false)
+		state.declareDialogCheck(hitAutofillEnter, m.Enter, form.enter, 4, 0)
 		if form.dialogError != "" {
-			ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-				ui.Text(c, form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
+			ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+				ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
 			})
 		}
 	})
@@ -620,7 +620,7 @@ func (state *State) declareAutofillBody(c ui.C) {
 // declareAutofillField declares field i of the rule dialog: a labelled row around a page text
 // bound to the rule's editor, in the invalid look while the dialog shows an error. A secret one has a
 // button that reveals it.
-func (state *State) declareAutofillField(c ui.C, i int, id gfx.ID, label, placeholder string, secret bool) {
+func (state *State) declareAutofillField(i int, id gfx.ID, label, placeholder string, secret bool) {
 	form, m := &state.autofillRules, state.messages
 	if !form.bound {
 		form.texts[0].Bind(&form.name)
@@ -632,8 +632,8 @@ func (state *State) declareAutofillField(c ui.C, i int, id gfx.ID, label, placeh
 	field := &form.texts[i]
 	field.Invalid = form.dialogError != ""
 	field.Secure = secret && !form.fixedShown
-	ui.FormField(c, &form.rows[i], label).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-		box := ui.TextField(c, field, label, placeholder, ui.WithID(id))
+	ui.FormField(&form.rows[i], label).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+		box := ui.TextField(field, label, placeholder, ui.WithID(id))
 		if secret {
 			icon, name := lucideIcons[iconEye], m.ShowSecret
 			if form.fixedShown {
@@ -647,7 +647,7 @@ func (state *State) declareAutofillField(c ui.C, i int, id gfx.ID, label, placeh
 	})
 }
 
-func (state *State) declareAutofillConfirm(c ui.C) {
+func (state *State) declareAutofillConfirm() {
 	m := state.messages.Autofill
 	ask := state.autofillRules.ask
 	address := ""
@@ -659,16 +659,15 @@ func (state *State) declareAutofillConfirm(c ui.C) {
 		name = ask.rule.Name
 	}
 	description := fmt.Sprintf(m.ConfirmFmt, name, address)
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 560, description, 92)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, description, 92)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ConfirmTitle, Description: description, Width: 560, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitAutofillConfirmAway, CloseID: hitAutofillConfirmClose, InitialFocusID: hitAutofillDeny,
 	})
-	dialog.Body(func() { state.declareAutofillConfirmBody(c) })
+	dialog.Body(func() { state.declareAutofillConfirmBody() })
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitAutofillDeny, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitAutofillDeny, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitAutofillAllow, Label: m.ConfirmAllow},
 		)
 	})
@@ -676,18 +675,18 @@ func (state *State) declareAutofillConfirm(c ui.C) {
 
 // declareAutofillConfirmBody lays out what would be sent and the line that
 // prompted it.
-func (state *State) declareAutofillConfirmBody(c ui.C) {
+func (state *State) declareAutofillConfirmBody() {
 	m, pal := state.messages.Autofill, state.pal
 	ask := state.autofillRules.ask
 	kind := ""
 	if ask.rule != nil {
 		kind = state.sendKindName(ask.rule.Send)
 	}
-	ui.Column(c).Fill().Children(func() {
-		ui.Textf(c, m.ConfirmSendsFmt, kind).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(20)
-		ui.Row(c).Height(58).Shrink(0).Items(ui.Center).PadX(11).MarginSides(8, 0, 0, 0).
+	ui.Column().Fill().Children(func() {
+		ui.Textf(m.ConfirmSendsFmt, kind).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(20)
+		ui.Row().Height(58).Shrink(0).Items(ui.Center).PadX(11).MarginSides(8, 0, 0, 0).
 			Border(1, pal.line).Background(pal.surface).Radius(radius.control).Children(func() {
-			ui.Text(c, m.ConfirmLine+": "+clipboardPreview(ask.line)).FontSize(metrics.FontSizeS).Color(pal.text)
+			ui.Text(m.ConfirmLine + ": " + clipboardPreview(ask.line)).FontSize(metrics.FontSizeS).Color(pal.text)
 		})
 	})
 }
@@ -698,11 +697,11 @@ func (state *State) paintAutofillSettings(page *settingsPage) {
 	rules := state.autofillRules.rules
 	page.group(m.Group, func() {
 		page.actionRow(m.Row, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(rules)), false,
-			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 		full := len(rules) >= autofill.MaxRules
 		page.actionRow(m.Row, m.RowDescription, full,
-			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault})
 	})
 }
 

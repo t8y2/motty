@@ -58,7 +58,7 @@ func (state *State) aiInterject() bool {
 	}
 	ai.input = text.Editor{}
 	ai.notice = ""
-	ai.items = append(ai.items, aiItem{
+	ai.appendItem(aiItem{
 		kind: aiUser, text: question, pending: kind,
 		targetKey: run.targetKey, targetLabel: state.aiConversationTargetLabel(run.target, run.extras...),
 	})
@@ -135,7 +135,11 @@ func (state *State) aiTakePending() []string {
 		texts = append(texts, item.text)
 	}
 	clear(state.ai.items[len(kept):])
-	state.ai.items = kept
+	if len(kept) != len(state.ai.items) {
+		state.ai.replaceItems(kept)
+	} else {
+		state.ai.items = kept
+	}
 	return texts
 }
 

@@ -194,27 +194,82 @@ func TestClipboardGivenEarlyWaitsForCapabilities(t *testing.T) {
 	})
 }
 
-// A server that cannot announce, request and provide UTF-8 gets no capabilities
-// back, and the client keeps to Latin-1 for it.
-func TestExtendedClipboardNeedsEveryAction(t *testing.T) {
-	sink := &canvas{}
-	clientSide, serverSide := pair(t)
-	s := &server{t: t, conn: serverSide}
-	go s.handshake("008", 1, "", 20, 10)
-	client, err := Connect(clientSide, Config{})
-	if err != nil {
-		t.Fatal(err)
+// A server that will not do both halves of the text exchange gets no
+// capabilities back, and the client keeps to Latin-1 for it: it must take our
+// Provide (to receive our text) and answer our Request (to send us its own).
+// A server that takes only one of them cannot be used for both directions.
+func TestExtendedClipboardNeedsRequestAndProvide(t *testing.T) {
+	for name, flags := range map[string]uint32{
+		"no request": clipCaps | clipUTF8 | clipNotify | clipProvide,
+		"no provide": clipCaps | clipUTF8 | clipRequest | clipNotify,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &canvas{}
+			clientSide, serverSide := pair(t)
+			s := &server{t: t, conn: serverSide}
+			go s.handshake("008", 1, "", 20, 10)
+			client, err := Connect(clientSide, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := run(client, sink)
+			s.readRequest()
+			s.serverCaps(flags)
+			s.write([]byte{2}) // a bell, after which the capabilities have been handled
+			go client.SendClipboard("a€")
+			if got := s.read(8 + 2); !bytes.Equal(got, append([]byte{6, 0, 0, 0, 0, 0, 0, 2}, "a?"...)) {
+				t.Fatalf("clipboard = %v", got)
+			}
+			s.finish()
+			wait(t, done)
+		})
 	}
-	done := run(client, sink)
-	s.readRequest()
-	s.serverCaps(clipCaps | clipUTF8 | clipProvide)
-	s.write([]byte{2}) // a bell, after which the capabilities have been handled
-	go client.SendClipboard("a€")
-	if got := s.read(8 + 2); !bytes.Equal(got, append([]byte{6, 0, 0, 0, 0, 0, 0, 2}, "a?"...)) {
-		t.Fatalf("clipboard = %v", got)
+}
+
+// A server whose capabilities take request and provide but not notify (what
+// libvncserver advertises) cannot answer a Notify with a Request, so the text
+// goes out as a Provide as it changes. Before this, that server was judged
+// unable to hold UTF-8 and every non-Latin-1 character left as '?'.
+func TestExtendedClipboardWithoutNotifyProvidesOnChange(t *testing.T) {
+	for name, wrap := range map[string]func(net.Conn) net.Conn{
+		"whole":  func(conn net.Conn) net.Conn { return conn },
+		"1 byte": func(conn net.Conn) net.Conn { return slowConn{conn} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &canvas{}
+			clientSide, serverSide := pair(t)
+			s := &server{t: t, conn: serverSide}
+			go s.handshake("008", 1, "", 20, 10)
+			client, err := Connect(wrap(clientSide), Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := run(client, sink)
+			s.readRequest()
+			// libvncserver sends text|request|peek|provide, no notify, with a
+			// 1 MiB text limit.
+			s.write(serverClipboard(clipCaps|clipUTF8|clipRequest|clipPeek|clipProvide, u32(1<<20)))
+			if flags, _ := s.readClipboard(); flags&clipCaps == 0 || flags&clipUTF8 == 0 {
+				t.Fatalf("client capabilities = %#x", flags)
+			}
+			text := "中文 注释\r\nSELECT '€';"
+			go client.SendClipboard("中文 注释\nSELECT '€';")
+			flags, payload := s.readClipboard()
+			if flags != clipProvide|clipUTF8 {
+				t.Fatalf("answer = %#x, want a Provide", flags)
+			}
+			stream, err := zlib.NewReader(bytes.NewReader(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := io.ReadAll(stream)
+			if want := append(append(u32(len(text)+1), text...), 0); !bytes.Equal(got, want) {
+				t.Fatalf("provided %q, want %q", got, want)
+			}
+			s.finish()
+			wait(t, done)
+		})
 	}
-	s.finish()
-	wait(t, done)
 }
 
 // A Peek is answered with what the client has to offer.

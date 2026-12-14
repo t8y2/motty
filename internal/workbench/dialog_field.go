@@ -55,7 +55,7 @@ type dialogFieldSpec struct {
 
 // declare declares the field over editor, the one the application reads, and
 // returns the text's box.
-func (f *dialogField) declare(c ui.C, state *State, editor *text.Editor, spec dialogFieldSpec) {
+func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFieldSpec) {
 	if !f.bound {
 		f.input.Bind(editor)
 		f.bound = true
@@ -66,17 +66,17 @@ func (f *dialogField) declare(c ui.C, state *State, editor *text.Editor, spec di
 	f.row.For, f.row.Description, f.row.Error = spec.ID, spec.Description, spec.Error
 	f.row.Invalid = spec.Invalid || spec.Error != ""
 	if spec.Multiline {
-		theme := c.Theme()
+		theme := ui.PageTheme()
 		metrics := theme.Metrics
-		ui.Column(c).FillWidth().Height(spec.Height).Shrink(0).PadSides(0, 0, dialogRowGap, 0).Gap(metrics.GapItem / 2).Children(func() {
-			ui.Text(c, spec.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis().LabelFor(spec.ID)
-			f.box = ui.TextArea(c, &f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID)).FillWidth().Grow(1)
+		ui.Column().FillWidth().Height(spec.Height).Shrink(0).PadSides(0, 0, dialogRowGap, 0).Gap(metrics.GapItem / 2).Children(func() {
+			ui.Text(spec.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis().LabelFor(spec.ID)
+			f.box = ui.TextArea(&f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID)).FillWidth().Grow(1)
 		})
 		return
 	}
-	ui.FormField(c, &f.row, spec.Label).FillWidth().Height(spec.Height).Children(func() {
+	ui.FormField(&f.row, spec.Label).FillWidth().Height(spec.Height).Children(func() {
 		declareField := func(grow bool) {
-			box := ui.TextField(c, &f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
+			box := ui.TextField(&f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
 			if grow {
 				box = box.Grow(1)
 			}
@@ -96,8 +96,8 @@ func (f *dialogField) declare(c ui.C, state *State, editor *text.Editor, spec di
 			declareField(false)
 			return
 		}
-		ctrlH := c.Theme().Metrics.ControlHeight
-		controlRow := ui.Row(c).FillWidth().Height(ctrlH).Gap(6).Items(ui.Center).Children(func() {
+		ctrlH := ui.PageTheme().Metrics.ControlHeight
+		controlRow := ui.Row().FillWidth().Height(ctrlH).Gap(6).Items(ui.Center).Children(func() {
 			declareField(true)
 			spec.Trailing()
 		})
@@ -143,9 +143,9 @@ func (state *State) pageFlag(on bool) *bool {
 // declareDialogCheck declares a checkbox with its words inside a dialog's body, the
 // given room above and below it. A press, or Space on it, is the central click
 // handler's under id.
-func (state *State) declareDialogCheck(c ui.C, id gfx.ID, label string, checked bool, above, below float32) ui.Box {
-	row := ui.Row(c).Height(dialogCheckHeight).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
-		ui.Checkbox(c, state.pageFlag(checked), label).Hit(id, label).Grow(1)
+func (state *State) declareDialogCheck(id gfx.ID, label string, checked bool, above, below float32) ui.Box {
+	row := ui.Row().Height(dialogCheckHeight).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
+		ui.Checkbox(state.pageFlag(checked), label).Hit(id, label).Grow(1)
 	})
 	state.noteCheck(id, row)
 	return row
@@ -153,9 +153,9 @@ func (state *State) declareDialogCheck(c ui.C, id gfx.ID, label string, checked 
 
 // declareDialogCheckDisabled is declareDialogCheck dimmed and inert: it is not a tab
 // stop, and its words do not toggle it or reach the click handler.
-func (state *State) declareDialogCheckDisabled(c ui.C, id gfx.ID, label string, checked bool, above, below float32) ui.Box {
-	return ui.Row(c).Height(dialogCheckHeight).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
-		ui.Checkbox(c, state.pageFlag(checked), label).Hit(id, label).Disabled(true).Grow(1)
+func (state *State) declareDialogCheckDisabled(id gfx.ID, label string, checked bool, above, below float32) ui.Box {
+	return ui.Row().Height(dialogCheckHeight).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
+		ui.Checkbox(state.pageFlag(checked), label).Hit(id, label).Disabled(true).Grow(1)
 	})
 }
 
@@ -179,11 +179,11 @@ func (state *State) rememberDialogChecks() {
 
 // declareDialogCheckHelp is declareDialogCheck with a help icon right after the label,
 // which paintHelpIcon fills in.
-func (state *State) declareDialogCheckHelp(c ui.C, id gfx.ID, label string, checked bool, above, below float32) (row, help ui.Box) {
-	row = ui.Row(c).Height(dialogCheckHeight).Gap(8).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
-		ui.Checkbox(c, state.pageFlag(checked), label).Hit(id, label).Shrink(0)
-		help = ui.Slot(c).Size(16, 16).Shrink(0)
-		ui.Spacer(c).Grow(1)
+func (state *State) declareDialogCheckHelp(id gfx.ID, label string, checked bool, above, below float32) (row, help ui.Box) {
+	row = ui.Row().Height(dialogCheckHeight).Gap(8).Items(ui.Center).MarginSides(above, 0, below, 2).Children(func() {
+		ui.Checkbox(state.pageFlag(checked), label).Hit(id, label).Shrink(0)
+		help = ui.Slot().Size(16, 16).Shrink(0)
+		ui.Spacer().Grow(1)
 	})
 	state.noteCheck(id, row)
 	return row, help
@@ -207,7 +207,7 @@ type secretWords struct {
 // secret one shows its text as bullets until its reveal button is pressed
 // (secretReveal, as for a single-line field's), and the button stands at the end
 // of the title, over the rows it shows.
-func (a *dialogArea) declare(c ui.C, state *State, id gfx.ID, editor *text.Editor, label, placeholder string, height float32, secret secretWords) {
+func (a *dialogArea) declare(state *State, id gfx.ID, editor *text.Editor, label, placeholder string, height float32, secret secretWords) {
 	if !a.bound {
 		a.input.Bind(editor)
 		a.bound = true
@@ -225,15 +225,15 @@ func (a *dialogArea) declare(c ui.C, state *State, id gfx.ID, editor *text.Edito
 		if state.reveal.refocus == id {
 			// The button was pressed with the pointer: the keyboard goes back to where the user was.
 			state.reveal.refocus = gfx.ID{}
-			c.Canvas().RequestFocus(id)
+			ui.Canvas().RequestFocus(id)
 		}
 	}
 	a.input.Secure = secret.show != "" && !revealed
-	theme := c.Theme()
+	theme := ui.PageTheme()
 	metrics := theme.Metrics
-	ui.Column(c).FillWidth().Height(height).Shrink(0).Gap(metrics.GapItem / 2).Children(func() {
+	ui.Column().FillWidth().Height(height).Shrink(0).Gap(metrics.GapItem / 2).Children(func() {
 		title := func() {
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis().LabelFor(id)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis().LabelFor(id)
 		}
 		if button.IsZero() {
 			title()
@@ -242,11 +242,11 @@ func (a *dialogArea) declare(c ui.C, state *State, id gfx.ID, editor *text.Edito
 			if revealed {
 				icon, hint = iconEyeOff, secret.hide
 			}
-			ui.Row(c).Items(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Children(title)
-				state.declareIconButton(c, button, icon, hint, false, iconButtonQuiet).Size(24, 24)
+			ui.Row().Items(ui.Center).Children(func() {
+				ui.Column().Grow(1).Shrink(1).Children(title)
+				state.declareIconButton(button, icon, hint, false, iconButtonQuiet).Size(24, 24)
 			})
 		}
-		ui.TextArea(c, &a.input, label, placeholder, ui.WithID(id)).FillWidth().Grow(1)
+		ui.TextArea(&a.input, label, placeholder, ui.WithID(id)).FillWidth().Grow(1)
 	})
 }

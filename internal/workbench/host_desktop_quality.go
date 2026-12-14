@@ -131,7 +131,7 @@ func (state *State) effectSwitches() [rdpEffectCount]effectChoice {
 }
 
 // declareDesktopQualityRows lays out the quality section of a VNC or RDP host.
-func (state *State) declareDesktopQualityRows(c ui.C) {
+func (state *State) declareDesktopQualityRows() {
 	editor, form, m := &state.editor, &state.editor.form, state.messages.Desktop
 	b := &form.qualityBody
 	*b = hostQualityBody{}
@@ -146,52 +146,52 @@ func (state *State) declareDesktopQualityRows(c ui.C) {
 	customResolution := rdp && editor.resolution == customDesktopSize
 	depthSelect := func() {
 		b.depthChoice = colorDepthOrDefault(editor.colorDepth)
-		ui.FormField(c, &b.depthField, m.ColorDepthField).FillWidth().Height(rowHeight).Children(func() {
-			b.depthBox = ui.Select(c, &b.depthChoice, depths, state.colorDepthLabel).Label(m.ColorDepthField)
+		ui.FormField(&b.depthField, m.ColorDepthField).FillWidth().Height(rowHeight).Children(func() {
+			b.depthBox = ui.Select(&b.depthChoice, depths, state.colorDepthLabel).Label(m.ColorDepthField)
 			if b.depthBox.Changed() {
 				editor.colorDepth = savedColorDepth(b.depthChoice, depths[1:])
 				state.dialogError = ""
 			}
 		})
 	}
-	ui.Column(c).FillWidth().Children(func() {
-		ui.Column(c).Height(groupHeadingHeight).Children(func() {
-			ui.Column(c).Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(state.pal.line, 0.7))
-			ui.Text(c, m.QualityHeading).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.muted).MarginSides(8, 0, 0, 2)
+	ui.Column().FillWidth().Children(func() {
+		ui.Column().Height(groupHeadingHeight).Children(func() {
+			ui.Column().Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(state.pal.line, 0.7))
+			ui.Text(m.QualityHeading).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.muted).MarginSides(8, 0, 0, 2)
 		})
-		ui.Slot(c).Height(qualityHeadingGap)
+		ui.Slot().Height(qualityHeadingGap)
 		if rdp {
-			ui.Row(c).FillWidth().Height(rowHeight).Gap(8).Children(func() {
-				ui.Column(c).Grow(1).Children(depthSelect)
-				ui.Column(c).Grow(1).Children(func() { state.declareResolutionSelect(c, rowHeight) })
+			ui.Row().FillWidth().Height(rowHeight).Gap(8).Children(func() {
+				ui.Column().Grow(1).Children(depthSelect)
+				ui.Column().Grow(1).Children(func() { state.declareResolutionSelect(rowHeight) })
 			})
-			ui.Row(c).FillWidth().Height(rowHeight).Gap(8).Children(func() {
-				ui.Column(c).Grow(1).Children(func() { state.declareScaleSelect(c, rowHeight) })
-				ui.Column(c).Grow(1).Children(func() {
+			ui.Row().FillWidth().Height(rowHeight).Gap(8).Children(func() {
+				ui.Column().Grow(1).Children(func() { state.declareScaleSelect(rowHeight) })
+				ui.Column().Grow(1).Children(func() {
 					if customResolution {
-						state.declareResolutionCustom(c, rowHeight)
+						state.declareResolutionCustom(rowHeight)
 					}
 				})
 			})
 			effects := state.effectSwitches()
-			ui.Row(c).FillWidth().Height(effectRows * (12 + dialogCheckHeight)).Gap(8).Children(func() {
+			ui.Row().FillWidth().Height(effectRows * (12 + dialogCheckHeight)).Gap(8).Children(func() {
 				for column := range 2 {
-					ui.Column(c).Grow(1).Children(func() {
+					ui.Column().Grow(1).Children(func() {
 						for index := column * effectRows; index < min((column+1)*effectRows, len(effects)); index++ {
-							state.declareDialogCheck(c, effects[index].id, effects[index].label, *effects[index].setting, 12, 0)
+							state.declareDialogCheck(effects[index].id, effects[index].label, *effects[index].setting, 12, 0)
 						}
 					})
 				}
 			})
-			ui.Slot(c).Height(16)
+			ui.Slot().Height(16)
 			return
 		}
-		ui.Row(c).FillWidth().Height(rowHeight).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).Children(depthSelect)
-			ui.Column(c).Grow(1).Children(func() {
+		ui.Row().FillWidth().Height(rowHeight).Gap(8).Children(func() {
+			ui.Column().Grow(1).Children(depthSelect)
+			ui.Column().Grow(1).Children(func() {
 				b.encodingChoice = editor.desktopEncoding
-				ui.FormField(c, &b.encodingField, m.EncodingPreferenceField).FillWidth().Height(rowHeight).Children(func() {
-					b.encodingBox = ui.Select(c, &b.encodingChoice, vncEncodings[:], state.desktopEncodingLabel).Label(m.EncodingPreferenceField)
+				ui.FormField(&b.encodingField, m.EncodingPreferenceField).FillWidth().Height(rowHeight).Children(func() {
+					b.encodingBox = ui.Select(&b.encodingChoice, vncEncodings[:], state.desktopEncodingLabel).Label(m.EncodingPreferenceField)
 					if b.encodingBox.Changed() {
 						editor.desktopEncoding = b.encodingChoice
 						state.dialogError = ""
@@ -199,7 +199,7 @@ func (state *State) declareDesktopQualityRows(c ui.C) {
 				})
 			})
 		})
-		ui.Slot(c).Height(16)
+		ui.Slot().Height(16)
 	})
 }
 

@@ -225,11 +225,11 @@ func paintEmptyPanelForTest(state *State, session *Session) *gfx.Canvas {
 	canvas := new(gfx.Canvas)
 	canvas.SetTree(&tree)
 	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: shellPageRoot, Theme: &state.theme})
-	page.Draw(canvas, gfx.Rect{Width: width, Height: height}, func(c ui.C) {
-		c.Part(contextPanelPart)
-		ui.Column(c).Absolute().Left(0).Top(0).Width(width).Height(height).
+	page.Draw(canvas, gfx.Rect{Width: width, Height: height}, func() {
+		ui.Part(contextPanelPart)
+		ui.Column().Absolute().Left(0).Top(0).Width(width).Height(height).
 			DrawOver(func(d *ui.DrawContext) { state.paintEmptyContextPanelDetails(d.Canvas) }).
-			Children(func() { state.declareEmptyContextSFTP(c) })
+			Children(func() { state.declareEmptyContextSFTP() })
 	})
 	return canvas
 }

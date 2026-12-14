@@ -42,6 +42,29 @@ Works as for [VNC](/en/docs/remote-desktop/vnc#connect-through-ssh).
 
 Text only, per host, off by default.
 
+## Keyboard
+
+On macOS, Command is sent to the remote desktop as the Windows key, except for
+the chords below. They reach the remote as the Ctrl chord of the same letter:
+
+| Action | Press on the Mac | The remote receives |
+| --- | --- | --- |
+| Copy | `Command+C` | `Ctrl+C` |
+| Cut | `Command+X` | `Ctrl+X` |
+| Paste | `Command+V` | `Ctrl+V` |
+| Select all | `Command+A` | `Ctrl+A` |
+| Undo | `Command+Z` | `Ctrl+Z` |
+| Redo | `Command+Shift+Z` | `Ctrl+Shift+Z` |
+| Redo | `Command+Y` | `Ctrl+Y` |
+| Find | `Command+F` | `Ctrl+F` |
+| Save | `Command+S` | `Ctrl+S` |
+| Open | `Command+O` | `Ctrl+O` |
+| New | `Command+N` | `Ctrl+N` |
+
+Every other chord keeps Command as the Windows key, so Command+R and Command+E
+still open Run and Explorer, and Command+W closes the Motty tab. **Settings →
+Keyboard shortcuts → Remote desktop** has a switch for this, on by default.
+
 ## Sound
 
 Remote audio plays on this computer. The host's **Play remote audio** switch

@@ -6,8 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/components"
 	"motty/internal/remotetools"
+
+	"github.com/vivaui/viva/components"
 )
 
 func TestRemoteProcessColumnsSortByTheirDisplayedTypes(t *testing.T) {
@@ -36,9 +37,9 @@ func TestRemoteImageSizeAndCreationSortNumericallyWithMissingValuesLast(t *testi
 	state, _, _ := openRemoteToolsDialog(t)
 	state.remote.tab = remoteImages
 	state.remote.resources = []remotetools.Resource{
-		{Key: "a", Cells: []string{"a", "aa", "9GB", "2 weeks ago"}},
+		{Key: "a", Cells: []string{"a", "aa", "9GB", "2 weeks ago"}, InUse: true},
 		{Key: "b", Cells: []string{"b", "bb", "800MB", "3 months ago"}},
-		{Key: "c", Cells: []string{"c", "cc", "1.5GB", "About a minute ago"}},
+		{Key: "c", Cells: []string{"c", "cc", "1.5GB", "About a minute ago"}, InUse: true},
 		{Key: "missing", Cells: []string{"missing", "zz", "N/A", "N/A"}},
 	}
 	for _, test := range []struct {
@@ -138,5 +139,89 @@ func TestRemoteSortValueParsers(t *testing.T) {
 				t.Fatalf("got %v,%v want %v,%v", got, ok, test.want, test.valid)
 			}
 		})
+	}
+}
+
+// The images table says which images a container uses, after the age,
+// from the engine's container count or the containers' image references.
+func TestRemoteImageTableShowsWhichImagesAreInUse(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	state.remote.tab = remoteImages
+	state.remote.resources = []remotetools.Resource{
+		{Key: "used", Cells: []string{"used:1", "aaaaaaaaaaaa", "1GB", "1 day ago"}, InUse: true},
+		{Key: "free", Cells: []string{"free:1", "bbbbbbbbbbbb", "2GB", "2 days ago"}},
+		{Key: "old", Cells: []string{"old:1", "cccccccccccc", "3GB", "3 days ago"}},
+	}
+	state.rebuildRemoteRows()
+	_, headings := state.objectTableSchema(remoteImages, 1000)
+	if len(headings) != 5 || headings[3] != state.messages.Tools.RemoteColCreated || headings[4] != state.messages.Tools.RemoteColUsage {
+		t.Fatalf("image headings = %q", headings)
+	}
+	if row := state.remote.rows[0]; row.cells[2] != "1GB" || row.cells[3] != "1 day ago" || row.cells[4] != state.messages.Tools.RemoteColInUse || !row.inUse {
+		t.Fatalf("image row = %+v", row)
+	}
+	state.remote.ordering[remoteImages] = components.TableSortState{Column: 4, Direction: components.TableSortAscending}
+	state.sortRemoteRows()
+	if state.remote.rows[0].key != "free" || state.remote.rows[2].key != "used" {
+		t.Fatalf("usage sort = %+v", state.remote.rows)
+	}
+	state.remote.ordering[remoteImages] = components.TableSortState{Column: 4, Direction: components.TableSortDescending}
+	state.sortRemoteRows()
+	if state.remote.rows[0].key != "used" || state.remote.rows[2].key != "old" {
+		t.Fatalf("usage descending sort = %+v", state.remote.rows)
+	}
+}
+
+// An image a container uses cannot be removed, neither from its row, the
+// footer nor a batch selection.
+func TestRemoteImageInUseCannotBeRemoved(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	state.remote.tab = remoteImages
+	state.remote.resources = []remotetools.Resource{
+		{Key: "used:1", Cells: []string{"used:1", "aaaaaaaaaaaa", "1GB", "1 day ago"}, InUse: true},
+		{Key: "free:1", Cells: []string{"free:1", "bbbbbbbbbbbb", "2GB", "2 days ago"}},
+	}
+	state.remote.selected = "used:1"
+	state.rebuildRemoteRows()
+	removeDisabled := func(actions []components.ButtonAction, count int) bool {
+		for index := 0; index < count; index++ {
+			if actions[index].ID == hitRemoteRemove {
+				return actions[index].Disabled
+			}
+		}
+		t.Fatal("the footer has no Remove")
+		return false
+	}
+	actions, count := state.remoteToolActionsMode(false)
+	if !removeDisabled(actions[:], count) {
+		t.Fatal("an in-use image's Remove is not disabled")
+	}
+	state.remote.checkedKeys = map[string]bool{"used:1": true}
+	actions, count = state.remoteToolActionsMode(true)
+	if !removeDisabled(actions[:], count) {
+		t.Fatal("a batch holding an in-use image can be removed")
+	}
+	state.remote.checkedKeys = map[string]bool{"free:1": true, "used:1": true}
+	actions, count = state.remoteToolActionsMode(true)
+	if !removeDisabled(actions[:], count) {
+		t.Fatal("a mixed batch holding an in-use image can be removed")
+	}
+	state.remote.checkedKeys = map[string]bool{"free:1": true}
+	actions, count = state.remoteToolActionsMode(true)
+	if removeDisabled(actions[:], count) {
+		t.Fatal("a batch of unused images cannot be removed")
+	}
+	// A direct action still refuses instead of asking.
+	state.remote.checkedKeys = nil
+	state.clickRemoteTools(hitRemoteRemove)
+	if state.modal == modalForm || !state.remote.failed || state.remote.status != state.messages.Tools.RemoteImageInUseRemove {
+		t.Fatalf("in-use removal was not refused: modal=%v status=%q", state.modal, state.remote.status)
+	}
+	// An unused image keeps its Remove.
+	state.remote.selected = "free:1"
+	state.remote.failed = false
+	actions, count = state.remoteToolActionsMode(false)
+	if removeDisabled(actions[:], count) {
+		t.Fatal("an unused image's Remove is disabled")
 	}
 }

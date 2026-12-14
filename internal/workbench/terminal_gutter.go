@@ -22,10 +22,14 @@ import (
 // gutterMaxNumberChars as the line count crosses powers of ten. The grid, the
 // pty size the remote is told, selection, links, find and mouse coordinates all
 // start at geometry.left, so moving that edge keeps every one of them consistent
-// with no overlay and no second coordinate system. The columns stay reserved on
-// the alternate screen too, where the strip is left empty: a full-screen program
-// then owns every cell it was told about, and entering or leaving it never
-// changes the size the remote sees.
+// with no overlay and no second coordinate system.
+//
+// The strip is only for the main screen. The alternate screen has no history to
+// number, so the strip is neither painted nor given any columns there: a
+// full-screen program (tmux, vim, less) owns the whole width the pane affords
+// instead of rendering beside a blank strip. Opening or closing the alternate
+// screen therefore refits the grid and tells the remote the new size, and the
+// main scrollback reflows back to its narrower width when the program exits.
 type terminalGutter uint8
 
 const (
@@ -82,8 +86,10 @@ func gutterNumberDigits(line uint64) int {
 
 // gutterNumberChars is the digit columns reserved for t's line numbers. It
 // grows monotonically at powers of ten up to gutterMaxNumberChars and never
-// advances from the alternate screen or mid-synchronized update, so full-screen
-// programs, cursor moves and scrolling history never resize the PTY.
+// advances from the alternate screen or mid-synchronized update, so a program's
+// momentary rows or a scrolling history do not jump the digit column. The
+// alternate screen takes no gutter at all (see gutterWidthFor), so this only
+// sizes the strip on the main screen.
 func (t *terminal) gutterNumberChars() int {
 	if t == nil {
 		return gutterMinNumberChars
@@ -114,9 +120,14 @@ func (gutter terminalGutter) chars(numberChars int) int {
 	return n
 }
 
-// gutterWidthFor is the pixels the gutter takes from the left of t's grid.
+// gutterWidthFor is the pixels the gutter takes from the left of t's grid. A
+// full-screen program on the alternate screen gets the whole width: the strip
+// takes no columns there (see terminalGutter).
 func (state *State) gutterWidthFor(t *terminal) float32 {
 	if state.terminalGutter == gutterOff || state.cellWidth <= 0 {
+		return 0
+	}
+	if t != nil && t.screen != nil && t.screen.Modes().AltScreen {
 		return 0
 	}
 	numberChars := 0
@@ -161,6 +172,44 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 	return true
 }
 
+// toggleTerminalGutterNumbers shows or hides the line numbers in the strip,
+// leaving the timestamps as they were.
+func (state *State) toggleTerminalGutterNumbers() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterTime
+	case state.terminalGutter.numbers():
+		gutter = gutterOff
+	case state.terminalGutter.times():
+		gutter = gutterBoth
+	default:
+		gutter = gutterNumbers
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
+// toggleTerminalGutterTime shows or hides the timestamps in the strip, leaving
+// the line numbers as they were.
+func (state *State) toggleTerminalGutterTime() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterNumbers
+	case state.terminalGutter.times():
+		gutter = gutterOff
+	case state.terminalGutter.numbers():
+		gutter = gutterBoth
+	default:
+		gutter = gutterTime
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
 // applyTerminalGutter applies the strip the page's choice already wrote to the
 // terminals that are open and refits them to its width.
 func (state *State) applyTerminalGutter() {
@@ -203,11 +252,21 @@ func gutterStyles(size float32, face gfx.MonoFace, pal *palette) (number, writte
 	return number, written
 }
 
-// rowHasGutterContent reports whether row has been written or wrapped so
-// cursor-up progress redraws keep numbering lines below the active cursor
-// without revealing untouched blank rows at the bottom of the grid.
+// rowHasGutterContent reports whether row still holds visible content or wraps
+// onto the next row, so cursor-up progress redraws keep numbering lines below
+// the active cursor without revealing untouched or erased blank rows at the
+// bottom of the grid.
 func rowHasGutterContent(line term.Row) bool {
-	return line.Used > 0 || line.Written != 0 || line.Wrapped || len(line.Marks) > 0
+	if line.Wrapped || len(line.Marks) > 0 {
+		return true
+	}
+	limit := min(line.Used, len(line.Cells))
+	for _, cell := range line.Cells[:limit] {
+		if (cell.R != 0 && cell.R != ' ') || cell.BG != 0 || cell.Attr&(term.Underline|term.Inverse|term.Strike) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // paintGutter draws the strip for row. entry is the row's cache entry. The

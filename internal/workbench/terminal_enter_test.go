@@ -26,7 +26,11 @@ func TestHostEnterKeyChangesOnlyPlainEnter(t *testing.T) {
 	}{
 		{"plain", "", gfx.KeyEvent{Key: gfx.KeyEnter}, "\r\n", "\r"},
 		{"release", "", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true}, "", ""},
-		{"Shift+Enter", "", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, "\x1b[13;2u", "\x1b[13;2u"},
+		{"Shift+Enter", "", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, "\r", "\r"},
+		{"kitty Shift+Enter", "\x1b[>1u", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, "\x1b[13;2u", "\x1b[13;2u"},
+		{"modifyOtherKeys Shift+Enter", "\x1b[>4;2m", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, "\x1b[27;2;13~", "\x1b[27;2;13~"},
+		{"modifyOtherKeys Ctrl+Enter", "\x1b[>4;1m", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, "\x1b[27;5;13~", "\x1b[27;5;13~"},
+		{"modifyOtherKeys plain Enter", "\x1b[>4;2m", gfx.KeyEvent{Key: gfx.KeyEnter}, "\r\n", "\r"},
 		{"Ctrl+Enter", "", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, "\r", "\r"},
 		{"kitty Ctrl+Enter", "\x1b[>1u", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl}, "\x1b[13;5u", "\x1b[13;5u"},
 		{"Ctrl+M", "", gfx.KeyEvent{Text: "m", Modifiers: gfx.ModifierControl}, "\r", "\r"},
@@ -37,7 +41,7 @@ func TestHostEnterKeyChangesOnlyPlainEnter(t *testing.T) {
 		{"Win32 release report", "\x1b[?9001h", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true, Win32: gfx.Win32Key{VirtualKey: 13, ScanCode: 28, Unicode: 13}}, win32Release, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			shell.say("\x1b[=0u\x1b[?9001l" + tt.mode)
+			shell.say("\x1b[=0u\x1b[>4m\x1b[?9001l" + tt.mode)
 			state.Wake()
 			before := len(shell.typed())
 			recorded = ""

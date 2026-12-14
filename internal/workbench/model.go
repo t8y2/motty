@@ -164,7 +164,9 @@ type Host struct {
 	// the Windows client's "Use all my monitors" does, when the server accepts
 	// several monitors. StandardSecurity is
 	// an RDP host's as well: the connection uses Standard RDP Security alone,
-	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
+	// with no TLS or NLA, for a server that requires it. StandardFallback is
+	// an RDP host's too: TLS and NLA are asked for first, and Standard RDP
+	// Security is accepted from a server that offers nothing else. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
 	// and AES-GCM) that an old server offers and Go leaves out by default.
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
@@ -180,6 +182,7 @@ type Host struct {
 	Microphone        bool
 	AllMonitors       bool
 	StandardSecurity  bool
+	StandardFallback  bool
 	TLSOnly           bool // use TLS without CredSSP
 	LegacyTLS         bool
 	RawNTLM           bool
@@ -235,6 +238,7 @@ type reuseHostPolicy struct {
 	microphone        bool
 	allMonitors       bool
 	standardSecurity  bool
+	standardFallback  bool
 	tlsOnly           bool
 	legacyTLS         bool
 	rawNTLM           bool
@@ -253,7 +257,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -322,6 +326,8 @@ func (host *Host) finish() {
 // presentation state: conn owns the network, term holds the screen and the
 // shell, the other fields are what the window last read from the connection.
 type Session struct {
+	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
+	mcpOwner         string
 	remoteLogs       *remoteLogView
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
@@ -552,7 +558,8 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
-	disconnected       bool // the user ended the connection on purpose; the closed status that follows is not a failure
+	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration
 	reconnectPending   bool

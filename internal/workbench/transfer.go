@@ -116,6 +116,7 @@ type fileTransfer struct {
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// sizeText and doneText are built when the numbers change, not per paint.
 	text transferText
+	rate terminalTransferRate
 }
 
 type transferText struct {
@@ -1050,7 +1051,7 @@ func (target *folderTarget) close() {
 
 // declareFileTransferDialog declares the offer. A running transfer is the corner
 // card, so this dialog only asks where the files go or which files to send.
-func (state *State) declareFileTransferDialog(c ui.C) {
+func (state *State) declareFileTransferDialog() {
 	session, ok := state.sessionByIDPointer(state.modalSession)
 	if !ok || session.transfer.phase != transferOffered {
 		return
@@ -1063,10 +1064,10 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 	}
 	// The offer has room for an error line under the question.
 	bodyHeight := withError(0, transfer.dialogError)
-	canvas := c.Canvas()
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(canvas, *c.Theme(), viewport, 540, description, bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	canvas := ui.Canvas()
+	viewport := dialogViewport()
+	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, 540, description, bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitTransferDismiss, CloseID: hitTransferClose, InitialFocusID: hitTransferDecline,
 	})
@@ -1074,9 +1075,9 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 		if transfer.dialogError == "" {
 			return
 		}
-		ui.Column(c).Fill().Children(func() {
-			ui.TextSelectionArea(c, &transfer.dialogErrorSelection).Children(func() {
-				ui.Text(c, transfer.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(20).MarginSides(8, 0, 0, 0)
+		ui.Column().Fill().Children(func() {
+			ui.TextSelectionArea(&transfer.dialogErrorSelection).Children(func() {
+				ui.Text(transfer.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(20).MarginSides(8, 0, 0, 0)
 			})
 		})
 	})
@@ -1089,13 +1090,13 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 			if transfer.protocol == transferTrzsz && transfer.trigger.Directory() {
 				label = m.TransferChooseFolder
 			}
-			state.dialogActionFooter(c, decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
+			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: label})
 		case saveFolder != "":
-			state.dialogActionFooter(c, decline,
-				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonOutline},
+			state.dialogActionFooter(decline,
+				components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitTransferDownloads, Label: fmt.Sprintf(m.TransferToFolderFmt, elideMiddleRunes(downloadFolderLabel(saveFolder), 24))})
 		default:
-			state.dialogActionFooter(c, decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
+			state.dialogActionFooter(decline, components.ButtonAction{ID: hitTransferChoose, Label: m.TransferChooseFolder})
 		}
 	})
 }
@@ -1104,7 +1105,7 @@ func (state *State) declareFileTransferDialog(c ui.C) {
 // in the page. Each sits in a corner and does not take the window: clicking
 // elsewhere leaves the transfer going, and only its cancel button stops it.
 // A remote desktop saving the files its user copied is such a transfer too.
-func (state *State) declareTransferProgressCards(c ui.C) {
+func (state *State) declareTransferProgressCards() {
 	running := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -1118,19 +1119,19 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	for index := range state.sessions {
 		state.publishTransferProgress(&state.sessions[index])
 	}
-	// Bytes move on the transfer's own goroutine. This clock only refreshes
-	// the elapsed label, which changes once a second.
-	c.Canvas().RequestFrameIn(time.Second)
+	// Bytes move on the transfer's own goroutine. Refresh the sampled
+	// transfer rate even on quiet stretches when no bytes trigger a repaint.
+	ui.Canvas().RequestFrameIn(time.Second)
 	slot := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		switch {
 		case session.transfer.phase == transferRunning:
-			state.declareOneTransferCard(c, session, slot)
+			state.declareOneTransferCard(session, slot)
 		case session.desk.receivingFiles():
-			state.declareDesktopReceiveCard(c, session, slot)
+			state.declareDesktopReceiveCard(session, slot)
 		case session.desk.pendingRemoteFiles():
-			state.declareDesktopPendingCard(c, session, slot)
+			state.declareDesktopPendingCard(session, slot)
 		default:
 			continue
 		}
@@ -1138,7 +1139,7 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	}
 }
 
-func (state *State) declareOneTransferCard(c ui.C, session *Session, slot int) {
+func (state *State) declareOneTransferCard(session *Session, slot int) {
 	transfer := &session.transfer
 	m := state.messages.Tools
 	title := m.TransferReceiveTitle
@@ -1146,18 +1147,22 @@ func (state *State) declareOneTransferCard(c ui.C, session *Session, slot int) {
 		title = m.TransferSendTitle
 	}
 	progress := transfer.progress
-	state.declareProgressCard(c, slot, progressCard{
+	rate := ""
+	if bytesPerSecond, ok := transfer.rate.sample(state.now(), progress); ok {
+		rate = fmt.Sprintf(m.TransferSpeedFmt, formatBytes(bytesPerSecond))
+	}
+	state.declareProgressCard(slot, progressCard{
 		title: title, address: session.Address, name: progress.Name,
-		line: transfer.text.format(progress.Done, progress.Size), fraction: progressFraction(progress.Done, progress.Size),
+		line: transfer.text.format(progress.Done, progress.Size), rate: rate, fraction: progressFraction(progress.Done, progress.Size),
 		cancel: hitTransferCancelFor.At(int(session.ID)),
 	})
 }
 
 // progressCard is what one transfer's floating card shows.
 type progressCard struct {
-	title, address, name, line string
-	fraction                   float32
-	cancel                     gfx.ID
+	title, address, name, line, rate string
+	fraction                         float32
+	cancel                           gfx.ID
 	// accept, when set, makes the card a question rather than a progress report:
 	// it shows no bar, and acceptLabel names the button that answers it.
 	accept      gfx.ID
@@ -1188,7 +1193,7 @@ func (text *transferText) format(done, size int64) string {
 
 // declareProgressCard declares one floating card, slot cards up from the
 // window's bottom right corner.
-func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
+func (state *State) declareProgressCard(slot int, spec progressCard) {
 	viewport := state.windowRect()
 	const (
 		cardWidth  = float32(360)
@@ -1216,27 +1221,30 @@ func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
 	}
 	const pad, gap = float32(12), float32(6)
 	cancel := state.messages.Cancel
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.Band(transferProgressLayer), Bounds: card}).
+	ui.Overlay(ui.OverlaySpec{Band: ui.Band(transferProgressLayer), Bounds: card}).
 		Pad(pad).Gap(gap).Radius(radius.popup).Border(1, pal.line).Background(pal.surface).Shadow(gfx.ShadowMD).
 		HitWith(hitTransferProgress, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true}).
 		Children(func() {
-			ui.Text(c, spec.title).Height(20).LineHeight(20).FillWidth().Ellipsis().
+			ui.Text(spec.title).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text)
 			if spec.address != "" {
-				ui.Text(c, spec.address).Height(18).LineHeight(18).FillWidth().Ellipsis().
+				ui.Text(spec.address).Height(18).LineHeight(18).FillWidth().Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
 			}
-			ui.Text(c, name).Height(20).LineHeight(20).FillWidth().Ellipsis().
+			ui.Text(name).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			if spec.acceptLabel == "" {
-				ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+				ui.Progress(spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
 			}
-			ui.Row(c).Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, spec.line).Grow(1).Ellipsis().
+			ui.Row().Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(spec.line).Grow(1).Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
-				ui.Button(c, cancel).Small().Secondary().Hit(spec.cancel, cancel)
+				if spec.rate != "" {
+					ui.Text(spec.rate).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+				}
+				ui.Button(cancel).Small().Secondary().Hit(spec.cancel, cancel)
 				if spec.acceptLabel != "" {
-					ui.Button(c, spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
+					ui.Button(spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
 				}
 			})
 		})

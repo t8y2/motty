@@ -169,52 +169,50 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 	}
 }
 
-// A card grows with the window while it has the row to itself. The grid must not
-// keep a column no host fills: widening the window past the point where one more
-// column would fit would shrink the only card, and widening again would grow it
-// back, which reads as the card changing length for no reason.
-func TestHostGridDoesNotReserveAColumnNoHostFills(t *testing.T) {
-	state := manyHostsState(t, 1)
+// Every card is one grid column wide, and which groups are open does not change
+// that: folding a group with several hosts must not widen the card of a group
+// with one host to the whole row (issue #2646).
+func TestHostGridCardWidthIgnoresOtherGroups(t *testing.T) {
+	state := manyHostsState(t, 4)
 	state.hostView = hostViewGrid
-	last := float32(0)
-	paint := func(width float32) {
+	state.hosts[0].Group = "Alpha"
+	state.hosts[1].Group, state.hosts[2].Group, state.hosts[3].Group = "Zeta", "Zeta", "Zeta"
+	state.hostDataChanged()
+	paint := func(requireZeta bool) (alpha, zeta gfx.Rect) {
 		t.Helper()
 		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: width, Height: 700})
-		card, ok := hitByID(&canvas, hitHostList.At(int(state.hosts[0].ID)))
+		state.Paint(&canvas, gfx.Size{Width: 1600, Height: 700})
+		hit, ok := hitByID(&canvas, hitHostList.At(int(state.hosts[0].ID)))
 		if !ok {
-			t.Fatalf("the only host has no card at width %.0f", width)
+			t.Fatal("the only host of Alpha has no card")
 		}
-		if card.Bounds.Width+0.01 < last {
-			t.Fatalf("the only host's card shrank from %.2f to %.2f as the window widened to %.0f", last, card.Bounds.Width, width)
+		alpha = hit.Bounds
+		if !requireZeta {
+			return alpha, zeta
 		}
-		last = card.Bounds.Width
+		hit, ok = hitByID(&canvas, hitHostList.At(int(state.hosts[1].ID)))
+		if !ok {
+			t.Fatal("a host of Zeta has no card")
+		}
+		return alpha, hit.Bounds
 	}
-	// The card can only shrink where another column starts to fit, so painting
-	// the range ends and each of those widths covers every constant-column run.
-	// A full-window paint at all 761 widths cost seventeen seconds.
-	paint(640)
-	for width := float32(640); width < 1400; {
-		// The viewport width at which the next column would fit if the grid did
-		// not cap its columns at the widest run. The viewport widens with the
-		// window by the same amount, so it is also the window's next step.
-		columns := hostGridColumns(state.hostsGridViewport.Width)
-		next := float32(columns+1)*(hostCardMinWidth+hostCardGap) - hostCardGap
-		width = min(width+max(next-state.hostsGridViewport.Width, 1), 1400)
-		paint(width)
+	alphaOpen, zetaOpen := paint(true)
+	if math.Abs(float64(alphaOpen.Width-zetaOpen.Width)) > 0.01 {
+		t.Fatalf("cards in one grid are %.2f and %.2f wide", alphaOpen.Width, zetaOpen.Width)
 	}
-}
-
-// The cap is the widest run of cards between group headers: a grid with more
-// hosts than that still takes every column its width allows.
-func TestHostGridColumnsStopAtTheWidestRun(t *testing.T) {
-	few := manyHostsState(t, 3)
-	if got := few.hostGridColumnCount(4000); got != 3 {
-		t.Fatalf("a three-host grid asks for %d columns, want 3", got)
+	// A one-host group shows one card of the grid's own width, not a card
+	// stretched across the row: a second card of that width still fits beside it.
+	if alphaOpen.Width+hostCardGap+hostCardMinWidth > state.hostsGridViewport.Width+0.01 {
+		t.Fatalf("a lone card is %.2f wide in a %.2f row", alphaOpen.Width, state.hostsGridViewport.Width)
 	}
-	many := manyHostsState(t, 10)
-	if got, want := many.hostGridColumnCount(1000), hostGridColumns(1000); got != want {
-		t.Fatalf("a ten-host grid asks for %d columns at 1000px, want the %d its width allows", got, want)
+	index := state.hostGroupIndex("Zeta")
+	if index < 0 {
+		t.Fatal("the Zeta group is missing")
+	}
+	state.toggleHostGroup(index)
+	alphaFolded, _ := paint(false)
+	if alphaFolded != alphaOpen {
+		t.Fatalf("folding Zeta moved its neighbour's card from %+v to %+v", alphaOpen, alphaFolded)
 	}
 }
 

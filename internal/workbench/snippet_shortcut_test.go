@@ -12,6 +12,12 @@ func pressChord(state *State, chord keymap.Chord) gfx.EventResult {
 	return state.Shortcut(gfx.KeyEvent{Modifiers: chord.Modifiers, Text: string([]byte{chord.Char})})
 }
 
+// pressNamedKey delivers a named key through the window's OnKey handler, where
+// a function key arrives in a real window (printable chords go to Shortcut).
+func pressNamedKey(state *State, key gfx.Key) gfx.EventResult {
+	return state.Key(gfx.KeyEvent{Key: key})
+}
+
 func TestASnippetShortcutSendsItFromTheTerminalAndIsKeptOnThisDevice(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
@@ -181,6 +187,69 @@ func TestABareCharacterNeverBecomesASnippetShortcut(t *testing.T) {
 	}
 	if !validForSnippet(keymap.Chord{Modifiers: gfx.ModifierAlt, Char: 's'}) {
 		t.Fatal("Alt+S was refused")
+	}
+}
+
+// A function key carries no text, so it can be a snippet shortcut on its own,
+// unlike a bare character (#2833). It arrives as a named key through OnKey, so
+// the editor records it there, warns that the terminal loses it, and keeps it
+// across a restart by name rather than by character.
+func TestAFunctionKeySnippetShortcutSendsFromTheTerminalAndIsKept(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	shell := world.conns[0].shell(t)
+	chord := keymap.Chord{Key: gfx.KeyF5}
+
+	state.Click(hitSnippets)
+	state.Click(hitSnippetAdd)
+	typeInto(state, hitSnippetInlineName, "Run tests")
+	typeInto(state, hitSnippetInlineCommand, "go test ./...")
+	state.Click(hitSnippetInlineShortcut)
+	if !state.snippets.inline.capturing {
+		t.Fatal("the shortcut button did not start waiting for a chord")
+	}
+	if got := pressNamedKey(state, gfx.KeyF5); !got.Handled {
+		t.Fatal("the function key was not taken while recording")
+	}
+	if state.snippets.inline.capturing || state.snippets.inline.loadedSnap.Shortcut != chord || state.snippets.inline.error != "" {
+		t.Fatalf("capturing=%v shortcut=%+v error=%q", state.snippets.inline.capturing, state.snippets.inline.loadedSnap.Shortcut, state.snippets.inline.error)
+	}
+	if got := state.snippets.inline.shortcutLbl; got != "F5" {
+		t.Fatalf("label = %q, want F5", got)
+	}
+	// The terminal reads a bare function key, so the editor says it takes it.
+	if got := state.snippets.inline.shortcutWarn; got != state.messages.Tools.SnippetShortcutWarn {
+		t.Fatalf("warning = %q", got)
+	}
+	state.applyInlineSnippetEdits()
+	state.flushInlineSnippetSave()
+	if got := state.snippets.list[0].Shortcut; got != chord {
+		t.Fatalf("saved shortcut = %+v", got)
+	}
+
+	// Away from the terminal the chord must not type into one that is out of sight.
+	state.activeSection = sectionSnippets
+	if got := pressNamedKey(state, gfx.KeyF5); got.Handled || shell.typed() != "" {
+		t.Fatalf("snippets page: handled=%v, shell heard %q", got.Handled, shell.typed())
+	}
+	state.activeSection = sectionTerminal
+	if got := pressNamedKey(state, gfx.KeyF5); !got.Handled || shell.typed() != "go test ./...\r" {
+		t.Fatalf("handled=%v, shell heard %q", got.Handled, shell.typed())
+	}
+	// A held function key must not send the snippet again.
+	held := gfx.KeyEvent{Key: gfx.KeyF5, Repeat: true}
+	if got := state.Key(held); !got.Handled {
+		t.Fatal("a held function key was not handled")
+	}
+	if shell.typed() != "go test ./...\r" {
+		t.Fatalf("a held function key sent the snippet again: heard %q", shell.typed())
+	}
+
+	// The shortcut survives a restart: its key name is stored, not a character.
+	restarted := newTestState(t, options)
+	if len(restarted.snippets.list) != 1 || restarted.snippets.list[0].Shortcut != chord {
+		t.Fatalf("restored snippets = %+v", restarted.snippets.list)
 	}
 }
 

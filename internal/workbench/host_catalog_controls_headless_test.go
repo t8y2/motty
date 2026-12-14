@@ -16,10 +16,19 @@ import (
 )
 
 func TestHostCatalogControlsNativeSelectionOrderingAndExport(t *testing.T) {
+	languages := []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	appearances := []bool{false, true}
+	if raceDetector {
+		// Under the race detector the 24 combinations take about fourteen
+		// minutes, most of a CI shard's budget. The language and the
+		// appearance change only what is painted, not what runs concurrently,
+		// so the race run keeps every size and view in one of each.
+		languages, appearances = languages[:1], appearances[:1]
+	}
 	for _, size := range []gfx.Size{{Width: 1400, Height: 900}, {Width: 960, Height: 600}} {
 		for _, mode := range []hostViewMode{hostViewList, hostViewGrid} {
-			for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
-				for _, light := range []bool{false, true} {
+			for _, language := range languages {
+				for _, light := range appearances {
 					t.Run(fmt.Sprintf("%dx%d/view%d/%s/light%v", int(size.Width), int(size.Height), mode, language, light), func(t *testing.T) {
 						state := displayOrderState(t)
 						state.hostView = mode

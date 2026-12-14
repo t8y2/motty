@@ -373,7 +373,7 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	}
 	clickSettingsChoice(t, state, m.ProviderKindOpenAI)
 	canvas, texts := world.paint()
-	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); !ok || !contains(texts, m.FormFormatChatRoute) {
+	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); !ok || helpHint(canvas, hitAISetFormFormatHelp) != m.FormFormatChatRoute {
 		t.Fatalf("the OpenAI form has no request format: %v", texts)
 	}
 
@@ -381,8 +381,8 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	world.typeInto(t, hitAISetFormURL, "https://relay.example.com/v1")
 	world.typeInto(t, hitAISetFormKey, testSecretKey)
 	clickSettingsChoice(t, state, m.FormFormatResponses)
-	if _, texts = world.paint(); !contains(texts, m.FormFormatResponsesRoute) {
-		t.Fatalf("the route under the choice does not follow it: %v", texts)
+	if canvas, _ := world.paint(); helpHint(canvas, hitAISetFormFormatHelp) != m.FormFormatResponsesRoute {
+		t.Fatalf("the route the format's help icon shows does not follow the choice")
 	}
 	state.Click(hitAISetFormSubmit)
 	if len(state.ai.providers) != 1 || state.ai.providers[0].APIFormat != store.APIFormatResponses {
@@ -661,7 +661,7 @@ func TestAIProviderSwitchAndDelete(t *testing.T) {
 }
 
 func TestAIFetchModelsListsThemAndKeepsChoices(t *testing.T) {
-	fake := newLister("gpt-b", "gpt-a", "gpt-a", " ")
+	fake := newLister("gpt-b", "gpt-a", "gpt-a", "gpt-stale", " ")
 	fake.hold = make(chan struct{})
 	world := newSettingsWorld(t, fake)
 	state := world.state
@@ -681,28 +681,46 @@ func TestAIFetchModelsListsThemAndKeepsChoices(t *testing.T) {
 		t.Fatalf("the provider client was made with key %q", fake.key)
 	}
 	models := state.aiModelList(provider.ID)
-	if len(models) != 2 || models[0].Name != "gpt-a" || models[1].Name != "gpt-b" || models[0].Enabled {
-		t.Fatalf("models = %v, want gpt-a and gpt-b, disabled", models)
+	if len(models) != 3 || models[0].Name != "gpt-a" || models[1].Name != "gpt-b" || models[0].Enabled ||
+		models[2].Name != "gpt-stale" || models[2].Enabled || !models[2].Discovered {
+		t.Fatalf("models = %v, want gpt-a, gpt-b, and a disabled discovery gpt-stale", models)
 	}
 	_, texts = world.paint()
-	if !contains(texts, "gpt-a") || !contains(texts, "2 models found.") {
+	if !contains(texts, "gpt-a") || !contains(texts, "3 models found.") {
 		t.Fatalf("the models are not listed: %v", texts)
 	}
 
 	// Enable one, choose the other as default, fetch again: choices stay.
 	state.Click(hitAISetModelSwitch.At(0)) // gpt-a
 	state.Click(hitAISetModelUse.At(1))
+	world.typeInto(t, hitAISetModelInput, "gpt-manual")
+	state.Click(hitAISetModelAdd)
+	state.Click(hitAISetModelSwitch.At(2)) // gpt-manual
+	legacy := store.Model{ProviderID: provider.ID, Name: "gpt-legacy"}
+	if err := world.db(t).SaveModels(provider.ID, append(state.aiModelList(provider.ID), legacy)); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
 	fake.mu.Lock()
 	fake.hold, fake.models = nil, []llm.ModelInfo{{ID: "gpt-b"}, {ID: "gpt-c"}}
 	fake.mu.Unlock()
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the second fetch", func() bool { return state.ai.cfg.fetch == nil })
-	got := map[string]bool{}
+	got := map[string]store.Model{}
 	for _, model := range state.aiModelList(provider.ID) {
-		got[model.Name] = model.Enabled
+		got[model.Name] = model
 	}
-	if len(got) != 3 || !got["gpt-a"] || !got["gpt-b"] || got["gpt-c"] {
-		t.Fatalf("models after refetch = %v, want a and b enabled, c not", got)
+	if len(got) != 5 || !got["gpt-a"].Enabled || !got["gpt-b"].Enabled || !got["gpt-c"].Discovered || got["gpt-c"].Enabled {
+		t.Fatalf("models after refetch = %v, want a and b enabled, c discovered and disabled", got)
+	}
+	if manual := got["gpt-manual"]; !manual.Manual || manual.Enabled {
+		t.Fatalf("manual model after refetch = %+v, want it kept and disabled", manual)
+	}
+	if model := got[legacy.Name]; model.Name == "" || model.Discovered || model.Enabled {
+		t.Fatalf("legacy model after refetch = %+v, want it kept without a source", model)
+	}
+	if _, ok := got["gpt-stale"]; ok {
+		t.Fatal("stale directory model survived refetch")
 	}
 }
 
@@ -756,6 +774,74 @@ func TestAIFetchModelsCanBeCancelledAndEndsWithTheWindow(t *testing.T) {
 	}
 }
 
+// TestAIFetchModelsSurvivesEditingAnotherProvider checks that saving a different
+// provider's connection leaves the current panel and its pending fetch intact.
+func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
+	fake := newLister("gpt-current")
+	fake.hold = make(chan struct{})
+	world := newSettingsWorld(t, fake)
+	state := world.state
+	db := world.db(t)
+	current := store.Provider{ID: "current", Name: "Current", Kind: store.KindOpenAI, Enabled: true}
+	other := store.Provider{ID: "other", Name: "Other", Kind: store.KindOpenAI, Enabled: true, BaseURL: "https://old.example", HasKey: true}
+	for _, provider := range []store.Provider{current, other} {
+		if err := db.SaveProvider(provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.secrets.vault.Set(aiKeySecretName(other.ID), testSecretKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModelCatalog(other.ID, []store.Model{{Name: "old-model", Enabled: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	otherAttempt := state.aiAutoRefreshKey(other.ID)
+	aiAutoRefreshAttempted.Store(otherAttempt, struct{}{})
+	t.Cleanup(func() { aiAutoRefreshAttempted.Delete(otherAttempt) })
+	state.reloadAI()
+	state.Click(hitAISetFetchModels)
+	fetch := state.ai.cfg.fetch
+	if fetch == nil || fetch.providerID != current.ID {
+		t.Fatal("refresh did not start for the current provider")
+	}
+
+	state.Click(hitAISetProviderEdit.At(1))
+	world.typeInto(t, hitAISetFormURL, "/new")
+	state.Click(hitAISetFormSubmit)
+	selected, _ := state.aiSelectedProvider()
+	if selected.ID != current.ID || state.ai.cfg.fetch != fetch {
+		t.Fatal("saving another provider changed the selection or interrupted the fetch")
+	}
+	saved, _ := state.aiProviderByID(other.ID)
+	_, attempted := aiAutoRefreshAttempted.Load(otherAttempt)
+	if saved.BaseURL != "https://old.example/new" || !saved.ModelsRefreshedAt.IsZero() || !saved.ModelsInvalidated || attempted {
+		t.Fatal("saving the other connection did not invalidate its catalog refresh")
+	}
+
+	close(fake.hold)
+	pumpSettings(t, state, "the current provider's refresh", func() bool { return state.ai.cfg.fetch == nil })
+	models := state.aiModelList(current.ID)
+	if len(models) != 1 || models[0].Name != "gpt-current" {
+		t.Fatalf("the pending refresh stored %v, want gpt-current", models)
+	}
+	state.aiSelectProvider(1)
+	if state.ai.cfg.fetch == nil || state.ai.cfg.fetch.providerID != other.ID {
+		t.Fatal("selecting the edited provider did not refresh its cached catalog")
+	}
+	pumpSettings(t, state, "the edited provider's refresh", func() bool { return state.ai.cfg.fetch == nil })
+	saved, _ = state.aiProviderByID(other.ID)
+	if saved.ModelsInvalidated || saved.ModelsRefreshedAt.IsZero() {
+		t.Fatal("a successful refresh did not clear the catalog invalidation")
+	}
+	found := false
+	for _, model := range state.aiModelList(other.ID) {
+		found = found || model.Name == "gpt-current"
+	}
+	if !found {
+		t.Fatal("the edited provider did not receive its refreshed catalog")
+	}
+}
+
 func TestAIFetchModelsOutlivedByADeletedProviderStoresNothing(t *testing.T) {
 	fake := newLister("m")
 	fake.hold = make(chan struct{})
@@ -802,21 +888,21 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	if enabled := state.aiModelList(provider.ID)[1].Enabled; !enabled {
 		t.Fatal("the default model is not enabled")
 	}
-	// With the default model pinned to top, "small" is now in row 0, and "big" in row 1.
+	// Using "small" leaves it in row 1 and "big" in row 0.
 	// The default's switch cannot turn it off; the other model's can.
-	state.Click(hitAISetModelSwitch.At(0))
+	state.Click(hitAISetModelSwitch.At(1))
 	if !state.aiModelList(provider.ID)[1].Enabled {
 		t.Fatal("the default model was disabled")
 	}
-	state.Click(hitAISetModelSwitch.At(1))
+	state.Click(hitAISetModelSwitch.At(0))
 	if state.aiModelList(provider.ID)[0].Enabled {
 		t.Fatal("big, no longer the default, should switch off")
 	}
-	canvas, texts := world.paint()
-	if !contains(texts, state.messages.AISettings.ModelDefault) {
-		t.Fatalf("the default is not marked: %v", texts)
+	canvas, _ := world.paint()
+	if hit, ok := hitByID(canvas, hitAISetModelUse.At(1)); !ok || !hit.Selected || !hit.Disabled || hit.Label != state.messages.AISettings.ModelDefault {
+		t.Fatalf("the default model's use button = %+v", hit)
 	}
-	if hit, ok := hitByID(canvas, hitAISetModelSwitch.At(0)); !ok || !hit.Disabled || !hit.Checked {
+	if hit, ok := hitByID(canvas, hitAISetModelSwitch.At(1)); !ok || !hit.Disabled || !hit.Checked {
 		t.Fatalf("the default model's switch = %+v", hit)
 	}
 
@@ -841,7 +927,7 @@ func TestAIModelsThatAreNotForChatCannotBeAddedByName(t *testing.T) {
 	}
 }
 
-func TestAIModelsCanBeAddedByNameAndPaged(t *testing.T) {
+func TestAIModelsCanBeAddedByNameAndExpanded(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	provider := world.addOpenAI(t, "Local", "http://127.0.0.1:11434/v1", "")
@@ -866,21 +952,57 @@ func TestAIModelsCanBeAddedByNameAndPaged(t *testing.T) {
 		state.Click(hitAISetModelAdd)
 	}
 	_, texts := world.paint()
-	if !contains(texts, "1-8 of 12") {
-		t.Fatalf("no pager: %v", texts)
+	if !contains(texts, state.messages.AISettings.ModelExpandAll) || contains(texts, "model-k") {
+		t.Fatalf("collapsed model list = %v", texts)
 	}
-	state.Click(hitAISetModelNext)
+	state.Click(hitAISetModelsExpand)
 	_, texts = world.paint()
-	if !contains(texts, "9-12 of 12") {
-		t.Fatalf("second page: %v", texts)
+	if !contains(texts, state.messages.AISettings.ModelCollapse) || !contains(texts, "model-k") {
+		t.Fatalf("expanded model list = %v", texts)
 	}
-	state.Click(hitAISetModelNext)
-	if state.ai.cfg.page != 1 {
-		t.Fatalf("the page ran past the end: %d", state.ai.cfg.page)
+	state.Click(hitAISetModelsExpand)
+	_, texts = world.paint()
+	if contains(texts, "model-k") {
+		t.Fatal("collapsing left the last model visible")
 	}
-	state.Click(hitAISetModelPrev)
-	if state.ai.cfg.page != 0 {
-		t.Fatalf("page = %d", state.ai.cfg.page)
+}
+
+// TestAIModelDeleteAction removes only a manually added model outside of use.
+func TestAIModelDeleteAction(t *testing.T) {
+	world := newSettingsWorld(t, newLister("alpha"))
+	state := world.state
+	provider := world.addOpenAI(t, "Work", "", "k")
+	state.Click(hitAISetFetchModels)
+	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+	world.typeInto(t, hitAISetModelInput, "zeta")
+	state.Click(hitAISetModelAdd)
+	state.Click(hitAISetModelUse.At(1))
+	state.Click(hitAISetModelDelete.At(0))
+	state.Click(hitAISetModelDelete.At(1))
+	if got := state.aiModelList(provider.ID); len(got) != 2 {
+		t.Fatalf("deleting protected models changed the list: %v", got)
+	}
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	for row := range 2 {
+		found := false
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == hitAISetModelDelete.At(row) {
+				found = hit.Disabled
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("row %d has no disabled delete button", row)
+		}
+	}
+	clickPaintedHit(t, driver, hitAISetModelUse.At(0))
+	state.ai.cfg.probeErrModel = "zeta"
+	clickPaintedHit(t, driver, hitAISetModelDelete.At(1))
+	if state.ai.cfg.probeErrModel != "" {
+		t.Fatal("deleted model retained its probe error")
+	}
+	if got := state.aiModelList(provider.ID); len(got) != 1 || got[0].Name != "alpha" {
+		t.Fatalf("models after removing zeta = %v, want only alpha", got)
 	}
 }
 
@@ -1195,6 +1317,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	world.addOpenAI(t, "Work", "", "k")
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+	state.ai.settings.defaultProvider = "" // Keep the fallback provider's Use button focusable.
 	canvas, _ := world.paint()
 	// The page's Choices are named in the settings workspace page, not in the
 	// application's own block of hit identities.
@@ -1221,7 +1344,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	// as the page reads: top to bottom, left to right. The provider rows, the model-name
 	// field and the step count's value are still painted after the page, and are stops too.
 	want := []gfx.ID{
-		hitAISetProviderSwitch.At(0), hitAISetProviderEdit.At(0), hitAISetProviderDelete.At(0), hitAISetProviderAdd,
+		hitAISetProviderEdit.At(0), hitAISetProviderUse.At(0), hitAISetProviderDelete.At(0), hitAISetProviderSwitch.At(0), hitAISetProviderAdd,
 		hitAISetFetchModels, hitAISetModelUse.At(1), hitAISetModelSwitch.At(1), hitAISetModelAdd,
 		choice(state.messages.AISettings.RiskLow), hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"),
 		hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
@@ -1406,11 +1529,86 @@ func TestAISavingAProviderListsItsModelsAndPicksAUsableDefault(t *testing.T) {
 		t.Fatalf("a rename fetched models again (%d -> %d calls)", calls, fake.calls)
 	}
 
-	// A new key does.
+	// A new key invalidates the timestamp and refreshes even with a cached catalog.
 	state.Click(hitAISetProviderEdit.At(0))
 	world.typeInto(t, hitAISetFormKey, "sk-another-key-123")
 	state.Click(hitAISetFormSubmit)
-	pumpSettings(t, state, "the fetch for the new key", func() bool { return state.ai.cfg.fetch == nil && fake.calls == calls+1 })
+	if selected, _ := state.aiSelectedProvider(); state.ai.cfg.fetch == nil || !selected.ModelsRefreshedAt.IsZero() {
+		t.Fatal("changing credentials did not invalidate and refresh the catalog")
+	}
+	pumpSettings(t, state, "the automatic refresh with the new key", func() bool { return state.ai.cfg.fetch == nil })
+	if selected, _ := state.aiSelectedProvider(); fake.calls != calls+1 || selected.ModelsRefreshedAt.IsZero() {
+		t.Fatal("the new catalog was not recorded")
+	}
+}
+
+// TestAIAutoFetchModelsRetriesAfterKeyChange verifies that saving the correct
+// key retries an automatic request that failed with the previous key.
+func TestAIAutoFetchModelsRetriesAfterKeyChange(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testSecretKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-retry"}]}`))
+	}))
+	defer server.Close()
+	world := newSettingsWorldWith(t, nil, func(opts *Options) { opts.AIProvider = nil })
+	state := world.state
+	state.Click(hitAISetProviderAdd)
+	world.typeInto(t, hitAISetFormName, "Work")
+	world.typeInto(t, hitAISetFormURL, server.URL)
+	world.typeInto(t, hitAISetFormKey, "sk-test-wrong")
+	state.Click(hitAISetFormSubmit)
+	pumpSettings(t, state, "the failed automatic fetch", func() bool { return state.ai.cfg.fetch == nil })
+	if !strings.Contains(state.ai.cfg.fetchErr, "401") {
+		t.Fatalf("initial fetch error = %q, want a 401", state.ai.cfg.fetchErr)
+	}
+
+	state.Click(hitAISetProviderEdit.At(0))
+	editor := state.EditorFor(hitAISetFormKey)
+	for editor.RuneCount() > 0 {
+		editor.DeleteBackward()
+	}
+	world.typeInto(t, hitAISetFormKey, testSecretKey)
+	state.Click(hitAISetFormSubmit)
+	if state.ai.cfg.fetch == nil {
+		t.Fatal("saving the corrected key did not retry the fetch")
+	}
+	pumpSettings(t, state, "the retried automatic fetch", func() bool { return state.ai.cfg.fetch == nil })
+	provider, _ := state.aiSelectedProvider()
+	models := state.aiModelList(provider.ID)
+	if state.ai.cfg.fetchErr != "" || provider.ModelsRefreshedAt.IsZero() || len(models) != 1 || models[0].Name != "gpt-retry" {
+		t.Fatalf("retry error = %q, refresh = %v, models = %v", state.ai.cfg.fetchErr, provider.ModelsRefreshedAt, models)
+	}
+}
+
+// TestAIAutoFetchModelsLeavesVaultUnlockToManualRefresh verifies that opening the
+// settings with a locked vault neither starts a fetch nor consumes an attempt.
+func TestAIAutoFetchModelsLeavesVaultUnlockToManualRefresh(t *testing.T) {
+	world := newSettingsWorld(t, newLister("gpt-test"))
+	state := world.state
+	provider := store.Provider{ID: "work", Name: "Work", Kind: store.KindOpenAI, HasKey: true, Enabled: true}
+	if err := world.db(t).SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(aiKeySecretName(provider.ID), testSecretKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.LegacyForTests("master password"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.aiSettingsOpened()
+	_, attempted := aiAutoRefreshAttempted.Load(state.aiAutoRefreshKey(provider.ID))
+	if state.modal != modalNone || state.ai.cfg.fetch != nil || attempted {
+		t.Fatal("opening settings prompted, fetched, or consumed an automatic attempt")
+	}
+	state.Click(hitAISetFetchModels)
+	if state.modal != modalVaultUnlock || state.ai.cfg.fetch != nil {
+		t.Fatal("manual refresh did not prompt to unlock the vault")
+	}
 }
 
 func TestAProviderCanStartFromAPresetAndKeepsAnyNameTypedByHand(t *testing.T) {
@@ -1447,6 +1645,164 @@ func TestAProviderCanStartFromAPresetAndKeepsAnyNameTypedByHand(t *testing.T) {
 	}
 	if saved.BaseURL != aiPresets[1].url || saved.Kind != store.KindOpenAI {
 		t.Fatalf("stored provider %+v", saved)
+	}
+}
+
+// TestTheProviderPickerIsAsWideAsItsField checks that the picker opens under the
+// provider field with the field's two edges, alone and with a sponsor's column beside
+// it, in a window the dialog fits and in one too narrow for it: the panel takes its
+// width from the field, so it neither hangs past the field nor stops short of it, and
+// its columns stay inside it and share it equally.
+func TestTheProviderPickerIsAsWideAsItsField(t *testing.T) {
+	for _, columns := range []string{"one", "two"} {
+		t.Run(columns+" columns", func(t *testing.T) {
+			// The picker's columns follow the table: whichever case the shipped
+			// table is not, a stand-in makes it.
+			saved := aiSponsorPresets
+			if columns == "one" {
+				aiSponsorPresets = nil
+			} else if len(saved) == 0 {
+				aiSponsorPresets = []int{aiPresetCustom}
+			}
+			t.Cleanup(func() { aiSponsorPresets = saved })
+			world := newSettingsWorld(t, newLister())
+			state := world.state
+			state.Click(hitAISetProviderAdd)
+			world.paint()
+			state.Click(hitAISetFormPreset)
+			want := 1
+			if columns == "two" {
+				want = 2
+			}
+			for _, size := range []gfx.Size{{Width: 1400, Height: 900}, {Width: 720, Height: 900}} {
+				var canvas gfx.Canvas
+				state.Paint(&canvas, size)
+				field, ok := hitByID(&canvas, hitAISetFormPreset)
+				if !ok {
+					t.Fatalf("the provider field is not painted at %v", size)
+				}
+				entry, ok := hitByID(&canvas, hitAISetPresetRow.At(aiSupportedPresets[0]))
+				if !ok {
+					t.Fatalf("the picker's first entry is not painted at %v", size)
+				}
+				// The panel is the opaque surface the entry sits in: the smallest
+				// one that holds it, under the dialog's own.
+				hits, panel := canvas.Hits(), gfx.Rect{}
+				for i := range hits {
+					if hit := &hits[i]; hit.Block && holds(hit.Bounds, entry.Bounds) &&
+						(panel.Width == 0 || hit.Bounds.Width < panel.Width) {
+						panel = hit.Bounds
+					}
+				}
+				if panel.Width == 0 {
+					t.Fatalf("the picker's panel is not painted at %v", size)
+				}
+				if panel.X != field.Bounds.X || panel.X+panel.Width != field.Bounds.X+field.Bounds.Width {
+					t.Fatalf("at %v the picker %v does not line up with its field %v", size, panel, field.Bounds)
+				}
+				m := state.messages.AISettings
+				widths := map[string]float32{}
+				for _, hit := range hits {
+					if hit.Role != gfx.RoleListBox || hit.Layer <= field.Layer {
+						continue
+					}
+					if hit.Bounds.X < panel.X || hit.Bounds.X+hit.Bounds.Width > panel.X+panel.Width {
+						t.Fatalf("at %v the column %q %v runs outside the panel %v", size, hit.Label, hit.Bounds, panel)
+					}
+					if hit.Label == m.FormPresetSupported || hit.Label == m.FormPresetSponsors {
+						widths[hit.Label] = hit.Bounds.Width
+					}
+				}
+				if len(widths) != want {
+					t.Fatalf("at %v the picker's columns are %v, not %d", size, widths, want)
+				}
+				for _, width := range widths {
+					if width != widths[m.FormPresetSupported] {
+						t.Fatalf("at %v the picker's columns are not as wide as each other: %v", size, widths)
+					}
+				}
+			}
+		})
+	}
+}
+
+// holds says whether outer contains inner.
+func holds(outer, inner gfx.Rect) bool {
+	return inner.X >= outer.X && inner.Y >= outer.Y && inner.X+inner.Width <= outer.X+outer.Width &&
+		inner.Y+inner.Height <= outer.Y+outer.Height
+}
+
+// helpHint is the note a field's help icon shows, or empty when there is none.
+func helpHint(canvas *gfx.Canvas, id gfx.ID) string {
+	hit, ok := hitByID(canvas, id)
+	if !ok {
+		return ""
+	}
+	return hit.Hint
+}
+
+// TestASponsorEntryFillsTheFormAndOffersWhereToGetAKey checks what a sponsor's
+// entry promises: choosing it fills the form with the sponsor's name and address,
+// the key row then ends with the button that opens where the sponsor's readers
+// get a key, and a provider that is not a sponsor has no such button.
+func TestASponsorEntryFillsTheFormAndOffersWhereToGetAKey(t *testing.T) {
+	if len(aiSponsorPresets) == 0 {
+		t.Skip("no sponsor entry in the preset table")
+	}
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	m := state.messages.AISettings
+	var opened []string
+	state.options.OpenURL = func(url string) error { opened = append(opened, url); return nil }
+	state.Click(hitAISetProviderAdd)
+	world.paint()
+	index := aiSponsorPresets[0]
+	sponsor := aiPresets[index]
+	state.Click(hitAISetFormPreset)
+	world.paint()
+	// The picker's row is picked as a list is: its press chooses it and the form
+	// closes the picker after filling.
+	clickPageLabel(t, state, gfx.RoleOption, state.aiPresetLabel(index))
+	cfg := &state.ai.cfg
+	if cfg.baseURL.String() != sponsor.address(state.language) || cfg.name.String() != sponsor.labelIn(state.language) || cfg.kind != sponsor.kind {
+		t.Fatalf("form after choosing the sponsor: url=%q name=%q kind=%q", cfg.baseURL.String(), cfg.name.String(), cfg.kind)
+	}
+	canvas, _ := world.paint()
+	if _, ok := hitByID(canvas, hitAISetFormGetKey); !ok {
+		t.Fatal("the form filled from a sponsor offers no way to get a key")
+	}
+	clickPageLabel(t, state, gfx.RoleButton, m.FormGetKey)
+	if len(opened) != 1 || opened[0] != sponsor.apiKeyURL {
+		t.Fatalf("the button opened %q, not where the sponsor's readers get a key (%q)", opened, sponsor.apiKeyURL)
+	}
+	// Choosing a provider that is not a sponsor takes the button away.
+	state.Click(hitAISetFormPreset)
+	world.paint()
+	builtin := aiSupportedPresets[0]
+	clickPageLabel(t, state, gfx.RoleOption, state.aiPresetLabel(builtin))
+	canvas, _ = world.paint()
+	if _, ok := hitByID(canvas, hitAISetFormGetKey); ok {
+		t.Fatalf("the form filled from %q offers a way to get a key", state.aiPresetLabel(builtin))
+	}
+}
+
+// TestTheProviderFormKeepsItsFieldNotesInAHelpIcon checks where the notes that
+// explain a field went: the proxy's protocols and the route a request format
+// sends to are the tip of the help icon beside the title, not a line on the form.
+func TestTheProviderFormKeepsItsFieldNotesInAHelpIcon(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	m := state.messages.AISettings
+	state.Click(hitAISetProviderAdd)
+	canvas, texts := world.paint()
+	if hint := helpHint(canvas, hitAISetFormProxyHelp); hint != m.FormProxyHelp {
+		t.Fatalf("the proxy title's help icon shows %q, not the proxy note", hint)
+	}
+	if hint := helpHint(canvas, hitAISetFormFormatHelp); hint != m.FormFormatChatRoute {
+		t.Fatalf("the format title's help icon shows %q, not the route of the chosen format", hint)
+	}
+	if contains(texts, m.FormProxyHelp) || contains(texts, m.FormFormatChatRoute) {
+		t.Fatalf("the notes are still painted as lines on the form: %v", texts)
 	}
 }
 
@@ -1535,12 +1891,40 @@ func TestMCPPortSettingAcceptsFixedAndAutomaticModes(t *testing.T) {
 	}
 }
 
+// TestAIModelInUseFilter clicks the filter and checks that it keeps only the active model.
+func TestAIModelInUseFilter(t *testing.T) {
+	world := newSettingsWorld(t, newLister("gpt-4o", "gpt-4o-mini"))
+	state := world.state
+	provider := world.addOpenAI(t, "Work", "", "k")
+	state.Click(hitAISetFetchModels)
+	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+	if err := world.db(t).SetDefaultModel(provider.ID, "gpt-4o-mini"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	driver := modalEventDriver(t, state)
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role != gfx.RoleRadio || hit.Label != state.messages.AISettings.ModelDefault {
+			continue
+		}
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		models := state.aiFilteredModels(provider.ID)
+		if len(models) != 1 || models[0].Name != "gpt-4o-mini" {
+			t.Fatalf("in-use filter returned %v, want only gpt-4o-mini", models)
+		}
+		return
+	}
+	t.Fatal("in-use filter button not found")
+}
+
 // TestAIModelFilterAndSortLayout verifies that the model filter choice and the
 // sort select never overlap or leave the settings workspace, and that neither is
-// squeezed away, at every window width in both languages. When the card is too
+// squeezed away, at every tested width and language. When the card is too
 // narrow for both on one row the sort select moves to the row below.
 func TestAIModelFilterAndSortLayout(t *testing.T) {
-	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.TraditionalChinese, i18n.English} {
 		world := newSettingsWorld(t, newLister("gpt-4o", "gpt-4o-mini"))
 		state := world.state
 		state.setLanguage(language)
@@ -1548,20 +1932,40 @@ func TestAIModelFilterAndSortLayout(t *testing.T) {
 		state.Click(hitAISetFetchModels)
 		pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
 		m := state.messages.AISettings
+		wantSortLabel := "模型排序"
+		if language == i18n.English {
+			wantSortLabel = "Sort models"
+		}
 
 		for _, winWidth := range []float32{800, 960, 1024, 1200, 1400} {
 			var canvas gfx.Canvas
 			state.Paint(&canvas, gfx.Size{Width: winWidth, Height: 900})
 			workspace := state.settingsWorkspaceBounds(gfx.Rect{Width: winWidth, Height: 900})
+			if !slices.ContainsFunc(canvas.Texts(), func(painted gfx.Text) bool { return painted.Value == wantSortLabel }) {
+				t.Errorf("[%v w=%.0f] sort text %q is missing", language, winWidth, wantSortLabel)
+			}
 
 			var filterRight, filterY, sortLeft, sortRight, sortY float32 = 0, -1, 0, 0, -1
+			var sortLabels, sortControls int
 			for _, hit := range canvas.Hits() {
 				switch {
 				case hit.Role == gfx.RoleRadio && strings.HasPrefix(hit.Label, m.ModelFilterAll):
 					filterY = hit.Bounds.Y
-				case hit.Role == gfx.RoleCombobox && hit.Label == m.ModelSortLabel:
+				case hit.ID == hitAISetModelSort && hit.IsLabel:
+					sortLabels++
+					if hit.Label != wantSortLabel {
+						t.Errorf("[%v w=%.0f] sort label = %q, want %q", language, winWidth, hit.Label, wantSortLabel)
+					}
+				case hit.ID == hitAISetModelSort && hit.Role == gfx.RoleCombobox:
+					sortControls++
+					if hit.Label != wantSortLabel {
+						t.Errorf("[%v w=%.0f] sort combobox name = %q, want %q", language, winWidth, hit.Label, wantSortLabel)
+					}
 					sortLeft, sortRight, sortY = hit.Bounds.X, hit.Bounds.X+hit.Bounds.Width, hit.Bounds.Y
 				}
+			}
+			if sortLabels != 1 || sortControls != 1 {
+				t.Fatalf("[%v w=%.0f] expected one sort control and its associated label, got %d controls and %d labels", language, winWidth, sortControls, sortLabels)
 			}
 			if filterY < 0 || sortY < 0 {
 				t.Fatalf("[%v w=%.0f] filter or sort control not found (filterY=%.1f, sortY=%.1f)", language, winWidth, filterY, sortY)

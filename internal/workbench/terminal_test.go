@@ -296,7 +296,7 @@ func TestTheProgramsAnswersGoBackToIt(t *testing.T) {
 	shell.say("\x1b[c\x1b[6n")
 	state.Wake()
 	got := shell.typed()
-	if !strings.HasPrefix(got, "\x1b[?62;22c\x1b[") || !strings.HasSuffix(got, "R") {
+	if !strings.HasPrefix(got, "\x1b[?62;4;22c\x1b[") || !strings.HasSuffix(got, "R") {
 		t.Fatalf("answers = %q", got)
 	}
 }
@@ -966,6 +966,19 @@ func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
 	// The first pane's shell, which the split's own output must not disturb.
 	first := state.sessions[0].term.shell.(*fakeShell)
 	secondShell := second.shell(t)
+	// The detector slows parsing by about an order of magnitude, so one slice
+	// alone can outlast the budget. A budget grown by the same factor lets the
+	// first pane parse several slices again; the flood needs no growing, as
+	// the slower parse gets through no more of it in the longer window.
+	budget := pumpBudget
+	if raceDetector {
+		budget *= 10
+	}
+	for i := range state.sessions {
+		if term := state.sessions[i].term; term != nil {
+			term.pumpBudget = budget
+		}
+	}
 	// More than the first pane can parse in its whole budget, so the window it
 	// opens is spent by the time the second pane is pumped.
 	flood := floodOutput(4 << 20)

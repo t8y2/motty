@@ -366,7 +366,7 @@ func (w *sftpWindow) listBlocked() bool {
 // localListBlocked is listBlocked for this computer's files, which need no
 // worker of the server's to act.
 func (w *sftpWindow) localListBlocked() bool {
-	return w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 ||
+	return w.fileProperties.open || w.view.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 ||
 		w.view.dialog != sftpDialogNone || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
 }
 
@@ -464,7 +464,7 @@ func (w *sftpWindow) dropTargetAny(x, y float32) (local bool, target string, row
 func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, row int, valid bool) {
 	side := sideIndex(local)
 	row = -1
-	if !w.connected() || w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if !w.connected() || w.navigationBusy() || w.view.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := w.folder(local)
@@ -472,7 +472,7 @@ func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, ro
 		return
 	}
 	target = folder.path
-	index := int((y - w.ui.list[side].Y + w.ui.offset[side]) / sftpRowHeight)
+	index := int((y - w.ui.listRows[side].Y + w.ui.offset[side]) / sftpRowHeight)
 	if index >= 0 && index < len(folder.rows) && folder.rows[index].entry.IsDir() && !folder.rows[index].entry.LinkBroken {
 		row = index
 		if local {
@@ -493,7 +493,7 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		return sftpMoveTarget{}
 	}
 	local := w.drag.fromLocal
-	if w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
+	if w.navigationBusy() || w.view.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
 		return sftpMoveTarget{}
 	}
 	if local && w.view.localBusy {
@@ -509,7 +509,8 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	}
 	// 1. Subfolder row in the same pane's file list.
 	if pointInRect(x, y, w.ui.list[side]) {
-		index := int((y - w.ui.list[side].Y + w.ui.offset[side]) / sftpRowHeight)
+		rows := w.ui.listRows[side]
+		index := int((y - rows.Y + w.ui.offset[side]) / sftpRowHeight)
 		if index >= 0 && index < len(folder.rows) {
 			entry := folder.rows[index].entry
 			if entry.IsDir() && !entry.LinkBroken {
@@ -520,9 +521,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 						dir:  targetDir,
 						row:  index,
 						rect: gfx.Rect{
-							X:      w.ui.list[side].X,
-							Y:      w.ui.list[side].Y + float32(index)*sftpRowHeight - w.ui.offset[side],
-							Width:  w.ui.list[side].Width,
+							X:      rows.X,
+							Y:      rows.Y + float32(index)*sftpRowHeight - w.ui.offset[side],
+							Width:  rows.Width,
 							Height: sftpRowHeight,
 						},
 						clip: w.ui.list[side],
@@ -581,24 +582,16 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
-	if w.bookmark.open {
-		// The dialog's lists, scrollbars and menus are page controls; only the
-		// double click that opens a profile is the window's.
-		if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && event.ClickCount == 2 {
-			if index, ok := event.Target.In(hitSFTPProfileItems); ok {
-				profiles := w.visibleProfiles()
-				if index < len(profiles) {
-					w.selectProfile(profiles[index])
-					w.openProfileDraft()
-					return handled
-				}
-			}
-		}
+	if w.view.bookmark.open {
+		// The favorite editor's controls are the page's; the page owns the pointer.
 		return gfx.EventResult{}
 	}
 	if w.view.bookmarksOpen {
 		// The places menu is a page menu; the page owns its pointer.
 		return gfx.EventResult{}
+	}
+	if result, handled := w.marqueePointer(event); handled {
+		return result
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
 		for side, id := range sftpWindowPathEdit {
@@ -705,7 +698,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if event.DoubleClick() {
-		w.openEntry(local, index)
+		w.activateEntry(local, index, true)
 		return handled
 	}
 	if !folder.rows[index].selected || event.Modifiers != 0 {
@@ -751,8 +744,8 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.clickSudoSFTP(id)
 		return
 	}
-	if w.bookmark.open {
-		w.clickBookmarkEditor(id)
+	if w.view.bookmark.open {
+		w.placeBrowser().clickBookmarkEditor(id)
 		return
 	}
 	if w.view.dialog != sftpDialogNone {
@@ -771,9 +764,6 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.owner.keepAfterConflict(w.externalConflict)
 			w.externalConflict = 0
 		}
-		return
-	}
-	if w.clickProfileQuick(id) {
 		return
 	}
 	if w.clickFilterControl(id) {
@@ -836,16 +826,9 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.openDirectoryPlaces(true)
 		return
 	}
-	if id == hitSFTPLocalStar {
-		w.toggleDirectoryFavorite(true)
-		return
-	}
-	if id == hitSFTPLocationProfiles {
-		w.editBookmark(nil)
-		return
-	}
-	if id == hitSFTPBookmarkToggle {
-		w.toggleDirectoryFavorite(false)
+	if id == hitSFTPLocalStar || id == hitSFTPBookmarkToggle {
+		// The star opens the favorite editor on the side it was pressed on.
+		w.editFolderFavorite(id == hitSFTPLocalStar)
 		return
 	}
 	if id == hitSFTPBrowseSync {
@@ -902,7 +885,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 }
 
 func (w *sftpWindow) refresh(local bool) {
-	if w.browse.pending != nil || w.bookmark.open {
+	if w.browse.pending != nil || w.view.bookmark.open {
 		return
 	}
 	if local {
@@ -919,7 +902,7 @@ func (w *sftpWindow) refresh(local bool) {
 // poll. Leave interactions and in-flight navigation in charge of their rows.
 func (w *sftpWindow) activate() {
 	if w.closed || !w.connected() || w.listBlocked() || w.navigationBusy() || w.drag.armed || w.drag.active || w.foreign.active ||
-		w.view.localBusy || w.view.editPath != "" || w.view.pathEditing || w.view.lfolder.pathEditing || w.ui.profileQuickOpen {
+		w.view.localBusy || w.view.editPath != "" || w.view.pathEditing || w.view.lfolder.pathEditing {
 		return
 	}
 	w.refresh(true)
@@ -939,9 +922,9 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		}
 		return nil
 	}
-	if w.bookmark.open {
-		if index, ok := context.ID.In(hitSFTPBookmarkFields); ok && index < len(w.bookmark.fields) {
-			w.input = app.TextInput{Editor: &w.bookmark.fields[index]}
+	if w.view.bookmark.open {
+		if index, ok := context.ID.In(hitSFTPBookmarkFields); ok && index < len(w.view.bookmark.fields) {
+			w.input = app.TextInput{Editor: &w.view.bookmark.fields[index]}
 			return &w.input
 		}
 		return nil
@@ -1076,77 +1059,13 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := w.filePropertiesKey(event); handled {
 		return result
 	}
-	if w.bookmark.open && !w.closeConfirm {
-		if w.bookmark.scopeOpen && event.Key == gfx.KeyEscape {
-			// The open scope menu's focus trap owns Escape: let it fall through so
-			// the runtime dismisses the list and leaves the editor open.
-			return gfx.EventResult{}
+	if w.view.bookmark.open && !w.closeConfirm {
+		if result, handled := w.placeBrowser().bookmarkKey(event); handled {
+			return result
 		}
-		if event.Target == hitSFTPBookmarkSync && !event.Repeat && event.Modifiers == 0 && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
-			w.clickBookmarkEditor(hitSFTPBookmarkSync)
-			return handled
-		}
-		if index, ok := event.Target.In(hitSFTPBookmarkFields); ok && index < len(w.bookmark.fields) {
-			if _, composing := w.bookmark.fields[index].Composition(); composing {
-				return gfx.EventResult{}
-			}
-		}
-		if !event.Repeat && event.Modifiers == 0 {
-			switch event.Key {
-			case gfx.KeyEscape:
-				w.bookmark.open = false
-				return handled
-			case gfx.KeyEnter:
-				if event.Target == hitSFTPBookmarkFields.At(0) || event.Target == hitSFTPBookmarkSave {
-					w.saveBookmark()
-					return handled
-				}
-				if _, input := event.Target.In(hitSFTPBookmarkFields); input || event.Target == hitSFTPProfileOpen {
-					w.openProfileDraft()
-					return handled
-				}
-				if index, row := event.Target.In(hitSFTPProfileItems); row {
-					profiles := w.visibleProfiles()
-					if index < len(profiles) {
-						w.selectProfile(profiles[index])
-						w.openProfileDraft()
-					}
-					return handled
-				}
-			}
-		}
-		if index, row := event.Target.In(hitSFTPProfileItems); row && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp || event.Key == gfx.KeyHome || event.Key == gfx.KeyEnd) {
-			profiles := w.visibleProfiles()
-			next := index
-			switch event.Key {
-			case gfx.KeyDown:
-				next++
-			case gfx.KeyUp:
-				next--
-			case gfx.KeyHome:
-				next = 0
-			case gfx.KeyEnd:
-				next = len(profiles) - 1
-			}
-			if len(profiles) > 0 {
-				next = max(0, min(next, len(profiles)-1))
-				w.selectProfile(profiles[next])
-				if scroll := w.bookmark.scroll; scroll != nil {
-					top, bottom := float32(next)*52, float32(next+1)*52
-					if top < scroll.Offset {
-						scroll.ScrollTo(top)
-					} else if bottom > scroll.Offset+scroll.Viewport {
-						scroll.ScrollTo(bottom - scroll.Viewport)
-					}
-				}
-				handled.Focus, handled.FocusVisible = hitSFTPProfileItems.At(next), true
-			}
-			return handled
-		}
+		// The editor's fields, switches and scope menu are page controls; the
+		// page owns the other keys.
 		return gfx.EventResult{}
-	}
-	if result, handled := w.profileQuickKey(event); handled {
-		return result
 	}
 	if result, handled := w.owner.sftpOwnershipKey(w.view, event); handled {
 		return result
@@ -1331,8 +1250,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		side := sideIndex(w.activeLocal)
 		top, bottom := float32(next)*sftpRowHeight, float32(next+1)*sftpRowHeight
 		w.ui.offset[side] = max(0, min(w.ui.offset[side], top))
-		if bottom > w.ui.offset[side]+w.ui.list[side].Height {
-			w.ui.offset[side] = bottom - w.ui.list[side].Height
+		if bottom > w.ui.offset[side]+w.ui.listRows[side].Height {
+			w.ui.offset[side] = bottom - w.ui.listRows[side].Height
 		}
 		handled.Focus = w.rowID(side, next)
 		handled.FocusVisible = true
@@ -1359,11 +1278,11 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowPath {
-		if event.Target == id && strings.ToLower(event.Text) != "l" && strings.ToLower(event.Text) != "w" && strings.ToLower(event.Text) != "f" && strings.ToLower(event.Text) != "b" && strings.ToLower(event.Text) != "o" {
+		if event.Target == id && strings.ToLower(event.Text) != "l" && strings.ToLower(event.Text) != "w" && strings.ToLower(event.Text) != "f" && strings.ToLower(event.Text) != "b" {
 			return gfx.EventResult{}
 		}
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
+	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.view.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowFilter {
@@ -1410,12 +1329,10 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		w.folder(w.activeLocal).filterOpen = true
 		handled.Focus, handled.FocusVisible = sftpWindowFilter[sideIndex(w.activeLocal)], true
 		return handled
-	case "o":
-		w.editBookmark(nil)
-		return handled
 	case "b":
-		if event.Modifiers&(gfx.ModifierAlt|gfx.ModifierShift) == 0 && !w.navigationBusy() {
-			w.editBookmark(w.currentBookmark())
+		// The star's action from the keyboard, on the pane the keys act on.
+		if event.Modifiers&(gfx.ModifierAlt|gfx.ModifierShift) == 0 {
+			w.editFolderFavorite(w.activeLocal)
 			return handled
 		}
 	case "a":
@@ -1443,15 +1360,15 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
-	if w.bookmark.open {
-		// The dialog's profile list is a page ScrollArea and its scope choice a
-		// page menu; the page owns the wheel over both.
+	if w.view.bookmark.open {
+		// The editor's fields and its scope menu are page controls; the page
+		// owns the wheel over them.
 		if result := w.bookmarkPage().Wheel(event); result.Handled {
 			return result
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if w.ui.profileQuickOpen || w.headerMenuOpen() || w.ui.menuOpen {
+	if w.headerMenuOpen() || w.ui.menuOpen {
 		// The page owns the wheel over its open menus (they are modal there).
 		return gfx.EventResult{}
 	}
@@ -1466,7 +1383,7 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
+	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.view.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}
 	}
 	for side, bounds := range w.ui.list {

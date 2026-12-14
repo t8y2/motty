@@ -460,3 +460,24 @@ func TestClearScreenAfterAWrappedHistoryBoundaryKeepsThePromptNumbered(t *testin
 		t.Fatalf("prompt number = %d, want 2 (the cleared line was number 1)", numbers[0])
 	}
 }
+
+func TestClearScreenLeavesClearedRowsBelowPromptUnstamped(t *testing.T) {
+	screen := New(20, 5, 20)
+	now := int64(100)
+	screen.SetClock(func() int64 { return now })
+	screen.Write([]byte("line 1\r\nline 2\r\nline 3\r\nprompt$ "))
+
+	now = 200
+	if !screen.ClearScreen() {
+		t.Fatal("ClearScreen did nothing on the main screen")
+	}
+	if got := screen.Row(0).Written; got != 100 {
+		t.Fatalf("kept prompt row written = %d, want 100", got)
+	}
+	for row := 1; row < 5; row++ {
+		got := screen.Row(row)
+		if got.Written != 0 || got.Used != 0 {
+			t.Fatalf("cleared row %d has Written=%d Used=%d, want 0, 0", row, got.Written, got.Used)
+		}
+	}
+}

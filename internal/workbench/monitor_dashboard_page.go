@@ -32,7 +32,7 @@ type dashboardRowControls struct {
 // header controls, its hand-painted scrolling body, its footer and its first-run
 // state. The host cards paint themselves into the scroll slot; their view tabs
 // and actions are page controls, so the page owns focus, hits and the keyboard.
-func (state *State) declareDashboardWorkspace(c ui.C) {
+func (state *State) declareDashboardWorkspace() {
 	if state.activeSection != sectionDashboard {
 		return
 	}
@@ -43,25 +43,25 @@ func (state *State) declareDashboardWorkspace(c ui.C) {
 	if p == nil {
 		// The icon is painted by hand into the slot the empty state declared, as
 		// the other catalog sections do, so a first run shows it too.
-		if empty := state.declareDashboardEmpty(c); empty.Valid() {
+		if empty := state.declareDashboardEmpty(); empty.Valid() {
 			empty.DrawOver(func(d *ui.DrawContext) { state.paintEmptyPage(d.Canvas, iconGauge) })
 		}
 		return
 	}
 	state.fillDashboardRefreshClock(p, int(inner))
 	layout.draw = func(d *ui.DrawContext) { state.paintDashboardBody(d.Canvas, d.Rect) }
-	body := ui.Column(c).Fill().PadSides(14, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(14, 18, 0, 18)
 	body.Children(func() {
-		state.declareDashboardHeader(c, p)
-		ui.Slot(c).Height(10)
-		ui.Slot(c).Height(1).FillWidth().Draw(func(d *ui.DrawContext) {
+		state.declareDashboardHeader(p)
+		ui.Slot().Height(10)
+		ui.Slot().Height(1).FillWidth().Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(d.Rect, state.pal.line)
 		})
-		ui.Slot(c).Height(7)
-		state.declareDashboardBody(c, p, inner)
-		ui.Slot(c).Height(5)
-		state.declareDashboardFooter(c, p, inner)
-		ui.Slot(c).Height(2)
+		ui.Slot().Height(7)
+		state.declareDashboardBody(p, inner)
+		ui.Slot().Height(5)
+		state.declareDashboardFooter(p, inner)
+		ui.Slot().Height(2)
 	})
 	body.Clip()
 	body.DrawOver(func(d *ui.DrawContext) { state.syncDashboardScroll() })
@@ -114,7 +114,7 @@ func dashboardActionWidths(canvas *gfx.Canvas, theme gfx.Theme, newLabel string,
 // declareDashboardHeader declares the panel selector, the manage actions and
 // the new/start controls in one row, then the view mode, search and the panel's
 // sampling settings in the next.
-func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
+func (state *State) declareDashboardHeader(p *monitoring.Panel) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	inner := max(state.catalogSectionBounds().Width-36, 0)
 	running := d.running[p.ID]
@@ -124,7 +124,7 @@ func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
 	}
 	actionTheme := state.Theme()
 	actionTheme.Metrics.ControlHeight = dashboardActionHeight
-	newW, toggleW := dashboardActionWidths(c.Canvas(), actionTheme, m.New, lucideIcons[iconPlus], toggleLabel, lucideIcons[toggleIcon], false)
+	newW, toggleW := dashboardActionWidths(ui.Canvas(), actionTheme, m.New, lucideIcons[iconPlus], toggleLabel, lucideIcons[toggleIcon], false)
 	// A long label must not push the actions over the panel selector and its
 	// three icon buttons; two icon buttons fit wherever the labels do not.
 	iconOnly := inner < 720
@@ -132,11 +132,11 @@ func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
 		iconOnly = true
 	}
 	if iconOnly {
-		newW, toggleW = dashboardActionWidths(c.Canvas(), actionTheme, m.New, lucideIcons[iconPlus], toggleLabel, lucideIcons[toggleIcon], true)
+		newW, toggleW = dashboardActionWidths(ui.Canvas(), actionTheme, m.New, lucideIcons[iconPlus], toggleLabel, lucideIcons[toggleIcon], true)
 	}
 	newBoxX := inner - newW - toggleW - dashboardActionGap
 	panelWidth := min(float32(240), max(float32(120), newBoxX-132))
-	ui.Row(c).Height(dashboardActionHeight).Items(ui.Start).Children(func() {
+	ui.Row().Height(dashboardActionHeight).Items(ui.Start).Children(func() {
 		choices := d.panelOrder[:0]
 		for index := range d.panels {
 			choices = append(choices, index)
@@ -149,7 +149,7 @@ func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
 			}
 		}
 		d.panelChoice = choice
-		ui.Select(c, &d.panelChoice, d.panelOrder, func(index int) string {
+		ui.Select(&d.panelChoice, d.panelOrder, func(index int) string {
 			if index < 0 || index >= len(d.panels) {
 				return ""
 			}
@@ -161,23 +161,23 @@ func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
 			d.scroll = 0
 			state.save()
 		}
-		state.declareIconButton(c, hitDashboardEdit, iconPencil, m.Edit, false, iconButtonQuiet).
+		state.declareIconButton(hitDashboardEdit, iconPencil, m.Edit, false, iconButtonQuiet).
 			Size(32, 32).MarginLeft(8).MarginTop(2)
-		state.declareIconButton(c, hitDashboardSort, iconArrowUpDown, m.Sort, len(p.Hosts) < 2, iconButtonQuiet).
+		state.declareIconButton(hitDashboardSort, iconArrowUpDown, m.Sort, len(p.Hosts) < 2, iconButtonQuiet).
 			Size(32, 32).MarginLeft(4).MarginTop(2)
-		state.declareIconButton(c, hitDashboardDelete, iconTrash, m.Delete, false, iconButtonQuiet).
+		state.declareIconButton(hitDashboardDelete, iconTrash, m.Delete, false, iconButtonQuiet).
 			Size(32, 32).MarginLeft(4).MarginTop(2)
 		// The collection state sits left of the actions on a wide panel; a narrow
 		// one keeps it in the footer.
 		if inner >= 1000 {
 			_, stateText := state.dashboardLiveState(p, running, int(inner))
-			ui.Slot(c).Absolute().Left(newBoxX-174).Top(0).Size(160, 36).Draw(func(draw *ui.DrawContext) {
+			ui.Slot().Absolute().Left(newBoxX-174).Top(0).Size(160, 36).Draw(func(draw *ui.DrawContext) {
 				monitorRight(draw.Canvas, stateText, draw.Rect, 12, state.dashboardLiveColor(running), gfx.WeightMedium)
 			})
 		}
-		ui.Spacer(c)
-		newButton := ui.Button(c, m.New).Hit(hitDashboardNew, m.New).Icon(lucideIcons[iconPlus]).Shrink(0)
-		toggle := ui.Button(c, toggleLabel).Hit(hitDashboardToggle, toggleLabel).Icon(lucideIcons[toggleIcon]).Shrink(0)
+		ui.Spacer()
+		newButton := ui.Button(m.New).Hit(hitDashboardNew, m.New).Icon(lucideIcons[iconPlus]).Shrink(0)
+		toggle := ui.Button(toggleLabel).Hit(hitDashboardToggle, toggleLabel).Icon(lucideIcons[toggleIcon]).Shrink(0)
 		if iconOnly {
 			newButton.IconOnly()
 			toggle.IconOnly()
@@ -188,13 +188,13 @@ func (state *State) declareDashboardHeader(c ui.C, p *monitoring.Panel) {
 			toggle.Outline()
 		}
 	})
-	state.declareDashboardModeAndSearch(c, p, inner)
+	state.declareDashboardModeAndSearch(p, inner)
 }
 
 // declareDashboardModeAndSearch declares the view mode, the host search and the
 // panel's sampling settings, wrapping the settings onto their own row when the
 // panel is too narrow to hold them beside the search.
-func (state *State) declareDashboardModeAndSearch(c ui.C, p *monitoring.Panel, inner float32) {
+func (state *State) declareDashboardModeAndSearch(p *monitoring.Panel, inner float32) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	declareMode := func() {
 		mode := 0
@@ -202,7 +202,7 @@ func (state *State) declareDashboardModeAndSearch(c ui.C, p *monitoring.Panel, i
 			mode = 1
 		}
 		d.modeChoice = mode
-		ui.Tabs(c, &d.modeChoice, []int{0, 1}, func(index int) string {
+		ui.Tabs(&d.modeChoice, []int{0, 1}, func(index int) string {
 			if index == 0 {
 				return m.Simple
 			}
@@ -219,37 +219,37 @@ func (state *State) declareDashboardModeAndSearch(c ui.C, p *monitoring.Panel, i
 			d.searchField.Bind(&d.search)
 			d.searchBound = true
 		}
-		return ui.TextField(c, &d.searchField, m.Search, m.Search, ui.WithID(hitDashboardSearch)).
+		return ui.TextField(&d.searchField, m.Search, m.Search, ui.WithID(hitDashboardSearch)).
 			Icon(lucideIcons[iconSearch]).Height(34).Width(width)
 	}
 	if inner < 860 {
-		ui.Row(c).Height(42).MarginTop(22).Items(ui.Start).Children(func() {
+		ui.Row().Height(42).MarginTop(22).Items(ui.Start).Children(func() {
 			declareMode()
 			declareSearch(max(inner-152, 0)).MarginLeft(16)
 		})
-		ui.Row(c).Height(44).Items(ui.Start).Justify(ui.End).Children(func() {
-			state.declareDashboardIntervalSelect(c, p)
-			state.declareDashboardRetentionSelect(c, p).MarginLeft(10)
+		ui.Row().Height(44).Items(ui.Start).Justify(ui.End).Children(func() {
+			state.declareDashboardIntervalSelect(p)
+			state.declareDashboardRetentionSelect(p).MarginLeft(10)
 		})
 		return
 	}
 	searchW := max(100, inner-136-16-316)
-	ui.Row(c).Height(42).MarginTop(22).Items(ui.Start).Children(func() {
+	ui.Row().Height(42).MarginTop(22).Items(ui.Start).Children(func() {
 		declareMode()
 		declareSearch(searchW).MarginLeft(16)
-		ui.Spacer(c)
-		state.declareDashboardIntervalSelect(c, p)
-		state.declareDashboardRetentionSelect(c, p).MarginLeft(10)
+		ui.Spacer()
+		state.declareDashboardIntervalSelect(p)
+		state.declareDashboardRetentionSelect(p).MarginLeft(10)
 	})
 }
 
 // declareDashboardIntervalSelect declares the sampling cadence as a page
 // Select, with the refresh globe as the icon of every choice.
-func (state *State) declareDashboardIntervalSelect(c ui.C, p *monitoring.Panel) ui.Box {
+func (state *State) declareDashboardIntervalSelect(p *monitoring.Panel) ui.Box {
 	d, m := &state.dashboard, state.messages.Dashboard
 	choice := p.Interval
 	d.intervalChoice = choice
-	selector := ui.Select(c, &d.intervalChoice, dashboardIntervals[:], func(seconds int) string {
+	selector := ui.Select(&d.intervalChoice, dashboardIntervals[:], func(seconds int) string {
 		return fmt.Sprintf(m.Every, seconds)
 	}).Icons(dashboardIntervalIcons).Label(m.Sampling).Height(34).Width(152)
 	// The hands of the sampling clock move over the icon the trigger paints, as
@@ -271,11 +271,11 @@ func (state *State) declareDashboardIntervalSelect(c ui.C, p *monitoring.Panel) 
 }
 
 // declareDashboardRetentionSelect declares how long samples are kept.
-func (state *State) declareDashboardRetentionSelect(c ui.C, p *monitoring.Panel) ui.Box {
+func (state *State) declareDashboardRetentionSelect(p *monitoring.Panel) ui.Box {
 	d, m := &state.dashboard, state.messages.Dashboard
 	choice := p.Retention
 	d.retentionChoice = choice
-	selector := ui.Select(c, &d.retentionChoice, dashboardRetentions[:], func(minutes int) string {
+	selector := ui.Select(&d.retentionChoice, dashboardRetentions[:], func(minutes int) string {
 		return state.dashboardRetention(minutes)
 	}).Label(m.Retention).Hint(m.Retention + ": " + state.dashboardRetention(p.Retention)).Height(34).Width(142)
 	if d.retentionChoice != choice {
@@ -289,7 +289,7 @@ func (state *State) declareDashboardRetentionSelect(c ui.C, p *monitoring.Panel)
 // declareDashboardBody declares the scrolling host list: the page Scroll owns
 // the offset and scrollbars, the slot paints the cards, and page controls sit
 // over the visible cards' own actions.
-func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner float32) {
+func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	width := int(max(inner, 0))
 	rowW := max(inner, 0)
@@ -327,7 +327,7 @@ func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner floa
 	if p.Simple && d.simpleFitPending {
 		// The fit measures names on the canvas, which only the declaration has.
 		d.simpleFitPending = false
-		state.fitDashboardSimpleHost(c.Canvas(), ids)
+		state.fitDashboardSimpleHost(ui.Canvas(), ids)
 	}
 	if p.Simple {
 		if host := state.dashboardChosenHostColumn(); host > 0 {
@@ -342,27 +342,27 @@ func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner floa
 		// simple view's headings. Give it the room a zero-row list does not.
 		d.content += 70
 	}
-	scroll := ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Sideways().Scrollbars().ScrollbarSize(catalogBarGutter).
+	scroll := ui.Scroll().Grow(1).Basis(0).MinHeight(0).Sideways().Scrollbars().ScrollbarSize(catalogBarGutter).
 		HitWith(hitDashboardScroll, m.Hosts, gfx.HitOptions{Role: gfx.RoleGroup})
 	if area := scroll.ScrollState(); area != nil {
 		if d.scroll != d.scrollSynced {
 			area.ScrollTo(d.scroll)
 			d.scrollSynced = d.scroll
-			c.Canvas().RequestFrame()
+			ui.Canvas().RequestFrame()
 		}
 	}
 	state.sectionBodies.dashboard.scroll = scroll
 	scroll.Children(func() {
-		ui.Column(c).Width(rowW).Height(d.content).Children(func() {
-			ui.Slot(c).FillWidth().Height(d.content).Draw(state.sectionBodies.dashboard.draw)
-			state.declareDashboardRowControls(c, p, ids, rowW, inner)
+		ui.Column().Width(rowW).Height(d.content).Children(func() {
+			ui.Slot().FillWidth().Height(d.content).Draw(state.sectionBodies.dashboard.draw)
+			state.declareDashboardRowControls(p, ids, rowW, inner)
 		})
 	})
 }
 
 // declareDashboardRowControls declares the page controls of every host row the
 // viewport can show: its view tabs and its terminal, sudo and retry actions.
-func (state *State) declareDashboardRowControls(c ui.C, p *monitoring.Panel, ids []string, rowW, inner float32) {
+func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []string, rowW, inner float32) {
 	d := &state.dashboard
 	height := d.body.Height
 	if height <= 0 {
@@ -384,15 +384,15 @@ func (state *State) declareDashboardRowControls(c ui.C, p *monitoring.Panel, ids
 			continue
 		}
 		row := gfx.Rect{X: 0, Y: y, Width: rowW - 12, Height: rowHeight}
-		controls := state.dashboardRowControlRects(c.Canvas(), p, h, r, row, exists, p.Simple)
-		state.declareDashboardRowControlBoxes(c, p, h, r, controls, p.Simple, y, row.Width)
+		controls := state.dashboardRowControlRects(ui.Canvas(), p, h, r, row, exists, p.Simple)
+		state.declareDashboardRowControlBoxes(p, h, r, controls, p.Simple, y, row.Width)
 		y += rowHeight
 	}
 }
 
 // declareDashboardRowControlBoxes puts a row's controls at their content
 // offsets, over the painted card.
-func (state *State) declareDashboardRowControlBoxes(c ui.C, p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple bool, y, rowWidth float32) {
+func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple bool, y, rowWidth float32) {
 	m := state.messages.Dashboard
 	labels := [4]string{state.messages.Monitor.Overview, state.messages.Monitor.Disks, state.messages.Monitor.Network, state.messages.Monitor.GPU}
 	view := func(index int) string { return labels[index] }
@@ -401,28 +401,28 @@ func (state *State) declareDashboardRowControlBoxes(c ui.C, p *monitoring.Panel,
 	if simple {
 		// The view column is 40 wide: the strip shows only its icons, and the
 		// labels stay its accessible names and hover hints.
-		ui.Tabs(c, &r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
+		ui.Tabs(&r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
 	} else {
-		ui.Tabs(c, &r.page, values, view).TabIcons(icon).
+		ui.Tabs(&r.page, values, view).TabIcons(icon).
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
 	}
-	state.declareDashboardDisplay(c, p, h, r, controls.display, y)
-	state.declareDashboardGPUControls(c, p, h, r, gfx.Rect{Width: rowWidth}, y)
+	state.declareDashboardDisplay(p, h, r, controls.display, y)
+	state.declareDashboardGPUControls(p, h, r, gfx.Rect{Width: rowWidth}, y)
 	if h.ID != 0 {
-		state.declareIconButton(c, hitDashboardTerminalList.At(int(h.ID)), iconTerminal, m.Terminal, false, iconButtonQuiet).
+		state.declareIconButton(hitDashboardTerminalList.At(int(h.ID)), iconTerminal, m.Terminal, false, iconButtonQuiet).
 			Absolute().Left(controls.terminal.X).Top(y+controls.terminal.Y).Size(controls.terminal.Width, controls.terminal.Height)
 		if source := state.dashboard.sources[h.CatalogID]; source != nil && source.session.phase == sshconn.PhaseConnected && source.session.host.System != sshconn.SystemWindows {
 			label := state.messages.DashboardSudoEnable
 			if source.session.sudoCommands {
 				label = state.messages.DashboardSudoDisable
 			}
-			state.declareIconButton(c, hitDashboardSudoList.At(int(h.ID)), iconLock, label, false, iconButtonQuiet).
+			state.declareIconButton(hitDashboardSudoList.At(int(h.ID)), iconLock, label, false, iconButtonQuiet).
 				Absolute().Left(controls.sudo.X).Top(y+controls.sudo.Y).Size(controls.sudo.Width, controls.sudo.Height)
 		}
 	}
 	if controls.retryShown {
-		ui.Button(c, m.Retry).Hit(hitDashboardRetryList.At(int(h.ID)), m.Retry).Ghost().Small().
+		ui.Button(m.Retry).Hit(hitDashboardRetryList.At(int(h.ID)), m.Retry).Ghost().Small().
 			Absolute().Left(controls.retry.X).Top(y+controls.retry.Y).Size(controls.retry.Width, controls.retry.Height)
 	}
 }
@@ -466,18 +466,18 @@ func dashboardRetryShown(state *State, p *monitoring.Panel, h Host, r *dashboard
 
 // declareDashboardFooter declares the count under the list and, on a narrow
 // panel, the collection state. The wide panel shows the state in the header.
-func (state *State) declareDashboardFooter(c ui.C, p *monitoring.Panel, inner float32) {
+func (state *State) declareDashboardFooter(p *monitoring.Panel, inner float32) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	running := d.running[p.ID]
 	_, stateText := state.dashboardLiveState(p, running, int(inner))
-	footer := ui.Row(c).Height(34).FillWidth().Items(ui.Center)
+	footer := ui.Row().Height(34).FillWidth().Items(ui.Center)
 	footer.Draw(func(draw *ui.DrawContext) {
 		draw.Canvas.Fill(gfx.Rect{X: draw.Rect.X, Y: draw.Rect.Y, Width: draw.Rect.Width, Height: 1}, state.pal.line)
 	})
 	footer.Children(func() {
-		ui.Text(c, fmt.Sprintf(m.Count, len(p.Hosts))).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
+		ui.Text(fmt.Sprintf(m.Count, len(p.Hosts))).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
 		if inner < 1000 {
-			ui.Text(c, stateText).FontSize(12).Color(state.pal.muted).Ellipsis()
+			ui.Text(stateText).FontSize(12).Color(state.pal.muted).Ellipsis()
 		}
 	})
 }
@@ -575,7 +575,7 @@ func (state *State) syncDashboardScroll() {
 }
 
 // declareDashboardAddMenu declares the add-hosts popup of the hosts page.
-func (state *State) declareDashboardAddMenu(c ui.C) {
+func (state *State) declareDashboardAddMenu() {
 	if state.modal != modalDashboardAdd {
 		return
 	}
@@ -591,11 +591,11 @@ func (state *State) declareDashboardAddMenu(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitDashboardAddPanelList.At(index), Label: p.Name, Icon: icons.Gauge})
 	}
 	open := true
-	state.declareMenuAt(c, &open, d.addAnchor, false, &rows, func(id gfx.ID) {
+	state.declareMenuAt(&open, d.addAnchor, false, &rows, func(id gfx.ID) {
 		state.click(id, true)
 	})
 	if !open {
-		c.After(func() {
+		ui.After(func() {
 			// A choice may have opened the editor or moved to the panel; only a
 			// real dismiss (Escape, a press beside it) closes the menu's modal.
 			if state.modal == modalDashboardAdd {
@@ -607,7 +607,7 @@ func (state *State) declareDashboardAddMenu(c ui.C) {
 
 // declareDashboardDialog declares the panel editor: its tabs, fields, host
 // picker or order list, and its save/cancel footer.
-func (state *State) declareDashboardDialog(c ui.C) {
+func (state *State) declareDashboardDialog() {
 	if state.modal != modalDashboard {
 		return
 	}
@@ -620,14 +620,14 @@ func (state *State) declareDashboardDialog(c ui.C) {
 	if e.page == 1 {
 		initial = hitDashboardDialogSave
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Width: 780, Height: min(620, max(420, dialogViewport(c).Height-160)),
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: title, Width: 780, Height: min(620, max(420, dialogViewport().Height-160)),
 		Layer: dialogLayer, Scope: dialogScope, NoClose: true, CloseID: hitDashboardDialogCancel,
 		InitialFocusID: initial,
 	})
 	dialog.Body(func() {
 		page := e.page
-		ui.Tabs(c, &e.page, []int{0, 1}, func(index int) string {
+		ui.Tabs(&e.page, []int{0, 1}, func(index int) string {
 			if index == 0 {
 				return m.Hosts
 			}
@@ -638,7 +638,7 @@ func (state *State) declareDashboardDialog(c ui.C) {
 		}
 		// The cards fill the body the dialog gives its content, less the list's
 		// scrollbar lane, so the last column never runs under the edge.
-		body := dialogContentRect(c.Canvas(), *c.Theme(), dialogViewport(c), 780, "", 0).Body
+		body := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 780, "", 0).Body
 		inner := max(body.Width-catalogBarGutter, 200)
 		columns := dashboardPickerColumns(inner - 12)
 		countText := fmt.Sprintf(m.Selected, len(e.selected))
@@ -646,45 +646,44 @@ func (state *State) declareDashboardDialog(c ui.C) {
 			state.ensureDashboardPicker(columns)
 			countText = fmt.Sprintf(m.PickerCount, len(e.selected), e.picker.shown, e.picker.total)
 		}
-		ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
+		ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
 			if e.page == 0 {
-				state.declareDashboardSelectMatches(c)
+				state.declareDashboardSelectMatches()
 			}
-			ui.Spacer(c)
-			ui.Text(c, countText).FontSize(12).Color(state.pal.muted).Ellipsis()
+			ui.Spacer()
+			ui.Text(countText).FontSize(12).Color(state.pal.muted).Ellipsis()
 		})
 		if e.page == 0 {
-			e.nameField.declare(c, state, &e.name, dialogFieldSpec{ID: hitDashboardName, Label: m.Name, Placeholder: m.NamePlaceholder, Height: 64})
-			e.noteField.declare(c, state, &e.note, dialogFieldSpec{ID: hitDashboardNote, Label: m.Note, Placeholder: m.NotePlaceholder, Height: 64})
-			state.declareDashboardPickerFilters(c)
-			state.declareDashboardPickerList(c, (inner-float32(columns-1)*8)/float32(columns))
+			e.nameField.declare(state, &e.name, dialogFieldSpec{ID: hitDashboardName, Label: m.Name, Placeholder: m.NamePlaceholder, Height: 64})
+			e.noteField.declare(state, &e.note, dialogFieldSpec{ID: hitDashboardNote, Label: m.Note, Placeholder: m.NotePlaceholder, Height: 64})
+			state.declareDashboardPickerFilters()
+			state.declareDashboardPickerList((inner - float32(columns-1)*8) / float32(columns))
 		} else {
-			state.declareDashboardOrderMode(c)
-			state.declareDashboardOrderList(c)
+			state.declareDashboardOrderMode()
+			state.declareDashboardOrderList()
 		}
 		if e.error != "" {
-			ui.TextSelectionArea(c, &e.errorSelection).Shrink(0).Children(func() {
-				ui.Text(c, e.error).FontSize(12).Color(state.pal.danger).Height(20).LineHeight(20).Shrink(0).Ellipsis()
+			ui.TextSelectionArea(&e.errorSelection).Shrink(0).Children(func() {
+				ui.Text(e.error).FontSize(12).Color(state.pal.danger).Height(20).LineHeight(20).Shrink(0).Ellipsis()
 			})
 		} else {
-			ui.Text(c, m.PickerHint).FontSize(12).Color(state.pal.muted).Height(20).LineHeight(20).Shrink(0).Ellipsis()
+			ui.Text(m.PickerHint).FontSize(12).Color(state.pal.muted).Height(20).LineHeight(20).Shrink(0).Ellipsis()
 		}
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitDashboardDialogCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+		state.dialogActionFooter(components.ButtonAction{ID: hitDashboardDialogCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitDashboardDialogSave, Label: submit},
 		)
 	})
 }
 
 // declareDashboardSelectMatches declares the scope-wide select-all checkbox.
-func (state *State) declareDashboardSelectMatches(c ui.C) {
+func (state *State) declareDashboardSelectMatches() {
 	p, m := &state.dashboard.editor.picker, state.messages.Dashboard
 	total, selected := p.matches, p.matchesChosen
 	full := total > 0 && selected == total
 	flag := state.pageFlag(full)
-	box := ui.Checkbox(c, flag, m.SelectMatches).Hit(hitDashboardSelectMatches, m.SelectMatches).
+	box := ui.Checkbox(flag, m.SelectMatches).Hit(hitDashboardSelectMatches, m.SelectMatches).
 		Mixed(selected > 0 && selected < total)
 	if total == 0 {
 		box.Disabled(true)
@@ -693,14 +692,14 @@ func (state *State) declareDashboardSelectMatches(c ui.C) {
 
 // declareDashboardPickerFilters declares the host search, group filter and
 // selected-only switch above the picker.
-func (state *State) declareDashboardPickerFilters(c ui.C) {
+func (state *State) declareDashboardPickerFilters() {
 	e, m := &state.dashboard.editor, state.messages.Dashboard
-	ui.Row(c).Height(36).Shrink(0).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+	ui.Row().Height(36).Shrink(0).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if !e.queryBound {
 			e.queryField.Bind(&e.query)
 			e.queryBound = true
 		}
-		ui.TextField(c, &e.queryField, m.HostSearch, m.HostSearch, ui.WithID(hitDashboardHostQuery)).
+		ui.TextField(&e.queryField, m.HostSearch, m.HostSearch, ui.WithID(hitDashboardHostQuery)).
 			Icon(lucideIcons[iconSearch]).Height(34).MinWidth(80).Grow(1)
 		choices := e.groupChoices[:0]
 		for index := range e.groups {
@@ -722,7 +721,7 @@ func (state *State) declareDashboardPickerFilters(c ui.C) {
 			}
 			return state.dashboardGroupLabel(e.groups[index])
 		}
-		ui.Select(c, &e.groupChoice, append([]int{-1}, e.groupChoices...), value).
+		ui.Select(&e.groupChoice, append([]int{-1}, e.groupChoices...), value).
 			Label(m.GroupFilter).Hint(m.GroupFilter).Height(34).Width(min(170, 120+float32(len(e.groups))*2))
 		if e.groupChoice != choice {
 			e.groupFilter = e.groupChoice >= 0
@@ -731,14 +730,14 @@ func (state *State) declareDashboardPickerFilters(c ui.C) {
 			}
 			e.scroll = 0
 		}
-		ui.Switch(c, state.pageFlag(e.selectedOnly), m.SelectedOnly).Hit(hitDashboardSelectedOnly, m.SelectedOnly)
+		ui.Switch(state.pageFlag(e.selectedOnly), m.SelectedOnly).Hit(hitDashboardSelectedOnly, m.SelectedOnly)
 	})
 }
 
 // declareDashboardPickerList declares the grouped host cards as page
 // checkboxes in a virtual list: a header row per group and rows of cards, of
 // which only those on screen are declared.
-func (state *State) declareDashboardPickerList(c ui.C, cardW float32) {
+func (state *State) declareDashboardPickerList(cardW float32) {
 	e := &state.dashboard.editor
 	p := &e.picker
 	if !p.listInit {
@@ -768,7 +767,7 @@ func (state *State) declareDashboardPickerList(c ui.C, cardW float32) {
 		p.list.ScrollTo(0, ui.ListStart)
 		e.scrollSynced = e.scroll
 	}
-	list := ui.List(c, &p.list, len(p.rows), func(row ui.ListRow) {
+	list := ui.List(&p.list, len(p.rows), func(row ui.ListRow) {
 		state.declareDashboardPickerRow(row, cardW)
 	}).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(state.messages.Dashboard.Hosts)
 	list.DrawOver(func(d *ui.DrawContext) {
@@ -792,8 +791,8 @@ func (state *State) declareDashboardPickerRow(row ui.ListRow, cardW float32) {
 	if entry.header != "" {
 		// The header is opaque: while its group's cards scroll under it, they
 		// must not show through it.
-		row.Element.Height(28).PadY(2).Items(ui.Center).Background(row.C.Theme().Popover).Children(func() {
-			ui.Text(row.C, entry.header).FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+		row.Element.Height(28).PadY(2).Items(ui.Center).Background(ui.PageTheme().Popover).Children(func() {
+			ui.Text(entry.header).FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
 		})
 		return
 	}
@@ -801,21 +800,21 @@ func (state *State) declareDashboardPickerRow(row ui.ListRow, cardW float32) {
 	// scrolls by both.
 	row.Element.Height(44).Items(ui.Start).Gap(8).Children(func() {
 		for _, host := range entry.hosts {
-			state.declareDashboardHostChoice(row.C, host, hitDashboardHostList.At(int(host.ID)), p.chosen[host.CatalogID], false, cardW)
+			state.declareDashboardHostChoice(host, hitDashboardHostList.At(int(host.ID)), p.chosen[host.CatalogID], false, cardW)
 		}
 		for _, at := range entry.missing {
 			host, exists := state.dashboardHost(e.selected[at])
 			if !exists {
 				host = Host{Label: m.Missing, Address: e.selected[at]}
 			}
-			state.declareDashboardHostChoice(row.C, host, hitDashboardMissingList.At(at), true, true, cardW)
+			state.declareDashboardHostChoice(host, hitDashboardMissingList.At(at), true, true, cardW)
 		}
 	})
 }
 
 // declareDashboardHostChoice declares one host card as a page checkbox over a
 // painted card surface.
-func (state *State) declareDashboardHostChoice(c ui.C, host Host, id gfx.ID, selected, missing bool, width float32) {
+func (state *State) declareDashboardHostChoice(host Host, id gfx.ID, selected, missing bool, width float32) {
 	background := state.pal.surface
 	if selected {
 		background = state.pal.accentSoft
@@ -824,15 +823,15 @@ func (state *State) declareDashboardHostChoice(c ui.C, host Host, id gfx.ID, sel
 	if missing {
 		color = state.pal.warning
 	}
-	row := ui.Row(c).Height(36).Shrink(0).Width(width).PadX(8).Gap(8).Items(ui.Center).
+	row := ui.Row().Height(36).Shrink(0).Width(width).PadX(8).Gap(8).Items(ui.Center).
 		Radius(radius.control).Border(1, state.pal.line).
 		Background(tintHostSurface(background, host.Color, .10)).
 		HitWith(id, host.Label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: selected})
 	row.Children(func() {
-		ui.Slot(c).Size(16, 16).Shrink(0).Draw(func(d *ui.DrawContext) {
+		ui.Slot().Size(16, 16).Shrink(0).Draw(func(d *ui.DrawContext) {
 			paintDashboardCardCheck(d.Canvas, d.Rect, selected)
 		})
-		ui.Text(c, host.Label).FontSize(13).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
+		ui.Text(host.Label).FontSize(13).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
 	})
 }
 
@@ -849,12 +848,12 @@ func paintDashboardCardCheck(canvas *gfx.Canvas, b gfx.Rect, checked bool) {
 }
 
 // declareDashboardOrderMode declares the sort-mode select of the order tab.
-func (state *State) declareDashboardOrderMode(c ui.C) {
+func (state *State) declareDashboardOrderMode() {
 	e, m := &state.dashboard.editor, state.messages.Dashboard
 	labels := []string{state.messages.HostCatalog.Manual, state.messages.HostCatalog.Name, state.messages.HostCatalog.IP}
 	e.orderModeChoice = int(e.orderMode)
-	ui.Select(c, &e.orderModeChoice, []int{0, 1, 2}, func(index int) string { return labels[index] }).
-		Label(m.SortBy).Hint(labels[e.orderMode]).Height(34).Width(min(220, max(160, min(780, dialogViewport(c).Width-32)-60)))
+	ui.Select(&e.orderModeChoice, []int{0, 1, 2}, func(index int) string { return labels[index] }).
+		Label(m.SortBy).Hint(labels[e.orderMode]).Height(34).Width(min(220, max(160, min(780, dialogViewport().Width-32)-60)))
 	if e.orderModeChoice != int(e.orderMode) {
 		state.sortDashboardHosts(hostOrderMode(e.orderModeChoice))
 	}
@@ -862,7 +861,7 @@ func (state *State) declareDashboardOrderMode(c ui.C) {
 
 // declareDashboardOrderList declares the selected hosts as a reorderable page
 // List: a drag moves a row, and Alt with the arrows moves the focused one.
-func (state *State) declareDashboardOrderList(c ui.C) {
+func (state *State) declareDashboardOrderList() {
 	e, m := &state.dashboard.editor, state.messages.Dashboard
 	if e.orderSelected == nil || cap(e.orderSelected) < len(e.selected) {
 		e.orderSelected = make([]string, len(e.selected))
@@ -900,14 +899,14 @@ func (state *State) declareDashboardOrderList(c ui.C) {
 	e.orderList.Reorder = func(rows []int, to int) {
 		state.moveDashboardHost(rows, to)
 	}
-	ui.Column(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
-		ui.List(c, &e.orderList, len(e.selected), state.declareDashboardOrderRow).
+	ui.Column().Grow(1).Basis(0).MinHeight(0).Children(func() {
+		ui.List(&e.orderList, len(e.selected), state.declareDashboardOrderRow).
 			Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(m.OrderTab)
 	}).DrawOver(func(d *ui.DrawContext) {
 		e.bounds = d.Rect
 	})
 	if len(e.selected) == 0 {
-		ui.Text(c, m.HostsRequired).FontSize(12).Color(state.pal.muted)
+		ui.Text(m.HostsRequired).FontSize(12).Color(state.pal.muted)
 	}
 }
 
@@ -928,6 +927,6 @@ func (state *State) declareDashboardOrderRow(row ui.ListRow) {
 	row.Element.Height(44).MarginBottom(4).PadX(12).Gap(10).Items(ui.Center).
 		Radius(state.Theme().Metrics.RadiusControl).Border(1, state.Theme().Border).
 		Background(state.Theme().Background).Children(func() {
-		ui.Textf(row.C, "%s  %s", label, address).FontSize(13).Color(color).Ellipsis().Grow(1)
+		ui.Textf("%s  %s", label, address).FontSize(13).Color(color).Ellipsis().Grow(1)
 	})
 }

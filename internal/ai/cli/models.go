@@ -21,10 +21,11 @@ const maxDiscoveredModels = 2000
 // or authentication provider. New CLI integrations add one metadata adapter.
 var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.ModelInfo, error){
 	store.KindCodexCLI:    codexCatalogModels,
-	store.KindClaudeCLI:   modelIDs(claudeModels),
+	store.KindClaudeCLI:   claudeModels,
 	store.KindOpenCodeCLI: openCodeCatalogModels,
 	store.KindPiCLI:       modelIDs(piModels),
 	store.KindQoderCLI:    modelIDs(qoderModels),
+	store.KindCursorCLI:   modelIDs(cursorModels),
 }
 
 // discoverModels reads the installed CLI's own catalog and user routing. Model
@@ -143,7 +144,7 @@ func modelSessionSettings(ctx context.Context, kind string, c command) (command,
 	return c, nil
 }
 
-func claudeModels(ctx context.Context, c command) ([]string, error) {
+func claudeModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
 	help, err := modelHelp(ctx, c, "--help")
 	if err != nil {
 		return nil, err
@@ -157,7 +158,7 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 	}
 	c.args = append(c.args, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk")
 	c.env = append(c.env, "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1")
-	var names []string
+	var models []llm.ModelInfo
 	first := map[string]any{"type": "control_request", "request_id": "motty-models", "request": map[string]string{"subtype": "initialize"}}
 	err = queryModelProtocol(ctx, c, first, func(raw []byte, _ func(any) error) (bool, error) {
 		var response struct {
@@ -167,7 +168,8 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 				Subtype  string `json:"subtype"`
 				Response struct {
 					Models []struct {
-						Value string `json:"value"`
+						Value       string `json:"value"`
+						Description string `json:"description"`
 					} `json:"models"`
 				} `json:"response"`
 			} `json:"response"`
@@ -185,11 +187,12 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 			return false, ErrModelsUnsupported
 		}
 		for _, model := range response.Response.Response.Models {
-			names = append(names, model.Value)
+			label, _, _ := strings.Cut(model.Description, "·")
+			models = append(models, llm.ModelInfo{ID: model.Value, DisplayName: strings.TrimSpace(label)})
 		}
 		return true, nil
 	})
-	return names, err
+	return models, err
 }
 
 func helpHasCommand(raw []byte, command string) bool {
@@ -248,13 +251,64 @@ func piModels(ctx context.Context, c command) ([]string, error) {
 	return names, err
 }
 
-func qoderModels(ctx context.Context, c command) ([]string, error) {
+func cursorModels(ctx context.Context, c command) ([]string, error) {
 	help, err := modelHelp(ctx, c, "--help")
 	if err != nil {
 		return nil, err
 	}
 	if !helpFlags(help)["--list-models"] {
 		return nil, ErrModelsUnsupported
+	}
+	raw, err := modelCapture(ctx, c, "--list-models")
+	if err != nil {
+		return nil, err
+	}
+	return parseCursorModels(raw)
+}
+
+// parseCursorModels reads `cursor-agent --list-models` text: a header, one
+// "<id> - <display name>" per line, then a trailing Tip. "auto" is the user's
+// default choice, which Motty spells "default".
+func parseCursorModels(raw []byte) ([]string, error) {
+	var names []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.EqualFold(line, "available models") || strings.HasPrefix(strings.ToLower(line), "tip:") {
+			continue
+		}
+		id, _, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if strings.EqualFold(id, "auto") {
+			id = "default"
+		}
+		if !validModelID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		names = append(names, id)
+	}
+	if len(names) == 0 {
+		return nil, errModelDiscovery
+	}
+	return names, nil
+}
+
+func qoderModels(ctx context.Context, c command) ([]string, error) {
+	help, err := modelHelp(ctx, c, "--help")
+	if err != nil {
+		return nil, err
+	}
+	flags := helpFlags(help)
+	if !flags["--list-models"] {
+		return nil, ErrModelsUnsupported
+	}
+	a := adapters[store.KindQoderCLI]
+	if missing := missingFlag(flags, a.required); missing != "" {
+		return nil, compatibilityFailure(a.program, c, "--help", "missing_capability", missing)
 	}
 	c, err = modelSessionSettings(ctx, store.KindQoderCLI, c)
 	if err != nil {

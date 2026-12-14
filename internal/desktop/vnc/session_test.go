@@ -45,10 +45,23 @@ func open(t *testing.T, opts desktop.Options) (*Session, net.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { clientSide.Close(); serverSide.Close() })
-	go fakeServer(t, serverSide)
+	handshake := make(chan struct{})
+	go func() {
+		defer close(handshake)
+		fakeServer(t, serverSide)
+	}()
 	session, err := Open(context.Background(), func(context.Context, string, string) (net.Conn, error) { return clientSide, nil }, "x:5900", opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The caller reads the connection next: the fake server has to be done
+	// with the pixel format and the encodings first, or the two readers split
+	// those bytes between them and the caller reads a SetPixelFormat as the
+	// message it waits for.
+	select {
+	case <-handshake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake server did not finish the handshake")
 	}
 	return session, serverSide
 }

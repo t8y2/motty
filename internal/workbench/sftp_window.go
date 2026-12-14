@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -44,6 +45,7 @@ type sftpWindow struct {
 	notices          fileNotices
 	ui               sftpWindowUI
 	drag             sftpWindowDrag
+	marquee          sftpMarquee
 	deferredListings [2]func()
 	externalConflict uint32
 	// ftpWarned says this window has already been told that its FTP server
@@ -54,7 +56,6 @@ type sftpWindow struct {
 	sourceConn, boundConn       Connection
 	initialLocal, initialRemote string
 	browse                      sftpBrowseSync
-	bookmark                    sftpBookmarkEditor
 	fileProperties              sftpFileProperties
 	sudoSFTP                    sudoSFTPDialog
 	sudoSFTPOpen                bool
@@ -201,7 +202,7 @@ func (w *sftpWindow) config() app.Config {
 	// state. The window keeps Paint (it also paints the toolbar controls, dialogs
 	// and transfer queue the page only lays out) and OnScroll (a wheel notch moves
 	// whole rows, and the window hands the offset to each List).
-	config := ui.Configure(w.windowPage(), base)
+	config := desktop.Configure(w.windowPage(), base)
 	config.Paint = base.Paint
 	config.OnScroll = w.scrollWindow
 	config.OnActivate = w.activate
@@ -645,7 +646,7 @@ func (w *sftpWindow) folder(local bool) *sftpFolder {
 }
 
 func (w *sftpWindow) navigate(local bool, location string) {
-	if w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
+	if w.view.dialog != sftpDialogNone || w.view.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
 		return
 	}
 	w.activeLocal, w.view.local = local, local
@@ -659,6 +660,10 @@ func (w *sftpWindow) navigate(local bool, location string) {
 }
 
 func (w *sftpWindow) openEntry(local bool, index int) {
+	w.activateEntry(local, index, false)
+}
+
+func (w *sftpWindow) activateEntry(local bool, index int, doubleClick bool) {
 	if w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || w.browse.pending != nil || local && w.pendingLocal != "" || !local && (!w.connected() || w.view.busy) {
 		return
 	}
@@ -673,6 +678,9 @@ func (w *sftpWindow) openEntry(local bool, index int) {
 	w.activeLocal, w.view.local = local, local
 	folder.selectRow(index, 0)
 	w.selectionChanged(local)
+	if local && doubleClick && w.owner.doubleClickLocalFile(w.view, entry) {
+		return
+	}
 	if entry.IsDir() {
 		location := path.Join(folder.path, entry.Name)
 		if local {
@@ -699,7 +707,7 @@ func (w *sftpWindow) queueSelection(local bool) {
 }
 
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
+	if !w.connected() || w.view.worker == nil || w.view.busy && !fromLocal || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
 		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
 		return
 	}

@@ -117,8 +117,9 @@ const (
 // Typed is the character the press types with the modifiers held ("A" for Shift
 // and a, "!" for Shift and 1 on a US layout), zero when it is the Rune or the
 // system cannot say. A backend that names characters (VNC) sends it instead of
-// the Rune; a backend that names keys (RDP) ignores it, the remote applies the
-// modifiers itself.
+// the Rune. A backend that names keys (RDP) sends a scancode for a character
+// that has a key of its own and leaves the modifiers to the remote, and Typed
+// for a character it sends as a Unicode event, which the remote types as it is.
 //
 // Repeat marks a press that repeats a key the remote already has down: the
 // local system's auto-repeat. A backend whose server repeats a held key by
@@ -558,6 +559,12 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// AllowStandardSecurity lets an RDP connection that asks for TLS and NLA
+	// accept Standard RDP Security from a server that offers nothing else, as
+	// the Windows client does once its user agreed. A server that offers TLS
+	// is still connected with TLS. The backend reports a session that fell
+	// back as not encrypted.
+	AllowStandardSecurity bool
 	// TLSOnly makes an RDP connection use TLS without CredSSP.
 	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key

@@ -18,6 +18,11 @@ const openSSHAgentPipe = `\\.\pipe\openssh-ssh-agent`
 
 const agentDialTimeout = 3 * time.Second
 
+// agentProbeTimeout bounds the reachability probe a caller uses to decide
+// whether forwarding can work before it commits to it. A missing agent fails at
+// once; a busy one is reported unavailable rather than stalling the caller.
+const agentProbeTimeout = 800 * time.Millisecond
+
 // AgentPreset names a password manager's ssh-agent, whose address depends on the
 // operating system and on how the manager was installed.
 type AgentPreset uint8
@@ -101,10 +106,16 @@ func isAgentPipe(address string) bool {
 // dialAgent connects to the agent at address: a named pipe on Windows, a Unix
 // socket everywhere else (and on Windows for a path that is not a pipe).
 func dialAgent(address string) (net.Conn, error) {
+	return dialAgentTimeout(address, agentDialTimeout)
+}
+
+// dialAgentTimeout is dialAgent with a caller-chosen timeout, so a reachability
+// probe can bound how long it waits on a busy agent.
+func dialAgentTimeout(address string, timeout time.Duration) (net.Conn, error) {
 	if isAgentPipe(address) {
-		return dialAgentPipe(strings.ReplaceAll(address, "/", `\`))
+		return dialAgentPipe(strings.ReplaceAll(address, "/", `\`), timeout)
 	}
-	return dialAgentSocket(address)
+	return dialAgentSocket(address, timeout)
 }
 
 var errNoAgent = errors.New("no ssh-agent is running (SSH_AUTH_SOCK is not set)")

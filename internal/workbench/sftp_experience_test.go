@@ -45,13 +45,16 @@ func TestSFTPSidebarHeadersSortEveryColumnWithFoldersFirst(t *testing.T) {
 		}
 		return result
 	}
-	state.Click(hitSFTPColumnList.At(0))
 	if got, want := names(), []string{"docs", "logs", "alpha.txt", "large.bin", "notes.txt"}; !slices.Equal(got, want) {
-		t.Fatalf("name ascending = %v, want %v", got, want)
+		t.Fatalf("default name ascending = %v, want %v", got, want)
 	}
 	state.Click(hitSFTPColumnList.At(0))
 	if got, want := names(), []string{"logs", "docs", "notes.txt", "large.bin", "alpha.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("name descending = %v, want %v", got, want)
+	}
+	state.Click(hitSFTPColumnList.At(0))
+	if got, want := names(), []string{"docs", "logs", "alpha.txt", "large.bin", "notes.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("name ascending = %v, want %v", got, want)
 	}
 
 	state.Click(hitSFTPColumnList.At(1))

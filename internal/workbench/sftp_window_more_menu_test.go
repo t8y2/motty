@@ -146,3 +146,18 @@ func TestTheTransferWindowMoreMenuOpensAfterATransferIsQueued(t *testing.T) {
 		t.Fatalf("the More menu opened no dialog after a transfer: dialog %v", got)
 	}
 }
+
+// The server pane's bar and its More menu split Upload and Download at one
+// width, so at no width is either missing from both.
+func TestTheServerPaneOffersTransfersAtEveryWidth(t *testing.T) {
+	_, w, _, _, _ := dualSFTPFixture(t, 1)
+	for _, width := range []float32{300, 399, 400, 410, sftpPaneTransferWidth - 1, sftpPaneTransferWidth, 600} {
+		rows := w.headerMenuRows(1, width)
+		for _, id := range []gfx.ID{hitSFTPWindowUpload, hitSFTPWindowDownload} {
+			_, inMenu := menuRowsLabel(rows, id)
+			if onBar := width >= sftpPaneTransferWidth; inMenu == onBar {
+				t.Fatalf("at %v px %v is on the bar: %v, in More: %v", width, id, onBar, inMenu)
+			}
+		}
+	}
+}

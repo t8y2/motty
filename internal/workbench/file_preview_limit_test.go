@@ -166,7 +166,7 @@ func TestFilePreviewLimitDecidesWhatADocumentWindowOpens(t *testing.T) {
 	})
 	if err := app.RunApplication(func(application *app.Application) error {
 		state, session, _, remote := openTestSFTP(t)
-		state.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(state, application)
 		remote.mu.Lock()
 		remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{
 			name: "big.log", size: 24 << 20, mode: 0o644, when: time.Unix(1_700_000_300, 0),

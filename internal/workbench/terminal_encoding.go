@@ -95,7 +95,7 @@ func (state *State) openEncodingMenu(session *Session) {
 	menu.open, menu.session, menu.anchor = true, session.ID, anchor
 }
 
-func (state *State) declareEncodingMenu(c ui.C) {
+func (state *State) declareEncodingMenu() {
 	menu := &state.encodingMenu
 	if !menu.open {
 		return
@@ -115,19 +115,19 @@ func (state *State) declareEncodingMenu(c ui.C) {
 			Selected: enc == current,
 		})
 	}
-	state.declareMenuAt(c, &menu.open, menu.anchor, false, &rows, func(id gfx.ID) {
+	state.declareMenuAt(&menu.open, menu.anchor, false, &rows, func(id gfx.ID) {
 		state.clickTerminalEncoding(id)
 	})
 }
 
-func (state *State) declareEncodingSubmenu(c ui.C, menu *ui.MenuItems, session *Session) {
+func (state *State) declareEncodingSubmenu(menu *ui.MenuItems, session *Session) {
 	menu.RowHeight(contextMenuRow)
 	current := sessionEncodingName(session)
 	sessionID := session.ID
 	for _, enc := range charset.Encodings {
 		name := enc
 		if menu.Item(state.hostEncodingLabel(name)).Chosen(name == current).Clicked() {
-			c.After(func() {
+			ui.After(func() {
 				if target, ok := state.sessionByIDPointer(sessionID); ok {
 					state.setSessionEncoding(target, name)
 				}

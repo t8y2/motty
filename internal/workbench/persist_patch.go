@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -139,6 +140,9 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := keepLocalPatchLists(fields, raw); err != nil {
+		return nil, err
+	}
 	delete(fields, "recent_connections")
 	// Moving recognized toolbar fields to a shared record removes those fields,
 	// not future metadata an older-compatible writer must keep in this object.
@@ -147,4 +151,43 @@ func projectLocalPatch(raw []byte) ([]byte, error) {
 		fields["toolbars"] = json.RawMessage(`{}`)
 	}
 	return json.Marshal(fields)
+}
+
+// Keep atomic lists as stored, including lists nested inside known objects.
+// Re-encoding a workspace can omit an explicit false from an older build.
+func keepLocalPatchLists(fields map[string]json.RawMessage, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return err
+	}
+	for name, projected := range fields {
+		value := stored[name]
+		if len(value) == 0 || bytes.Equal(value, projected) {
+			continue
+		}
+		switch value[0] {
+		case '[':
+			fields[name] = value
+		case '{':
+			if len(projected) == 0 || projected[0] != '{' {
+				continue
+			}
+			var nested map[string]json.RawMessage
+			if err := json.Unmarshal(projected, &nested); err != nil {
+				return err
+			}
+			if err := keepLocalPatchLists(nested, value); err != nil {
+				return err
+			}
+			updated, err := json.Marshal(nested)
+			if err != nil {
+				return err
+			}
+			fields[name] = updated
+		}
+	}
+	return nil
 }

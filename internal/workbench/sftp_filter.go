@@ -84,7 +84,7 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	}
 	local := view.local
 	folder := view.active()
-	if !folder.filterOpen || view.dialog != sftpDialogNone || view.editPath != "" {
+	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
 		return nil
 	}
 	input := &folder.filterInput
@@ -218,7 +218,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialog != sftpDialogNone {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPFilter && local.Scope() != hitSFTPEntryList && !session.files.active().onListRow(local) {
@@ -233,7 +233,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 // declareSFTPFilterField declares the folder filter as a page field over the
 // folder's filter editor: the magnifier at its start and, once it has text, the
 // clear action. onClear clears the query; the caller reads Changed to re-filter.
-func (state *State) declareSFTPFilterField(c ui.C, folder *sftpFolder, id gfx.ID, onClear func()) ui.Box {
+func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClear func()) ui.Box {
 	if !folder.filterUIBound {
 		folder.filterUI.Bind(folder.filterInputEditor())
 		folder.filterUIBound = true
@@ -243,12 +243,12 @@ func (state *State) declareSFTPFilterField(c ui.C, folder *sftpFolder, id gfx.ID
 	if folder.deep {
 		placeholder = messages.FilesSearchPlaceholder
 	}
-	field := ui.TextField(c, &folder.filterUI, messages.FilesFilterLabel, placeholder, ui.WithID(id)).
+	field := ui.TextField(&folder.filterUI, messages.FilesFilterLabel, placeholder, ui.WithID(id)).
 		Icon(lucideIcons[iconSearch])
 	if folder.filterInputEditor().String() != "" {
 		field = field.Action(lucideIcons[iconClose], messages.FilesFilterClear)
 		if field.ActionClicked() && onClear != nil {
-			c.After(onClear)
+			ui.After(onClear)
 		}
 	}
 	return field
@@ -379,13 +379,13 @@ func (state *State) refreshLocalCoverage(folder *sftpFolder) {
 	}
 }
 
-func (state *State) declareLocalCoverage(c ui.C, folder *sftpFolder, id gfx.ID) {
+func (state *State) declareLocalCoverage(folder *sftpFolder, id gfx.ID) {
 	if folder.coverageText == "" {
 		return
 	}
-	ui.Column(c).Height(38).Shrink(0).HitWith(id, folder.coverageText, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: folder.coverageText}).Children(func() {
-		ui.Text(c, folder.coverageLabel).FontSize(metrics.FontSizeS).Color(state.pal.warning).Ellipsis().Height(18).LineHeight(18).Shrink(0)
-		ui.Text(c, state.messages.Tools.FilesLoadedFilterOnly).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Height(18).LineHeight(18).Shrink(0)
+	ui.Column().Height(38).Shrink(0).HitWith(id, folder.coverageText, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: folder.coverageText}).Children(func() {
+		ui.Text(folder.coverageLabel).FontSize(metrics.FontSizeS).Color(state.pal.warning).Ellipsis().Height(18).LineHeight(18).Shrink(0)
+		ui.Text(state.messages.Tools.FilesLoadedFilterOnly).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().Height(18).LineHeight(18).Shrink(0)
 	})
 }
 

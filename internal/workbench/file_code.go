@@ -192,6 +192,9 @@ func (d *fileDocument) canEditCode() bool {
 
 // codeBarsAvailable reports whether the find and go to line bars may be open.
 func (d *fileDocument) codeBarsAvailable() bool {
+	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
+		return false
+	}
 	return d.image == nil && d.ready && d.confirm == "" && !d.comparison.active
 }
 

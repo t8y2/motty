@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
 
@@ -82,7 +81,7 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPCutFiles, true
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
-	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
+	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
 	}
@@ -155,13 +154,13 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)
-	if !ok || session.files == nil || session.files.dialog != sftpDialogNone || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
 		return nil, nil, false
 	}
 	return session, session.files, true
 }
 
-func (state *State) declareSFTPMenu(c ui.C) {
+func (state *State) declareSFTPMenu() {
 	if !state.sftpMenu.open {
 		return
 	}
@@ -171,7 +170,7 @@ func (state *State) declareSFTPMenu(c ui.C) {
 		return
 	}
 	rows := state.sftpMenuRows(session, view)
-	state.declareRowsMenu(c, &state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
+	state.declareRowsMenu(&state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)
 }
 
 func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
@@ -188,6 +187,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 		if local && validLocalDirectory(view.lfolder.path) {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuReveal, Label: messages.Tools.ActionReveal, Icon: icon(iconFolderOpen), Disabled: busy || state.revealBusy})
+		}
+		if !local && !view.approximate && selected.IsLink() {
+			rows.add(components.ContextMenuItem{ID: hitSFTPSaveLinkAs, Label: messages.Tools.LinkSaveAs, Icon: icon(iconCopy), Disabled: busy})
 		}
 		if !local && sftpLinkJumpable(selected) {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuGoToLink, Label: messages.Tools.GoToLinkTarget, Icon: icon(iconLink), Disabled: busy})
@@ -291,7 +293,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if view.extracting {
 		protected := view.compressionProtectsSelection(local)
 		for index := range rows.count {
-			item := &rows.entries[index].item
+			item := &rows.entry(index).item
 			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
 				item.Disabled = true
 			}

@@ -98,17 +98,17 @@ func (state *State) workspaceCommandNoticeInWorkspace(session *Session) bool {
 
 // declareWorkspaceCommandNotice declares the pending login command's strip in
 // the terminal pane: its words and the two page buttons that run or drop it.
-func (state *State) declareWorkspaceCommandNotice(c ui.C, session *Session) {
+func (state *State) declareWorkspaceCommandNotice(session *Session) {
 	if !workspaceCommandPending(session) {
 		return
 	}
 	m := state.messages
-	ui.Row(c).Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.pal.surface).
+	ui.Row().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.pal.surface).
 		PadSides(8, 4, 5, 4).Gap(6).Items(ui.Center).Children(func() {
-		ui.Text(c, m.WorkspaceCommandPending).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
-		ui.Button(c, m.WorkspaceCommandRun).XSmall().Outline().
+		ui.Text(m.WorkspaceCommandPending).FontSize(12).Color(state.pal.muted).Grow(1).Ellipsis()
+		ui.Button(m.WorkspaceCommandRun).XSmall().Outline().
 			Hit(hitWorkspaceCommandRun.At(int(session.ID)), m.WorkspaceCommandRun)
-		ui.Button(c, m.WorkspaceCommandCancel).XSmall().Secondary().
+		ui.Button(m.WorkspaceCommandCancel).XSmall().Secondary().
 			Hit(hitWorkspaceCommandCancel.At(int(session.ID)), m.WorkspaceCommandCancel)
 	})
 }

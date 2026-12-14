@@ -82,8 +82,8 @@ func (state *State) devEditor() *text.Editor {
 }
 
 // devDeclareNavigation puts the gallery in the sidebar, above Settings.
-func (state *State) devDeclareNavigation(c ui.C) {
-	state.navigationItem(c, hitDebug, iconBug, state.messages.NavDebug, state.activeSection == sectionDebug, 4)
+func (state *State) devDeclareNavigation() {
+	state.navigationItem(hitDebug, iconBug, state.messages.NavDebug, state.activeSection == sectionDebug, 4)
 }
 
 // devClick opens the gallery from the sidebar and handles its controls.

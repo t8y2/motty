@@ -19,7 +19,7 @@ func TestNoteWindowSharesTabsAndReadsLiveDraftWithoutFileIO(t *testing.T) {
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
 		s := newTestState(t, testOptions(t))
-		s.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(s, application)
 		s.notes.list = []savedNote{{ID: "note", Title: "Saved", Body: "old"}, {ID: "second", Title: "Second", Body: "other"}}
 		s.selectNote("note")
 		s.notes.body.Insert(" live")
@@ -145,7 +145,7 @@ func TestNoteWindowOpensInSourceAndRemembersChosenMode(t *testing.T) {
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
 		s := newTestState(t, testOptions(t))
-		s.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(s, application)
 		s.notes.list = []savedNote{{ID: "note", Title: "Note", Body: "# title"}}
 		s.selectNote("note")
 		libraryMode := s.notes.view.mode
@@ -229,7 +229,7 @@ func TestNoteWindowDiscardsQueuedImageResultsAfterChangeAndClose(t *testing.T) {
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	if err := app.RunApplication(func(application *app.Application) error {
 		s := newTestState(t, testOptions(t))
-		s.options.OpenContentWindow = application.OpenContentWindow
+		useTestApplication(s, application)
 		s.notes.list = []savedNote{{ID: "image", Title: "Image", Body: "![image](" + server.URL + ")"}}
 		s.openNoteWindow("image")
 		d := s.fileWindows.activeDocument()

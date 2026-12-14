@@ -45,13 +45,13 @@ func (state *State) restoreTerminalLineHeight(saved savedState) {
 }
 
 func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
-	c, slider := page.c, &state.terminalLineHeight
+	slider := &state.terminalLineHeight
 	label := state.messages.Tools.LineHeightRow
 	// No label association: a slider is dragged, so the row's blank space must not press it.
 	page.lineFor(gfx.ID{}, label, "", 182, func() {
-		ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()
-			control := ui.Slider(c, slider).Range(terminalLineHeightMin, terminalLineHeightMax).Step(terminalLineHeightStep).
+			control := ui.Slider(slider).Range(terminalLineHeightMin, terminalLineHeightMax).Step(terminalLineHeightStep).
 				Label(label).Hit(hitTerminalLineHeight, label).Grow(1).Shrink(1)
 			// The page routes slider keys by the state ID; match the explicit row hit.
 			slider.ID = hitTerminalLineHeight
@@ -59,7 +59,7 @@ func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(c, strconv.Itoa(int(slider.Value))+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
 }

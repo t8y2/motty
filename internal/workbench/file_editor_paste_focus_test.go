@@ -190,6 +190,9 @@ func TestFileEditorPasteFocusDockedSFTPEditorDoesNotLeakToTerminal(t *testing.T)
 }
 
 func TestFileEditorPasteFocusDockedSFTPEditorAndTerminalTargeting(t *testing.T) {
+	// The terminal subtests press Ctrl+Shift+V, the terminal's own Paste chord:
+	// a running terminal hands Ctrl+V to the foreground program (see
+	// terminalPasteKey), so Primary+V pastes there only on macOS, where it is Command+V.
 	t.Run("focused-sftp-editor", func(t *testing.T) {
 		state, session, _, _ := openTestSFTP(t)
 		view := openSFTPTextEditor(t, state, session, "notes.txt")
@@ -220,7 +223,7 @@ func TestFileEditorPasteFocusDockedSFTPEditorAndTerminalTargeting(t *testing.T) 
 		state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
 
 		shell := session.term.shell.(*fakeShell)
-		res := state.Shortcut(gfx.KeyEvent{Modifiers: keymap.Primary, Text: "v", Target: state.activeTerminalFocusHit()})
+		res := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "v", Target: state.activeTerminalFocusHit()})
 		if !res.Handled {
 			t.Fatalf("expected terminal paste shortcut to be handled: %+v", res)
 		}
@@ -239,7 +242,7 @@ func TestFileEditorPasteFocusDockedSFTPEditorAndTerminalTargeting(t *testing.T) 
 		state.options.ClipboardText = func() (string, error) { return "echo one\necho two", nil }
 
 		shell := session.term.shell.(*fakeShell)
-		res := state.Shortcut(gfx.KeyEvent{Modifiers: keymap.Primary, Text: "v", Target: state.activeTerminalFocusHit()})
+		res := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "v", Target: state.activeTerminalFocusHit()})
 		if !res.Handled {
 			t.Fatalf("expected terminal multi-line paste shortcut to be handled: %+v", res)
 		}

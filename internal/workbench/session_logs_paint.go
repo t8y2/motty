@@ -825,8 +825,8 @@ type sessionLogsSectionUI struct {
 // declareSessionLogsWorkspace declares the session journal in the workbench
 // page: its header, search and filters, its table and detail panel, its empty
 // state, and the menus its triggers open.
-func (state *State) declareSessionLogsWorkspace(c ui.C) {
-	canvas := c.Canvas()
+func (state *State) declareSessionLogsWorkspace() {
+	canvas := ui.Canvas()
 	view, m, pal := &state.sessionLogs.view, &state.messages.SessionLogs, state.pal
 	bounds := state.catalogSectionBounds()
 	inner := max(bounds.Width-36, 0)
@@ -858,59 +858,59 @@ func (state *State) declareSessionLogsWorkspace(c ui.C) {
 	layout.draw, layout.eventsDraw = draw, eventsDraw
 
 	var timeTrigger, statusTrigger, protocolTrigger, outcomeTrigger, sortTrigger ui.Box
-	body := ui.Column(c).Fill().PadSides(12, 18, 0, 18)
+	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row(c).Height(36).Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(c, m.Title).FontSize(sessionLogTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).Ellipsis()
-			ui.Text(c, view.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Width(min(inner*0.62, 360)).TextEnd().Ellipsis()
+		ui.Row().Height(36).Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(m.Title).FontSize(sessionLogTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).Ellipsis()
+			ui.Text(view.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Width(min(inner*0.62, 360)).TextEnd().Ellipsis()
 			moreStyle := iconButtonQuiet
 			if view.moreMenu {
 				moreStyle = iconButtonActive
 			}
-			moreButton := state.declareIconButton(c, hitSessionLogsMore, iconEllipsis, m.More, false, moreStyle).Size(30, 30)
-			state.declareSessionLogMoreMenu(c, moreButton)
+			moreButton := state.declareIconButton(hitSessionLogsMore, iconEllipsis, m.More, false, moreStyle).Size(30, 30)
+			state.declareSessionLogMoreMenu(moreButton)
 		})
 		if !narrow {
-			ui.Text(c, m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().MarginSides(0, 0, 8, 0)
+			ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().MarginSides(0, 0, 8, 0)
 		}
-		ui.Row(c).Height(40).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+		ui.Row().Height(40).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
 				view.searchField.Bind(&view.search)
 				view.searchBound = true
 			}
-			ui.TextField(c, &view.searchField, m.Search, m.SearchPlaceholder, ui.WithID(hitSessionLogsSearch)).
+			ui.TextField(&view.searchField, m.Search, m.SearchPlaceholder, ui.WithID(hitSessionLogsSearch)).
 				Icon(lucideIcons[iconSearch]).Size(searchWidth, toolbarHeight)
 			if !separateFilters {
-				ui.Spacer(c)
-				timeTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsTime, sessionLogFilterTimeMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				statusTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsStatus, sessionLogFilterStatusMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				protocolTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsProtocol, sessionLogFilterProtocolMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				outcomeTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				sortTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				state.declareSessionLogFavoriteFilter(c).Size(toolbarHeight, toolbarHeight)
+				ui.Spacer()
+				timeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsTime, sessionLogFilterTimeMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				statusTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsStatus, sessionLogFilterStatusMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				protocolTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsProtocol, sessionLogFilterProtocolMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				outcomeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				sortTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				state.declareSessionLogFavoriteFilter().Size(toolbarHeight, toolbarHeight)
 			} else {
-				ui.Spacer(c)
-				state.declareSessionLogFavoriteFilter(c).Size(toolbarHeight, toolbarHeight)
+				ui.Spacer()
+				state.declareSessionLogFavoriteFilter().Size(toolbarHeight, toolbarHeight)
 			}
 		})
 		if separateFilters {
-			ui.Row(c).Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
-				timeTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsTime, sessionLogFilterTimeMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				statusTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsStatus, sessionLogFilterStatusMenu, filterWidth).Size(filterWidth, toolbarHeight)
-				protocolTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsProtocol, sessionLogFilterProtocolMenu, filterWidth).Size(filterWidth, toolbarHeight)
+			ui.Row().Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+				timeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsTime, sessionLogFilterTimeMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				statusTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsStatus, sessionLogFilterStatusMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				protocolTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsProtocol, sessionLogFilterProtocolMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				if !stackedFilters {
-					outcomeTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
-					sortTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
+					outcomeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
+					sortTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				}
 			})
 			if stackedFilters {
-				ui.Row(c).Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
-					outcomeTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
-					sortTrigger = state.declareSessionLogFilterTrigger(c, hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
+				ui.Row().Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+					outcomeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
+					sortTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				})
 			}
 		}
-		state.declareSessionLogFilterMenu(c, timeTrigger, statusTrigger, protocolTrigger, outcomeTrigger, sortTrigger)
+		state.declareSessionLogFilterMenu(timeTrigger, statusTrigger, protocolTrigger, outcomeTrigger, sortTrigger)
 		// The detail panel takes what the fixed rows leave: its height decides
 		// how many fields it can show and whether the events still fit.
 		detailHeight := bounds.Height - 12 - 36 - 40 - 1 - 46
@@ -930,35 +930,35 @@ func (state *State) declareSessionLogsWorkspace(c ui.C) {
 			if view.emptyDanger {
 				descriptionColor = pal.danger
 			}
-			layout.empty = state.reserveEmptyPageWithColor(c, bounds, view.emptyTitle, view.emptyText, view.emptyAction, descriptionColor, hitSessionLogsClearFilters, view.emptyIcon, true)
+			layout.empty = state.reserveEmptyPageWithColor(bounds, view.emptyTitle, view.emptyText, view.emptyAction, descriptionColor, hitSessionLogsClearFilters, view.emptyIcon, true)
 			layout.emptyShown = true
 		case sideDetail:
-			ui.Row(c).Grow(1).Basis(0).Gap(14).Children(func() {
+			ui.Row().Grow(1).Basis(0).Gap(14).Children(func() {
 				detailWidth := min(sessionLogDetailWidth, inner*0.46)
-				ui.Column(c).Grow(1).Basis(0).Children(func() {
+				ui.Column().Grow(1).Basis(0).Children(func() {
 					view.tableWidth = max(inner-14-detailWidth, 0)
-					state.declareSessionLogTable(c)
+					state.declareSessionLogTable()
 				})
-				state.declareSessionLogDetails(c, false, detailWidth, detailHeight)
+				state.declareSessionLogDetails(false, detailWidth, detailHeight)
 			})
 		case detailOnly:
-			state.declareSessionLogDetails(c, true, inner, detailHeight)
+			state.declareSessionLogDetails(true, inner, detailHeight)
 		default:
 			view.tableWidth = inner
-			ui.Column(c).Grow(1).Basis(0).MarginTop(4).Children(func() {
-				state.declareSessionLogTable(c)
+			ui.Column().Grow(1).Basis(0).MarginTop(4).Children(func() {
+				state.declareSessionLogTable()
 			})
 		}
-		ui.Divider(c).Background(pal.line)
-		ui.Row(c).Height(46).Gap(12).Items(ui.Center).Children(func() {
-			ui.Text(c, view.statusText).FontSize(metrics.FontSizeS).Color(state.sessionLogStatusColor()).Grow(1).Ellipsis()
+		ui.Divider().Background(pal.line)
+		ui.Row().Height(46).Gap(12).Items(ui.Center).Children(func() {
+			ui.Text(view.statusText).FontSize(metrics.FontSizeS).Color(state.sessionLogStatusColor()).Grow(1).Ellipsis()
 			if view.more {
 				loadMoreWidth, _ := toolbarButtonLayout(canvas, m.LoadMore, iconChevronDown, iconChevronDown, condensed)
 				label := m.LoadMore
 				if view.loadingMore {
 					label = m.Loading
 				}
-				state.declareButtonSized(c, hitSessionLogsLoadMore, label, iconChevronDown, false, false, !view.loadingMore, toolbarFont, condensed).Size(loadMoreWidth, toolbarHeight)
+				state.declareButtonSized(hitSessionLogsLoadMore, label, iconChevronDown, false, false, !view.loadingMore, toolbarFont, condensed).Size(loadMoreWidth, toolbarHeight)
 			}
 		})
 	})
@@ -967,7 +967,7 @@ func (state *State) declareSessionLogsWorkspace(c ui.C) {
 
 // declareSessionLogMoreMenu declares the journal actions under the More
 // trigger while it is open. A choice runs as if its control had been clicked.
-func (state *State) declareSessionLogMoreMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareSessionLogMoreMenu(anchor ui.Box) {
 	if !state.sessionLogs.view.moreMenu {
 		return
 	}
@@ -977,15 +977,15 @@ func (state *State) declareSessionLogMoreMenu(c ui.C, anchor ui.Box) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitSessionLogsClearFavorite, Label: m.ClearUnfavorited, Icon: lucideIcons[iconEraser], Disabled: !state.sessionLogsCanClear(), Variant: components.ContextMenuItemDestructive})
 	rows.add(components.ContextMenuItem{ID: hitSessionLogsClearAll, Label: m.ClearAll, Icon: lucideIcons[iconTrash], Disabled: !state.sessionLogsCanClear(), Variant: components.ContextMenuItemDestructive})
-	ui.Menu(c, anchor, &state.sessionLogs.view.moreMenu, func(menu *ui.MenuItems) {
-		rows.declare(c, menu, func(id gfx.ID) { state.click(id, true) })
+	ui.Menu(anchor, &state.sessionLogs.view.moreMenu, func(menu *ui.MenuItems) {
+		rows.declare(menu, func(id gfx.ID) { state.click(id, true) })
 	})
 }
 
 // declareSessionLogFilterMenu declares the open filter's choices under its
 // trigger. A choice runs the filter it belonged to, which the popup carries in
 // its closure: the menu closes as the choice is delivered.
-func (state *State) declareSessionLogFilterMenu(c ui.C, triggers ...ui.Box) {
+func (state *State) declareSessionLogFilterMenu(triggers ...ui.Box) {
 	view := &state.sessionLogs.view
 	filter := view.filterMenu
 	if !view.filterOpen || filter == sessionLogFilterNone {
@@ -1010,14 +1010,14 @@ func (state *State) declareSessionLogFilterMenu(c ui.C, triggers ...ui.Box) {
 			Kind: components.ContextMenuRadio, Selected: checked[index],
 		}
 	}
-	ui.Menu(c, triggers[index], &view.filterOpen, func(menu *ui.MenuItems) {
+	ui.Menu(triggers[index], &view.filterOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(220, 0)
 		for choice := range rows {
 			row := &rows[choice]
 			item := menu.Item(row.Label).Chosen(row.Selected)
 			if item.Clicked() {
 				chosen := choice
-				c.After(func() { state.chooseSessionLogFilterIn(filter, chosen) })
+				ui.After(func() { state.chooseSessionLogFilterIn(filter, chosen) })
 			}
 		}
 	})
@@ -1095,7 +1095,7 @@ func (state *State) sessionLogStatusColor() gfx.Color {
 // declareSessionLogFilterTrigger declares one filter in the page: a small
 // control that shows the chosen value, names itself to the keyboard, and says
 // whether its menu is open. The caller sizes it.
-func (state *State) declareSessionLogFilterTrigger(c ui.C, id gfx.ID, filter sessionLogFilterMenu, width float32) ui.Box {
+func (state *State) declareSessionLogFilterTrigger(id gfx.ID, filter sessionLogFilterMenu, width float32) ui.Box {
 	view, m, pal := &state.sessionLogs.view, &state.messages.SessionLogs, state.pal
 	open := view.filterMenu == filter
 	active := false
@@ -1125,20 +1125,20 @@ func (state *State) declareSessionLogFilterTrigger(c ui.C, id gfx.ID, filter ses
 	// The chevron is what a trigger past 96 pixels can afford; a narrower one
 	// keeps the value legible and says it opens with its accessible name.
 	chevron := width >= 96
-	trigger := ui.ButtonBase(c, label).Radius(radius.control).Border(1, border).
+	trigger := ui.ButtonBase(label).Radius(radius.control).Border(1, border).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: hint, Selected: active, Expanded: open, Expandable: true}).
 		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !open && !active {
 		trigger = trigger.Hover(ui.Look{}.Color(pal.text)).Pressed(ui.Look{}.Background(pal.surfaceHot))
 	}
 	trigger.Children(func() {
-		ui.Icon(c, lucideIcons[sessionLogFilterIcon(filter)]).Color(foreground).MarginSides(0, 6, 0, 8).
+		ui.Icon(lucideIcons[sessionLogFilterIcon(filter)]).Color(foreground).MarginSides(0, 6, 0, 8).
 			StateFrom(trigger).Hover(ui.Look{}.Color(pal.text))
-		ui.Text(c, value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis().
+		ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis().
 			StateFrom(trigger).Hover(ui.Look{}.Color(pal.text))
 		if chevron {
-			ui.Spacer(c)
-			ui.Icon(c, lucideIcons[iconChevronDown]).Color(pal.faint)
+			ui.Spacer()
+			ui.Icon(lucideIcons[iconChevronDown]).Color(pal.faint)
 		}
 	})
 	return trigger
@@ -1147,7 +1147,7 @@ func (state *State) declareSessionLogFilterTrigger(c ui.C, id gfx.ID, filter ses
 // declareSessionLogFavoriteFilter declares the favorites-only toggle in the
 // page: a star that fills while the filter is on. It is a filter, so it reports
 // whether it is applied rather than whether it has the keyboard.
-func (state *State) declareSessionLogFavoriteFilter(c ui.C) ui.Box {
+func (state *State) declareSessionLogFavoriteFilter() ui.Box {
 	view, m, pal := &state.sessionLogs.view, &state.messages.SessionLogs, state.pal
 	icon := iconStar
 	foreground := pal.muted
@@ -1155,13 +1155,13 @@ func (state *State) declareSessionLogFavoriteFilter(c ui.C) ui.Box {
 	if view.favoriteOnly {
 		icon, foreground, border = iconStarSolid, pal.warning, withAlpha(pal.warning, 0.55)
 	}
-	toggle := ui.ButtonBase(c, m.FilterFavorite).Radius(radius.control).Border(1, border).
+	toggle := ui.ButtonBase(m.FilterFavorite).Radius(radius.control).Border(1, border).
 		HitWith(hitSessionLogsFavoriteFilter, m.FilterFavorite, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.FilterFavorite, Selected: view.favoriteOnly}).
 		Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		Hover(ui.Look{}.Color(pal.text)).
 		Pressed(ui.Look{}.Background(pal.surfaceHot))
 	toggle.Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Color(foreground).StateFrom(toggle).Hover(ui.Look{}.Color(pal.text))
+		ui.Icon(lucideIcons[icon]).Color(foreground).StateFrom(toggle).Hover(ui.Look{}.Color(pal.text))
 	})
 	return toggle
 }
@@ -1170,7 +1170,7 @@ func (state *State) declareSessionLogFavoriteFilter(c ui.C) ui.Box {
 // heading row and the page List under it. The list's rows are the date headings
 // and the records; a click, Enter or typing chooses a record, and the arrows,
 // page keys and wheel are the page's, which owns the list's scroll offset.
-func (state *State) declareSessionLogTable(c ui.C) {
+func (state *State) declareSessionLogTable() {
 	view, m, theme := &state.sessionLogs.view, &state.messages.SessionLogs, state.Theme()
 	if view.tableWidth < 80 {
 		return
@@ -1184,11 +1184,11 @@ func (state *State) declareSessionLogTable(c ui.C) {
 	}
 	headerHeight := theme.Metrics.ControlHeight + 8
 	view.rowClicked = false
-	ui.Row(c).Height(headerHeight).Shrink(0).FillWidth().Children(func() {
+	ui.Row().Height(headerHeight).Shrink(0).FillWidth().Children(func() {
 		widths, headings, count := state.sessionLogColumns(view.tableWidth)
 		for column := 0; column < count; column++ {
-			ui.Row(c).Width(widths[column]).Height(headerHeight).Shrink(0).Items(ui.Center).Children(func() {
-				ui.Text(c, headings[column]).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).
+			ui.Row().Width(widths[column]).Height(headerHeight).Shrink(0).Items(ui.Center).Children(func() {
+				ui.Text(headings[column]).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).
 					Color(theme.Foreground).LineHeight(headerHeight).PadSides(0, theme.Metrics.GapItem, 0, theme.Metrics.GapItem).Ellipsis()
 			})
 		}
@@ -1196,7 +1196,7 @@ func (state *State) declareSessionLogTable(c ui.C) {
 	if len(view.items) == 0 {
 		return
 	}
-	list := ui.List(c, &view.rowsList, len(view.items), view.rowDecl).
+	list := ui.List(&view.rowsList, len(view.items), view.rowDecl).
 		Grow(1).Basis(0).FillWidth().AlwaysScrollbars().ScrollbarSize(catalogBarGutter).Label(m.Title)
 	if scroll := list.ScrollState(); scroll != nil {
 		view.scrollRows = scroll.Offset
@@ -1277,7 +1277,7 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 	item := view.items[row.Index]
 	if item.row < 0 {
 		row.Element.Height(sessionLogGroupHeight).Shrink(0).FillWidth().PadX(8).Items(ui.Center).Children(func() {
-			ui.Text(row.C, item.heading).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis()
+			ui.Text(item.heading).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis()
 		})
 		return
 	}
@@ -1285,7 +1285,7 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 		return
 	}
 	view.rowScope = row.ID.Scope()
-	if row.C.Canvas().Clicked(row.ID) {
+	if ui.Canvas().Clicked(row.ID) {
 		view.rowClicked = true
 	}
 	record := &view.page[item.row]
@@ -1306,7 +1306,7 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 			cells = record.minimal[:]
 		}
 		for column := 0; column < count-1; column++ {
-			ui.Text(row.C, cells[column]).Width(widths[column]).Height(rowHeight).
+			ui.Text(cells[column]).Width(widths[column]).Height(rowHeight).
 				PadSides(0, theme.Metrics.GapItem, 0, theme.Metrics.GapItem).LineHeight(rowHeight).
 				FontSize(theme.Metrics.FontSizeM).Color(theme.Foreground).Ellipsis()
 		}
@@ -1314,7 +1314,7 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 		if record.favorite {
 			icon, style = iconStarSolid, iconButtonActive
 		}
-		state.declareIconButton(row.C, hitSessionLogsRowFavorite.At(item.row), icon, record.favoriteLabel,
+		state.declareIconButton(hitSessionLogsRowFavorite.At(item.row), icon, record.favoriteLabel,
 			view.favoritePending != "", style).Size(widths[count-1], rowHeight)
 	})
 }
@@ -1360,7 +1360,7 @@ func (state *State) sessionLogColumns(width float32) (widths [6]float32, heading
 // lifecycle events that were recorded on a page scroll area, and the way to the
 // still-open session when there is one. Nothing here writes, and no replay is
 // offered because no recording exists.
-func (state *State) declareSessionLogDetails(c ui.C, stacked bool, width, height float32) {
+func (state *State) declareSessionLogDetails(stacked bool, width, height float32) {
 	detail, m, pal := &state.sessionLogs.view.detail, &state.messages.SessionLogs, state.pal
 	if width <= 0 {
 		return
@@ -1388,7 +1388,7 @@ func (state *State) declareSessionLogDetails(c ui.C, stacked bool, width, height
 	showEvents := innerHeight > 0 && eventsBottom-y > 34
 	showTruncated := showEvents && detail.truncatedText != "" && y+24+16 <= eventsBottom
 
-	panel := ui.Column(c).Fill().Width(width).Clip().Radius(radius.surface).Border(1, pal.line).Background(pal.surface).
+	panel := ui.Column().Fill().Width(width).Clip().Radius(radius.surface).Border(1, pal.line).Background(pal.surface).
 		PadSides(12, 14, 12, 14).Gap(0)
 	panel.Children(func() {
 		closeHint := m.CloseDetail
@@ -1397,13 +1397,13 @@ func (state *State) declareSessionLogDetails(c ui.C, stacked bool, width, height
 		}
 		// The old header row was 26 high and its close button, 28 high, sat two
 		// pixels above it, so the button's top stayed flush with the panel.
-		ui.Row(c).Height(26).Shrink(0).Items(ui.Start).Children(func() {
-			ui.Text(c, detail.title).Height(22).LineHeight(22).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).
+		ui.Row().Height(26).Shrink(0).Items(ui.Start).Children(func() {
+			ui.Text(detail.title).Height(22).LineHeight(22).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).
 				Color(pal.text).Grow(1).Ellipsis()
-			state.declareIconButton(c, hitSessionLogsDetailClose, iconClose, closeHint, false, iconButtonQuiet).
+			state.declareIconButton(hitSessionLogsDetailClose, iconClose, closeHint, false, iconButtonQuiet).
 				Size(28, 28).MarginTop(-2)
 		})
-		ui.Column(c).Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
+		ui.Column().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
 			if fields > 0 {
 				// Fields are two columns: a muted label and its value. The
 				// prepared order puts the outcome first and the snapshot details
@@ -1415,40 +1415,40 @@ func (state *State) declareSessionLogDetails(c ui.C, stacked bool, width, height
 					if index == detail.statusIndex {
 						valueColor = state.sessionLogToneColor(detail.statusTone)
 					}
-					ui.Row(c).Height(sessionLogFieldHeight).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
-						ui.Text(c, field.label).Width(labelWidth).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+					ui.Row().Height(sessionLogFieldHeight).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
+						ui.Text(field.label).Width(labelWidth).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
 							Color(pal.muted).Ellipsis()
-						ui.Text(c, field.value).Grow(1).FontSize(metrics.FontSizeS).Weight(gfx.WeightRegular).
+						ui.Text(field.value).Grow(1).FontSize(metrics.FontSizeS).Weight(gfx.WeightRegular).
 							Color(valueColor).Ellipsis()
 					})
 				}
 			}
 			if showNoInfo {
-				ui.Text(c, detail.noInfo).Height(18).LineHeight(18).Shrink(0).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
-				ui.Slot(c).Height(2).Shrink(0)
+				ui.Text(detail.noInfo).Height(18).LineHeight(18).Shrink(0).FillWidth().FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
+				ui.Slot().Height(2).Shrink(0)
 			}
 			if showEvents {
 				headingWidth := min(inner*0.42, 96)
-				ui.Row(c).Height(24).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
-					ui.Text(c, m.Events).Width(headingWidth).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-					ui.Text(c, detail.eventsText).Grow(1).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
+				ui.Row().Height(24).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
+					ui.Text(m.Events).Width(headingWidth).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
+					ui.Text(detail.eventsText).Grow(1).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
 				})
 				if showTruncated {
-					ui.Text(c, detail.truncatedText).Height(16).LineHeight(16).Shrink(0).FillWidth().FontSize(metrics.FontSizeS).Color(pal.warning).Ellipsis()
-					ui.Slot(c).Height(2).Shrink(0)
+					ui.Text(detail.truncatedText).Height(16).LineHeight(16).Shrink(0).FillWidth().FontSize(metrics.FontSizeS).Color(pal.warning).Ellipsis()
+					ui.Slot().Height(2).Shrink(0)
 				}
-				state.declareSessionLogEvents(c)
+				state.declareSessionLogEvents()
 			}
 		})
 		// The actions stay at the bottom of the panel, whatever the room for
 		// the fields above them.
-		ui.Row(c).Height(toolbarHeight).Shrink(0).FillWidth().Children(func() {
-			state.declareButtonSized(c, hitSessionLogsLive, detail.actionLabel, iconTerminal, false, false, true, toolbarFont, false).Grow(1).Basis(0).Shrink(1)
+		ui.Row().Height(toolbarHeight).Shrink(0).FillWidth().Children(func() {
+			state.declareButtonSized(hitSessionLogsLive, detail.actionLabel, iconTerminal, false, false, true, toolbarFont, false).Grow(1).Basis(0).Shrink(1)
 		})
-		ui.Row(c).Height(toolbarHeight).Shrink(0).FillWidth().MarginTop(6).Gap(6).Children(func() {
-			state.declareButtonSized(c, hitSessionLogsCopy, m.CopyMetadata, iconCopy, false, false, detail.copyEnabled, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
-			state.declareButtonSized(c, hitSessionLogsLocate, m.LocateHost, iconSearch, false, false, detail.hasHost, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
-			state.declareButtonSized(c, hitSessionLogsDelete, m.Delete, iconTrash, false, false, true, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
+		ui.Row().Height(toolbarHeight).Shrink(0).FillWidth().MarginTop(6).Gap(6).Children(func() {
+			state.declareButtonSized(hitSessionLogsCopy, m.CopyMetadata, iconCopy, false, false, detail.copyEnabled, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
+			state.declareButtonSized(hitSessionLogsLocate, m.LocateHost, iconSearch, false, false, detail.hasHost, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
+			state.declareButtonSized(hitSessionLogsDelete, m.Delete, iconTrash, false, false, true, toolbarFont, true).Grow(1).Basis(0).Shrink(1)
 		})
 	})
 }
@@ -1457,11 +1457,11 @@ func (state *State) declareSessionLogDetails(c ui.C, stacked bool, width, height
 // panel: a page scroll area around a slot that paints the rows, so the wheel
 // and the scrollbar are the page's while the prepared rows stay a no-allocation
 // paint.
-func (state *State) declareSessionLogEvents(c ui.C) {
+func (state *State) declareSessionLogEvents() {
 	view := &state.sessionLogs.view
 	detail := &view.detail
 	layout := &state.sectionBodies.sessionLogs
-	scroll := ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).FillWidth().MarginBottom(10).
+	scroll := ui.Scroll().Grow(1).Basis(0).MinHeight(0).FillWidth().MarginBottom(10).
 		AlwaysScrollbars().ScrollbarSize(catalogBarGutter)
 	if view.resetEvents {
 		if area := scroll.ScrollState(); area != nil {
@@ -1477,7 +1477,7 @@ func (state *State) declareSessionLogEvents(c ui.C) {
 		if layout.eventsDraw == nil {
 			layout.eventsDraw = func(d *ui.DrawContext) { state.paintSessionLogEventRows(d.Canvas, d.Rect) }
 		}
-		ui.Slot(c).FillWidth().Height(content).Draw(layout.eventsDraw)
+		ui.Slot().FillWidth().Height(content).Draw(layout.eventsDraw)
 	})
 }
 

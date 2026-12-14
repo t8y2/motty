@@ -436,18 +436,18 @@ func (state *State) aiLayoutChips(canvas *gfx.Canvas, width float32) {
 
 // declareAIChips declares the waiting attachments above the message box, each a
 // pill with its name and a button that takes it out again.
-func (state *State) declareAIChips(c ui.C) {
+func (state *State) declareAIChips() {
 	chips := state.ai.panel.chips
-	ui.Column(c).Gap(aiChipGap).Children(func() {
+	ui.Column().Gap(aiChipGap).Children(func() {
 		for start := 0; start < len(chips); {
 			end := start
 			for end < len(chips) && chips[end].row == chips[start].row {
 				end++
 			}
 			row := chips[start:end]
-			ui.Row(c).Height(aiChipHeight).Gap(aiChipGap).Children(func() {
+			ui.Row().Height(aiChipHeight).Gap(aiChipGap).Children(func() {
 				for _, chip := range row {
-					state.declareAIChip(c, chip)
+					state.declareAIChip(chip)
 				}
 			})
 			start = end
@@ -455,7 +455,7 @@ func (state *State) declareAIChips(c ui.C) {
 	})
 }
 
-func (state *State) declareAIChip(c ui.C, chip aiChip) {
+func (state *State) declareAIChip(chip aiChip) {
 	pal, m := state.pal, state.messages.AIPanel
 	attachment := &state.ai.attachments[chip.index]
 	name := aiAttachmentName(attachment.file.Name)
@@ -468,27 +468,27 @@ func (state *State) declareAIChip(c ui.C, chip aiChip) {
 	remove := hitAIAttachRemove.At(chip.index)
 	label := fmt.Sprintf(m.AttachRemoveFmt, name)
 	fill := gfx.Color{}
-	if canvas := c.Canvas(); canvas != nil && (canvas.Pressed() == remove || canvas.Hovered() == remove) {
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == remove || canvas.Hovered() == remove) {
 		fill = pal.surfaceHot
 	}
-	ui.Row(c).Width(chip.width).Height(aiChipHeight).PadSides(0, 3, 0, 8).Gap(5).Shrink(0).Items(ui.Center).
+	ui.Row().Width(chip.width).Height(aiChipHeight).PadSides(0, 3, 0, 8).Gap(5).Shrink(0).Items(ui.Center).
 		Background(pal.surfaceSoft).Radius(aiChipHeight / 2).Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(c, name).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1).Grow(1)
-		ui.Column(c).Size(18, 18).Shrink(0).Center().Background(fill).Radius(9).
+		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(pal.muted).Shrink(0)
+		ui.Text(name).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1).Grow(1)
+		ui.Column().Size(18, 18).Shrink(0).Center().Background(fill).Radius(9).
 			HitWith(remove, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-			ui.Icon(c, lucideIcons[iconClose]).Size(11, 11).Color(pal.muted)
+			ui.Icon(lucideIcons[iconClose]).Size(11, 11).Color(pal.muted)
 		})
 	})
 }
 
 // declareAIAttachButton declares the paperclip in the message box that opens the
 // dialog for files to attach.
-func (state *State) declareAIAttachButton(c ui.C) {
+func (state *State) declareAIAttachButton() {
 	pal, label := state.pal, state.messages.AIPanel.Attach
 	foreground := pal.muted
 	var fill gfx.Color
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		switch {
 		case canvas.Pressed() == hitAIAttach:
 			fill, foreground = pal.surfaceHot, pal.text
@@ -496,22 +496,22 @@ func (state *State) declareAIAttachButton(c ui.C) {
 			fill = pal.surfaceSoft
 		}
 	}
-	ui.Column(c).Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
+	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
 		HitWith(hitAIAttach, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(c, lucideIcons[iconPaperclip]).Size(16, 16).Color(foreground)
+		ui.Icon(lucideIcons[iconPaperclip]).Size(16, 16).Color(foreground)
 	})
 }
 
-func (state *State) declareAIUploadButton(c ui.C) {
+func (state *State) declareAIUploadButton() {
 	pal, label := state.pal, state.messages.AIPanel.Upload
 	foreground := pal.muted
 	var fill gfx.Color
-	if canvas := c.Canvas(); canvas != nil && (canvas.Pressed() == hitAIUpload || canvas.Hovered() == hitAIUpload) {
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIUpload || canvas.Hovered() == hitAIUpload) {
 		fill, foreground = pal.surfaceSoft, pal.text
 	}
-	ui.Column(c).Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
+	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
 		HitWith(hitAIUpload, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(c, lucideIcons[iconUpload]).Size(16, 16).Color(foreground)
+		ui.Icon(lucideIcons[iconUpload]).Size(16, 16).Color(foreground)
 	})
 }
 
