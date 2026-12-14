@@ -161,6 +161,11 @@ func (state *State) declareSettingsWorkspace() {
 	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
 	areaWidth := max(bounds.Width-navWidth-1, 0)
 	title := state.settingsCategoryName(state.settingsCategory)
+	showingModified := view.onlyModified && !state.settingsSearching()
+	if showingModified {
+		state.ensureSettingsModifiedCache()
+		title = view.modifiedTitle
+	}
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
 	margin := settingsPageMargin(areaWidth)
@@ -182,7 +187,11 @@ func (state *State) declareSettingsWorkspace() {
 			page.scroll.Children(func() {
 				ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
 					page.header(title)
-					state.paintSettingsCategory(&page)
+					if showingModified {
+						state.paintModifiedSettingsOverview(&page)
+					} else {
+						state.paintSettingsCategory(&page)
+					}
 				})
 			})
 		})
@@ -190,7 +199,7 @@ func (state *State) declareSettingsWorkspace() {
 	view.declared = page
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
-	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
+	if !showingModified && state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
 		state.declareSchemeDrawer()
 	}
 }
@@ -292,6 +301,9 @@ func (page *settingsPage) header(title string) {
 	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
 	row.Children(func() {
 		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
+		if page.state.settings.onlyModified && !page.state.settingsSearching() {
+			return
+		}
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsLayout, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})

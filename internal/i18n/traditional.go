@@ -4274,6 +4274,11 @@ var traditionalSessionLogs = SessionLogsMessages{
 }
 
 var traditionalSettingsSections = SettingsSectionMessages{
+	ModifiedPillFmt:        "已修改 %d",
+	ModifiedTitleFmt:       "已修改的設定項 (%d)",
+	ModifiedGroup:          "偏離初始預設值的設定",
+	ModifiedEmpty:          "所有設定均處於初始預設狀態。",
+	ModifiedJump:           "定位",
 	CatLayout:              "版面與分頁",
 	NavBasics:              "基礎與介面",
 	NavWorkbench:           "核心工作台",

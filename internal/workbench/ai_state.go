@@ -438,6 +438,7 @@ func (state *State) reloadAISettings() {
 			ai.cfg.instructions = settings.instructions
 		}
 		ai.settings = settings
+		state.markSettingsModifiedDirty()
 		ai.providerModels = selections
 		// The next question follows a reduced limit. A running request keeps
 		// the references and backend bindings captured when it started.

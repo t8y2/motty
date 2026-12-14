@@ -1046,6 +1046,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
+	state.markSettingsModifiedDirty()
 	defer func() {
 		message := state.noteSaveFailure()
 		// Pending note text is not by itself a failure: a draft inside an IME
@@ -1229,6 +1230,7 @@ func (state *State) restore(saved savedState) {
 // restoreSettings applies the settings and the catalogs of a saved state, and
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
+	state.markSettingsModifiedDirty()
 	previousBottomRows := state.terminalBottomRows
 	state.restoreLocal(saved)
 	state.restoreShared(saved)

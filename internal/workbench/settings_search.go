@@ -58,6 +58,14 @@ type settingsEntry struct {
 
 // settingsUI is the state of searching, and of scrolling to a result.
 type settingsUI struct {
+	onlyModified  bool
+	modifiedReady bool
+	modifiedDirty bool
+	modifiedLang  i18n.Language
+	modifiedPill  string
+	modifiedTitle string
+	modifiedItems []modifiedSettingItem
+
 	search text.Editor
 	// searchField is the page text field over search, bound when first declared.
 	// searchKey is its key handler, kept so the field gets the same function on
@@ -478,6 +486,7 @@ func (state *State) previewSettingsResult(index int) {
 		return
 	}
 	entry := view.results[index]
+	view.onlyModified = false
 	view.selected = index
 	// Keep where the page was until the result is measured: the jump lands on
 	// the setting after the layout, and starting from the current offset avoids
@@ -572,6 +581,24 @@ func (state *State) revealSettingsResult() {
 // the search box. It reports whether the id was one of them.
 func (state *State) clickSettingsCategory(id gfx.ID) bool {
 	switch {
+	case id == hitSettingsModifiedFilter:
+		state.clearSettingsSearch()
+		state.markSettingsModifiedDirty()
+		state.settings.onlyModified = !state.settings.onlyModified
+		state.settingsScroll = 0
+		state.settings.pageMotion = gfx.Motion{}
+		return true
+	case id.Scope() == hitSettingsModifiedJump:
+		index := item(id)
+		if index >= 0 && index < len(state.settings.modifiedItems) {
+			target := state.settings.modifiedItems[index]
+			state.selectSettingsCategory(target.category)
+			state.settings.jump = target.anchor
+			state.settings.locate = target.anchor
+			state.settings.locateSticky = false
+			state.settings.locateArmed, state.settings.locateUntil = false, 0
+		}
+		return true
 	case id == hitSettingsSearch:
 		return true // pressing the box only focuses it
 	case id.Scope() == hitSettingsResultList:

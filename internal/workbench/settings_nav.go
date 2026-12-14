@@ -165,6 +165,7 @@ func (state *State) openSettingsCategory(category settingsCategory) {
 }
 
 func (state *State) selectSettingsCategory(category settingsCategory) bool {
+	state.settings.onlyModified = false
 	if category == settingsSecurity && state.settingsCategory != category && state.appProtection != nil {
 		state.appProtection.supportChecked = false
 	}
@@ -202,6 +203,7 @@ func (page *settingsPage) nav(width float32) {
 	ui.Column().Width(width).FillHeight().Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(16, 12, 6, 18).Shrink(0).Children(func() {
 			ui.Text(m.SettingsTitle).FontSize(18).Bold().Color(pal.text).LineHeight(26).Ellipsis()
+			page.declareModifiedNavPill()
 		})
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
@@ -259,7 +261,7 @@ func (page *settingsPage) nav(width float32) {
 							ui.Text(heading).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.faint).LineHeight(16).Ellipsis()
 						})
 					}
-					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), category == state.settingsCategory)
+					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), !view.onlyModified && category == state.settingsCategory)
 				}
 			})
 		})
