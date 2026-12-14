@@ -817,6 +817,14 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		result := key(event)
 		if state.appAccessBlocked() {
 			result.Handled = true
+		} else if (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown) && !result.Focus.IsZero() &&
+			state.activeSection == sectionHosts && state.modal == modalNone {
+			// Viva moves tree focus without choosing the row. Keep the host highlight in sync.
+			if row, ok := state.hostListRowFromHit(result.Focus); ok && row.Kind == hostTreeHost {
+				host := state.hosts[row.HostIndex]
+				state.selectedHostID = host.ID
+				state.status = state.messages.StatusSelected + host.Label
+			}
 		}
 		return result
 	}
