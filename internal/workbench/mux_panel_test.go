@@ -470,12 +470,13 @@ func TestAMuxListWaitingForTheLoginHoldsNotTheHostsList(t *testing.T) {
 	if state.muxData(source).loading {
 		t.Fatal("a list waiting for the host's login holds the host's list")
 	}
-	if !state.mux.loggingIn[source.ID] {
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
 		t.Fatal("the list is not waiting for the login")
 	}
 	close(login)
 	waitUntil(t, state, "the list once the shell is accepted", func() bool {
-		return !state.mux.loggingIn[source.ID] && state.muxData(source).loaded && !state.muxData(source).loading
+		_, waiting := state.mux.loggingIn[source.ID]
+		return !waiting && state.muxData(source).loaded && !state.muxData(source).loading
 	})
 	original.mu.Lock()
 	n := waits
@@ -540,4 +541,77 @@ func TestAMuxListWhoseLoginNeverComesIsReadAfterTheWait(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("the login was waited on %d times, want once", n)
 	}
+}
+
+// A terminal dialed again in place while its list waits for the old
+// connection's login waits for the new connection's: the old wait ending reads
+// nothing, so the list does not run before the new shell is accepted.
+func TestAMuxListWaitsForTheLoginOfARedialedConnection(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	gated := func(conn *fakeConn, login chan struct{}) {
+		conn.mu.Lock()
+		conn.commandReady = func(ctx context.Context) error {
+			select {
+			case <-login:
+				return nil
+			default:
+			}
+			select {
+			case <-login:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		conn.mu.Unlock()
+	}
+	oldLogin, newLogin := make(chan struct{}), make(chan struct{})
+	gated(world.conns[0], oldLogin)
+	state.muxData(source).stale = true
+	state.syncMux()
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
+		t.Fatal("the list is not waiting for the first login")
+	}
+	early := make(chan bool, 8)
+	redialed := &fakeConn{runCommand: func(context.Context, string, int) ([]byte, error) {
+		select {
+		case <-newLogin:
+			early <- false
+		default:
+			early <- true
+		}
+		return muxAnswer(listing), nil
+	}}
+	gated(redialed, newLogin)
+	world.conns[0].mu.Lock()
+	redialed.status = world.conns[0].status
+	world.conns[0].mu.Unlock()
+	source.conn = redialed
+	state.refreshMux(source)
+	if waiting := state.mux.loggingIn[source.ID]; waiting != muxCommandGate(redialed) {
+		t.Fatal("the redialed connection's login is not waited for")
+	}
+	close(oldLogin)
+	for range 25 {
+		time.Sleep(2 * time.Millisecond)
+		state.Wake()
+	}
+	select {
+	case <-early:
+		t.Fatal("the list ran when the old connection's login ended")
+	default:
+	}
+	close(newLogin)
+	waitUntil(t, state, "the list on the redialed connection", func() bool {
+		select {
+		case wasEarly := <-early:
+			if wasEarly {
+				t.Fatal("the list ran before the redialed connection's shell was accepted")
+			}
+			return true
+		default:
+			return false
+		}
+	})
 }

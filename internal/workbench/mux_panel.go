@@ -66,8 +66,8 @@ type muxPanel struct {
 	// for the list again.
 	opening bool
 	// loggingIn holds the terminals whose list waits for the host to accept
-	// the shell (awaitMuxLogin).
-	loggingIn map[uint32]bool
+	// the shell, with the connection it waits on (awaitMuxLogin).
+	loggingIn map[uint32]muxCommandGate
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -300,7 +300,7 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 	if !ok {
 		return false
 	}
-	if state.mux.loggingIn[session.ID] {
+	if waiting, ok := state.mux.loggingIn[session.ID]; ok && waiting == gate {
 		return true
 	}
 	// A context that is done already asks without waiting: a shell accepted
@@ -312,18 +312,28 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 		return false
 	}
 	if state.mux.loggingIn == nil {
-		state.mux.loggingIn = map[uint32]bool{}
+		state.mux.loggingIn = map[uint32]muxCommandGate{}
 	}
-	state.mux.loggingIn[session.ID] = true
+	// A wait on a connection the terminal has since dialed again in place is
+	// superseded: its end reads nothing.
+	state.mux.loggingIn[session.ID] = gate
 	sessionID := session.ID
 	go func() {
 		login, stop := context.WithTimeout(context.Background(), muxLoginWait)
 		_ = gate.CommandReady(login)
 		stop()
 		state.aiPost(func(state *State) {
+			if state.mux.loggingIn[sessionID] != gate {
+				return
+			}
 			delete(state.mux.loggingIn, sessionID)
 			current, ok := state.sessionByIDPointer(sessionID)
 			if !ok || !muxOffered(current) {
+				return
+			}
+			if now, _ := muxRunner(current).(muxCommandGate); now != gate {
+				// Dialed again since: the new connection's login is its own.
+				state.refreshMux(current)
 				return
 			}
 			data := state.muxData(current)
