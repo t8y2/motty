@@ -67,8 +67,21 @@ func snapshotShowsFocusRing(snapshot app.Snapshot, id gfx.ID, color gfx.Color) b
 		Width: hit.Bounds.Width + margin*2, Height: hit.Bounds.Height + margin*2,
 	}
 	for _, primitive := range snapshot.Primitives {
+		if primitive.Color != color {
+			continue
+		}
+		if primitive.Kind == app.TrianglePrimitive {
+			// A rounded ring is drawn as triangles, which carry their
+			// vertices in Points and leave Bounds empty.
+			for _, point := range primitive.Points {
+				if point.X >= area.X && point.X <= area.Right() && point.Y >= area.Y && point.Y <= area.Bottom() {
+					return true
+				}
+			}
+			continue
+		}
 		bounds := primitive.Bounds
-		if primitive.Color == color && bounds.X < area.Right() && bounds.Right() > area.X &&
+		if bounds.X < area.Right() && bounds.Right() > area.X &&
 			bounds.Y < area.Bottom() && bounds.Bottom() > area.Y {
 			return true
 		}
