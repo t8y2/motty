@@ -257,6 +257,30 @@ func TestAWavePDUOfTheWrongLengthIsNotPlayed(t *testing.T) {
 	}
 }
 
+func TestAWavePDUIsPlayedAtTheLengthItsWaveInfoGave(t *testing.T) {
+	for name, c := range map[string]struct {
+		audio []byte
+		extra int
+	}{
+		"padded":          {audio: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, extra: 3},
+		"over 64 KiB":     {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4)},
+		"exactly 64 KiB+": {audio: bytes.Repeat([]byte{5, 6, 7, 8}, 0x10000/4+4)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, captured := newTestHandler(t)
+			handler.ProcessPDU(serverFormats(t, 4, pcm(44100, 2)))
+			captured.pdus = nil
+			handler.ProcessPDU(waveInfoPDU(t, c.audio))
+			wave := append(append([]byte{0, 0, 0, 0}, c.audio[4:]...), make([]byte, c.extra)...)
+			handler.ProcessPDU(wave)
+			eventually(t, "the wave played", func() bool { return len(captured.writer.played()) == len(c.audio) })
+			if got := captured.writer.played(); !bytes.Equal(got, c.audio) {
+				t.Errorf("played %d bytes unlike the wave's %d", len(got), len(c.audio))
+			}
+		})
+	}
+}
+
 // waveInfoPDU returns the WaveInfo PDU of a wave of audio in format 0, its
 // BodySize counting the audio after the first four bytes, as servers send it.
 func waveInfoPDU(t *testing.T, audio []byte) []byte {
@@ -266,7 +290,7 @@ func waveInfoPDU(t *testing.T, audio []byte) []byte {
 	info[4] = 2
 	copy(info[8:12], audio[:4])
 	out := pdu(t, sndcWave, info)
-	binary.LittleEndian.PutUint16(out[2:4], uint16(len(info)+len(audio)-4))
+	binary.LittleEndian.PutUint16(out[2:4], uint16(len(info)+len(audio)-4)) // wraps over 64 KiB, as servers' does
 	return out
 }
 

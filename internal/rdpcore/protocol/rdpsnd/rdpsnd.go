@@ -704,8 +704,14 @@ func (h *Handler) waveContinuation(data []byte) {
 	// where the four audio bytes the WaveInfo PDU carried go, then the rest
 	// of the audio.
 	body := data
-	if len(body) != h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
-		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body), "want", h.pendingSize)
+	// BodySize is 16 bits: a wave over 64 KiB wraps it, so a PDU that much
+	// longer is the wave whole. A longer one otherwise carries the wave and
+	// padding; a shorter one is not the wave.
+	if len(body) > h.pendingSize && (len(body)-h.pendingSize)%0x10000 != 0 {
+		body = body[:h.pendingSize]
+	}
+	if len(body) < h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
+		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(data), "want", h.pendingSize)
 		h.confirm(h.pendingTS, h.pendingBlk)
 		return
 	}
