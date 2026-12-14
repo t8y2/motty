@@ -478,45 +478,58 @@ func (state *State) resetShortcutActionToDefault(action shortcutAction) {
 	state.shortcuts.bind(action, want)
 }
 
-func (state *State) resetAIModifiedSetting(key string) bool {
+func (state *State) resetAIModifiedSettings(items ...modifiedSettingItem) bool {
 	def := defaultAISettings()
-	switch key {
-	case "ai:auto_up_to":
-		return state.aiPut("ai.auto_up_to", aiRiskSetting(def.autoUpTo))
-	case "ai:send_key":
-		return state.aiPut("ai.send_key", def.sendKey.String())
-	case "ai:keep_history":
-		return state.aiPut(aiHistorySetting, onOff(def.keepHistory))
-	case "ai:max_steps":
-		if !state.aiPut("ai.max_steps", strconv.Itoa(def.maxSteps)) {
-			return false
+	settings := make(map[string]string)
+	for _, item := range items {
+		switch item.key {
+		case "ai:auto_up_to":
+			settings["ai.auto_up_to"] = aiRiskSetting(def.autoUpTo)
+		case "ai:send_key":
+			settings["ai.send_key"] = def.sendKey.String()
+		case "ai:keep_history":
+			settings[aiHistorySetting] = onOff(def.keepHistory)
+		case "ai:max_steps":
+			settings["ai.max_steps"] = strconv.Itoa(def.maxSteps)
+		case "ai:max_targets":
+			settings["ai.max_targets"] = strconv.Itoa(def.maxTargets)
+		case "ai:context_lines":
+			settings["ai.context_lines"] = strconv.Itoa(def.contextLines)
+		case "ai:attachment_text_mib":
+			settings["ai.attachment_text_mib"] = strconv.Itoa(def.maxTextBytes >> 20)
+		case "ai:redact":
+			settings["ai.redact"] = onOff(def.redact)
+		case "ai:mcp_enabled":
+			settings["ai.mcp.enabled"] = onOff(def.mcpEnabled)
+		case "ai:mcp_port":
+			settings[aiMCPFixedPortSetting] = ""
+		case "ai:mcp_mode":
+			settings["ai.mcp.mode"] = "observe"
+		case "ai:agent_mode":
+			settings[agentModeSetting] = AgentModeReadOnly
 		}
-		state.ai.cfg.stepsEditing = false
-		state.ai.cfg.stepsInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.stepsInput.RuneCount()})
-		state.ai.cfg.stepsInput.Insert(strconv.Itoa(def.maxSteps))
-	case "ai:max_targets":
-		return state.aiPut("ai.max_targets", strconv.Itoa(def.maxTargets))
-	case "ai:context_lines":
-		return state.aiPut("ai.context_lines", strconv.Itoa(def.contextLines))
-	case "ai:attachment_text_mib":
-		return state.aiPut("ai.attachment_text_mib", strconv.Itoa(def.maxTextBytes>>20))
-	case "ai:redact":
-		return state.aiPut("ai.redact", onOff(def.redact))
-	case "ai:mcp_enabled":
-		return state.aiPut("ai.mcp.enabled", onOff(def.mcpEnabled))
-	case "ai:mcp_port":
-		if !state.aiPut(aiMCPFixedPortSetting, "") {
-			return false
-		}
-		state.ai.cfg.mcpPortEditing = false
-		state.ai.cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.mcpPortInput.RuneCount()})
-	case "ai:mcp_mode":
-		return state.aiPut("ai.mcp.mode", "observe")
-	case "ai:agent_mode":
-		return state.aiPut(agentModeSetting, AgentModeReadOnly)
-	default:
+	}
+	if len(settings) == 0 {
+		return true
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		err = db.SetSettings(settings)
+	}
+	if err != nil {
+		state.showActionFailure(state.messages.SettingsRestoreDefaults, err, state.messages.ActionFeedback.ChangeSaveFailed)
 		return false
 	}
+	if steps, ok := settings["ai.max_steps"]; ok {
+		state.ai.cfg.stepsEditing = false
+		state.ai.cfg.stepsInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.stepsInput.RuneCount()})
+		state.ai.cfg.stepsInput.Insert(steps)
+	}
+	if _, ok := settings[aiMCPFixedPortSetting]; ok {
+		state.ai.cfg.mcpPortEditing = false
+		state.ai.cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.mcpPortInput.RuneCount()})
+	}
+	state.aiWrote()
 	return true
 }
 
@@ -544,7 +557,7 @@ func (state *State) applyPostRestoreEffects() {
 func (state *State) resetModifiedItem(item modifiedSettingItem) {
 	switch {
 	case strings.HasPrefix(item.key, "ai:"):
-		state.resetAIModifiedSetting(item.key)
+		state.resetAIModifiedSettings(item)
 		return
 	case item.key == "application_theme:opacity":
 		state.applicationTheme.Opacity = nil
@@ -646,7 +659,7 @@ func (state *State) resetSingleModifiedField(key string, category settingsCatego
 func (state *State) resetAllModifiedSettings() {
 	state.ensureSettingsModifiedCache()
 	items := append([]modifiedSettingItem(nil), state.settings.modifiedItems...)
-	if len(items) == 0 {
+	if len(items) == 0 || !state.resetAIModifiedSettings(items...) {
 		return
 	}
 	fieldIndex := savedFieldIndex()
@@ -662,9 +675,7 @@ func (state *State) resetAllModifiedSettings() {
 	for _, item := range items {
 		switch {
 		case strings.HasPrefix(item.key, "ai:"):
-			if !state.resetAIModifiedSetting(item.key) {
-				return
-			}
+			continue
 		case item.key == "application_theme:opacity":
 			if saved.ApplicationTheme != nil {
 				saved.ApplicationTheme.Opacity = nil

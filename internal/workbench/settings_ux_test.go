@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -363,6 +364,54 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 			t.Errorf("savedState field %q is classified in multiple sets (tracked=%v decomposed=%v nonPref=%v)",
 				name, isTracked, isDecomposed, isNonPref)
 		}
+	}
+}
+
+func TestModifiedResetAllRollsBackOnAIWriteFailure(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	if !state.aiPut(aiHistorySetting, "off") || !state.aiPut("ai.redact", "off") {
+		t.Fatal(state.ai.cfg.notice)
+	}
+	state.sync.url = "https://dav.example.com/motty"
+	state.sync.manual = true
+	shortcut := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: gfx.KeyF9}
+	state.shortcuts.bind(shortcutNewTab, shortcut)
+	state.save()
+	state.Click(hitSettingsModifiedFilter)
+	before := world.changed
+
+	db, err := sql.Open("sqlite", world.options.AIStorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_second_reset BEFORE UPDATE ON settings
+		WHEN EXISTS (SELECT 1 FROM settings WHERE key IN ('ai.history', 'ai.redact') AND value = 'on')
+		BEGIN SELECT RAISE(ABORT, 'second reset failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitSettingsModifiedResetAll)
+	if !state.sync.manual || state.shortcuts.chords.Chord(shortcutNewTab) != shortcut {
+		t.Error("failed reset changed sync or shortcuts")
+	}
+	if world.changed != before || state.ai.settings.keepHistory || state.ai.settings.redact {
+		t.Error("failed reset published a partial AI settings change")
+	}
+	for _, key := range []string{aiHistorySetting, "ai.redact"} {
+		if got, found, err := state.ai.store.Setting(key); err != nil || !found || got != "off" {
+			t.Errorf("%s after failed reset = %q, found=%v, err=%v", key, got, found, err)
+		}
+	}
+	if !state.settings.onlyModified || len(state.fileNotices.items) != 1 || state.fileNotices.items[0].detail != state.messages.ActionFeedback.ChangeSaveFailed {
+		t.Error("the Modified overview did not report the failed reset")
+	}
+	if _, err := db.Exec(`DROP TRIGGER fail_second_reset`); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitSettingsModifiedResetAll)
+	if world.changed != before+1 || !state.ai.settings.keepHistory || !state.ai.settings.redact || state.sync.manual || state.settings.onlyModified {
+		t.Error("retry did not apply the complete reset with one AI settings notification")
 	}
 }
 
