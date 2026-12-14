@@ -593,7 +593,24 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
-	for row := 0; row < rows; row++ {
+	t.layoutUnwrapped(cols, rows, cursor)
+	count := rows
+	grid := geometry
+	baseLine := t.screen.ViewLine(0)
+	if t.unwrapActive() {
+		count = len(t.unwrapped.fragments)
+		clip := grid.area
+		clip.X, clip.Width = grid.left, float32(cols)*cellWidth
+		canvas.Clip(clip)
+		clear(t.rowIDs)
+	}
+	for i := 0; i < count; i++ {
+		f := t.fragment(i)
+		row := f.source
+		geometry := t.fragmentGeometry(grid, f, cellWidth, cellHeight)
+		if t.unwrapActive() && (f.x >= t.unwrapped.offset+cols || f.x+f.width <= t.unwrapped.offset) {
+			continue
+		}
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
@@ -602,7 +619,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if gutterShown && row > lastGutterRow && rowHasGutterContent(line) {
 			lastGutterRow = row
 		}
-		t.rowIDs[row] = line.ID
+		t.rowIDs[f.y] = line.ID
 		var entry *rowEntry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
@@ -619,14 +636,17 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.screen.ViewLine(row), firstMatch, findInk, findBackground, cellSpan{})
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, baseLine+row, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
 			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
-			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.screen.ViewLine(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, baseLine+row, firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
 		state.paintTerminalImages(canvas, t, geometry, true, t.rowIDs)
+	}
+	if t.unwrapActive() {
+		canvas.Unclip()
 	}
 	if gutterShown {
 		// The strip sits on its own faintly lifted panel, edge to rule.
@@ -634,7 +654,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
 	firstMatch = 0
-	for row := 0; row < rows; row++ {
+	for i := 0; i < count; i++ {
+		f := t.fragment(i)
+		row := f.source
+		geometry := t.fragmentGeometry(grid, f, cellWidth, cellHeight)
+		if t.unwrapActive() && (f.x >= t.unwrapped.offset+cols || f.x+f.width <= t.unwrapped.offset) && !(gutterShown && f.x == 0) {
+			continue
+		}
+		line := t.presentedRow(row)
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
@@ -643,9 +670,15 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		if gutterShown && row <= lastGutterRow && f.x == 0 {
+			state.paintGutter(canvas, entry, t, grid, row, y, gutterNumberStyle, gutterTimeStyle)
+		}
+		if t.unwrapActive() {
+			canvas.Clip(gfx.Rect{X: grid.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight})
+		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
 			selectionColor := withAlpha(pal.termFG, 0.50)
 			if pal.customSelection {
@@ -653,11 +686,8 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			canvas.Fill(selected, selectionColor)
 		}
-		if gutterShown && row <= lastGutterRow {
-			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
-		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
-			if _, ok := t.aiRows[t.rowIDs[row]]; ok {
+			if _, ok := t.aiRows[line.ID]; ok {
 				state.paintAIMarking(canvas, geometry, y, cellHeight)
 			}
 		}
@@ -666,12 +696,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			rowCols := min(int(last.Column+last.Cells)+1, cols)
 			rowWidth := min(float32(math.Ceil(float64(float32(rowCols)*cellWidth)))+1, labelWidth)
 			identity := gfx.TextIdentity{}
-			if t.rowIDs[row] != 0 {
-				identity = gfx.TextIdentity{Owner: session.ID, Item: t.rowIDs[row]}
+			if line.ID != 0 {
+				identity = gfx.TextIdentity{Owner: session.ID, Item: line.ID}
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, baseLine+row, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -686,6 +716,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)
 		}
+		if t.unwrapActive() {
+			canvas.Unclip()
+		}
 	}
 	if gutterShown {
 		canvas.Fill(gfx.Rect{X: geometry.left - gutterRuleGap/2, Y: geometry.top, Width: 1, Height: float32(rows) * cellHeight}, withAlpha(pal.termFG, 0.08))
@@ -694,6 +727,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		state.paintTerminalImages(canvas, t, geometry, false, t.rowIDs)
 	}
 	t.cache.end(rows)
+	if t.unwrapActive() {
+		geometry = t.caretGeometry(grid, cursor.Y, cellWidth, cellHeight)
+		canvas.Clip(gfx.Rect{X: grid.left, Y: grid.area.Y, Width: float32(cols) * cellWidth, Height: grid.area.Height})
+	}
 
 	if cursor.Visible && cursor.Y < rows {
 		cursorColor := pal.cursor
@@ -738,6 +775,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 	}
+	if t.unwrapActive() {
+		canvas.Unclip()
+		geometry = grid
+	}
 	canvas.Unclip()
 
 	if declareHit {
@@ -763,7 +804,7 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			continue
 		}
 		row, ok := visibleRow(visible, placement.LineID)
-		if !ok {
+		if !ok || terminal.unwrapActive() {
 			// An image anchored off-screen may still reach into the viewport;
 			// resolving that rare case keeps its old cost.
 			row, ok = terminal.screen.ImageRow(placement.LineID)
@@ -800,9 +841,10 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		} else if placement.HeightCells > 0 || placement.HeightPixels > 0 {
 			width = height * float32(sourceWidth) / float32(sourceHeight)
 		}
+		anchor := terminal.caretGeometry(geometry, row, state.cellWidth, state.cellHeight)
 		bounds := gfx.Rect{
-			X:     geometry.left + float32(placement.Column)*state.cellWidth,
-			Y:     geometry.top + float32(row)*state.cellHeight,
+			X:     anchor.left + float32(placement.Column)*state.cellWidth,
+			Y:     anchor.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
 		}
 		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {
