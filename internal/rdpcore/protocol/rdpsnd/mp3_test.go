@@ -372,11 +372,12 @@ func TestAPCMWaveThatLosesNoMP3LosesNoSound(t *testing.T) {
 
 	handler, captured = newMP3Handler(t)
 	waves := xrdpTone(t)
+	// Two such waves in a row, and nothing of the stream lost.
 	between := xrdpWave{audio: make([]byte, 4000)}
-	waves = append(waves[:5:5], append([]xrdpWave{between}, waves[5:]...)...)
+	waves = append(waves[:5:5], append([]xrdpWave{between, between}, waves[5:]...)...)
 	played := playWaves(t, handler, captured, waves)
-	if len(played) != plain+len(between.audio) {
-		t.Errorf("played %d bytes, want the %d of the stream and the %d of the PCM wave", len(played), plain, len(between.audio))
+	if len(played) != plain+2*len(between.audio) {
+		t.Errorf("played %d bytes, want the %d of the stream and the %d of the PCM waves", len(played), plain, 2*len(between.audio))
 	}
 	assertNoNoise(t, played)
 }
@@ -450,5 +451,33 @@ func TestAGapAfterAWholeFrameStartsTheStreamAfresh(t *testing.T) {
 	}
 	if d.decode(stream[lost:]); d.dec == nil {
 		t.Fatal("the stream did not go on")
+	}
+}
+
+// After a gap, a frame found past where the stream left off does not go on
+// with the decoder, even when it is completed by a later wave.
+func TestAFrameFoundPastAGapStartsTheStreamAfresh(t *testing.T) {
+	d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+	waves := xrdpTone(t)
+	var stream []byte
+	for _, w := range waves {
+		stream = append(stream, w.audio...)
+	}
+	frames := []int{0}
+	for at := 0; at < len(stream); {
+		at += mp3FrameSize(stream[at:])
+		frames = append(frames, at)
+	}
+	// Part of frame 8 held, then a gap.
+	d.decode(stream[:frames[8]+100])
+	before := d.dec
+	d.gap()
+	// The stream goes on at frame 12, MP3 lost before it, and the wave cuts
+	// frame 12 short: enough to pass over the held frame and find frame 12,
+	// not to check what follows it.
+	d.decode(stream[frames[12] : frames[12]+400])
+	d.decode(stream[frames[12]+400 : frames[16]])
+	if d.dec == before {
+		t.Error("the decoder of the stream before the gap decoded a frame past it")
 	}
 }

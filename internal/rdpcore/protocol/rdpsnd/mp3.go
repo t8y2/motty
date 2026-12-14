@@ -160,7 +160,7 @@ func (d *mp3Decoder) lost() {
 // where a header follows that frame, as out of sync. Holding no part of a
 // frame, it has nothing to show the stream goes on: it starts afresh.
 func (d *mp3Decoder) gap() {
-	d.gapped = d.synced && len(d.pending) > 0
+	d.gapped = (d.synced || d.gapped) && len(d.pending) > 0
 	d.synced = false
 }
 
@@ -173,7 +173,9 @@ func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
 	for len(p)-at >= 4 {
 		size := mp3FrameSize(p[at:])
 		if size == 0 {
-			d.synced = false
+			// Past where the stream left off: whatever is found next does
+			// not continue it.
+			d.synced, d.gapped = false, false
 			at++
 			for at < len(p)-1 && (p[at] != 0xFF || p[at+1]&0xFE != 0xFA) {
 				at++
@@ -185,6 +187,7 @@ func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
 				return nil, at, false
 			}
 			if mp3FrameSize(p[at+size:]) == 0 {
+				d.gapped = false
 				at++
 				continue
 			}
