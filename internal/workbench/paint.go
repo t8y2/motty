@@ -3601,7 +3601,7 @@ func (state *State) paintHostTreeRow(canvas *gfx.Canvas, row, content gfx.Rect, 
 		rowBackground = pal.accentSoft
 	case state.hostSortTarget(host.ID):
 		rowBackground = pal.surfaceSoft
-	case host.ID == state.selectedHostID:
+	case host.ID == state.selectedHostID && !state.hostList.groupFocused:
 		rowBackground = pal.surfaceHot
 	case state.hostSortHovered(canvas, host.ID):
 		rowBackground = pal.accentSoft
