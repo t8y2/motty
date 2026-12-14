@@ -105,6 +105,46 @@ func TestTerminalBottomRowsShrinkInShortPanes(t *testing.T) {
 	}
 }
 
+// A full-screen program owns every row the pane affords: the margin is for the
+// prompt on the main screen, so vim, less and tmux do not render above a blank
+// strip. Entering or leaving the alternate screen refits the grid and tells the
+// remote the new size, and the main screen takes its margin back afterwards.
+func TestTerminalBottomRowsGiveTheAlternateScreenTheWholeHeight(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	session.host.System = sshconn.SystemLinux
+	state.terminalBottomRows = 5
+	state.fitTerminals()
+	main := state.layoutForSession(session.ID)
+	if main.bottomGap <= 0 {
+		t.Fatalf("the main screen reserved no rows: %+v", main)
+	}
+	resizesBefore := shell.resizeCount()
+
+	shell.say("\x1b[?1049h")
+	state.Wake()
+
+	alt := state.layoutForSession(session.ID)
+	if alt.bottomGap != 0 || alt.rows <= main.rows {
+		t.Fatalf("the alternate screen kept the margin: %+v -> %+v", main, alt)
+	}
+	if cols, rows := session.term.screen.Size(); cols != alt.cols || rows != alt.rows {
+		t.Fatalf("screen = %dx%d, want %dx%d", cols, rows, alt.cols, alt.rows)
+	}
+	if shell.resizeCount() <= resizesBefore {
+		t.Fatal("the whole-height size was not told to the remote")
+	}
+	if got, want := shell.lastSize(), state.terminalSize(alt.cols, alt.rows); got != want {
+		t.Fatalf("PTY = %+v, want %+v", got, want)
+	}
+
+	shell.say("\x1b[?1049l")
+	state.Wake()
+	if restored := state.layoutForSession(session.ID); restored != main {
+		t.Fatalf("leaving the alternate screen did not restore the margin: %+v -> %+v", main, restored)
+	}
+}
+
 func TestTerminalBottomRowsSettingsPersistAndReset(t *testing.T) {
 	options := freshOptions(t)
 	state := newTestState(t, options)
