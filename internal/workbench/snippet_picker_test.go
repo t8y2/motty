@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,38 +27,44 @@ func offeredTerminalTool(state *State, id gfx.ID) (barTool, bool) {
 	return barTool{}, false
 }
 
-func TestTerminalToolbarSendsASnippetToItsTerminal(t *testing.T) {
-	world, options := newSharingWorld(t)
-	state := newTestState(t, options)
-	world.connectFirst(t, state)
-	shell := world.conns[0].shell(t)
-	state.snippets.list = []snippet{
-		{Name: "Restart nginx", Command: "systemctl restart nginx", Run: true},
-		{Name: "Disk usage", Command: "df -h"},
-	}
-	state.refreshSnippets()
-	state.activeSection = sectionTerminal
+func TestTerminalToolbarOpensCommandSidebar(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		shown     bool
+		placement commandsPlacement
+	}{
+		{name: "opens hidden bottom bar"},
+		{name: "moves open bottom bar", shown: true},
+		{name: "reopens hidden sidebar", placement: commandsPlacementSide},
+		{name: "keeps open sidebar", shown: true, placement: commandsPlacementSide},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newSharingWorld(t)
+			state := newTestState(t, options)
+			world.connectFirst(t, state)
+			shell := world.conns[0].shell(t)
+			state.snippets.list = []snippet{
+				{Name: "Restart nginx", Command: "systemctl restart nginx", Run: true},
+				{Name: "Disk usage", Command: "df -h"},
+			}
+			state.refreshSnippets()
+			state.activeSection = sectionTerminal
+			state.commands.shown = test.shown
+			state.commands.placement = test.placement
 
-	tool, ok := offeredTerminalTool(state, hitTerminalSnippets)
-	if !ok || tool.disabled {
-		t.Fatalf("a connected terminal's toolbar offers the snippets button = %v, disabled = %v", ok, tool.disabled)
-	}
-	state.Click(hitTerminalSnippets)
-	// The bar's checkbox is chrome above the search field, so the list holds
-	// exactly the saved snippets, even on a terminal page.
-	if state.modal != modalCommandPalette || len(state.commandPalette.visible) != len(state.snippets.list) {
-		t.Fatalf("the button opened modal %d listing %d of %d snippets", state.modal, len(state.commandPalette.visible), len(state.snippets.list))
-	}
-
-	// The list answers to what the command says too, not only to its name.
-	app.TextEvent{Kind: app.TextInsert, Text: "df -h"}.Apply(state.EditorFor(hitCommandPaletteSearch))
-	state.refreshCommandPalette()
-	if len(state.commandPalette.visible) != 1 {
-		t.Fatalf("searching a command matched %d snippets, want 1", len(state.commandPalette.visible))
-	}
-	state.Click(hitCommandPaletteItems.At(0))
-	if state.modal != modalNone || shell.typed() != "df -h" {
-		t.Fatalf("modal = %d, the shell heard %q: the chosen snippet must reach the terminal the button belongs to", state.modal, shell.typed())
+			tool, ok := offeredTerminalTool(state, hitTerminalSnippets)
+			if !ok || tool.disabled {
+				t.Fatalf("a connected terminal's toolbar offers the snippets button = %v, disabled = %v", ok, tool.disabled)
+			}
+			state.Click(hitTerminalSnippets)
+			if state.modal != modalNone || !state.commands.shown || state.commands.placement != commandsPlacementSide {
+				t.Fatalf("the button left modal=%v shown=%v placement=%v, want the command sidebar open", state.modal, state.commands.shown, state.commands.placement)
+			}
+			state.Click(hitCommandsTag.At(1))
+			if got := shell.typed(); got != "df -h" {
+				t.Fatalf("the chosen snippet reached the terminal as %q, want df -h", got)
+			}
+		})
 	}
 }
 
@@ -270,8 +277,8 @@ func openSnippetTerminalView(t *testing.T, state *State) *headless.Session {
 	return view
 }
 
-// Regression test for #1725: after opening the quick-command picker from the
-// terminal toolbar and executing (or dismissing) it, focus must return to the
+// Regression test for #1725: after opening the quick-command picker from its
+// keyboard shortcut and executing (or dismissing) it, focus must return to the
 // active terminal so pressing Enter does not reopen the picker.
 func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 	setup := func(t *testing.T, snippets ...snippet) (*State, *fakeShell, *headless.Session) {
@@ -292,17 +299,31 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 		return state, shell, view
 	}
 
-	openViaToolbar := func(t *testing.T, state *State, view *headless.Session) {
+	openViaShortcut := func(t *testing.T, state *State, view *headless.Session) {
 		t.Helper()
-		btn := dualHit(t, view, hitTerminalSnippets)
-		if err := view.Click(btn.X+btn.Width/2, btn.Y+btn.Height/2); err != nil {
+		chord := state.shortcuts.chords.Chord(shortcutSnippetPicker)
+		parts := make([]string, 0, 4)
+		if chord.Modifiers&gfx.ModifierControl != 0 {
+			parts = append(parts, "ctrl")
+		}
+		if chord.Modifiers&gfx.ModifierMeta != 0 {
+			parts = append(parts, "cmd")
+		}
+		if chord.Modifiers&gfx.ModifierAlt != 0 {
+			parts = append(parts, "alt")
+		}
+		if chord.Modifiers&gfx.ModifierShift != 0 {
+			parts = append(parts, "shift")
+		}
+		parts = append(parts, string(chord.Char))
+		if err := view.Keys(strings.Join(parts, "+")); err != nil {
 			t.Fatal(err)
 		}
 		if err := view.Wait(100 * time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
 		if state.modal != modalCommandPalette || !state.commandPalette.snippets {
-			t.Fatalf("toolbar click left modal=%d snippets=%v", state.modal, state.commandPalette.snippets)
+			t.Fatalf("shortcut left modal=%d snippets=%v", state.modal, state.commandPalette.snippets)
 		}
 	}
 
@@ -331,7 +352,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("click snippet row", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		row := dualHit(t, view, state.commandPalette.rowID(0))
 		if err := view.Click(row.X+row.Width/2, row.Y+row.Height/2); err != nil {
 			t.Fatal(err)
@@ -341,7 +362,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("enter on snippet row", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		if err := view.Keys("enter"); err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +371,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("escape dismisses picker", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		if err := view.Keys("escape"); err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +380,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("close button dismisses picker", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		closeBtn := dualHit(t, view, hitCommandPaletteClose)
 		if err := view.Click(closeBtn.X+closeBtn.Width/2, closeBtn.Y+closeBtn.Height/2); err != nil {
 			t.Fatal(err)
@@ -369,7 +390,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("backdrop dismisses picker", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Disk usage", Command: "df -h"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		backdrop := dualHit(t, view, hitCommandPaletteDismiss)
 		if err := view.Click(backdrop.X+4, backdrop.Y+4); err != nil {
 			t.Fatal(err)
@@ -379,7 +400,7 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 
 	t.Run("snippet with variables keeps dialog focus then returns to terminal", func(t *testing.T) {
 		state, shell, view := setup(t, snippet{Name: "Deploy", Command: "deploy {{env:prod}}"})
-		openViaToolbar(t, state, view)
+		openViaShortcut(t, state, view)
 		if err := view.Keys("enter"); err != nil {
 			t.Fatal(err)
 		}

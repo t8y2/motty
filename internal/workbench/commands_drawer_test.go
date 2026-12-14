@@ -615,29 +615,25 @@ func TestCommandDrawerCloseAndReopen(t *testing.T) {
 		t.Fatalf("closed drawer still reserved space: %v", height)
 	}
 	state.Click(hitTerminalSnippets)
-	if state.modal != modalCommandPalette {
-		t.Fatalf("the snippet button opened %v, want the picker", state.modal)
+	if state.modal != modalNone || !state.commands.shown || state.commands.placement != commandsPlacementSide {
+		t.Fatalf("the snippet button left modal=%v shown=%v placement=%v, want the command sidebar open", state.modal, state.commands.shown, state.commands.placement)
 	}
-	if state.commands.shown {
-		t.Fatal("the snippet button reopened the bar instead of opening the picker")
+	if bounds := state.commandsSidebarBounds(gfx.Size{Width: 1200, Height: 800}); bounds.Width == 0 {
+		t.Fatal("the snippet button did not show the command sidebar")
 	}
-	if !state.commandBarSwitchShown() {
-		t.Fatal("the picker did not offer the bar's checkbox")
+	if height := state.commandsDrawerHeight(); height != 0 {
+		t.Fatalf("the sidebar still reserved bottom-bar height: %v", height)
 	}
-	state.Click(hitCommandsBarToggle)
-	if state.modal != modalCommandPalette {
-		t.Fatalf("ticking the checkbox closed the picker: modal = %v", state.modal)
-	}
-	if !state.commands.shown {
-		t.Fatal("ticking the checkbox did not show the bar")
-	}
-	if height := state.commandsDrawerHeight(); height != commandsBarHeight {
-		t.Fatalf("reopened bar height = %v, want %v", height, commandsBarHeight)
-	}
-	// Unticking hides it again, with the picker still open.
-	state.Click(hitCommandsBarToggle)
-	if state.commands.shown || state.modal != modalCommandPalette {
-		t.Fatalf("unticking left shown=%v modal=%v", state.commands.shown, state.modal)
+}
+
+func TestOpeningCommandSidebarFallsBackToPickerWhenUnavailable(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.activeSection = sectionTerminal
+	state.terminalOnly = true
+
+	state.openCommandsSidebar()
+	if state.modal != modalCommandPalette || !state.commandPalette.snippets {
+		t.Fatalf("unavailable sidebar left modal=%v snippets=%v, want the snippet picker", state.modal, state.commandPalette.snippets)
 	}
 }
 
@@ -647,7 +643,7 @@ func TestCommandDrawerCloseAndReopen(t *testing.T) {
 func TestCommandBarSwitchIsOutsideTheSearchList(t *testing.T) {
 	state := openCommandsDrawerTest(t)
 	state.Click(hitCommandsClose)
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	palette := &state.commandPalette
 	if !state.commandBarSwitchShown() || hasTarget(state, hitCommandsBarToggle) {
 		t.Fatal("the bar switch leaked into the searchable list")
@@ -675,7 +671,7 @@ func TestCommandBarSwitchIsOutsideTheSearchList(t *testing.T) {
 // without it.
 func TestCommandBarCheckboxStaysInPlace(t *testing.T) {
 	state := openCommandsDrawerTest(t)
-	state.Click(hitTerminalSnippets)
+	state.openSnippetPicker()
 	if !state.commandBarSwitchShown() {
 		t.Fatal("the picker lost the bar checkbox while the bar was shown")
 	}
