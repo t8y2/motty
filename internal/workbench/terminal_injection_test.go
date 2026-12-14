@@ -502,7 +502,9 @@ func TestInjectionFailsFastOnFishParseError(t *testing.T) {
 
 // A directoryOnly pty hook must never be typed into a Windows host (even if its
 // bastion banner hid the Windows OS name), a Windows PowerShell/cmd prompt, or
-// an interactive bastion asset menu such as [usmshell]$.
+// anything but a POSIX shell's own prompt: an appliance that names a standard
+// SSH implementation opens on a menu, and no command session reached the host
+// to prove otherwise (issues #3020, #2820).
 func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -514,6 +516,11 @@ func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 		{name: "PowerShell prompt", screenText: "Windows PowerShell\r\nPS C:\\Users\\admin> ", wantKind: shellkind.PowerShell},
 		{name: "cmd prompt", screenText: "Microsoft Windows [Version 10.0.22631]\r\nC:\\Users\\admin>", wantKind: shellkind.Cmd},
 		{name: "Sangfor usmshell menu", screenText: "Bastion CLI\r\n[usmshell]$ "},
+		{name: "JumpServer asset menu", screenText: "Assets\r\nOpt> "},
+		{name: "asset table row under the cursor", screenText: "UsmShell\r\nNUM  NAME   IP:PORT\r\n  1   web-01   10.0.0.1:22   ssh   root   prod"},
+		{name: "menu help text under the cursor", screenText: "\"  Quit: Use \":q<Enter>\".\r\n\"  Sorting: Use \"ctrl+s\" to change sorting mode between IP and NAME, and \"s\" to reverse the list."},
+		{name: "prompt typed into", screenText: "[root@uos ~]# ls"},
+		{name: "command output under the cursor", screenText: "[root@uos ~]# cat /etc/os-release\r\nNAME=\"UOS Server 20\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			screen := term.New(80, 24, 0)
@@ -546,6 +553,43 @@ func TestDirectoryOnlyPtyFallbackSkipsWindowsAndGatewayMenus(t *testing.T) {
 			}
 			if shell.kind != tc.wantKind {
 				t.Fatalf("shell kind=%v, want %v", shell.kind, tc.wantKind)
+			}
+		})
+	}
+}
+
+// The other way round: the same blind hook still reaches a POSIX login shell
+// at its prompt, which is what a bastion that permits only the interactive
+// shell leaves on the pty (#2752, #2844). A fail-closed check that kept every
+// screen would fix the menus by dropping this.
+func TestDirectoryOnlyPtyFallbackTypesIntoPOSIXPrompts(t *testing.T) {
+	for _, prompt := range []string{
+		"$ ", "# ", "bash-5.1$ ", "sh-4.4# ", "uos-server% ",
+		"user@host:~$ ", "root@uos:~# ", "user@host:/var/log$ ",
+		"[root@uos ~]# ", "[user@host ~]$ ", "user@host ~ $ ", "~/project $ ", "/var/log # ",
+		"[中文用户@主机 ~]$ ",
+	} {
+		t.Run(prompt, func(t *testing.T) {
+			screen := term.New(80, 24, 0)
+			screen.Write([]byte("Welcome to UOS Server 20\r\n" + prompt))
+			t0 := &terminal{screen: screen, folderToken: "dir-token", integrated: true}
+			shell := &setKindShell{fakeShell: &fakeShell{}}
+			t0.shell = shell
+			session := &Session{term: t0, host: Host{System: sshconn.SystemLinux}}
+			state := &State{}
+			line := sshconn.PtyDirectoryIntegration("dir-token", "")
+			t0.injection = terminalInjection{
+				phase: injectionWaiting, probed: true,
+				probe: shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true},
+			}
+			t0.injection.queue([]byte("help\r"))
+
+			state.beginInjection(session)
+			if t0.injection.phase != injectionSuppressing {
+				t.Fatalf("phase=%v, want the hook typed into prompt %q", t0.injection.phase, prompt)
+			}
+			if got := string(shell.input); got != line {
+				t.Fatalf("shell received %d bytes, want only the %d-byte hook", len(got), len(line))
 			}
 		})
 	}

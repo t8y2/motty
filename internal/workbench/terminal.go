@@ -1325,11 +1325,14 @@ func (t *terminal) noteShellInput(p []byte) {
 			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
 				inPaste = false
 				i += len(pasteEnd) - 1
+			} else if p[i] == '\r' || p[i] == '\n' {
+				t.screen.BeginMultilineInput()
 			}
 			continue
 		}
 		switch b := p[i]; b {
 		case '\r', '\n':
+			t.screen.EndMultilineInput()
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
@@ -1341,6 +1344,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
 			t.promptReturned = false
 		case 3:
+			t.screen.EndMultilineInput()
 			t.promptDirty, t.submittedLines = false, 0
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
@@ -2136,6 +2140,14 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	var chrome terminalChrome
 	if session.HostID == localHostID || (session.hasServer() && session.host.System.IsLinux()) {
 		chrome.bottomRows = state.terminalBottomRows
+	}
+	// The margin is for the prompt, which only the main screen has. The
+	// alternate screen keeps no rows below the grid, so a full-screen program
+	// owns the whole height the pane affords instead of drawing above a blank
+	// strip; entering or leaving it refits the grid and tells the remote the new
+	// size, as the line-number gutter does for its columns.
+	if chrome.bottomRows > 0 && session.term != nil && session.term.screen != nil && session.term.screen.Modes().AltScreen {
+		chrome.bottomRows = 0
 	}
 	// Every pane in a split keeps the same top chrome whether it owns focus or
 	// not. The active pane leaves that strip blank, but reserving it here keeps
