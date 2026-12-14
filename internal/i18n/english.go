@@ -3534,7 +3534,7 @@ var englishTools = ToolsMessages{
 	InteractiveOnly:                   "Interactive session only (no background probes)",
 	DeviceConsole:                     "Network device CLI (switch, router; no shell)",
 	AgentAccess:                       "Allow MCP agents to use this host",
-	AgentAccessNote:                   "Allows AI agents such as Claude Code to initiate connections to this host. For standalone MCP, trust the host key and configure sign-in credentials in advance.",
+	AgentAccessNote:                   "Allows AI agents such as Claude Code to initiate connections to this host. For independent MCP, connect to it once in Motty first to trust its host key, and save a password or configure a key.",
 	IdentitiesOnly:                    "Only use configured identities",
 	IdentitiesOnlyNote:                "Offers the agent only the keys that match the default, imported, or host-specific identities here. Other agent keys are not tried, so a large key set cannot exhaust the server's authentication attempts.",
 	AdvancedSession:                   "Session",
