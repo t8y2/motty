@@ -1514,6 +1514,7 @@ func (state *State) Close() {
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
+		session.closeDesktop()
 		if session.conn != nil {
 			session.conn.Cancel()
 		}
@@ -2847,6 +2848,7 @@ func (state *State) closeSession(id uint32) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	session.closeDesktop()
 	if session.conn != nil {
 		session.conn.Cancel()
 	}

@@ -363,7 +363,7 @@ func TestSessionLogsDisableMarksOpenRowsTrackingStopped(t *testing.T) {
 
 func TestSessionLogsWindowMoveKeepsTheRecord(t *testing.T) {
 	now := time.Duration(0)
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	group := NewGroup()
 	firstWorld := &world{}
 	secondWorld := &world{}
@@ -440,7 +440,7 @@ func TestSessionLogsWindowMoveKeepsTheRecord(t *testing.T) {
 }
 
 func TestSessionLogsRecoverOnlyPriorRun(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := func(runID string) Options {
 		return Options{
 			KnownHostsPath:        filepath.Join(dir, "known_hosts"),
@@ -551,7 +551,7 @@ func assertSessionLogFileOmits(t *testing.T, state *State, secrets ...string) {
 }
 
 func TestSessionLogsUnavailableDatabaseDoesNotBlockConnections(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	// A directory where the journal file should be makes Open fail the same way a
 	// permission or filesystem problem would.
 	if err := os.Mkdir(filepath.Join(dir, "session-logs.db"), 0o700); err != nil {

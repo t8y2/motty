@@ -449,7 +449,7 @@ var sampleHosts = []savedHost{
 func newWorld(t testing.TB) (*world, Options) {
 	t.Helper()
 	known := &world{}
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		StatePath:      filepath.Join(dir, "state.json"),
