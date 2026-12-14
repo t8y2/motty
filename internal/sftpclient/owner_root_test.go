@@ -9,6 +9,41 @@ import (
 	"testing"
 )
 
+func TestUploadPreservesExistingOwnerAndMode(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("changing a file's owner needs root")
+	}
+	worker, root := newProtocolWorker(t)
+	const name = "shared.conf"
+	target := filepath.Join(root, name)
+	writeModeFile(t, target, "before\n", 0o640)
+	const uid, gid = 4242, 4343
+	if err := os.Chown(target, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), name)
+	id, ok := worker.QueueDownload(name, local, false, ExistingFail)
+	if result := queueResult(t, id, ok, worker); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	requireContent(t, local, "before\n")
+	writeModeFile(t, local, "after\n", 0o600)
+	id, ok = worker.QueueUpload(local, name, false, ExistingReplace)
+	if result := queueResult(t, id, ok, worker); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	requireContent(t, target, "after\n")
+	requireMode(t, target, 0o640)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if stat.Uid != uid || stat.Gid != gid {
+		t.Fatalf("owner after upload = %d:%d, want %d:%d", stat.Uid, stat.Gid, uid, gid)
+	}
+}
+
 // A save replaces the inode, so on a server that lets the account change
 // ownership the staged file must be given the original owner before the rename.
 // Only root can hand a file to another account, so this runs where the test
