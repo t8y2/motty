@@ -59,6 +59,8 @@ var (
 	hitConnectSelectedHosts    = tree.ID(shellHits, "connect-selected-hosts")
 	hitExportHosts             = tree.ID(shellHits, "export-hosts")
 	hitImportHostCatalog       = tree.ID(shellHits, "import-host-catalog")
+	hitExportHostsExcel        = tree.ID(shellHits, "export-hosts-excel")
+	hitImportHostCatalogExcel  = tree.ID(shellHits, "import-host-catalog-excel")
 	hitImportMenu              = tree.ID(shellHits, "import-menu")
 	hitHostGroupDismiss        = tree.ID(shellHits, "host-group-dismiss")
 	hitHostFilterAll           = tree.ID(shellHits, "host-filter-all")
@@ -799,6 +801,7 @@ type State struct {
 	proxyCountText     string
 	hostImportResult   hostImportResult
 	sessionImport      sessionImportPreview
+	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
