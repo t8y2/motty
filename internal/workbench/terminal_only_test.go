@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	layoutcore "motty/internal/workspace"
 )
 
 // A terminal-only window has only terminals to show: the new-tab button starts
@@ -133,5 +134,120 @@ func TestSwitchingToTerminalOnlyAsksFirst(t *testing.T) {
 	state.Click(hitTerminalOnlyToggle)
 	if state.terminalOnly || state.modal != modalNone {
 		t.Fatalf("switch back: terminal only %v, modal %v; want the full window at once", state.terminalOnly, state.modal)
+	}
+}
+
+// In a terminal-only window, the terminal context menu still offers splits of
+// the local shell, while hiding "Split to Another Host" and restoring it once
+// the user returns to the full interface.
+func TestTerminalOnlyContextMenuHidesSplitToOtherHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	closeShells(t, state)
+	state.openLocalTerminal()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no active local terminal session")
+	}
+	viewport := gfx.Size{Width: 1400, Height: 1000}
+	hasMenuLabel := func(canvas *gfx.Canvas, label string) bool {
+		for _, hit := range canvas.Hits() {
+			if hit.Label == label {
+				return true
+			}
+		}
+		return false
+	}
+	openMenu := func() *gfx.Canvas {
+		state.terminalMenu.open = false
+		var canvas gfx.Canvas
+		state.Paint(&canvas, viewport)
+		rightClick(state, session, 400, 260)
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, viewport)
+		return &canvas
+	}
+
+	fullCanvas := openMenu()
+	if !hasMenuLabel(fullCanvas, state.messages.PaneSplitOtherHost) {
+		t.Fatalf("full interface menu is missing %q", state.messages.PaneSplitOtherHost)
+	}
+
+	state.setTerminalOnly(true)
+	onlyCanvas := openMenu()
+	for _, id := range []gfx.ID{hitTerminalMenuSplitRight, hitTerminalMenuSplitDown} {
+		if _, ok := hitByID(onlyCanvas, id); !ok {
+			t.Fatalf("terminal-only menu lost split item %v", id)
+		}
+	}
+	if hasMenuLabel(onlyCanvas, state.messages.PaneSplitOtherHost) {
+		t.Fatalf("terminal-only menu still exposes %q", state.messages.PaneSplitOtherHost)
+	}
+	if _, ok := hitByID(onlyCanvas, hitTerminalMenuFiles); ok {
+		t.Fatal("terminal-only menu still exposes the files panel item")
+	}
+
+	state.setTerminalOnly(false)
+	restoredCanvas := openMenu()
+	if !hasMenuLabel(restoredCanvas, state.messages.PaneSplitOtherHost) {
+		t.Fatalf("restored full interface menu is missing %q", state.messages.PaneSplitOtherHost)
+	}
+}
+
+// An empty split pane already open when entering terminal-only mode keeps the
+// Local Terminal action and omits saved remote hosts, Add Host, and the
+// unreachable All hosts button until the full interface is restored.
+func TestTerminalOnlyEmptyPaneShowsOnlyLocalTerminal(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if len(state.hosts) == 0 {
+		t.Fatal("test fixture has no saved hosts")
+	}
+	closeShells(t, state)
+	state.openLocalTerminal()
+	state.splitToOtherHost(layoutcore.Horizontal)
+
+	viewport := gfx.Size{Width: 1400, Height: 900}
+	state.setTerminalOnly(true)
+	var onlyCanvas gfx.Canvas
+	state.Paint(&onlyCanvas, viewport)
+	if _, ok := hitByID(&onlyCanvas, hitNewTabLocal); !ok {
+		t.Fatal("terminal-only empty pane lost the Local Terminal row")
+	}
+	for _, forbidden := range []struct {
+		name string
+		id   gfx.ID
+	}{
+		{"saved host row", hitNewTabHostList.At(0)},
+		{"saved host edit button", hitNewTabHostEdit.At(0)},
+		{"Add Host button", hitNewTabHostNew},
+		{"All hosts button", hitPaneChooseHost},
+	} {
+		if _, ok := hitByID(&onlyCanvas, forbidden.id); ok {
+			t.Fatalf("terminal-only empty pane still exposes %s", forbidden.name)
+		}
+	}
+
+	// Returning to the full interface restores host selection on the same pane.
+	state.setTerminalOnly(false)
+	var fullCanvas gfx.Canvas
+	state.Paint(&fullCanvas, viewport)
+	for _, restored := range []struct {
+		name string
+		id   gfx.ID
+	}{
+		{"saved host row", hitNewTabHostList.At(0)},
+		{"Add Host button", hitNewTabHostNew},
+		{"All hosts button", hitPaneChooseHost},
+	} {
+		if _, ok := hitByID(&fullCanvas, restored.id); !ok {
+			t.Fatalf("restored full interface empty pane is missing %s", restored.name)
+		}
+	}
+
+	// Clicking Local Terminal on the empty pane in terminal-only mode still
+	// fills the pane with a local shell.
+	state.setTerminalOnly(true)
+	newTabClick(t, state, hitNewTabLocal)
+	if len(state.sessions) != 2 || !state.sessions[1].isLocal() {
+		t.Fatalf("sessions after Local Terminal click = %d, want 2 local sessions", len(state.sessions))
 	}
 }
