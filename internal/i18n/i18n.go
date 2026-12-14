@@ -666,6 +666,7 @@ type Messages struct {
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
+	FieldPasswordDropHint   string
 	FieldPasswordCopyHint   string
 	FieldAuthentication     string
 	AuthAutomatic           string

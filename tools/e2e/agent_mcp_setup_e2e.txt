@@ -21,7 +21,7 @@ click "Advanced"
 settle 400
 scroll 700 600 0 400
 settle 200
-click "Allow MCP agents to use this host"
+click "Allow MCP agents to connect to this host"
 click "Add Host"
 settle 400
 click "New Host"
