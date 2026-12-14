@@ -922,14 +922,8 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if host.isDesktop() {
 		// A remote desktop: dialed in the background, through SSH if the host says so.
 		var target desktopTarget
-		keyboardReleased := false
-		if session.desk != nil {
-			if resize != nil {
-				keyboardReleased = session.desk.released
-			}
-			session.desk.close()
-			session.desk = nil
-		}
+		keyboardReleased := resize != nil && session.desk != nil && session.desk.released
+		session.closeDesktop()
 		var previous *desktopConn
 		if resize == nil {
 			target = state.desktopTargetFor(session)
