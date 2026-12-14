@@ -21,12 +21,7 @@ func TestSettingsUXHeadlessFlowsAndScreenshots(t *testing.T) {
 		if err := os.MkdirAll(shotDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		demoRoot = "/tmp/motty-demo"
-		_ = os.RemoveAll(demoRoot)
-		if err := os.MkdirAll(demoRoot, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(demoRoot) })
+		demoRoot = t.TempDir()
 	}
 
 	lister := newLister(
