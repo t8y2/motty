@@ -58,9 +58,16 @@ func TestEmptyingThePasswordFieldTakesTheSavedPasswordAway(t *testing.T) {
 	}
 	clickHostAction(state, hitEditHost)
 	state.editor.password = text.Editor{}
+	if hint := state.hostPasswordHint(); hint != state.messages.FieldPasswordDropHint {
+		t.Fatalf("cleared password hint = %q", hint)
+	}
 	state.Click(hitDialogSubmit)
 	if _, found := vaultValue(t, state, prodPasswordName); found {
 		t.Fatal("a password the user emptied out of the form was kept")
+	}
+	clickHostAction(state, hitEditHost)
+	if hint := state.hostPasswordHint(); hint != state.messages.FieldPasswordHint {
+		t.Fatalf("unsaved password hint = %q", hint)
 	}
 }
 

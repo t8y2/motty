@@ -400,7 +400,9 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				if editor.auth == authPrivateKey {
 					slots.identity = ui.Slot().Grow(1)
 				} else if editor.auth.usesPassword() {
-					slots.password = ui.Slot().Grow(1)
+					// Widen the password field so the English placeholder fits.
+					slots.authentication.Grow(0.75)
+					slots.password = ui.Slot().Grow(1.25)
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
@@ -714,12 +716,15 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 func (state *State) hostPasswordHint() string {
 	switch state.hostDialogMode {
 	case hostDialogEdit:
-		return state.messages.FieldPasswordKeepHint
+		editor := &state.editor
+		current := Host{Protocol: editor.protocol, User: editor.value(fieldUser), ViaSSH: editor.viaSSH}
+		if editor.passwordSaved && !vncPasswordAccountChanged(state.hostDialogOriginal, current) {
+			return state.messages.FieldPasswordDropHint
+		}
 	case hostDialogCopy:
 		return state.messages.FieldPasswordCopyHint
-	default:
-		return state.messages.FieldPasswordHint
 	}
+	return state.messages.FieldPasswordHint
 }
 
 // clickHostProtocol handles the protocol controls of the host dialog. Its

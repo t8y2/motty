@@ -127,7 +127,7 @@ type hostEditor struct {
 	// deviceConsole is the host's "Network device CLI" switch. It implies the
 	// interactive session only, whose switch then shows checked and inert.
 	deviceConsole bool
-	// agentAccess is the "Allow MCP agents to use this host" switch. It is not
+	// agentAccess is the "Allow MCP agents to connect to this host" switch. It is not
 	// part of the host: it is kept for this computer (see savedState.AgentHosts).
 	agentAccess        bool
 	agentAccessChanged bool

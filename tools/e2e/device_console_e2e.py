@@ -81,7 +81,7 @@ def add_host(label, port, device):
         settle 400
         scroll 700 600 0 900
         settle 200
-        click "允许 MCP 代理使用此主机"
+        click "允许 MCP 代理主动连接此主机"
     """)
     if device:
         run('click "网络设备命令行(交换机、路由器等,没有 shell)"')
