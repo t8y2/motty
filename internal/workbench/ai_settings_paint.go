@@ -255,6 +255,17 @@ func (state *State) paintAISettings(page *settingsPage) {
 		state.paintAICLIAuth(page)
 		state.paintAIModels(page)
 		state.paintAIBehaviour(page)
+		m, cfg := state.messages.AISettings, &state.ai.cfg
+		page.group(m.Instructions, func() {
+			ui.Column().Pad(18).Gap(10).Children(func() {
+				ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
+				ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
+				ui.Row().Children(func() {
+					ui.Spacer()
+					page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, cfg.instructions == state.ai.settings.instructions)
+				})
+			})
+		})
 	})
 }
 

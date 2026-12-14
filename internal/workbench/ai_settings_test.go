@@ -1996,3 +1996,33 @@ func TestAIModelFilterAndSortLayout(t *testing.T) {
 		}
 	}
 }
+
+// TestCustomInstructions verifies the local draft, save and clear flow and prompt boundaries.
+func TestCustomInstructions(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	canvas, _ := world.paint()
+	if hit, ok := hitByID(canvas, hitAIInstructions); !ok || !hit.Multiline {
+		t.Fatal("missing multiline instructions field")
+	}
+	const draft = "Use short replies.\n先确认主机。"
+	state.ai.cfg.instructions = draft
+	state.reloadAISettings()
+	if state.ai.settings.instructions != "" || state.ai.cfg.instructions != draft {
+		t.Fatal("reload published or discarded the draft")
+	}
+	state.Click(hitAISaveInstructions)
+	again := world.open(t)
+	if again.ai.cfg.instructions != draft || again.ai.settings.instructions != draft {
+		t.Fatal("instructions did not survive reopening")
+	}
+	system := agent.DefaultSystem("host", again.ai.settings.instructions)
+	if !strings.Contains(system, "Security:") || !strings.Contains(system, draft+"\n\nOpen sessions:\nhost") {
+		t.Fatal("expected preferences between the built-in rules and session data")
+	}
+	again.ai.cfg.instructions = ""
+	again.Click(hitAISaveInstructions)
+	if again.ai.settings.instructions != "" || agent.DefaultSystem("", "  ") != agent.DefaultSystem("", "") {
+		t.Fatal("clearing instructions should restore the default prompt")
+	}
+}
