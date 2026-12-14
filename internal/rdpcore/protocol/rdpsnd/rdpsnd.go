@@ -98,6 +98,9 @@ type Handler struct {
 	pendingNo   uint16
 	pendingBlk  byte
 	pendingHead [4]byte
+	// pendingSize is the length the Wave PDU must have: BodySize counts the
+	// WaveInfo body and the audio, less the four bytes of padding.
+	pendingSize int
 
 	// audioBuf is the receive goroutine's scratch for the bytes of a wave
 	// that span two PDUs. It is valid until the next PDU.
@@ -484,7 +487,7 @@ func (h *Handler) ProcessPDU(data []byte) {
 	case sndcTraining:
 		h.training(body)
 	case sndcWave:
-		h.waveInfo(body)
+		h.waveInfo(body, int(binary.LittleEndian.Uint16(data[2:4])))
 	case sndcWave2:
 		h.wave2(body)
 	case sndcClose:
@@ -682,7 +685,7 @@ func (h *Handler) training(body []byte) {
 // waveInfo reads the header of a two-PDU SNDC_WAVE. The first four audio
 // bytes travel in this PDU; the rest arrive in the continuation, whose own
 // four-byte body prefix is padding to replace with them.
-func (h *Handler) waveInfo(body []byte) {
+func (h *Handler) waveInfo(body []byte, bodySize int) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave info too short", "bytes", len(body))
 		return
@@ -692,6 +695,7 @@ func (h *Handler) waveInfo(body []byte) {
 	h.pendingNo = binary.LittleEndian.Uint16(body[2:4])
 	h.pendingBlk = body[4]
 	copy(h.pendingHead[:], body[8:12])
+	h.pendingSize = bodySize - 12 + 4
 }
 
 func (h *Handler) waveContinuation(data []byte) {
@@ -700,8 +704,8 @@ func (h *Handler) waveContinuation(data []byte) {
 	// where the four audio bytes the WaveInfo PDU carried go, then the rest
 	// of the audio.
 	body := data
-	if len(body) < 4 || len(body) > maxWaveBytes {
-		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body))
+	if len(body) != h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
+		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body), "want", h.pendingSize)
 		h.confirm(h.pendingTS, h.pendingBlk)
 		return
 	}
