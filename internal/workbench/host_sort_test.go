@@ -135,9 +135,11 @@ func TestHostSortCardHandleUsesCheckboxFootprint(t *testing.T) {
 
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
+	host := int(state.hosts[0].ID)
+	canvas.SetInteraction(hitHostList.At(host), gfx.ID{}, gfx.ID{}, false)
 	state.Paint(&canvas, size)
 
-	checkID := hitHostCheckList.At(int(state.hosts[0].ID))
+	checkID := hitHostCheckList.At(host)
 	check, ok := hitByID(&canvas, checkID)
 	if !ok {
 		t.Fatal("card checkbox is not painted")

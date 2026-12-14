@@ -75,9 +75,15 @@ func TestHostBulkGroupIncludesCollapsedDescendantsAndNotPrefixSibling(t *testing
 	for _, mode := range []hostViewMode{hostViewList, hostViewGrid} {
 		state := nestedHostGroupState(t)
 		state.hostView = mode
-		state.toggleHostGroup(state.hostGroupIndex("Team"))
-		canvas, _ := paintedTexts(state)
-		if _, ok := hitByID(canvas, bulkGroupHit(state, "Team")); !ok {
+		group := state.hostGroupIndex("Team")
+		state.toggleHostGroup(group)
+		var canvas gfx.Canvas
+		if mode == hostViewGrid {
+			// Hover the collapsed header to reveal its checkbox without selecting any hosts.
+			canvas.SetInteraction(hitHostGroupOpenList.At(group), gfx.ID{}, gfx.ID{}, false)
+		}
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		if _, ok := hitByID(&canvas, bulkGroupHit(state, "Team")); !ok {
 			t.Fatalf("view %d lacks a collapsed group checkbox", mode)
 		}
 		state.Click(bulkGroupHit(state, "Team"))

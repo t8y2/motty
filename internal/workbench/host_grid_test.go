@@ -162,8 +162,8 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 						t.Errorf("card text overlaps the checkbox: text=%+v checkbox=%+v", text.Bounds, check.Bounds)
 					}
 				}
-				if center := check.Bounds.Y + check.Bounds.Height/2; center != card.Y+card.Height/2 {
-					t.Errorf("checkbox is not centered vertically: card=%+v check=%+v", card, check.Bounds)
+				if delta := check.Bounds.Y + check.Bounds.Height/2 - (card.Y + card.Height/2); math.Abs(float64(delta)) > 0.01 {
+					t.Errorf("checkbox is %g pixels from the card's vertical center", delta)
 				}
 			})
 		}
