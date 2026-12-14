@@ -2482,6 +2482,8 @@ var traditionalTools = ToolsMessages{
 	PaddingRoomy:               "寬鬆",
 	LineHeightRow:              "終端機行高",
 	GutterRow:                  "行號欄",
+	OutputSaveTimeRow:          "儲存輸出時新增時間戳",
+	OutputSaveTimeDescription:  "將終端機輸出儲存為文字時，在每行開頭新增行號欄顯示的時間。",
 	OutputLogTimeRow:           "輸出記錄時間戳",
 	OutputLogTimeDescription:   "開始將終端機輸出記錄到檔案時，在每行開頭新增本機日期和時間。",
 	OutputLogSeconds:           "秒",

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTerm(cols, rows int) *Terminal { return New(cols, rows, 100) }
@@ -351,6 +352,26 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 	terminal.Write([]byte("shown \x1b[8msecret\x1b[0m"))
 	if got, want := string(terminal.AppendRetainedText(nil)), "shown"; got != want {
 		t.Fatalf("concealed retained text = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
+	screen := New(5, 2, 20)
+	feed(screen, "old\r\n")
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	screen.SetClock(func() int64 { return stamp })
+	feed(screen, "first")
+	stamp++
+	feed(screen, "界\r\n     ")
+	stamp++
+	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"))
+	if want := "prefix:old\n03:04:05 first界\n03:04:06 下行\n\n03:04:07 last"; string(got) != want {
+		t.Fatalf("timestamped text = %q, want %q", got, want)
+	}
+	feed(screen, "\x1b[?1049h\x1b[Halt")
+	if got := screen.AppendRetainedTextWithTimestamps(nil); string(got) != "alt" {
+		t.Fatalf("alternate screen = %q", got)
 	}
 }
 
