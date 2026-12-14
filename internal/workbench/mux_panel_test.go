@@ -361,3 +361,35 @@ func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
 		t.Fatalf("creating a session listed %d times, want 1", calls)
 	}
 }
+
+// A tmux session opened from the panel runs on the host, so a picture pasted
+// in it is uploaded and its path typed, as in the host's own shell; a program
+// there that reads the clipboard itself would find none over SSH. A
+// container's tab still declines: its shell cannot see the host's files.
+func TestAPictureCanBePastedInAMuxTabButNotAContainerTab(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	state.Wake()
+	mux, _ := state.sessionByIDPointer(state.activeSessionID)
+	if mux.ID == source.ID || mux.containerCommand == "" {
+		t.Fatalf("the mux tab is not a command tab: %+v", mux.containerCommand)
+	}
+	mux.phase = sshconn.PhaseConnected
+	if !state.canPasteImage(mux) {
+		t.Fatal("a mux tab declined a pasted picture")
+	}
+	if err := state.openContainerTab(source.ID, "web", "docker exec -it web sh"); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	container, _ := state.sessionByIDPointer(state.activeSessionID)
+	if container.ID == mux.ID || container.ID == source.ID {
+		t.Fatal("the container tab did not open")
+	}
+	container.phase = sshconn.PhaseConnected
+	if state.canPasteImage(container) {
+		t.Fatal("a container tab took a picture its shell cannot reach")
+	}
+}

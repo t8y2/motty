@@ -409,7 +409,9 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 	}
 	err := func() error {
 		state.mux.opening = true
-		defer func() { state.mux.opening = false }()
+		// The multiplexer runs on the host, so the tab reaches the host's files.
+		state.pendingCommandSeesHostFiles = true
+		defer func() { state.mux.opening, state.pendingCommandSeesHostFiles = false, false }()
 		return state.openCommandTab(session, name, command)
 	}()
 	if err != nil {

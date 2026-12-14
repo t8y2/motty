@@ -1386,6 +1386,8 @@ type State struct {
 	// the session that opens. A tab clears it once its shell starts or fails.
 	pendingContainerSudo         bool
 	pendingContainerSudoPassword string
+	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
+	pendingCommandSeesHostFiles bool
 	// pendingSplitFrom is the session the next session repeats: set by a split
 	// or a duplicated terminal, taken by the pane that opens beside it.
 	pendingSplitFrom uint32
@@ -4309,6 +4311,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingDirectory = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
+	seesHostFiles := state.pendingCommandSeesHostFiles
+	state.pendingCommandSeesHostFiles = false
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
@@ -4322,6 +4326,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	if session == nil {
 		return nil
 	}
+	session.commandSeesHostFiles = seesHostFiles && command != ""
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
 	if command != "" && sudo {

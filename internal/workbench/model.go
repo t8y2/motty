@@ -436,6 +436,11 @@ type Session struct {
 	// until the shell starts.
 	containerSudo         bool
 	containerSudoPassword string
+	// commandSeesHostFiles marks a containerCommand whose shell runs on the
+	// host itself, as a tmux or screen attach does, so a file uploaded to the
+	// host is one the shell can open. A container's shell sees another file
+	// system.
+	commandSeesHostFiles bool
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
