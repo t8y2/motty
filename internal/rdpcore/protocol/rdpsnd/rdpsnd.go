@@ -176,8 +176,15 @@ func (p *player) enqueue(audio []byte, timestamp uint16, block byte, send func([
 		p.mu.Unlock()
 		return false
 	}
+	limit := p.maxBytes
+	if p.out == nil {
+		// While the output opens, after waiting up to releaseWait for the
+		// one released before it, the queue also holds that wait's worth: the
+		// start of the next sound is kept for the device rather than dropped.
+		limit += int(int64(p.maxBytes) * int64(releaseWait) / int64(maxQueuedMilliseconds*time.Millisecond))
+	}
 	var dropped []wave
-	for len(p.queue) > 0 && p.queued+len(audio) > p.maxBytes {
+	for len(p.queue) > 0 && p.queued+len(audio) > limit {
 		oldest := p.queue[0]
 		p.queue[0] = wave{}
 		p.queue = p.queue[1:]

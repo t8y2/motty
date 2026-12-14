@@ -704,6 +704,37 @@ func TestAPlayerIsNotInstalledOnAClosedHandler(t *testing.T) {
 	}
 }
 
+// The start of a sound that waits for the output released before it is kept,
+// not dropped to the queue's bound, when that output is slow to close.
+func TestTheStartOfASoundWaitingForTheDeviceIsKept(t *testing.T) {
+	waitForRelease(t, time.Hour)
+	captured := &capture{}
+	device := &exclusive{}
+	handler := NewHandler(captured.send, device.open, nil)
+	format := pcm(48000, 2)
+	handler.ProcessPDU(serverFormats(t, 8, format))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	eventually(t, "the first sound", func() bool { return len(device.last().played()) == 4 })
+	device.mu.Lock()
+	device.writers[0].gate = make(chan struct{})
+	gate := device.writers[0].gate
+	device.mu.Unlock()
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	// 600 ms of sound, more than the queue's 500 ms, while the old output
+	// still closes.
+	chunk := make([]byte, int(format.AvgBytes)/100)
+	for i := range 60 {
+		handler.ProcessPDU(wave2(t, uint16(i), byte(i+2), chunk))
+	}
+	close(gate)
+	eventually(t, "the next sound", func() bool {
+		device.mu.Lock()
+		defer device.mu.Unlock()
+		return len(device.writers) == 2 && len(device.writers[1].played()) == 60*len(chunk)
+	})
+	handler.Close()
+}
+
 // After Close the player sends nothing more: a Write that Close interrupts is
 // not confirmed on a channel that may be gone.
 func TestNothingIsConfirmedAfterClose(t *testing.T) {
