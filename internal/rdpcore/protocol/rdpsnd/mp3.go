@@ -89,6 +89,9 @@ type mp3Decoder struct {
 	// it starts with a frame that follows the last one decoded.
 	pending []byte
 	synced  bool
+	// gapped tells that a wave came between, which may have dropped MP3
+	// bytes: the stream goes on only if a frame starts where it left off.
+	gapped bool
 	// frame is the frame the decoder reads next.
 	frame frameSource
 	dec   *mp3.Decoder
@@ -139,15 +142,23 @@ func (d *mp3Decoder) decode(wave []byte) []byte {
 	return d.pcm
 }
 
-// lost tells the decoder that MP3 bytes were lost, as they are when xrdp
-// sends a wave as PCM: the frame it holds part of does not go on in the next
-// wave.
+// lost drops the bytes the decoder holds: the stream goes on afresh.
 func (d *mp3Decoder) lost() {
 	d.pending = d.pending[:0]
 	if cap(d.pending) > keptMP3Buffer {
 		d.pending = nil
 	}
-	d.synced = false
+	d.synced, d.gapped = false, false
+}
+
+// gap tells the decoder that a wave came between that may have carried MP3
+// bytes it did not get. xrdp sends a wave as PCM both where lame returned no
+// bytes for it, which loses nothing, and where MP3 was no smaller, which
+// loses that wave's MP3; a wave the handler cannot read loses whatever it
+// carried. The decoder keeps the frame it holds part of and goes on only
+// where a header follows that frame, as out of sync.
+func (d *mp3Decoder) gap() {
+	d.synced, d.gapped = false, true
 }
 
 // nextFrame returns the next whole frame of pending from at, and where the
@@ -174,10 +185,13 @@ func (d *mp3Decoder) nextFrame(at int) ([]byte, int, bool) {
 				at++
 				continue
 			}
-			// Bytes were lost before this frame: the audio the decoder kept
-			// from the frames before is not this frame's.
-			d.dec = nil
-			d.synced = true
+			// Bytes were lost before this frame, unless it starts where the
+			// stream left off before a gap: the audio the decoder kept from
+			// the frames before is not this frame's.
+			if !d.gapped || at != 0 {
+				d.dec = nil
+			}
+			d.synced, d.gapped = true, false
 		}
 		if len(p)-at < size {
 			return nil, at, false

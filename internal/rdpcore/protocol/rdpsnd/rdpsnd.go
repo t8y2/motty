@@ -483,6 +483,7 @@ func (h *Handler) ProcessPDU(data []byte) {
 	message, body, err := decode(data)
 	if err != nil {
 		h.log.Warn("rdpsnd: bad PDU", "error", err)
+		h.dropped()
 		return
 	}
 	switch message {
@@ -703,6 +704,7 @@ func (h *Handler) training(body []byte) {
 func (h *Handler) waveInfo(body []byte, bodySize int) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave info too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	h.pending = true
@@ -737,17 +739,18 @@ func (h *Handler) waveContinuation(data []byte) {
 }
 
 // wave2 reads a single SNDC_WAVE2 PDU (channel version 6 and newer).
-// dropped tells the MP3 decoder that a wave it may have continued from is
+// dropped tells the MP3 decoder that a wave it may have continued in is
 // lost.
 func (h *Handler) dropped() {
 	if h.mp3 != nil {
-		h.mp3.lost()
+		h.mp3.gap()
 	}
 }
 
 func (h *Handler) wave2(body []byte) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave PDU too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	timestamp := binary.LittleEndian.Uint16(body[0:2])
@@ -781,9 +784,9 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 			// confirms the wave, as a PCM wave does.
 			audio, formatNo = h.mp3.decode(audio), 0
 		case 0:
-			// xrdp sends a wave as PCM where MP3 is no smaller, and drops
-			// the MP3 it encoded for it.
-			h.mp3.lost()
+			// xrdp sends a wave as PCM where lame returned nothing for it,
+			// or where MP3 was no smaller, dropping the MP3.
+			h.mp3.gap()
 		}
 	}
 	if !negotiated || formatNo != 0 {

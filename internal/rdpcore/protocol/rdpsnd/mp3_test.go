@@ -29,6 +29,9 @@ func mp3Format(rate uint32) audioFormat {
 type xrdpWave struct {
 	mp3   bool
 	audio []byte
+	// unreadable sends the wave as a WaveInfo PDU whose Wave PDU is short:
+	// the handler drops it.
+	unreadable bool
 }
 
 // xrdpTone returns the waves xrdp sends for one second of a 440 Hz tone on
@@ -70,10 +73,20 @@ func playWaves(t *testing.T, handler *Handler, captured *capture, waves []xrdpWa
 		if w.mp3 {
 			formatNo = mp3FormatNo
 		}
-		handler.ProcessPDU(waveIn(t, formatNo, byte(i), w.audio))
+		want := 2
+		if w.unreadable {
+			info := waveInfoPDU(t, w.audio)
+			binary.LittleEndian.PutUint16(info[sndProlog+2:], formatNo)
+			info[sndProlog+4] = byte(i)
+			handler.ProcessPDU(info)
+			handler.ProcessPDU(w.audio[:len(w.audio)/2])
+			want = 1
+		} else {
+			handler.ProcessPDU(waveIn(t, formatNo, byte(i), w.audio))
+		}
 		// One wave at a time, as the server paces them: the queue holds
 		// half a second.
-		eventually(t, "the wave confirmed as played", func() bool { return confirmations(captured)[byte(i)] >= 2 })
+		eventually(t, "the wave confirmed as played", func() bool { return confirmations(captured)[byte(i)] >= want })
 	}
 	return captured.writer.played()
 }
@@ -220,6 +233,11 @@ func TestXrdpMP3PlaysOnWhereTheStreamBreaks(t *testing.T) {
 			out[4] = xrdpWave{audio: make([]byte, 11520)}
 			return out
 		},
+		"a wave the handler cannot read": func(waves []xrdpWave) []xrdpWave {
+			out := append([]xrdpWave(nil), waves...)
+			out[4].unreadable = true
+			return out
+		},
 		"bytes that are no MP3": func(waves []xrdpWave) []xrdpWave {
 			out := append([]xrdpWave(nil), waves[:4]...)
 			noise := make([]byte, 3000)
@@ -316,19 +334,6 @@ func TestAnMP3WaveOfFalseHeadersIsPassedOverQuickly(t *testing.T) {
 }
 
 // xrdp drops the MP3 of a wave it sends as PCM: the frame begun before it
-// does not go on in the wave after it.
-func TestAPCMWaveEndsTheMP3FrameBegunBeforeIt(t *testing.T) {
-	handler, _ := newMP3Handler(t)
-	waves := xrdpTone(t)
-	handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, waves[0].audio[:700]))
-	if len(handler.mp3.pending) == 0 {
-		t.Fatal("no frame begun")
-	}
-	handler.ProcessPDU(waveIn(t, 0, 1, make([]byte, 11520)))
-	if len(handler.mp3.pending) != 0 || handler.mp3.synced {
-		t.Errorf("kept %d bytes of the frame begun before the PCM wave", len(handler.mp3.pending))
-	}
-}
 
 // A wave of many small frames decodes to no more sound than a PCM wave may
 // carry.
@@ -359,20 +364,53 @@ func TestAnMP3WaveDecodesToBoundedSound(t *testing.T) {
 	}
 }
 
-// A wave the handler cannot read loses the MP3 bytes the next would continue.
-func TestADroppedWaveEndsTheMP3FrameBegunBeforeIt(t *testing.T) {
-	handler, _ := newMP3Handler(t)
+// xrdp also sends a wave as PCM where lame returned no MP3 for it: nothing of
+// the stream is lost, and none of it goes unplayed.
+func TestAPCMWaveThatLosesNoMP3LosesNoSound(t *testing.T) {
+	handler, captured := newMP3Handler(t)
+	plain := len(playWaves(t, handler, captured, xrdpTone(t)))
+
+	handler, captured = newMP3Handler(t)
 	waves := xrdpTone(t)
-	handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, waves[0].audio[:700]))
-	if len(handler.mp3.pending) == 0 {
-		t.Fatal("no frame begun")
+	between := xrdpWave{audio: make([]byte, 4000)}
+	waves = append(waves[:5:5], append([]xrdpWave{between}, waves[5:]...)...)
+	played := playWaves(t, handler, captured, waves)
+	if len(played) != plain+len(between.audio) {
+		t.Errorf("played %d bytes, want the %d of the stream and the %d of the PCM wave", len(played), plain, len(between.audio))
 	}
-	// A WaveInfo PDU whose Wave PDU is shorter than it gave.
-	info := waveInfoPDU(t, make([]byte, 1000))
-	binary.LittleEndian.PutUint16(info[sndProlog+2:], mp3FormatNo)
-	handler.ProcessPDU(info)
-	handler.ProcessPDU(make([]byte, 500))
-	if len(handler.mp3.pending) != 0 || handler.mp3.synced {
-		t.Errorf("kept %d bytes of the frame begun before the dropped wave", len(handler.mp3.pending))
+	assertNoNoise(t, played)
+}
+
+// Every wave the handler cannot read may have carried MP3 bytes: the
+// decoder goes on only where a frame follows the one it holds.
+func TestEveryUnreadableWaveIsAGapInTheMP3Stream(t *testing.T) {
+	for name, send := range map[string]func(*testing.T, *Handler){
+		"a short Wave PDU": func(t *testing.T, h *Handler) {
+			info := waveInfoPDU(t, make([]byte, 1000))
+			binary.LittleEndian.PutUint16(info[sndProlog+2:], mp3FormatNo)
+			h.ProcessPDU(info)
+			h.ProcessPDU(make([]byte, 500))
+		},
+		"a short WaveInfo PDU": func(t *testing.T, h *Handler) {
+			h.ProcessPDU(pdu(t, sndcWave, make([]byte, 8)))
+		},
+		"a short Wave2 PDU": func(t *testing.T, h *Handler) {
+			h.ProcessPDU(pdu(t, sndcWave2, make([]byte, 8)))
+		},
+		"a PDU too short to read": func(t *testing.T, h *Handler) {
+			h.ProcessPDU([]byte{sndcWave2, 0})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, _ := newMP3Handler(t)
+			handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, xrdpTone(t)[0].audio))
+			if !handler.mp3.synced {
+				t.Fatal("the stream did not start")
+			}
+			send(t, handler)
+			if handler.mp3.synced || !handler.mp3.gapped {
+				t.Error("the stream went on as if nothing was lost")
+			}
+		})
 	}
 }
