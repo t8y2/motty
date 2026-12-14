@@ -678,3 +678,29 @@ func TestAMuxListWaitsForTheLoginOfARedialedConnection(t *testing.T) {
 		}
 	})
 }
+
+// A closed terminal's login waits, and those of connections it has since
+// replaced, are forgotten: the connections they name are not held on to.
+func TestMuxLoginWaitsDoNotHoldClosedConnections(t *testing.T) {
+	listing := muxTwoSessions
+	state, _, source := muxSharedHost(t, &listing)
+	original, _ := muxRunner(source).(muxCommandGate)
+	conn := source.conn
+	state.mux.waitedLogin = map[uint32]muxCommandGate{source.ID: original, 9999: original}
+	state.mux.loggingIn = map[uint32]muxCommandGate{9998: original}
+	state.pruneMuxLogins()
+	if len(state.mux.loggingIn) != 0 || len(state.mux.waitedLogin) != 1 {
+		t.Fatalf("waits of gone terminals kept: loggingIn=%d waitedLogin=%d", len(state.mux.loggingIn), len(state.mux.waitedLogin))
+	}
+	source.conn = &fakeConn{}
+	state.pruneMuxLogins()
+	if len(state.mux.waitedLogin) != 0 {
+		t.Fatal("the wait on a replaced connection was kept")
+	}
+	source.conn = conn
+	state.mux.waitedLogin[source.ID] = original
+	state.closeSession(source.ID)
+	if len(state.mux.waitedLogin) != 0 {
+		t.Fatal("a closed terminal's wait was kept")
+	}
+}

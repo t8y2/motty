@@ -2848,6 +2848,7 @@ func (state *State) closeSession(id uint32) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	state.forgetMuxLogin(session.ID)
 	session.closeDesktop()
 	if session.conn != nil {
 		session.conn.Cancel()

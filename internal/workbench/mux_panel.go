@@ -289,6 +289,29 @@ func (state *State) refreshMux(session *Session) {
 	state.readMux(session, state.mux.kind, nil)
 }
 
+// pruneMuxLogins forgets the login waits of terminals that are gone or have
+// been dialed again since: the connections they name are not held on to.
+func (state *State) pruneMuxLogins() {
+	for _, waits := range []map[uint32]muxCommandGate{state.mux.loggingIn, state.mux.waitedLogin} {
+		for id, gate := range waits {
+			session, ok := state.sessionByIDPointer(id)
+			if !ok {
+				delete(waits, id)
+				continue
+			}
+			if now, _ := muxRunner(session).(muxCommandGate); now != gate {
+				delete(waits, id)
+			}
+		}
+	}
+}
+
+// forgetMuxLogin drops a closed terminal's login waits.
+func (state *State) forgetMuxLogin(id uint32) {
+	delete(state.mux.loggingIn, id)
+	delete(state.mux.waitedLogin, id)
+}
+
 // muxAwaitingLogin reports whether the terminal's list waits for its host to
 // accept the shell. The list is loading then, as far as the panel shows it.
 func (state *State) muxAwaitingLogin(session *Session) bool {
@@ -317,6 +340,7 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 	if !ok {
 		return false
 	}
+	state.pruneMuxLogins()
 	if waiting, ok := state.mux.loggingIn[session.ID]; ok && waiting == gate {
 		return true
 	}
