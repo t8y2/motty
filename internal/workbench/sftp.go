@@ -609,6 +609,36 @@ func (state *State) cancelSFTPOperation(view *sftpView) {
 	view.status = state.messages.SFTPCanceling
 }
 
+// sidebarParentDirectory is navigation, not a synthetic file entry. In the
+// sidebar it is only offered for a known remote folder below its root.
+func (view *sftpView) sidebarParentDirectory() string {
+	if view.local || view.searching() || !path.IsAbs(view.path) {
+		return ""
+	}
+	current := path.Clean(view.path)
+	if current == "/" {
+		return ""
+	}
+	return path.Dir(current)
+}
+
+func (state *State) activateSFTPParentRow() bool {
+	if state.activeSection != sectionTerminal || state.modal != modalNone || state.transfers.open || !state.filesPanelShown() {
+		return false
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.files == nil || session.files.busy || session.files.dialogOpen() || session.files.bookmarksOpen {
+		return false
+	}
+	view := session.files
+	parent := view.sidebarParentDirectory()
+	if parent == "" {
+		return false
+	}
+	state.navigateSFTPDirectory(view, parent)
+	return true
+}
+
 func (state *State) clickSFTP(id gfx.ID) {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone {
@@ -3874,6 +3904,10 @@ func (state *State) formatSFTPError(err error) string {
 }
 
 func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Target == hitSFTPParentRow && !event.Release && !event.Repeat && event.Modifiers == 0 &&
+		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && state.activateSFTPParentRow() {
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && state.modal == modalNone {
 		view := session.files
 		if result := state.sftpRenameKey(view, event); result.Handled {
@@ -4039,6 +4073,22 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{}, false
 	}
 	view := session.files
+	if event.Target == hitSFTPParentRow {
+		if event.Button != gfx.PointerButtonPrimary || !state.filesPanelShown() || state.transfers.open ||
+			view.busy || view.dialogOpen() || view.bookmarksOpen || view.sidebarParentDirectory() == "" {
+			return gfx.EventResult{}, false
+		}
+		if event.DoubleClick() {
+			state.activateSFTPParentRow()
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		if event.Modifiers == 0 {
+			view.clearSelection()
+			view.setItemCountStatus(state.messages.SFTPItemsFmt, 0)
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPParentRow}, true
+		}
+		return gfx.EventResult{Handled: true}, true
+	}
 	folder := view.active()
 	index, listRow := folder.listRow(event.Target)
 	if !listRow {
