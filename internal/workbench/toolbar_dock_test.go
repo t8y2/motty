@@ -29,7 +29,7 @@ func toolbarDockView(t *testing.T) (*State, *headless.Session, Options) {
 func toolbarDockViewAtScale(t *testing.T, scale float64) (*State, *headless.Session, Options) {
 	t.Helper()
 	skipWithoutUnixShell(t)
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")}
 	state := newTestState(t, options)
 	state.setLanguage(i18n.Chinese)
@@ -1177,7 +1177,7 @@ func TestToolbarDockVerticalTabsIndependentLeftAndRight(t *testing.T) {
 }
 
 func TestToolbarDockTopLeftAndRightGroups(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")}
 	state := newTestState(t, options)
 	view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
@@ -1344,7 +1344,7 @@ func TestToolbarDockBottomLeftAndRightGroups(t *testing.T) {
 // Chinese "顶部" and cut off the English "Bottom (right)".
 func TestToolbarDockZoneSelectFitsEveryLabel(t *testing.T) {
 	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
-		dir := t.TempDir()
+		dir := testProfileDir(t)
 		state := newTestState(t, Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")})
 		state.setLanguage(language)
 		state.Click(hitHostsLocalTerminal)
