@@ -98,8 +98,9 @@ type Handler struct {
 	pendingNo   uint16
 	pendingBlk  byte
 	pendingHead [4]byte
-	// pendingSize is the length the Wave PDU must have: BodySize counts the
-	// WaveInfo body and the audio, less the four bytes of padding.
+	// pendingSize is the length of the Wave PDU modulo 64 KiB: BodySize, 16
+	// bits, counts the WaveInfo body and the audio, less the four bytes of
+	// padding.
 	pendingSize int
 
 	// audioBuf is the receive goroutine's scratch for the bytes of a wave
@@ -487,7 +488,9 @@ func (h *Handler) ProcessPDU(data []byte) {
 	case sndcTraining:
 		h.training(body)
 	case sndcWave:
-		h.waveInfo(body, int(binary.LittleEndian.Uint16(data[2:4])))
+		// BodySize wraps for a wave over 64 KiB: the WaveInfo body is read
+		// as it came.
+		h.waveInfo(data[sndProlog:], int(binary.LittleEndian.Uint16(data[2:4])))
 	case sndcWave2:
 		h.wave2(body)
 	case sndcClose:
@@ -695,7 +698,7 @@ func (h *Handler) waveInfo(body []byte, bodySize int) {
 	h.pendingNo = binary.LittleEndian.Uint16(body[2:4])
 	h.pendingBlk = body[4]
 	copy(h.pendingHead[:], body[8:12])
-	h.pendingSize = bodySize - 12 + 4
+	h.pendingSize = (bodySize - 12 + 4) & 0xFFFF
 }
 
 func (h *Handler) waveContinuation(data []byte) {
@@ -703,12 +706,11 @@ func (h *Handler) waveContinuation(data []byte) {
 	// The Wave PDU has no header (MS-RDPEA 2.2.3.4): four bytes of padding,
 	// where the four audio bytes the WaveInfo PDU carried go, then the rest
 	// of the audio.
+	// The wave is the longest length the PDU holds that BodySize gives modulo
+	// 64 KiB: anything after it is padding. A shorter PDU is not the wave.
 	body := data
-	// BodySize is 16 bits: a wave over 64 KiB wraps it, so a PDU that much
-	// longer is the wave whole. A longer one otherwise carries the wave and
-	// padding; a shorter one is not the wave.
-	if len(body) > h.pendingSize && (len(body)-h.pendingSize)%0x10000 != 0 {
-		body = body[:h.pendingSize]
+	if len(body) >= h.pendingSize {
+		body = body[:h.pendingSize+(len(body)-h.pendingSize)/0x10000*0x10000]
 	}
 	if len(body) < h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
 		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(data), "want", h.pendingSize)

@@ -262,9 +262,12 @@ func TestAWavePDUIsPlayedAtTheLengthItsWaveInfoGave(t *testing.T) {
 		audio []byte
 		extra int
 	}{
-		"padded":          {audio: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, extra: 3},
-		"over 64 KiB":     {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4)},
-		"exactly 64 KiB+": {audio: bytes.Repeat([]byte{5, 6, 7, 8}, 0x10000/4+4)},
+		"padded":              {audio: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, extra: 3},
+		"over 64 KiB":         {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4)},
+		"exactly 64 KiB+":     {audio: bytes.Repeat([]byte{5, 6, 7, 8}, 0x10000/4+4)},
+		"over 64 KiB, padded": {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4), extra: 3},
+		// BodySize wraps below the WaveInfo body's own 12 bytes.
+		"BodySize wrapped small": {audio: bytes.Repeat([]byte{9, 8, 7, 6}, 65532/4)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			handler, captured := newTestHandler(t)
