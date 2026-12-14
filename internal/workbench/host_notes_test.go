@@ -192,6 +192,60 @@ func TestHostNotesTooltipShowsInListAndGridViewsAndRespectsPrivacyMode(t *testin
 	}
 }
 
+func TestHostsPanelHoverShowsTagsAndNotes(t *testing.T) {
+	for _, test := range []struct {
+		name, tags, notes string
+		privacy, reorder  bool
+	}{
+		{name: "both", tags: "prod, api", notes: "Owner: ops\nPrimary"},
+		{name: "tags", tags: "prod, api"},
+		{name: "notes", notes: "Primary"},
+		{name: "empty"},
+		{name: "private", tags: "prod", notes: "Primary", privacy: true},
+		{name: "reorder", tags: "prod", notes: "Primary", reorder: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := hostsPanelFixture(t)
+			host := &state.hosts[0]
+			host.Tags, host.Notes = test.tags, test.notes
+			host.finish()
+			state.hostPrivacy.enabled, state.hostSort.enabled = test.privacy, test.reorder
+			view := hostSearchHeadlessView(t, state, panelWide)
+			row, ok := hostsPanelRowOf(state, host.Label)
+			if !ok {
+				t.Fatal("missing host row")
+			}
+			id := state.hostsPanel.tree.RowID(row)
+			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+			if !ok {
+				t.Fatal("missing host hit")
+			}
+			if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			var lines []string
+			for _, text := range view.Snapshot().Texts {
+				if text.Layer == tooltipLayer {
+					lines = append(lines, text.Value)
+				}
+			}
+			rendered := strings.Join(lines, "\n")
+			if test.privacy || test.reorder || test.tags == "" && test.notes == "" {
+				if hit.Hint != "" || rendered != "" {
+					t.Fatalf("unexpected hint %q or tooltip %q", hit.Hint, rendered)
+				}
+				return
+			}
+			if !strings.Contains(rendered, test.tags) || !strings.Contains(rendered, test.notes) {
+				t.Fatalf("hover shows %q, want tags %q and notes %q", rendered, test.tags, test.notes)
+			}
+		})
+	}
+}
+
 func TestHostNotesCatalogExportImportDuplicateAndSearch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.hosts[0].Notes = "Owner: Bob\nService: prometheus-node"
