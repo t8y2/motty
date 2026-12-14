@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -17,9 +18,9 @@ func inputClickState(t *testing.T) (*State, *Session, *fakeShell, terminalGeomet
 	return state, session, shell, geometry
 }
 
-func clickTerminal(state *State, session *Session, geometry terminalGeometry, column int, modifiers gfx.Modifiers) {
+func clickTerminal(state *State, session *Session, geometry terminalGeometry, row, column int, modifiers gfx.Modifiers) {
 	hit := terminalTestHit(state, session)
-	x, y := cellPoint(geometry, 0, column, state.cellWidth, state.cellHeight)
+	x, y := cellPoint(geometry, row, column, state.cellWidth, state.cellHeight)
 	for _, kind := range []gfx.PointerEventKind{gfx.PointerDown, gfx.PointerUp} {
 		state.Pointer(gfx.PointerEvent{
 			Kind: kind, Button: gfx.PointerButtonPrimary, Target: hit, Captured: kind == gfx.PointerUp,
@@ -30,12 +31,12 @@ func clickTerminal(state *State, session *Session, geometry terminalGeometry, co
 
 func TestOptionClickMovesTheShellCursorWithinTheInputLine(t *testing.T) {
 	state, session, shell, geometry := inputClickState(t)
-	clickTerminal(state, session, geometry, 3, gfx.ModifierAlt)
+	clickTerminal(state, session, geometry, 0, 3, gfx.ModifierAlt)
 	if got, want := shell.typed(), "\x1b[D\x1b[D\x1b[D\x1b[D"; got != want {
 		t.Fatalf("click left sent %q, want %q", got, want)
 	}
 	session.term.screen.Write([]byte("\x1b[4D\x1b[?1h")) // the cursor follows; a program wants application keys
-	clickTerminal(state, session, geometry, 5, gfx.ModifierAlt)
+	clickTerminal(state, session, geometry, 0, 5, gfx.ModifierAlt)
 	if got, want := shell.typed(), "\x1b[D\x1b[D\x1b[D\x1b[D\x1bOC\x1bOC"; got != want {
 		t.Fatalf("click right sent %q, want %q", got, want)
 	}
@@ -43,7 +44,7 @@ func TestOptionClickMovesTheShellCursorWithinTheInputLine(t *testing.T) {
 
 func TestPlainClickMovesTheCursorButADragDoesNot(t *testing.T) {
 	state, session, shell, geometry := inputClickState(t)
-	clickTerminal(state, session, geometry, 5, 0)
+	clickTerminal(state, session, geometry, 0, 5, 0)
 	if got, want := shell.typed(), "\x1b[D\x1b[D"; got != want {
 		t.Fatalf("click sent %q, want %q", got, want)
 	}
@@ -58,19 +59,48 @@ func TestPlainClickMovesTheCursorButADragDoesNot(t *testing.T) {
 	}
 }
 
+func TestClickMovesAcrossMultilineTerminalPaste(t *testing.T) {
+	state, session, shell, geometry := inputClickState(t)
+	session.term.screen.Write([]byte("\r$ \x1b[K\x1b[?2004h"))
+	const command = "curl url \\\n  -H header \\\n  -b cookie"
+	if !state.typed(session, encodeTerminalPaste(command, session.term)) {
+		t.Fatal("terminal did not send the bracketed paste")
+	}
+	paste := shell.typed()
+	session.term.screen.Write([]byte(strings.ReplaceAll(command, "\n", "\r\n")))
+	clickTerminal(state, session, geometry, 1, 5, 0)
+	const left, right = "\x1b[D", "\x1b[C"
+	want := paste + strings.Repeat(left, 20)
+	if got := shell.typed(); got != want {
+		t.Fatalf("click on -H row sent %q, want %q", got, want)
+	}
+	session.term.screen.Write([]byte("\x1b[2;6H"))
+	clickTerminal(state, session, geometry, 2, 5, 0)
+	want += strings.Repeat(right, 14)
+	if got := shell.typed(); got != want {
+		t.Fatalf("click on -b row sent %q, want %q", got, want)
+	}
+	state.typed(session, []byte("\r"))
+	session.term.screen.Write([]byte("\x1b[3;6H\r\n> more"))
+	clickTerminal(state, session, geometry, 2, 5, 0)
+	if got, want := shell.typed(), want+"\r"; got != want {
+		t.Fatalf("click while the shell prompts for continuation sent %q, want %q", got, want)
+	}
+}
+
 func TestOptionClickLeavesTheKeyboardAloneWhereItCannotPlaceTheCursor(t *testing.T) {
 	state, session, shell, geometry := inputClickState(t)
-	clickTerminal(state, session, geometry, 3, gfx.ModifierAlt|gfx.ModifierShift)
-	clickTerminal(state, session, geometry, 3, gfx.ModifierControl)
-	clickTerminal(state, session, geometry, 0, gfx.ModifierAlt) // the prompt
+	clickTerminal(state, session, geometry, 0, 3, gfx.ModifierAlt|gfx.ModifierShift)
+	clickTerminal(state, session, geometry, 0, 3, gfx.ModifierControl)
+	clickTerminal(state, session, geometry, 0, 0, gfx.ModifierAlt) // the prompt
 	if shell.typed() != "" {
 		t.Fatalf("sent %q", shell.typed())
 	}
 	session.term.commandReporting = false // a shell that never reports commands may be running one
-	clickTerminal(state, session, geometry, 3, gfx.ModifierAlt)
+	clickTerminal(state, session, geometry, 0, 3, gfx.ModifierAlt)
 	session.term.commandReporting = true
 	session.term.screen.Write([]byte("\x1b]133;C;motty=t\a")) // a command is running
-	clickTerminal(state, session, geometry, 3, gfx.ModifierAlt)
+	clickTerminal(state, session, geometry, 0, 3, gfx.ModifierAlt)
 	if shell.typed() != "" {
 		t.Fatalf("sent %q", shell.typed())
 	}

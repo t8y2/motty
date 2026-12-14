@@ -342,12 +342,15 @@ func (t *Terminal) eraseDisplay(mode int) {
 		for y := t.cy + 1; y < t.rows; y++ {
 			t.eraseLine2(lines[y])
 		}
+		// A line editor can clear the old tail before redrawing a shorter buffer.
+		t.multilineInputBottom = min(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	case 1:
 		for y := 0; y < t.cy; y++ {
 			t.eraseLine2(lines[y])
 		}
 		t.eraseRange(lines[t.cy], 0, t.cx+1)
 	case 2:
+		t.EndMultilineInput()
 		// Preserve the content before the first clear of a main-screen program,
 		// but keep subsequent clears from treating every dynamic-refresh frame
 		// as new scrollback. OSC 133 C starts a new command and resets the state
@@ -667,6 +670,9 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		m.AlternateScroll = set
 	case 2004:
 		m.BracketedPaste = set
+		if !set {
+			t.EndMultilineInput()
+		}
 	case 2026:
 		t.setSync(set)
 	case 9001:

@@ -1325,11 +1325,14 @@ func (t *terminal) noteShellInput(p []byte) {
 			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
 				inPaste = false
 				i += len(pasteEnd) - 1
+			} else if p[i] == '\r' || p[i] == '\n' {
+				t.screen.BeginMultilineInput()
 			}
 			continue
 		}
 		switch b := p[i]; b {
 		case '\r', '\n':
+			t.screen.EndMultilineInput()
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
@@ -1341,6 +1344,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
 			t.promptReturned = false
 		case 3:
+			t.screen.EndMultilineInput()
 			t.promptDirty, t.submittedLines = false, 0
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
