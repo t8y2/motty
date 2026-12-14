@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"testing"
@@ -51,6 +52,12 @@ func (w *captureWriter) Close() error {
 	w.closed = true
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *captureWriter) isClosed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
 }
 
 func (w *captureWriter) played() []byte {
@@ -256,6 +263,7 @@ func TestServerCloseAllowsRenegotiation(t *testing.T) {
 	handler, captured := newTestHandler(t)
 	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
 	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	eventually(t, "SNDC_CLOSE to release the output", captured.writer.isClosed)
 	second := &captureWriter{}
 	handler.output = func(uint32, uint16) (io.WriteCloser, error) { return second, nil }
 	handler.ProcessPDU(serverFormats(t, 8, pcm(44100, 2)))
@@ -263,12 +271,6 @@ func TestServerCloseAllowsRenegotiation(t *testing.T) {
 	eventually(t, "the renegotiated player's sound", func() bool { return len(second.played()) == 4 })
 	if got := second.played(); !bytes.Equal(got, []byte{1, 2, 3, 4}) {
 		t.Errorf("renegotiated player got %v", got)
-	}
-	captured.writer.mu.Lock()
-	closed := captured.writer.closed
-	captured.writer.mu.Unlock()
-	if !closed {
-		t.Error("the new formats left the first player open")
 	}
 }
 
@@ -291,52 +293,134 @@ func (w *gatedWriter) Write(p []byte) (int, error) {
 	return w.captureWriter.Write(p)
 }
 
-// A server stops the sound with SNDC_CLOSE when it pauses or a track ends,
-// and plays again with waves in the format already negotiated, sending no new
-// formats. The close drops the sound still queued but keeps the output and the
-// format: the waves after it play on the same output, which is never closed or
-// opened again.
-func TestServerCloseThenWavesPlayAgain(t *testing.T) {
-	captured := &capture{}
-	writer := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
-	opened := 0
-	handler := NewHandler(captured.send, func(uint32, uint16) (io.WriteCloser, error) {
-		opened++
-		return writer, nil
-	}, nil)
-	handler.ProcessPDU(serverFormats(t, 8, pcm(44100, 2)))
-	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
-	<-writer.entered
-	handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
-	// The output is released on a timer: a close that waited for the output,
-	// as one that closes it does, would otherwise hold this test for ever.
-	time.AfterFunc(100*time.Millisecond, func() { close(writer.release) })
-	handler.ProcessPDU(pdu(t, sndcClose, nil))
-	handler.ProcessPDU(wave2(t, 3, 3, []byte{9, 10, 11, 12}))
-	want := []byte{1, 2, 3, 4, 9, 10, 11, 12}
-	eventually(t, "the sound after the close", func() bool { return len(writer.played()) == len(want) })
-	if got := writer.played(); !bytes.Equal(got, want) {
-		t.Errorf("played %v, want %v: the queued wave dropped and the one after the close played", got, want)
+// outputs opens a new output each time and remembers them in order.
+type outputs struct {
+	mu      sync.Mutex
+	writers []io.WriteCloser
+	formats []string
+	next    func(n int) (io.WriteCloser, error)
+}
+
+func (o *outputs) open(rate uint32, channels uint16) (io.WriteCloser, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	writer, err := o.next(len(o.formats))
+	o.formats = append(o.formats, fmt.Sprintf("%d/%d", rate, channels))
+	if err == nil {
+		o.writers = append(o.writers, writer)
 	}
-	writer.mu.Lock()
-	closed := writer.closed
-	writer.mu.Unlock()
-	if closed || opened != 1 {
-		t.Errorf("output closed %v, opened %d times: SNDC_CLOSE must keep the one output", closed, opened)
-	}
-	// Each wave is confirmed on arrival and once more when played or dropped.
-	eventually(t, "every wave confirmed twice", func() bool { return len(captured.sent()) >= 2+3*2 })
+	return writer, err
+}
+
+func (o *outputs) opened() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.formats)
+}
+
+func confirmations(captured *capture) map[byte]int {
 	blocks := map[byte]int{}
 	for _, sent := range captured.sent() {
 		if sent[0] == sndcWaveConfirm {
 			blocks[sent[6]]++
 		}
 	}
-	for block := byte(1); block <= 3; block++ {
-		if blocks[block] != 2 {
-			t.Errorf("block %d confirmed %d times, want 2", block, blocks[block])
+	return blocks
+}
+
+// A server stops the sound with SNDC_CLOSE when it pauses or a track ends,
+// and plays again with waves in the format already negotiated, sending no new
+// formats. The close drops the sound still queued and releases the output,
+// without waiting for it on the receive goroutine; the sound after it plays
+// on a new output for the same format.
+func TestServerCloseThenWavesPlayAgain(t *testing.T) {
+	captured := &capture{}
+	first := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-first.release:
+		default:
+			close(first.release)
+		}
+	}()
+	second := &captureWriter{}
+	opens := &outputs{next: func(n int) (io.WriteCloser, error) {
+		if n == 0 {
+			return first, nil
+		}
+		return second, nil
+	}}
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(44100, 2)))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	<-first.entered
+	handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
+
+	closed := make(chan struct{})
+	go func() {
+		handler.ProcessPDU(pdu(t, sndcClose, nil))
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SNDC_CLOSE waited for the output on the receive goroutine")
+	}
+	close(first.release)
+	eventually(t, "SNDC_CLOSE to release the output", first.isClosed)
+
+	handler.ProcessPDU(wave2(t, 3, 3, []byte{9, 10, 11, 12}))
+	eventually(t, "the sound after the close", func() bool { return len(second.played()) == 4 })
+	if got := first.played(); !bytes.Equal(got, []byte{1, 2, 3, 4}) {
+		t.Errorf("first output played %v, want [1 2 3 4]: the queued wave dropped", got)
+	}
+	if got := second.played(); !bytes.Equal(got, []byte{9, 10, 11, 12}) {
+		t.Errorf("second output played %v, want [9 10 11 12]", got)
+	}
+	if opens.formats[1] != opens.formats[0] {
+		t.Errorf("reopened %s, want the negotiated %s", opens.formats[1], opens.formats[0])
+	}
+	// Each wave is confirmed on arrival and once more when played or dropped.
+	eventually(t, "every wave confirmed twice", func() bool { return len(captured.sent()) >= 2+3*2 })
+	for block, count := range confirmations(captured) {
+		if count != 2 {
+			t.Errorf("block %d confirmed %d times, want 2", block, count)
 		}
 	}
+	handler.Close()
+	if !second.isClosed() {
+		t.Error("Close left the reopened output open")
+	}
+}
+
+// An output that cannot be opened for the sound after SNDC_CLOSE leaves that
+// sound confirmed unplayed, without trying the device for every wave, and the
+// next sound, after the next close, tries it again.
+func TestAnOutputThatCannotOpenIsTriedAgainForTheNextSound(t *testing.T) {
+	captured := &capture{}
+	last := &captureWriter{}
+	opens := &outputs{next: func(n int) (io.WriteCloser, error) {
+		switch n {
+		case 0:
+			return &captureWriter{}, nil
+		case 1:
+			return nil, errors.New("device busy")
+		}
+		return last, nil
+	}}
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	eventually(t, "the failed open", func() bool { return confirmations(captured)[1] == 2 })
+	handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
+	eventually(t, "the next wave confirmed", func() bool { return confirmations(captured)[2] == 2 })
+	if n := opens.opened(); n != 2 {
+		t.Fatalf("outputs opened %d times, want one failed open for the sound", n)
+	}
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 3, 3, []byte{9, 10, 11, 12}))
+	eventually(t, "the next sound", func() bool { return len(last.played()) == 4 })
 	handler.Close()
 }
 
