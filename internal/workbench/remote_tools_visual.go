@@ -282,24 +282,9 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 	style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
 
 	// Pre-parse all parts so we know the total count before painting anything.
-	var parts []string
-	rest := ports
-	for rest != "" {
-		var part string
-		if idx := strings.IndexByte(rest, ','); idx >= 0 {
-			part, rest = strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:])
-		} else {
-			part, rest = strings.TrimSpace(rest), ""
-		}
-		if part == "" {
-			continue
-		}
-		part = strings.TrimPrefix(part, "0.0.0.0:")
-		part = strings.TrimPrefix(part, "[::]:")
-		part = strings.TrimPrefix(part, ":::")
-		part = strings.TrimPrefix(part, "127.0.0.1:")
-		parts = append(parts, part)
-	}
+	// A port published on every address is one pill for IPv4 and IPv6; one
+	// bound to a single address, such as 127.0.0.1 alone, keeps its address.
+	parts := remoteContainerPortList(ports)
 
 	// First pass: try to fit badges without reserving space for "+N".
 	// This lets rows where all ports fit display them all without truncation.
@@ -516,7 +501,14 @@ func (state *State) paintRemoteSingleCell(
 		case 4: // State -> glowing status pill!
 			paintRemoteStatusPill(canvas, cell, rp, record.state, state.remoteStatusLabel(record.state, textVal))
 			return
-		case 5: // Ports pills (or short ID fallback)
+		case 5: // Ports pills, the host network, or the short ID
+			if strings.TrimSpace(record.ports) == "" && remoteHostNetwork(record.networks) {
+				pad := float32(8)
+				pillH := float32(20)
+				paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-pillH)/2, pillH, m.RemoteContainerHostNetwork,
+					gfx.TextStyle{Size: 11, Color: rp.amber}, rp.amberSoft, rp.border, gfx.Color{}, false, cell.Width-2*pad)
+				return
+			}
 			paintRemotePortPills(canvas, cell, rp, record.ports, record.shortID)
 			return
 		case 6: // Network throughput (mono, right)

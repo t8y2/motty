@@ -353,6 +353,7 @@ type remoteRow struct {
 	state         string  // container state ("running","paused","exited") or compose state ("all","partial","stopped")
 	health        string  // container health ("healthy","unhealthy","starting") or "" when none
 	ports         string  // published ports summary for badge rendering
+	networks      string  // networks the container is on, as docker ps lists them
 	service       string  // compose service name for child badge
 	shortID       string  // short 8-char container ID for inline display
 	dangling      bool    // untagged <none>:<none> image
@@ -1890,6 +1891,7 @@ func (state *State) rebuildRemoteRows() {
 			state:       container.State,
 			health:      health,
 			ports:       container.Ports,
+			networks:    container.Networks,
 			service:     container.ComposeService,
 			shortID:     shortID,
 			cpuPercent:  cpuPct,
