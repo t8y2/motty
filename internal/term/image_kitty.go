@@ -3,6 +3,7 @@ package term
 import (
 	"bytes"
 	"fmt"
+	stdimage "image"
 	"strconv"
 )
 
@@ -25,6 +26,7 @@ type kittyParams struct {
 	more         bool
 	quiet        int
 	delete       byte
+	cursor       int
 	present      uint32
 }
 
@@ -47,6 +49,7 @@ const (
 	kittyMore
 	kittyQuiet
 	kittyDelete
+	kittyCursor
 )
 
 type kittyTransfer struct {
@@ -98,6 +101,7 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 			var placement uint64
 			if placed {
 				placement, placed = t.reserveKittyPlacement(params, lineID, column)
+				t.kittyCursorAfter(params, 0, 0)
 			}
 			t.queueImageJob(&imageJob{wake: t.imageWake, apply: func(t *Terminal, _ imageResult) {
 				image := t.findKittyImage(params.imageID)
@@ -171,6 +175,12 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 	placed := false
 	if anchored && params.action == 'T' {
 		placement, placed = t.reserveKittyPlacement(params, lineID, column)
+		if placed && (params.columns <= 0 || params.rows <= 0) && params.format == 100 && params.cursor != 1 {
+			// The size of an encoded picture is only known once it decodes;
+			// its header names it already.
+			params.width, params.height = encodedImageSize(chunk)
+		}
+		t.kittyCursorAfter(params, params.width, params.height)
 	}
 	transfer := params
 	job := &imageJob{wake: t.imageWake, size: len(chunk), decode: func() imageResult {
@@ -198,7 +208,7 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 			t.replyKitty(transfer, result.status)
 			return
 		}
-		image := t.acceptImage(result.pixels, result.width, result.height, transfer.imageID)
+		image := t.acceptImage(result.pixels, result.width, result.height, transfer.imageID, false)
 		if image == nil {
 			if placed {
 				t.dropImagePlacement(placement)
@@ -263,6 +273,12 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			}
 			params.delete = value[0]
 			params.present |= kittyDelete
+		case 'C':
+			if len(value) != 1 || value[0] < '0' || value[0] > '1' {
+				return params, false
+			}
+			params.cursor = int(value[0] - '0')
+			params.present |= kittyCursor
 		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'x', 'y', 'w', 'h', 'z', 'm', 'q':
 			n, valid := number()
 			if !valid || key != 'z' && n < 0 {
@@ -374,6 +390,30 @@ func decodeKittyPayload(data []byte, params kittyParams) ([]byte, int, int, erro
 	default:
 		return nil, 0, 0, fmt.Errorf("unsupported format")
 	}
+}
+
+// kittyCursorAfter applies the command's cursor policy once the placement's
+// place is reserved: C=1 leaves the cursor, the default moves it after the
+// picture. A placement whose size needs the decoded pixels, such as a put by
+// image id without cells, cannot move it yet.
+func (t *Terminal) kittyCursorAfter(params kittyParams, sourceWidth, sourceHeight int) {
+	if params.cursor == 1 {
+		return
+	}
+	columns, rows, ok := t.imageCells(params.columns, params.rows, sourceWidth, sourceHeight)
+	if ok {
+		t.cursorAfterImage(columns, rows, sourceWidth, sourceHeight)
+	}
+}
+
+// encodedImageSize reads the pixel size a PNG, JPEG or GIF header names from
+// the head of its encoded bytes, without decoding the picture.
+func encodedImageSize(data []byte) (width, height int) {
+	config, _, err := stdimage.DecodeConfig(bytes.NewReader(data[:min(len(data), 64<<10)]))
+	if err != nil {
+		return 0, 0
+	}
+	return config.Width, config.Height
 }
 
 // reserveKittyPlacement records where a kitty image will go before its pixels

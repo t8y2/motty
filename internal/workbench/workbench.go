@@ -58,6 +58,8 @@ var (
 	hitConnectSelectedHosts    = tree.ID(shellHits, "connect-selected-hosts")
 	hitExportHosts             = tree.ID(shellHits, "export-hosts")
 	hitImportHostCatalog       = tree.ID(shellHits, "import-host-catalog")
+	hitExportHostsExcel        = tree.ID(shellHits, "export-hosts-excel")
+	hitImportHostCatalogExcel  = tree.ID(shellHits, "import-host-catalog-excel")
 	hitImportMenu              = tree.ID(shellHits, "import-menu")
 	hitHostGroupDismiss        = tree.ID(shellHits, "host-group-dismiss")
 	hitHostFilterAll           = tree.ID(shellHits, "host-filter-all")
@@ -266,6 +268,7 @@ var (
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
@@ -798,6 +801,7 @@ type State struct {
 	proxyCountText     string
 	hostImportResult   hostImportResult
 	sessionImport      sessionImportPreview
+	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
@@ -1135,6 +1139,7 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
+	terminalWordWrapOff  bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.
@@ -1384,6 +1389,8 @@ type State struct {
 	// the tools window the next command tab is a shell for.
 	pendingContainerName  string
 	pendingContainerTools *remoteToolsWindow
+	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
+	pendingCommandSeesHostFiles bool
 	// pendingSplitFrom is the session the next session repeats: set by a split
 	// or a duplicated terminal, taken by the pane that opens beside it.
 	pendingSplitFrom uint32
@@ -1454,7 +1461,7 @@ func (state *State) Close() {
 	state.noteActiveLocalDirectory()
 	state.save()
 	state.closeNoteWatches()
-	state.cancelNoteImages()
+	state.notes.clearNoteImages()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
@@ -1518,6 +1525,7 @@ func (state *State) Close() {
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
+		session.closeDesktop()
 		if session.conn != nil {
 			session.conn.Cancel()
 		}
@@ -2851,6 +2859,7 @@ func (state *State) closeSession(id uint32) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	session.closeDesktop()
 	if session.conn != nil {
 		session.conn.Cancel()
 	}
@@ -2873,6 +2882,7 @@ func (state *State) closeSession(id uint32) {
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
 	state.sessions = slices.Delete(state.sessions, index, index+1)
+	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
 	if state.deck.ActiveWorkspace() == 0 {
 		state.setActiveSection(sectionHosts)
@@ -4299,6 +4309,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
 	state.pendingContainerName, state.pendingContainerTools = "", nil
+	seesHostFiles := state.pendingCommandSeesHostFiles
+	state.pendingCommandSeesHostFiles = false
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
@@ -4312,6 +4324,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	if session == nil {
 		return nil
 	}
+	session.commandSeesHostFiles = seesHostFiles && command != ""
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
 	if command != "" && sudo {

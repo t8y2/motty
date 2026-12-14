@@ -21,6 +21,7 @@ const maxInputMove = 4096
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 	t.inputSawText = false
+	t.EndMultilineInput()
 	t.dropPromptRows()
 	if !own || t.onAlt || t.pend {
 		return
@@ -61,6 +62,10 @@ func (t *Terminal) notePromptColumn() {
 // be taken for a prompt. A cursor with a pending wrap has no settled position
 // yet, so it records nothing.
 func (t *Terminal) markInputStart(own bool) {
+	start := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
+	if !t.inputStartSet || start != t.inputStart {
+		t.EndMultilineInput()
+	}
 	t.inputStartSet, t.inputSawText = false, false
 	if own {
 		t.notePromptColumn()
@@ -75,7 +80,7 @@ func (t *Terminal) markInputStart(own bool) {
 		t.promptWrote = true
 		t.promptActive = true
 	}
-	t.inputStart = Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
+	t.inputStart = start
 	t.inputStartSet = true
 }
 
@@ -187,13 +192,23 @@ func (t *Terminal) TakeInputSawText() bool {
 	return saw
 }
 
+// BeginMultilineInput lets InputMove cross explicit newlines in the shell's
+// editing buffer after a bracketed multiline paste. Ordinary output and PS2
+// prompts can contain hard line breaks too, so a break by itself is ambiguous.
+func (t *Terminal) BeginMultilineInput() {
+	if t.inputStartSet && t.modes.BracketedPaste && !t.onAlt {
+		t.multilineInputBottom = max(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
+	}
+}
+
+// EndMultilineInput stops treating hard line breaks as part of the current input.
+func (t *Terminal) EndMultilineInput() { t.multilineInputBottom = 0 }
+
 // InputMove is the number of characters the shell's editing cursor has to move
 // to stand on the cell at position: negative to the left, zero when it already
 // is there. ok is false whenever the move cannot be derived from the screen:
-// the shell is not at a prompt it reported, the cell is outside the input, or
-// the input is not one soft-wrapped logical line. A cell past the end of the
-// text counts as the end of the text, so the move never asks the shell for
-// more than it has.
+// the shell is not at a prompt it reported, or the cell is outside the input.
+// A click beyond the text on an input row means the end of that row.
 //
 // Characters are counted, not cells, because that is what cursor keys step
 // over: the second cell of a wide character is skipped.
@@ -210,22 +225,26 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if pointLess(target, start) || pointLess(cursor, start) || start.Line < base || last-base >= count {
 		return 0, false
 	}
+	bottom := t.inputBottom(base, count, cursor)
 	for line := start.Line; line < last; line++ {
-		if !t.bufferLine(int(line - base)).wrapped {
+		if !t.bufferLine(int(line-base)).wrapped && line >= bottom {
 			return 0, false
 		}
 	}
-	// The input ends on the last row of its soft-wrapped run, at the end of what
-	// is written there; a click further right means the end.
-	if target.Line == last {
-		limit := t.bufferLine(int(last - base)).contentWidth()
-		if cursor.Line == last {
-			limit = max(limit, cursor.Column)
+	row := t.bufferLine(int(target.Line - base))
+	if !row.wrapped {
+		var limit int
+		if target.Line <= bottom {
+			limit = t.inputRowEnd(row, target.Line, cursor)
+		} else {
+			limit = row.contentWidth()
+			if cursor.Line == target.Line {
+				limit = max(limit, cursor.Column)
+			}
 		}
 		target.Column = min(target.Column, limit)
 	}
-	if row := t.bufferLine(int(target.Line - base)); target.Column < len(row.cells) &&
-		row.cells[target.Column].Attr&WideTail != 0 && target.Column > 0 {
+	if target.Column < len(row.cells) && row.cells[target.Column].Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
 	if pointLess(target, start) {
@@ -235,26 +254,83 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if pointLess(target, cursor) {
 		sign, from, to = -1, target, cursor
 	}
-	moves = t.charactersBetween(from, to, base)
+	moves = t.charactersBetween(from, to, base, cursor)
 	if moves > maxInputMove {
 		return 0, false
 	}
 	return sign * moves, true
 }
 
-// charactersBetween counts the characters from one buffer point up to, not
-// including, a later one. Cells a row never wrote are empty characters.
-func (t *Terminal) charactersBetween(from, to Point, base uint64) int {
+// inputBottom is the last row of the multiline edit buffer, or zero when the
+// input is a single logical line. The shell's cursor can move back up and
+// delete the last rows (zsh clears them with EL and moves on), so the rows the
+// cursor has reached are only an upper bound: trailing rows below the cursor
+// that hold nothing are not part of the buffer any more.
+func (t *Terminal) inputBottom(base, count uint64, cursor Point) uint64 {
+	bottom := t.multilineInputBottom
+	for bottom > cursor.Line && bottom-base < count && t.bufferLine(int(bottom-base)).contentWidth() == 0 {
+		bottom--
+	}
+	return bottom
+}
+
+// inputRowEnd is one past the last column of the editable text in a hard-broken
+// row of a multiline input. The shell's cursor is always inside its buffer, so
+// it bounds the row from below.
+//
+// Past the first row, the text ends at the row's last written cell: a line
+// editor skips unchanged cells with cursor motion rather than rewriting them,
+// so an empty cell between written ones is an indent or a gap inside the
+// text, not the end of it. Only the row the prompt ends on can carry a right
+// prompt, painted after a gap of cells the shell never wrote.
+func (t *Terminal) inputRowEnd(row *line, number uint64, cursor Point) int {
+	var end int
+	if number == t.inputStart.Line {
+		end = inputFirstRowWidth(row, t.inputStart.Column)
+	} else {
+		end = row.contentWidth()
+	}
+	if number == cursor.Line {
+		end = max(end, cursor.Column)
+	}
+	return end
+}
+
+// inputFirstRowWidth finds the end of the editable text on the row the input
+// starts on. Shells can move across unwritten cells to paint a right prompt,
+// so the first unwritten cell after the input start ends the text.
+func inputFirstRowWidth(row *line, first int) int {
+	end := min(row.used, len(row.cells))
+	for column := first; column < end; column++ {
+		cell := row.cells[column]
+		if cell.R == 0 && cell.Attr&WideTail == 0 && cell.tab == 0 {
+			return column
+		}
+	}
+	return max(first, end)
+}
+
+// charactersBetween counts characters between buffer points. Crossing an
+// explicit newline takes one step, and crossing a screen wrap adds none.
+func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) int {
 	total := 0
 	for line := from.Line; line <= to.Line; line++ {
-		first, stop := 0, t.cols
+		first := 0
 		if line == from.Line {
 			first = from.Column
 		}
-		if line == to.Line {
-			stop = to.Column
+		row := t.bufferLine(int(line - base))
+		stop := to.Column
+		if line != to.Line {
+			if row.wrapped {
+				// A wide character can leave the last column unwritten.
+				stop = row.contentWidth()
+			} else {
+				stop = t.inputRowEnd(row, line, cursor)
+				total++
+			}
 		}
-		cells := t.bufferLine(int(line - base)).cells
+		cells := row.cells
 		for column := first; column < stop; column++ {
 			if column >= len(cells) || cells[column].Attr&WideTail == 0 {
 				total++

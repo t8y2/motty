@@ -194,12 +194,23 @@ func TestAITargetLimitDoesNotHideNewContextFromSteering(t *testing.T) {
 	state.aiSetSelected([]uint32{first})
 	state.aiSetTargetLimit(1)
 	run := &aiRun{target: state.aiTarget(), steerable: true}
+	visualTabs := state.visualWorkspaceTabs()
+	run.target.TabNumber = state.aiSessionTabNumber(run.target, visualTabs)
 	if state.aiCanSteer(run, "check @"+sessionMentionName(&state.sessions[1])) {
 		t.Fatal("the limit hid a new referenced host from the steering check")
 	}
 	run.references = []gate.SessionInfo{state.aiSessionInfo(&state.sessions[1])}
+	run.references[0].TabNumber = state.aiSessionTabNumber(run.references[0], visualTabs)
 	if !state.aiCanSteer(run, "check @"+sessionMentionName(&state.sessions[1])) || !runHasSession(run, sessionHandle(second)) {
 		t.Fatal("an already-bound reference stopped accepting steers")
+	}
+	workspace, _, _ := state.deck.PaneForSession(layoutcore.SessionID(second))
+	if err := state.deck.MoveWorkspace(workspace, 0); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	if state.aiCanSteer(run, "check tab 1") {
+		t.Fatal("a follow-up after tab reordering reused the old number mapping")
 	}
 }
 

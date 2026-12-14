@@ -188,9 +188,10 @@ type terminal struct {
 	railEnabled           [maxBarTools]bool   // disabled actions stay visible but leave the keyboard order
 	railCount             int
 	scrollDrag            base.ScrollState // the bar's gesture, driven by viva's scrollbar drag
-	barOffset             int              // view offset the scrollbar last saw, to notice the view moving
-	barSince              time.Duration    // when the scrollbar was last lit
-	barLit                bool             // the scrollbar is lit or still lingering
+	unwrapped             unwrappedView
+	barOffset             int           // view offset the scrollbar last saw, to notice the view moving
+	barSince              time.Duration // when the scrollbar was last lit
+	barLit                bool          // the scrollbar is lit or still lingering
 
 	// label is the accessible name of the terminal, rebuilt only when the
 	// language or the address it is made from changes.
@@ -338,6 +339,10 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	// idleConsole says this shell's channel is a console whose command line waits
+	// for a line by construction, so the probe needs no prompt proof; see
+	// idleKeepAliveConsole.
+	idleConsole bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -514,7 +519,7 @@ func (t *terminal) presentedViewOffset() int {
 
 func (t *terminal) presentedRow(row int) term.Row {
 	if t.sync != nil {
-		if row < 0 || row >= t.sync.rows {
+		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
 			return term.Row{}
 		}
 		return t.sync.lines[t.sync.visible+row]
@@ -614,6 +619,7 @@ func (state *State) configureTerminal(session *Session) {
 	}
 	session.term.screen.SetPromptToken(session.term.folderToken)
 	session.term.screen.SetDefaultCursor(state.terminalCursorStyle.termCursorStyle())
+	session.term.setUnwrapped(state.terminalWordWrapOff)
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
 	sessionID := session.ID
 	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }
@@ -1217,10 +1223,12 @@ func (t *terminal) sendIdleKeepAlive(p []byte) bool {
 
 // configureIdleKeepAlive freezes the host's probe for this shell. A damaged
 // custom payload is no probe: the shell keeps the setting off until it connects
-// again with a valid one.
-func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
-	t.idleInterval, t.idlePayload = 0, nil
-	if local || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
+// again with a valid one. Whether the probe needs a prompt proof is frozen with
+// it: the session's channel is the same for the life of the shell.
+func (t *terminal) configureIdleKeepAlive(session *Session) {
+	t.idleInterval, t.idlePayload, t.idleConsole = 0, nil, false
+	host := session.host
+	if session.isLocal() || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
 		return
 	}
 	payload, err := host.idleInputBytes()
@@ -1228,6 +1236,7 @@ func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
 		return
 	}
 	t.idleInterval, t.idlePayload = host.IdleKeepAlive, payload
+	t.idleConsole = idleKeepAliveConsole(session)
 }
 
 // adoptIdleClock restarts this shell's idle measurement in a new window's clock
@@ -1325,11 +1334,14 @@ func (t *terminal) noteShellInput(p []byte) {
 			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
 				inPaste = false
 				i += len(pasteEnd) - 1
+			} else if p[i] == '\r' || p[i] == '\n' {
+				t.screen.BeginMultilineInput()
 			}
 			continue
 		}
 		switch b := p[i]; b {
 		case '\r', '\n':
+			t.screen.EndMultilineInput()
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
@@ -1341,6 +1353,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
 			t.promptReturned = false
 		case 3:
+			t.screen.EndMultilineInput()
 			t.promptDirty, t.submittedLines = false, 0
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
@@ -1609,7 +1622,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.shellWaiting = false
 	t.shellOpened = state.now()
 	t.idleLastInput = t.shellOpened
-	t.configureIdleKeepAlive(session.host, session.isLocal())
+	t.configureIdleKeepAlive(session)
 	state.armIdleKeepAlive(session, state.idleKeepAliveWait(session, t.idleLastInput), t.idleLastInput)
 	t.noShellTold = false
 	// A connection that drops takes the running program's teardown with it, so
@@ -2139,6 +2152,14 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.HostID == localHostID || (session.hasServer() && session.host.System.IsLinux()) {
 		chrome.bottomRows = state.terminalBottomRows
 	}
+	// The margin is for the prompt, which only the main screen has. The
+	// alternate screen keeps no rows below the grid, so a full-screen program
+	// owns the whole height the pane affords instead of drawing above a blank
+	// strip; entering or leaving it refits the grid and tells the remote the new
+	// size, as the line-number gutter does for its columns.
+	if chrome.bottomRows > 0 && session.term != nil && session.term.screen != nil && session.term.screen.Modes().AltScreen {
+		chrome.bottomRows = 0
+	}
 	// Every pane in a split keeps the same top chrome whether it owns focus or
 	// not. The active pane leaves that strip blank, but reserving it here keeps
 	// switching panes from resizing either PTY or clearing a selection. The
@@ -2499,6 +2520,7 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	if caretX, ok := t.prediction.caretX(state.now()); ok {
 		cursor.X = caretX
 	}
+	geometry = t.caretGeometry(geometry, cursor.Y, state.cellWidth, state.cellHeight)
 	cells := 1
 	if t.preedit.Composing {
 		cells += displayCells(t.preedit.Value)
@@ -2698,7 +2720,7 @@ func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
 	if key == gfx.KeyPageDown {
 		delta = -delta
 	}
-	t.screen.Scroll(delta)
+	t.scrollLines(delta)
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
@@ -3321,7 +3343,21 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 			return gfx.EventResult{Handled: true}
 		}
 	}
-	_, rows := t.screen.Size()
+	cols, rows := t.screen.Size()
+	if t.unwrapActive() && t.unwrapped.limit > 0 && state.cellWidth > 0 {
+		dx := event.StepXIn(state.cellWidth, float32(cols)*state.cellWidth)
+		if dx == 0 && event.Modifiers&gfx.ModifierShift != 0 {
+			dx = event.StepYIn(state.cellWidth, float32(cols)*state.cellWidth)
+		}
+		if dx != 0 {
+			v := &t.unwrapped
+			v.wheel += dx / state.cellWidth
+			step := int(v.wheel)
+			v.wheel -= float32(step)
+			v.offset = min(v.limit, max(0, v.offset+step))
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	t.wheelY += event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
 	lines := int(t.wheelY)
 	if lines == 0 {
@@ -3339,7 +3375,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if t.screen.Scroll(-lines) {
+	if t.scrollLines(-lines) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{Handled: true}

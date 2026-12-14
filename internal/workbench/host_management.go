@@ -125,8 +125,12 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitExportHosts:
 		state.exportHostCatalog()
+	case hitExportHostsExcel:
+		state.exportHostCatalogExcel()
 	case hitImportHostCatalog:
 		state.importHostCatalog()
+	case hitImportHostCatalogExcel:
+		state.importHostCatalogExcel()
 	default:
 		return false
 	}

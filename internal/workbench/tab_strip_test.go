@@ -120,6 +120,32 @@ func TestTabShowsFullTitleAsHoverHintWhenLabelIsElided(t *testing.T) {
 	}
 }
 
+// A tab whose session is a host connection shows what the tab cannot fit on
+// hover: the dialed connection, then the host's tags and notes. Privacy Mode
+// hides that whole block rather than leaking a value the host list masks.
+func TestTabHoverShowsConnectionTagsAndNotes(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	t.Cleanup(state.Close)
+	openHost(state)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("the opened host has no session")
+	}
+	session.host.Tags = "prod, api"
+	session.host.Notes = "Owner: ops\nPrimary"
+	session.host.finish()
+	id := state.deck.ActiveWorkspace()
+	want := sessionHandle(session.ID) + ":" + session.Title + "\n" + session.Address +
+		"\n" + state.messages.FieldTags + ": " + session.host.Tags + "\n" + session.host.Notes
+	if hit := tabHit(t, state, id); hit.Hint != want {
+		t.Fatalf("tab hint = %q, want %q", hit.Hint, want)
+	}
+	state.hostPrivacy.enabled = true
+	if want := sessionHandle(session.ID) + ":" + session.Title; tabHit(t, state, id).Hint != want {
+		t.Fatalf("privacy tab hint = %q, want %q", tabHit(t, state, id).Hint, want)
+	}
+}
+
 func TestActivatingATabScrollsItIntoView(t *testing.T) {
 	state, _ := manyTabs(t, 30)
 	state.Scroll(gfx.ScrollEvent{X: state.tabStrip.area.X, Y: 10, DeltaX: -100000})

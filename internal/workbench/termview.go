@@ -17,6 +17,18 @@ const (
 	termPadBottom = float32(8)
 )
 
+// minBackgroundInkContrast is the least contrast a program's background fill
+// may have with the text drawn on it before the terminal switches that text to
+// the other ground color. A program that paints a background but leaves the
+// foreground at the terminal default — Vim's visual selection when its
+// colorscheme sets only a background, or a pager's band — expects the default
+// ink to read on that fill. When the fill is close to the default ink (a light
+// "white" band on a dark scheme whose color7 equals its foreground), the text
+// disappears; using the opposite ground restores it. Only cells whose foreground
+// the program left at the default are touched, so an explicit ink is never
+// overridden.
+const minBackgroundInkContrast = 3.0
+
 // bgSpan is a stretch of cells painted with a background color.
 type bgSpan struct {
 	from, to int // cell columns, to exclusive
@@ -280,6 +292,7 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 		bg := pal.termColor(cell.BG, pal.terminal)
 		if !pal.hideApplicationBackground || !shouldHideApplicationBG(bg, style.fg, pal) {
 			style.bg, style.hasBG = bg, true
+			style.fg = readableInkOnBackground(cell, style.fg, bg, pal)
 		}
 	}
 	if cell.Attr&term.Dim != 0 {
@@ -295,6 +308,27 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 	style.underline = cell.Attr&term.Underline != 0
 	style.strike = cell.Attr&term.Strike != 0
 	return style
+}
+
+// readableInkOnBackground keeps a program's background fill from swallowing
+// text the program left in the terminal's default ink. It applies only when the
+// cell's foreground is the default color (an explicit ink is the program's own
+// choice and is never changed) and only when that default ink is too close to
+// the fill to read. The alternative is the terminal's other ground color — the
+// background color used as ink, as reverse video does — which reads on a light
+// fill in a dark scheme and on a dark fill in a light one.
+func readableInkOnBackground(cell term.Cell, ink, bg gfx.Color, pal *palette) gfx.Color {
+	if cell.FG.Kind() != term.DefaultColor {
+		return ink
+	}
+	contrast := contrastRatio(rgb8(ink), rgb8(bg))
+	if contrast >= minBackgroundInkContrast {
+		return ink
+	}
+	if contrastRatio(rgb8(pal.terminal), rgb8(bg)) > contrast {
+		return pal.terminal
+	}
+	return ink
 }
 
 // shouldHideApplicationBG reports whether an explicit cell background is a

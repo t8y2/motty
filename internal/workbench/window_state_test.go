@@ -18,7 +18,7 @@ func windowStateOptions(dir string) Options {
 // TestWindowFrameSurvivesRestart proves that where the first window was is
 // written before the state closes and read back when the next window opens.
 func TestWindowFrameSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := windowStateOptions(dir)
 	frame := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
 
@@ -39,7 +39,7 @@ func TestWindowFrameSurvivesRestart(t *testing.T) {
 // never becomes the frame the next launch restores. Windows can deliver the
 // move before it tells the application the window is minimized.
 func TestMinimizedWindowFrameDoesNotReplaceTheLastUsableFrame(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := windowStateOptions(dir)
 	frame := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
 	minimized := gfx.Rect{X: -32000, Y: -32000, Width: 160, Height: 28}
@@ -72,7 +72,7 @@ func TestRestoredUnusableFrameIsIgnored(t *testing.T) {
 // persists alongside its floating frame, and unmaximizing clears it without
 // losing the floating frame.
 func TestWindowMaximizedSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := windowStateOptions(dir)
 	frame := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
 

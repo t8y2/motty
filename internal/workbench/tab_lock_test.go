@@ -157,7 +157,7 @@ func TestLockedTabHoverIncludesIdentityAndLock(t *testing.T) {
 	if !ok {
 		t.Fatal("the opened host has no session")
 	}
-	want := sessionHandle(session.ID) + ":" + session.Title
+	want := sessionHandle(session.ID) + ":" + session.Title + "\n" + session.Address
 	hit := func() gfx.Hit {
 		t.Helper()
 		canvas := &gfx.Canvas{}

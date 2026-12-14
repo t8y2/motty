@@ -449,7 +449,7 @@ var sampleHosts = []savedHost{
 func newWorld(t testing.TB) (*world, Options) {
 	t.Helper()
 	known := &world{}
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		StatePath:      filepath.Join(dir, "state.json"),
@@ -1261,6 +1261,9 @@ func TestWakeAndConnectingPaintDoNotAllocateWhenNothingChanged(t *testing.T) {
 	state := newTestState(t, options)
 	connect(t, state, world)
 	state.Wake()
+	// The catalog decode and session log writes the new session starts would be
+	// charged to the paints measured below: let them finish first.
+	settleSessionBackground(t, state)
 	var canvas gfx.Canvas
 	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)

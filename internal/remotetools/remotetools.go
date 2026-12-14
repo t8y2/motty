@@ -25,8 +25,9 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoContainerRuntime means the server has neither Docker nor Podman.
-	ErrNoContainerRuntime = errors.New("remotetools: neither docker nor podman is installed")
+	// ErrNoContainerRuntime means the server has neither Docker, Podman nor
+	// nerdctl (containerd).
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman nor nerdctl is installed")
 	// ErrContainerPermission means the engine is installed but its socket
 	// refuses the login user, which a privileged run can get past.
 	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
@@ -274,6 +275,7 @@ type Container struct {
 	State          string // running, exited, paused, ...
 	Status         string // the human line: "Up 2 hours"
 	Ports          string // published ports summary from docker ps
+	Networks       string // the networks docker ps lists, "host" for the host network
 	ComposeProject string // com.docker.compose.project label when present
 	ComposeService string // com.docker.compose.service label when present
 }
@@ -284,13 +286,27 @@ func (container Container) Running() bool { return container.State == "running" 
 // Paused reports whether the container is paused.
 func (container Container) Paused() bool { return container.State == "paused" }
 
-const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
+const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{.Networks}}|{{json .Labels}}' 2>&1"
+const portsContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
 const basicContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}' 2>&1"
 const legacyContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}' 2>&1"
 
+// nerdctlContainerCommand reads the container list from nerdctl, which reaches
+// containerd. Its listing has no State or Networks template fields, but knows
+// the status, published ports, Compose labels and the network label nerdctl
+// stores on the container.
+const nerdctlContainerCommand = `docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "nerdctl/networks"}}' 2>&1`
+
 // Containers lists every container, running ones first.
 func Containers(ctx context.Context, runner Runner) ([]Container, error) {
+	if runtime, known := runnerRuntime(runner); known && runtime == RuntimeContainerd {
+		return nerdctlContainers(ctx, runner)
+	}
 	output, err := runner.RunCommand(ctx, containerCommand, maxOutput)
+	withNetworks := err == nil
+	if err != nil && missingTemplateField(output, "Networks") {
+		output, err = runner.RunCommand(ctx, portsContainerCommand, maxOutput)
+	}
 	if err != nil && (missingTemplateField(output, "Ports") || missingTemplateField(output, "Labels") || strings.Contains(string(output), `function "json" not defined`)) {
 		output, err = runner.RunCommand(ctx, basicContainerCommand, maxOutput)
 	}
@@ -311,7 +327,87 @@ func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 		line, _, _ := strings.Cut(text, "\n")
 		return nil, &Failure{Message: line, Err: err}
 	}
-	return ParseContainers(output)
+	return parseContainers(output, withNetworks)
+}
+
+// nerdctlContainers reads nerdctl's listing. Its engine is containerd, whose
+// CLI reports a container's status line instead of the separate State field
+// Docker has, so the state is derived from the status. A version without the
+// Label method still lists the four fields every nerdctl prints.
+func nerdctlContainers(ctx context.Context, runner Runner) ([]Container, error) {
+	output, err := runner.RunCommand(ctx, nerdctlContainerCommand, maxOutput)
+	if err != nil && templateFieldError(output) {
+		output, err = runner.RunCommand(ctx, legacyContainerCommand, maxOutput)
+		if err == nil {
+			return parseLegacyContainers(output)
+		}
+	}
+	if err != nil {
+		text := strings.TrimSpace(string(output))
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
+		}
+		if text == "" {
+			return nil, err
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return nil, &Failure{Message: line, Err: err}
+	}
+	return parseNerdctlContainers(output)
+}
+
+// parseNerdctlContainers reads the eight columns nerdctlContainerCommand
+// prints. Docker's "{{.Networks}}" is a comma-separated list; nerdctl keeps the
+// same names as a JSON array in its own label.
+func parseNerdctlContainers(output []byte) ([]Container, error) {
+	var list []Container
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 8)
+		if len(parts) != 8 || !validName(parts[0]) {
+			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		c := Container{
+			ID:             parts[0],
+			Name:           parts[1],
+			Image:          parts[2],
+			State:          stateFromStatus(parts[3]),
+			Status:         parts[3],
+			Ports:          strings.TrimSpace(parts[4]),
+			ComposeProject: strings.TrimSpace(parts[5]),
+			ComposeService: strings.TrimSpace(parts[6]),
+			Networks:       nerdctlNetworkNames(parts[7]),
+		}
+		list = append(list, c)
+		if len(list) == maxItems {
+			break
+		}
+	}
+	sort.SliceStable(list, func(a, b int) bool { return list[a].Running() && !list[b].Running() })
+	return list, nil
+}
+
+// nerdctlNetworkNames reads the JSON string array nerdctl stores in the
+// nerdctl/networks label as docker ps' comma-separated network names.
+func nerdctlNetworkNames(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return ""
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(label), &names); err != nil {
+		return ""
+	}
+	clean := names[:0]
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			clean = append(clean, name)
+		}
+	}
+	return strings.Join(clean, ", ")
 }
 
 func stateFromStatus(status string) string {
@@ -361,6 +457,18 @@ func parseLegacyContainers(output []byte) ([]Container, error) {
 // extended seven-column format (with ports and JSON or raw labels) and the
 // five-column format used by older engines and existing fixtures.
 func ParseContainers(output []byte) ([]Container, error) {
+	return parseContainers(output, false)
+}
+
+// parseContainers reads the listing; withNetworks says the output is the
+// eight-column format, whose networks sit between the ports and the labels.
+// The command that ran decides it, not the line: labels may hold a '|'. A
+// line of seven columns still reads as the format without networks.
+func parseContainers(output []byte, withNetworks bool) ([]Container, error) {
+	columns := 7
+	if withNetworks {
+		columns = 8
+	}
 	var list []Container
 	lastExtended := false
 	for _, line := range strings.Split(string(output), "\n") {
@@ -368,8 +476,8 @@ func ParseContainers(output []byte) ([]Container, error) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "|", 7)
-		if len(parts) != 7 && len(parts) != 5 {
+		parts := strings.SplitN(line, "|", columns)
+		if len(parts) != columns && len(parts) != 7 && len(parts) != 5 {
 			// Guard against engines/fixtures that emit raw multiline label
 			// values (such as OCI image descriptions with embedded newlines).
 			if lastExtended && len(list) > 0 {
@@ -400,9 +508,12 @@ func ParseContainers(output []byte) ([]Container, error) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
 		c := Container{ID: parts[0], Name: parts[1], Image: parts[2], State: parts[3], Status: parts[4]}
-		if len(parts) == 7 {
+		if len(parts) >= 7 {
 			c.Ports = strings.TrimSpace(parts[5])
-			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[6])
+			if len(parts) == 8 {
+				c.Networks = strings.TrimSpace(parts[6])
+			}
+			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[len(parts)-1])
 			lastExtended = true
 		} else {
 			lastExtended = false

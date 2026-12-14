@@ -1040,6 +1040,8 @@ type ToolsMessages struct {
 	MenuSaveOutput                  string
 	MenuGutterNumbers               string
 	MenuGutterTime                  string
+	MenuWordWrap                    string
+	WordWrapDescription             string
 	MenuEncoding                    string
 	EncodingTipFmt                  string
 	StatusEncodingFmt               string
@@ -1172,6 +1174,11 @@ type ToolsMessages struct {
 	RemoteColState                    string
 	RemoteColStatus                   string
 	RemoteColID                       string
+	RemoteContainerPortsTitle         string
+	RemoteContainerNoPorts            string
+	RemoteContainerHostNetwork        string
+	RemoteContainerHostNetworkTip     string
+	RemoteContainerNetworksFmt        string
 	RemoteColContainerMemory          string
 	RemoteColNetwork                  string
 	RemoteColHealth                   string

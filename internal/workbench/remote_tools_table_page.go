@@ -389,6 +389,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		// cannot show (an overscan row above the view), so a draw cannot tell
 		// which row it is by the order the draws come in.
 		ui.Slot().Height(height).Grow(1).Shrink(1).Draw(state.remoteRowCellsDraw(row.Index))
+		state.declareRemotePortsTip(record, height)
 		if state.remoteWindow != nil {
 			state.declareRemoteRowQuickActions(record, height, view.paintTab, state.remoteWindow.actRow)
 		}
@@ -583,4 +584,25 @@ func (view *remoteToolsView) selectedRowIndex() int {
 		}
 	}
 	return -1
+}
+
+// declareRemotePortsTip lays a tip over a container row's ports cell: the cell
+// has room for a pill or two, and the tip lists every published port. It
+// declares no control, so the row keeps its hover, presses and menu.
+func (state *State) declareRemotePortsTip(record *remoteRow, height float32) {
+	view := &state.remote
+	if view.paintTab != remoteContainers || record.kind == remoteRowGroupHeader ||
+		record.containerID == "" || view.tableCount <= remoteContainerPortsColumn {
+		return
+	}
+	left := remoteTableCheckWidth
+	for col := range remoteContainerPortsColumn {
+		left += view.tableColumns[col].Width
+	}
+	width := view.tableColumns[remoteContainerPortsColumn].Width
+	if width <= 0 {
+		return
+	}
+	ui.Slot().Absolute().Left(left).Top(0).Width(width).Height(height).
+		OverflowTooltip(state.remoteContainerPortsTip(record)).EllipsisTooltip(true)
 }

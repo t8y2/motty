@@ -427,6 +427,8 @@ type terminalSelectionMatchKey struct {
 }
 
 type terminalSelectionKey struct {
+	unwrapped             bool
+	offset                int
 	text                  terminalSelectionTextKey
 	viewOffset            int
 	geometry              terminalGeometry
@@ -443,6 +445,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		return nil
 	}
 	key := terminalSelectionKey{
+		unwrapped: t.unwrapActive(), offset: t.unwrapped.offset,
 		text: terminalSelectionTextKey{
 			anchor: t.selection.anchor, focus: t.selection.focus, block: t.selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
@@ -458,8 +461,15 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		selection.Text = t.selection.text(t.screen)
 	}
 	cols, rows := t.screen.Size()
-	for row := range rows {
-		if bounds := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); bounds.Width > 0 {
+	if t.unwrapActive() {
+		t.layoutUnwrapped(cols, rows, t.screen.Cursor())
+		rows = len(t.unwrapped.fragments)
+		geometry.area.X, geometry.area.Width = geometry.left, float32(cols)*cellWidth
+	}
+	for i := range rows {
+		f := t.fragment(i)
+		g := t.fragmentGeometry(geometry, f, cellWidth, cellHeight)
+		if bounds := t.selectedRowBounds(g, f.source, cols, cellWidth, cellHeight); bounds.Width > 0 {
 			selection.Bounds = append(selection.Bounds, bounds)
 		}
 	}
@@ -537,19 +547,23 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
-	// "Right-click to paste" is a terminal action, so its press is taken before
-	// mouse reporting. A program that tracks the mouse (vim, tmux) would
-	// otherwise receive the right button and the setting would do nothing there,
-	// though it pastes in a program that leaves the mouse to the terminal. Shift
-	// still hands the press back, so the menu is one modifier away either way.
+	// The mouse belongs to a program that asked for it. A program that tracks
+	// the mouse (herdr, vim, tmux) receives the press first, the right button
+	// included, so its own right-click menu still opens: the terminal's
+	// "Right-click to paste" is a convenience only for a program that leaves
+	// the mouse to the terminal, handled below. Shift keeps the terminal's own
+	// menu one press away in both cases.
+	if result, handled := state.terminalMousePointer(session, event, position); handled {
+		result.Repaint = terminal.links.clear() || result.Repaint
+		return result
+	}
+	// The program left the mouse to the terminal, so this right-click is the
+	// terminal's own action: paste (copying a selection first, following
+	// copy-on-select) when the user chose that.
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
 		state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
 		terminal.links.clear()
 		return state.pasteFromRightClick(session)
-	}
-	if result, handled := state.terminalMousePointer(session, event, position); handled {
-		result.Repaint = terminal.links.clear() || result.Repaint
-		return result
 	}
 	previous := *selection
 	defer func() {
@@ -580,9 +594,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
-			// The paste/copy action already ran before mouse reporting; what
-			// reaches here is a Shift+right-click, or the setting turned off with
-			// a program that leaves the mouse to the terminal: both open the menu.
+			// What reaches here is a Shift+right-click, or the setting off with a
+			// program that leaves the mouse to the terminal: the menu is the
+			// terminal's own.
 			state.openTerminalMenu(session)
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
@@ -713,6 +727,9 @@ func (state *State) armSelectionScroll(session *Session, event gfx.PointerEvent,
 	geometry := state.terminalWindowLayout(session.ID)
 	_, rows := session.term.screen.Size()
 	bottom := geometry.top + float32(rows)*state.cellHeight
+	if session.term.unwrapActive() && state.cellWidth > 0 {
+		column = min(geometry.cols-1, max(0, int((event.X-geometry.left)/state.cellWidth)))
+	}
 	edge := selectionEdge{column: column, last: selection.edge.last, stepped: selection.edge.stepped}
 	var distance float32
 	switch {
@@ -753,7 +770,7 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		steps = min(int(elapsed/selectionScrollInterval), selectionScrollMaxSteps)
 		next = edge.last + time.Duration(steps)*selectionScrollInterval
 	}
-	if !terminal.screen.Scroll(edge.direction * edge.lines * steps) {
+	if !terminal.scrollLines(edge.direction * edge.lines * steps) {
 		selection.edge = selectionEdge{}
 		return
 	}
@@ -763,7 +780,13 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		row = rows - 1
 	}
 	selection.edge.last, selection.edge.stepped = next, true
-	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column})) {
+	position := term.Position{Row: row, Column: edge.column}
+	if terminal.unwrapActive() && terminal.sync == nil {
+		cols, rows := terminal.screen.Size()
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		position = terminal.unwrapped.position(edge.column, row)
+	}
+	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(position)) {
 		state.publishTerminalPrimary(terminal)
 	}
 }
@@ -906,6 +929,10 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 	}
 	if state.cellHeight > 0 {
 		row = int(math.Floor(float64((y - geometry.top) / state.cellHeight)))
+	}
+	if terminal.unwrapActive() && terminal.sync == nil {
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		return terminal.unwrapped.position(min(cols-1, max(0, column)), min(rows-1, max(0, row)))
 	}
 	return term.Position{
 		Row:    min(max(row, 0), min(geometry.rows, rows)-1),
