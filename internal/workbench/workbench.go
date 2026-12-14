@@ -1593,6 +1593,7 @@ func New(options Options) *State {
 		terminalClipboard:     defaultTerminalClipboard,
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
+		closeOnEnd:            closeOnEndClean,
 		globalToggleShortcut:  defaultGlobalToggleShortcut(),
 		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
