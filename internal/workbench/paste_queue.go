@@ -28,20 +28,22 @@ type terminalPasteQueue struct {
 	next       int
 	due        time.Duration
 	gap        time.Duration
+
+	currentPaneOnly bool
 }
 
 // startPasteQueue writes the first line and queues the rest, and reports
 // whether the first write was accepted. Every line but the last is submitted
 // with Enter; the last is too when submitLast is set.
-func (state *State) startPasteQueue(session *Session, lines []string, submitLast bool, gap time.Duration) bool {
+func (state *State) startPasteQueue(session *Session, lines []string, submitLast bool, gap time.Duration, currentPaneOnly bool) bool {
 	if session == nil || session.term == nil || len(lines) == 0 {
 		return false
 	}
 	t := session.term
 	state.cancelPasteQueue(t)
-	queue := terminalPasteQueue{active: true, token: t.folderToken, lines: lines, submitLast: submitLast, gap: gap}
+	queue := terminalPasteQueue{active: true, token: t.folderToken, lines: lines, submitLast: submitLast, gap: gap, currentPaneOnly: currentPaneOnly}
 	t.pasteQueue.writing = true
-	accepted := state.typed(session, queue.input(0))
+	accepted := state.typedWithBroadcast(session, queue.input(0), !queue.currentPaneOnly)
 	t.pasteQueue.writing = false
 	if !accepted {
 		state.status = state.messages.PasteReview.Stopped
@@ -78,7 +80,7 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 		return
 	}
 	t.pasteQueue.writing = true
-	accepted := state.typed(session, t.pasteQueue.input(t.pasteQueue.next))
+	accepted := state.typedWithBroadcast(session, t.pasteQueue.input(t.pasteQueue.next), !t.pasteQueue.currentPaneOnly)
 	t.pasteQueue.writing = false
 	if !accepted {
 		state.cancelPasteQueue(t)
