@@ -534,12 +534,72 @@ func TestAMuxListWhoseLoginNeverComesIsReadAfterTheWait(t *testing.T) {
 	state.muxData(source).stale = true
 	state.syncMux()
 	waitUntil(t, state, "the list's error", func() bool { return state.muxData(source).err != "" })
+	// Asked again, the list reads at once: the wait is over for this
+	// connection.
+	state.muxData(source).err = ""
+	state.refreshMux(source)
+	if !state.muxData(source).loading {
+		t.Fatal("a list whose login wait is over waited again")
+	}
+	waitUntil(t, state, "the list's error again", func() bool { return state.muxData(source).err != "" })
 	time.Sleep(3 * muxLoginWait)
 	original.mu.Lock()
 	n := waits
 	original.mu.Unlock()
 	if n != 1 {
 		t.Fatalf("the login was waited on %d times, want once", n)
+	}
+}
+
+// A wait that ends after the panel was closed lists nothing, even when the
+// terminal was dialed again in place and its new shell is accepted.
+func TestAMuxLoginWaitEndingAfterThePanelClosedListsNothing(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		select {
+		case <-login:
+			return nil
+		default:
+		}
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
+		t.Fatal("the list is not waiting for the login")
+	}
+	ran := make(chan struct{}, 4)
+	redialed := &fakeConn{runCommand: func(context.Context, string, int) ([]byte, error) {
+		ran <- struct{}{}
+		return muxAnswer(listing), nil
+	}}
+	original.mu.Lock()
+	redialed.status = original.status
+	original.mu.Unlock()
+	source.conn = redialed
+	state.mux.open = false
+	close(login)
+	for range 50 {
+		time.Sleep(2 * time.Millisecond)
+		state.Wake()
+	}
+	select {
+	case <-ran:
+		t.Fatal("a list ran with the panel closed")
+	default:
+	}
+	if !state.muxData(source).stale {
+		t.Fatal("the list was not marked stale for when the panel opens")
 	}
 }
 

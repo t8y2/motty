@@ -68,6 +68,9 @@ type muxPanel struct {
 	// loggingIn holds the terminals whose list waits for the host to accept
 	// the shell, with the connection it waits on (awaitMuxLogin).
 	loggingIn map[uint32]muxCommandGate
+	// waitedLogin holds the terminals whose wait is over, with its connection:
+	// their list is read from then on without waiting again.
+	waitedLogin map[uint32]muxCommandGate
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -303,6 +306,9 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 	if waiting, ok := state.mux.loggingIn[session.ID]; ok && waiting == gate {
 		return true
 	}
+	if state.mux.waitedLogin[session.ID] == gate {
+		return false
+	}
 	// A context that is done already asks without waiting: a shell accepted
 	// already, or a connection that is gone, answers something else, and the
 	// list reads, or fails, at once.
@@ -328,17 +334,25 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 			}
 			delete(state.mux.loggingIn, sessionID)
 			current, ok := state.sessionByIDPointer(sessionID)
-			if !ok || !muxOffered(current) {
+			if !ok {
+				delete(state.mux.waitedLogin, sessionID)
 				return
 			}
-			if now, _ := muxRunner(current).(muxCommandGate); now != gate {
-				// Dialed again since: the new connection's login is its own.
-				state.refreshMux(current)
+			if state.mux.waitedLogin == nil {
+				state.mux.waitedLogin = map[uint32]muxCommandGate{}
+			}
+			state.mux.waitedLogin[sessionID] = gate
+			if !muxOffered(current) {
 				return
 			}
 			data := state.muxData(current)
 			if !state.mux.open || state.muxSession() != current || data.loading {
 				data.stale = true
+				return
+			}
+			if now, _ := muxRunner(current).(muxCommandGate); now != gate {
+				// Dialed again since: the new connection's login is its own.
+				state.refreshMux(current)
 				return
 			}
 			data.stale = false
