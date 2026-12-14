@@ -68,6 +68,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"desktop_fullscreen_bar_y":         true,
 
 		"tab_double_click":        true,
+		"tab_hover_delay_ms":      true,
 		"tab_numbers":             true,
 		"vertical_tabs_grouping":  true,
 		"vertical_tabs_width":     true,
