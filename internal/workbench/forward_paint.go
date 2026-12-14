@@ -1,8 +1,7 @@
 package workbench
 
 import (
-	"strings"
-
+	"motty/internal/i18n"
 	"motty/internal/portforward"
 
 	"github.com/vivaui/viva/components"
@@ -177,12 +176,11 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		element = element.Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
 	}
 	element.Children(func() {
-		for column := range 5 {
+		for column, label := range forward.cells {
 			width := state.forwardColumns[column].Width
 			if width <= 0 {
 				continue
 			}
-			label := forward.cells[column]
 			if column == 2 {
 				if target := forward.listenerURL(); target != "" {
 					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
@@ -192,6 +190,15 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				}
 			}
 			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
+		}
+		if width := state.forwardColumns[4].Width; width > 0 {
+			label, color := forward.status.badge(messages, state.pal)
+			ui.Row().Width(width).Shrink(0).PadX(pad).Items(ui.Center).Children(func() {
+				ui.Badge(label).MaxWidthPercent(100).Height(22).PadX(7).PadY(0).Radius(11).
+					Background(withAlpha(color, 0.14)).Children(func() {
+					ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().EllipsisTooltip(true)
+				})
+			})
 		}
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
@@ -210,37 +217,22 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
 }
 
-// paintForwardStatus keeps the state prominent while leaving connection counts
-// beside the badge. If the cell is too narrow, hovering shows the full status.
-func (state *State) paintForwardStatus(canvas *gfx.Canvas, cell gfx.Rect, forward *forwardRecord) {
-	rp, messages := state.remoteColors(), state.messages
-	status := forward.cells[4]
-	fg, fill := rp.muted, rp.card
+func (status forwardStatus) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
 	switch status {
-	case messages.ForwardHostUnavailable, messages.ForwardStoppedError, messages.ForwardRunningError:
-		fg, fill = rp.red, rp.redSoft
-	case messages.ForwardWaiting, messages.ForwardStarting:
-		fg, fill = rp.amber, rp.amberSoft
+	case forwardHostUnavailable:
+		return messages.ForwardHostUnavailable, pal.danger
+	case forwardStoppedError:
+		return messages.ForwardStoppedError, pal.danger
+	case forwardRunningError:
+		return messages.ForwardRunningError, pal.danger
+	case forwardWaiting:
+		return messages.ForwardWaiting, pal.warning
+	case forwardStarting:
+		return messages.ForwardStarting, pal.warning
+	case forwardRunning:
+		return messages.ForwardRunning, pal.success
 	default:
-		if forward.runner != nil {
-			fg, fill = rp.green, rp.greenSoft
-		}
-	}
-	label, detail, _ := strings.Cut(status, " · ")
-	const height = float32(22)
-	pad := state.Theme().Metrics.GapItem
-	width := paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-height)/2, height, label,
-		gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
-		fill, gfx.Color{}, fg, true, max(cell.Width-2*pad, 0))
-	if detail != "" {
-		x := cell.X + pad + width + 6
-		available := max(cell.X+cell.Width-pad-x, 0)
-		style := gfx.TextStyle{Size: metrics.FontSizeS, Color: rp.muted}
-		shown := canvas.FitLine(detail, style.Size, style.Weight, available)
-		canvas.Label(shown, gfx.Rect{X: x, Y: cell.Y, Width: available, Height: cell.Height}, style)
-		if shown != detail {
-			canvas.HoverHint(0, cell, status)
-		}
+		return messages.ForwardStopped, pal.muted
 	}
 }
 
