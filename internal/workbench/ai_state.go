@@ -406,11 +406,11 @@ func (state *State) reloadAISettings() {
 			settings.maxTextBytes <<= 20
 		}
 	})
-	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
+	read(aiHistorySetting, func(v string) { settings.keepHistory = v != "off" })
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
-	read("ai.mcp.fixed_port", func(v string) {
+	read(aiMCPFixedPortSetting, func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
 			settings.mcpPort = port
 		}

@@ -11,8 +11,6 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
-	"motty/internal/ai/gate"
-	"motty/internal/ai/risk"
 	"motty/internal/i18n"
 )
 
@@ -372,6 +370,7 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 	newConfiguredState := func(t *testing.T) *State {
 		t.Helper()
 		opts := freshOptions(t)
+		opts.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
 		opts.SetTrayIcon = func(bool) {}
 		opts.StatusArea = func() bool { return true }
 		opts.NewWindow = func() error { return nil }
@@ -690,6 +689,34 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 
 	// Decomposed & external preference stores: Toolbars, ApplicationTheme,
 	// Cloud Sync auto-sync, Shortcuts, and AI/MCP preferences.
+	aiCases := []struct{ item, key, value string }{
+		{"ai:auto_up_to", "ai.auto_up_to", "medium"},
+		{"ai:send_key", "ai.send_key", "ctrl-enter"},
+		{"ai:keep_history", "ai.history", "off"},
+		{"ai:max_steps", "ai.max_steps", "45"},
+		{"ai:max_targets", "ai.max_targets", "5"},
+		{"ai:context_lines", "ai.context_lines", "120"},
+		{"ai:attachment_text_mib", "ai.attachment_text_mib", "8"},
+		{"ai:redact", "ai.redact", "off"},
+		{"ai:mcp_enabled", "ai.mcp.enabled", "on"},
+		{"ai:mcp_port", "ai.mcp.fixed_port", "18999"},
+		{"ai:mcp_mode", "ai.mcp.mode", "ask"},
+		{"ai:agent_mode", "ai.mcp.stdio.mode", "ask"},
+	}
+	for _, setting := range aiCases {
+		t.Run(setting.key, func(t *testing.T) {
+			state := newConfiguredState(t)
+			if !state.aiPut(setting.key, setting.value) {
+				t.Fatal(state.ai.cfg.notice)
+			}
+			verifyDetectLocateAndReset(t, state, setting.item, nil)
+			state.reloadAISettings()
+			if got := state.ai.settings; got != defaultAISettings() {
+				t.Fatalf("AI settings after reloading %s: %+v", setting.key, got)
+			}
+		})
+	}
+
 	t.Run("decomposed_and_external_preferences", func(t *testing.T) {
 		state := newConfiguredState(t)
 
@@ -722,29 +749,6 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 
 		state.shortcuts.bind(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: gfx.KeyF9})
 		verifyDetectLocateAndReset(t, state, "shortcut:"+strconv.Itoa(int(shortcutNewTab)), nil)
-
-		// AI Assistant & MCP preferences
-		aiCases := []struct {
-			key   string
-			apply func(s *State)
-		}{
-			{"ai:auto_up_to", func(s *State) { s.ai.settings.autoUpTo = risk.Medium }},
-			{"ai:send_key", func(s *State) { s.ai.settings.sendKey = aiSendOnControlEnter }},
-			{"ai:keep_history", func(s *State) { s.ai.settings.keepHistory = false }},
-			{"ai:max_steps", func(s *State) { s.ai.settings.maxSteps = 45 }},
-			{"ai:max_targets", func(s *State) { s.ai.settings.maxTargets = 5 }},
-			{"ai:context_lines", func(s *State) { s.ai.settings.contextLines = 120 }},
-			{"ai:attachment_text_mib", func(s *State) { s.ai.settings.maxTextBytes = 8 << 20 }},
-			{"ai:redact", func(s *State) { s.ai.settings.redact = false }},
-			{"ai:mcp_enabled", func(s *State) { s.ai.settings.mcpEnabled = true }},
-			{"ai:mcp_port", func(s *State) { s.ai.settings.mcpPort = 18999 }},
-			{"ai:mcp_mode", func(s *State) { s.ai.settings.mcpMode = gate.ModeAsk }},
-			{"ai:agent_mode", func(s *State) { s.ai.settings.agentMode = gate.ModeAsk }},
-		}
-		for _, tc := range aiCases {
-			tc.apply(state)
-			verifyDetectLocateAndReset(t, state, tc.key, nil)
-		}
 
 		// Steady-state paint allocations remain 0 once warm.
 		var canvas gfx.Canvas
@@ -791,8 +795,14 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 		state.agentHostMode = pickOther(state.agentHostMode, agentHostModeChoices[:])
 		state.sessionLogsOff = true
 		state.updateAtStart = !state.updateAtStart
-		state.ai.settings.autoUpTo = risk.Medium
-		state.ai.settings.mcpEnabled = true
+		if !state.aiPut("ai.mcp.port", "18998") {
+			t.Fatal(state.ai.cfg.notice)
+		}
+		for _, setting := range aiCases {
+			if !state.aiPut(setting.key, setting.value) {
+				t.Fatal(state.ai.cfg.notice)
+			}
+		}
 		state.save()
 
 		state.Click(hitSettingsModifiedFilter)
@@ -803,6 +813,14 @@ func TestEveryModifiedSettingDetectsLocatesMatchingRowAndResets(t *testing.T) {
 				len(state.settings.modifiedItems), state.settings.modifiedItems)
 		}
 		state.Click(hitSettingsModifiedResetAll)
+		state.reloadAISettings()
+		for key, want := range map[string]string{
+			"ai.history": "on", "ai.mcp.fixed_port": "", "ai.mcp.stdio.mode": "observe", "ai.mcp.port": "18998",
+		} {
+			if got, found, err := state.ai.store.Setting(key); err != nil || !found || got != want {
+				t.Errorf("%s after Reset All = %q, found=%v, err=%v, want %q", key, got, found, err, want)
+			}
+		}
 		state.markSettingsModifiedDirty()
 		state.ensureSettingsModifiedCache()
 		if len(state.settings.modifiedItems) != 0 {

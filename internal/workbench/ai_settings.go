@@ -36,6 +36,11 @@ import (
 // write per choice, and is read back by reloadAI so the page and the engine
 // always see the stored values.
 
+const (
+	aiHistorySetting      = "ai.history"
+	aiMCPFixedPortSetting = "ai.mcp.fixed_port"
+)
+
 // Hit identities of the assistant's settings section are names in a place of
 // their own; its lists are scopes whose rows are numbered items.
 //
@@ -514,7 +519,7 @@ func (state *State) aiCommitMCPPort() {
 	if port != 0 {
 		value = strconv.Itoa(port)
 	}
-	state.aiPut("ai.mcp.fixed_port", value)
+	state.aiPut(aiMCPFixedPortSetting, value)
 }
 
 func (state *State) aiSettingsClick(id gfx.ID) bool {
@@ -618,7 +623,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetRedact:
 		state.aiPut("ai.redact", onOff(!state.ai.settings.redact))
 	case id == hitAISetHistory:
-		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
+		state.aiPut(aiHistorySetting, onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
 		if state.ai.run == nil {
 			cfg.dialog = aiDialogClear
