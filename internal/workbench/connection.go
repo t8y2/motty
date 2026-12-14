@@ -136,21 +136,36 @@ func submitReusablePassword(conn Connection, password string) {
 // and falling back cleanly to SessionClient when a separate transport is not
 // possible (see sshconn.FileClient).
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	return conn.openFileRemote(context.Background(), sftpclient.Open)
+	return conn.openFileRemote(context.Background(), sftpclient.OpenWithin)
 }
 
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	return conn.openFileRemote(ctx, func(client *ssh.Client) (sftpclient.Remote, error) {
+	return conn.openFileRemote(ctx, func(ctx context.Context, client *ssh.Client) (sftpclient.Remote, error) {
 		return sftpclient.OpenSudo(ctx, client, password)
 	})
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
 func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
-	return conn.openFileRemote(context.Background(), sftpclient.OpenSCP)
+	// SCP runs commands rather than a subsystem, and its opener has no context to
+	// honor; the endpoint comparison below still ends on its own deadline.
+	return conn.openFileRemote(context.Background(), func(_ context.Context, client *ssh.Client) (sftpclient.Remote, error) {
+		return sftpclient.OpenSCP(client)
+	})
 }
+
+// fileOpener opens a file backend on an SSH connection. ctx bounds the open
+// where the backend can honor it.
+type fileOpener func(context.Context, *ssh.Client) (sftpclient.Remote, error)
+
+// fileEndpointProbeTimeout bounds how long the file panel waits for the primary
+// connection to answer a file-subsystem probe. The probe costs one round trip on
+// a connection that is already open; a gateway that accepts the extra session
+// and then never answers it must not hold the panel at "Loading remote files"
+// (issue #3092).
+const fileEndpointProbeTimeout = 3 * time.Second
 
 // openFileRemote opens a file backend over FileClient, retrying once on the
 // primary connection when the auxiliary transport's subsystem request is
@@ -164,29 +179,29 @@ func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
 // cannot open there — a server that permits only one session per connection, or
 // refuses that backend — the dedicated transport is kept, since it is then the
 // only way to the files.
-func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) (sftpclient.Remote, error)) (sftpclient.Remote, error) {
+func (conn realConn) openFileRemote(ctx context.Context, open fileOpener) (sftpclient.Remote, error) {
 	client, err := conn.Conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	remote, err := open(client)
+	remote, err := open(ctx, client)
 	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
 		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
 			client = fresh
-			remote, err = open(fresh)
+			remote, err = open(ctx, fresh)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(open, primary, remote) {
+	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(ctx, open, primary, remote) {
 		// The dedicated transport answered on a different endpoint than the
 		// shell (a gateway that reopened its menu): read the files over the
 		// primary connection, which the shell already proved is the asset the
 		// user selected.
 		remote.Close()
 		conn.Conn.InvalidateFileClient(client)
-		primaryRemote, oerr := open(primary)
+		primaryRemote, oerr := open(ctx, primary)
 		if oerr != nil {
 			return nil, oerr
 		}
@@ -198,17 +213,43 @@ func (conn realConn) openFileRemote(ctx context.Context, open func(*ssh.Client) 
 // sameFileEndpoint reports whether the file backend opened on the primary
 // connection reaches the same place as the one on the dedicated transport, by
 // comparing their working directory. It answers true when the primary backend
-// cannot be opened or reports no directory: the dedicated transport is then
-// kept, as there is nothing to compare against and it is the only transport the
-// server exposed for files.
-func sameFileEndpoint(open func(*ssh.Client) (sftpclient.Remote, error), primary *ssh.Client, dedicated sftpclient.Remote) bool {
-	probe, err := open(primary)
-	if err != nil {
-		return true
+// cannot be opened, does not answer within fileEndpointProbeTimeout, or reports
+// no directory: the dedicated transport is then kept, as there is nothing to
+// compare against and it is the only transport the server exposed for files.
+func sameFileEndpoint(ctx context.Context, open fileOpener, primary *ssh.Client, dedicated sftpclient.Remote) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, fileEndpointProbeTimeout)
+	defer cancel()
+	// The probe runs apart from the panel so that a primary connection which
+	// accepts the session and then says nothing ends at the deadline instead of
+	// keeping the file panel loading forever. The result channel is buffered: a
+	// probe that finishes after the deadline closes what it opened and returns.
+	type probeResult struct {
+		cwd string
+		err error
 	}
-	defer probe.Close()
-	want, err := probe.Getwd()
-	if err != nil {
+	answered := make(chan probeResult, 1)
+	go func() {
+		probe, err := open(probeCtx, primary)
+		if err != nil {
+			answered <- probeResult{err: err}
+			return
+		}
+		defer probe.Close()
+		// Closing the probe is what ends a directory request the server never
+		// answers, so the deadline can end it too.
+		stop := context.AfterFunc(probeCtx, func() { _ = probe.Close() })
+		defer stop()
+		cwd, err := probe.Getwd()
+		answered <- probeResult{cwd: cwd, err: err}
+	}()
+	var want string
+	select {
+	case probe := <-answered:
+		if probe.err != nil {
+			return true
+		}
+		want = probe.cwd
+	case <-probeCtx.Done():
 		return true
 	}
 	got, err := dedicated.Getwd()

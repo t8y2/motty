@@ -219,6 +219,15 @@ func main() {
 			// their own.
 			oneSession := os.Getenv("E2E_ONE_SESSION") == "1"
 			usedSession := false
+			// E2E_SFTP_STALL_ON_SHELL=1 accepts a later session channel on a
+			// transport that already runs a shell and then leaves it waiting,
+			// answering none of its requests. It stands in for an access
+			// appliance that binds a connection to its first session and holds
+			// a later one instead of refusing it, so a client that reads the
+			// files over the shell's transport would wait forever. A client
+			// must give up on that transport and use a connection of its own.
+			stallOnShell := os.Getenv("E2E_SFTP_STALL_ON_SHELL") == "1"
+			sessions := 0
 			login := &loginMessage{text: os.Getenv("E2E_LOGIN_MESSAGE")}
 			// E2E_BASTION_ASSETS=alpha[,beta] turns every shell into a bastion's
 			// asset menu: the first shell asks for an asset, and every later
@@ -236,8 +245,21 @@ func main() {
 						newChannel.Reject(ssh.Prohibited, "open failed")
 						continue
 					}
+					if stallOnShell && sessions > 0 {
+						channel, reqs, err := newChannel.Accept()
+						if err == nil {
+							log.Printf("session stalled")
+							go func() {
+								defer channel.Close()
+								for range reqs {
+								}
+							}()
+						}
+						continue
+					}
 					channel, reqs, err := newChannel.Accept()
 					if err == nil {
+						sessions++
 						usedSession = oneSession
 						go serve(conn, fixture.sftpRoot, login, bastion, channel, reqs)
 					}
