@@ -88,8 +88,8 @@ func TestAIRunStatusHeadlessLayoutAndScreenshots(t *testing.T) {
 				state.aiEvent(run, agent.Event{Kind: agent.EventDone, Usage: llm.Usage{InputTokens: 12000, OutputTokens: 284, CacheReadTokens: 9800}})
 				state.aiFinished(run, nil, nil)
 				check("completed")
-				pending := aiRunStats{startedAt: 2 * time.Second, phase: aiRunNeedsApproval}
-				state.ai.lastRun, state.ai.pendingRun = &pending, &pending
+				pending := aiPendingRun{stats: aiRunStats{startedAt: 2 * time.Second, phase: aiRunNeedsApproval}}
+				state.ai.lastRun, state.ai.pendingRun = &pending.stats, &pending
 				state.ai.approvals = []*aiApproval{{escalation: true}}
 				state.options.Now = func() time.Duration { return 20 * time.Second }
 				check("approval")

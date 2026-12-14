@@ -57,7 +57,7 @@ func TestAISessionMetadataAliasesReconnectAndCatalog(t *testing.T) {
 	}
 	s.ai.target, s.ai.targetSet = info, true
 	s.ai.settings.contextLines = 10
-	if !strings.Contains(s.aiContext(), `host_group="New/Group"`) || !strings.Contains(s.aiSessionSummary(), fmt.Sprintf("host_id=%q", host.CatalogID)) {
+	if !strings.Contains(s.aiContext(), `host_group="New/Group"`) || !strings.Contains(s.aiSessionSummary(s.aiTarget()), fmt.Sprintf("host_id=%q", host.CatalogID)) {
 		t.Fatal("default context missing catalog identity")
 	}
 	local := Session{HostID: localHostID, host: localHost("Local")}
