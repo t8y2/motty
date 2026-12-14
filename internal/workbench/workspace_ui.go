@@ -101,6 +101,14 @@ func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, 
 }
 
 func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
+	bounds := state.workspaceBottomPanelBounds(workspaceID, size)
+	if view := state.workspaceCommandEditor(workspaceID); view != nil {
+		bounds.Height -= view.extent(bounds.Height)
+	}
+	return bounds
+}
+
+func (state *State) workspaceBottomPanelBounds(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
 	// Each docked panel takes its room from the edge it is docked to; the panes
 	// keep what the plan leaves.
 	bounds := state.workspaceDockPlan(workspaceID, size).content
