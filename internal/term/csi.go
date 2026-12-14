@@ -406,6 +406,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.insert(l.id, x, n, t.cols)
+		if t.images.bound > 0 {
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, x+n)
+			}
+		}
 	}
 	// The shift carries the row's text to the right, so it can now reach the
 	// last column.
@@ -444,6 +449,12 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.deleteCells(l.id, x, n)
+		if t.images.bound > 0 {
+			// The cells from x on all change.
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, t.cols)
+			}
+		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
 	// A deletion can join the prefix of one tab to the matching suffix of
@@ -606,6 +617,8 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		if !set {
 			t.pend = false
 		}
+	case 80:
+		m.SixelDisplay = set
 	case 25:
 		m.CursorVisible = set
 	case 47:
@@ -707,6 +720,8 @@ func (t *Terminal) modeState(mode int, private bool) int {
 			on = m.Autowrap
 		case 25:
 			on = m.CursorVisible
+		case 80:
+			on = m.SixelDisplay
 		case 47, 1047, 1049:
 			on = m.AltScreen
 		case 1000:
