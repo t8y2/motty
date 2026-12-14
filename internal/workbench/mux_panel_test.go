@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -359,6 +360,348 @@ func TestCreatingAMuxSessionListsItOnce(t *testing.T) {
 	muxSettle(t, state, source)
 	if calls := muxListedEverywhere(world) - before; calls != 1 {
 		t.Fatalf("creating a session listed %d times, want 1", calls)
+	}
+}
+
+// A host slow to log the user in holds the list until its shell is accepted.
+// The list's time limit starts after that wait, so a slow login does not use it
+// up and fail a list the host answers at once.
+func TestAMuxListsTimeLimitStartsOnceTheHostAcceptsTheShell(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	var accepted time.Time
+	type run struct {
+		early    bool
+		deadline time.Time
+	}
+	runs := make(chan run, 8)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		// As sshconn.Conn does, an accepted shell answers first.
+		select {
+		case <-login:
+			return nil
+		default:
+		}
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		early := true
+		select {
+		case <-login:
+			early = false
+		default:
+		}
+		deadline, _ := ctx.Deadline()
+		select {
+		case runs <- run{early, deadline}:
+		default:
+		}
+		return muxAnswer(listing), nil
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	time.Sleep(100 * time.Millisecond)
+	accepted = time.Now()
+	close(login)
+	var ran run
+	waitUntil(t, state, "the list", func() bool {
+		select {
+		case ran = <-runs:
+			return true
+		default:
+			return false
+		}
+	})
+	if ran.early {
+		t.Fatal("the list started its time limit before the shell was accepted")
+	}
+	if left := ran.deadline.Sub(accepted); left < remoteTimeout-time.Second {
+		t.Fatalf("the list had %v left once the shell was accepted, want about %v", left, remoteTimeout)
+	}
+}
+
+// A terminal whose host has not accepted its shell yet waits for it without
+// holding the host's list: another terminal on the host may read it
+// meanwhile, and refreshing again adds no second wait.
+func TestAMuxListWaitingForTheLoginHoldsNotTheHostsList(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	waits := 0
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		// As sshconn.Conn does, an accepted shell answers first.
+		select {
+		case <-login:
+			return nil
+		default:
+		}
+		if ctx.Err() == nil {
+			original.mu.Lock()
+			waits++
+			original.mu.Unlock()
+		}
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	state.refreshMux(source)
+	waitUntil(t, state, "the wait to start", func() bool {
+		original.mu.Lock()
+		defer original.mu.Unlock()
+		return waits == 1
+	})
+	if state.muxData(source).loading {
+		t.Fatal("a list waiting for the host's login holds the host's list")
+	}
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
+		t.Fatal("the list is not waiting for the login")
+	}
+	if !state.muxAwaitingLogin(source) {
+		t.Fatal("the panel does not show the list waiting for the login as loading")
+	}
+	close(login)
+	waitUntil(t, state, "the list once the shell is accepted", func() bool {
+		_, waiting := state.mux.loggingIn[source.ID]
+		return !waiting && state.muxData(source).loaded && !state.muxData(source).loading
+	})
+	original.mu.Lock()
+	n := waits
+	original.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the login was waited on %d times, want once", n)
+	}
+}
+
+// Opening a listed session checks the list without waiting for the host's
+// login: the check keeps the list's own time limit, and the click is answered
+// within it.
+func TestOpeningAMuxSessionDoesNotWaitForTheLogin(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	original.mu.Unlock()
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
+	if len(state.sessions) != 2 {
+		t.Fatalf("tabs = %d after the check, want the attached one opened", len(state.sessions))
+	}
+}
+
+// A host that never accepts the shell does not leave the list loading for
+// ever: once the wait is over, the list is read, and fails with its own error,
+// without a second wait.
+func TestAMuxListWhoseLoginNeverComesIsReadAfterTheWait(t *testing.T) {
+	previous := muxLoginWait
+	muxLoginWait = 50 * time.Millisecond
+	t.Cleanup(func() { muxLoginWait = previous })
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	waits := 0
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		if ctx.Err() == nil {
+			original.mu.Lock()
+			waits++
+			original.mu.Unlock()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	original.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return nil, errors.New("shell never accepted")
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	waitUntil(t, state, "the list's error", func() bool { return state.muxData(source).err != "" })
+	// Asked again, the list reads at once: the wait is over for this
+	// connection.
+	state.muxData(source).err = ""
+	state.refreshMux(source)
+	if !state.muxData(source).loading {
+		t.Fatal("a list whose login wait is over waited again")
+	}
+	waitUntil(t, state, "the list's error again", func() bool { return state.muxData(source).err != "" })
+	time.Sleep(3 * muxLoginWait)
+	original.mu.Lock()
+	n := waits
+	original.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the login was waited on %d times, want once", n)
+	}
+}
+
+// A wait that ends after the panel was closed lists nothing, even when the
+// terminal was dialed again in place and its new shell is accepted.
+func TestAMuxLoginWaitEndingAfterThePanelClosedListsNothing(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		select {
+		case <-login:
+			return nil
+		default:
+		}
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
+		t.Fatal("the list is not waiting for the login")
+	}
+	ran := make(chan struct{}, 4)
+	redialed := &fakeConn{runCommand: func(context.Context, string, int) ([]byte, error) {
+		ran <- struct{}{}
+		return muxAnswer(listing), nil
+	}}
+	original.mu.Lock()
+	redialed.status = original.status
+	original.mu.Unlock()
+	source.conn = redialed
+	state.mux.open = false
+	close(login)
+	for range 50 {
+		time.Sleep(2 * time.Millisecond)
+		state.Wake()
+	}
+	select {
+	case <-ran:
+		t.Fatal("a list ran with the panel closed")
+	default:
+	}
+	if !state.muxData(source).stale {
+		t.Fatal("the list was not marked stale for when the panel opens")
+	}
+}
+
+// A terminal dialed again in place while its list waits for the old
+// connection's login waits for the new connection's: the old wait ending reads
+// nothing, so the list does not run before the new shell is accepted.
+func TestAMuxListWaitsForTheLoginOfARedialedConnection(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	gated := func(conn *fakeConn, login chan struct{}) {
+		conn.mu.Lock()
+		conn.commandReady = func(ctx context.Context) error {
+			select {
+			case <-login:
+				return nil
+			default:
+			}
+			select {
+			case <-login:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		conn.mu.Unlock()
+	}
+	oldLogin, newLogin := make(chan struct{}), make(chan struct{})
+	gated(world.conns[0], oldLogin)
+	state.muxData(source).stale = true
+	state.syncMux()
+	if _, ok := state.mux.loggingIn[source.ID]; !ok {
+		t.Fatal("the list is not waiting for the first login")
+	}
+	early := make(chan bool, 8)
+	redialed := &fakeConn{runCommand: func(context.Context, string, int) ([]byte, error) {
+		select {
+		case <-newLogin:
+			early <- false
+		default:
+			early <- true
+		}
+		return muxAnswer(listing), nil
+	}}
+	gated(redialed, newLogin)
+	world.conns[0].mu.Lock()
+	redialed.status = world.conns[0].status
+	world.conns[0].mu.Unlock()
+	source.conn = redialed
+	state.refreshMux(source)
+	if waiting := state.mux.loggingIn[source.ID]; waiting != muxCommandGate(redialed) {
+		t.Fatal("the redialed connection's login is not waited for")
+	}
+	close(oldLogin)
+	for range 25 {
+		time.Sleep(2 * time.Millisecond)
+		state.Wake()
+	}
+	select {
+	case <-early:
+		t.Fatal("the list ran when the old connection's login ended")
+	default:
+	}
+	close(newLogin)
+	waitUntil(t, state, "the list on the redialed connection", func() bool {
+		select {
+		case wasEarly := <-early:
+			if wasEarly {
+				t.Fatal("the list ran before the redialed connection's shell was accepted")
+			}
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+// A closed terminal's login waits, and those of connections it has since
+// replaced, are forgotten: the connections they name are not held on to.
+func TestMuxLoginWaitsDoNotHoldClosedConnections(t *testing.T) {
+	listing := muxTwoSessions
+	state, _, source := muxSharedHost(t, &listing)
+	original, _ := muxRunner(source).(muxCommandGate)
+	conn := source.conn
+	state.mux.waitedLogin = map[uint32]muxCommandGate{source.ID: original, 9999: original}
+	state.mux.loggingIn = map[uint32]muxCommandGate{9998: original}
+	state.pruneMuxLogins()
+	if len(state.mux.loggingIn) != 0 || len(state.mux.waitedLogin) != 1 {
+		t.Fatalf("waits of gone terminals kept: loggingIn=%d waitedLogin=%d", len(state.mux.loggingIn), len(state.mux.waitedLogin))
+	}
+	source.conn = &fakeConn{}
+	state.pruneMuxLogins()
+	if len(state.mux.waitedLogin) != 0 {
+		t.Fatal("the wait on a replaced connection was kept")
+	}
+	source.conn = conn
+	state.mux.waitedLogin[source.ID] = original
+	state.closeSession(source.ID)
+	if len(state.mux.waitedLogin) != 0 {
+		t.Fatal("a closed terminal's wait was kept")
 	}
 }
 
