@@ -441,8 +441,9 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1600})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2200})
 	for _, id := range []gfx.ID{
+		hitSettingsSFTPRenameOnClick,
 		hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
 		hitSettingsConfigureColumns, hitSettingsDownloadDirectory, hitSettingsDownloadAsk,
 		hitSettingsReceiveQuiet, hitSettingsSZOverwrite,
