@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -501,5 +502,42 @@ func TestOpeningAMuxSessionDoesNotWaitForTheLogin(t *testing.T) {
 	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
 	if len(state.sessions) != 2 {
 		t.Fatalf("tabs = %d after the check, want the attached one opened", len(state.sessions))
+	}
+}
+
+// A host that never accepts the shell does not leave the list loading for
+// ever: once the wait is over, the list is read, and fails with its own error,
+// without a second wait.
+func TestAMuxListWhoseLoginNeverComesIsReadAfterTheWait(t *testing.T) {
+	previous := muxLoginWait
+	muxLoginWait = 50 * time.Millisecond
+	t.Cleanup(func() { muxLoginWait = previous })
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	waits := 0
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		if ctx.Err() == nil {
+			original.mu.Lock()
+			waits++
+			original.mu.Unlock()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	original.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return nil, errors.New("shell never accepted")
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	waitUntil(t, state, "the list's error", func() bool { return state.muxData(source).err != "" })
+	time.Sleep(3 * muxLoginWait)
+	original.mu.Lock()
+	n := waits
+	original.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the login was waited on %d times, want once", n)
 	}
 }

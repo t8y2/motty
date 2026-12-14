@@ -43,10 +43,11 @@ const (
 	muxPanelHeader   = float32(40)
 	muxRowHeight     = float32(52)
 	muxOutputLimit   = 256 << 10
-	// muxLoginWait is how long a list waits for its host to accept the shell
-	// before its own time limit starts.
-	muxLoginWait = time.Minute
 )
+
+// muxLoginWait is how long a list waits for its host to accept the shell
+// before its own time limit starts. Tests shorten it.
+var muxLoginWait = time.Minute
 
 // muxPanel is the panel's window state. The sessions it lists are kept per host
 // and program, so switching tabs between two terminals of one host shows that
@@ -290,8 +291,10 @@ func (state *State) refreshMux(session *Session) {
 // holds every command until then, which can take most of a list's time limit:
 // the list would fail on a host that answers it at once. The wait is the
 // terminal's own and holds nothing of the host's, so another terminal on the
-// same host lists it meanwhile; once the shell is accepted, or after
-// muxLoginWait, the list is read if this terminal is still the one on show.
+// same host lists it meanwhile. Once the shell is accepted, or after
+// muxLoginWait, the list is read if this terminal is still the one on show:
+// read, not waited for again, so a shell that never comes ends in the list's
+// own error. A terminal no longer on show has its list marked stale.
 func (state *State) awaitMuxLogin(session *Session) bool {
 	gate, ok := muxRunner(session).(muxCommandGate)
 	if !ok {
@@ -319,10 +322,17 @@ func (state *State) awaitMuxLogin(session *Session) bool {
 		stop()
 		state.aiPost(func(state *State) {
 			delete(state.mux.loggingIn, sessionID)
-			if current, ok := state.sessionByIDPointer(sessionID); ok && state.mux.open && state.muxSession() == current {
-				state.muxData(current).stale = true
-				state.syncMux()
+			current, ok := state.sessionByIDPointer(sessionID)
+			if !ok || !muxOffered(current) {
+				return
 			}
+			data := state.muxData(current)
+			if !state.mux.open || state.muxSession() != current || data.loading {
+				data.stale = true
+				return
+			}
+			data.stale = false
+			state.readMux(current, state.mux.kind, nil)
 		})
 	}()
 	return true
