@@ -527,6 +527,134 @@ func TestCloseDoesNotWaitForAnOpeningOutput(t *testing.T) {
 	eventually(t, "the output opened after Close released", slow.isClosed)
 }
 
+// The wait before a failed output is tried again keeps doubling up to its
+// bound however many failures came in a row; it never wraps to nothing.
+func TestTheRetryWaitStaysWithinItsBound(t *testing.T) {
+	p := &player{}
+	for _, failures := range []int{0, 1, 5, 36, 63, 64, 100, 1 << 20} {
+		p.failures = failures
+		before := time.Now()
+		p.failLocked()
+		wait := p.retryAt.Sub(before)
+		if wait < firstRetry || wait > lastRetry+time.Second {
+			t.Errorf("after %d failures the wait is %v, want between %v and %v", failures+1, wait, firstRetry, lastRetry)
+		}
+	}
+}
+
+// slowCloser is an output whose Close takes a while, as a device stopping
+// does.
+type slowCloser struct {
+	captureWriter
+}
+
+func (w *slowCloser) Close() error {
+	time.Sleep(50 * time.Millisecond)
+	return w.captureWriter.Close()
+}
+
+// exclusive is a device that plays one stream at a time: an open fails while
+// an output it gave is not yet closed.
+type exclusive struct {
+	mu      sync.Mutex
+	writers []*slowCloser
+	refused int
+}
+
+func (e *exclusive) open(uint32, uint16) (io.WriteCloser, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, w := range e.writers {
+		if !w.isClosed() {
+			e.refused++
+			return nil, errors.New("device busy")
+		}
+	}
+	w := &slowCloser{}
+	e.writers = append(e.writers, w)
+	return w, nil
+}
+
+func (e *exclusive) last() *slowCloser {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.writers[len(e.writers)-1]
+}
+
+// On a device that plays one stream at a time, the sound right after
+// SNDC_CLOSE opens the device once the released output has closed, instead of
+// being refused and dropped.
+func TestTheNextSoundWaitsForTheReleasedOutput(t *testing.T) {
+	retryAfter(t, time.Hour)
+	captured := &capture{}
+	device := &exclusive{}
+	handler := NewHandler(captured.send, device.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	first := device.last()
+	eventually(t, "the first sound", func() bool { return len(first.played()) == 4 })
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
+	eventually(t, "the next sound", func() bool {
+		device.mu.Lock()
+		defer device.mu.Unlock()
+		return len(device.writers) == 2 && len(device.writers[1].played()) == 4
+	})
+	if device.refused != 0 {
+		t.Errorf("the device refused %d opens", device.refused)
+	}
+	handler.Close()
+}
+
+// New formats close the player and open the device again at once; on a device
+// that plays one stream at a time the open waits for the old output to close.
+func TestRenegotiationWaitsForTheOldOutput(t *testing.T) {
+	captured := &capture{}
+	device := &exclusive{}
+	handler := NewHandler(captured.send, device.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(serverFormats(t, 8, pcm(44100, 2)))
+	if device.refused != 0 {
+		t.Fatalf("the device refused %d opens", device.refused)
+	}
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	eventually(t, "the renegotiated sound", func() bool { return len(device.last().played()) == 4 })
+	handler.Close()
+}
+
+// After Close the player sends nothing more: a Write that Close interrupts is
+// not confirmed on a channel that may be gone.
+func TestNothingIsConfirmedAfterClose(t *testing.T) {
+	captured := &capture{}
+	stalled := &stalledWriter{entered: make(chan struct{}), gone: make(chan struct{})}
+	handler := NewHandler(captured.send, func(uint32, uint16) (io.WriteCloser, error) { return stalled, nil }, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	<-stalled.entered
+	handler.Close()
+	eventually(t, "Close to release the output", stalled.isClosed)
+	<-handler.retiredDone(t)
+	if n := confirmations(captured)[1]; n != 1 {
+		t.Errorf("the wave was confirmed %d times, want once, on arrival", n)
+	}
+}
+
+// retiredDone is closed once every player the handler closed has stopped.
+func (h *Handler) retiredDone(t *testing.T) <-chan struct{} {
+	t.Helper()
+	h.mu.Lock()
+	retired := append([]*player(nil), h.retired...)
+	h.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, p := range retired {
+			<-p.done
+		}
+	}()
+	return done
+}
+
 // stalledWriter is a device that stopped draining: its Write blocks until
 // Close, which then fails it, as the system output's does.
 type stalledWriter struct {
