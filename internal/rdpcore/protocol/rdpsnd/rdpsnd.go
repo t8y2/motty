@@ -113,9 +113,10 @@ type wave struct {
 }
 
 // player owns an output and the goroutine that writes to it, so that the
-// receive goroutine never waits for the device. SNDC_CLOSE releases the
-// output, and the goroutine opens a new one through open when the next sound
-// arrives; out is nil in between.
+// receive goroutine never waits for the device: it only queues sound, and
+// every open happens on this goroutine and every close off the receive one.
+// SNDC_CLOSE releases the output, and the goroutine opens a new one through
+// open when the next sound arrives; out is nil in between.
 type player struct {
 	open     func() (io.WriteCloser, error)
 	log      *slog.Logger
@@ -128,17 +129,26 @@ type player struct {
 	queued int
 	spare  [][]byte
 	// sound counts the SNDC_CLOSEs: an open that began before the last one
-	// was for the sound that stopped, and its failure is not the next one's.
+	// was for the sound that stopped, and neither its output nor its failure
+	// belongs to the next one.
 	sound  uint64
 	closed bool
-	// failed means the output failed, or could not be opened, for the sound
-	// the server is playing now. The waves of that sound are confirmed
-	// unplayed; the next SNDC_CLOSE clears it, so the next sound tries again.
-	failed bool
-	// closing counts the outputs SNDC_CLOSE released and is still closing.
-	closing sync.WaitGroup
-	done    chan struct{}
+	// failures counts the output failures, or failed opens, since the output
+	// last played or the server last stopped. Until retryAt the sound is
+	// confirmed unplayed; then the next wave tries the device again, each
+	// time after a longer wait, so a device that comes back a moment later
+	// plays the rest of the sound.
+	failures int
+	retryAt  time.Time
+	done     chan struct{}
 }
+
+// firstRetry and lastRetry bound the wait before a failed output is tried
+// again; it doubles with each failure in a row. Tests shorten or lengthen them.
+var (
+	firstRetry = 250 * time.Millisecond
+	lastRetry  = 5 * time.Second
+)
 
 func newPlayer(out io.WriteCloser, open func() (io.WriteCloser, error), maxBytes int, log *slog.Logger) *player {
 	p := &player{out: out, open: open, log: log, maxBytes: maxBytes, done: make(chan struct{})}
@@ -148,11 +158,12 @@ func newPlayer(out io.WriteCloser, open func() (io.WriteCloser, error), maxBytes
 }
 
 // enqueue copies audio and hands it to the player goroutine. It reports false
-// when the output has failed, and the wave then needs its confirmation from the
-// caller. The waves it had to drop to stay within the bound are confirmed here.
+// when the player is closed or waiting to try a failed output again, and the
+// wave then needs its confirmation from the caller. The waves it had to drop
+// to stay within the bound are confirmed here.
 func (p *player) enqueue(audio []byte, timestamp uint16, block byte, send func([]byte) error) bool {
 	p.mu.Lock()
-	if p.failed || p.closed {
+	if p.closed || (p.failures > 0 && time.Now().Before(p.retryAt)) {
 		p.mu.Unlock()
 		return false
 	}
@@ -183,6 +194,24 @@ func (p *player) enqueue(audio []byte, timestamp uint16, block byte, send func([
 	return true
 }
 
+// failLocked records a failure of the output for the sound playing now and
+// takes the sound still queued, which the caller confirms unplayed. p.mu is
+// held.
+func (p *player) failLocked() []wave {
+	p.failures++
+	p.retryAt = time.Now().Add(min(firstRetry<<(p.failures-1), lastRetry))
+	pending := p.queue
+	p.queue, p.queued = nil, 0
+	return pending
+}
+
+// release closes an output off the receive goroutine and off this one: a
+// close waits for the device to stop, and it interrupts a Write stuck on a
+// device that stopped draining.
+func release(out io.WriteCloser) {
+	go out.Close()
+}
+
 func (p *player) run() {
 	defer close(p.done)
 	for {
@@ -201,20 +230,26 @@ func (p *player) run() {
 			out, err := p.open()
 			p.mu.Lock()
 			if p.closed {
+				// close ran while it opened.
 				p.mu.Unlock()
 				if err == nil {
-					out.Close()
+					release(out)
 				}
 				return
+			}
+			if err == nil && p.sound != sound && len(p.queue) == 0 {
+				// The sound it was for stopped and nothing followed yet: the
+				// pause holds no device.
+				p.mu.Unlock()
+				release(out)
+				continue
 			}
 			if err != nil {
 				// A failure for a sound the server has since stopped is not
 				// the next sound's: its waves try again.
 				var pending []wave
 				if p.sound == sound {
-					p.failed = true
-					pending = p.queue
-					p.queue, p.queued = nil, 0
+					pending = p.failLocked()
 				}
 				p.mu.Unlock()
 				p.log.Warn("rdpsnd: cannot open the output", "error", err)
@@ -224,13 +259,9 @@ func (p *player) run() {
 				}
 				continue
 			}
-			// Opened after any SNDC_CLOSE that came meanwhile, the output is
-			// the one for the sound now queued.
+			// Opened for the sound now queued, after any SNDC_CLOSE that came
+			// meanwhile.
 			p.out = out
-			if len(p.queue) == 0 {
-				p.mu.Unlock()
-				continue
-			}
 		}
 		w := p.queue[0]
 		p.queue[0] = wave{}
@@ -242,24 +273,18 @@ func (p *player) run() {
 		_, err := out.Write(w.audio)
 		if err != nil {
 			p.mu.Lock()
-			if p.closed {
-				p.mu.Unlock()
-				return
-			}
-			// SNDC_CLOSE takes the output it closes: an error from that one
-			// ends nothing.
-			owned := p.out == out
+			// SNDC_CLOSE and close take the output they release: an error from
+			// that one ends nothing.
+			owned := !p.closed && p.out == out
 			var pending []wave
 			if owned {
 				p.out = nil
-				p.failed = true
-				pending = p.queue
-				p.queue, p.queued = nil, 0
+				pending = p.failLocked()
 			}
 			p.mu.Unlock()
 			if owned {
 				p.log.Warn("rdpsnd: player stopped", "error", err)
-				out.Close()
+				release(out)
 			}
 			// The channel keeps confirming: the server waits for it.
 			confirm(w.send, w.timestamp, w.block, p.log)
@@ -274,6 +299,7 @@ func (p *player) run() {
 		confirm(w.send, uint16((uint32(w.timestamp)+uint32(elapsed))&0xFFFF), w.block, p.log)
 
 		p.mu.Lock()
+		p.failures = 0
 		if len(p.spare) < 8 {
 			p.spare = append(p.spare, w.audio[:0])
 		}
@@ -285,49 +311,46 @@ func (p *player) run() {
 // the sound pauses or one track ends before the next. The sound still queued
 // is dropped and confirmed, as enqueue confirms the sound it drops, and the
 // output is released; the next sound opens a new one, on the default device
-// of that moment. The output is closed on a goroutine of its own: that
-// interrupts a Write stuck on a stalled device, and the receive goroutine
-// does not wait for the device to stop. A failure of the sound that stopped
-// is forgotten, so the next sound tries the device again.
+// of that moment. Failures of the sound that stopped are forgotten, so the
+// next sound tries the device at once.
 func (p *player) stop() {
 	p.mu.Lock()
 	dropped := p.queue
 	p.queue, p.queued = nil, 0
+	var out io.WriteCloser
 	if !p.closed {
 		p.sound++
-		p.failed = false
-		if out := p.out; out != nil {
-			p.out = nil
-			p.closing.Add(1)
-			go func() {
-				defer p.closing.Done()
-				out.Close()
-			}()
-		}
+		p.failures = 0
+		out, p.out = p.out, nil
 	}
 	p.mu.Unlock()
+	if out != nil {
+		release(out)
+	}
 	for _, w := range dropped {
 		confirm(w.send, w.timestamp, w.block, p.log)
 	}
 }
 
-// close stops the goroutine and releases the output. Sound not yet written is
-// discarded. Closing the output first lets a Write that is waiting for room
-// return; an output the goroutine is opening is closed by the goroutine.
+// close stops the goroutine and releases the output; sound not yet written is
+// discarded. It does not wait: the output closes in the background, which
+// also returns a Write waiting for room, and an output the goroutine is
+// opening is closed by the goroutine once it opens.
 func (p *player) close() {
 	p.mu.Lock()
-	already := p.closed
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
 	p.closed = true
 	p.queue, p.queued = nil, 0
 	out := p.out
 	p.out = nil
 	p.wake.Broadcast()
 	p.mu.Unlock()
-	if !already && out != nil {
-		out.Close()
+	if out != nil {
+		release(out)
 	}
-	<-p.done
-	p.closing.Wait()
 }
 
 // audioFormat is AUDIO_FORMAT (MS-RDPEA 2.2.2.1).

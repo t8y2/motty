@@ -250,12 +250,8 @@ func TestCloseStopsThePlayer(t *testing.T) {
 	handler, captured := newTestHandler(t)
 	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
 	handler.Close()
-	captured.writer.mu.Lock()
-	closed := captured.writer.closed
-	captured.writer.mu.Unlock()
-	if !closed {
-		t.Error("player was not closed")
-	}
+	// The output closes in the background: Close never waits for the device.
+	eventually(t, "Close to release the output", captured.writer.isClosed)
 	handler.Close()
 }
 
@@ -392,15 +388,23 @@ func TestServerCloseThenWavesPlayAgain(t *testing.T) {
 		}
 	}
 	handler.Close()
-	if !second.isClosed() {
-		t.Error("Close left the reopened output open")
-	}
+	eventually(t, "Close to release the reopened output", second.isClosed)
+}
+
+// retryAfter sets the wait before a failed output is tried again for one
+// test.
+func retryAfter(t *testing.T, wait time.Duration) {
+	t.Helper()
+	first, last := firstRetry, lastRetry
+	firstRetry, lastRetry = wait, wait
+	t.Cleanup(func() { firstRetry, lastRetry = first, last })
 }
 
 // An output that cannot be opened for the sound after SNDC_CLOSE leaves that
 // sound confirmed unplayed, without trying the device for every wave, and the
-// next sound, after the next close, tries it again.
+// next sound, after the next close, tries it at once.
 func TestAnOutputThatCannotOpenIsTriedAgainForTheNextSound(t *testing.T) {
+	retryAfter(t, time.Hour)
 	captured := &capture{}
 	last := &captureWriter{}
 	opens := &outputs{next: func(n int) (io.WriteCloser, error) {
@@ -426,6 +430,101 @@ func TestAnOutputThatCannotOpenIsTriedAgainForTheNextSound(t *testing.T) {
 	handler.ProcessPDU(wave2(t, 3, 3, []byte{9, 10, 11, 12}))
 	eventually(t, "the next sound", func() bool { return len(last.played()) == 4 })
 	handler.Close()
+}
+
+// An output that cannot be opened is tried again within the same sound once
+// the wait has passed, so a device that comes back a moment later, as a
+// headset reconnecting does, plays the rest of the sound.
+func TestAnOutputThatCannotOpenIsTriedAgainWithinTheSound(t *testing.T) {
+	retryAfter(t, 20*time.Millisecond)
+	captured := &capture{}
+	back := &captureWriter{}
+	opens := &outputs{next: func(n int) (io.WriteCloser, error) {
+		switch n {
+		case 0:
+			return &captureWriter{}, nil
+		case 1:
+			return nil, errors.New("device busy")
+		}
+		return back, nil
+	}}
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	eventually(t, "the failed open", func() bool { return confirmations(captured)[1] == 2 })
+	block := byte(2)
+	eventually(t, "the sound once the device is back", func() bool {
+		handler.ProcessPDU(wave2(t, uint16(block), block, []byte{5, 6, 7, 8}))
+		block++
+		time.Sleep(5 * time.Millisecond)
+		return len(back.played()) > 0
+	})
+	if n := opens.opened(); n != 3 {
+		t.Errorf("outputs opened %d times, want the failed one tried once more", n)
+	}
+	handler.Close()
+}
+
+// slowOpen returns outputs whose second open waits until released, as a
+// device that takes long to open does.
+func slowOpen(slow io.WriteCloser) (*outputs, chan struct{}, chan struct{}) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	return &outputs{next: func(n int) (io.WriteCloser, error) {
+		if n == 1 {
+			close(entered)
+			<-release
+			return slow, nil
+		}
+		return &captureWriter{}, nil
+	}}, entered, release
+}
+
+// An output that finishes opening after the sound it was for has stopped,
+// with nothing queued, is released: a pause holds no device.
+func TestAnOutputOpenedForAStoppedSoundIsReleased(t *testing.T) {
+	captured := &capture{}
+	slow := &captureWriter{}
+	opens, entered, release := slowOpen(slow)
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	<-entered
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	close(release)
+	eventually(t, "the output opened for the stopped sound released", slow.isClosed)
+	if len(slow.played()) != 0 {
+		t.Errorf("the stopped sound played %v", slow.played())
+	}
+	handler.Close()
+}
+
+// Close, which the receive goroutine reaches on new formats or a channel
+// reset, does not wait for an output the player is opening; the player
+// releases that output once it opens.
+func TestCloseDoesNotWaitForAnOpeningOutput(t *testing.T) {
+	captured := &capture{}
+	slow := &captureWriter{}
+	opens, entered, release := slowOpen(slow)
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	<-entered
+	closed := make(chan struct{})
+	go func() {
+		handler.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("Close waited for an output being opened")
+	}
+	close(release)
+	eventually(t, "the output opened after Close released", slow.isClosed)
 }
 
 // stalledWriter is a device that stopped draining: its Write blocks until
