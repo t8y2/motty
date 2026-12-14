@@ -71,6 +71,7 @@ func TestHostCatalogControlsNativeSelectionOrderingAndExport(t *testing.T) {
 						}
 						click := func(id gfx.ID) {
 							t.Helper()
+							revealHostGridCheckbox(t, view, id)
 							control := hit(id)
 							if control.Disabled {
 								t.Fatalf("disabled native control %s", tree.Text(id))
@@ -103,11 +104,13 @@ func TestHostCatalogControlsNativeSelectionOrderingAndExport(t *testing.T) {
 							t.Fatalf("native group export: hosts=%d err=%v", len(document.Hosts), err)
 						}
 						click(hitHostSelectAll)
-						must(view.Keys("Space"))
-						if len(state.hostSelections) != 7 {
-							t.Fatal("focused select-all did not activate with Space")
+						if mode == hostViewList {
+							must(view.Keys("Space"))
+							if len(state.hostSelections) != 7 {
+								t.Fatal("focused select-all did not activate with Space")
+							}
+							must(view.Keys("Space"))
 						}
-						must(view.Keys("Space"))
 						click(hitHostOrder)
 						shot("order-menu")
 						must(view.ClickLabel(state.messages.HostCatalog.IP))
@@ -123,6 +126,9 @@ func TestHostCatalogControlsNativeSelectionOrderingAndExport(t *testing.T) {
 						must(view.Rest())
 						click(hitSearch)
 						must(view.Type("Alpha"))
+						if mode == hostViewGrid {
+							click(hitHostCheckList.At(2))
+						}
 						click(hitHostSelectAll)
 						if len(state.hostSelections) != 3 {
 							t.Fatalf("native search select-all = %v", state.hostSelections)

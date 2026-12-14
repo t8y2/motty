@@ -2096,6 +2096,8 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		room := layout.main.Width - rowPad - hostCheckLead
 		if !layout.compact {
 			room -= checkWidth + 12 + viewControlsWidth + 2 + 2*hostHeaderRowGap
+		} else if state.hostView == hostViewGrid {
+			room -= checkWidth + 12
 		}
 		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
 		for _, action := range plan.actions {
@@ -2123,7 +2125,10 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		const chipRowPad = float32(30) // the row's left and right padding
 		room := layout.main.Width - chipRowPad - hostHeaderRowGap
 		if !plan.compactHostControls {
-			room -= viewControlsWidth + 40 + 3*hostHeaderRowGap
+			room -= viewControlsWidth + 2*hostHeaderRowGap
+			if state.hostView != hostViewGrid {
+				room -= 40 + hostHeaderRowGap
+			}
 			if plan.showGroupControls {
 				room -= groupControlsWidth + hostHeaderRowGap
 			}
@@ -2221,11 +2226,20 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 		leftPad   = hostCheckLead // the select-all box centres over the rows' checkboxes
 	)
 	checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+	grid := state.hostView == hostViewGrid
+	declareSelectAll := func() {
+		b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
+		selection := state.hostScopeSelection.all
+		state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, selection.label, selection, selection.total == 0 || state.hostSort.enabled)
+	}
 	ui.Column().Absolute().Left(layout.rightHeader.X).Top(layout.rightHeader.Y).
 		Width(layout.rightHeader.Width).Height(layout.rightHeader.Height).Children(func() {
 		if plan.compactHostControls {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
 				if plan.anySelected {
+					if grid {
+						declareSelectAll()
+					}
 					state.declareHostBatchBar(plan)
 				} else {
 					if plan.showChips {
@@ -2235,16 +2249,18 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 				}
 			})
 			ui.Row().Height(hostHeaderRowHeight).MarginSides(hostHeaderRowGap, 0, 0, 0).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid {
+					declareSelectAll()
+				}
 				state.declareHostGroupControls(plan)
 				ui.Spacer()
 				state.declareHostViewControls()
 			})
 		} else {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid || plan.anySelected {
+					declareSelectAll()
+				}
 				if plan.anySelected {
 					state.declareHostBatchBar(plan)
 				} else {

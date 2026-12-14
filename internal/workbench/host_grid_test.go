@@ -118,6 +118,7 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 			t.Run(fmt.Sprintf("%s-scale-%g", test.name, scale), func(t *testing.T) {
 				state := manyHostsState(t, 1)
 				host := state.hosts[0]
+				state.toggleHostSelection(host.ID)
 				host.Label = test.label
 				card := gfx.Rect{X: 20, Y: 20, Width: test.width, Height: hostCardHeight}
 				var canvas gfx.Canvas
@@ -161,8 +162,8 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 						t.Errorf("card text overlaps the checkbox: text=%+v checkbox=%+v", text.Bounds, check.Bounds)
 					}
 				}
-				if delta := check.Bounds.Y + check.Bounds.Height/2 - (card.Y + card.Height/2); math.Abs(float64(delta)) > 0.01 {
-					t.Errorf("checkbox is %g pixels from the card's vertical center", delta)
+				if center := check.Bounds.Y + check.Bounds.Height/2; center != card.Y+card.Height/2 {
+					t.Errorf("checkbox is not centered vertically: card=%+v check=%+v", card, check.Bounds)
 				}
 			})
 		}
@@ -346,6 +347,7 @@ func TestHostCardKeepsTagsVisibleWithLongConnectionLine(t *testing.T) {
 			host.Tags = tc.tags
 			host.finish()
 			state.hosts[0] = host
+			state.toggleHostSelection(host.ID)
 			if tc.privacy {
 				state.hostPrivacy.enabled = true
 				state.hostPrivacy.maskUser = true

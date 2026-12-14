@@ -32,6 +32,26 @@ func gridPageWindow(t *testing.T, state *State, size gfx.Size) *headless.Session
 	return view
 }
 
+// Hover the card before asking a native snapshot for its initially hidden checkbox.
+func revealHostGridCheckbox(t *testing.T, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	if id.Scope() != hitHostCheckList {
+		return
+	}
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, id); ok {
+		return
+	}
+	if card, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostList.At(item(id))); ok {
+		b := card.Bounds
+		if err := view.Driver().Move(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A card takes the pointer through the page: a click selects and focuses it, its
 // checkbox toggles the checked set, and a secondary press opens the host menu.
 func TestHostGridCardTakesPointerSelectionCheckboxAndMenu(t *testing.T) {
@@ -56,6 +76,9 @@ func TestHostGridCardTakesPointerSelectionCheckboxAndMenu(t *testing.T) {
 	if state.selectedHostID != host.ID {
 		t.Fatalf("the card click selected %d, want %d", state.selectedHostID, host.ID)
 	}
+	if state.hostSelected(host.ID) {
+		t.Fatal("a normal card click must not check it for batch actions")
+	}
 	if focused := view.Snapshot().Focused; focused != card {
 		t.Fatalf("the card click focused %s, want %s", tree.Text(focused), tree.Text(card))
 	}
@@ -75,6 +98,151 @@ func TestHostGridCardTakesPointerSelectionCheckboxAndMenu(t *testing.T) {
 	if !state.hostMenu.open || state.hostMenu.host != host.ID {
 		t.Fatalf("the card's secondary press opened %+v", state.hostMenu)
 	}
+}
+
+func TestHostGridCheckboxVisibilityFollowsHoverAndCheckedHosts(t *testing.T) {
+	state := manyHostsState(t, 3)
+	state.hostView = hostViewGrid
+	state.hosts[0].Group, state.hosts[1].Group, state.hosts[2].Group = "Alpha", "Alpha", "Beta"
+	state.hostDataChanged()
+	view := gridPageWindow(t, state, gfx.Size{Width: 1400, Height: 900})
+	driver := view.Driver()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(view.Rest())
+	hit := func(id gfx.ID) gfx.Hit {
+		t.Helper()
+		h, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+		if !ok {
+			t.Fatalf("missing control %s", tree.Text(id))
+		}
+		return h
+	}
+	absent := func(ids ...gfx.ID) {
+		t.Helper()
+		for _, id := range ids {
+			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, id); ok {
+				t.Fatalf("hidden control %s still takes clicks", tree.Text(id))
+			}
+		}
+	}
+	hover := func(id gfx.ID) {
+		t.Helper()
+		b := hit(id).Bounds
+		must(driver.Move(b.X+b.Width/2, b.Y+b.Height/2))
+		must(view.Rest())
+	}
+	click := func(id gfx.ID) {
+		t.Helper()
+		hover(id)
+		b := hit(id).Bounds
+		must(driver.Click(b.X+b.Width/2, b.Y+b.Height/2))
+		must(view.Rest())
+	}
+	first, other := int(state.hosts[0].ID), int(state.hosts[2].ID)
+	firstCard, firstCheck := hitHostList.At(first), hitHostCheckList.At(first)
+	otherCheck := hitHostCheckList.At(other)
+	alpha := state.hostGroupIndex("Alpha")
+	header, groupCheck := hitHostGroupOpenList.At(alpha), hitHostGroupCheck.At(alpha)
+	headerTextBounds := func(label string) gfx.Rect {
+		t.Helper()
+		bounds := hit(header).Bounds
+		for _, text := range view.Snapshot().Texts {
+			if text.Value == label && text.Bounds.Y >= bounds.Y && text.Bounds.Y < bounds.Y+bounds.Height {
+				return text.Bounds
+			}
+		}
+		t.Fatalf("missing group header text %q", label)
+		return gfx.Rect{}
+	}
+	if offset := hit(hitHostFilterAll).Bounds.X - state.chrome.hostList.X; offset > 24 {
+		t.Errorf("the hidden select-all box still indents the filter chip by %g", offset)
+	}
+	absent(firstCheck, otherCheck, groupCheck, hitHostSelectAll)
+	idleName := headerTextBounds("Alpha")
+	idleCount := headerTextBounds(state.hostGroups[alpha].Count)
+	if offset := idleName.X - hit(header).Bounds.X; offset > 26 {
+		t.Errorf("group label starts too far from the chevron: %g", offset)
+	}
+	hover(header)
+	check := hit(groupCheck).Bounds
+	if headerTextBounds("Alpha") != idleName || headerTextBounds(state.hostGroups[alpha].Count) != idleCount {
+		t.Fatal("revealing the checkbox moved the group name or count")
+	}
+	if check.X < idleCount.X+idleCount.Width {
+		t.Errorf("the group checkbox is not after the count: count=%+v check=%+v", idleCount, check)
+	}
+	absent(firstCheck, otherCheck)
+	hover(firstCard)
+	hit(firstCheck)
+	absent(otherCheck, groupCheck, hitHostSelectAll)
+
+	click(firstCheck)
+	if !hit(firstCheck).Checked || !hit(groupCheck).Mixed || !hit(hitHostSelectAll).Mixed {
+		t.Fatal("checking one host did not mark the host and both partial scopes")
+	}
+	if hit(otherCheck).Checked {
+		t.Fatal("the visible host in the other group was unexpectedly checked")
+	}
+	otherGroup := hitHostGroupCheck.At(state.hostGroupIndex("Beta"))
+	if hit(otherGroup).Checked || hit(otherGroup).Mixed {
+		t.Fatal("the checkbox for the unselected group should be visible and empty")
+	}
+
+	click(firstCheck)
+	hit(firstCheck)
+	absent(otherCheck, groupCheck, hitHostSelectAll)
+	hover(hitSearch)
+	absent(firstCheck, otherCheck, groupCheck, hitHostSelectAll)
+
+	hover(header)
+	click(groupCheck)
+	if !hit(groupCheck).Checked || len(state.hostSelections) != 2 {
+		t.Fatal("the group checkbox did not check the full group")
+	}
+	click(firstCheck)
+	click(header)
+	if !hit(groupCheck).Mixed || len(state.hostSelections) != 1 {
+		t.Fatal("the collapsed group did not preserve its partial selection")
+	}
+	absent(firstCheck)
+	hit(otherCheck)
+}
+
+func TestHostGridKeyboardFocusRevealsCheckbox(t *testing.T) {
+	state := manyHostsState(t, 3)
+	state.hostView = hostViewGrid
+	view := gridPageWindow(t, state, gfx.Size{Width: 1400, Height: 900})
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for steps := len(view.Snapshot().Hits) + 1; steps > 0; steps-- {
+		if err := view.Keys("Tab"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		focused := view.Snapshot().Focused
+		if focused.Scope() == hitHostList {
+			id := hitHostCheckList.At(item(focused))
+			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, id); !ok {
+				t.Fatal("the keyboard-focused host did not reveal its checkbox")
+			}
+			if err := view.Keys("Space"); err != nil {
+				t.Fatal(err)
+			}
+			if !state.hostSelected(uint32(item(focused))) {
+				t.Fatal("Space did not check the keyboard-focused host")
+			}
+			return
+		}
+	}
+	t.Fatal("keyboard did not reach a host card")
 }
 
 // Double-clicking a card connects to its host, as double-clicking a list row does.
@@ -119,7 +287,7 @@ func TestHostGridGroupDragThroughThePage(t *testing.T) {
 	}
 	source, target := hit("Team/Prod"), hit("Team2")
 	driver := view.Driver()
-	if err := driver.Press(source.Bounds.X+20, source.Bounds.Y+source.Bounds.Height/2, gfx.PointerButtonPrimary); err != nil {
+	if err := driver.Press(source.Bounds.X+8, source.Bounds.Y+source.Bounds.Height/2, gfx.PointerButtonPrimary); err != nil {
 		t.Fatal(err)
 	}
 	// Take a fresh frame once the press has been routed to the page.
@@ -229,7 +397,7 @@ func TestHostGridHeaderClickTogglesGroup(t *testing.T) {
 		t.Fatal("the group header is not painted")
 	}
 	expanded := state.hostGroups[index].Expanded
-	if err := view.Driver().Click(header.Bounds.X+20, header.Bounds.Y+header.Bounds.Height/2); err != nil {
+	if err := view.Driver().Click(header.Bounds.X+8, header.Bounds.Y+header.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
 	if state.hostGroups[index].Expanded == expanded {

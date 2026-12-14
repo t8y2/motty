@@ -512,9 +512,13 @@ func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, group
 	content.Width = max(0, content.Width-float32(depth)*22-38)
 	right := content.X + content.Width - 2 // the row's right padding
 	icon := gfx.Rect{X: content.X, Y: content.Y + (content.Height-16)/2, Width: 16, Height: 16}
-	groupCheck := gfx.Rect{X: content.X + 24, Y: content.Y + (content.Height-28)/2, Width: 40, Height: 28}
-	textX := groupCheck.X + 48
-	textWidth := max(right-textX, 0)
+	const (
+		checkWidth = 24
+		checkGap   = 4
+	)
+	textX := icon.X + icon.Width + 6
+	// Reserve trailing room so even a truncated name stays still on hover.
+	textWidth := max(right-textX-checkWidth-checkGap, 0)
 	pin := float32(0)
 	if group.Pinned {
 		pin = 20 // the star and the gap after it
@@ -525,11 +529,18 @@ func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, group
 	textX += pin
 	paintHostGridLine(canvas, label, gfx.Rect{X: textX, Y: content.Y, Width: labelWidth, Height: content.Height},
 		23, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightSemibold, Color: pal.text})
-	paintHostGridLine(canvas, group.Count, gfx.Rect{X: textX + labelWidth + 6, Y: content.Y, Width: countWidth, Height: content.Height},
+	countX := textX + labelWidth + 6
+	paintHostGridLine(canvas, group.Count, gfx.Rect{X: countX, Y: content.Y, Width: countWidth, Height: content.Height},
 		21, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.faint})
+	groupCheck := gfx.Rect{X: countX + countWidth + checkGap, Y: content.Y + (content.Height-28)/2, Width: checkWidth, Height: 28}
 	paintIcon(canvas, uint8(chevron), icon, pal.muted)
-	state.hostGroupRowEvents(canvas, hitHostGroupOpenList.At(groupIndex), groupIndex, cell)
-	state.paintHostScopeCheckbox(canvas, hitHostGroupCheck.At(groupIndex), groupCheck, state.hostScopeSelection.groups[groupIndex])
+	headerID := hitHostGroupOpenList.At(groupIndex)
+	checkID := hitHostGroupCheck.At(groupIndex)
+	moreID := hitHostGroupMore.At(groupIndex)
+	state.hostGroupRowEvents(canvas, headerID, groupIndex, cell)
+	if state.showHostGridCheck(canvas, headerID, checkID) || canvas.Hovered() == moreID || canvas.FocusVisible() == moreID {
+		state.paintHostScopeCheckbox(canvas, checkID, groupCheck, state.hostScopeSelection.groups[groupIndex])
+	}
 }
 
 // paintHostGridLine paints one line of the grid, cut to its slot's width and
@@ -542,6 +553,13 @@ func paintHostGridLine(canvas *gfx.Canvas, value string, slot gfx.Rect, leading 
 	canvas.Label(line, gfx.Rect{
 		X: slot.X, Y: slot.Y + max((slot.Height-leading)/2, 0), Width: slot.Width, Height: leading,
 	}, style)
+}
+
+// Keep the check available when the pointer or keyboard moves from its owner
+// to the check itself, without declaring a hit for a hidden check.
+func (state *State) showHostGridCheck(canvas *gfx.Canvas, owner, check gfx.ID) bool {
+	hovered, focus := canvas.Hovered(), canvas.FocusVisible()
+	return len(state.hostSelections) != 0 || hovered == owner || hovered == check || focus == owner || focus == check
 }
 
 func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) {
@@ -668,12 +686,13 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 			pillX += pill.Width + 5
 		}
 	}
+	checkID := hitHostCheckList.At(int(host.ID))
 	if state.hostSort.enabled {
 		state.declareHostSortItem(host, card, check)
-	} else {
+	} else if state.showHostGridCheck(canvas, id, checkID) {
 		side := components.CheckboxExtent(state.Theme())
 		bounds := gfx.Rect{X: check.X + (check.Width-side)/2, Y: check.Y + (check.Height-side)/2, Width: side, Height: side}
-		components.BeginCheckbox(canvas, state.Theme(), hitHostCheckList.At(int(host.ID)), bounds, state.hostSelected(host.ID)).
+		components.BeginCheckbox(canvas, state.Theme(), checkID, bounds, state.hostSelected(host.ID)).
 			Label(state.hostPrivacySemanticLabel(host)).Paint()
 	}
 	state.paintHostCatalogIcon(canvas, host, avatar, badgeBackground)

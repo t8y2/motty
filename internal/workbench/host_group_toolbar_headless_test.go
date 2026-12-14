@@ -49,6 +49,7 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 					}
 					click := func(id gfx.ID) {
 						t.Helper()
+						revealHostGridCheckbox(t, view, id)
 						h := hit(id)
 						if h.Disabled {
 							t.Fatalf("disabled %s", tree.Text(id))
