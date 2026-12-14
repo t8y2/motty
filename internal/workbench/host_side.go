@@ -285,7 +285,7 @@ func (state *State) hostSideDeclareRow(i int) {
 func (state *State) rebuildHostSideRows() {
 	rows := state.hostSideRows[:0]
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
-	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSearchGroups.expanded, false)
+	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSearchGroups.expanded, false, false)
 	for _, entry := range treeRows {
 		if entry.Kind != hostTreeGroup {
 			continue

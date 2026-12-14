@@ -276,6 +276,12 @@ func TestMoveHostGroupScrollStaysModalAndCanReachLastAction(t *testing.T) {
 		state.hostGroups = append(state.hostGroups, hostGroup{Name: fmt.Sprintf("Group %02d/Child", index), Explicit: true})
 	}
 	state.hostDataChanged()
+	// Keep the hosts above the many groups so their checkbox stays on screen: the
+	// fixture only needs a visible host row and a picker long enough to scroll.
+	for index := range state.hostGroups {
+		state.hostGroups[index].HostGap = len(state.hosts)
+	}
+	state.refreshHostGroups()
 	view := hostFilterContextView(t, state, gfx.Size{Width: 650, Height: 500})
 	hostFilterContextClick(t, view, hitHostCheckList.At(int(state.hosts[0].ID)), false)
 	hostFilterContextClick(t, view, hitMoveHostGroup, false)
@@ -318,6 +324,10 @@ func TestMoveHostGroupWheelOwnsWindowScroll(t *testing.T) {
 		state.hostGroups = append(state.hostGroups, hostGroup{Name: fmt.Sprintf("Group %02d", index), Explicit: true})
 	}
 	state.hostDataChanged()
+	for index := range state.hostGroups {
+		state.hostGroups[index].HostGap = len(state.hosts)
+	}
+	state.refreshHostGroups()
 	view := openCatalogWindow(t, state)
 	hostFilterContextClick(t, view, hitHostCheckList.At(int(state.hosts[0].ID)), false)
 	hostFilterContextClick(t, view, hitMoveHostGroup, false)

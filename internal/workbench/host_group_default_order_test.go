@@ -18,26 +18,21 @@ func defaultBucketState(t *testing.T) *State {
 	return state
 }
 
-// Dragging a named group onto the top strip of the 「主机」 bucket orders it above
-// that bucket and paints it first, instead of the bucket being pinned first and
-// refusing the drop.
-func TestHostGridNamedGroupOrdersAboveDefaultBucket(t *testing.T) {
+// The card view paints the hosts page's mixed order: a group stored at a gap
+// between ungrouped hosts is drawn below the host before it and above the one
+// after. (The group is placed between hosts; a group can no longer be dragged
+// onto the retired 「主机」 bucket header because the bucket is transparent there.)
+func TestHostGridPaintsNamedGroupBetweenUngroupedHosts(t *testing.T) {
 	state := defaultBucketState(t)
 	state.hostView = hostViewGrid
+	state.setGroupHostGap("1212", 1) // after the one ungrouped host
+	state.setGroupHostGap("1213", 1) // after 1212's subtree in the group order
+	state.refreshHostGroups()
+	state.rebuildHostTreeRows()
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
-	source := gridGroupHit(t, &canvas, state, "1212")
-	target := gridGroupHit(t, &canvas, state, "") // the 主机 bucket
-	config := gridDragConfig(state)
-	strip := hostGridDropShare / 2
-	dragGridGroupAt(t, state, &canvas, config, source, target, size, strip)
-	releaseGridGroupAt(config, source, target, size, strip)
 
-	// The painted order is what the user sees: read each header's place after the
-	// move, not only the model's order.
-	canvas = gfx.Canvas{}
-	state.Paint(&canvas, size)
 	headerY := func(path string) (float32, bool) {
 		index := state.hostGroupIndex(path)
 		if index < 0 {
@@ -46,12 +41,13 @@ func TestHostGridNamedGroupOrdersAboveDefaultBucket(t *testing.T) {
 		hit, ok := hitByID(&canvas, hitHostGroupOpenList.At(index))
 		return hit.Bounds.Y, ok
 	}
+	hostHit, okHost := hitByID(&canvas, hitHostList.At(int(state.hosts[0].ID)))
 	movedY, okMoved := headerY("1212")
-	bucketY, okBucket := headerY("")
-	if !okMoved || !okBucket {
-		t.Fatalf("a header is missing: 1212=%v 主机=%v", okMoved, okBucket)
+	nextY, okNext := headerY("1213")
+	if !okHost || !okMoved || !okNext {
+		t.Fatalf("a row is missing: host=%v 1212=%v 1213=%v", okHost, okMoved, okNext)
 	}
-	if movedY >= bucketY {
-		t.Fatalf("1212 is not painted above 主机: 1212 y=%v, 主机 y=%v", movedY, bucketY)
+	if !(hostHit.Bounds.Y < movedY && movedY < nextY) {
+		t.Fatalf("grid order not mixed: host y=%v, 1212 y=%v, 1213 y=%v", hostHit.Bounds.Y, movedY, nextY)
 	}
 }
