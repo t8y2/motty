@@ -11,13 +11,13 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-func TestTerminalTransparencyAppearanceSlider(t *testing.T) {
+func TestTerminalTransparencySettingsSlider(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.options.TerminalTransparency = true
 	state.windowComposited.Store(true)
 	driver := paneDriver(t, state, gfx.Size{Width: 1200, Height: 800})
 	clickPaintedHit(t, driver, hitWindowSettings)
-	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsAppearance)))
+	clickPaintedHit(t, driver, hitSettingsCategoryList.At(int(settingsTerminal)))
 	slider := hitOf(t, driver, hitTerminalTransparency).Bounds
 	x, y := slider.X+slider.Width/2, slider.Y+slider.Height/2
 	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {

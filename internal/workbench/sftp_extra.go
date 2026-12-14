@@ -512,6 +512,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
 	page.groups(func() {
 		page.group(m.FilesPanelGroup, func() {
+			page.toggleRow(state.messages.SettingsFileRenameOnClick, state.messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)

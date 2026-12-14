@@ -136,6 +136,7 @@ func TestNumberKeysSwitchTabsWhileTheNumbersAreHidden(t *testing.T) {
 func TestTheNumberKeysRowIsAlwaysInSettings(t *testing.T) {
 	state, _ := threeTabs(t)
 	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
 	if state.tabNumbers {
 		t.Fatal("tab numbers must default to off")
 	}
@@ -170,6 +171,7 @@ func TestTheNumberKeysRowIsAlwaysInSettings(t *testing.T) {
 func TestTheNumberKeysSettingTakesTheKeyboard(t *testing.T) {
 	state, _ := threeTabs(t)
 	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
 	labels := state.tabNumberOptions()
@@ -196,6 +198,7 @@ func TestTheNumberKeysSettingTakesTheKeyboard(t *testing.T) {
 func TestTheNumberKeysAreAbleToFireInATerminal(t *testing.T) {
 	state, _ := threeTabs(t)
 	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
 	// Shift alone cannot be told apart from typing its symbol, so the third
 	// choice is the platform's primary key with Shift.
 	clickSettingsChoice(t, state, state.tabNumberOptions()[2].Label)

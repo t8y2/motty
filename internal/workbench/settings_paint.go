@@ -293,7 +293,7 @@ func (page *settingsPage) header(title string) {
 	row.Children(func() {
 		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
 		switch page.state.settingsCategory {
-		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
+		case settingsGeneral, settingsLayout, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
 		case settingsShortcuts:
 			messages := page.state.messages
@@ -322,6 +322,8 @@ func (state *State) paintSettingsCategory(page *settingsPage) {
 	switch state.settingsCategory {
 	case settingsGeneral:
 		state.paintGeneralSettings(page)
+	case settingsLayout:
+		state.paintLayoutSettings(page)
 	case settingsAppearance:
 		state.paintAppearanceSettings(page)
 	case settingsTerminal:
@@ -357,25 +359,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 						state.save()
 					}
 				})
-			// The choice shows the interface in effect; choosing the other one asks
-			// first, so the row only moves once the switch is confirmed.
-			terminalOnly := state.terminalOnly
-			settingsChoiceRow(page, messages.SettingsInterface, "", &terminalOnly, settingsInterfaceChoices[:], state.settingsInterfaceLabel,
-				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
-			settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
-				func() { state.save() })
-			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
-				func() {
-					state.tabHover = windowTabHover{}
-					state.save()
-				})
-			page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
-			page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
-			numberKey := state.tabNumberChoice()
-			settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
-				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
-			page.toggleRow(messages.SettingsOutputAlerts, messages.SettingsOutputAlertsDescription, state.backgroundOutputAlerts, hitSettingsOutputAlerts)
-			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			if state.options.StartAtLogin != nil {
 				state.paintLoginSetting(page)
 			}
@@ -392,19 +376,11 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
-			state.paintWorkspacePanesSetting(page)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
 			}
-			// The toolbars and the sidebar are not in the terminal-only window,
-			// so their layouts wait, untouched, for the full one.
-			if !state.terminalOnly {
-				state.paintToolbarSettingsRows(page)
-				state.paintSidebarSettingsRow(page)
-			}
 		})
-		state.paintDiagnosticsSetting(page)
 	})
 }
 
@@ -419,10 +395,6 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		})
 		state.paintApplicationThemeSettings(page)
 		page.group("", func() {
-			if state.terminalTransparent() {
-				state.paintTerminalTransparencySetting(page)
-				state.paintTerminalBlurSetting(page)
-			}
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
@@ -434,12 +406,25 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				page.valueActionRow(messages.SettingsInterfaceFont, state.interfaceFontDescription(), state.interfaceFontInEffect(), !state.uiFont.supported,
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
+		})
+	})
+}
+
+func (state *State) paintLayoutSettings(page *settingsPage) {
+	messages := state.messages
+	page.groups(func() {
+		page.group(messages.Sections.LayoutModeGroup, func() {
+			// The choice shows the interface in effect; choosing the other one asks
+			// first, so the row only moves once the switch is confirmed.
+			terminalOnly := state.terminalOnly
+			settingsChoiceRow(page, messages.SettingsInterface, "", &terminalOnly, settingsInterfaceChoices[:], state.settingsInterfaceLabel,
+				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
+			state.paintWorkspacePanesSetting(page)
+			page.toggleRow(messages.SettingsOutputAlerts, messages.SettingsOutputAlertsDescription, state.backgroundOutputAlerts, hitSettingsOutputAlerts)
 			settingsSelectRow(page, messages.SettingsToastPosition, "", &state.toastPlacement, settingsToastPlacementChoices[:], state.settingsToastPlacementLabel,
 				nil, func() { state.save() })
-			if !state.terminalOnly {
-				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
-					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
-			}
+		})
+		page.group(messages.Sections.LayoutTabsGroup, func() {
 			settingsChoiceRow(page, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
 				func() { state.applyTabOrientation(); state.save() }, nil)
 			if state.tabOrientation == tabsHorizontal {
@@ -453,7 +438,34 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				page.toggleRow(messages.SettingsTabsAutoHide, messages.SettingsTabsAutoHideDescription, state.verticalTabs.autoHide, hitSettingsVerticalTabsAutoHide)
 				page.toggleRow(messages.SettingsTabsGrouping, messages.SettingsTabsGroupingDescription, state.verticalTabs.grouping, hitSettingsVerticalTabsGrouping)
 			}
+			tabTitle := state.tabTitleMode
+			if tabTitle != tabTitleTerminal && tabTitle != tabTitleDirectory {
+				tabTitle = tabTitleConnection
+			}
+			settingsChoiceRow(page, state.messages.Tools.TabTitleRow, state.messages.Tools.TabTitleDescription, &tabTitle, settingsTabTitleChoices[:], state.settingsTabTitleLabel,
+				func() { state.tabTitleMode = tabTitle; state.save() },
+				func() { state.tabTitleMode = tabTitle; state.save() })
+			settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
+				func() { state.save() })
+			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
+				func() {
+					state.tabHover = windowTabHover{}
+					state.save()
+				})
+			page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+			page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
+			numberKey := state.tabNumberChoice()
+			settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
+				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
 		})
+		if !state.terminalOnly {
+			page.group(messages.Sections.LayoutNavToolbarsGroup, func() {
+				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
+					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
+				state.paintToolbarSettingsRows(page)
+				state.paintSidebarSettingsRow(page)
+			})
+		}
 	})
 }
 
@@ -558,6 +570,10 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsHistoryClear, Label: messages.History.Clear, Variant: components.ButtonDefault})
 		})
 		page.group("", func() {
+			if state.terminalTransparent() {
+				state.paintTerminalTransparencySetting(page)
+				state.paintTerminalBlurSetting(page)
+			}
 			settingsChoiceRow(page, messages.SettingsTerminalOption, messages.SettingsTerminalOptionDescription, &state.terminalOption, settingsOptionChoices[:], state.settingsOptionLabel,
 				func() { state.save() }, nil)
 			page.actionRow(messages.SettingsTerminalFontSize, "", false,
@@ -597,24 +613,18 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
 			page.toggleRow(state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 			page.toggleRow(state.messages.Tools.BellRow, state.messages.Tools.BellDescription, !state.terminalBellOff, hitSettingsBellToggle)
-			tabTitle := state.tabTitleMode
-			if tabTitle != tabTitleTerminal && tabTitle != tabTitleDirectory {
-				tabTitle = tabTitleConnection
-			}
-			settingsChoiceRow(page, state.messages.Tools.TabTitleRow, state.messages.Tools.TabTitleDescription, &tabTitle, settingsTabTitleChoices[:], state.settingsTabTitleLabel,
-				func() { state.tabTitleMode = tabTitle; state.save() },
-				func() { state.tabTitleMode = tabTitle; state.save() })
 			page.toggleRow(state.messages.Tools.LatencyRow, state.messages.Tools.LatencyDescription, state.terminalShowLatency, hitSettingsLatencyToggle)
 			page.toggleRow(state.messages.Tools.PasteImageRow, state.messages.Tools.PasteImageDescription, !state.pasteImageOff, hitSettingsPasteImageToggle)
 			page.toggleRow(state.messages.Tools.PasteConfirmRow, state.messages.Tools.PasteConfirmDescription, !state.pasteConfirmOff, hitSettingsPasteConfirmToggle)
 			state.paintPasteLineDelaySetting(page)
 			page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
-			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
 			state.paintContainerShellSetting(page)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
+			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
+				func() { state.save() }, nil)
 		})
 		state.paintSchemeSettings(page)
 		state.paintHighlightSettings(page)
@@ -682,8 +692,6 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			state.paintStartupSettings(page)
 			state.paintSSHAgentRow(page)
-			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
-				func() { state.save() }, nil)
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
 			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {

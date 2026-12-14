@@ -42,8 +42,12 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.setSSHDebugLog(true)
 	state.sftpParallel = 1
 	state.tabNumbers = true
+	state.tabHoverDelayMS = 200
+	state.terminalWordWrapOff = true
+	state.terminalGutter = gutterNumbers
 	state.numberDuplicateTabs = true
 	state.sftpRenameOnClick = true
+	state.closeWindowConfirmOff = true
 	state.cornerStyle = cornersSquare
 	state.save()
 	hosts := len(state.hosts)
@@ -57,6 +61,9 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.Click(hitFormSubmit)
 
 	pristine := newTestState(t, freshOptions(t))
+	if state.terminalWordWrapOff || state.terminalGutter != pristine.terminalGutter || state.tabHoverDelayMS != 200 {
+		t.Fatal("Terminal defaults must reset word wrap and the gutter without changing tab hover")
+	}
 	if state.terminalFontSize != pristine.terminalFontSize || state.terminalCopyOnSelect || state.terminalScrollback != pristine.terminalScrollback {
 		t.Errorf("terminal options kept: size %v, copy on select %v, scrollback %d", state.terminalFontSize, state.terminalCopyOnSelect, state.terminalScrollback)
 	}
@@ -75,19 +82,34 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 		t.Errorf("connection options kept: timeout %v, reconnect %v, ssh debug %v", state.connectionTimeout, state.connectionReconnect, state.sshDebugLog.Load())
 	}
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsRestoreDefaults)
-	state.Click(hitFormSubmit)
-	state.selectSettingsCategory(settingsAppearance)
-	state.Click(hitSettingsRestoreDefaults)
-	state.Click(hitFormSubmit)
-	state.selectSettingsCategory(settingsGeneral)
-	if !state.sftpRenameOnClick || !newTestState(t, options).sftpRenameOnClick {
-		t.Fatal("the file rename preference was not preserved on restart and other pages' resets")
+	if !state.sftpRenameOnClick {
+		t.Fatal("the file rename preference was reset before Files was restored")
 	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
-	if state.sftpRenameOnClick || state.numberDuplicateTabs {
-		t.Fatal("restoring General did not reset the file rename or duplicate tab preference")
+	if state.sftpRenameOnClick {
+		t.Fatal("restoring Files did not reset the file rename preference")
+	}
+	state.selectSettingsCategory(settingsAppearance)
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	state.selectSettingsCategory(settingsLayout)
+	if !state.tabNumbers || !state.numberDuplicateTabs {
+		t.Fatal("tab numbering preferences were reset before Layout & tabs was restored")
+	}
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.tabNumbers != pristine.tabNumbers || state.numberDuplicateTabs != pristine.numberDuplicateTabs || state.tabHoverDelayMS != pristine.tabHoverDelayMS {
+		t.Fatal("restoring Layout & tabs did not reset tab numbering and hover preferences")
+	}
+	state.selectSettingsCategory(settingsGeneral)
+	if !state.closeWindowConfirmOff || !newTestState(t, options).closeWindowConfirmOff {
+		t.Fatal("the close-window preference was not preserved on restart and other pages' resets")
+	}
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.closeWindowConfirmOff {
+		t.Fatal("restoring General did not reset the close-window preference")
 	}
 	if state.sftpParallel != pristine.sftpParallel || state.tabNumbers || state.cornerStyle != pristine.cornerStyle {
 		t.Errorf("options kept: parallel %d, tab numbers %v, corners %v", state.sftpParallel, state.tabNumbers, state.cornerStyle)

@@ -148,6 +148,7 @@ func TestTabDoubleClickSettingIsSavedOnThisDevice(t *testing.T) {
 		t.Fatalf("default double click = %q, want rename", state.tabDoubleClick)
 	}
 	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
 	if !contains(paintedAt(state, 1400, 4000), state.messages.SettingsTabDoubleClick) {
 		t.Fatal("the double-click row is missing from settings")
 	}

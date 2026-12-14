@@ -4273,6 +4273,17 @@ var traditionalSessionLogs = SessionLogsMessages{
 	SettingsStorageUnavailable: "工作階段記錄資料庫無法開啟，記錄功能目前不可用。",
 }
 
+var traditionalSettingsSections = SettingsSectionMessages{
+	CatLayout:              "版面與分頁",
+	NavBasics:              "基礎與介面",
+	NavWorkbench:           "核心工作台",
+	NavIntelligence:        "智慧與擴充",
+	NavSystem:              "安全與系統",
+	LayoutModeGroup:        "工作台模式",
+	LayoutTabsGroup:        "工作階段分頁版面",
+	LayoutNavToolbarsGroup: "導覽列與工具列",
+}
+
 var traditionalSSHSync = SSHSyncMessages{
 	Group: "SSH 設定",
 

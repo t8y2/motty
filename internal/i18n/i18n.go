@@ -111,7 +111,8 @@ type Messages struct {
 	// Completion holds the command completion's texts; see completion.go.
 	Completion CompletionMessages
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.
-	SSHSync SSHSyncMessages
+	SSHSync  SSHSyncMessages
+	Sections SettingsSectionMessages
 	// Desktop holds the remote-desktop tabs' texts; see desktop.go.
 	Desktop DesktopMessages
 	WSL     WSLMessages
@@ -1634,6 +1635,7 @@ func For(language Language) Messages {
 		messages.History = chineseHistory
 		messages.Completion = chineseCompletion
 		messages.SSHSync = chineseSSHSync
+		messages.Sections = chineseSettingsSections
 		messages.Desktop, messages.WSL = chineseDesktop, chineseWSL
 		messages.About = chineseAbout
 		return messages
@@ -1649,6 +1651,7 @@ func For(language Language) Messages {
 		messages.History = traditionalHistory
 		messages.Completion = traditionalCompletion
 		messages.SSHSync = traditionalSSHSync
+		messages.Sections = traditionalSettingsSections
 		messages.Desktop, messages.WSL = traditionalDesktop, traditionalWSL
 		messages.About = traditionalAbout
 		return messages
@@ -1664,6 +1667,7 @@ func For(language Language) Messages {
 		messages.History = englishHistory
 		messages.Completion = englishCompletion
 		messages.SSHSync = englishSSHSync
+		messages.Sections = englishSettingsSections
 		messages.Desktop, messages.WSL = englishDesktop, englishWSL
 		messages.About = englishAbout
 		return messages

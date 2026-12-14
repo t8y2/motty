@@ -11,7 +11,7 @@ func TestHideAppNavigationSettingIsAboveTheSidebarPages(t *testing.T) {
 	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
 		state := newTestState(t, freshOptions(t))
 		state.setLanguage(language)
-		openGeneralSettings(state)
+		state.activeSection, state.settingsCategory = sectionSettings, settingsLayout
 		size := gfx.Size{Width: 640, Height: 480}
 		canvas, _ := paintAt(state, size)
 		if _, ok := hitByID(canvas, hitSettingsHideAppNavigation); ok {

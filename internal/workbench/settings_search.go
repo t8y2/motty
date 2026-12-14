@@ -186,14 +186,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
-	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabDoubleClick, "")
-	row(settingsGeneral, m.SettingsTabHover, "")
-	row(settingsGeneral, m.SettingsTabNumbers, "")
-	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
-	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
-	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
-	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	rowSearch(settingsLayout, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
+	row(settingsLayout, m.SettingsTabDoubleClick, "")
+	row(settingsLayout, m.SettingsTabHover, "")
+	row(settingsLayout, m.SettingsTabNumbers, "")
+	row(settingsLayout, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
+	row(settingsLayout, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
+	row(settingsLayout, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsFiles, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
 	if state.options.StartAtLogin != nil {
 		row(settingsGeneral, tools.GeneralLogin, "")
@@ -211,24 +211,24 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}
 	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
-	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
+	row(settingsLayout, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
 	if !state.terminalOnly {
 		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
-			row(settingsGeneral, label, m.Toolbars.Description)
+			row(settingsLayout, label, m.Toolbars.Description)
 		}
-		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
-		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
-		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
+		group(settingsLayout, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
+		row(settingsLayout, m.SettingsSidebar, m.SettingsSidebarHint)
+		group(settingsLayout, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
 	}
-	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+	row(settingsAbout, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
-		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
+		rowSearch(settingsTerminal, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
-			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
+			rowSearch(settingsTerminal, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
 		}
 	}
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
@@ -238,17 +238,17 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
-	row(settingsAppearance, m.SettingsToastPosition, "")
+	row(settingsLayout, m.SettingsToastPosition, "")
 	if !state.terminalOnly {
-		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+		row(settingsLayout, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
-	row(settingsAppearance, m.SettingsTabOrientation, "")
+	row(settingsLayout, m.SettingsTabOrientation, "")
 	if state.tabOrientation == tabsHorizontal {
-		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
-		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
+		row(settingsLayout, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
+		row(settingsLayout, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
 	} else {
-		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
-		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
+		row(settingsLayout, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
+		row(settingsLayout, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
@@ -272,12 +272,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.BellRow, tools.BellDescription)
-	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
+	row(settingsLayout, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.CloseConfirmRow, "")
-	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsGeneral, tools.CloseWindowConfirmRow, "")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
 	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
@@ -344,7 +344,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 金鑰 密碼管理器"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
-	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
+	row(settingsTerminal, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
 	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
