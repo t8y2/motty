@@ -1450,7 +1450,7 @@ func (state *State) Close() {
 	state.noteActiveLocalDirectory()
 	state.save()
 	state.closeNoteWatches()
-	state.cancelNoteImages()
+	state.notes.clearNoteImages()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
