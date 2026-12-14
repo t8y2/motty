@@ -329,3 +329,50 @@ func TestAPCMWaveEndsTheMP3FrameBegunBeforeIt(t *testing.T) {
 		t.Errorf("kept %d bytes of the frame begun before the PCM wave", len(handler.mp3.pending))
 	}
 }
+
+// A wave of many small frames decodes to no more sound than a PCM wave may
+// carry.
+func TestAnMP3WaveDecodesToBoundedSound(t *testing.T) {
+	waves := xrdpTone(t)
+	var stream []byte
+	for _, w := range waves {
+		stream = append(stream, w.audio...)
+	}
+	// The tone's frames, over and over: far more frames than the bound.
+	var wave []byte
+	for len(wave)+len(stream) <= maxWaveBytes {
+		wave = append(wave, stream...)
+	}
+	d := newMP3Decoder(mp3Format(44100), slog.New(slog.DiscardHandler))
+	if pcm := d.decode(wave); len(pcm) > maxMP3PCM {
+		t.Errorf("decoded %d bytes from one wave, want %d at most", len(pcm), maxMP3PCM)
+	}
+	if cap(d.pending) > keptMP3Buffer {
+		t.Errorf("kept a buffer of %d bytes after the wave", cap(d.pending))
+	}
+	// The next waves start afresh and play.
+	if pcm := d.decode(append(append([]byte(nil), waves[1].audio...), waves[2].audio...)); len(pcm) == 0 {
+		t.Error("the waves after it played nothing")
+	}
+	if cap(d.pcm) > keptMP3Buffer {
+		t.Errorf("kept a buffer of %d bytes after a small wave", cap(d.pcm))
+	}
+}
+
+// A wave the handler cannot read loses the MP3 bytes the next would continue.
+func TestADroppedWaveEndsTheMP3FrameBegunBeforeIt(t *testing.T) {
+	handler, _ := newMP3Handler(t)
+	waves := xrdpTone(t)
+	handler.ProcessPDU(waveIn(t, mp3FormatNo, 0, waves[0].audio[:700]))
+	if len(handler.mp3.pending) == 0 {
+		t.Fatal("no frame begun")
+	}
+	// A WaveInfo PDU whose Wave PDU is shorter than it gave.
+	info := waveInfoPDU(t, make([]byte, 1000))
+	binary.LittleEndian.PutUint16(info[sndProlog+2:], mp3FormatNo)
+	handler.ProcessPDU(info)
+	handler.ProcessPDU(make([]byte, 500))
+	if len(handler.mp3.pending) != 0 || handler.mp3.synced {
+		t.Errorf("kept %d bytes of the frame begun before the dropped wave", len(handler.mp3.pending))
+	}
+}

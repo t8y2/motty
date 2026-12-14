@@ -16,6 +16,14 @@ const waveFormatMP3 uint16 = 0x0055
 // follows the PCM one.
 const mp3FormatNo = 1
 
+// maxMP3PCM bounds the PCM a wave decodes to, as maxWaveBytes bounds a PCM
+// wave: a wave of small frames would otherwise decode to minutes of sound.
+const maxMP3PCM = maxWaveBytes
+
+// keptMP3Buffer is the largest buffer kept between waves: a large wave's is
+// let go.
+const keptMP3Buffer = 1 << 16
+
 // mp3PCMFrame is the PCM of one MPEG-1 Layer III frame: 1152 stereo samples
 // of 16 bits.
 const mp3PCMFrame = 1152 * 4
@@ -101,10 +109,20 @@ func newMP3Decoder(format audioFormat, log *slog.Logger) *mp3Decoder {
 // decode returns the PCM of the frames the wave completes. The PCM is valid
 // until the next call.
 func (d *mp3Decoder) decode(wave []byte) []byte {
+	if cap(d.pcm) > keptMP3Buffer {
+		d.pcm = nil
+	}
 	d.pcm = d.pcm[:0]
 	d.pending = append(d.pending, wave...)
 	at := 0
 	for {
+		if len(d.pcm)+mp3PCMFrame > maxMP3PCM {
+			// The rest of the wave is dropped: the stream goes on afresh
+			// from the next.
+			d.log.Debug("rdpsnd: MP3 wave decodes to too much sound", "bytes", len(wave))
+			d.lost()
+			return d.pcm
+		}
 		frame, next, ok := d.nextFrame(at)
 		at = next
 		if !ok {
@@ -112,7 +130,12 @@ func (d *mp3Decoder) decode(wave []byte) []byte {
 		}
 		d.decodeFrame(frame)
 	}
-	d.pending = d.pending[:copy(d.pending, d.pending[at:])]
+	rest := d.pending[at:]
+	if cap(d.pending) > keptMP3Buffer {
+		d.pending = append([]byte(nil), rest...)
+	} else {
+		d.pending = d.pending[:copy(d.pending, rest)]
+	}
 	return d.pcm
 }
 
@@ -121,6 +144,9 @@ func (d *mp3Decoder) decode(wave []byte) []byte {
 // wave.
 func (d *mp3Decoder) lost() {
 	d.pending = d.pending[:0]
+	if cap(d.pending) > keptMP3Buffer {
+		d.pending = nil
+	}
 	d.synced = false
 }
 

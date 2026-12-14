@@ -726,6 +726,7 @@ func (h *Handler) waveContinuation(data []byte) {
 	}
 	if len(body) < h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
 		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(data), "want", h.pendingSize)
+		h.dropped()
 		h.confirm(h.pendingTS, h.pendingBlk)
 		return
 	}
@@ -736,6 +737,14 @@ func (h *Handler) waveContinuation(data []byte) {
 }
 
 // wave2 reads a single SNDC_WAVE2 PDU (channel version 6 and newer).
+// dropped tells the MP3 decoder that a wave it may have continued from is
+// lost.
+func (h *Handler) dropped() {
+	if h.mp3 != nil {
+		h.mp3.lost()
+	}
+}
+
 func (h *Handler) wave2(body []byte) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave PDU too short", "bytes", len(body))
@@ -747,6 +756,7 @@ func (h *Handler) wave2(body []byte) {
 	audio := body[12:]
 	if len(audio) > maxWaveBytes {
 		h.log.Warn("rdpsnd: wave PDU too large", "bytes", len(audio))
+		h.dropped()
 		h.confirm(timestamp, block)
 		return
 	}
