@@ -388,11 +388,32 @@ func TestSFTPPanelMarqueeStartsInTheSideGutters(t *testing.T) {
 			t.Fatalf("a drag in the %s strip selected %q, want 0,1", strip.name, got)
 		}
 	}
-	// The gutter above the first row starts a drag on its line too.
-	view.clearSelection()
-	if err := preview.Frame(); err != nil {
+	// A click in a strip is a click on the background: it clears the selection.
+	if err := preview.Click(list.Bounds.X+sftpMarqueeGutter/2, top); err != nil {
 		t.Fatal(err)
 	}
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := marqueeSelectedString(folder); got != "" {
+		t.Fatalf("a click in the left strip left %q selected", got)
+	}
+}
+
+// The top gutter is kept when there is no parent row (for example at root).
+func TestSFTPPanelMarqueeStartsInTheTopGutterAtRoot(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = remote.entries["/home/test"]
+	remote.mu.Unlock()
+	state.navigateSFTPDirectory(session.files, "/")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/" && len(v.rows) == 2 })
+	preview := openSFTPMarqueePreview(t, state)
+	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("missing file-list background")
+	}
+	folder := session.files.active()
 	x := list.Bounds.X + list.Bounds.Width/2
 	topEdge := list.Bounds.Y + sftpMarqueeGutter/2
 	if err := preview.Press(x, topEdge); err != nil {
@@ -409,16 +430,6 @@ func TestSFTPPanelMarqueeStartsInTheSideGutters(t *testing.T) {
 	}
 	if got := marqueeSelectedString(folder); got != "0,1" {
 		t.Fatalf("a drag from the top gutter selected %q, want 0,1", got)
-	}
-	// A click in a strip is a click on the background: it clears the selection.
-	if err := preview.Click(list.Bounds.X+sftpMarqueeGutter/2, top); err != nil {
-		t.Fatal(err)
-	}
-	if err := preview.Rest(); err != nil {
-		t.Fatal(err)
-	}
-	if got := marqueeSelectedString(folder); got != "" {
-		t.Fatalf("a click in the left strip left %q selected", got)
 	}
 }
 

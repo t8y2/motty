@@ -67,6 +67,7 @@ type sftpPanelScratch struct {
 	// How the List's rows were declared this paint: the column widths, the
 	// visible width of a row and the horizontal scroll offset the header used.
 	rowWidth     float32
+	listTopPad   float32
 	scrollX      float32
 	columnArea   gfx.Rect
 	columnWidths sftpColumnMetrics
@@ -368,6 +369,14 @@ func (state *State) declareSFTPPanel() {
 				})
 			})
 		}
+		s.listTopPad = sftpMarqueeGutter
+		if view.sidebarParentDirectory() != "" {
+			// Keep the same inset below the header; put it above the pinned
+			// row rather than between that row and the first file.
+			ui.Slot().Height(s.listTopPad).Shrink(0)
+			state.declareSFTPParentRow(viewportRowWidth, view.busy, selectedCount == 0)
+			s.listTopPad = 0
+		}
 		folder.prepareSFTPList()
 		folder.seedSFTPListChoice()
 		if folder.listPendingFirst >= 0 {
@@ -381,7 +390,7 @@ func (state *State) declareSFTPPanel() {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
 		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
-			PadSides(sftpMarqueeGutter, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
+			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
 		folder.seedSFTPListCurrent()
@@ -570,7 +579,7 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 	folder.visibleRows = max(0, int(viewportHeight/sftpRowHeight))
 	s.listRows = gfx.Rect{
 		X:      body.X + sftpPad,
-		Y:      body.Y + sftpMarqueeGutter,
+		Y:      body.Y + s.listTopPad,
 		Width:  s.rowWidth,
 		Height: viewportHeight,
 	}
@@ -714,6 +723,35 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 	})
 }
 
+// declareSFTPParentRow keeps navigation at the top without putting ".." into
+// the sorted, selectable file list or treating it as a transfer target.
+func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool) {
+	pal := state.pal
+	label := state.messages.SFTPUp
+	canvas := ui.Canvas()
+	selected := !disabled && noSelection && canvas.Focused() == hitSFTPParentRow
+	focusVisible := !disabled && canvas.FocusVisible() == hitSFTPParentRow
+	row := ui.Row().Width(width).Height(sftpRowHeight).Shrink(0).Items(ui.Center).
+		HitWith(hitSFTPParentRow, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled, Selected: selected})
+	ink := pal.text
+	var background gfx.Color
+	switch {
+	case disabled:
+		ink = pal.muted
+	case selected:
+		background = pal.accentSoft
+	case canvas.Hovered() == hitSFTPParentRow:
+		background = withAlpha(pal.surfaceHot, 0.7)
+	}
+	state.declareSFTPRowContents(row, background, focusVisible, func() {
+		folderIcon, _ := sftpFileIcon(sftpclient.Entry{Mode: os.ModeDir})
+		ui.Icon(*folderIcon).Color(gfx.Color{Alpha: 1})
+		ui.Row().MarginSides(0, 0, 0, 8).Items(ui.Center).Children(func() {
+			ui.Text("..").FontSize(metrics.FontSizeM).Color(ink)
+		})
+	})
+}
+
 // declareSFTPListRow declares one entry as a List row: its type icon, its name,
 // which takes the room and ends with an ellipsis, and, when there is room, its
 // modification time. A selected row is tinted; the pointer lightens one. A
@@ -812,19 +850,21 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 			box = box.DropTarget(&drag.state, drag.accept, drag.drop)
 		}
 	}
-	if background.Alpha == 0 && !focused {
+	state.declareSFTPRowContents(box, background, focused, contents)
+}
+
+func (state *State) declareSFTPRowContents(box ui.Box, background gfx.Color, focusVisible bool, contents func()) {
+	if background.Alpha == 0 && !focusVisible {
 		// Most rows have nothing behind them: their parts go straight in the row.
-		box = box.PadX(8)
-		box.Children(contents)
+		box.PadX(8).Children(contents)
 		return
 	}
 	// A tinted or focused row is a rounded shape a pixel in from the top and
 	// bottom of the row, so the parts go in a box of that shape.
-	box = box.PadY(1)
-	box.Children(func() {
+	box.PadY(1).Children(func() {
 		inner := ui.Row().Fill().Items(ui.Center).PadX(8).Background(background).Radius(radius.control)
-		if focused {
-			inner.Border(1.5, pal.focus)
+		if focusVisible {
+			inner.Border(1.5, state.pal.focus)
 		}
 		inner.Children(contents)
 	})
