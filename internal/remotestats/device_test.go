@@ -188,6 +188,40 @@ Serial0/0/0 is up, line protocol is up
   30 second output rate 400000 bits/sec, 50 packets/sec
      10 packets input, 1000 bytes
      20 packets output, 2000 bytes`
+
+	comwareCPUOutput = `Slot 0 CPU usage: 23% in last 5 seconds
+Slot 0 CPU usage: 99% in last 1 minute
+Slot 1 CPU 0 CPU usage:
+  7% in last 5 seconds
+Slot 1 CPU 1 CPU usage:
+  11% in last 5 seconds`
+
+	comwareMemoryOutput = `System Total Memory(bytes): 1598029824
+Total Used Memory(bytes): 188593436`
+
+	comwareInterfaceOutput = `GigabitEthernet1/0/1 current state: UP
+Line protocol current state: UP
+Last 300 seconds input: 1000000 bytes/sec, 8000000 bits/sec, 0 packets/sec
+Last 300 seconds output: 500000 bytes/sec, 4000000 bits/sec, 0 packets/sec
+Input: 100 packets, 1000 bytes, 0 drops
+Output: 100 packets, 2000 bytes, 0 drops
+Ten-GigabitEthernet1/0/2 current state: UP
+Line protocol current state: UP
+Last 300 seconds input rate: 2000000 bytes/sec, 16000000 bits/sec, 0 packets/sec
+Last 300 seconds output rate: 1000000 bytes/sec, 8000000 bits/sec, 0 packets/sec
+Input: 200 packets, 3000 bytes, 0 drops
+Output: 200 packets, 4000 bytes, 0 drops
+M-GigabitEthernet0/0/0 current state: DOWN
+Last 300 seconds input: 500000 bytes/sec, 4000000 bits/sec, 0 packets/sec
+Last 300 seconds output: 250000 bytes/sec, 2000000 bits/sec, 0 packets/sec
+100 packets input, 5000 bytes, 0 drops
+100 packets output, 6000 bytes, 0 drops
+Vlan-interface10 current state: UP
+Last 300 seconds input: 9000000 bytes/sec, 72000000 bits/sec, 0 packets/sec
+Input: 1 packets, 2 bytes, 0 drops
+Bridge-Aggregation1 current state: UP
+Last 300 seconds input: 8000000 bytes/sec, 64000000 bits/sec, 0 packets/sec
+Input: 1 packets, 2 bytes, 0 drops`
 )
 
 func TestParseDeviceCPU(t *testing.T) {
@@ -201,6 +235,9 @@ func TestParseDeviceCPU(t *testing.T) {
 	}
 	if got, ok := parseDeviceCPU(DeviceIOS, []byte(iosCPUOutput)); !ok || got != 8 {
 		t.Fatalf("IOS CPU = %v, %v; want 8", got, ok)
+	}
+	if got, ok := parseDeviceCPU(DeviceComware, []byte(comwareCPUOutput)); !ok || got != 23 {
+		t.Fatalf("Comware CPU = %v, %v; want the busiest slot at 23", got, ok)
 	}
 	if _, ok := parseDeviceCPU(DeviceVRP, []byte("Error: Unrecognized command found at '^' position.")); ok {
 		t.Fatal("a rejected command reported a CPU figure")
@@ -220,6 +257,21 @@ func TestParseDeviceMemory(t *testing.T) {
 	used, total, ok = parseDeviceMemory(DeviceIOS, []byte(iosMemoryOutput))
 	if !ok || used != 123456789+1234567 || total != 208565432+16777216 {
 		t.Fatalf("IOS memory = %d/%d, %v", used, total, ok)
+	}
+	used, total, ok = parseDeviceMemory(DeviceComware, []byte(comwareMemoryOutput))
+	if !ok || used != 188593436 || total != 1598029824 {
+		t.Fatalf("Comware V5 memory = %d/%d, %v", used, total, ok)
+	}
+	v7Memory := `Memory statistics are measured in KB:
+Slot 1:
+Mem: 1048576 262144 786432 0 0 0 25%
+LowMem: 1048576 262144 786432 0 0 0 25%
+Slot 2:
+Mem: 2097152 524288 1572864 0 0 0 25%
+HighMem: 2097152 524288 1572864 0 0 0 25%`
+	used, total, ok = parseDeviceMemory(DeviceComware, []byte(v7Memory))
+	if !ok || used != 786432<<10 || total != 3145728<<10 {
+		t.Fatalf("Comware V7 memory = %d/%d, %v", used, total, ok)
 	}
 	if _, _, ok := parseDeviceMemory(DeviceVRP, []byte("Error: Unrecognized command found at '^' position.")); ok {
 		t.Fatal("a rejected command reported memory")
@@ -255,6 +307,23 @@ func TestParseDeviceInterfaces(t *testing.T) {
 	serial := networks[2]
 	if serial.Name != "Serial0/0/0" || serial.ReceivePerSecond != 800000/8 || serial.SendPerSecond != 400000/8 {
 		t.Fatalf("IOS serial port = %+v", serial)
+	}
+
+	networks = parseDeviceInterfaces(DeviceComware, []byte(comwareInterfaceOutput))
+	if len(networks) != 3 {
+		t.Fatalf("Comware ports = %d, want 3: %+v", len(networks), networks)
+	}
+	if networks[0].Name != "GigabitEthernet1/0/1" || networks[0].ReceivePerSecond != 1000000 ||
+		networks[0].SendPerSecond != 500000 || networks[0].Received != 1000 || networks[0].Sent != 2000 {
+		t.Fatalf("Comware first port = %+v", networks[0])
+	}
+	if networks[1].Name != "Ten-GigabitEthernet1/0/2" || networks[1].ReceivePerSecond != 2000000 ||
+		networks[1].SendPerSecond != 1000000 {
+		t.Fatalf("Comware ten-gigabit port = %+v", networks[1])
+	}
+	if networks[2].Name != "M-GigabitEthernet0/0/0" || networks[2].ReceivePerSecond != 500000 ||
+		networks[2].SendPerSecond != 250000 || networks[2].Received != 5000 || networks[2].Sent != 6000 {
+		t.Fatalf("Comware management port = %+v", networks[2])
 	}
 }
 
@@ -419,6 +488,48 @@ func TestDeviceConsoleIOSPromptAndWorker(t *testing.T) {
 		}
 		if got := console.written(); len(got) == 0 || got[0] != "terminal length 0" {
 			t.Fatalf("first command = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reading")
+	}
+}
+
+func TestDeviceConsoleComwareS7506PromptAndWorker(t *testing.T) {
+	if prompt, ok := findDevicePrompt([]byte("\r\nPress ENTER to get started.\r\n<H3C>"), DeviceComware); !ok || prompt != "<H3C>" {
+		t.Fatalf("Comware prompt = %q, %v", prompt, ok)
+	}
+	console := newFakeConsole("\r\nPress ENTER to get started.\r\n<H3C>", promptCommands("<H3C>", map[string]string{
+		"screen-length disable": "",
+		"display cpu-usage":     comwareCPUOutput,
+		"display memory":        comwareMemoryOutput,
+		"display interface":     comwareInterfaceOutput,
+	}))
+	opener := newFakeOpener(console)
+	worker := StartDeviceConsole(opener, nil, DeviceComware, 1)
+	if worker == nil {
+		t.Fatal("no worker")
+	}
+	defer worker.Close()
+	select {
+	case result := <-worker.Results():
+		if result.Err != nil {
+			t.Fatal(result.Err)
+		}
+		sample := result.Sample
+		if sample.CPUUnavailable || sample.CPUPercent != 23 {
+			t.Fatalf("CPU = %+v", sample)
+		}
+		if sample.MemoryUsedBytes != 188593436 || sample.MemoryTotalBytes != 1598029824 {
+			t.Fatalf("memory = %d/%d", sample.MemoryUsedBytes, sample.MemoryTotalBytes)
+		}
+		if sample.ReceiveBytesPerSecond != 3500000 || sample.SendBytesPerSecond != 1750000 {
+			t.Fatalf("rates = %d/%d", sample.ReceiveBytesPerSecond, sample.SendBytesPerSecond)
+		}
+		if result.Details == nil || len(result.Details.Networks) != 3 {
+			t.Fatalf("details = %+v", result.Details)
+		}
+		if got := console.written(); len(got) == 0 || got[0] != "screen-length disable" {
+			t.Fatalf("first command = %q", got[0])
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no reading")
