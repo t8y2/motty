@@ -1191,7 +1191,7 @@ func (state *State) refreshRemoteTools() {
 		}
 		if err == nil {
 			var contextsWG sync.WaitGroup
-			if loadContexts && (!runtimeKnown || runtime != remotetools.RuntimePodman) {
+			if loadContexts && (!runtimeKnown || runtime == remotetools.RuntimeDocker) {
 				contextsWG.Add(1)
 				go func() {
 					defer contextsWG.Done()

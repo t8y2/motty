@@ -509,17 +509,18 @@ func (state *State) setHostFilter(on bool, group string) {
 	state.rebuildHostTreeRows()
 }
 
-// revealHostFilterGroup opens the groups above the chosen one, so the tree
+// revealHostFilterGroup opens the groups above the chosen one in the tree, so it
 // shows the row that is selected after a filter was set from the chips or from
-// another view.
+// another view. The tree's folds are its own: the list beside it keeps the
+// groups it had open.
 func (state *State) revealHostFilterGroup() {
 	if !state.hostFilterOn || state.hostFilter == "" {
 		return
 	}
 	changed := false
 	for path := hostGroupParent(state.hostFilter); path != ""; path = hostGroupParent(path) {
-		if index := state.hostGroupIndex(path); index >= 0 && !state.hostGroups[index].Expanded {
-			state.hostGroups[index].Expanded = true
+		if state.hostSide.folded[path] {
+			delete(state.hostSide.folded, path)
 			changed = true
 		}
 	}

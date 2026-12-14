@@ -230,9 +230,19 @@ func idleKeepAliveSession(t *testing.T, host Host) (*State, *Session, *fakeShell
 	shell := &fakeShell{done: make(chan struct{})}
 	term := newTerminal(80, 24)
 	term.shell = shell
-	term.configureIdleKeepAlive(host, false)
-	session := &Session{HostID: 1, host: host, term: term}
+	session := &Session{HostID: 1, host: host, term: term, deviceConsole: host.DeviceConsole}
+	term.configureIdleKeepAlive(session)
 	return state, session, shell
+}
+
+// idlePrompt is the screen line a shell that reports no marker leaves when it
+// waits for a line: the shape the probe's screen proof reads.
+const idlePrompt = "tester@host:~$ "
+
+// idleAtPrompt puts an unintegrated shell's prompt on the screen, where the
+// probe reads it.
+func idleAtPrompt(session *Session) {
+	session.term.screen.Write([]byte(idlePrompt))
 }
 
 // When the shell has been quiet for the whole interval, the probe is written
@@ -252,6 +262,7 @@ func TestIdleKeepAliveWritesTheHostsInputWhenDue(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			state, session, shell := idleKeepAliveSession(t, test.host)
+			idleAtPrompt(session)
 			// Paint only asks for the frame; the update loop writes.
 			if wait := state.idleKeepAliveWait(session, time.Minute); wait != time.Nanosecond {
 				t.Fatalf("paint wait = %v, want a frame request", wait)
@@ -288,6 +299,7 @@ func TestIdleKeepAliveWaitsForTheWholeQuietInterval(t *testing.T) {
 // land in the middle of what the user is writing.
 func TestIdleKeepAliveTypingPostponesTheProbe(t *testing.T) {
 	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+	idleAtPrompt(session)
 	session.term.clock = func() time.Duration { return 10 * time.Second }
 	if !session.term.sendInput([]byte("x"), false, true) {
 		t.Fatal("sendInput refused the user's key")
@@ -406,6 +418,61 @@ func TestIdleKeepAliveSkipsARunningCommand(t *testing.T) {
 	}
 }
 
+// A shell that reports no marker (no integration, a shell the integration does
+// not cover, a nested login, or a gateway that refuses the command session)
+// still hands the terminal to a program. The screen is then the only proof, and
+// neither a program holding the line nor the prompt it draws for itself reads
+// as a shell prompt, so the probe never lands in its input (issue #3081).
+func TestIdleKeepAliveSkipsAProgramInAShellThatReportsNoMarker(t *testing.T) {
+	cases := []struct {
+		name   string
+		screen string
+	}{
+		{name: "cursor on the program's output", screen: idlePrompt + "cat\r\n"},
+		{name: "program prompt of its own", screen: idlePrompt + "./collect\r\n[回车]采集diff | r 重置baseline | q 退出 > "},
+		{name: "login banner", screen: "Welcome to the appliance\r\nChoose an option: "},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+			session.term.screen.Write([]byte(test.screen))
+			state.runIdleKeepAlive(session, time.Minute)
+			if got := shell.typed(); got != "" {
+				t.Fatalf("typed %q while a program owns the terminal", got)
+			}
+			if session.term.idleLastInput != time.Minute {
+				t.Fatalf("last input = %v, want the check deferred", session.term.idleLastInput)
+			}
+			if wait := state.idleKeepAliveWait(session, time.Minute); wait != time.Minute {
+				t.Fatalf("next wait = %v, want %v", wait, time.Minute)
+			}
+		})
+	}
+}
+
+// The same shell at its own prompt reads as one: the cursor ends a familiar
+// prompt line with nothing typed after it, so the probe is written there.
+func TestIdleKeepAliveSendsAtThePromptOfAShellThatReportsNoMarker(t *testing.T) {
+	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+	session.term.screen.Write([]byte("last line of output\r\n" + idlePrompt))
+	state.runIdleKeepAlive(session, time.Minute)
+	if got := shell.typed(); got != "\x00" {
+		t.Fatalf("typed %q at the prompt, want the NUL probe", got)
+	}
+}
+
+// A console has no shell integration to report a prompt, and its command line
+// waits for a line between commands, which is the state the keepalive exists
+// for. It keeps the probe the user asked for.
+func TestIdleKeepAliveStillProbesADeviceConsole(t *testing.T) {
+	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, DeviceConsole: true, IdleKeepAlive: time.Minute})
+	session.term.screen.Write([]byte("<switch>\r\n"))
+	state.runIdleKeepAlive(session, time.Minute)
+	if got := shell.typed(); got != "\x00" {
+		t.Fatalf("typed %q into a device console, want the NUL probe", got)
+	}
+}
+
 // Programs ask for credentials in their own words; an Enter at any of these
 // would submit an empty password.
 func TestIdleKeepAliveSkipsCredentialPrompts(t *testing.T) {
@@ -443,6 +510,7 @@ func TestIdleKeepAliveSkipsCredentialPrompts(t *testing.T) {
 // it.
 func TestIdleKeepAliveSkipsAPartiallyTypedLine(t *testing.T) {
 	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+	session.term.screen.Write([]byte(idlePrompt + "rm -rf /"))
 	session.term.clock = func() time.Duration { return 0 }
 	if !session.term.sendInput([]byte("rm -rf /"), false, true) {
 		t.Fatal("sendInput refused the user's keys")
@@ -580,6 +648,7 @@ func TestIdleKeepAliveStopsWhenTheDrainEndsTheShell(t *testing.T) {
 
 func TestIdleKeepAliveFreezesTheProbeForTheShell(t *testing.T) {
 	state, session, shell := idleKeepAliveSession(t, Host{Protocol: protocolSSH, IdleKeepAlive: time.Minute})
+	idleAtPrompt(session)
 	session.host.Protocol = protocolTelnet
 	session.host.IdleInput = idleInputCR
 	state.runIdleKeepAlive(session, time.Minute)
