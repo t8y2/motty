@@ -12,7 +12,7 @@ var hitHostMoveGroupScroll = tree.ID(shellHits, "host-move-group-scroll")
 type hostMoveGroupMenu struct {
 	tree              components.HierarchyMenuState
 	leading, trailing [1]components.HierarchyMenuAction
-	canUngroup        bool
+	hasGroupedHosts   bool
 }
 
 func (state *State) openMoveHostGroupMenu() {
@@ -27,10 +27,10 @@ func (state *State) openMoveHostGroupMenu() {
 	if state.moveGroups == nil {
 		state.moveGroups = &hostMoveGroupMenu{}
 	}
-	state.moveGroups.canUngroup = false
+	state.moveGroups.hasGroupedHosts = false
 	for _, id := range state.hostActionIDs {
 		if host, ok := state.hostByID(id); ok && host.Group != "" {
-			state.moveGroups.canUngroup = true
+			state.moveGroups.hasGroupedHosts = true
 			break
 		}
 	}
@@ -110,7 +110,7 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 		// destination it can make in the same step as the copy.
 		label = state.messages.CopyHostTo
 	} else {
-		if picker.canUngroup {
+		if picker.hasGroupedHosts {
 			picker.leading[0] = components.HierarchyMenuAction{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone}
 			leading = picker.leading[:]
 		}

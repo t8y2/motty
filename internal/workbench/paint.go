@@ -2956,16 +2956,12 @@ func (state *State) paintHostFilterMenu(canvas *gfx.Canvas, viewport gfx.Rect) {
 }
 
 func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.Rect) {
-	// The ungrouped bucket is in the list with an empty name; "No group" already
-	// says it, so it is not offered a second time as a blank row.
-	named := 0
-	for _, group := range state.hostGroups {
-		if group.Name != "" {
-			named++
-		}
+	showRemoveFromGroup := !state.hostGroupCopy && state.moveGroups.hasGroupedHosts
+	height := 32*float32(state.namedHostGroups()) + 2*components.DropdownMenuPadding
+	if !state.hostGroupCopy {
+		height += 32 + components.DropdownMenuSeparatorHeight
 	}
-	height := float32(32*(named+1) + 17)
-	if state.moveGroups.canUngroup {
+	if showRemoveFromGroup {
 		height += 32
 	}
 	// Under the button the action row painted, or, when a host's own menu handed
@@ -2981,7 +2977,7 @@ func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport 
 	menu := components.BeginDropdownMenu(canvas, state.Theme(), at,
 		components.DropdownMenuOptions{Layer: dialogLayer, Scope: dialogScope, DismissID: hitHostGroupDismiss, Viewport: viewport, Scroll: state.menuScrollFor(hitHostGroupDismiss)})
 	state.menuPlaced(menu.Bounds())
-	if state.moveGroups.canUngroup {
+	if showRemoveFromGroup {
 		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone})
 	}
 	for index, group := range state.hostGroups {
@@ -2990,8 +2986,10 @@ func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport 
 		}
 		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupItemList.At(index), Label: group.Name, Value: group.Name})
 	}
-	menu.AddSeparator()
-	menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew})
+	if !state.hostGroupCopy {
+		menu.AddSeparator()
+		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew})
+	}
 	menu.End()
 }
 
