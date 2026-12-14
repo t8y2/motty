@@ -188,6 +188,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
+	row(settingsGeneral, m.SettingsTabHover, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
 	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
