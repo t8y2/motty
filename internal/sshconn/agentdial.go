@@ -78,14 +78,15 @@ func (preset AgentPreset) Address(goos, home string, exists func(string) bool) s
 }
 
 // SystemAgentAddress is where the system's agent is: SSH_AUTH_SOCK, or on
-// Windows the OpenSSH pipe. The empty string means the system has none, which is
-// what a program started from a desktop launcher sees when a terminal's
-// SSH_AUTH_SOCK was never inherited.
+// Windows the OpenSSH pipe or, when that pipe is absent, PuTTY Pageant's own
+// pipe. The empty string means the system has none, which is what a program
+// started from a desktop launcher sees when a terminal's SSH_AUTH_SOCK was
+// never inherited.
 func SystemAgentAddress() string { return agentAddress("") }
 
 // agentAddress is the ssh-agent a connection offers: the address the user
-// chose, else SSH_AUTH_SOCK, else on Windows the OpenSSH pipe. The empty string
-// means there is none.
+// chose, else SSH_AUTH_SOCK, else on Windows the agent the system provides. The
+// empty string means there is none.
 func agentAddress(configured string) string {
 	if configured != "" {
 		return configured
@@ -94,7 +95,7 @@ func agentAddress(configured string) string {
 		return socket
 	}
 	if runtime.GOOS == "windows" {
-		return openSSHAgentPipe
+		return defaultWindowsAgentAddress()
 	}
 	return ""
 }

@@ -6,6 +6,8 @@ import (
 	"image"
 	stdcolor "image/color"
 	"image/png"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -47,9 +49,15 @@ func TestTerminalImagesReachVifBitmapCanvasAndSteadyPaintAllocatesNothing(t *tes
 		state.Paint(&canvas, size)
 	}
 	paint()
+	// The 40x20 picture is in the screen's device pixels; the canvas shows one
+	// of them per device pixel, however many layout pixels that is.
+	scale := canvas.PixelScale()
+	if scale <= 0 {
+		scale = 1
+	}
 	images := canvas.Images()
-	if len(images) != 1 || images[0].Bounds.Width != 40 || images[0].Bounds.Height != 20 || images[0].Bitmap.Width != 2 {
-		t.Fatalf("canvas images = %+v", images)
+	if len(images) != 1 || images[0].Bounds.Width != 40/scale || images[0].Bounds.Height != 20/scale || images[0].Bitmap.Width != 2 {
+		t.Fatalf("canvas images = %+v at scale %v", images, scale)
 	}
 	if got := images[0].Bitmap.Pix; len(got) != 8 || got[2] != 255 || got[4] != 255 {
 		t.Fatalf("canvas BGRA pixels = %v", got)
@@ -130,4 +138,118 @@ func BenchmarkPaintTerminalImageUnchanged(b *testing.B) {
 		canvas.Reset()
 		state.Paint(&canvas, size)
 	}
+}
+
+// previewPictures is the output of the picture viewers an SSH client meets: a
+// Sixel picture, the spaces yazi clears its preview area with, and the Kitty
+// picture viu sends in chunks (#3015).
+func previewSixel(width, height int) string {
+	var b strings.Builder
+	b.WriteString("\x1b[?80l\x1bP0;1;0q\"1;1;" + strconv.Itoa(width) + ";" + strconv.Itoa(height) + "#0;2;100;0;0")
+	for y := 0; y < height; y++ {
+		b.WriteString("#0!" + strconv.Itoa(width) + string(rune('?'+1<<(y%6))) + "$")
+		if y%6 == 5 {
+			b.WriteString("-")
+		}
+	}
+	b.WriteString("\x1b\\")
+	return b.String()
+}
+
+func previewErase(x, y, cols, rows int) string {
+	var b strings.Builder
+	for row := y; row < y+rows; row++ {
+		b.WriteString("\x1b[" + strconv.Itoa(row+1) + ";" + strconv.Itoa(x+1) + "H" + strings.Repeat(" ", cols))
+	}
+	return b.String()
+}
+
+func paintedImages(t testing.TB, state *State, canvas *gfx.Canvas, size gfx.Size) []gfx.Image {
+	t.Helper()
+	state.Wake()
+	settleImages(t, state)
+	canvas.Reset()
+	state.Paint(canvas, size)
+	return canvas.Images()
+}
+
+func TestTerminalPicturePreviewsReplaceOneAnother(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	var session *Session
+	for index := range state.sessions {
+		if state.sessions[index].term != nil {
+			session = &state.sessions[index]
+		}
+	}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	cell := state.cellHeight
+	if state.cellPixelHeight <= 0 || cell <= 0 {
+		t.Skip("cell pixels not measured")
+	}
+
+	// chafa: the prompt lands under the picture.
+	shell.say("root:~$ chafa a.png\r\n" + previewSixel(400, 200) + "\nroot:~$ ")
+	images := paintedImages(t, state, &canvas, size)
+	if len(images) != 1 {
+		t.Fatalf("sixel canvas images = %d, want 1", len(images))
+	}
+	if row := promptRow(t, state, session, images[0]); row < 0 {
+		t.Fatalf("the prompt is drawn inside the picture (row %d)", row)
+	}
+
+	// yazi: spaces over the preview area replace the picture, by a shorter one
+	// and then by text.
+	shell.say("\x1b[H\x1b[2J\x1b[3;1H" + previewSixel(600, 300))
+	if images = paintedImages(t, state, &canvas, size); len(images) != 1 || images[0].Bitmap.Height != 300 {
+		t.Fatalf("first preview = %+v", images)
+	}
+	rows := int((float32(300)+cell-1)/cell) + 1
+	shell.say(previewErase(0, 2, int(images[0].Bounds.Width/state.cellWidth)+1, rows) + "\x1b[3;1H" + previewSixel(600, 100))
+	if images = paintedImages(t, state, &canvas, size); len(images) != 1 || images[0].Bitmap.Height != 100 {
+		t.Fatalf("the shorter preview stacks on the cleared one: %+v", images)
+	}
+	shell.say(previewErase(0, 2, 60, rows) + "\x1b[3;1HChr00   53725   53726")
+	if images = paintedImages(t, state, &canvas, size); len(images) != 0 {
+		t.Fatalf("text preview stacks on the cleared picture: %+v", images)
+	}
+
+	// viu: one chunked Kitty picture stays while the next prompt clears its line.
+	raw := base64.StdEncoding.EncodeToString(make([]byte, 4*200*100))
+	shell.say("\x1b[H\x1b[2J\x1b[1;1H\x1b_Gf=32,a=T,t=d,s=200,v=100,c=40,r=5,m=1;" + raw[:4096] + "\x1b\\" +
+		"\x1b_Gm=1;" + raw[4096:8192] + "\x1b\\" + "\x1b_Gm=0;" + raw[8192:] + "\x1b\\")
+	if images = paintedImages(t, state, &canvas, size); len(images) != 1 {
+		t.Fatalf("chunked kitty canvas images = %d, want 1", len(images))
+	}
+	anchor, _ := session.term.screen.ImageRow(session.term.screen.Images()[0].LineID)
+	// viuer adds the linefeed a picture that stops short of the right edge leaves
+	// to the terminal.
+	shell.say("\n\r\x1b[2Kroot:~$ ")
+	if images = paintedImages(t, state, &canvas, size); len(images) != 1 {
+		t.Fatalf("the prompt's line clear removed the kitty picture: %d images", len(images))
+	}
+	if row, _ := session.term.screen.ImageRow(session.term.screen.Images()[0].LineID); row != anchor {
+		t.Fatalf("the prompt's line clear moved the kitty picture from row %d to %d", anchor, row)
+	}
+	if row := promptRow(t, state, session, images[0]); row < 0 {
+		t.Fatalf("the prompt is drawn inside the kitty picture (row %d)", row)
+	}
+}
+
+// promptRow is the row of the live cursor below the painted picture's last
+// row, or negative when the cursor is still inside the picture.
+func promptRow(t testing.TB, state *State, session *Session, image gfx.Image) int {
+	t.Helper()
+	screen := session.term.screen
+	for _, placement := range screen.Images() {
+		if placement.Image != nil && placement.Image.ID == image.Bitmap.ID {
+			anchor, ok := screen.ImageRow(placement.LineID)
+			if !ok {
+				t.Fatalf("picture anchored to a row that is gone: %+v", placement)
+			}
+			return screen.Cursor().Y - (anchor + int((image.Bounds.Height+state.cellHeight-1)/state.cellHeight))
+		}
+	}
+	t.Fatalf("painted picture %d has no placement", image.Bitmap.ID)
+	return 0
 }

@@ -55,7 +55,6 @@ func TestDeletingAHostTagThroughSettings(t *testing.T) {
 	state.save()
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsConnection)
-	state.Click(hitHostTagManage)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3000})
 	a1 := slices.Index(hostTagNames(state), "A1")
@@ -142,7 +141,6 @@ func TestAnUnusedSuggestionIsRenamedToATagOfTheUsersOwn(t *testing.T) {
 	var canvas gfx.Canvas
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsConnection)
-	state.Click(hitHostTagManage)
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3000})
 	if hasHit(&canvas, hitHostTagAddHits) == false {
 		t.Fatal("there is no way to add a tag")

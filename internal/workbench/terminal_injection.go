@@ -131,6 +131,11 @@ type terminalInjection struct {
 	lastOutput time.Duration // when it last wrote while this was waiting
 	outputSeen bool
 	started    time.Duration // when the script was typed
+	// promptWaitAt is when this injection first wanted to type but found the
+	// shell had not drawn a prompt yet (its cursor line was empty). The
+	// activation line must not be written before then, so the wait is bounded:
+	// past injectionTimeout the shell runs unintegrated instead.
+	promptWaitAt time.Duration
 
 	// subshell tracks a pending re-injection after a login command switches
 	// to an interactive subshell; subshellActive marks an in-flight re-injection
@@ -333,6 +338,32 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		} else if now-injection.since < injectionGrace {
 			return
 		}
+		row := t.screen.RowText(t.screen.Cursor().Y)
+		if strings.TrimSpace(row) == "" {
+			// The shell's output ends on a fresh line: it has not drawn a prompt
+			// yet, so it is still starting up. Writing the activation line now
+			// would only leave it in the pty's input buffer as typeahead, for
+			// whatever reads next to consume — a startup update prompt takes it
+			// as its answer — and the first prompt would be lost. Wait for the
+			// shell to draw its prompt; new output wakes the pump, so only the
+			// overall deadline needs a frame.
+			if injection.promptWaitAt == 0 {
+				injection.promptWaitAt = now
+			}
+			if now-injection.promptWaitAt >= injectionTimeout {
+				state.failInjection(session)
+			}
+			return
+		}
+		if shellAwaitsAnswer(row) {
+			// The shell is waiting for the user to answer something it printed —
+			// a startup question such as oh-my-zsh's update prompt, a secret
+			// prompt, or a REPL. The activation line would be read as that answer
+			// and the question erased. Leave the shell to the user and run
+			// unintegrated (ADR 0025's fail-open).
+			state.failInjection(session)
+			return
+		}
 		state.beginInjection(session)
 	case injectionSuppressing:
 		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
@@ -377,6 +408,15 @@ func (state *State) beginInjection(session *Session) {
 					setter.SetKind(kind)
 				}
 			}
+			state.failInjection(session)
+			return
+		}
+		// Nothing but the screen says what the pty holds: no command session
+		// reached this host, and a server that names a standard implementation
+		// can still open on an appliance's menu. The line is typed only into a
+		// shell's own prompt; anything else a login shows (a bastion's asset
+		// list, its help text) is left to the user, unintegrated.
+		if !screenShowsPOSIXPrompt(t.screen) {
 			state.failInjection(session)
 			return
 		}
@@ -506,23 +546,49 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
+// awaitsReplyPrompt matches a yes/no question a program ends its line with,
+// such as a startup tool's "[Y/n]" or "[y/N]".
+var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|n/y|yes/no)\)`)
+
+// shellAwaitsAnswer reports whether the cursor line is a prompt that is waiting
+// for the user to type an answer, rather than the shell's own command prompt: a
+// startup question (oh-my-zsh's "[Oh My Zsh] Would you like to check for
+// updates? [Y/n]: ", an installer's "...? "), a secret prompt, or a line-editing
+// program's prompt. The integration must never type its activation line into one
+// of these: the shell reads it as the answer, and the question — which the user
+// had to answer — is erased from the screen. A shell command prompt leaves its
+// last character as `$`, `#`, `%`, `>` or a theme symbol, never a bare `:`/`?`,
+// so the question shapes below do not catch it.
+func shellAwaitsAnswer(row string) bool {
+	line := strings.TrimRight(row, " \t")
+	if line == "" {
+		return false
+	}
+	if cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
+		return true
+	}
+	if strings.HasSuffix(line, ":") || strings.HasSuffix(line, "?") ||
+		strings.HasSuffix(line, "：") || strings.HasSuffix(line, "？") {
+		return true
+	}
+	return false
+}
+
 var (
 	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
 	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
 )
 
 // screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
-// banner (such as OsmSSH) did not identify the target OS or shell: if the
-// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
-// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+// banner did not identify the target OS or shell: if the quiet screen already
+// shows a Windows PowerShell/cmd prompt, Bash/Zsh syntax must not be typed into
+// it.
 func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 	if screen == nil {
 		return shellkind.Unknown, false
 	}
 	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
 	switch {
-	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
-		return shellkind.Unknown, true
 	case windowsPowerShellPrompt.MatchString(row):
 		return shellkind.PowerShell, true
 	case windowsCmdPrompt.MatchString(row):
@@ -531,6 +597,36 @@ func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 		return shellkind.PowerShell, true
 	}
 	return shellkind.Unknown, false
+}
+
+// posixShellPrompt matches the command prompt of a POSIX login shell: the
+// default PS1 of sh, Bash and Zsh (bare, "bash-5.1$", "host%"), a user and host
+// with or without a working directory ("user@host:~", "[root@uos ~]",
+// "user@host ~"), and a working directory on its own ("~", "/var/log"). Each
+// ends in `$`, `#` or `%`. A theme symbol is not matched: it is no evidence of
+// the shell family the hook is written for. A `>` is not either, nor a
+// bracketed name alone, because an appliance's menu line has whatever shape
+// its vendor chose ("[usmshell]$", "Opt>"), as has an asset's row or a sentence
+// of its help text.
+var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
+	`\[[^\[\]\n]*[\s@/~][^\[\]\n]*\]\s*`,            // [user@host ~], [root@uos ~] #
+	`(?:(?:[\w.-]+@)?[\w.-]+:)?(?:~|\$|/)[^\s]*\s*`, // user@host:~/dir, host:~#, ~/dir, /var/log
+	`[\w.-]+@[\w.-]+\s+[^\s]+\s*`,                   // user@host ~ $
+	`(?:bash|sh|zsh|dash|ksh|ash)(?:-[\d.]+)?`,      // bash-5.1$
+	``, // bare $ # %
+}, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
+
+// screenShowsPOSIXPrompt reports whether the cursor sits at the command prompt
+// of a POSIX login shell: the cells before it on its line are such a prompt.
+func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
+	if screen == nil {
+		return false
+	}
+	cursor := screen.Cursor()
+	// By cells, not by bytes of RowText: a wide character before the cursor
+	// takes two of the former and three of the latter.
+	before, ok := screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	return ok && posixShellPrompt.MatchString(string(before))
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the
@@ -636,7 +732,21 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 				continue
 			}
 			if injection.outputSeen {
-				canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+				if now-injection.lastOutput < injectionQuiet {
+					canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+					continue
+				}
+				// Quiet, but a prompt the shell has not drawn yet leaves the
+				// cursor line empty; its prompt is output and will wake the pump,
+				// so only the deadline that fails the injection open needs a
+				// frame (a genuine shell prompt draws text on the cursor line).
+				if strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y)) == "" {
+					if injection.promptWaitAt != 0 {
+						canvas.RequestFrameIn(max(injection.promptWaitAt+injectionTimeout-now, time.Millisecond))
+					}
+					continue
+				}
+				canvas.RequestFrameIn(time.Millisecond)
 			} else {
 				canvas.RequestFrameIn(max(injection.since+injectionGrace-now, time.Millisecond))
 			}

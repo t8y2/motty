@@ -452,29 +452,23 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 // paintSchemePicks is two rows: seven well-known built-ins, Rose Pine Moon from
 // the bundled collection and the active scheme when it is not one of those.
 func (state *State) paintSchemePicks(page *settingsPage) {
-	m := state.messages.Tools
-	page.group(m.SchemeGroup, func() {
-		state.paintSchemePicksRows(page)
-	})
-}
-
-func (state *State) paintSchemePicksRows(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
-	page.separator()
-	box := ui.Column().PadSides(14, 18, 18, 18)
-	page.matchAnchor(m.SchemeGroup, box, 0)
-	box.Children(func() {
-		ui.Row().Items(ui.Center).Gap(10).MarginSides(0, 0, 4, 0).Children(func() {
-			ui.Text(m.SchemeGroup).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21).Grow(1)
-			page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
-			page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
+	page.group(m.SchemeGroup, func() {
+		page.rows++
+		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
+			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
+			look := m.SchemeLookDark
+			if state.terminalSchemeAppearance() == appearanceLight {
+				look = m.SchemeLookLight
+			}
+			ui.Text(look).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 14, 0)
+			ui.Row().Items(ui.Center).Gap(10).MarginSides(0, 0, 10, 0).Children(func() {
+				ui.Text(m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
+				page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
+				page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
+			})
+			state.paintSchemeCards(page, state.schemeQuickPicks())
 		})
-		look := m.SchemeLookDark
-		if state.terminalSchemeAppearance() == appearanceLight {
-			look = m.SchemeLookLight
-		}
-		ui.Paragraph(m.SchemeDescription+" · "+look, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 12, 0)
-		state.paintSchemeCards(page, state.schemeQuickPicks())
 	})
 }
 
@@ -658,17 +652,13 @@ func (state *State) schemeQuickPicks() []int {
 // its cards the width of the others.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
 
-	columns := schemeColumns
-	if page.width < 560 {
-		columns = 3
-	}
-	for start := 0; start < len(indices); start += columns {
-		end := min(start+columns, len(indices))
+	for start := 0; start < len(indices); start += schemeColumns {
+		end := min(start+schemeColumns, len(indices))
 		ui.Row().Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
 				state.declareScheme(page, index)
 			}
-			for pad := end - start; pad < columns; pad++ {
+			for pad := end - start; pad < schemeColumns; pad++ {
 				ui.Spacer().Basis(0)
 			}
 		})
@@ -751,7 +741,7 @@ func (state *State) declareSchemeDrawer() {
 		scheme.bound = true
 	}
 	bounds := ui.PageBounds()
-	extent := min(max(bounds.Width*0.42, 420), 560)
+	extent := min(max(bounds.Width*0.40, 420), 560)
 	// The body is the panel's inner width, the extent less its padding: the same
 	// room the drawer's own layout gives it.
 	bodyWidth := extent - 2*state.Theme().Metrics.PadSurface
@@ -760,9 +750,7 @@ func (state *State) declareSchemeDrawer() {
 		columns = 2
 	}
 	ui.Drawer(&state.schemeBrowserOpen, m.SchemeAll, ui.DrawerSpec{
-		Side:         ui.DrawerRight,
-		Size:         extent,
-		Inset:        gfx.Insets{Top: windowBarHeight},
+		Side: ui.DrawerLeft, Size: extent,
 		InitialFocus: hitSchemeSearch,
 	}, func() {
 		state.declareSchemeDrawerBody(columns)
@@ -862,7 +850,7 @@ func (state *State) declareSchemeDrawerCard(index int) {
 	card := ui.Column().Grow(1).Basis(0).PadSides(7-width, 10-width, 0, 10-width).Background(background).Radius(radius.popup).Border(width, border)
 	card.Children(func() {
 		ui.Row().Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Paragraph(name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1).Ellipsis()
+			ui.Paragraph(name, 1).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
 			if selected {
 				ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}

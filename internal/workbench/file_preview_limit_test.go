@@ -64,7 +64,6 @@ func TestFilePreviewStepperStepsTypesAndPersists(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvFiles)))
 	canvas := paintSettings(t, state)
 	for _, id := range []gfx.ID{hitSettingsPreviewMinus, hitSettingsPreviewValue, hitSettingsPreviewPlus} {
 		if _, ok := hitByID(canvas, id); !ok {

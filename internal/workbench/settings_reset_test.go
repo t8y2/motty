@@ -42,6 +42,9 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.setSSHDebugLog(true)
 	state.sftpParallel = 1
 	state.tabNumbers = true
+	state.tabHoverDelayMS = 200
+	state.terminalWordWrapOff = true
+	state.terminalGutter = gutterNumbers
 	state.numberDuplicateTabs = true
 	state.sftpRenameOnClick = true
 	state.closeWindowConfirmOff = true
@@ -58,6 +61,9 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.Click(hitFormSubmit)
 
 	pristine := newTestState(t, freshOptions(t))
+	if state.terminalWordWrapOff || state.terminalGutter != pristine.terminalGutter || state.tabHoverDelayMS != 200 {
+		t.Fatal("Terminal defaults must reset word wrap and the gutter without changing tab hover")
+	}
 	if state.terminalFontSize != pristine.terminalFontSize || state.terminalCopyOnSelect || state.terminalScrollback != pristine.terminalScrollback {
 		t.Errorf("terminal options kept: size %v, copy on select %v, scrollback %d", state.terminalFontSize, state.terminalCopyOnSelect, state.terminalScrollback)
 	}
@@ -93,8 +99,8 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
-	if state.tabNumbers != pristine.tabNumbers || state.numberDuplicateTabs != pristine.numberDuplicateTabs {
-		t.Fatal("restoring Layout & tabs did not reset tab numbering preferences")
+	if state.tabNumbers != pristine.tabNumbers || state.numberDuplicateTabs != pristine.numberDuplicateTabs || state.tabHoverDelayMS != pristine.tabHoverDelayMS {
+		t.Fatal("restoring Layout & tabs did not reset tab numbering and hover preferences")
 	}
 	state.selectSettingsCategory(settingsGeneral)
 	if !state.closeWindowConfirmOff || !newTestState(t, options).closeWindowConfirmOff {

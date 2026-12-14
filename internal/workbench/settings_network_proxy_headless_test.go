@@ -33,10 +33,6 @@ func TestNetworkProxySettingThroughNativeDriver(t *testing.T) {
 	if err := view.Click(terminal.Bounds.X+terminal.Bounds.Width/2, terminal.Bounds.Y+terminal.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
-	advanced := find(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
-	if err := view.Click(advanced.Bounds.X+advanced.Bounds.Width/2, advanced.Bounds.Y+advanced.Bounds.Height/2); err != nil {
-		t.Fatal(err)
-	}
 	choice := func(label string) (gfx.Hit, bool) {
 		for _, hit := range view.Snapshot().Hits {
 			if hit.Label == label && hit.Role == gfx.RoleRadio {

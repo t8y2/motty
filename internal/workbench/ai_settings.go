@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -79,6 +81,8 @@ var (
 	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
 	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
 	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
 	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
@@ -224,6 +228,7 @@ type aiSettingsUI struct {
 	modelSort       aiModelSort
 	modelSearch     text.Editor
 	modelSearchLast string
+	instructions    string
 	modelInput      text.Editor
 	stepsInput      text.Editor
 	mcpPortInput    text.Editor
@@ -231,12 +236,9 @@ type aiSettingsUI struct {
 	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing        bool
-	mcpPortEditing      bool
-	targetLimitEdit     numberStepperEdit
-	defaultModelChoice  string
-	defaultModelKeys    []string
-	defaultModelOptions []aiDefaultModelChoice
+	stepsEditing    bool
+	mcpPortEditing  bool
+	targetLimitEdit numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -617,6 +619,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiOpenModelReasoning(row)
 	case id == hitAISetRedact:
 		state.aiPut("ai.redact", onOff(!state.ai.settings.redact))
+	case id == hitAISaveInstructions:
+		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
+			state.aiPut("ai.instructions", cfg.instructions)
+		}
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
@@ -1598,22 +1604,6 @@ func (state *State) aiToggleModel(row int) {
 		err = db.SetModelEnabled(provider.ID, model.Name, !model.Enabled)
 	}
 	if err != nil {
-		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
-		return
-	}
-	state.aiWrote()
-}
-
-func (state *State) aiSetGlobalDefaultModel(providerID, modelName string) {
-	if !state.aiModelAvailable(providerID, modelName) {
-		return
-	}
-	db, err := state.aiStore()
-	if err == nil {
-		err = db.SetDefaultModel(providerID, modelName)
-	}
-	if err != nil {
-		provider, _ := state.aiProviderByID(providerID)
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}

@@ -177,8 +177,6 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category == settingsFiles {
 		state.refreshEditors()
 	}
-	state.settings.hostTagsDrawerOpen = false
-	state.settings.syncScopeDrawerOpen = false
 	if state.settingsCategory == category {
 		return false
 	}

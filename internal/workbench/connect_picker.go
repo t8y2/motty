@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 )
 
 // connectPickerHits is the place of the controls this file paints.
@@ -131,6 +132,18 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 			}
 		}
 	}
+}
+
+// matchesConnectWords reports whether every keyword of the picker's search is
+// in the row's text or spells its name in pinyin, so "bj" and "beijing" both
+// find 北京. Addresses and group names are searched as text only.
+func matchesConnectWords(search, label string, keywords []string) bool {
+	for _, keyword := range keywords {
+		if !strings.Contains(search, keyword) && !pinyin.Match(label, keyword) {
+			return false
+		}
+	}
+	return true
 }
 
 // shellsListed rebuilds an open picker when the WSL distributions have been

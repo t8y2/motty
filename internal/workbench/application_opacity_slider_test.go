@@ -109,8 +109,6 @@ func TestFindOpacitySliderLabelClickDoesNotJumpToZero(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
-	state.Click(hitFindSettingsOpen)
 	driver := paneDriver(t, state, gfx.Size{Width: 1200, Height: 4800})
 
 	var sliderBounds gfx.Rect

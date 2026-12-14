@@ -33,8 +33,16 @@ func (state *State) moveHostGroup(path, parent string) bool {
 		return false
 	}
 	target := joinHostGroup(parent, hostGroupLeaf(path))
+	movedParent := hostGroupParent(path)
 	if !state.remapHostGroup(path, target) {
 		return false
+	}
+	if movedParent != parent {
+		// A group that changes folder no longer has a gap among the old folder's
+		// hosts: it starts above the new folder's hosts, as a freshly filed group.
+		if index := state.hostGroupIndex(target); index >= 0 {
+			state.hostGroups[index].HostGap = 0
+		}
 	}
 	// Reveal the destination and the moved subtree without changing child folds.
 	for index := range state.hostGroups {
