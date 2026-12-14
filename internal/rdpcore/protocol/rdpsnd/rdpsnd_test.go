@@ -231,12 +231,9 @@ func TestTwoPartWaveIsReassembled(t *testing.T) {
 	handler.ProcessPDU(serverFormats(t, 4, pcm(44100, 2)))
 	captured.pdus = nil
 	audio := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
-	info := make([]byte, 12)
-	binary.LittleEndian.PutUint16(info[0:2], 9)
-	info[4] = 2
-	copy(info[8:12], audio[:4])
-	handler.ProcessPDU(pdu(t, sndcWave, info))
-	handler.ProcessPDU(pdu(t, sndcWave, append([]byte{0, 0, 0, 0}, audio[4:]...)))
+	handler.ProcessPDU(waveInfoPDU(t, audio))
+	// The Wave PDU has no header: padding, then the rest of the audio.
+	handler.ProcessPDU(append([]byte{0, 0, 0, 0}, audio[4:]...))
 	eventually(t, "both confirmations", func() bool { return len(captured.sent()) == 2 })
 	if got := captured.writer.played(); !bytes.Equal(got, audio) {
 		t.Errorf("played %v, want %v", got, audio)
@@ -244,6 +241,60 @@ func TestTwoPartWaveIsReassembled(t *testing.T) {
 	if sent := captured.sent(); len(sent) != 2 {
 		t.Errorf("confirmations = %d, want 2", len(sent))
 	}
+}
+
+func TestAWavePDUOfTheWrongLengthIsNotPlayed(t *testing.T) {
+	handler, captured := newTestHandler(t)
+	handler.ProcessPDU(serverFormats(t, 4, pcm(44100, 2)))
+	captured.pdus = nil
+	audio := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	handler.ProcessPDU(waveInfoPDU(t, audio))
+	// Not the Wave PDU the WaveInfo PDU announced: a PDU of another length.
+	handler.ProcessPDU(pdu(t, sndcSetVolume, []byte{0, 0, 0, 0}))
+	eventually(t, "the wave's confirmation", func() bool { return len(captured.sent()) == 1 })
+	if got := captured.writer.played(); len(got) != 0 {
+		t.Errorf("played %v, want nothing", got)
+	}
+}
+
+func TestAWavePDUIsPlayedAtTheLengthItsWaveInfoGave(t *testing.T) {
+	for name, c := range map[string]struct {
+		audio []byte
+		extra int
+	}{
+		"padded":              {audio: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, extra: 3},
+		"over 64 KiB":         {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4)},
+		"exactly 64 KiB+":     {audio: bytes.Repeat([]byte{5, 6, 7, 8}, 0x10000/4+4)},
+		"over 64 KiB, padded": {audio: bytes.Repeat([]byte{1, 2, 3, 4}, 70000/4), extra: 3},
+		// BodySize wraps below the WaveInfo body's own 12 bytes.
+		"BodySize wrapped small": {audio: bytes.Repeat([]byte{9, 8, 7, 6}, 65532/4)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, captured := newTestHandler(t)
+			handler.ProcessPDU(serverFormats(t, 4, pcm(44100, 2)))
+			captured.pdus = nil
+			handler.ProcessPDU(waveInfoPDU(t, c.audio))
+			wave := append(append([]byte{0, 0, 0, 0}, c.audio[4:]...), make([]byte, c.extra)...)
+			handler.ProcessPDU(wave)
+			eventually(t, "the wave played", func() bool { return len(captured.writer.played()) == len(c.audio) })
+			if got := captured.writer.played(); !bytes.Equal(got, c.audio) {
+				t.Errorf("played %d bytes unlike the wave's %d", len(got), len(c.audio))
+			}
+		})
+	}
+}
+
+// waveInfoPDU returns the WaveInfo PDU of a wave of audio in format 0, its
+// BodySize counting the audio after the first four bytes, as servers send it.
+func waveInfoPDU(t *testing.T, audio []byte) []byte {
+	t.Helper()
+	info := make([]byte, 12)
+	binary.LittleEndian.PutUint16(info[0:2], 9)
+	info[4] = 2
+	copy(info[8:12], audio[:4])
+	out := pdu(t, sndcWave, info)
+	binary.LittleEndian.PutUint16(out[2:4], uint16(len(info)+len(audio)-4)) // wraps over 64 KiB, as servers' does
+	return out
 }
 
 func TestCloseStopsThePlayer(t *testing.T) {
