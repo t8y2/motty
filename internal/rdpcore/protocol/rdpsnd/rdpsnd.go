@@ -72,8 +72,9 @@ const (
 
 // Output opens a player for the PCM the server will send. It is called during
 // format negotiation, at most once per negotiated format, and the handler
-// takes ownership of the writer: Close closes it. A nil Output asks the
-// server for no audio.
+// takes ownership of the writer: Close closes it. Close may run while a Write
+// is in progress, from another goroutine, and must make that Write return; a
+// Write after Close fails. A nil Output asks the server for no audio.
 type Output func(sampleRate uint32, channels uint16) (io.WriteCloser, error)
 
 // Handler speaks the client side of the rdpsnd channel.
@@ -89,10 +90,6 @@ type Handler struct {
 	clientFormat *audioFormat
 	out          *player
 	closed       bool
-	// retired holds the players closed since the last negotiation, whose
-	// outputs may still be closing; the next negotiation opens the device
-	// only after them.
-	retired []*player
 
 	// pending holds the first wave PDU of a two-PDU SNDC_WAVE until its
 	// continuation arrives.
@@ -261,16 +258,16 @@ func (p *player) awaitReleased(deadline time.Time) bool {
 }
 
 // awaitStopped waits until the goroutine has stopped and every output it
-// released has closed, or until deadline.
-func (p *player) awaitStopped(deadline time.Time) {
+// released has closed, or until deadline. It reports whether they did.
+func (p *player) awaitStopped(deadline time.Time) bool {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case <-p.done:
 	case <-timer.C:
-		return
+		return false
 	}
-	p.awaitReleased(deadline)
+	return p.awaitReleased(deadline)
 }
 
 func (p *player) run() {
@@ -291,6 +288,13 @@ func (p *player) run() {
 			if !p.awaitReleased(time.Now().Add(releaseWait)) {
 				p.log.Warn("rdpsnd: the last output is still closing")
 			}
+			p.mu.Lock()
+			if p.closed {
+				// close ran while it waited: a closed player opens nothing.
+				p.mu.Unlock()
+				return
+			}
+			p.mu.Unlock()
 			out, err := p.open()
 			p.mu.Lock()
 			if p.closed {
@@ -405,23 +409,29 @@ func (p *player) stop() {
 }
 
 // close stops the goroutine and releases the output; sound not yet written is
-// discarded. It does not wait: the output closes in the background, which
-// also returns a Write waiting for room, and an output the goroutine is
-// opening is closed by the goroutine once it opens.
+// discarded. Closing the output returns a Write waiting for room, and an
+// output the goroutine is opening is released by the goroutine once it opens.
+// close then waits, for at most releaseWait, until the goroutine has stopped
+// and the outputs have closed: the caller may open the device again at once
+// (a new negotiation, or the next connection), which a device that plays one
+// stream at a time refuses before, and nothing is sent after close returns. A
+// device that never finishes closing delays the caller by that bound, not for
+// ever.
 func (p *player) close() {
 	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
+	if !p.closed {
+		p.closed = true
+		p.queue, p.queued = nil, 0
+		if p.out != nil {
+			p.releaseLocked(p.out)
+			p.out = nil
+		}
+		p.wake.Broadcast()
 	}
-	p.closed = true
-	p.queue, p.queued = nil, 0
-	if p.out != nil {
-		p.releaseLocked(p.out)
-		p.out = nil
-	}
-	p.wake.Broadcast()
 	p.mu.Unlock()
+	if !p.awaitStopped(time.Now().Add(releaseWait)) {
+		p.log.Warn("rdpsnd: the output is still closing")
+	}
 }
 
 // audioFormat is AUDIO_FORMAT (MS-RDPEA 2.2.2.1).
@@ -523,27 +533,9 @@ func (h *Handler) closePlayer() {
 	out := h.out
 	h.out = nil
 	h.clientFormat = nil
-	if out != nil {
-		h.retired = append(h.retired, out)
-	}
 	h.mu.Unlock()
 	if out != nil {
 		out.close()
-	}
-}
-
-// awaitRetired waits, for at most releaseWait in all, until the players closed
-// before a negotiation have released their outputs: the negotiation opens the
-// device, which one that allows a single stream refuses before. It runs on the
-// receive goroutine, but only when the server negotiates, and is bounded.
-func (h *Handler) awaitRetired() {
-	h.mu.Lock()
-	retired := h.retired
-	h.retired = nil
-	h.mu.Unlock()
-	deadline := time.Now().Add(releaseWait)
-	for _, old := range retired {
-		old.awaitStopped(deadline)
 	}
 }
 
@@ -551,16 +543,19 @@ func (h *Handler) awaitRetired() {
 func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) {
 	output, rate, channels := h.output, format.SampleRate, format.Channels
 	open := func() (io.WriteCloser, error) { return output(rate, channels) }
-	next := newPlayer(out, open, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
 	h.mu.Lock()
+	if h.closed {
+		// Close ran while the device opened: a closed handler plays nothing.
+		h.mu.Unlock()
+		out.Close()
+		return
+	}
+	next := newPlayer(out, open, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
 	previous := h.out
 	h.out = next
 	h.clientFormat = format
 	h.mu.Unlock()
 	if previous != nil {
-		h.mu.Lock()
-		h.retired = append(h.retired, previous)
-		h.mu.Unlock()
 		previous.close()
 	}
 }
@@ -587,7 +582,6 @@ func (h *Handler) serverFormatsPDU(body []byte) {
 	}
 
 	h.closePlayer()
-	h.awaitRetired()
 	chosen, writer := h.chooseFormat()
 	if chosen != nil {
 		h.setPlayer(writer, chosen)
