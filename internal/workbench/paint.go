@@ -1521,8 +1521,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 }
 
 // workspaceTabHint returns the hover tooltip and accessibility hint for a
-// workspace tab: the connection number and the name the tab shows, followed by
-// the directory path or desktop status the tab itself cannot fit.
+// workspace tab: the connection number and the name the tab shows, the host
+// connection and its tags and notes, then the directory path or desktop status
+// the tab itself cannot fit.
 func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
 	session := state.tabSession(workspace)
 	hint := label
@@ -1532,7 +1533,7 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 	// The number is the same session id the assistant's tools take, so a name
 	// shared by two connections is still unambiguous.
 	if session != nil {
-		hint = session.tabHoverIdentity(hint)
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1566,6 +1567,49 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 	return hint
 }
 
+// tabHoverDetail is what a tab's hover adds below its identity: the connection
+// it is dialed to, then the host's tags and notes, the facts the tab itself has
+// no room for. Privacy Mode hides the whole block rather than one field at a
+// time: a tooltip cannot blur a value, and a screen the switch protects must not
+// spell out what the host list deliberately masks. A local shell has no remote
+// connection to name, so it contributes nothing here.
+func (state *State) tabHoverDetail(session *Session) string {
+	address, tags, notes := "", "", ""
+	if !state.hostPrivacy.enabled && session.HostID != localHostID {
+		address = session.Address
+		tags = strings.TrimSpace(session.host.Tags)
+		notes = session.host.notesTip
+	}
+	label := state.messages.FieldTags
+	if session.tabDetailValid && session.tabDetailAddress == address &&
+		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
+		return session.tabDetail
+	}
+	session.tabDetailAddress, session.tabDetailTags = address, tags
+	session.tabDetailNotes, session.tabDetailLabel = notes, label
+	session.tabDetailValid = true
+	var builder strings.Builder
+	if address != "" {
+		builder.WriteString(address)
+	}
+	if tags != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(label)
+		builder.WriteString(": ")
+		builder.WriteString(tags)
+	}
+	if notes != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(notes)
+	}
+	session.tabDetail = builder.String()
+	return session.tabDetail
+}
+
 // tabHoverIdentity is the tab hint's "<session id>:<label>" first line. The
 // result is cached per session because a warm tab strip must not allocate,
 // while formatting the number and joining the label would allocate on every
@@ -1581,6 +1625,25 @@ func (session *Session) tabHoverIdentity(label string) string {
 		session.tabHint = fmt.Sprint(session.ID) + ":" + label
 	}
 	return session.tabHint
+}
+
+// tabHoverLead caches the identity line and the detail block joined as the tab
+// hint's first lines, so a steady strip allocates nothing for the join.
+func (session *Session) tabHoverLead(identity, detail string) string {
+	if session.tabLeadValid && session.tabLeadBase == identity && session.tabLeadDetail == detail {
+		return session.tabLead
+	}
+	session.tabLeadBase, session.tabLeadDetail = identity, detail
+	session.tabLeadValid = true
+	switch {
+	case detail == "":
+		session.tabLead = identity
+	case identity == "":
+		session.tabLead = detail
+	default:
+		session.tabLead = identity + "\n" + detail
+	}
+	return session.tabLead
 }
 
 // barButton declares a square icon button of the window bar. These buttons do not
