@@ -197,33 +197,37 @@ type savedState struct {
 	// PanelDocks is the edge each side panel is docked to (ADR 0036). Its
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
-	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
-	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
-	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
-	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
-	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
-	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
-	SFTPColumns           string              `json:"sftp_columns,omitempty"`
-	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
-	TerminalReceiveQuiet  bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
-	SZOverwrite           bool                `json:"sz_overwrite,omitempty"`
-	SFTPTransferFilter    int                 `json:"sftp_transfer_filter,omitempty"`
-	DefaultEditor         string              `json:"default_editor,omitempty"` // this computer's editor for remote folders
-	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
-	Toolbars              *savedToolbars      `json:"toolbars,omitempty"`
-	UpdateCheck           string              `json:"update_check,omitempty"`
-	UpdateSource          string              `json:"update_source,omitempty"`
-	CloseAction           string              `json:"close_action,omitempty"`
-	KeepWindowsOnExit     string              `json:"keep_windows_on_exit,omitempty"`
-	RelaunchAction        string              `json:"relaunch_action,omitempty"`
-	TrayHintShown         bool                `json:"tray_hint_shown,omitempty"`
-	TrayIconOff           bool                `json:"tray_icon_off,omitempty"`
-	JMSHandlerPrevious    string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
-	UpdateSkipped         string              `json:"update_skipped,omitempty"`
-	SFTPBookmarks         []savedBookmark     `json:"sftp_bookmarks,omitempty"`
-	SFTPLocalBookmarks    []string            `json:"sftp_local_bookmarks,omitempty"`
-	OutboundProxy         *savedOutboundProxy `json:"outbound_proxy,omitempty"`
-	SSHBrowser            string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
+	PanelDocks            *savedPanelDocks `json:"panel_docks,omitempty"`
+	SFTPPanelWidth        float32          `json:"sftp_panel_width,omitempty"`
+	SFTPDefaultSort       int              `json:"sftp_default_sort,omitempty"`
+	SFTPWindowOrder       string           `json:"sftp_window_order,omitempty"`
+	SFTPOpenMode          string           `json:"sftp_open_mode,omitempty"`
+	FilePreviewMB         int              `json:"file_preview_mb,omitempty"`
+	SFTPColumns           string           `json:"sftp_columns,omitempty"`
+	SFTPDownloadDirectory string           `json:"sftp_download_directory,omitempty"`
+	TerminalReceiveQuiet  bool             `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
+	SZOverwrite           bool             `json:"sz_overwrite,omitempty"`
+	SFTPTransferFilter    int              `json:"sftp_transfer_filter,omitempty"`
+	DefaultEditor         string           `json:"default_editor,omitempty"` // this computer's editor for remote folders
+	CustomEditorPath      string           `json:"custom_editor_path,omitempty"`
+	Toolbars              *savedToolbars   `json:"toolbars,omitempty"`
+	UpdateCheck           string           `json:"update_check,omitempty"`
+	UpdateSource          string           `json:"update_source,omitempty"`
+	CloseAction           string           `json:"close_action,omitempty"`
+	KeepWindowsOnExit     string           `json:"keep_windows_on_exit,omitempty"`
+	RelaunchAction        string           `json:"relaunch_action,omitempty"`
+	TrayHintShown         bool             `json:"tray_hint_shown,omitempty"`
+	TrayIconOff           bool             `json:"tray_icon_off,omitempty"`
+	JMSHandlerPrevious    string           `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
+	// The association jms:// had before a claim the system has not finished, and
+	// the handler it named; see State.jmsHandlerPendingPrevious.
+	JMSHandlerPending        string              `json:"jms_handler_pending,omitempty"`
+	JMSHandlerPendingHandler string              `json:"jms_handler_pending_handler,omitempty"`
+	UpdateSkipped            string              `json:"update_skipped,omitempty"`
+	SFTPBookmarks            []savedBookmark     `json:"sftp_bookmarks,omitempty"`
+	SFTPLocalBookmarks       []string            `json:"sftp_local_bookmarks,omitempty"`
+	OutboundProxy            *savedOutboundProxy `json:"outbound_proxy,omitempty"`
+	SSHBrowser               string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
 	// HighlightBuiltin is read from a file of before the presets were listed,
 	// whose "off" turned all of them off at once; it is no longer written.
 	HighlightBuiltin     string              `json:"highlight_builtin,omitempty"`
@@ -808,6 +812,8 @@ func (state *State) snapshot() savedState {
 		TrayHintShown:              state.trayHintShown,
 		TrayIconOff:                state.trayIconOff,
 		JMSHandlerPrevious:         state.jmsHandlerPrevious,
+		JMSHandlerPending:          state.jmsHandlerPendingPrevious,
+		JMSHandlerPendingHandler:   state.jmsHandlerPendingHandler,
 		UpdateSkipped:              state.update.skipped,
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,

@@ -30,8 +30,20 @@ const (
 	jmsHandlerFeedbackReleaseBlocked
 )
 
+// jmsHandlerIntent is which way the switch was asked to move when an error was
+// reported, so a later refresh can tell whether the system now matches it.
+type jmsHandlerIntent uint8
+
+const (
+	jmsHandlerIntentRoute    jmsHandlerIntent = iota // the route could not be read
+	jmsHandlerIntentClaim                            // turning the switch on failed
+	jmsHandlerIntentRelease                          // turning the switch off failed
+	jmsHandlerIntentSettings                         // the system settings did not open
+)
+
 type jmsHandlerFeedback struct {
 	kind   jmsHandlerFeedbackKind
+	intent jmsHandlerIntent
 	err    error
 	target string
 }
@@ -67,26 +79,64 @@ func (state *State) refreshJMSHandler() {
 
 // reconcileJMSHandlerFeedback clears any pending system-settings prompt once a
 // background refresh observes that the system handler moved to the wanted side.
+//
+// The association recorded before an unfinished claim (jmsHandlerPendingPrevious)
+// is saved, so it is promoted to jmsHandlerPrevious whenever the system is seen
+// routing jms:// to Motty, even after a restart that dropped the feedback.
 func (state *State) reconcileJMSHandlerFeedback() {
-	switch state.jmsHandlerFeedback.kind {
+	changed := false
+	if state.jmsHandlerPendingPrevious != "" {
+		switch {
+		case state.jmsHandlerThisApp:
+			state.jmsHandlerPrevious = state.jmsHandlerPendingPrevious
+			state.clearJMSHandlerPending()
+			changed = true
+		case jmsHandlerDisplayName(state.jmsHandlerTarget) != "" &&
+			!strings.EqualFold(state.jmsHandlerTarget, state.jmsHandlerPendingHandler):
+			// The user chose some other application in the system settings, so the
+			// association recorded before the blocked claim no longer describes the
+			// system. A chooser stub or no handler keeps it.
+			state.clearJMSHandlerPending()
+			changed = true
+		}
+	}
+	feedback := state.jmsHandlerFeedback
+	resolved := false
+	switch feedback.kind {
 	case jmsHandlerFeedbackClaimBlocked:
 		if state.jmsHandlerThisApp {
-			state.jmsHandlerFeedback = jmsHandlerFeedback{}
-			state.jmsHandlerPrevious = state.jmsHandlerPendingPrevious
-			state.jmsHandlerPendingPrevious = ""
-			state.save()
+			resolved = true
 		} else {
 			state.jmsHandlerFeedback.target = state.jmsHandlerTarget
 		}
 	case jmsHandlerFeedbackReleaseBlocked:
-		if !state.jmsHandlerThisApp {
-			state.jmsHandlerFeedback = jmsHandlerFeedback{}
-			state.jmsHandlerPrevious = ""
-			state.jmsHandlerPendingPrevious = ""
-			state.save()
-		}
+		resolved = !state.jmsHandlerThisApp
 	case jmsHandlerFeedbackError:
-		// Keep an error visible until the user retries or resets General settings.
+		switch feedback.intent {
+		case jmsHandlerIntentClaim:
+			resolved = state.jmsHandlerThisApp
+		case jmsHandlerIntentRelease:
+			resolved = !state.jmsHandlerThisApp
+		case jmsHandlerIntentRoute:
+			// The error was that the route could not be read; this refresh read it.
+			resolved = true
+		}
+		// A failure to open the system settings stays until the user retries.
+	}
+	if resolved {
+		releaseWanted := feedback.kind == jmsHandlerFeedbackReleaseBlocked ||
+			(feedback.kind == jmsHandlerFeedbackError && feedback.intent == jmsHandlerIntentRelease)
+		if releaseWanted && state.jmsHandlerPrevious != "" {
+			// The user moved jms:// to another application themselves, so there is
+			// nothing left for Motty to hand back.
+			state.jmsHandlerPrevious = ""
+			changed = true
+		}
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.dismissJMSHandlerNotices()
+	}
+	if changed {
+		state.save()
 	}
 }
 
@@ -209,12 +259,12 @@ func (state *State) dismissJMSHandlerNotices() {
 	}
 }
 
-func (state *State) reportJMSHandlerError(err error) {
+func (state *State) reportJMSHandlerError(err error, intent jmsHandlerIntent) {
 	if err == nil {
 		err = errors.New("scheme handler unavailable")
 	}
 	m := state.messages.Tools
-	state.jmsHandlerFeedback = jmsHandlerFeedback{kind: jmsHandlerFeedbackError, err: err}
+	state.jmsHandlerFeedback = jmsHandlerFeedback{kind: jmsHandlerFeedbackError, intent: intent, err: err}
 	detail := state.jmsHandlerFeedbackText()
 	state.dismissJMSHandlerNotices()
 	state.showActionFailure(m.GeneralJMSHandler, err, detail)
@@ -246,10 +296,40 @@ func (state *State) openJMSHandlerSystemSettings() {
 	if !state.canOpenJMSHandlerSystemSettings() {
 		return
 	}
+	// The button is offered by a blocked claim or release; keep that direction so
+	// the error clears once the user changes the handler another way.
+	intent := jmsHandlerIntentSettings
+	switch state.jmsHandlerFeedback.kind {
+	case jmsHandlerFeedbackClaimBlocked:
+		intent = jmsHandlerIntentClaim
+	case jmsHandlerFeedbackReleaseBlocked:
+		intent = jmsHandlerIntentRelease
+	}
 	state.jmsHandlerQueried = false
 	if err := state.options.OpenSchemeSettings("jms"); err != nil {
-		state.reportJMSHandlerError(err)
+		state.reportJMSHandlerError(err, intent)
 	}
+}
+
+// clearJMSHandlerPending forgets the association recorded before a claim the
+// system did not finish.
+func (state *State) clearJMSHandlerPending() {
+	state.jmsHandlerPendingPrevious = ""
+	state.jmsHandlerPendingHandler = ""
+}
+
+// recordJMSHandlerPending saves the association jms:// had before a claim the
+// system did not finish. An empty association has nothing to hand back.
+func (state *State) recordJMSHandlerPending(association, handler string) {
+	if association == "" {
+		return
+	}
+	if state.jmsHandlerPendingPrevious == association && state.jmsHandlerPendingHandler == handler {
+		return
+	}
+	state.jmsHandlerPendingPrevious = association
+	state.jmsHandlerPendingHandler = handler
+	state.save()
 }
 
 // toggleJMSHandler claims jms:// for Motty, or releases it back to the handler it
@@ -260,47 +340,53 @@ func (state *State) toggleJMSHandler() bool {
 		state.refreshJMSHandler()
 	}
 	if state.jmsHandlerFailed {
-		state.reportJMSHandlerError(state.jmsHandlerRouteErr)
+		state.reportJMSHandlerError(state.jmsHandlerRouteErr, jmsHandlerIntentRoute)
 		return false
 	}
 	wantTakeover := !state.jmsHandlerThisApp
 	if wantTakeover {
-		previous := state.jmsHandlerAssociation
-		if state.jmsHandlerFeedback.kind == jmsHandlerFeedbackClaimBlocked && state.jmsHandlerPendingPrevious != "" {
-			// Repeated blocked attempts must keep the pre-attempt association rather
-			// than overwriting it with a chooser or intermediate state.
-			previous = state.jmsHandlerPendingPrevious
+		previous, previousHandler := state.jmsHandlerAssociation, state.jmsHandlerTarget
+		if state.jmsHandlerPendingPrevious != "" {
+			// A claim the system blocked earlier, possibly before a restart, already
+			// recorded the association from before Motty touched it. Keep it rather
+			// than the chooser or partly registered state seen now.
+			previous, previousHandler = state.jmsHandlerPendingPrevious, state.jmsHandlerPendingHandler
 		}
 		if state.options.ClaimSchemeHandler != nil {
 			if err := state.options.ClaimSchemeHandler("jms"); err != nil {
-				state.reportJMSHandlerError(err)
+				// The user may still choose Motty in the system settings; keep what
+				// to hand jms:// back to, as for a blocked claim.
+				state.recordJMSHandlerPending(previous, previousHandler)
+				state.reportJMSHandlerError(err, jmsHandlerIntentClaim)
 				return false
 			}
 		}
 		state.jmsHandlerQueried = false
 		state.refreshJMSHandler()
 		if state.jmsHandlerFailed {
-			state.reportJMSHandlerError(state.jmsHandlerRouteErr)
+			state.reportJMSHandlerError(state.jmsHandlerRouteErr, jmsHandlerIntentRoute)
 			return false
 		}
 		if !state.jmsHandlerThisApp {
-			state.jmsHandlerPendingPrevious = previous
+			// Save it now: the user may restart Motty before choosing it in the
+			// system settings, and turning the switch off later still needs it.
+			state.recordJMSHandlerPending(previous, previousHandler)
 			state.reportJMSHandlerBlocked(jmsHandlerFeedbackClaimBlocked, state.jmsHandlerTarget)
 			return false
 		}
 		state.jmsHandlerPrevious = previous
-		state.jmsHandlerPendingPrevious = ""
+		state.clearJMSHandlerPending()
 	} else {
 		if state.options.ReleaseSchemeHandler != nil {
 			if err := state.options.ReleaseSchemeHandler("jms", state.jmsHandlerPrevious); err != nil {
-				state.reportJMSHandlerError(err)
+				state.reportJMSHandlerError(err, jmsHandlerIntentRelease)
 				return false
 			}
 		}
 		state.jmsHandlerQueried = false
 		state.refreshJMSHandler()
 		if state.jmsHandlerFailed {
-			state.reportJMSHandlerError(state.jmsHandlerRouteErr)
+			state.reportJMSHandlerError(state.jmsHandlerRouteErr, jmsHandlerIntentRoute)
 			return false
 		}
 		if state.jmsHandlerThisApp {
@@ -308,7 +394,7 @@ func (state *State) toggleJMSHandler() bool {
 			return false
 		}
 		state.jmsHandlerPrevious = ""
-		state.jmsHandlerPendingPrevious = ""
+		state.clearJMSHandlerPending()
 	}
 	state.jmsHandlerFeedback = jmsHandlerFeedback{}
 	state.dismissJMSHandlerNotices()

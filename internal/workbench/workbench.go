@@ -1260,8 +1260,14 @@ type State struct {
 	jmsHandlerFeedback    jmsHandlerFeedback
 	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
 	// turning the General setting off can put it back. It is this computer's own.
-	jmsHandlerPrevious        string
+	jmsHandlerPrevious string
+	// jmsHandlerPendingPrevious is the association jms:// had before a claim the
+	// system has not finished (it waits for the user in the system settings), and
+	// jmsHandlerPendingHandler the handler it named. They are saved so a restart
+	// in between still hands jms:// back; they become jmsHandlerPrevious once the
+	// system routes jms:// to Motty. They are this computer's own.
 	jmsHandlerPendingPrevious string
+	jmsHandlerPendingHandler  string
 	sync                      syncState
 	// syncScope is what this computer lets cloud sync exchange. It belongs to
 	// this device, so two computers may sync different sets of content.

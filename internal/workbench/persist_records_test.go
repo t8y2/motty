@@ -132,6 +132,8 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The handler jms:// had before Motty claimed it is an application of this
 		// computer; another device has its own to hand the scheme back to.
 		"jms_handler_previous": true,
+		// So is the one recorded before a claim the system has not finished.
+		"jms_handler_pending": true, "jms_handler_pending_handler": true,
 		// What was searched for in this computer's terminals, like its shell
 		// history: the strings can name hosts, paths or secrets, and another
 		// device keeps its own.

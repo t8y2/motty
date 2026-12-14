@@ -229,6 +229,198 @@ func TestJMSHandlerSettingWarnsAndReconcilesWhenOSKeepsOtherHandler(t *testing.T
 	}
 }
 
+// An error from a claim or release clears itself, toast and inline text, once
+// the user moves jms:// the wanted way in the system settings and comes back.
+func TestJMSHandlerErrorClearsWhenSystemMatchesIntent(t *testing.T) {
+	t.Run("claim error", func(t *testing.T) {
+		_, options := newWorld(t)
+		route := app.SchemeRoute{Handler: "OtherClient.exe", Association: "assoc:other"}
+		options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+		options.ClaimSchemeHandler = func(string) error { return errors.New("permission denied") }
+		options.ReleaseSchemeHandler = func(string, string) error { return nil }
+
+		state := newTestState(t, options)
+		openGeneralSettings(state)
+		state.Click(hitSettingsJMSHandlerToggle)
+		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError {
+			t.Fatalf("claim error not reported: %+v", state.jmsHandlerFeedback)
+		}
+
+		// Activation alone, with the system unchanged, keeps the error.
+		state.WindowActivated()
+		paintedTexts(state)
+		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError {
+			t.Fatalf("error cleared while the system still routes elsewhere: %+v", state.jmsHandlerFeedback)
+		}
+
+		route = app.SchemeRoute{ThisApp: true}
+		state.WindowActivated()
+		_, texts := paintedTexts(state)
+		if !state.jmsHandlerThisApp || state.jmsHandlerFeedback.kind != jmsHandlerFeedbackNone {
+			t.Fatalf("after choosing Motty: thisApp %v, feedback %+v", state.jmsHandlerThisApp, state.jmsHandlerFeedback)
+		}
+		if containsSubstring(texts, "permission denied") || len(state.fileNotices.items) != 0 {
+			t.Fatalf("stale claim error still shown: texts %q, notices %+v", texts, state.fileNotices.items)
+		}
+		// The association from before the failed claim is what to hand back.
+		if state.jmsHandlerPrevious != "assoc:other" || state.jmsHandlerPendingPrevious != "" {
+			t.Fatalf("previous %q, pending %q", state.jmsHandlerPrevious, state.jmsHandlerPendingPrevious)
+		}
+	})
+
+	t.Run("release error", func(t *testing.T) {
+		_, options := newWorld(t)
+		route := app.SchemeRoute{ThisApp: true}
+		options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+		options.ClaimSchemeHandler = func(string) error { return nil }
+		options.ReleaseSchemeHandler = func(string, string) error { return errors.New("denied") }
+
+		state := newTestState(t, options)
+		state.jmsHandlerPrevious = "assoc:other"
+		openGeneralSettings(state)
+		state.Click(hitSettingsJMSHandlerToggle)
+		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError {
+			t.Fatalf("release error not reported: %+v", state.jmsHandlerFeedback)
+		}
+
+		route = app.SchemeRoute{Handler: "OtherClient.exe", Association: "assoc:other"}
+		state.WindowActivated()
+		_, texts := paintedTexts(state)
+		if state.jmsHandlerThisApp || state.jmsHandlerFeedback.kind != jmsHandlerFeedbackNone || state.jmsHandlerPrevious != "" {
+			t.Fatalf("after choosing another app: thisApp %v, feedback %+v, previous %q",
+				state.jmsHandlerThisApp, state.jmsHandlerFeedback, state.jmsHandlerPrevious)
+		}
+		if containsSubstring(texts, "denied") || len(state.fileNotices.items) != 0 {
+			t.Fatalf("stale release error still shown: texts %q, notices %+v", texts, state.fileNotices.items)
+		}
+	})
+
+	t.Run("open settings error after a blocked claim", func(t *testing.T) {
+		_, options := newWorld(t)
+		route := app.SchemeRoute{Handler: "OtherClient.exe", Association: "assoc:other"}
+		options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+		options.ClaimSchemeHandler = func(string) error { return nil }
+		options.SchemeSettings = func() bool { return true }
+		options.OpenSchemeSettings = func(string) error { return errors.New("no settings app") }
+
+		state := newTestState(t, options)
+		openGeneralSettings(state)
+		state.Click(hitSettingsJMSHandlerToggle)
+		state.Click(hitSettingsJMSHandlerOpenSettings)
+		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError || state.jmsHandlerFeedback.intent != jmsHandlerIntentClaim {
+			t.Fatalf("open settings failure: %+v", state.jmsHandlerFeedback)
+		}
+		route = app.SchemeRoute{ThisApp: true}
+		state.WindowActivated()
+		paintedTexts(state)
+		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackNone || len(state.fileNotices.items) != 0 {
+			t.Fatalf("stale open-settings error: %+v, notices %+v", state.jmsHandlerFeedback, state.fileNotices.items)
+		}
+	})
+}
+
+// A blocked claim saves the association from before it, so a restart before the
+// user picks Motty in the system settings still lets the switch hand it back.
+func TestJMSHandlerPendingPreviousSurvivesRestart(t *testing.T) {
+	_, options := newWorld(t)
+	const before = "assoc:other"
+	route := app.SchemeRoute{Handler: "OtherClient.exe", Association: before}
+	var releasedTo []string
+	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+	options.ClaimSchemeHandler = func(string) error {
+		// The system keeps the other application, but the route now reports a
+		// different association, as on Windows once Motty registers itself.
+		route = app.SchemeRoute{Handler: `C:\Windows\System32\OpenWith.exe`, Association: "assoc:chooser"}
+		return nil
+	}
+	options.ReleaseSchemeHandler = func(_, previous string) error {
+		releasedTo = append(releasedTo, previous)
+		route = app.SchemeRoute{Handler: "OtherClient.exe", Association: previous}
+		return nil
+	}
+	options.SchemeSettings = func() bool { return true }
+	options.OpenSchemeSettings = func(string) error { return nil }
+
+	state := newTestState(t, options)
+	openGeneralSettings(state)
+	state.Click(hitSettingsJMSHandlerToggle)
+	if state.jmsHandlerPendingPrevious != before || state.jmsHandlerPrevious != "" {
+		t.Fatalf("blocked claim: pending %q, previous %q", state.jmsHandlerPendingPrevious, state.jmsHandlerPrevious)
+	}
+	state.Close()
+
+	// Restarted before choosing Motty: the pending association was saved, and a
+	// second blocked click keeps it rather than the chooser seen now.
+	again := newTestState(t, options)
+	openGeneralSettings(again)
+	paintedTexts(again)
+	if again.jmsHandlerPendingPrevious != before {
+		t.Fatalf("after restart: pending %q, want %q", again.jmsHandlerPendingPrevious, before)
+	}
+	again.Click(hitSettingsJMSHandlerToggle)
+	if again.jmsHandlerPendingPrevious != before {
+		t.Fatalf("second blocked click: pending %q, want %q", again.jmsHandlerPendingPrevious, before)
+	}
+	again.Close()
+
+	// The user picks Motty in the system settings while Motty is closed.
+	route = app.SchemeRoute{ThisApp: true}
+	third := newTestState(t, options)
+	openGeneralSettings(third)
+	paintedTexts(third)
+	if !third.jmsHandlerThisApp || third.jmsHandlerPrevious != before || third.jmsHandlerPendingPrevious != "" {
+		t.Fatalf("after choosing Motty: thisApp %v, previous %q, pending %q",
+			third.jmsHandlerThisApp, third.jmsHandlerPrevious, third.jmsHandlerPendingPrevious)
+	}
+	third.Close()
+
+	// The promotion was saved too, and turning the switch off hands back the
+	// association from before the first claim.
+	fourth := newTestState(t, options)
+	openGeneralSettings(fourth)
+	paintedTexts(fourth)
+	fourth.Click(hitSettingsJMSHandlerToggle)
+	if len(releasedTo) != 1 || releasedTo[0] != before || fourth.jmsHandlerThisApp {
+		t.Fatalf("release handed back %q, thisApp %v", releasedTo, fourth.jmsHandlerThisApp)
+	}
+	if fourth.jmsHandlerPrevious != "" || fourth.jmsHandlerPendingPrevious != "" {
+		t.Fatalf("after release: previous %q, pending %q", fourth.jmsHandlerPrevious, fourth.jmsHandlerPendingPrevious)
+	}
+	fourth.Close()
+}
+
+// Choosing a third application in the system settings after a blocked claim
+// makes the saved association stale, so it is dropped rather than handed back.
+func TestJMSHandlerPendingPreviousDroppedWhenUserPicksAnotherApp(t *testing.T) {
+	_, options := newWorld(t)
+	route := app.SchemeRoute{Handler: "OtherClient.exe", Association: "assoc:other"}
+	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+	options.ClaimSchemeHandler = func(string) error { return nil }
+	options.SchemeSettings = func() bool { return true }
+	options.OpenSchemeSettings = func(string) error { return nil }
+
+	state := newTestState(t, options)
+	openGeneralSettings(state)
+	state.Click(hitSettingsJMSHandlerToggle)
+	if state.jmsHandlerPendingPrevious != "assoc:other" {
+		t.Fatalf("blocked claim: pending %q", state.jmsHandlerPendingPrevious)
+	}
+
+	route = app.SchemeRoute{Handler: "ThirdClient.exe", Association: "assoc:third"}
+	state.WindowActivated()
+	paintedTexts(state)
+	if state.jmsHandlerPendingPrevious != "" || state.jmsHandlerPrevious != "" {
+		t.Fatalf("after choosing a third app: pending %q, previous %q", state.jmsHandlerPendingPrevious, state.jmsHandlerPrevious)
+	}
+	state.Close()
+
+	again := newTestState(t, options)
+	if again.jmsHandlerPendingPrevious != "" {
+		t.Fatalf("dropped pending association came back after restart: %q", again.jmsHandlerPendingPrevious)
+	}
+	again.Close()
+}
+
 func TestJMSHandlerInitialOpenWithDoesNotRecordPendingPrevious(t *testing.T) {
 	_, options := newWorld(t)
 	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) {
