@@ -12,6 +12,7 @@ var hitHostMoveGroupScroll = tree.ID(shellHits, "host-move-group-scroll")
 type hostMoveGroupMenu struct {
 	tree              components.HierarchyMenuState
 	leading, trailing [1]components.HierarchyMenuAction
+	canUngroup        bool
 }
 
 func (state *State) openMoveHostGroupMenu() {
@@ -25,6 +26,13 @@ func (state *State) openMoveHostGroupMenu() {
 	}
 	if state.moveGroups == nil {
 		state.moveGroups = &hostMoveGroupMenu{}
+	}
+	state.moveGroups.canUngroup = false
+	for _, id := range state.hostActionIDs {
+		if host, ok := state.hostByID(id); ok && host.Group != "" {
+			state.moveGroups.canUngroup = true
+			break
+		}
 	}
 	values := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
@@ -102,9 +110,12 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 		// destination it can make in the same step as the copy.
 		label = state.messages.CopyHostTo
 	} else {
-		picker.leading[0] = components.HierarchyMenuAction{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone}
+		if picker.canUngroup {
+			picker.leading[0] = components.HierarchyMenuAction{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone}
+			leading = picker.leading[:]
+		}
 		picker.trailing[0] = components.HierarchyMenuAction{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew}
-		leading, trailing = picker.leading[:], picker.trailing[:]
+		trailing = picker.trailing[:]
 	}
 	components.PaintHierarchyMenu(canvas, state.Theme(), anchor, menu, components.HierarchyMenuOptions{
 		OptionIDs: hitHostGroupItemList, ScrollID: hitHostMoveGroupScroll, Scope: dialogScope, Layer: dialogLayer,

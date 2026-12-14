@@ -930,7 +930,7 @@ func TestHostGroupDropdownHasNoBlankRowForTheUngroupedBucket(t *testing.T) {
 			items++
 		}
 	}
-	if items != named || !contains(texts, state.messages.MoveGroupNone) || !contains(texts, state.messages.MoveGroupNew) {
+	if items != named || contains(texts, state.messages.MoveGroupNone) || !contains(texts, state.messages.MoveGroupNew) {
 		t.Fatalf("menu items for groups = %d, named groups = %d, texts = %v", items, named, texts)
 	}
 }

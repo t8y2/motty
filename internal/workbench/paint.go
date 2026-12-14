@@ -2964,7 +2964,10 @@ func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport 
 			named++
 		}
 	}
-	height := float32(32*(named+2) + 17)
+	height := float32(32*(named+1) + 17)
+	if state.moveGroups.canUngroup {
+		height += 32
+	}
 	// Under the button the action row painted, or, when a host's own menu handed
 	// over, where that menu was: it takes the menu's place, flipped back inside
 	// the window the same way.
@@ -2978,7 +2981,9 @@ func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport 
 	menu := components.BeginDropdownMenu(canvas, state.Theme(), at,
 		components.DropdownMenuOptions{Layer: dialogLayer, Scope: dialogScope, DismissID: hitHostGroupDismiss, Viewport: viewport, Scroll: state.menuScrollFor(hitHostGroupDismiss)})
 	state.menuPlaced(menu.Bounds())
-	menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone})
+	if state.moveGroups.canUngroup {
+		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone})
+	}
 	for index, group := range state.hostGroups {
 		if group.Name == "" {
 			continue
