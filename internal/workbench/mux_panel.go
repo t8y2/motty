@@ -289,6 +289,20 @@ func (state *State) refreshMux(session *Session) {
 	state.readMux(session, state.mux.kind, nil)
 }
 
+// muxAwaitingLogin reports whether the terminal's list waits for its host to
+// accept the shell. The list is loading then, as far as the panel shows it.
+func (state *State) muxAwaitingLogin(session *Session) bool {
+	if session == nil {
+		return false
+	}
+	waiting, ok := state.mux.loggingIn[session.ID]
+	if !ok {
+		return false
+	}
+	gate, _ := muxRunner(session).(muxCommandGate)
+	return waiting == gate
+}
+
 // awaitMuxLogin holds a list back while the terminal's host has not accepted
 // its shell yet, and reports whether it did. A host slow to log the user in
 // holds every command until then, which can take most of a list's time limit:

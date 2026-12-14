@@ -473,6 +473,9 @@ func TestAMuxListWaitingForTheLoginHoldsNotTheHostsList(t *testing.T) {
 	if _, ok := state.mux.loggingIn[source.ID]; !ok {
 		t.Fatal("the list is not waiting for the login")
 	}
+	if !state.muxAwaitingLogin(source) {
+		t.Fatal("the panel does not show the list waiting for the login as loading")
+	}
 	close(login)
 	waitUntil(t, state, "the list once the shell is accepted", func() bool {
 		_, waiting := state.mux.loggingIn[source.ID]
