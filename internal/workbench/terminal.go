@@ -147,6 +147,9 @@ type terminal struct {
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
 	inputLineID           uint64        // live cursor row ID before the latest input
 	inputLineVersion      uint64        // live cursor row content version before the latest input
+	execAltExit           altExitState  // tracks whether latest AltScreen input was a clean exit key/chord with no trailing typeahead
+	execLeftAltAfterInput bool          // AltScreen exited immediately after a clean exit key/chord with no newer input
+	execInputBufferGen    uint64        // BufferGeneration when the latest shell input was sent
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
@@ -714,6 +717,7 @@ func (state *State) configureTerminal(session *Session) {
 				t.execEditedAtPrompt = false
 				t.execRowEchoed = false
 				t.execSentCtrlL = false
+				t.execAltExit, t.execLeftAltAfterInput = altExitNone, false
 				t.execInputClearOnly = false
 				t.execClearNeedEcho = false
 				t.execClearEchoed = false
@@ -821,6 +825,7 @@ func (t *terminal) resetFolderSync() {
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
+	t.execAltExit, t.execLeftAltAfterInput, t.execInputBufferGen = altExitNone, false, 0
 	t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 	t.execClearPrompt, t.knownPrompt = "", ""
 	t.knownPromptTokenEmpty, t.promptReturned = false, false
@@ -1254,6 +1259,8 @@ func (t *terminal) noteShellInput(p []byte) {
 	t.screen.ResetInputSawText()
 	t.inputScreenVersion = t.screen.Version()
 	t.inputLineID, t.inputLineVersion = t.screen.LiveCursorStamp()
+	t.noteAltExitInput(p)
+	t.execInputBufferGen = t.screen.BufferGeneration()
 	t.execInputSeq++
 	t.execInputClearOnly = clearOnly
 	t.execClearPrompt = clearPrompt
@@ -1883,6 +1890,15 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.writeRemote(data, state.now())
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
+		if wasAlt && !t.screen.Modes().AltScreen {
+			if t.execAltExit == altExitArmed {
+				t.execLeftAltAfterInput = true
+			}
+			t.execAltExit = altExitNone
+		} else if !wasAlt && t.screen.Modes().AltScreen {
+			t.execAltExit = altExitNone
+			t.execLeftAltAfterInput = false
+		}
 	}
 	// Unrelated output (such as a window-title OSC or BEL) must never clear
 	// execInputPending or execPendingText while user input may still be
