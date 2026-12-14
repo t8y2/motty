@@ -2483,7 +2483,7 @@ var chineseTools = ToolsMessages{
 	LineHeightRow:              "终端行高",
 	GutterRow:                  "行号栏",
 	OutputSaveTimeRow:          "保存输出时添加时间戳",
-	OutputSaveTimeDescription:  "将终端输出保存为文本时，在每行开头添加行号栏显示的时间。",
+	OutputSaveTimeDescription:  "仅当行号栏显示时间时，才在保存的每行开头添加本地日期和时间。",
 	OutputLogTimeRow:           "输出日志时间戳",
 	OutputLogTimeDescription:   "开始将终端输出记录到文件时，在每行开头添加本地日期和时间。",
 	OutputLogSeconds:           "秒",

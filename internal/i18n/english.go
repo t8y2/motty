@@ -2483,7 +2483,7 @@ var englishTools = ToolsMessages{
 	LineHeightRow:              "Terminal line spacing",
 	GutterRow:                  "Line gutter",
 	OutputSaveTimeRow:          "Timestamps in saved output",
-	OutputSaveTimeDescription:  "When you save output as text, include the time shown in the line gutter.",
+	OutputSaveTimeDescription:  "Add the local date and time to each saved line only when the line gutter shows the time.",
 	OutputLogTimeRow:           "Output log timestamps",
 	OutputLogTimeDescription:   "Add the local date and time to each line when you start logging terminal output to a file.",
 	OutputLogSeconds:           "Seconds",
