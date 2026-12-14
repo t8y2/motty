@@ -378,6 +378,12 @@ func TestAMuxListsTimeLimitStartsOnceTheHostAcceptsTheShell(t *testing.T) {
 	original := world.conns[0]
 	original.mu.Lock()
 	original.commandReady = func(ctx context.Context) error {
+		// As sshconn.Conn does, an accepted shell answers first.
+		select {
+		case <-login:
+			return nil
+		default:
+		}
 		select {
 		case <-login:
 			return nil
@@ -405,15 +411,95 @@ func TestAMuxListsTimeLimitStartsOnceTheHostAcceptsTheShell(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	accepted = time.Now()
 	close(login)
-	select {
-	case ran := <-runs:
-		if ran.early {
-			t.Fatal("the list started its time limit before the shell was accepted")
+	var ran run
+	waitUntil(t, state, "the list", func() bool {
+		select {
+		case ran = <-runs:
+			return true
+		default:
+			return false
 		}
-		if left := ran.deadline.Sub(accepted); left < remoteTimeout-time.Second {
-			t.Fatalf("the list had %v left once the shell was accepted, want about %v", left, remoteTimeout)
+	})
+	if ran.early {
+		t.Fatal("the list started its time limit before the shell was accepted")
+	}
+	if left := ran.deadline.Sub(accepted); left < remoteTimeout-time.Second {
+		t.Fatalf("the list had %v left once the shell was accepted, want about %v", left, remoteTimeout)
+	}
+}
+
+// A terminal whose host has not accepted its shell yet waits for it without
+// holding the host's list: another terminal on the host may read it
+// meanwhile, and refreshing again adds no second wait.
+func TestAMuxListWaitingForTheLoginHoldsNotTheHostsList(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	login := make(chan struct{})
+	waits := 0
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		// As sshconn.Conn does, an accepted shell answers first.
+		select {
+		case <-login:
+			return nil
+		default:
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the list never ran")
+		if ctx.Err() == nil {
+			original.mu.Lock()
+			waits++
+			original.mu.Unlock()
+		}
+		select {
+		case <-login:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	original.mu.Unlock()
+	state.muxData(source).stale = true
+	state.syncMux()
+	state.refreshMux(source)
+	waitUntil(t, state, "the wait to start", func() bool {
+		original.mu.Lock()
+		defer original.mu.Unlock()
+		return waits == 1
+	})
+	if state.muxData(source).loading {
+		t.Fatal("a list waiting for the host's login holds the host's list")
+	}
+	if !state.mux.loggingIn[source.ID] {
+		t.Fatal("the list is not waiting for the login")
+	}
+	close(login)
+	waitUntil(t, state, "the list once the shell is accepted", func() bool {
+		return !state.mux.loggingIn[source.ID] && state.muxData(source).loaded && !state.muxData(source).loading
+	})
+	original.mu.Lock()
+	n := waits
+	original.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the login was waited on %d times, want once", n)
+	}
+}
+
+// Opening a listed session checks the list without waiting for the host's
+// login: the check keeps the list's own time limit, and the click is answered
+// within it.
+func TestOpeningAMuxSessionDoesNotWaitForTheLogin(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	original := world.conns[0]
+	original.mu.Lock()
+	original.commandReady = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	original.mu.Unlock()
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
+	if len(state.sessions) != 2 {
+		t.Fatalf("tabs = %d after the check, want the attached one opened", len(state.sessions))
 	}
 }

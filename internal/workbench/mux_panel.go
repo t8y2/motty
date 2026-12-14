@@ -64,6 +64,9 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
+	// loggingIn holds the terminals whose list waits for the host to accept
+	// the shell (awaitMuxLogin).
+	loggingIn map[uint32]bool
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -275,8 +278,54 @@ func (state *State) refreshMux(session *Session) {
 		data.stale = true
 		return
 	}
+	if state.awaitMuxLogin(session) {
+		return
+	}
 	data.stale = false
 	state.readMux(session, state.mux.kind, nil)
+}
+
+// awaitMuxLogin holds a list back while the terminal's host has not accepted
+// its shell yet, and reports whether it did. A host slow to log the user in
+// holds every command until then, which can take most of a list's time limit:
+// the list would fail on a host that answers it at once. The wait is the
+// terminal's own and holds nothing of the host's, so another terminal on the
+// same host lists it meanwhile; once the shell is accepted, or after
+// muxLoginWait, the list is read if this terminal is still the one on show.
+func (state *State) awaitMuxLogin(session *Session) bool {
+	gate, ok := muxRunner(session).(muxCommandGate)
+	if !ok {
+		return false
+	}
+	if state.mux.loggingIn[session.ID] {
+		return true
+	}
+	// A context that is done already asks without waiting: a shell accepted
+	// already, or a connection that is gone, answers something else, and the
+	// list reads, or fails, at once.
+	now, done := context.WithCancel(context.Background())
+	done()
+	if err := gate.CommandReady(now); !errors.Is(err, context.Canceled) {
+		return false
+	}
+	if state.mux.loggingIn == nil {
+		state.mux.loggingIn = map[uint32]bool{}
+	}
+	state.mux.loggingIn[session.ID] = true
+	sessionID := session.ID
+	go func() {
+		login, stop := context.WithTimeout(context.Background(), muxLoginWait)
+		_ = gate.CommandReady(login)
+		stop()
+		state.aiPost(func(state *State) {
+			delete(state.mux.loggingIn, sessionID)
+			if current, ok := state.sessionByIDPointer(sessionID); ok && state.mux.open && state.muxSession() == current {
+				state.muxData(current).stale = true
+				state.syncMux()
+			}
+		})
+	}()
+	return true
 }
 
 // muxReading is what one run of the list command answered.
@@ -303,23 +352,9 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 	serial := data.serial
 	data.loading = true
 	go func() {
-		// The time limit is the command's. A host slow to log the user in holds
-		// every command until its shell is accepted, which can take most of
-		// the limit: the list would fail on a host that answers it at once.
-		// The login gets a limit of its own, so a shell that never comes still
-		// ends in an error and not in a list loading forever.
-		var output []byte
-		var err error
-		if ready, ok := runner.(muxCommandGate); ok {
-			login, stop := context.WithTimeout(context.Background(), muxLoginWait)
-			err = ready.CommandReady(login)
-			stop()
-		}
-		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
-			output, err = runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
-			cancel()
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+		cancel()
 		listing, parseErr := muxsession.ReadList(kind, output)
 		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
 		state.aiPost(func(state *State) {

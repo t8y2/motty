@@ -628,11 +628,20 @@ func (conn *Conn) SessionClient(ctx context.Context) (*ssh.Client, error) {
 // slow to log a user in keeps every command waiting here, so a caller that
 // bounds how long its command may run starts that clock once this returns. It
 // returns ctx's error, or ErrCanceled when the connection or the tab sharing it
-// is done; a connection that never asked for a shell does not wait.
+// is done; a connection that never asked for a shell does not wait. Asked with
+// a context that is done already, it reports without waiting whether the shell
+// has been accepted.
 func (conn *Conn) CommandReady(ctx context.Context) error {
 	gate := conn.transport()
 	if gate.primary == nil {
 		return nil
+	}
+	// A shell accepted already answers at once, even to a context that is
+	// done: a caller may ask without waiting.
+	select {
+	case <-gate.primary:
+		return nil
+	default:
 	}
 	// A tab sharing the transport also stops waiting when it lets go.
 	var own <-chan struct{}
