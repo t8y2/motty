@@ -1585,7 +1585,11 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
 		session.avoidShare = true
-		if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
+		// Only a split inherits the original pane's password. A separate
+		// tab may have signed in with a PIN and a one-time code.
+		if session.tabShare != nil {
+			state.showActionWarning(session.Title, state.messages.ConnTabSeparate)
+		} else if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
 			session.inheritedPasswordName, session.inheritedPassword = lender.typedPasswordName, lender.typedPassword
 		}
 		state.startConnectionMode(session, session.host, false)
@@ -1662,6 +1666,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	})
 	t.screen.SetCellPixels(state.cellPixelWidth, state.cellPixelHeight)
 	t.armInitialization(state, session)
+	if session.tabShare != nil && !session.shared {
+		state.resumeRestoredTabs(session)
+	}
 	if local, ok := session.conn.(*localConn); ok && local.backgroundShell && (t.preedit.Composing || len(earlyText) > 0) {
 		t.pauseInitialization()
 	}
