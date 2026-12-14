@@ -3541,7 +3541,7 @@ var chineseTools = ToolsMessages{
 	InteractiveOnly:                   "仅交互会话(不发送后台探测命令)",
 	DeviceConsole:                     "网络设备命令行(交换机、路由器等,没有 shell)",
 	AgentAccess:                       "允许 MCP 代理使用此主机",
-	AgentAccessNote:                   "让 Claude Code 等 AI 代理在 Motty 未打开时使用这台主机。需先在 Motty 里连接过一次，以信任它的主机密钥；代理用密钥或已保存的密码登录。",
+	AgentAccessNote:                   "允许 Claude Code 等 AI 代理主动连接此主机。使用独立 MCP 时，需先在 Motty 里连接过一次以信任主机密钥，并已保存密码或配置密钥。",
 	IdentitiesOnly:                    "仅使用已配置的身份",
 	IdentitiesOnlyNote:                "开启后,SSH Agent 只提供与默认密钥、已导入密钥或此主机所选密钥相同的密钥,其余 Agent 密钥不再尝试。可避免 Agent 中密钥过多时耗尽服务器的认证次数。",
 	AdvancedSession:                   "会话",

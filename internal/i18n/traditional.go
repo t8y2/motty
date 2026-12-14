@@ -3541,7 +3541,7 @@ var traditionalTools = ToolsMessages{
 	InteractiveOnly:                   "僅互動工作階段(不傳送背景探測指令)",
 	DeviceConsole:                     "網路設備命令列(交換器、路由器等,沒有 shell)",
 	AgentAccess:                       "允許 MCP 代理使用此主機",
-	AgentAccessNote:                   "讓 Claude Code 等 AI 代理在 Motty 未開啟時使用這台主機。需先在 Motty 裡連線過一次，以信任它的主機金鑰；代理用金鑰或已儲存的密碼登入。",
+	AgentAccessNote:                   "允許 Claude Code 等 AI 代理主動連線至此主機。使用獨立 MCP 時，需先在 Motty 裡連線過一次以信任主機金鑰，並已儲存密碼或設定金鑰。",
 	IdentitiesOnly:                    "僅使用已設定的身分",
 	IdentitiesOnlyNote:                "開啟後，SSH Agent 只提供與預設金鑰、已匯入金鑰或此主機所選金鑰相同的金鑰，其餘 Agent 金鑰不再嘗試。可避免 Agent 中金鑰過多時耗盡伺服器的認證次數。",
 	AdvancedSession:                   "工作階段",
