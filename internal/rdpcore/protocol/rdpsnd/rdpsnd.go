@@ -316,9 +316,19 @@ func (h *Handler) Close() {
 	h.closePlayer()
 }
 
+// closeChannel handles SNDC_CLOSE: the server has stopped playing, as it does
+// when the sound pauses or one track ends before the next. It releases the
+// output but keeps the negotiated format: the server sends no new formats
+// before it plays again, and its next waves name the same format, for which
+// play opens a new output.
 func (h *Handler) closeChannel() {
-	h.closePlayer()
-	h.clientFormat = nil
+	h.mu.Lock()
+	out := h.out
+	h.out = nil
+	h.mu.Unlock()
+	if out != nil {
+		out.close()
+	}
 }
 
 func (h *Handler) closePlayer() {
@@ -330,6 +340,30 @@ func (h *Handler) closePlayer() {
 	if out != nil {
 		out.close()
 	}
+}
+
+// reopen opens an output for the negotiated format after SNDC_CLOSE released
+// the last one. It reports nil when the output cannot be opened, and the wave
+// is then confirmed unplayed; the format is dropped too, so that later waves
+// do not try the device again until the server negotiates anew.
+func (h *Handler) reopen(format audioFormat) *player {
+	var writer io.WriteCloser
+	err := fmt.Errorf("no output")
+	if h.output != nil {
+		writer, err = h.output(format.SampleRate, format.Channels)
+	}
+	if err != nil {
+		h.log.Warn("rdpsnd: cannot reopen the output", "rate", format.SampleRate,
+			"channels", format.Channels, "error", err)
+		h.mu.Lock()
+		h.clientFormat = nil
+		h.mu.Unlock()
+		return nil
+	}
+	h.setPlayer(writer, &format)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.out
 }
 
 // setPlayer replaces the player, closing the one it replaces.
@@ -517,14 +551,17 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	h.confirm(timestamp, block)
 	h.mu.Lock()
 	out := h.out
-	negotiated := h.clientFormat != nil
+	format := h.clientFormat
 	h.mu.Unlock()
-	if !negotiated || formatNo != 0 {
+	if format == nil || formatNo != 0 {
 		if len(audio) > 0 {
 			h.log.Debug("rdpsnd: audio for an unoffered format", "format", formatNo)
 		}
 		h.confirm(timestamp, block)
 		return
+	}
+	if out == nil && len(audio) > 0 {
+		out = h.reopen(*format)
 	}
 	if out != nil && len(audio) > 0 && out.enqueue(audio, timestamp, block, h.send) {
 		return
