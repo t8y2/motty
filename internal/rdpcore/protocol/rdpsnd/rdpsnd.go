@@ -16,6 +16,9 @@
 // owns the output's lifetime after negotiation: it releases the output when
 // the server stops the sound (SNDC_CLOSE) and opens it again when sound comes
 // back, so a pause frees the device and the receive goroutine never opens it.
+// SNDC_CLOSE closes the released output on a goroutine of its own, which
+// interrupts a Write stuck on a stalled device without the receive goroutine
+// waiting for it.
 package rdpsnd
 
 import (
@@ -110,9 +113,9 @@ type wave struct {
 }
 
 // player owns an output and the goroutine that writes to it, so that the
-// receive goroutine never waits for the device. The goroutine releases the
-// output when the server stops the sound and opens a new one through open
-// when the next sound arrives; out is nil in between.
+// receive goroutine never waits for the device. SNDC_CLOSE releases the
+// output, and the goroutine opens a new one through open when the next sound
+// arrives; out is nil in between.
 type player struct {
 	open     func() (io.WriteCloser, error)
 	log      *slog.Logger
@@ -124,14 +127,17 @@ type player struct {
 	queue  []wave
 	queued int
 	spare  [][]byte
-	// idle asks the goroutine to release the output: the server has stopped.
-	idle   bool
+	// sound counts the SNDC_CLOSEs: an open that began before the last one
+	// was for the sound that stopped, and its failure is not the next one's.
+	sound  uint64
 	closed bool
 	// failed means the output failed, or could not be opened, for the sound
 	// the server is playing now. The waves of that sound are confirmed
 	// unplayed; the next SNDC_CLOSE clears it, so the next sound tries again.
 	failed bool
-	done   chan struct{}
+	// closing counts the outputs SNDC_CLOSE released and is still closing.
+	closing sync.WaitGroup
+	done    chan struct{}
 }
 
 func newPlayer(out io.WriteCloser, open func() (io.WriteCloser, error), maxBytes int, log *slog.Logger) *player {
@@ -181,7 +187,7 @@ func (p *player) run() {
 	defer close(p.done)
 	for {
 		p.mu.Lock()
-		for len(p.queue) == 0 && !p.idle && !p.closed {
+		for len(p.queue) == 0 && !p.closed {
 			p.wake.Wait()
 		}
 		if p.closed {
@@ -189,24 +195,27 @@ func (p *player) run() {
 			p.mu.Unlock()
 			return
 		}
-		if p.idle {
-			p.idle = false
-			out := p.out
-			p.out = nil
-			p.mu.Unlock()
-			if out != nil {
-				out.Close()
-			}
-			continue
-		}
 		if p.out == nil {
+			sound := p.sound
 			p.mu.Unlock()
 			out, err := p.open()
 			p.mu.Lock()
+			if p.closed {
+				p.mu.Unlock()
+				if err == nil {
+					out.Close()
+				}
+				return
+			}
 			if err != nil {
-				p.failed = true
-				pending := p.queue
-				p.queue, p.queued = nil, 0
+				// A failure for a sound the server has since stopped is not
+				// the next sound's: its waves try again.
+				var pending []wave
+				if p.sound == sound {
+					p.failed = true
+					pending = p.queue
+					p.queue, p.queued = nil, 0
+				}
 				p.mu.Unlock()
 				p.log.Warn("rdpsnd: cannot open the output", "error", err)
 				// The channel keeps confirming: the server waits for it.
@@ -215,14 +224,10 @@ func (p *player) run() {
 				}
 				continue
 			}
-			if p.closed {
-				p.mu.Unlock()
-				out.Close()
-				return
-			}
+			// Opened after any SNDC_CLOSE that came meanwhile, the output is
+			// the one for the sound now queued.
 			p.out = out
 			if len(p.queue) == 0 {
-				// The server stopped again while the output opened.
 				p.mu.Unlock()
 				continue
 			}
@@ -237,24 +242,30 @@ func (p *player) run() {
 		_, err := out.Write(w.audio)
 		if err != nil {
 			p.mu.Lock()
-			closed := p.closed
-			if !closed {
-				p.failed = true
-				p.out = nil
-			}
-			pending := p.queue
-			p.queue, p.queued = nil, 0
-			p.mu.Unlock()
-			if closed {
+			if p.closed {
+				p.mu.Unlock()
 				return
 			}
-			p.log.Warn("rdpsnd: player stopped", "error", err)
+			// SNDC_CLOSE takes the output it closes: an error from that one
+			// ends nothing.
+			owned := p.out == out
+			var pending []wave
+			if owned {
+				p.out = nil
+				p.failed = true
+				pending = p.queue
+				p.queue, p.queued = nil, 0
+			}
+			p.mu.Unlock()
+			if owned {
+				p.log.Warn("rdpsnd: player stopped", "error", err)
+				out.Close()
+			}
 			// The channel keeps confirming: the server waits for it.
 			confirm(w.send, w.timestamp, w.block, p.log)
 			for _, rest := range pending {
 				confirm(rest.send, rest.timestamp, rest.block, p.log)
 			}
-			out.Close()
 			continue
 		}
 		// The render time is the receive timestamp plus how long the sound
@@ -273,18 +284,27 @@ func (p *player) run() {
 // stop handles SNDC_CLOSE: the server has stopped the sound, as it does when
 // the sound pauses or one track ends before the next. The sound still queued
 // is dropped and confirmed, as enqueue confirms the sound it drops, and the
-// goroutine releases the output; the next sound opens a new one, on the
-// default device of that moment. A failure of the sound that stopped is
-// forgotten, so the next sound tries the device again.
+// output is released; the next sound opens a new one, on the default device
+// of that moment. The output is closed on a goroutine of its own: that
+// interrupts a Write stuck on a stalled device, and the receive goroutine
+// does not wait for the device to stop. A failure of the sound that stopped
+// is forgotten, so the next sound tries the device again.
 func (p *player) stop() {
 	p.mu.Lock()
 	dropped := p.queue
 	p.queue, p.queued = nil, 0
 	if !p.closed {
-		p.idle = true
+		p.sound++
 		p.failed = false
+		if out := p.out; out != nil {
+			p.out = nil
+			p.closing.Add(1)
+			go func() {
+				defer p.closing.Done()
+				out.Close()
+			}()
+		}
 	}
-	p.wake.Broadcast()
 	p.mu.Unlock()
 	for _, w := range dropped {
 		confirm(w.send, w.timestamp, w.block, p.log)
@@ -307,6 +327,7 @@ func (p *player) close() {
 		out.Close()
 	}
 	<-p.done
+	p.closing.Wait()
 }
 
 // audioFormat is AUDIO_FORMAT (MS-RDPEA 2.2.2.1).

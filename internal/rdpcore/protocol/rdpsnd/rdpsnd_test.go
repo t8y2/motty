@@ -303,11 +303,15 @@ type outputs struct {
 
 func (o *outputs) open(rate uint32, channels uint16) (io.WriteCloser, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	writer, err := o.next(len(o.formats))
+	n := len(o.formats)
 	o.formats = append(o.formats, fmt.Sprintf("%d/%d", rate, channels))
+	o.mu.Unlock()
+	// next may block, as a slow device does; opened must still answer.
+	writer, err := o.next(n)
 	if err == nil {
+		o.mu.Lock()
 		o.writers = append(o.writers, writer)
+		o.mu.Unlock()
 	}
 	return writer, err
 }
@@ -422,6 +426,110 @@ func TestAnOutputThatCannotOpenIsTriedAgainForTheNextSound(t *testing.T) {
 	handler.ProcessPDU(wave2(t, 3, 3, []byte{9, 10, 11, 12}))
 	eventually(t, "the next sound", func() bool { return len(last.played()) == 4 })
 	handler.Close()
+}
+
+// stalledWriter is a device that stopped draining: its Write blocks until
+// Close, which then fails it, as the system output's does.
+type stalledWriter struct {
+	captureWriter
+	entered chan struct{}
+	gone    chan struct{}
+	once    sync.Once
+	shut    sync.Once
+}
+
+func (w *stalledWriter) Write([]byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.gone
+	return 0, errors.New("closed")
+}
+
+func (w *stalledWriter) Close() error {
+	w.shut.Do(func() { close(w.gone) })
+	return w.captureWriter.Close()
+}
+
+// A Write stuck on a device that stopped draining is interrupted by
+// SNDC_CLOSE, which releases the output, and the next sound plays on a new
+// one.
+func TestServerCloseRecoversFromAStalledOutput(t *testing.T) {
+	captured := &capture{}
+	stalled := &stalledWriter{entered: make(chan struct{}), gone: make(chan struct{})}
+	next := &captureWriter{}
+	opens := &outputs{next: func(n int) (io.WriteCloser, error) {
+		if n == 0 {
+			return stalled, nil
+		}
+		return next, nil
+	}}
+	handler := NewHandler(captured.send, opens.open, nil)
+	handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+	handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+	<-stalled.entered
+	handler.ProcessPDU(pdu(t, sndcClose, nil))
+	handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
+	eventually(t, "the sound after the stalled one", func() bool { return len(next.played()) == 4 })
+	eventually(t, "the stalled wave confirmed", func() bool { return confirmations(captured)[1] == 2 })
+	handler.Close()
+}
+
+// An open still running for a sound the server has stopped belongs to that
+// sound: when it fails, the next sound's waves still open the device; when it
+// succeeds, the output it opened, after the stop, plays the next sound and is
+// not closed and opened again.
+func TestAnOpenOutlivedBySNDCCloseServesTheNextSound(t *testing.T) {
+	for _, fails := range []bool{true, false} {
+		name := "succeeds"
+		if fails {
+			name = "fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			captured := &capture{}
+			entered, release := make(chan struct{}), make(chan struct{})
+			slow, next := &captureWriter{}, &captureWriter{}
+			opens := &outputs{next: func(n int) (io.WriteCloser, error) {
+				switch n {
+				case 0:
+					return &captureWriter{}, nil
+				case 1:
+					close(entered)
+					<-release
+					if fails {
+						return nil, errors.New("device busy")
+					}
+					return slow, nil
+				}
+				return next, nil
+			}}
+			handler := NewHandler(captured.send, opens.open, nil)
+			handler.ProcessPDU(serverFormats(t, 8, pcm(48000, 2)))
+			handler.ProcessPDU(pdu(t, sndcClose, nil))
+			handler.ProcessPDU(wave2(t, 1, 1, []byte{1, 2, 3, 4}))
+			<-entered
+			handler.ProcessPDU(pdu(t, sndcClose, nil))
+			handler.ProcessPDU(wave2(t, 2, 2, []byte{5, 6, 7, 8}))
+			close(release)
+			want, wantOpens := slow, 2
+			if fails {
+				want, wantOpens = next, 3
+			}
+			eventually(t, "the next sound", func() bool { return len(want.played()) == 4 })
+			if got := want.played(); !bytes.Equal(got, []byte{5, 6, 7, 8}) {
+				t.Errorf("played %v, want [5 6 7 8]", got)
+			}
+			if n := opens.opened(); n != wantOpens {
+				t.Errorf("outputs opened %d times, want %d", n, wantOpens)
+			}
+			if want.isClosed() {
+				t.Error("the output for the next sound was closed")
+			}
+			eventually(t, "every wave confirmed twice", func() bool {
+				blocks := confirmations(captured)
+				return blocks[1] == 2 && blocks[2] == 2
+			})
+			handler.Close()
+		})
+	}
 }
 
 func TestWriterFailureDoesNotStopTheChannel(t *testing.T) {
