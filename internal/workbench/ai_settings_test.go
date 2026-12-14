@@ -1416,7 +1416,7 @@ func TestSettingsPageScrollsToTheAssistantSection(t *testing.T) {
 	state.Paint(&canvas, size)
 	var visible bool
 	for _, text := range canvas.Texts() {
-		if text.Value == state.messages.AISettings.BehaviourTitle && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
+		if text.Value == state.messages.AISettings.Instructions && text.Bounds.Y > 0 && text.Bounds.Y < size.Height {
 			visible = true
 		}
 	}
