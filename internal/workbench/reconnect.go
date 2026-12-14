@@ -61,7 +61,17 @@ func reconnectTerminalError(err error) bool {
 		errors.Is(err, sshconn.ErrHostKeyRejected)
 }
 
+// Count brief connections as part of the same retry sequence. Otherwise a
+// server that drops each new session keeps the client on attempt one (#2994).
+const reconnectStableHold = 10 * time.Second
+
 func (state *State) cancelReconnect(session *Session) {
+	session.reconnectAttempt = 0
+	state.stopReconnect(session)
+}
+
+// Stop the countdown while preserving the retry count until the link is stable.
+func (state *State) stopReconnect(session *Session) {
 	if session.reconnectStop != nil {
 		session.reconnectStop()
 		session.reconnectStop = nil
@@ -69,7 +79,6 @@ func (state *State) cancelReconnect(session *Session) {
 	if session.reconnectPending {
 		state.reconnectWaiters--
 	}
-	session.reconnectAttempt = 0
 	session.reconnectDue = 0
 	session.reconnectPending = false
 	session.reconnectExhausted = false
@@ -119,14 +128,20 @@ func (state *State) updateReconnect(session *Session, status sshconn.Status) {
 	}
 	switch status.Phase {
 	case sshconn.PhaseConnected:
-		session.established = true
-		state.cancelReconnect(session)
+		if !session.established {
+			session.establishedAt = state.now()
+			session.established = true
+		}
+		state.stopReconnect(session)
 	case sshconn.PhaseClosed:
 		wasEstablished := session.established
 		session.established = false
 		if reconnectTerminalError(status.Err) {
 			state.cancelReconnect(session)
 			return
+		}
+		if wasEstablished && state.now()-session.establishedAt >= reconnectStableHold {
+			session.reconnectAttempt = 0
 		}
 		if state.connectionReconnect != reconnectOff && errors.Is(status.Err, sshconn.ErrDisconnected) && (wasEstablished || session.reconnectAttempt > 0) {
 			state.queueReconnect(session)

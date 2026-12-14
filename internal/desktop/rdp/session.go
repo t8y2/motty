@@ -1080,43 +1080,37 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, _ desktop.Butto
 	return nil
 }
 
-// SendKey sends a key as a scancode. A character that has no key on a US
-// keyboard is sent as a Unicode event instead. The server does not repeat a key
-// it sees held, so a repeat of a key that is still down is sent again as such.
+// SendKey sends a key as a scancode, or a character that has no key on a US
+// keyboard as a Unicode event, carrying the character as it was typed
+// (routeKey). The server does not repeat a key it sees held, so a repeat of a
+// key that is still down is sent again as such.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
-	if event.Rune == 0 {
-		code := keyCode(event.Key)
-		if code == 0 {
-			return nil
-		}
-		if event.Key == desktop.KeyShift {
-			session.mu.Lock()
-			session.shift = event.Down
-			session.mu.Unlock()
-		}
-		return session.client.SendKeyboard(code, event.Down, event.Repeat)
+	session.mu.Lock()
+	if event.Rune == 0 && event.Key == desktop.KeyShift {
+		session.shift = event.Down
 	}
-	if code, ok := runeCode(event.Rune); ok {
-		session.mu.Lock()
-		shift := session.shift
-		session.mu.Unlock()
-		// "!" arrives with Shift held when typed on a US keyboard; typed any other
-		// way (a layout where it is unshifted) Shift is not, and is added.
-		addShift := code.shift && !shift
-		if addShift && event.Down {
-			if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
-				return err
-			}
-		}
-		err := session.client.SendKeyboard(code.code, event.Down, event.Repeat)
-		if addShift && !event.Down {
-			if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
-				err = releaseErr
-			}
-		}
-		return err
+	route := routeKey(event, session.shift)
+	session.mu.Unlock()
+	if route.unicode {
+		return session.typeRune(route.char, event.Down, event.Repeat)
 	}
-	return session.typeRune(event.Rune, event.Down, event.Repeat)
+	if route.code == 0 {
+		return nil
+	}
+	// "!" arrives with Shift held when typed on a US keyboard; typed any other
+	// way (a layout where it is unshifted) Shift is not, and is added.
+	if route.shift && event.Down {
+		if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
+			return err
+		}
+	}
+	err := session.client.SendKeyboard(route.code, event.Down, event.Repeat)
+	if route.shift && !event.Down {
+		if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
+			err = releaseErr
+		}
+	}
+	return err
 }
 
 // typeRune sends one character as Unicode events (a surrogate pair above the

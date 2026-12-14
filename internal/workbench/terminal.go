@@ -147,6 +147,9 @@ type terminal struct {
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
 	inputLineID           uint64        // live cursor row ID before the latest input
 	inputLineVersion      uint64        // live cursor row content version before the latest input
+	execAltExit           altExitState  // tracks whether latest AltScreen input was a clean exit key/chord with no trailing typeahead
+	execLeftAltAfterInput bool          // AltScreen exited immediately after a clean exit key/chord with no newer input
+	execInputBufferGen    uint64        // BufferGeneration when the latest shell input was sent
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
@@ -304,6 +307,10 @@ type terminal struct {
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
 	// would queue behind the backlog anyway, and a frame takes the rest.
 	takeOutput func()
+	// focusKnown and focusReported track the last xterm focus state reported to
+	// this terminal so CSI I / CSI O are sent only when focus actually changes.
+	focusKnown    bool
+	focusReported bool
 	// completionFeed says whether the recorder must follow typing for command
 	// completion even when the history itself is not wanted: the built-in
 	// catalog is public data and works with learning off.
@@ -710,6 +717,7 @@ func (state *State) configureTerminal(session *Session) {
 				t.execEditedAtPrompt = false
 				t.execRowEchoed = false
 				t.execSentCtrlL = false
+				t.execAltExit, t.execLeftAltAfterInput = altExitNone, false
 				t.execInputClearOnly = false
 				t.execClearNeedEcho = false
 				t.execClearEchoed = false
@@ -817,6 +825,7 @@ func (t *terminal) resetFolderSync() {
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
+	t.execAltExit, t.execLeftAltAfterInput, t.execInputBufferGen = altExitNone, false, 0
 	t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 	t.execClearPrompt, t.knownPrompt = "", ""
 	t.knownPromptTokenEmpty, t.promptReturned = false, false
@@ -1250,6 +1259,8 @@ func (t *terminal) noteShellInput(p []byte) {
 	t.screen.ResetInputSawText()
 	t.inputScreenVersion = t.screen.Version()
 	t.inputLineID, t.inputLineVersion = t.screen.LiveCursorStamp()
+	t.noteAltExitInput(p)
+	t.execInputBufferGen = t.screen.BufferGeneration()
 	t.execInputSeq++
 	t.execInputClearOnly = clearOnly
 	t.execClearPrompt = clearPrompt
@@ -1879,6 +1890,15 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.writeRemote(data, state.now())
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
+		if wasAlt && !t.screen.Modes().AltScreen {
+			if t.execAltExit == altExitArmed {
+				t.execLeftAltAfterInput = true
+			}
+			t.execAltExit = altExitNone
+		} else if !wasAlt && t.screen.Modes().AltScreen {
+			t.execAltExit = altExitNone
+			t.execLeftAltAfterInput = false
+		}
 	}
 	// Unrelated output (such as a window-title OSC or BEL) must never clear
 	// execInputPending or execPendingText while user input may still be
@@ -2181,6 +2201,52 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 		return nil, false
 	}
 	return session, true
+}
+
+// syncTerminalFocus reports xterm focus events (DECSET 1004) whenever the
+// visible active terminal changes due to window activation, tab or pane
+// switches, section switches, or application lock transitions.
+func (state *State) syncTerminalFocus() {
+	var focusedID uint32
+	if !state.windowInactive && !state.appAccessBlocked() {
+		if session, ok := state.terminalSideRailSession(); ok {
+			focusedID = session.ID
+		}
+	}
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		t := session.term
+		if t == nil || t.shell == nil || t.ended {
+			continue
+		}
+		want := session.ID == focusedID
+		if !t.focusKnown {
+			t.focusKnown = true
+			t.focusReported = want
+			continue
+		}
+		if t.focusReported == want || t.transferHoldsInput || session.transfer.ownsRead {
+			continue
+		}
+		// A bounded pump can leave part of the mode change in rx or in the shell.
+		backlogged := len(t.rx) >= maxPumpBacklog
+		if t.takeOutput != nil {
+			t.takeOutput()
+		}
+		if t.ended || t.transferHoldsInput || session.transfer.ownsRead || backlogged || len(t.rx) > 0 {
+			continue
+		}
+		if t.screen.Modes().FocusReporting {
+			report := "\x1b[O"
+			if want {
+				report = "\x1b[I"
+			}
+			if !t.sendProtocol([]byte(report)) {
+				continue // Leave the transition pending for the next Wake.
+			}
+		}
+		t.focusReported = want
+	}
 }
 
 // paneIsInactive reports a pane that shares its workspace without being the
@@ -3162,6 +3228,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
 		state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
 		return state.scrollSFTP(session.files, event)
+	}
+	// The session manager's tree takes its own scrollable wheels through the
+	// page; any wheel left over inside the panel (its header, search/filter
+	// bars, an unfilled list, a list at its end, or a modifier+wheel) stays in
+	// the panel instead of leaking to the desktop or terminal behind/beside it.
+	if state.hostsPanelVisible() && pointInRect(event.X, event.Y, state.hostsPanel.bounds) {
+		return gfx.EventResult{Handled: true}
 	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {
 		// The wheel scrolls the pane under the pointer and leaves the active

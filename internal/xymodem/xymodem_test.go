@@ -275,6 +275,21 @@ func TestAYmodemNameIsReducedToAPlainName(t *testing.T) {
 	}
 }
 
+func TestAYmodemHeaderIsReadUpToItsNULPadding(t *testing.T) {
+	block := func(text string) []byte {
+		data := make([]byte, 128)
+		copy(data, text)
+		return data
+	}
+	if info := parseFileInfo(block("report.bin\x001234")); info.Size != 1234 {
+		t.Fatalf("a header with only a size: info = %+v", info)
+	}
+	info := parseFileInfo(block("report.bin\x001234 14567 100644"))
+	if info.Size != 1234 || info.ModTime.Unix() != 0o14567 || info.Mode != 0o100644 {
+		t.Fatalf("a full header: info = %+v", info)
+	}
+}
+
 func FuzzReceiver(f *testing.F) {
 	f.Add([]byte{soh, 1, 254, 0, 0})
 	f.Add([]byte{eot, eot, can, can})

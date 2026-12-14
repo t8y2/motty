@@ -285,8 +285,9 @@ func (state *State) clickWorkspaceHeader(id gfx.ID) bool {
 	}
 	switch {
 	case id.Scope() == hitWorkspacePaneTabs:
-		if index, ok := id.In(hitWorkspacePaneTabs); ok && index < len(state.panes) {
-			state.activatePane(state.deck.ActiveWorkspace(), state.panes[index].ID)
+		state.refreshWorkspaceViews()
+		if index, ok := id.In(hitWorkspacePaneTabs); ok && state.workspaceViewTabbed && index < len(state.workspacePaneTabIndices) {
+			state.selectWorkspacePaneTab(state.workspacePaneTabIndices[index])
 		}
 	case id == hitWorkspaceHeaderBack:
 		state.leaveWorkspaceForLibrary()

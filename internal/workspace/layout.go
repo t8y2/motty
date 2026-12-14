@@ -73,6 +73,8 @@ type Node struct {
 }
 
 type slot struct {
+	inTab      bool
+	tabFocus   SessionID
 	parent     NodeID
 	first      NodeID
 	second     NodeID
@@ -156,6 +158,10 @@ func (layout *Layout) Sessions(dst []SessionID) []SessionID {
 // Split inserts session beside target. Ratio must be finite and strictly
 // between zero and one; it always describes the new split's first child.
 func (layout *Layout) Split(target, session SessionID, axis Axis, ratio float32, placement Placement) error {
+	return layout.split(target, session, axis, ratio, placement, false)
+}
+
+func (layout *Layout) split(target, session SessionID, axis Axis, ratio float32, placement Placement, inTab bool) error {
 	if session == 0 {
 		return ErrInvalidSession
 	}
@@ -175,6 +181,12 @@ func (layout *Layout) Split(target, session SessionID, axis Axis, ratio float32,
 	leaf, _ := layout.allocate(KindLeaf)
 	split, _ := layout.allocate(KindSplit)
 	layout.mustSlot(leaf).session = session
+	// A new tab is adjacent to the whole subtree. Only a deliberate
+	// in-tab split can insert a divider below the tab root.
+	if !inTab {
+		targetLeaf = layout.tabRoot(targetLeaf)
+	}
+	layout.mustSlot(split).inTab = inTab
 	layout.attachSplit(split, targetLeaf, leaf, axis, ratio, placement)
 	layout.sessions++
 	return nil
@@ -202,7 +214,13 @@ func (layout *Layout) Remove(session SessionID) error {
 	}
 	grandparent := parentSlot.parent
 	layout.replaceChild(grandparent, parent, sibling)
-	layout.mustSlot(sibling).parent = grandparent
+	remaining := layout.mustSlot(sibling)
+	remaining.parent = grandparent
+	// Closing one side of a background tab can promote its nested split
+	// to the tab root. Keep the remembered pane if it survived.
+	if remaining.inTab && parentSlot.tabFocus != 0 && parentSlot.tabFocus != session {
+		remaining.tabFocus = parentSlot.tabFocus
+	}
 	layout.release(leaf)
 	layout.release(parent)
 	layout.sessions--
@@ -226,12 +244,20 @@ func (layout *Layout) Move(session, target SessionID, axis Axis, ratio float32, 
 	if targetLeaf == 0 {
 		return ErrTargetNotFound
 	}
-	if !layout.canAllocate(1) {
-		return ErrLayoutFull
+	return layout.moveSubtree(leaf, targetLeaf, axis, ratio, placement)
+}
+
+// source and target must be disjoint subtrees.
+func (layout *Layout) moveSubtree(source, target NodeID, axis Axis, ratio float32, placement Placement) error {
+	newSplit, err := layout.allocate(KindSplit)
+	if err != nil {
+		return err
 	}
-	newSplit, _ := layout.allocate(KindSplit)
-	layout.detachForMove(leaf)
-	layout.attachSplit(newSplit, targetLeaf, leaf, axis, ratio, placement)
+	// Capture the destination before detaching: with two sibling leaves
+	// the removal collapses the tab's only divider.
+	layout.mustSlot(newSplit).inTab = layout.tabRoot(target) != target
+	layout.detachForMove(source)
+	layout.attachSplit(newSplit, target, source, axis, ratio, placement)
 	return nil
 }
 

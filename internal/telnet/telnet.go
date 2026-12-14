@@ -69,8 +69,8 @@ type Config struct {
 	Cols, Rows int
 	// Term is the terminal type offered. Empty means xterm-256color.
 	Term string
-	// Notify is called after output arrives and when the session ends. It may
-	// be called from any goroutine and must not block.
+	// Notify is called when output arrives, a full input queue gains space,
+	// or the session ends. It may run on any goroutine and must not block.
 	Notify func()
 }
 
@@ -90,6 +90,7 @@ type Session struct {
 	crSeen       bool      // the last data byte was CR, so a following NUL or LF belongs to it
 	pending      [][]byte  // negotiation replies and input waiting for the writer
 	pendingBytes int
+	inputBlocked bool
 	wake         chan struct{}
 	done         chan struct{}
 	// watch, while set, receives output wakes instead of Notify.
@@ -173,7 +174,12 @@ func (session *Session) finish(err error) {
 // queue puts bytes on the line to the server.
 func (session *Session) queue(data []byte, force bool) bool {
 	session.mu.Lock()
-	if session.closed || !force && session.pendingBytes+len(data) > maxPendingInput {
+	if session.closed || !force && len(data) > maxPendingInput {
+		session.mu.Unlock()
+		return false
+	}
+	if !force && session.pendingBytes+len(data) > maxPendingInput {
+		session.inputBlocked = true
 		session.mu.Unlock()
 		return false
 	}
@@ -209,7 +215,12 @@ func (session *Session) write() {
 			chunk := session.pending[0]
 			session.pending = session.pending[1:]
 			session.pendingBytes -= len(chunk)
+			wake := session.inputBlocked && !session.closed
+			session.inputBlocked = false
 			session.mu.Unlock()
+			if wake {
+				session.notify()
+			}
 			_ = session.socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if _, err := session.socket.Write(chunk); err != nil {
 				session.finish(err)

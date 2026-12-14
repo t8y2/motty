@@ -154,7 +154,7 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)
-	if !ok || session.files == nil || session.files.dialog != sftpDialogNone || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
 		return nil, nil, false
 	}
 	return session, session.files, true

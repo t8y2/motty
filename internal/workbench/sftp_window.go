@@ -45,13 +45,13 @@ type sftpWindow struct {
 	notices                     fileNotices
 	ui                          sftpWindowUI
 	drag                        sftpWindowDrag
+	marquee                     sftpMarquee
 	deferredListings            [2]func()
 	externalConflict            uint32
 	ownsConnection              bool
 	sourceConn, boundConn       Connection
 	initialLocal, initialRemote string
 	browse                      sftpBrowseSync
-	bookmark                    sftpBookmarkEditor
 	fileProperties              sftpFileProperties
 	sudoSFTP                    sudoSFTPDialog
 	sudoSFTPOpen                bool
@@ -642,7 +642,7 @@ func (w *sftpWindow) folder(local bool) *sftpFolder {
 }
 
 func (w *sftpWindow) navigate(local bool, location string) {
-	if w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
+	if w.view.dialog != sftpDialogNone || w.view.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
 		return
 	}
 	w.activeLocal, w.view.local = local, local
@@ -702,8 +702,22 @@ func (w *sftpWindow) queueSelection(local bool) {
 	w.queueEntries(local, entries, w.folder(local).path, w.folder(!local).path)
 }
 
+// remoteNavigationAway reports whether the remote side is on its way to a
+// directory other than target. An upload may start while the remote side is
+// busy with other work, but not into the directory the user is leaving: it
+// would land where the user no longer looks.
+func (w *sftpWindow) remoteNavigationAway(target string) bool {
+	for _, pending := range [...]string{w.view.pathRequest, w.view.preparingPath} {
+		if pending != "" && pending != target {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy && !fromLocal || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
+	if !w.connected() || w.view.worker == nil || w.view.busy && (!fromLocal || w.remoteNavigationAway(targetDir)) || w.pendingLocal != "" ||
+		sourceDir == "" || targetDir == "" ||
 		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
 		return
 	}

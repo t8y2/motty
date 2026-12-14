@@ -53,10 +53,36 @@ Host imported
 	}
 }
 
+// Different Host aliases that point at the same address, user and port are
+// different hosts to the user: each alias is imported on its own.
+func TestSSHConfigImportKeepsAliasesThatShareOneConnection(t *testing.T) {
+	config := writeWorkbenchSSHConfig(t, `
+Host alias1
+    HostName 1.2.3.4
+    User user1
+Host alias2
+    HostName 1.2.3.4
+    User user1
+`)
+	options := freshOptions(t)
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{config}, nil }
+	state := newTestState(t, options)
+	state.Click(hitImportSSHConfig)
+
+	if len(state.hosts) != 2 {
+		t.Fatalf("hosts = %+v, want both aliases", state.hosts)
+	}
+	mustHostLabel(t, state, "alias1")
+	mustHostLabel(t, state, "alias2")
+	if got := state.hostImportResult.summary; got != "Imported 2 hosts, 0 keys and 0 jump routes; skipped 0 duplicate hosts." {
+		t.Fatalf("summary = %q", got)
+	}
+}
+
 func TestSSHConfigImportDeduplicatesMapsMultiHopAndPersistsAtomically(t *testing.T) {
 	identity := writeWorkbenchIdentity(t, "id_imported", "")
 	config := writeWorkbenchSSHConfig(t, fmt.Sprintf(`
-Host existing
+Host Production
     HostName prod.example.com
     User deploy
     Port 22

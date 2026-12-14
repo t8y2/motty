@@ -253,8 +253,11 @@ type sftpView struct {
 	ownership      sftpOwnershipUI
 	bookmarksOpen  bool
 	places         sftpPlaceMenu
-	dropping       bool // files are being dragged over the panel
-	dropRow        int  // the folder row they are over, or -1
+	// bookmark is the favorite editor: the docked panel, a detached window and
+	// a file tab all open it for the view's folders.
+	bookmark sftpBookmarkEditor
+	dropping bool // files are being dragged over the panel
+	dropRow  int  // the folder row they are over, or -1
 	// columnDragging and columnDrag are the divider of this panel the pointer
 	// holds; columnFitPending asks the next paint to fit that divider's left
 	// column to its content after a double click.
@@ -297,6 +300,7 @@ type sftpView struct {
 	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
+	marquee               sftpMarquee
 	deferredPanelListings [2]func()
 	transfers             []sftpclient.TransferSnapshot
 	refreshAfterTransfers bool
@@ -784,13 +788,16 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 	if hit == hitSFTPInlineRename && session.files.rename != nil {
 		return &session.files.rename.editor
 	}
-	if hit == hitSFTPFilter && session.files.dialog == sftpDialogNone && session.files.editPath == "" && session.files.active().filterOpen {
+	if index, ok := session.files.bookmarkEditorField(hit); ok {
+		return &session.files.bookmark.fields[index]
+	}
+	if hit == hitSFTPFilter && !session.files.dialogOpen() && session.files.editPath == "" && session.files.active().filterOpen {
 		return session.files.active().filterInputEditor()
 	}
-	if hit == hitSFTPPath && state.sftpPathVisible(session.files.active()) && session.files.dialog == sftpDialogNone && session.files.editPath == "" && (session.files.local || !session.files.busy) {
+	if hit == hitSFTPPath && state.sftpPathVisible(session.files.active()) && !session.files.dialogOpen() && session.files.editPath == "" && (session.files.local || !session.files.busy) {
 		return session.files.active().pathInput()
 	}
-	if hit == hitSFTPEditor && session.files.editPath != "" && session.files.dialog == sftpDialogNone {
+	if hit == hitSFTPEditor && session.files.editPath != "" && !session.files.dialogOpen() {
 		return &session.files.editEditor
 	}
 	if hit == hitSFTPDialogField2 && (session.files.dialog == sftpDialogSymlink || session.files.dialog == sftpDialogChown) {
@@ -3985,6 +3992,20 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
+	case gfx.KeyDelete:
+		// The detached file window already offers Delete on a selected row;
+		// the docked panel should not make the user reach for the toolbar.
+		// Only a plain press on one of the active side's rows counts, so the
+		// key keeps its meaning in the path field, the filter and the editor.
+		if event.Release || event.Repeat || event.Modifiers != 0 || !view.active().onListRow(event.Target) {
+			break
+		}
+		folder := view.active()
+		if folder.searching() || view.busy && !view.local || view.local && view.localBusy {
+			break
+		}
+		state.openSFTPDialog(view, sftpDialogDelete)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return gfx.EventResult{}, false
 }
@@ -3994,7 +4015,7 @@ func (state *State) sftpPathPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialog != sftpDialogNone || !session.files.local && session.files.busy {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)

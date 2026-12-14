@@ -91,6 +91,10 @@ func (state *State) dockWorkspaceCard(source workspaceCardRegion, target int, zo
 	if err != nil {
 		return
 	}
+	state.applyWorkspaceCardOrder(source, spec, order)
+}
+
+func (state *State) applyWorkspaceCardOrder(source workspaceCardRegion, spec layoutcore.LayoutSpec, order []int) {
 	switch source.view {
 	case workspaceCardsRuntime:
 		draft := &state.workspaceLayoutDraft
@@ -103,7 +107,19 @@ func (state *State) dockWorkspaceCard(source workspaceCardRegion, target int, zo
 	}
 }
 
-func (state *State) moveWorkspaceCard(source workspaceCardRegion, target int) {
+// Return the dragged card's new index. Moving a whole tab can carry the
+// card beyond the requested position, including for keyboard navigation.
+func (state *State) moveWorkspaceCard(source workspaceCardRegion, target int) int {
+	current := state.workspaceCardLayout(source)
+	if current.Tabbed() && len(current.Tree.Nodes) != 0 {
+		count := len(state.workspaceItemsForRegion(source))
+		spec, order, err := current.ReorderTab(count, source.index+1, target+1)
+		if err != nil {
+			return source.index
+		}
+		state.applyWorkspaceCardOrder(source, spec, order)
+		return slices.Index(order, source.index+1)
+	}
 	switch source.view {
 	case workspaceCardsRuntime:
 		if placeWorkspaceItem(state.workspaceLayoutDraft.items, source.index, target, state.workspaceLayoutDraft.layout) {
@@ -114,6 +130,7 @@ func (state *State) moveWorkspaceCard(source workspaceCardRegion, target int) {
 	case workspaceCardsDraft:
 		state.moveWorkspaceDraftItem(source.index, target)
 	}
+	return target
 }
 
 func (state *State) workspaceCardsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
@@ -147,8 +164,12 @@ func (state *State) workspaceCardKey(event gfx.KeyEvent, source workspaceCardReg
 	if target < 0 || target >= count {
 		return gfx.EventResult{Handled: true}, true
 	}
-	state.moveWorkspaceCard(source, target)
-	state.revealWorkspaceCard(source, target, count, spec)
+	// Reordering split tabs can change the card geometry as well as the order.
+	origin := source.bounds.Y - state.workspaceCardBox(source, source.index, count).Y
+	target = state.moveWorkspaceCard(source, target)
+	box := state.workspaceCardBox(source, target, count)
+	box.Y += origin
+	state.revealWorkspaceCard(source, box)
 	focus := hitWorkspaceLayoutCards.At(target)
 	switch source.view {
 	case workspaceCardsTemplate:
@@ -176,10 +197,9 @@ func (state *State) workspaceCardLayout(region workspaceCardRegion) layoutcore.L
 	return layoutcore.GridSpec(1)
 }
 
-// Keyboard moves can land beyond a scrolled viewport. Reveal the destination
-// before the runtime resolves its focus request in the next paint.
-func (state *State) revealWorkspaceCard(source workspaceCardRegion, target, count int, spec layoutcore.LayoutSpec) {
-	cells := workspaceLayoutCells(count, spec)
+func (state *State) workspaceCardBox(source workspaceCardRegion, index, count int) gfx.Rect {
+	spec := state.workspaceCardLayout(source)
+	cell := workspaceLayoutCells(count, spec)[index]
 	height := workspaceCardContentHeight(count, spec)
 	if source.view == workspaceCardsTemplate {
 		for _, template := range state.templates {
@@ -189,8 +209,12 @@ func (state *State) revealWorkspaceCard(source workspaceCardRegion, target, coun
 			}
 		}
 	}
-	origin := source.bounds.Y - 4 - cells[source.index].Y*height
-	box := gfx.Rect{Y: origin + cells[target].Y*height + 4, Height: cells[target].Height*height - 8}
+	return gfx.Rect{Y: cell.Y*height + 4, Height: cell.Height*height - 8}
+}
+
+// Keyboard moves can land beyond a scrolled viewport. Reveal the destination
+// before the runtime resolves its focus request in the next paint.
+func (state *State) revealWorkspaceCard(source workspaceCardRegion, box gfx.Rect) {
 	delta := float32(0)
 	if box.Y < source.viewport.Y {
 		delta = box.Y - source.viewport.Y

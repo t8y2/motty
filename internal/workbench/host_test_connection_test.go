@@ -203,3 +203,118 @@ func TestHostTestUsesTheIdentityTheFormNames(t *testing.T) {
 		t.Fatalf("outcome = %v %q", state.hostTest.outcome, state.hostTest.message)
 	}
 }
+
+// Editing a host that kept an old standalone password in the vault prefills the
+// hidden password field so switching back to "own password" does not lose it.
+// Testing the connection while a password identity is selected must offer the
+// identity's password, not the hidden standalone one.
+func TestHostTestIgnoresHiddenSavedStandalonePasswordWhenUsingIdentity(t *testing.T) {
+	state, known := otpState(t)
+	prod := hostLabeled(t, state, "Production")
+	ownSecret, ok := hostPasswordSecretName(prod)
+	if !ok {
+		t.Fatal("production host has no password secret name")
+	}
+	if err := state.secrets.vault.Set(ownSecret, "old-standalone"); err != nil {
+		t.Fatalf("seed old standalone password: %v", err)
+	}
+	entry := addCredentialWithUser(t, state, "FP-jms", "deploy", "shared-password")
+	useCredential(t, state, prod, entry)
+	editProduction(t, state)
+	if got := state.editor.password.String(); got != "old-standalone" {
+		t.Fatalf("precondition failed: hidden password field = %q, want old-standalone", got)
+	}
+
+	state.Click(hitDialogTest)
+	conn := known.conns[len(known.conns)-1]
+	conn.set(passwordPrompt(1))
+	state.Wake()
+
+	if len(conn.passwords) != 1 || conn.passwords[0] != "shared-password" {
+		t.Fatalf("offered %q, want the shared identity password", conn.passwords)
+	}
+}
+
+// Typing a password in the form and then choosing a password identity must test
+// the chosen identity, and must not fall back to the hidden typed password when
+// the identity has no secret stored in the vault.
+func TestHostTestIgnoresTypedPasswordAfterChoosingIdentity(t *testing.T) {
+	state, known := otpState(t)
+	entry := addCredential(t, state, "Shared", "shared-password")
+
+	state.Click(hitAddHost)
+	typeInto(state, hitDialogAddress, "new.example.com")
+	typeInto(state, hitDialogUser, "ops")
+	typeInto(state, hitDialogPassword, "wrong-typed")
+	state.Click(hitDialogCredential)
+	state.Click(hitDialogCredentialItemList.At(0))
+	if state.editor.credential != entry.ID {
+		t.Fatalf("precondition failed: credential = %q, want %q", state.editor.credential, entry.ID)
+	}
+
+	state.Click(hitDialogTest)
+	conn := known.conns[len(known.conns)-1]
+	conn.set(passwordPrompt(1))
+	state.Wake()
+	if len(conn.passwords) != 1 || conn.passwords[0] != "shared-password" {
+		t.Fatalf("offered %q, want shared-password", conn.passwords)
+	}
+
+	// If the chosen identity's secret is absent from the vault, the test must
+	// report no password rather than sending the hidden typed password.
+	state.cancelHostTest()
+	if err := state.secrets.vault.Delete(credentialSecretName(entry.ID)); err != nil {
+		t.Fatalf("delete identity secret: %v", err)
+	}
+	state.Click(hitDialogTest)
+	conn = known.conns[len(known.conns)-1]
+	conn.set(passwordPrompt(1))
+	state.Wake()
+	if len(conn.passwords) != 0 {
+		t.Fatalf("fell back to hidden typed password: %q", conn.passwords)
+	}
+	if state.hostTest.outcome != hostTestReachable || state.hostTest.message != state.messages.HostTestNoPassword {
+		t.Fatalf("outcome = %v %q, want unverified no-password", state.hostTest.outcome, state.hostTest.message)
+	}
+}
+
+func TestHostTestResultIsHiddenWhenSwitchingSharedCredential(t *testing.T) {
+	state, known := otpState(t)
+	first := addCredential(t, state, "First", "pw-one")
+	second := addCredential(t, state, "Second", "pw-two")
+
+	state.Click(hitAddHost)
+	typeInto(state, hitDialogAddress, "new.example.com")
+	typeInto(state, hitDialogUser, "ops")
+	state.Click(hitDialogCredential)
+	state.Click(hitDialogCredentialItemList.At(0))
+	if state.editor.credential != first.ID {
+		t.Fatalf("precondition failed: credential = %q, want %q", state.editor.credential, first.ID)
+	}
+
+	state.Click(hitDialogTest)
+	conn := known.conns[len(known.conns)-1]
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = sshconn.ErrAuthFailed
+	})
+	state.Wake()
+
+	shown := func() bool {
+		_, texts := paintedTexts(state)
+		return strings.Contains(strings.Join(texts, " "), state.messages.ConnAuthFailed)
+	}
+	if !shown() {
+		_, texts := paintedTexts(state)
+		t.Fatalf("the failure was not painted: %q", texts)
+	}
+
+	state.Click(hitDialogCredential)
+	state.Click(hitDialogCredentialItemList.At(1))
+	if state.editor.credential != second.ID {
+		t.Fatalf("precondition failed: credential = %q, want %q", state.editor.credential, second.ID)
+	}
+	if shown() {
+		t.Fatal("a stale test result for the previous shared credential is still shown")
+	}
+}

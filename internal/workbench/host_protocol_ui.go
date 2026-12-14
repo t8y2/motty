@@ -311,9 +311,6 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 	*slots = hostEndpointSlots{}
 	m, tools := state.messages, state.messages.Tools
 	addressRowHeight := rowHeight
-	if state.hasPasswordTOTPControl() {
-		addressRowHeight -= passwordTOTPRowHeight
-	}
 	detectLabel := tools.ADBDetect
 	if editor.adbScanning {
 		detectLabel = tools.ADBDetecting
@@ -499,6 +496,9 @@ func (state *State) declareHostAuthenticationChoice(parent ui.Box, rowHeight flo
 				editor.identityOpen, editor.credentialOpen = false, false
 				// The old method's identity and key do not belong to the new one.
 				editor.identity, editor.credential = "", ""
+				if !editor.auth.usesPassword() {
+					editor.appendTOTP = false
+				}
 				state.dialogError = ""
 				ui.After(func() { state.prefillKeyPassphrase() })
 			}
@@ -1027,20 +1027,24 @@ func (state *State) hostDialogExtra() float32 {
 const otpButtonsRow = 38
 
 func (state *State) hasPasswordTOTPControl() bool {
-	editor := &state.editor
-	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
+	return state.editor.supportsPasswordTOTP()
 }
 
-// Use the space below the password input and take the rest from the gap after
-// the address row. The checkbox fits without shifting the rest of the form.
+// The password TOTP checkbox is its own row under the credentials, so it keeps the
+// dialog's normal gap below the password field instead of being squeezed into it.
+// Its above margin is zero because the field row's own trailing gap already
+// supplies the room over the box.
 const (
-	passwordTOTPAbove     = -12
-	passwordTOTPBelow     = 4
+	passwordTOTPAbove     = 0
+	passwordTOTPBelow     = 10
 	passwordTOTPRowHeight = passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
 )
 
 func (state *State) hostEndpointHeight() float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.hasPasswordTOTPControl() {
+		height += passwordTOTPRowHeight
+	}
 	if state.hasPasswordTOTPControl() && state.editor.appendTOTP {
 		height += otpFieldHeight + otpButtonsRow
 	}
@@ -1049,11 +1053,7 @@ func (state *State) hostEndpointHeight() float32 {
 
 func (state *State) declarePasswordTOTP() {
 	label := state.messages.Tools.AppendTOTP
-	row := ui.Row().Height(dialogCheckHeight).Items(ui.Center).MarginSides(passwordTOTPAbove, 0, passwordTOTPBelow, 2).Children(func() {
-		ui.Checkbox(state.pageFlag(state.editor.appendTOTP), label).
-			Height(dialogCheckHeight).Hit(hitDialogAppendTOTP, label).HitExact().Grow(1)
-	})
-	state.noteCheck(hitDialogAppendTOTP, row)
+	state.declareDialogCheck(hitDialogAppendTOTP, label, state.editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
 	if state.editor.appendTOTP {
 		state.declareHostOTPRows()
 	}

@@ -202,6 +202,9 @@ func (state *State) workspaceLayoutSpec(workspace layoutcore.WorkspaceID) layout
 	}
 	order := live.Sessions(nil)
 	if spec, managed := state.managedWorkspaceLayouts[workspace]; managed {
+		if spec.Tabbed() {
+			return live.TabSpec()
+		}
 		if expected, err := layoutcore.NewLayout(order, spec); err == nil && live.SameShape(&expected) {
 			return spec
 		}
