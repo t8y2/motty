@@ -177,7 +177,10 @@ func skipWithoutUnixEngines(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the POSIX engine chain runs on the remote Unix shell")
 	}
-	for _, path := range []string{"/usr/local/bin/docker", "/usr/local/bin/podman"} {
+	for _, path := range []string{
+		"/usr/local/bin/docker", "/usr/local/bin/podman", "/usr/local/bin/nerdctl",
+		"/opt/homebrew/bin/docker", "/opt/homebrew/bin/podman", "/opt/homebrew/bin/nerdctl",
+	} {
 		if _, err := os.Stat(path); err == nil {
 			t.Skip(path + " exists on this machine and would answer instead of the fixture")
 		}
@@ -193,6 +196,62 @@ func TestContainerCommandFallsBackToPodmanOnAUnixServer(t *testing.T) {
 	}
 	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimePodman {
 		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+// containerd is reached through nerdctl. The chain probes it after Docker and
+// Podman and its resolved runtime runs nerdctl with the package's command.
+func TestContainerCommandFallsBackToNerdctlOnAUnixServer(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	runner := ForSystem(localShellRunner{path: fakeEngineDir(t, "nerdctl")}, "linux")
+	output, err := runner.RunCommand(context.Background(), "docker ps -a", 1024)
+	if err != nil || strings.TrimSpace(string(output)) != "nerdctl ps -a" {
+		t.Fatalf("output=%q err=%v", output, err)
+	}
+	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimeContainerd {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+// A Docker or Podman CLI that cannot reach its engine must not hide a working
+// nerdctl: the probe counts the engine that answers version.
+func TestContainerCommandUsesNerdctlAfterEnginesThatCannotConnect(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine'\nexit 1\n")
+	writeFakeEngine(t, dir, "podman", "#!/bin/sh\necho 'Cannot connect to Podman'\nexit 1\n")
+	writeFakeEngine(t, dir, "nerdctl", "#!/bin/sh\necho \"nerdctl $*\"\n")
+	runner := ForSystem(localShellRunner{path: dir}, "linux")
+	output, err := runner.RunCommand(context.Background(), "docker ps -a", 1024)
+	if err != nil || strings.TrimSpace(string(output)) != "nerdctl ps -a" {
+		t.Fatalf("output=%q err=%v", output, err)
+	}
+	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimeContainerd {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+func TestResolvedNerdctlEngineRunsCommandsDirectly(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "trace")
+	writeTracedEngine(t, dir, "nerdctl", trace, "exit 0\n")
+	bound, runtime, err := ResolveEngine(context.Background(), ForSystem(localShellRunner{path: dir}, "linux"))
+	if err != nil || runtime != RuntimeContainerd {
+		t.Fatalf("ResolveEngine = %v %v", runtime, err)
+	}
+	if err := os.WriteFile(trace, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bound.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	data, readErr := os.ReadFile(trace)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(data), "version") || strings.TrimSpace(string(data)) != "nerdctl ps -a" {
+		t.Fatalf("the resolved nerdctl ran:\n%s", data)
 	}
 }
 
@@ -302,6 +361,29 @@ func TestWindowsProbeAndCommandShareTheEngineSearch(t *testing.T) {
 	}
 }
 
+func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
+	r := &captureRunner{output: []byte("nerdctl\n")}
+	if got, err := DetectRuntime(context.Background(), ForSystem(r, "windows")); err != nil || got != RuntimeContainerd {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+	script := decodePowerShell(t, r.command)
+	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($engine)") {
+		t.Fatal("the probe does not search for nerdctl")
+	}
+	bound, runtime, err := ResolveEngine(context.Background(), ForSystem(r, "windows"))
+	if err != nil || runtime != RuntimeContainerd {
+		t.Fatalf("ResolveEngine = %v %v", runtime, err)
+	}
+	r.output = nil
+	if _, err := bound.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	script = decodePowerShell(t, r.command)
+	if !strings.Contains(script, "$mottyEngine='nerdctl'") || !strings.Contains(script, "& $docker ps -a") {
+		t.Fatalf("the bound engine does not run nerdctl directly:\n%s", script)
+	}
+}
+
 func TestTerminalCommandsUseTheDetectedEngine(t *testing.T) {
 	if command, ok := LogsCommand(RuntimePodman, "web-1"); !ok || command != "podman logs -f --tail 200 web-1" {
 		t.Fatalf("logs: %q", command)
@@ -313,6 +395,15 @@ func TestTerminalCommandsUseTheDetectedEngine(t *testing.T) {
 	command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimePodman, full)
 	if err != nil || command != "podman exec -it "+full+" sh" {
 		t.Fatalf("shell: %q %v", command, err)
+	}
+	if command, ok := LogsCommand(RuntimeContainerd, "web-1"); !ok || command != "nerdctl logs -f --tail 200 web-1" {
+		t.Fatalf("nerdctl logs: %q", command)
+	}
+	if command, ok := PullCommand(RuntimeContainerd, "nginx:1"); !ok || command != "nerdctl pull nginx:1" {
+		t.Fatalf("nerdctl pull: %q", command)
+	}
+	if command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimeContainerd, full); err != nil || command != "nerdctl exec -it "+full+" sh" {
+		t.Fatalf("nerdctl shell: %q %v", command, err)
 	}
 }
 

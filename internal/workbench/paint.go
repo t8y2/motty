@@ -154,6 +154,7 @@ const (
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
 	iconPodman
+	iconContainerd
 	iconCodeXml
 	iconTags
 )
@@ -3780,6 +3781,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
 	iconPodman:              icons.Podman,
+	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 }
