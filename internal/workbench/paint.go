@@ -3595,6 +3595,9 @@ func (state *State) paintHostTreeRow(canvas *gfx.Canvas, row, content gfx.Rect, 
 		rowBackground = pal.accentSoft
 	case hovered:
 		rowBackground = pal.surfaceSoft
+		if pal.dark {
+			rowBackground = mixColor(pal.workspace, pal.surfaceSoft, 0.5)
+		}
 	}
 	hasColor := hostAccent(host.Color).Alpha > 0
 	if hasColor {
