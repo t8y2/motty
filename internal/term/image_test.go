@@ -436,7 +436,7 @@ func TestMalformedImagesAndDecompressionBombsAreRejected(t *testing.T) {
 func TestImageStoreCountAndMemoryStayBounded(t *testing.T) {
 	terminal := New(2, 2, 0)
 	for index := 0; index < maxImages+20; index++ {
-		image := terminal.acceptImage([]byte{0, 0, byte(index), 255}, 1, 1, uint32(index+1))
+		image := terminal.acceptImage([]byte{0, 0, byte(index), 255}, 1, 1, uint32(index+1), false)
 		terminal.placeImage(image, 1, 1, 0, 0, 0)
 	}
 	if len(terminal.images.images) != maxImages || len(terminal.images.placements) > maxImagePlacements || terminal.images.bytes > maxImageMemory {
@@ -448,7 +448,7 @@ func TestImageStoreEvictsBeforeTotalPixelMemoryLimit(t *testing.T) {
 	pixels := make([]byte, maxImageBytes)
 	terminal := New(2, 2, 0)
 	for index := 0; index < maxImageMemory/maxImageBytes+1; index++ {
-		if terminal.acceptImage(pixels, 2048, 2048, uint32(index+1)) == nil {
+		if terminal.acceptImage(pixels, 2048, 2048, uint32(index+1), false) == nil {
 			t.Fatalf("image %d was rejected instead of evicting", index)
 		}
 	}
@@ -458,8 +458,8 @@ func TestImageStoreEvictsBeforeTotalPixelMemoryLimit(t *testing.T) {
 }
 
 func TestImageContentIDsAreUniqueAcrossTerminals(t *testing.T) {
-	first := New(2, 2, 0).acceptImage([]byte{0, 0, 0, 255}, 1, 1, 0)
-	second := New(2, 2, 0).acceptImage([]byte{0, 0, 0, 255}, 1, 1, 0)
+	first := New(2, 2, 0).acceptImage([]byte{0, 0, 0, 255}, 1, 1, 0, false)
+	second := New(2, 2, 0).acceptImage([]byte{0, 0, 0, 255}, 1, 1, 0, false)
 	if first.image.ID == 0 || second.image.ID == 0 || first.image.ID == second.image.ID {
 		t.Fatalf("image IDs = %d and %d", first.image.ID, second.image.ID)
 	}

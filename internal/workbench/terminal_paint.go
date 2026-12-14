@@ -775,16 +775,23 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		if sourceWidth <= 0 || sourceHeight <= 0 {
 			continue
 		}
-		width, height := float32(sourceWidth), float32(sourceHeight)
+		// A protocol's pixels are the screen's device pixels, the units the
+		// size reports name and a program sizes a picture in; a HiDPI display
+		// shows them smaller than layout pixels.
+		scale := canvas.PixelScale()
+		if scale <= 0 {
+			scale = 1
+		}
+		width, height := float32(sourceWidth)/scale, float32(sourceHeight)/scale
 		if placement.WidthCells > 0 {
 			width = float32(placement.WidthCells) * state.cellWidth
 		} else if placement.WidthPixels > 0 {
-			width = float32(placement.WidthPixels)
+			width = float32(placement.WidthPixels) / scale
 		}
 		if placement.HeightCells > 0 {
 			height = float32(placement.HeightCells) * state.cellHeight
 		} else if placement.HeightPixels > 0 {
-			height = float32(placement.HeightPixels)
+			height = float32(placement.HeightPixels) / scale
 		}
 		if placement.WidthCells > 0 || placement.WidthPixels > 0 {
 			if placement.HeightCells == 0 && placement.HeightPixels == 0 {

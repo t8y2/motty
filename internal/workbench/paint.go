@@ -154,6 +154,7 @@ const (
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
 	iconPodman
+	iconContainerd
 	iconCodeXml
 	iconTags
 )
@@ -2483,6 +2484,7 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		}{
 			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
+			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
 		} {
@@ -2495,6 +2497,11 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		menu.Separator()
 		if menu.Item(m.ExportHosts).Disabled(len(state.hosts) == 0).Clicked() {
 			ui.After(func() { state.click(hitExportHosts, true) })
+		}
+		// The sheet is also the template for adding hosts in bulk, so it stays
+		// available with no host saved yet.
+		if menu.Item(m.ExportHostsExcel).Clicked() {
+			ui.After(func() { state.click(hitExportHostsExcel, true) })
 		}
 	})
 }
@@ -3774,6 +3781,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
 	iconPodman:              icons.Podman,
+	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 }

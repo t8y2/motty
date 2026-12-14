@@ -1,0 +1,38 @@
+# End to end: a server whose only container CLI is nerdctl (containerd). Its
+# listing has nerdctl's template fields, so a Docker template would fail.
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   E2E_ALLOW_EXEC=1 PATH="$PWD/tools/e2e/nerdctl-bin:/usr/bin:/bin" /tmp/e2esshd 2347
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   MOTTY_HEAD=/tmp/motty-head MOTTY_LANG=en MOTTY_DATA_DIR="$(mktemp -d)" \
+#     python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/containerd_e2e.txt
+#
+# The fixture answers the CLI itself; it proves detection, the listing parse,
+# the usage sample and the window's engine badge over the real SSH and shell
+# wrapping paths. A real containerd daemon is not part of this script.
+# lang: en
+click "Search"
+type tester@127.0.0.1:2347
+click "Connect"
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "Password" 3000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+settle 800
+click "Command Palette"
+type containers
+waitfor "Containers" 2000
+key enter
+waitfor "Containers" 2000
+# The window's result arrives through the owner's delivery, which in the
+# headless host does not wake its content window; a resize repaints it.
+settle 1200
+resize 1240 800
+waitfor "containerd" 4000
+waitfor "api" 4000
+waitfor "mailer" 4000
+layout
+shot /tmp/containerd.png
+texts "containerd"
