@@ -40,8 +40,11 @@ const mcpDefaultPort = 17890
 // requests arrive on other goroutines and reach a window only by posting to its
 // inbox.
 type AIHub struct {
-	path    string // the AI database
-	outputs gate.OutputStore
+	path           string // the AI database
+	outputs        gate.OutputStore
+	fileScope      *desktopSFTPScope
+	fileTasks      []*desktopSFTPTask
+	fileHostGrants map[string]*desktopSFTPHostGrant
 	// consent is the remote desktops whose screen the user agreed to send to
 	// an external client, for as long as the hub runs.
 	consent gate.Consent
@@ -108,6 +111,7 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
 	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
+	state.ai.desktopMCPHub = hub
 	state.setMCPEndpoint(addr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
@@ -118,6 +122,9 @@ func (hub *AIHub) Remove(state *State) {
 	defer hub.mu.Unlock()
 	for index, window := range hub.windows {
 		if window.state == state {
+			if state.ai.desktopMCPHub == hub {
+				state.ai.desktopMCPHub = nil
+			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
 			return
 		}
@@ -135,7 +142,7 @@ func (hub *AIHub) Address() string {
 // match, or changes the access level of the running one. Call it at startup and
 // whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, rememberedPort, fixedPort, stdio, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, stdio, root, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
@@ -152,13 +159,14 @@ func (hub *AIHub) Reconfigure() error {
 	// client the session it had initialized (#2583).
 	same := running && hub.token == token && hub.port == requestedPort
 	changed := running && hub.mode != mode
+	rootChanged := hub.setDesktopSFTPRootLocked(root)
 	hub.mu.Unlock()
 	if !enabled {
 		hub.stop()
 		return nil
 	}
 	if same {
-		if changed {
+		if changed || rootChanged {
 			return hub.setLevel(mode)
 		}
 		return nil
@@ -175,13 +183,13 @@ func (hub *AIHub) Reconfigure() error {
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, root agentTransferRoot, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, nil
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, err
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -191,19 +199,24 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	enabled = read("ai.mcp.enabled") == "on"
 	mode = mcpModeFromSetting(read("ai.mcp.mode"))
 	stdio = mcpModeFromSetting(read(agentModeSetting))
+	if dir := read(desktopTransferRootSetting); dir != "" {
+		if roots, err := validateTransferRoots([]string{dir}); err == nil {
+			root = roots[0]
+		}
+	}
 	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
 	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
 	if err != nil {
-		return false, mode, "", 0, 0, stdio, err
+		return false, mode, "", 0, 0, stdio, root, err
 	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, 0, stdio, err
+			return false, mode, "", 0, 0, stdio, root, err
 		}
 	}
-	return enabled, mode, token, rememberedPort, fixedPort, stdio, nil
+	return enabled, mode, token, rememberedPort, fixedPort, stdio, root, nil
 }
 
 func parseMCPFixedPort(value string) (int, error) {
@@ -228,18 +241,25 @@ func mcpModeFromSetting(value string) gate.Mode {
 	}
 }
 
-// hubCatalog is what the server offers at an access level: the note library
+// catalog is what the server offers at an access level: the note library
 // can be edited only with full access.
-func hubCatalog(mode gate.Mode) []tools.Spec {
+func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
 	catalog = append(catalog, desktopHostTools()...)
-	return append(catalog, desktopSessionTools()...)
+	catalog = append(catalog, desktopSessionTools()...)
+	hub.mu.Lock()
+	enabled := hub.fileScope != nil
+	hub.mu.Unlock()
+	if enabled && mode != gate.ModeObserve {
+		catalog = append(catalog, desktopSFTPTools()...)
+	}
+	return catalog
 }
 
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
 	server, err := mcp.New(mcp.Config{
 		Token: token, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
-		CallTimeout: mcpCallTimeout, Tools: hubCatalog(mode),
+		CallTimeout: mcpCallTimeout, Tools: hub.catalog(mode),
 	})
 	if err != nil {
 		return err
@@ -452,7 +472,7 @@ func (hub *AIHub) setLevel(mode gate.Mode) error {
 	server := hub.server
 	hub.mu.Unlock()
 	hub.stopEndedJobs(windows)
-	_, err := server.SetTools(hubCatalog(mode))
+	_, err := server.SetTools(hub.catalog(mode))
 	return err
 }
 
@@ -511,6 +531,10 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if name == mcpSessionReconnect || name == mcpSessionClose {
 		defer cancel()
 		return hub.runDesktopSessionTool(ctx, name, raw)
+	}
+	if isDesktopSFTPTool(name) {
+		defer cancel()
+		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
 	return hub.gate().Run(ctx, name, raw)
 }
