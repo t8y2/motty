@@ -487,9 +487,9 @@ func (state *State) declareHostsSide(layout hostsLayout) {
 		Width(layout.sideHeader.Width).Height(layout.sideHeader.Height).PadSides(0, 4, 0, 8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(m.HostCatalog.Groups).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis().Shrink(1)
 		ui.Spacer()
-		expand, collapse := state.hostGroupsExpansionActions()
-		state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
-		state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
+		expand, collapse := state.hostSideExpansionActions()
+		state.declareIconButton(hitHostSideExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
+		state.declareIconButton(hitHostSideCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
 	})
 
 	side.tree.RowHeight = hostSideRowHeight

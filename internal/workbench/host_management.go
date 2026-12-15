@@ -107,6 +107,14 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		if state.hostGroupControlsOffered() {
 			state.setHostGroupFolds(false)
 		}
+	case hitHostSideExpandAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(true)
+		}
+	case hitHostSideCollapseAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(false)
+		}
 	case hitEditHost:
 		state.openEditHost()
 	case hitConnectSelectedHosts:
