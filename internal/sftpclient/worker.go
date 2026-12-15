@@ -302,7 +302,8 @@ type request struct {
 	id            uint64
 	background    bool // a listing nobody is waiting on: its Result says so
 	startupFolder bool
-	namesOnly     bool // a listing for path completion: names and the directory bit
+	fallback      string // the folder a startup folder listing falls back to, empty for the server's working directory
+	namesOnly     bool   // a listing for path completion: names and the directory bit
 	operation     Operation
 	remote        string
 	// force makes a removal keep going after an entry fails and treat an
@@ -552,10 +553,11 @@ func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
 	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
 }
 
-// ListStartupFolder lists the configured startup folder, and falls back to the
-// server's working directory when that folder cannot be read.
-func (worker *Worker) ListStartupFolder(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true})
+// ListStartupFolder lists the configured startup folder, and falls back to
+// fallback when that folder cannot be read; an empty fallback is the server's
+// working directory.
+func (worker *Worker) ListStartupFolder(remotePath, fallback string, id uint64) bool {
+	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true, fallback: fallback})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -1867,7 +1869,7 @@ func (worker *Worker) execute(next request) Result {
 		if next.namesOnly {
 			result.Path, result.Entries, result.Err = worker.listNames(client, next.remote, generation)
 		} else if next.startupFolder {
-			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, generation)
+			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, next.fallback, generation)
 		} else {
 			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
 		}
@@ -2074,7 +2076,7 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 	return client, nil
 }
 
-func (worker *Worker) listStartupFolder(client Remote, directory string, generation uint64) (string, []Entry, error) {
+func (worker *Worker) listStartupFolder(client Remote, directory, fallback string, generation uint64) (string, []Entry, error) {
 	suffix, fromHome := StartupHomeSuffix(directory)
 	if fromHome || !path.IsAbs(directory) {
 		cwd, err := client.Getwd()
@@ -2090,7 +2092,7 @@ func (worker *Worker) listStartupFolder(client Remote, directory string, generat
 	if err == nil || worker.canceled(generation) {
 		return resolved, entries, err
 	}
-	return worker.list(client, "", generation)
+	return worker.list(client, fallback, generation)
 }
 
 func (worker *Worker) list(client Remote, remotePath string, generation uint64) (string, []Entry, error) {

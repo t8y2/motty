@@ -435,6 +435,7 @@ type Messages struct {
 	SettingsCloseOnEndAlways                  string
 	SettingsShare                             string
 	SettingsShareDescription                  string
+	ConnTabSeparate                           string
 	ConnShareRefusedFmt                       string
 	PasswordSave                              string
 	KeyPassphraseSave                         string
@@ -507,6 +508,7 @@ type Messages struct {
 	MenuView                                  string
 	CopyHostAddress                           string
 	CopyAddressAndPort                        string
+	CopyWebAddress                            string
 	CopyConnectionName                        string
 	CopyConnectionInfoWithPassword            string
 	CopyPassword                              string
@@ -629,6 +631,7 @@ type Messages struct {
 	ExportHostsExcel   string
 	ImportMenu         string
 	Connect            string
+	OpenLink           string
 	ColumnName         string
 	HostsEmpty         string
 	HostsEmptySub      string
@@ -662,6 +665,8 @@ type Messages struct {
 	FieldLabelPlaceholder   string
 	FieldAddress            string
 	FieldAddressPlaceholder string
+	FieldWebURL             string
+	FieldWebURLPlaceholder  string
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
@@ -744,6 +749,7 @@ type Messages struct {
 	IconArchive                          string
 	IconWrench                           string
 	ErrAddressRequired                   string
+	ErrWebURLInvalid                     string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
 	ErrAddressTaken                      string
@@ -1584,6 +1590,7 @@ type Messages struct {
 	ConnStepShell              string
 	ConnDetailDialing          string
 	ConnDetailDialingViaFmt    string
+	ConnDetailWaitingForTab    string
 	ConnDetailJumpDialingFmt   string
 	ConnDetailJumpKeyFmt       string
 	ConnDetailJumpLoginFmt     string

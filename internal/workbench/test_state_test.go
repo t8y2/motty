@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/linkwatch"
 	"motty/internal/localshell"
 	"motty/internal/vault"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 // A shared vault's stamper keeps its window alive. Forget it when the test

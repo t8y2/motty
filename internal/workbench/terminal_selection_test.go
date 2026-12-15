@@ -1682,3 +1682,74 @@ func TestKeyStateKeepsTheSelectionForCopy(t *testing.T) {
 		t.Fatalf("Ctrl+Insert copied %q, want %q", copied, "pha b")
 	}
 }
+
+// A program that asked for mouse reports (tmux, a full-screen interface) has no
+// teardown when the connection drops under it, so the reports stay armed. Once
+// the shell has ended nothing reads them: a drag selects and copies the text the
+// program left on screen, the alternate screen included, as it does in a
+// session that never armed them.
+func TestAnEndedSessionSelectsTextAProgramLeftWithMouseReportsOn(t *testing.T) {
+	for _, end := range []struct {
+		name string
+		end  func(*State, *Session, *fakeShell)
+	}{
+		{"the shell ends", func(state *State, session *Session, shell *fakeShell) {
+			shell.end(errors.New("connection lost"))
+			state.shellEnded(session)
+		}},
+		// The connection closing, or the user disconnecting, ends the shell
+		// without its stream reporting the end.
+		{"the connection closes", func(state *State, session *Session, _ *fakeShell) {
+			state.closeDisconnectedShell(session)
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			selectAfterProgramEnded(t, end.end)
+		})
+	}
+}
+
+func selectAfterProgramEnded(t *testing.T, end func(*State, *Session, *fakeShell)) {
+	t.Helper()
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.write([]byte("\x1b[?1049h\x1b[?1002h\x1b[?1006halpha beta gamma"))
+	end(state, session, shell)
+	if session.term.shell != nil {
+		t.Fatal("the shell did not end")
+	}
+	if !session.term.screen.Modes().AltScreen {
+		t.Fatal("the program's screen was left when its shell ended")
+	}
+	// The end of the session is written under the program's text, which may
+	// scroll it: find where it is now.
+	row := -1
+	for r := range 5 {
+		if strings.HasPrefix(session.term.screen.RowText(r), "alpha beta gamma") {
+			row = r
+		}
+	}
+	if row < 0 {
+		t.Fatal("the program's text is not on screen after its session ended")
+	}
+	hit := terminalTestHit(state, session)
+	startX, startY := cellPoint(geometry, row, 2, state.cellWidth, state.cellHeight)
+	endX, endY := cellPoint(geometry, row, 12, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		X: startX, Y: startY, Viewport: state.viewport,
+	})
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		X: endX, Y: endY, Viewport: state.viewport,
+	})
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		X: endX, Y: endY, Viewport: state.viewport,
+	})
+	result := state.Shortcut(gfx.KeyEvent{Target: hit, Modifiers: keymap.Primary, Text: "c"})
+	if !strings.HasPrefix(result.ClipboardText, "pha beta g") {
+		t.Fatalf("copy after the session ended = %q, want the program's text", result.ClipboardText)
+	}
+}

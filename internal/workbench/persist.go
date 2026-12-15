@@ -1092,10 +1092,18 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
 		return err
 	}
-	// Another window changed what this save was built on. Its shared records win,
-	// as the conflict said; this window's device-local changes — its open
-	// sessions, its settings, the time it just recorded — still go in, so a
-	// window that read the store a moment ago is not refused until it restarts.
+	// Another window changed what this save was built on. Read the shared records
+	// from the store again, then lay the shared records this window changed since
+	// that base over them, so neither window's edit is dropped. Device-local
+	// changes — open sessions, settings, the time just recorded — still go in,
+	// so a window that read the store a moment ago is not refused until it
+	// restarts.
+	previousBase := state.configBase
+	desired := state.snapshot()
+	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.configDefaults)
+	if splitErr != nil {
+		return splitErr
+	}
 	state.saveRetrying = true
 	reloadErr := state.refreshShared()
 	state.saveRetrying = false
@@ -1110,22 +1118,33 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if err != nil {
 		return err
 	}
+	entries, err = rebaseEntries(entries, previousBase, desiredEntries)
+	if err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+		return err
+	}
 	localValues, err := routeLocalState(state.configBase, local)
 	if err != nil {
 		return err
 	}
 	localValues.windowName, localValues.window = state.configBase.windowName, window
-	// The refreshed base already holds every shared record, so this writes the
-	// local document alone and keeps the base it was built on.
-	if _, err := writeEntries(state.config, state.configBase, entries, localValues); err != nil {
+	shared, err := writeEntries(state.config, state.configBase, entries, localValues)
+	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
 	}
+	// Read the merged records back so this window shows both its own change and
+	// the other window's.
+	if reloadErr := state.refreshShared(); reloadErr != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, reloadErr)
+		return reloadErr
+	}
+	snapshot = state.snapshot()
 	// This save replaced the store the other windows were built on, so the ones
 	// showing configuration it changed have to read it back, exactly as a save
 	// that did not have to retry does.
 	if notify {
-		state.configurationSaved(changedSavedFields(state.lastSaved, snapshot), false, flushSync)
+		state.configurationSaved(changedSavedFields(state.lastSaved, snapshot), shared, flushSync)
 	}
 	state.lastSaved, state.hasSaved = snapshot, true
 	state.status = previous

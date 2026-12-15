@@ -61,6 +61,8 @@ var (
 	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
 	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
+	hitDialogShareTabs            = tree.ID(hostProtocolUiHits, "dialog-share-tabs")
+	hitDialogShareTabsHelp        = tree.ID(hostProtocolUiHits, "dialog-share-tabs-help")
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
@@ -98,6 +100,7 @@ const (
 	connectionRDP
 	connectionWSL
 	connectionADB
+	connectionWeb
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
@@ -116,6 +119,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolWSL
 	case connectionADB:
 		return protocolADB
+	case connectionWeb:
+		return protocolWeb
 	}
 	return protocolSSH
 }
@@ -154,6 +159,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionWSL
 	case protocolADB:
 		return connectionADB
+	case protocolWeb:
+		return connectionWeb
 	}
 	return connectionSSH
 }
@@ -161,7 +168,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -179,6 +186,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 		return state.messages.Tools.ProtocolMosh
 	case connectionET:
 		return state.messages.Tools.ProtocolET
+	case connectionWeb:
+		return state.messages.Tools.ProtocolWeb
 	}
 	return state.hostProtocolChoiceLabel(kind.protocol())
 }
@@ -198,6 +207,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Tools.ProtocolADB
 	case protocolWSL:
 		return "WSL"
+	case protocolWeb:
+		return state.messages.Tools.ProtocolWeb
 	default:
 		return state.messages.Tools.ProtocolSSH
 	}
@@ -343,6 +354,11 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			})
+		case protocolWeb:
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldWebURL, m.FieldWebURLPlaceholder, false, rowHeight)
 			})
 		case protocolADB:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
@@ -788,6 +804,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case state.clickHostAlgorithmPicker(id):
 	case id == hitDialogForwardX11:
 		editor.forwardX11 = !editor.forwardX11
+	case id == hitDialogShareTabs:
+		editor.shareTabs = !editor.shareTabs
 	case id == hitDialogAgentForward:
 		editor.agentForward = !editor.agentForward
 	case id == hitDialogInteractiveOnly:
@@ -849,6 +867,8 @@ func (state *State) hostEndpointRows() int {
 		return 2
 	case protocolADB:
 		return 3
+	case protocolWeb:
+		return 1
 	case protocolSSH:
 		rows := 2
 		if state.hostAsksKeyPassphrase() {
@@ -891,7 +911,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
 	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + hostNotesAreaHeight + state.hostDialogExtra()
-	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB {
+	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}
 	if state.editor.protocol == protocolSSH {
@@ -936,6 +956,9 @@ const (
 // restriction.
 func (state *State) sshSwitchRowsHeight() float32 {
 	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
+	if !state.editor.bootTerminal() {
+		height += 12 + 20
+	}
 	if state.editor.auth == authAutomatic {
 		height += 12 + 20
 	}
@@ -1116,7 +1139,7 @@ type hostVNCRowsBody struct {
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
 	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp                                           ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1130,6 +1153,9 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 		for i, header := range editor.form.algoPicker.headers {
 			state.rememberHostControl(hitAlgorithmGroup.At(i), header.Rect())
 		}
+	}
+	if !editor.bootTerminal() {
+		state.paintHelpIcon(canvas, hitDialogShareTabsHelp, m.ShareTabsNote, b.shareTabsHelp.Rect())
 	}
 	if editor.auth == authAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -1195,6 +1221,9 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
+		if !editor.bootTerminal() {
+			_, b.shareTabsHelp = state.declareDialogCheckHelp(hitDialogShareTabs, m.ShareTabs, editor.shareTabs, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies

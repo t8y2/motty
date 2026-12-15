@@ -3285,7 +3285,9 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 				return
 			}
 			d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-			ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+			if !host.isWeb() {
+				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+			}
 		})
 	})
 }
@@ -3378,7 +3380,9 @@ func (state *State) declareHostTreeRowConfigured(d *hostRowDrawer, rowWidth, lef
 					return
 				}
 				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+				if !host.isWeb() {
+					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+				}
 			})
 		}
 	})
@@ -3578,7 +3582,7 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 	state.paintHostCatalogIcon(canvas, host, d.avatar.Rect(), background)
 	_, dot := state.hostStatus(host)
 	kind, _ := state.hostLight(host)
-	if d.light.Valid() {
+	if d.light.Valid() && !host.isWeb() {
 		lightRect := d.light.Rect()
 		paintLight(canvas, lightRect.X+lightRect.Width/2, lightRect.Y+lightRect.Height/2, kind, dot, background)
 	}
@@ -3613,6 +3617,11 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 	if host.Icon == hostIconAuto {
 		if host.isWSL() {
 			state.paintLocalShellIcon(canvas, host, bounds, background)
+			return
+		}
+		if host.isWeb() {
+			canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
+			paintIcon(canvas, iconGlobe, insetRect(bounds, 0.24), state.pal.accent)
 			return
 		}
 		system := autoIconSystem(host.System, host.Protocol)
@@ -4110,7 +4119,7 @@ func (state *State) declareHostFormBody(title string) {
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && !wsl
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -4384,7 +4393,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
 	vncHost := protocol == protocolVNC || protocol == protocolRDP
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4718,6 +4727,9 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		}
 		if protocol == protocolADB {
 			return icons.Smartphone
+		}
+		if protocol == protocolWeb {
+			return icons.Globe
 		}
 		return icons.Server
 	}
