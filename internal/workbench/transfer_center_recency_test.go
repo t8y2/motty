@@ -109,6 +109,29 @@ func TestTransferCenterRowHost(t *testing.T) {
 	}
 }
 
+func TestTransferCenterRowHostPrivacy(t *testing.T) {
+	state := newTestState(t, Options{})
+	state.transfers.entries = []transferEntry{{
+		id: 1, server: "staging", address: "ops@192.0.2.1:22",
+		snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Source: "/report.csv"},
+	}}
+	state.hostPrivacy.enabled, state.hostPrivacy.maskAddress = true, true
+	for _, hideName := range []bool{false, true} {
+		state.hostPrivacy.maskName = hideName
+		state.clickTransferCenter(hitTransfersExpand)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+		want := "staging"
+		if hideName {
+			want = state.messages.Tools.HostPrivacyHiddenHost
+		}
+		button, ok := hitByID(&canvas, hitTransfersDetails.At(1))
+		if !ok || !containsCanvasText(&canvas, want) || button.Label != "report.csv, "+want || state.transferRowName(1) != button.Label {
+			t.Errorf("expected only %q as the host, got %q", want, button.Label)
+		}
+	}
+}
+
 func TestTransferCenterFinishedTime(t *testing.T) {
 	state := newTestState(t, Options{})
 	c := &state.transfers

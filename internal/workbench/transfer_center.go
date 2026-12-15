@@ -608,18 +608,26 @@ func (state *State) uploadSkipStatus(files int, skipped sftpclient.UploadSkips) 
 	return fmt.Sprintf(m.UploadMixedFmt, files-skipped.Files, skipped.Files)
 }
 
-func transferRowHost(entry *transferEntry) string {
+func (state *State) transferRowHost(entry *transferEntry) string {
+	if state.hostPrivacy.nameHidden() {
+		return state.messages.Tools.HostPrivacyHiddenHost
+	}
+	// Archived addresses include the login and endpoint in a single string.
+	address, sourceAddress := entry.address, entry.sourceAddress
+	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
+		address, sourceAddress = "", ""
+	}
 	if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
-		from := cmp.Or(entry.sourceServer, entry.sourceAddress)
-		to := cmp.Or(entry.server, entry.address)
+		from := cmp.Or(entry.sourceServer, sourceAddress)
+		to := cmp.Or(entry.server, address)
 		if from != "" && to != "" {
-			if from == to && entry.sourceAddress != "" && entry.address != "" {
-				from, to = entry.sourceAddress, entry.address
+			if from == to && sourceAddress != "" && address != "" {
+				from, to = sourceAddress, address
 			}
 			return from + " → " + to
 		}
 	}
-	return transferDetailHost(entry.server, entry.address)
+	return transferDetailHost(entry.server, address)
 }
 
 func (state *State) describeTransfer(entry *transferEntry) {
@@ -635,7 +643,7 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})
 	entry.typeIcon = state.attachTypeIcon(entry.title, mode.IsDir())
 	entry.searchTitle = strings.ToLower(entry.title)
-	entry.rowHost = transferRowHost(entry)
+	entry.rowHost = state.transferRowHost(entry)
 	entry.rowName = entry.title
 	if entry.rowHost != "" {
 		entry.rowName += ", " + entry.rowHost
