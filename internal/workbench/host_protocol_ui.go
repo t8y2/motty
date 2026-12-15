@@ -100,7 +100,7 @@ const (
 	connectionRDP
 	connectionWSL
 	connectionADB
-	connectionFTP
+	connectionWeb
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
@@ -119,8 +119,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolWSL
 	case connectionADB:
 		return protocolADB
-	case connectionFTP:
-		return protocolFTP
+	case connectionWeb:
+		return protocolWeb
 	}
 	return protocolSSH
 }
@@ -159,8 +159,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionWSL
 	case protocolADB:
 		return connectionADB
-	case protocolFTP:
-		return connectionFTP
+	case protocolWeb:
+		return connectionWeb
 	}
 	return connectionSSH
 }
@@ -168,8 +168,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial,
-		connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionFTP, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -187,6 +186,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 		return state.messages.Tools.ProtocolMosh
 	case connectionET:
 		return state.messages.Tools.ProtocolET
+	case connectionWeb:
+		return state.messages.Tools.ProtocolWeb
 	}
 	return state.hostProtocolChoiceLabel(kind.protocol())
 }
@@ -208,6 +209,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Tools.ProtocolFTP
 	case protocolWSL:
 		return "WSL"
+	case protocolWeb:
+		return state.messages.Tools.ProtocolWeb
 	default:
 		return state.messages.Tools.ProtocolSSH
 	}
@@ -353,6 +356,11 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			})
+		case protocolWeb:
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldWebURL, m.FieldWebURLPlaceholder, false, rowHeight)
 			})
 		case protocolADB:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
@@ -863,6 +871,8 @@ func (state *State) hostEndpointRows() int {
 		return 2
 	case protocolADB:
 		return 3
+	case protocolWeb:
+		return 1
 	case protocolSSH:
 		rows := 2
 		if state.hostAsksKeyPassphrase() {
@@ -905,7 +915,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
 	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + hostNotesAreaHeight + state.hostDialogExtra()
-	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB {
+	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}
 	if state.editor.protocol == protocolSSH {
