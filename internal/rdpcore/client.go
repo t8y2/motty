@@ -122,6 +122,9 @@ type BitmapUpdate struct {
 	Data         []byte // Raw pixel data (may be RLE-compressed)
 }
 
+// H264TextureUpdate is the GPU surface update passed to OnH264Texture.
+type H264TextureUpdate = egfx.H264TextureUpdate
+
 // Pointer update types for PointerUpdate.Type
 const (
 	PointerNull    byte = 0 // Hide cursor
@@ -308,9 +311,11 @@ type Client struct {
 	onBitmap                 func(*BitmapUpdate)
 	onStridedBitmap          func(x, y, w, h int, data []byte, stride int)
 	onH264Frame              func(*egfx.H264Frame) // H.264 pass-through callback
-	onBeginPaint             func()                // called before batch of display updates
-	onEndPaint               func()                // called after batch of display updates
-	painting                 bool                  // true while inside beginPaint/endPaint (reentrant guard)
+	onH264Texture            func(egfx.H264TextureUpdate)
+	onH264Drop               func(surfaceID uint16)
+	onBeginPaint             func() // called before batch of display updates
+	onEndPaint               func() // called after batch of display updates
+	painting                 bool   // true while inside beginPaint/endPaint (reentrant guard)
 	onPointer                func(*PointerUpdate)
 	onResize                 func(width, height int)
 	onDisconnect             func(error)
@@ -1626,9 +1631,24 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
-				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+			if !c.opts.NoAVC && (c.opts.H264TextureDecoderFactory != nil || c.opts.H264DecoderFactory != nil) {
+				if c.opts.H264DecoderFactory != nil {
+					c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				}
+				if c.opts.H264TextureDecoderFactory != nil {
+					c.egfxHandler.SetH264TextureDecoderFactory(c.opts.H264TextureDecoderFactory)
+				}
 				c.egfxHandler.SetAVCEnabled(true)
+				c.egfxHandler.OnH264Texture(func(update egfx.H264TextureUpdate) {
+					if fn := c.loadOnH264Texture(); fn != nil {
+						fn(update)
+					}
+				})
+				c.egfxHandler.OnH264Drop(func(surfaceID uint16) {
+					if fn := c.loadOnH264Drop(); fn != nil {
+						fn(surfaceID)
+					}
+				})
 			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
@@ -5761,6 +5781,20 @@ func (c *Client) loadOnH264Frame() func(*egfx.H264Frame) {
 	return fn
 }
 
+func (c *Client) loadOnH264Texture() func(egfx.H264TextureUpdate) {
+	c.cbMu.RLock()
+	fn := c.onH264Texture
+	c.cbMu.RUnlock()
+	return fn
+}
+
+func (c *Client) loadOnH264Drop() func(uint16) {
+	c.cbMu.RLock()
+	fn := c.onH264Drop
+	c.cbMu.RUnlock()
+	return fn
+}
+
 func (c *Client) loadOnBeginPaint() func() {
 	c.cbMu.RLock()
 	fn := c.onBeginPaint
@@ -5869,6 +5903,22 @@ func (c *Client) OnStridedBitmap(fn func(x, y, w, h int, data []byte, stride int
 func (c *Client) OnH264Frame(fn func(*egfx.H264Frame)) {
 	c.cbMu.Lock()
 	c.onH264Frame = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Texture sets the callback for AVC surface updates decoded on the GPU
+// into a shared texture. It runs in PDU order with OnStridedBitmap updates.
+func (c *Client) OnH264Texture(fn func(egfx.H264TextureUpdate)) {
+	c.cbMu.Lock()
+	c.onH264Texture = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Drop sets the callback that tells the display a surface's GPU texture
+// layer no longer exists.
+func (c *Client) OnH264Drop(fn func(surfaceID uint16)) {
+	c.cbMu.Lock()
+	c.onH264Drop = fn
 	c.cbMu.Unlock()
 }
 

@@ -115,12 +115,17 @@ type Session struct {
 	// presentRects is the painting goroutine's copy of dirty for the Present in
 	// progress; it may keep its capacity between calls.
 	presentRects []desktop.Rect
+	// textures are the GPU layers of AVC surfaces, by surface id, and
+	// textureOrder their paint order (top last). Guarded by pictureMu.
+	textures     map[uint16]*textureLayer
+	textureOrder []uint16
 }
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
 	return session.client.NetworkRTT()
@@ -223,8 +228,13 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if !opts.NoH264 && h264Supported() {
-		config.H264DecoderFactory = newH264Decoder
+	if !opts.NoH264 {
+		if gpuH264Supported() {
+			config.H264TextureDecoderFactory = newH264TextureDecoder
+			config.H264DecoderFactory = newH264Decoder
+		} else if h264Supported() {
+			config.H264DecoderFactory = newH264Decoder
+		}
 	}
 	config.Dial = transport.dialConn
 	// The user is asked while the handshake waits, so its timeout is suspended
@@ -282,6 +292,8 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	session.closeTransport = transport.close
 	client.OnBitmap(session.onBitmap)
 	client.OnStridedBitmap(session.onStrided)
+	client.OnH264Texture(session.onH264Texture)
+	client.OnH264Drop(session.onH264TextureDrop)
 	client.OnResize(func(width, height int) {
 		session.syncSize()
 		_ = client.RefreshRect(0, 0, width, height)
@@ -585,6 +597,7 @@ func (session *Session) syncSize() {
 	session.width, session.height = w, h
 	session.sized = true
 	session.dirty = append(session.dirty[:0], desktop.Rect{X: 0, Y: 0, Width: w, Height: h})
+	session.clearTextureLayersLocked()
 	session.pictureMu.Unlock()
 	session.wake()
 }
@@ -601,6 +614,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	// replaces them: repeated full-screen updates stay a single read.
 	for _, other := range session.dirty {
 		if other.Contains(rect) {
+			session.carveTextureLayersLocked(rect)
 			session.pictureMu.Unlock()
 			session.wake()
 			return
@@ -622,6 +636,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	} else {
 		session.dirty = append(session.dirty, rect)
 	}
+	session.carveTextureLayersLocked(rect)
 	session.pictureMu.Unlock()
 	session.wake()
 }

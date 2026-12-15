@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"sync"
 
 	"github.com/shibukawa/hwmediacodec"
+	"github.com/vivaui/viva/video"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -25,6 +27,56 @@ var h264Supported = sync.OnceValue(func() bool {
 	_ = decoder.Close()
 	return true
 })
+
+// gpuH264Supported reports whether the Viva GPU stream decoder can open on
+// this machine. The probe decodes nothing and creates its surface textures
+// lazily, so it costs one decoder open, once per process.
+var gpuH264Supported = sync.OnceValue(func() bool {
+	decoder, err := video.NewH264Decoder(16, 16)
+	if err != nil {
+		return false
+	}
+	_ = decoder.Close()
+	return true
+})
+
+// newH264TextureDecoder opens the GPU decoder of one AVC surface. Its
+// pictures are converted from NV12 to BGRA on the GPU into a shared texture
+// the window renderer samples directly, without a readback through memory.
+func newH264TextureDecoder(surfaceWidth, surfaceHeight int) (egfx.H264TextureDecoder, error) {
+	decoder, err := video.NewH264Decoder(surfaceWidth, surfaceHeight)
+	if err != nil {
+		return nil, err
+	}
+	return &h264TextureDecoder{decoder: decoder}, nil
+}
+
+type h264TextureDecoder struct {
+	decoder *video.Decoder
+}
+
+func (d *h264TextureDecoder) Decode(accessUnit []byte, x, y, width, height int) (egfx.H264Texture, image.Rectangle, bool, error) {
+	frame, ok, err := d.decoder.Decode(accessUnit, video.Rect{X: x, Y: y, Width: width, Height: height})
+	if err != nil || !ok {
+		return egfx.H264Texture{}, image.Rectangle{}, false, err
+	}
+	texture := frame.Texture
+	updated := frame.Updated
+	return egfx.H264Texture{
+			ID: texture.ID, Handle: texture.Handle,
+			Width: texture.Width, Height: texture.Height, Version: texture.Version,
+		},
+		image.Rect(updated.X, updated.Y, updated.X+updated.Width, updated.Y+updated.Height),
+		true, nil
+}
+
+func (d *h264TextureDecoder) ReadPixels(dst []byte, x, y, width, height int) error {
+	return d.decoder.ReadPixels(dst, video.Rect{X: x, Y: y, Width: width, Height: height})
+}
+
+func (d *h264TextureDecoder) Close() {
+	_ = d.decoder.Close()
+}
 
 // newH264Decoder opens the decoder of one AVC surface. The platform engine is
 // the operating system's: VideoToolbox on macOS, Media Foundation on Windows
