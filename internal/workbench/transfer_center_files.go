@@ -48,6 +48,8 @@ func (state *State) transferStateLabel(phase sftpclient.TransferState) string {
 		return m.Paused
 	case sftpclient.TransferCompleted:
 		return m.Completed
+	case sftpclient.TransferSkipped:
+		return m.Skipped
 	case sftpclient.TransferFailed:
 		return m.Failed
 	case sftpclient.TransferCanceled:
