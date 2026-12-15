@@ -630,7 +630,7 @@ var ChineseMessages = Messages{
 	SettingsShortcuts:                         "键盘快捷键",
 	ShortcutsReset:                            "恢复默认",
 	ShortcutsTerminalPriority:                 "将快捷键发送到当前聚焦的终端",
-	ShortcutsTerminalPriorityDescription:      "命令面板和应用锁的快捷键仍然可用。",
+	ShortcutsTerminalPriorityDescription:      "命令面板、应用锁和复制粘贴的快捷键仍然可用。",
 	ShortcutsDesktopCommandCtrl:               "远程桌面里用 Mac 的快捷键",
 	ShortcutsDesktopCommandCtrlDesc:           "复制、剪切、粘贴、全选、撤销、重做、查找、保存、打开和新建在远程 Windows 里照常可用",
 	ShortcutsDesktopGroup:                     "远程桌面",
