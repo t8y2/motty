@@ -471,8 +471,10 @@ func TestAContainerShellEndingWhileTheAppIsInTheBackgroundLeavesTheToolsWindowAl
 
 // A command tab that is no container shell has no container strip.
 func TestACommandTabHasNoContainerStrip(t *testing.T) {
-	listing := muxTwoSessions
-	state, _, source := muxSharedHost(t, &listing)
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
 	if err := state.openCommandTab(source, "top", "top"); err != nil {
 		t.Fatal(err)
 	}
