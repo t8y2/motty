@@ -3096,6 +3096,16 @@ func hostRowColumnsFor(rowWidth, indent, leadWidth float32, fields hostListField
 	return hostRowColumnsDefault(cols, rowWidth, leadWidth)
 }
 
+const (
+	hostProtocolColumn = float32(60)
+	hostRowBadgeGap    = float32(5)
+)
+
+// hostRowTagsWidth is the space for user tags alone, excluding the protocol.
+func hostRowTagsWidth(rowWidth float32) float32 {
+	return min(max(rowWidth*0.15, 90), 190)
+}
+
 // hostRowColumnsWithNotes is the layout used while the catalog has notes and
 // every field is on: name, address, tags, notes and status share the row.
 func hostRowColumnsWithNotes(cols hostRowColumns, rowWidth, leadWidth float32) hostRowColumns {
@@ -3104,10 +3114,16 @@ func hostRowColumnsWithNotes(cols hostRowColumns, rowWidth, leadWidth float32) h
 		columnGap = float32(8)
 	)
 	notesWidth := min(max(rowWidth*0.12, 100), 190)
-	tagsWidth := min(max(rowWidth*0.15, 90), 190)
+	tagsWidth := hostRowTagsWidth(rowWidth)
 	addressWidth := min(max(rowWidth*0.22, 150), 320)
 	nameWidth := cols.statusStart - leadWidth - addressWidth - tagsWidth - notesWidth - 4*columnGap
 	if nameWidth >= nameLeast {
+		// This layout paints the protocol inside the tags row. Give it the
+		// same allowance as the configured layout without displacing notes
+		// or squeezing the name below its minimum on narrower screens.
+		protocolRoom := min(hostProtocolColumn+hostRowBadgeGap, nameWidth-nameLeast)
+		nameWidth -= protocolRoom
+		tagsWidth += protocolRoom
 		cols.showNotes = true
 		cols.notesWidth = notesWidth
 		cols.addressWidth = addressWidth
@@ -3146,16 +3162,12 @@ func hostRowColumnsDefault(cols hostRowColumns, rowWidth, leadWidth float32) hos
 // address. The status can be turned off entirely.
 func hostRowColumnsConfigured(cols hostRowColumns, rowWidth, leadWidth float32, fields hostListFields, notesAvailable bool) hostRowColumns {
 	const (
-		columnGap      = float32(8)
-		nameLeast      = float32(170)
-		addressLeast   = float32(150)
-		addressMost    = float32(320)
-		tagsLeast      = float32(90)
-		tagsMost       = float32(190)
-		notesLeast     = float32(100)
-		notesMost      = float32(190)
-		protocolColumn = float32(60)
-		protocolTagGap = float32(5)
+		columnGap    = float32(8)
+		nameLeast    = float32(170)
+		addressLeast = float32(150)
+		addressMost  = float32(320)
+		notesLeast   = float32(100)
+		notesMost    = float32(190)
 	)
 	addressWidth := float32(0)
 	if fields.addressVisible() {
@@ -3163,11 +3175,11 @@ func hostRowColumnsConfigured(cols hostRowColumns, rowWidth, leadWidth float32, 
 	}
 	protocolWidth := float32(0)
 	if fields.protocolVisible() {
-		protocolWidth = protocolColumn
+		protocolWidth = hostProtocolColumn
 	}
 	tagsWidth := float32(0)
 	if fields.tagsVisible() {
-		tagsWidth = min(max(rowWidth*0.15, tagsLeast), tagsMost)
+		tagsWidth = hostRowTagsWidth(rowWidth)
 	}
 	notesWidth := float32(0)
 	if fields.notesVisible() && notesAvailable {
@@ -3176,7 +3188,7 @@ func hostRowColumnsConfigured(cols hostRowColumns, rowWidth, leadWidth float32, 
 	for {
 		metaWidth := protocolWidth
 		if protocolWidth > 0 && tagsWidth > 0 {
-			metaWidth = protocolWidth + protocolTagGap + tagsWidth
+			metaWidth = protocolWidth + hostRowBadgeGap + tagsWidth
 		} else if protocolWidth == 0 {
 			metaWidth = tagsWidth
 		}
@@ -3239,7 +3251,7 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 	tagCount, tagsRoom := 0, cols.tagsWidth
 	var tagList [maxHostTags]string
 	if showProtocol {
-		tagCount = state.fitHostTags(canvas, host, max(cols.tagsWidth-protocolWidth-5, 0), &tagList)
+		tagCount = state.fitHostTags(canvas, host, max(cols.tagsWidth-protocolWidth-hostRowBadgeGap, 0), &tagList)
 	} else if cols.tagsWidth >= 60 {
 		tagCount = state.fitHostTags(canvas, host, cols.tagsWidth, &tagList)
 	}
@@ -3278,7 +3290,7 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 				}
 			})
 			if showProtocol || tagCount > 0 || cols.showNotes {
-				ui.Row().Width(tagsRoom).Shrink(0).Gap(5).Items(ui.Center).Children(func() {
+				ui.Row().Width(tagsRoom).Shrink(0).Gap(hostRowBadgeGap).Items(ui.Center).Children(func() {
 					if showProtocol {
 						color := hostProtocolTagColor(pal, host.Protocol)
 						ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
@@ -3374,9 +3386,9 @@ func (state *State) declareHostTreeRowConfigured(d *hostRowDrawer, rowWidth, lef
 						})
 					}
 					if cols.tagsWidth > 0 {
-						tags := ui.Row().Width(cols.tagsWidth).Shrink(0).Gap(5).Items(ui.Center)
+						tags := ui.Row().Width(cols.tagsWidth).Shrink(0).Gap(hostRowBadgeGap).Items(ui.Center)
 						if cols.protocolWidth > 0 {
-							tags = tags.MarginSides(0, 0, 0, 5)
+							tags = tags.MarginSides(0, 0, 0, hostRowBadgeGap)
 						}
 						tags.Children(func() {
 							for _, tag := range tagList[:tagCount] {
@@ -3624,7 +3636,7 @@ func (state *State) fitHostTags(canvas *gfx.Canvas, host Host, width float32, sh
 		}
 		shown[count] = tag
 		count++
-		used += pill + 5
+		used += pill + hostRowBadgeGap
 		if !found {
 			break
 		}

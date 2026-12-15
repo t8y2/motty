@@ -17,6 +17,37 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestHostListKeepsTagsWhenShowingStatus(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao"
+	state.hosts[1].Notes = "deployment notes"
+	state.syncVisible()
+	for _, hideStatus := range []bool{true, false} {
+		state.hostFields.hideStatus = hideStatus
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 2000, Height: 900})
+		var labels []string
+		for _, text := range canvas.Texts() {
+			labels = append(labels, text.Value)
+		}
+		for _, want := range []string{"SSH", "LiteLLM", "Nginx", "OpenBao", "deployment notes"} {
+			if !slices.Contains(labels, want) {
+				t.Fatalf("hideStatus=%v: missing %q in %q", hideStatus, want, labels)
+			}
+		}
+		if slices.Contains(labels, state.messages.HostStateIdle) == hideStatus {
+			t.Fatalf("hideStatus=%v: unexpected connection status visibility", hideStatus)
+		}
+	}
+}
+
+func TestHostListKeepsNotesWhenProtocolOnlyHasPartialRoom(t *testing.T) {
+	cols := hostRowColumnsFor(880, 20, 90, hostListFields{}, true)
+	if !cols.showNotes || cols.nameWidth < 170 || cols.tagsStart+cols.tagsWidth+8+cols.notesWidth > cols.statusStart {
+		t.Fatalf("narrow row lost notes or crowded another column: %+v", cols)
+	}
+}
+
 func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
