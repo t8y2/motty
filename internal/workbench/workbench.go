@@ -344,6 +344,7 @@ var (
 	hitSFTPOpen            = tree.ID(sftpHits, "sftp-open")
 	hitSFTPClose           = tree.ID(sftpHits, "sftp-close")
 	hitSFTPUp              = tree.ID(sftpHits, "sftp-up")
+	hitSFTPParentRow       = tree.ID(sftpHits, "parent-row")
 	hitSFTPRefresh         = tree.ID(sftpHits, "sftp-refresh")
 	hitSFTPFollowToggle    = tree.ID(sftpHits, "sftp-follow-toggle")
 	hitSFTPDownload        = tree.ID(sftpHits, "sftp-download")
@@ -603,6 +604,8 @@ type State struct {
 	horizontalTabWidth     int
 	horizontalTabWidthMode horizontalTabWidthMode
 	tabDoubleClick         tabDoubleClickAction
+	tabHoverDelayMS        int
+	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
@@ -2859,6 +2862,7 @@ func (state *State) closeSession(id uint32) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	state.forgetMuxLogin(session.ID)
 	session.closeDesktop()
 	if session.conn != nil {
 		session.conn.Cancel()
@@ -3287,6 +3291,9 @@ func (state *State) hostForRow(id gfx.ID) (Host, bool) {
 // Pointer handles the pointer events the runtime does not turn into clicks. A
 // double click on a host row connects to it.
 func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
+	if state.trackTabHover(event) {
+		defer func() { outcome.Repaint = true }()
+	}
 	if state.modal == modalAppLock && !state.appAccessBlocked() {
 		if appLockOwns(event.Target) {
 			return gfx.EventResult{}
@@ -3737,6 +3744,9 @@ func fieldForDialogHit(id gfx.ID) hostField {
 
 // Key provides roving keyboard focus for terminal tabs.
 func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	// A key press belongs to the tab in front, not to a hover that has not
+	// fired yet; typing or switching tabs must not be undone by its timer.
+	state.tabHover = windowTabHover{}
 	if result := state.appLockShortcut(event, nil); result.Handled {
 		return result
 	}

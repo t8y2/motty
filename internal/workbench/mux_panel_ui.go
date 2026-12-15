@@ -67,7 +67,7 @@ func (state *State) declareMuxPanel() {
 				ui.After(func() { state.openMuxNewForm(session) })
 			}
 			if ui.Button(m.Refresh).Icon(lucideIcons[iconRefresh]).IconOnly().Ghost().Size(28, 28).Shrink(0).Hit(hitMuxRefresh, m.Refresh).
-				Tooltip(m.Refresh).Disabled(!offered || data.loading).Clicked() {
+				Tooltip(m.Refresh).Disabled(!offered || data.loading || state.muxAwaitingLogin(session)).Clicked() {
 				ui.After(func() { state.refreshMux(session) })
 			}
 			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Hit(hitMuxClose, m.Close).

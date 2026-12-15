@@ -85,6 +85,9 @@ type Handler struct {
 
 	serverFormats []audioFormat
 	version       uint16
+	// mp3 decodes the waves of the MP3 format offered after the PCM one, or
+	// is nil when none is. The receive goroutine alone uses it.
+	mp3 *mp3Decoder
 
 	mu           sync.Mutex
 	clientFormat *audioFormat
@@ -98,6 +101,10 @@ type Handler struct {
 	pendingNo   uint16
 	pendingBlk  byte
 	pendingHead [4]byte
+	// pendingSize is the length of the Wave PDU modulo 64 KiB: BodySize, 16
+	// bits, counts the WaveInfo body and the audio, less the four bytes of
+	// padding.
+	pendingSize int
 
 	// audioBuf is the receive goroutine's scratch for the bytes of a wave
 	// that span two PDUs. It is valid until the next PDU.
@@ -476,6 +483,7 @@ func (h *Handler) ProcessPDU(data []byte) {
 	message, body, err := decode(data)
 	if err != nil {
 		h.log.Warn("rdpsnd: bad PDU", "error", err)
+		h.dropped()
 		return
 	}
 	switch message {
@@ -484,7 +492,9 @@ func (h *Handler) ProcessPDU(data []byte) {
 	case sndcTraining:
 		h.training(body)
 	case sndcWave:
-		h.waveInfo(body)
+		// BodySize wraps for a wave over 64 KiB: the WaveInfo body is read
+		// as it came.
+		h.waveInfo(data[sndProlog:], int(binary.LittleEndian.Uint16(data[2:4])))
 	case sndcWave2:
 		h.wave2(body)
 	case sndcClose:
@@ -512,6 +522,7 @@ func (h *Handler) Reset() {
 	h.pending = false
 	h.serverFormats = nil
 	h.version = 0
+	h.mp3 = nil
 	h.closePlayer()
 }
 
@@ -527,6 +538,9 @@ func (h *Handler) Close() {
 // format it negotiated, sending no new formats, so the format and the player
 // stay; the player releases the output until the sound comes back.
 func (h *Handler) closeChannel() {
+	// xrdp encodes on after the close with the same encoder; a server that
+	// starts a new stream breaks it, which the decoder then finds.
+	h.dropped()
 	h.mu.Lock()
 	out := h.out
 	h.mu.Unlock()
@@ -589,11 +603,16 @@ func (h *Handler) serverFormatsPDU(body []byte) {
 	}
 
 	h.closePlayer()
+	h.mp3 = nil
 	chosen, writer := h.chooseFormat()
 	if chosen != nil {
 		h.setPlayer(writer, chosen)
 		h.log.Debug("rdpsnd: negotiated PCM",
 			"rate", chosen.SampleRate, "channels", chosen.Channels)
+		if offer := mp3Offer(h.serverFormats, chosen); offer != nil {
+			h.mp3 = newMP3Decoder(*offer, h.log)
+			h.log.Debug("rdpsnd: offering MP3", "rate", offer.SampleRate)
+		}
 	}
 	h.sendClientFormats()
 	if h.version >= qualityModeVersion {
@@ -648,6 +667,9 @@ func (h *Handler) sendClientFormats() {
 	formats := []audioFormat(nil)
 	if h.clientFormat != nil {
 		formats = append(formats, *h.clientFormat)
+		if h.mp3 != nil {
+			formats = append(formats, h.mp3.format)
+		}
 	}
 	size := formatsHeader
 	for i := range formats {
@@ -682,9 +704,10 @@ func (h *Handler) training(body []byte) {
 // waveInfo reads the header of a two-PDU SNDC_WAVE. The first four audio
 // bytes travel in this PDU; the rest arrive in the continuation, whose own
 // four-byte body prefix is padding to replace with them.
-func (h *Handler) waveInfo(body []byte) {
+func (h *Handler) waveInfo(body []byte, bodySize int) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave info too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	h.pending = true
@@ -692,17 +715,23 @@ func (h *Handler) waveInfo(body []byte) {
 	h.pendingNo = binary.LittleEndian.Uint16(body[2:4])
 	h.pendingBlk = body[4]
 	copy(h.pendingHead[:], body[8:12])
+	h.pendingSize = (bodySize - 12 + 4) & 0xFFFF
 }
 
 func (h *Handler) waveContinuation(data []byte) {
 	h.pending = false
-	if len(data) < sndProlog {
-		h.confirm(h.pendingTS, h.pendingBlk)
-		return
+	// The Wave PDU has no header (MS-RDPEA 2.2.3.4): four bytes of padding,
+	// where the four audio bytes the WaveInfo PDU carried go, then the rest
+	// of the audio.
+	// The wave is the longest length the PDU holds that BodySize gives modulo
+	// 64 KiB: anything after it is padding. A shorter PDU is not the wave.
+	body := data
+	if len(body) >= h.pendingSize {
+		body = body[:h.pendingSize+(len(body)-h.pendingSize)/0x10000*0x10000]
 	}
-	body := data[sndProlog:]
-	if len(body) < 4 || len(body) > maxWaveBytes {
-		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body))
+	if len(body) < h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
+		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(data), "want", h.pendingSize)
+		h.dropped()
 		h.confirm(h.pendingTS, h.pendingBlk)
 		return
 	}
@@ -713,9 +742,18 @@ func (h *Handler) waveContinuation(data []byte) {
 }
 
 // wave2 reads a single SNDC_WAVE2 PDU (channel version 6 and newer).
+// dropped tells the MP3 decoder that a wave it may have continued in is
+// lost.
+func (h *Handler) dropped() {
+	if h.mp3 != nil {
+		h.mp3.gap()
+	}
+}
+
 func (h *Handler) wave2(body []byte) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave PDU too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	timestamp := binary.LittleEndian.Uint16(body[0:2])
@@ -724,6 +762,7 @@ func (h *Handler) wave2(body []byte) {
 	audio := body[12:]
 	if len(audio) > maxWaveBytes {
 		h.log.Warn("rdpsnd: wave PDU too large", "bytes", len(audio))
+		h.dropped()
 		h.confirm(timestamp, block)
 		return
 	}
@@ -741,6 +780,18 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	out := h.out
 	negotiated := h.clientFormat != nil
 	h.mu.Unlock()
+	if negotiated && h.mp3 != nil {
+		switch formatNo {
+		case mp3FormatNo:
+			// The PCM of the frames this wave completes plays, and
+			// confirms the wave, as a PCM wave does.
+			audio, formatNo = h.mp3.decode(audio), 0
+		case 0:
+			// xrdp sends a wave as PCM where lame returned nothing for it,
+			// or where MP3 was no smaller, dropping the MP3.
+			h.mp3.gap()
+		}
+	}
 	if !negotiated || formatNo != 0 {
 		if len(audio) > 0 {
 			h.log.Debug("rdpsnd: audio for an unoffered format", "format", formatNo)

@@ -324,6 +324,8 @@ type Messages struct {
 	SettingsTabsWidthUniform                  string
 	SettingsTabDoubleClick                    string
 	SettingsTabDoubleClickNone                string
+	SettingsTabHover                          string
+	SettingsTabHoverOff                       string
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
@@ -666,6 +668,7 @@ type Messages struct {
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
+	FieldPasswordDropHint   string
 	FieldPasswordCopyHint   string
 	FieldAuthentication     string
 	AuthAutomatic           string

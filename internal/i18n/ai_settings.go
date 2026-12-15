@@ -230,6 +230,9 @@ type AISettingsMessages struct {
 	ModelReasoningTagOff      string
 
 	// Behaviour.
+	Instructions            string
+	InstructionsDesc        string
+	InstructionsPH          string
 	BehaviourTitle          string
 	AutoRun                 string
 	AutoRunDesc             string

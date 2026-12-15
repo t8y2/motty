@@ -126,6 +126,7 @@ content_type() {
 	*.zip) echo application/zip ;;
 	*.tar.gz) echo application/gzip ;;
 	*.deb) echo application/vnd.debian.binary-package ;;
+	*.rpm) echo application/x-rpm ;;
 	*.exe) echo application/vnd.microsoft.portable-executable ;;
 	*.json) echo application/json ;;
 	*) echo 'text/plain; charset=utf-8' ;;
@@ -134,8 +135,10 @@ content_type() {
 
 # motty-0.1.2-darwin-arm64.dmg -> motty-darwin-arm64.dmg
 # motty_0.1.2_amd64.deb        -> motty_amd64.deb
+# motty-0.1.2-1.x86_64.rpm     -> motty-x86_64.rpm
 stable_name() {
-	printf '%s' "$1" | sed -E "s/-${version_re}-/-/; s/_${version_re}_/_/"
+	printf '%s' "$1" | sed -E \
+		"s/^motty-${version_re}-[^.]+\\.([^.]+)\\.rpm$/motty-\\1.rpm/; s/-${version_re}-/-/; s/_${version_re}_/_/"
 }
 
 # Uploads over a long haul fail and recover on their own; three attempts with a
