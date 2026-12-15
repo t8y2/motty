@@ -627,7 +627,7 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 		canvas.LabelCenter(label, body, gfx.TextStyle{Size: metrics.FontSizeM, Color: pal.muted})
 	}
 
-	if view.dropping && !local {
+	if view.dropping {
 		// Where dropped files would go: the folder row they are over, or the folder.
 		target := body
 		if row := view.dropRow; row >= 0 && row < len(rows) {
@@ -636,7 +636,11 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 				Width: s.rowWidth, Height: sftpRowHeight,
 			}
 		}
-		state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
+		if local {
+			state.paintSFTPDropOverlayWithIcon(canvas, target, state.messages.SFTPWindow.DropCopyHint, iconCopy)
+		} else {
+			state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
+		}
 	}
 	if view.marquee.folder == folder {
 		view.marquee.paintBand(canvas, body, pal.accent)
