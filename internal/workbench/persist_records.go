@@ -341,6 +341,7 @@ var syncedSettings = map[string]bool{
 	// The host list's hidden columns are chosen like the file browser's
 	// (sftp_columns) and the host tags it hides (hidden_host_tags).
 	"hidden_host_fields":          true,
+	"host_column_widths":          true,
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,

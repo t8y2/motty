@@ -3534,6 +3534,7 @@ var englishTools = ToolsMessages{
 	HostFieldTags:                     "Tags",
 	HostFieldNotes:                    "Notes",
 	HostFieldStatus:                   "Status",
+	HostResetWidths:                   "Reset column widths",
 	BgGroup:                           "Terminal background",
 	BgRow:                             "Terminal background image",
 	BgRowNone:                         "A picture behind the terminal text. Only the terminals turn translucent.",
