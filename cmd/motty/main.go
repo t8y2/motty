@@ -535,9 +535,11 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			setGlobalToggle = hotkeys.Set
 		}
 	}
-	// A forwarded command line may come from a process with fewer rights.
+	// A forwarded command line may come from a process with fewer rights; the
+	// single-instance handoff refuses local launches from one when this copy has
+	// administrator rights. The elevated terminal copy opens no local windows.
 	var newLocalWindow func(workbench.LocalTerminalLaunch) error
-	if !elevatedRun && !app.Elevated() {
+	if !elevatedRun {
 		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}

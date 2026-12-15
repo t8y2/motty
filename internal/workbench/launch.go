@@ -268,6 +268,12 @@ func (state *State) launchReady() bool {
 }
 
 func (state *State) openLaunch(args []string) {
+	if reuseWindowOnly(args) {
+		if !slices.Contains(args, "--background") && state.options.Raise != nil {
+			state.options.Raise()
+		}
+		return
+	}
 	if request, ok := ParseLocalTerminalLaunch(args); ok {
 		if state.elevated || state.options.NewLocalTerminalWindow == nil {
 			return
@@ -363,6 +369,26 @@ func (state *State) openLaunch(args []string) {
 	}
 	state.launchTarget = parsed
 	state.modal = modalOpenLink
+}
+
+// reuseWindowOnly reports whether a launch asks only to bring the running
+// window forward, with --reuse-window and no shell or directory to open. A login
+// start (--background) never brings a window forward.
+func reuseWindowOnly(args []string) bool {
+	reuse := false
+	for _, arg := range args {
+		switch arg {
+		case "", "--background":
+		case "--reuse-window":
+			if reuse {
+				return false
+			}
+			reuse = true
+		default:
+			return false
+		}
+	}
+	return reuse
 }
 
 // launchDescription names what the link asks to open. It never includes the
