@@ -802,6 +802,20 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// let a stale business control in the page consume that event before the
 	// workbench handler can check the profile lock.
 	key, shortcut, pointer, input := config.OnKey, config.OnShortcut, config.OnPointer, config.TextInput
+	// Viva routes tree navigation and type-ahead through key and shortcut handlers.
+	syncHostSelection := func(event gfx.KeyEvent, result gfx.EventResult) {
+		if event.Key == gfx.KeyTab || result.Focus.IsZero() || state.activeSection != sectionHosts || state.modal != modalNone {
+			return
+		}
+		if _, ok := state.hostListHitKey(event.Target); !ok {
+			return
+		}
+		if row, ok := state.hostListRowFromHit(result.Focus); ok && row.Kind == hostTreeHost {
+			host := state.hosts[row.HostIndex]
+			state.selectedHostID = host.ID
+			state.status = state.messages.StatusSelected + host.Label
+		}
+	}
 	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
 		if state.modal == modalAppLock && state.appLockBusy() {
 			return gfx.EventResult{Handled: true}
@@ -817,14 +831,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		result := key(event)
 		if state.appAccessBlocked() {
 			result.Handled = true
-		} else if (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown) && !result.Focus.IsZero() &&
-			state.activeSection == sectionHosts && state.modal == modalNone {
-			// Viva moves tree focus without choosing the row. Keep the host highlight in sync.
-			if row, ok := state.hostListRowFromHit(result.Focus); ok && row.Kind == hostTreeHost {
-				host := state.hosts[row.HostIndex]
-				state.selectedHostID = host.ID
-				state.status = state.messages.StatusSelected + host.Label
-			}
+		} else {
+			syncHostSelection(event, result)
 		}
 		return result
 	}
@@ -832,7 +840,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if state.appAccessBlocked() || state.modal == modalAppLock {
 			return state.Shortcut(event)
 		}
-		return shortcut(event)
+		result := shortcut(event)
+		syncHostSelection(event, result)
+		return result
 	}
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if state.modal == modalAppLock && state.appLockBusy() {

@@ -13,7 +13,9 @@ import (
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 )
 
@@ -163,6 +165,162 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	paint()
 	if c.widths != fitted {
 		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
+
+// Tree navigation selects the focused host without changing the checked hosts.
+func TestHostListTreeSelection(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	first, second := state.hosts[0].ID, state.hosts[1].ID
+	state.Click(hitHostCheckList.At(int(first)))
+	config := state.WindowConfig(app.Config{
+		Width: 1400, Height: 900, Tree: Tree(), Paint: state.Paint,
+		OnKey: state.Key, OnShortcut: state.Shortcut, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+	})
+	view, err := headless.Open(config, nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row := state.hostList.tree.RowID(state.hostListRowIndex(second))
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, row)
+	if !ok {
+		t.Fatal("missing host row")
+	}
+	b := hit.Bounds
+	if err := view.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	last := state.hosts[state.hostTreeRows[len(state.hostTreeRows)-1].HostIndex].ID
+	for _, step := range []struct {
+		key  string
+		want uint32
+	}{
+		{"Left", 0}, {"Right", first}, {"Down", second}, {"Up", first},
+		{"End", last}, {"Home", 0}, {"Down", state.hosts[2].ID}, {"PageDown", last},
+	} {
+		previous := state.selectedHostID
+		if err := view.Keys(step.key); err != nil {
+			t.Fatal(err)
+		}
+		focus := view.Snapshot().Focused
+		entry, ok := state.hostListRowFromHit(focus)
+		if !ok {
+			t.Fatalf("%s: missing tree focus", step.key)
+		}
+		if entry.Kind == hostTreeGroup {
+			if step.want != 0 || !state.hostList.groupFocused || state.selectedHostID != previous {
+				t.Fatalf("%s: group focus lost selection", step.key)
+			}
+			continue
+		}
+		id := state.hosts[entry.HostIndex].ID
+		if id != step.want || state.selectedHostID != id || !state.hostListNode(state.hostListRowIndex(id)).Selected || !state.hostSelected(first) {
+			t.Fatalf("%s: focused %d, selected %d", step.key, id, state.selectedHostID)
+		}
+	}
+	result := config.OnShortcut(gfx.KeyEvent{Target: view.Snapshot().Focused, Text: "p"})
+	if result.Focus != state.hostList.tree.RowID(state.hostListRowIndex(first)) || state.selectedHostID != first {
+		t.Fatalf("type-ahead: focus %v, selected %d", result.Focus, state.selectedHostID)
+	}
+}
+
+// The resizable columns, including status, must end before the first action.
+func TestNarrowHostRowColumnsFitBeforeActions(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Notes = "deployment notes"
+	state.syncVisible()
+	for _, width := range []float32{500, 650, 800, 900, 1400} {
+		canvas, _ := paintAt(state, gfx.Size{Width: width, Height: 900})
+		button, ok := hitByID(canvas, hitHostRowConnect.At(int(state.hosts[0].ID)))
+		if width == 500 {
+			if ok || state.hostList.dataWidth != state.hostList.rowWidth {
+				t.Fatal("a narrow list should give the actions' space back to the columns")
+			}
+			continue
+		}
+		end := state.hostList.viewport.X
+		for _, w := range state.hostList.columns.widths {
+			if w < 0 {
+				t.Fatalf("negative column at width %v: %v", width, state.hostList.columns.widths)
+			}
+			end += w
+		}
+		if !ok || end > button.Bounds.X {
+			t.Fatalf("width %v: columns end at %v, connect button at %v", width, end, button.Bounds)
+		}
+	}
+}
+
+// Click through the window so that a row cannot swallow its own buttons.
+func TestHostListRowActionsTargetOnlyTheirHost(t *testing.T) {
+	for _, action := range []string{"connect", "edit", "copy", "copy-ungrouped", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			if action == "copy-ungrouped" {
+				state.hosts[1].Group = ""
+				state.hostDataChanged()
+				action = "copy"
+			}
+			host := state.hosts[1]
+			before := len(state.hosts)
+			id := int(host.ID)
+			width := 1400
+			if action == "delete" || action == "copy" {
+				width = 800
+				state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
+				state.Click(hitHostCheckList.At(id))
+			}
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Width: width, Height: 800, Tree: Tree(), Paint: state.Paint,
+				OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+			}), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			target := map[string]gfx.ID{"connect": hitHostRowConnect.At(id), "edit": hitHostRowEdit.At(id), "copy": hitHostRowCopy.At(id), "delete": hitHostRowDelete.At(id)}[action]
+			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, target)
+			if !ok || hit.Disabled {
+				t.Fatalf("missing or disabled %s button", action)
+			}
+			if hit.Hint == "" || hit.Hint != hit.Label || hit.Bounds.Width < 29 || hit.Bounds.Width > 48 {
+				t.Fatalf("%s: expected icon with tooltip %q, got %q at width %v", action, hit.Label, hit.Hint, hit.Bounds.Width)
+			}
+			b := hit.Bounds
+			if err := view.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "connect":
+				if len(world.conns) != 1 || state.selectedHostID != host.ID {
+					t.Fatal("connect did not open the target host")
+				}
+			case "edit":
+				if state.hostDialogID != host.ID || state.hostDialogMode != hostDialogEdit {
+					t.Fatal("edit did not open the target host")
+				}
+			case "copy":
+				if hit.Hint != state.messages.QuickCopyHost || state.modal != modalNone || len(state.hosts) != before+1 {
+					t.Fatal("quick copy did not create exactly one host without a dialog")
+				}
+				copied := state.hosts[before]
+				if copied.Group != host.Group || copied.Address != host.Address || copied.Label == host.Label || copied.ID == host.ID {
+					t.Fatal("quick copy did not duplicate the target in its own group")
+				}
+			case "delete":
+				if state.modal != modalDeleteHost || len(state.hostActionIDs) != 1 || state.hostActionIDs[0] != host.ID {
+					t.Fatalf("expected a single-host confirmation, got modal %v, targets %v", state.modal, state.hostActionIDs)
+				}
+			}
+		})
 	}
 }
 
