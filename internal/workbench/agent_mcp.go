@@ -147,7 +147,7 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	}
 	// Only the separately confirmed full-access mode skips approvals. In other
 	// modes nothing can approve a call, so policy requests remain refusals.
-	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true}
+	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
 	server, err := mcp.NewStdio(mcp.Config{
 		Tools:        backend.currentAccess().tools(),
 		Dispatch:     backend.dispatch(agentGate, log),
@@ -257,6 +257,7 @@ type agentBackend struct {
 	auditLog          *store.Store
 	notes             *headlessNotes
 	hosts             *headlessHosts
+	forwards          *headlessForwards
 
 	// access is the level and transfer directories, read from ai.db before
 	// every call and whenever it changes (agent_access.go). accessMu
@@ -305,6 +306,7 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 		transferRootError: rootError,
 		notes:             newHeadlessNotes(options.StatePath),
 		hosts:             newHeadlessHosts(options.StatePath),
+		forwards:          newHeadlessForwards(options.StatePath),
 	}
 	initial := make(map[string]bool, len(catalog.agentHosts))
 	for _, host := range catalog.hosts {
@@ -573,6 +575,7 @@ func (b *agentBackend) Close() {
 	b.transferGroup.Wait()
 	b.notes.Close()
 	b.hosts.Close()
+	b.forwards.Close()
 	for _, job := range jobs {
 		job.cancel()
 	}
@@ -1077,6 +1080,17 @@ func (b *agentBackend) EditHost(ctx context.Context, a tools.HostEditArgs) (stri
 	return b.hosts.Edit(a, b.hostConnected)
 }
 
+// ListForwards and UpdateForward serve the saved port forwards without a window.
+// A change is a compare-and-swap against the records another process may have
+// changed, and Motty applies it when it next reloads its configuration.
+func (b *agentBackend) ListForwards(ctx context.Context, a tools.ForwardListArgs) (string, error) {
+	return b.forwards.List(a)
+}
+
+func (b *agentBackend) UpdateForward(ctx context.Context, a tools.ForwardUpdateArgs) (string, error) {
+	return b.forwards.Update(a)
+}
+
 // hostConnected reports whether this server has an open connection to a catalog
 // host, which makes deleting it unsafe while a call may be using it.
 func (b *agentBackend) hostConnected(catalogID string) bool {
@@ -1119,6 +1133,7 @@ func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(conte
 func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
 	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
 	isHost := name == tools.NameHostQuery || name == tools.NameHostEdit
+	isForward := name == tools.NameForwardList || name == tools.NameForwardUpdate
 	var call struct {
 		Session    string   `json:"session"`
 		Sessions   []string `json:"sessions"`
@@ -1161,7 +1176,7 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 			hostIDs, labels = append(hostIDs, id), append(labels, id)
 		}
 	}
-	if len(ids) == 0 && !isNote && !isHost && name != tools.NameListSessions && name != tools.NameListHosts {
+	if len(ids) == 0 && !isNote && !isHost && !isForward && name != tools.NameListSessions && name != tools.NameListHosts {
 		if host, err := b.resolve(""); err == nil { // the only host there is
 			hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
 		}
@@ -1196,6 +1211,10 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if isHost {
 		hostIDs, labels = nil, []string{"catalog"}
 		summary = hostAuditSummary(name, raw)
+	}
+	if isForward {
+		hostIDs, labels = nil, []string{"forwards"}
+		summary = forwardAuditSummary(name, raw)
 	}
 	_ = log.RecordAudit(store.AuditEntry{
 		HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),
@@ -1237,6 +1256,19 @@ func noteAuditSummary(name string, raw []byte) string {
 		return strings.Join(parts, " ")
 	}
 	return ""
+}
+
+// forwardAuditSummary names which saved forward a call concerned, never its
+// destination address.
+func forwardAuditSummary(name string, raw []byte) string {
+	if name == tools.NameForwardList {
+		return "list"
+	}
+	a, err := tools.DecodeForwardUpdate(raw)
+	if err != nil {
+		return ""
+	}
+	return "update " + strconv.FormatUint(uint64(a.ForwardID), 10)
 }
 
 // hostAuditSummary names what a host catalog call was about, never an address or

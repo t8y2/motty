@@ -396,6 +396,16 @@ normal SSH authentication still applies. The saved profile updates immediately;
 terminals already connected keep their SSH connection. Use the `session_id` returned
 by `terminal_open` once `list_sessions` shows it is ready.
 
+Port forwards are available through `forward_list` and `forward_update` on both
+servers. `forward_list` returns each saved forward's id, mode, SSH host, listener
+and destination; desktop HTTP lists only forwards whose SSH host is open to
+agents and includes runtime status, while `mcp-serve` lists every saved forward.
+`forward_update` changes the destination host and/or port of a saved local or
+remote forward. On desktop HTTP it follows the same access level as the host
+tools and stops a running forward as editing it in Motty does; `mcp-serve`
+offers both tools only with full access and saves the change for a running Motty
+to apply on reload.
+
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,

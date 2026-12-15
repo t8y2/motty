@@ -25,8 +25,8 @@ const (
 	Write
 	// NoteWrite changes the local note library, not a remote file.
 	NoteWrite
-	// HostWrite changes the saved host catalog (hosts and groups), not a remote
-	// file. Only the window-free server offers it, and only under full access.
+	// HostWrite changes saved application configuration such as the host catalog
+	// or a port forward, not a remote file.
 	HostWrite
 	// Input works a remote desktop with the pointer and the keyboard.
 	Input
@@ -343,6 +343,8 @@ type HeadlessOptions struct {
 	NoteWrites bool
 	// Hosts offers host_query and host_edit. It requires full access.
 	Hosts bool
+	// Forwards offers forward_list and forward_update. It requires full access.
+	Forwards bool
 }
 
 // Headless returns the catalog of a server that has no terminal windows to act
@@ -404,6 +406,9 @@ func Headless(options HeadlessOptions) []Spec {
 	if options.Hosts {
 		out = append(out, hostSpecs...)
 	}
+	if options.Forwards {
+		out = append(out, forwardSpecs...)
+	}
 	if options.Notes {
 		out = append(out, ExternalNotes(options.NoteWrites)...)
 	}
@@ -450,6 +455,11 @@ func Lookup(name string) (Spec, bool) {
 		}
 	}
 	for _, spec := range hostSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	for _, spec := range forwardSpecs {
 		if spec.Name == name {
 			return spec, true
 		}

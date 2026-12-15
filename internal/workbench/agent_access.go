@@ -44,6 +44,7 @@ func (access *agentAccess) offers() tools.HeadlessOptions {
 		Notes:      true,
 		NoteWrites: access.writes(),
 		Hosts:      access.writes(),
+		Forwards:   access.writes(),
 	}
 }
 
@@ -71,6 +72,7 @@ const agentInstructions = "Tools to work on the saved hosts the user opened to y
 	"terminal_start, when offered, runs a command in the background and returns a job id at once; read it with terminal_poll and end it with terminal_stop, so a long command does not hold up the conversation. " +
 	"note_query searches the user's local note library; note_edit changes it and is offered only with full access. " +
 	"host_query reads the saved host catalog and host_edit creates, changes or removes hosts and groups; both are offered only with full access, never return a secret, and a host created through them is not opened to agents by default. " +
+	"forward_list reads the saved port forwards and forward_update changes a destination host or port of a local or remote forward; both are offered only with full access and save through the configuration store for Motty to apply. " +
 	"File transfer tools (sftp_upload, sftp_download, transfer_cancel) are offered only under full access with a local directory allowed under Settings > MCP > Without Motty open (stdio), or with the server started with --transfer-root <local directory>."
 
 // callAccessKey carries the access a call was let through under.
