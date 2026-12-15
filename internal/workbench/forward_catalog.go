@@ -28,6 +28,7 @@ type forwardView struct {
 	Resume          bool   `json:"resume"`
 	ViaShell        bool   `json:"via_shell,omitempty"`
 	Status          string `json:"status,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
 func forwardViewMode(mode portforward.Mode) string {
@@ -71,6 +72,9 @@ func forwardViewOf(forward forwardRecord, includeStatus bool) forwardView {
 	}
 	if includeStatus {
 		view.Status = forwardStatusName(forward.status)
+		if forward.lastError != "" && (forward.status == forwardStoppedError || forward.status == forwardRunningError) {
+			view.Error = forward.lastError
+		}
 	}
 	return view
 }
@@ -175,4 +179,35 @@ func applyForwardDestination(forward *forwardRecord, a tools.ForwardUpdateArgs) 
 	}
 	forward.DestinationHost, forward.DestinationPort = host, port
 	return true, nil
+}
+
+// forwardRecordFromCreate builds a new runtime record from validated tool
+// arguments and the authorized host it travels through.
+func forwardRecordFromCreate(a tools.ForwardCreateArgs, host Host, id uint32) forwardRecord {
+	forward := forwardRecord{
+		ID: id, Label: a.Label, Mode: a.Mode,
+		HostLabel: host.Label, HostAddress: host.Address, HostUser: host.User, HostPort: host.Port,
+		BindAddress: bindAddressForSave(a.BindAddress), LocalPort: a.LocalPort,
+		AutoStart: a.AutoStart, Resume: a.Resume,
+	}
+	if a.Mode == portforward.ModeLocal || a.Mode == portforward.ModeRemote {
+		forward.DestinationHost, forward.DestinationPort = a.DestinationHost, a.DestinationPort
+	}
+	return forward
+}
+
+// validateNewForward refuses a name already used and a record that would share
+// its configuration identity with an existing forward, since the saved store
+// keys a forward by its mode, host, listener port and destination.
+func validateNewForward(existing []forwardRecord, forward forwardRecord) error {
+	key := savedForwardRecordID(savedForwardOf(forward))
+	for _, other := range existing {
+		if strings.EqualFold(other.Label, forward.Label) {
+			return errors.New("a forward already uses that label")
+		}
+		if savedForwardRecordID(savedForwardOf(other)) == key {
+			return errors.New("a forward with the same mode, host, local port and destination already exists")
+		}
+	}
+	return nil
 }

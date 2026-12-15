@@ -247,6 +247,8 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
 	catalog = append(catalog, desktopHostTools()...)
 	catalog = append(catalog, tools.ForwardSpecs()...)
+	catalog = append(catalog, desktopForwardRuntimeTools()...)
+	catalog = append(catalog, desktopLocalProxyTools()...)
 	catalog = append(catalog, desktopSessionTools()...)
 	hub.mu.Lock()
 	enabled := hub.fileScope != nil
@@ -529,9 +531,13 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 		defer cancel()
 		return hub.runDesktopHostTool(ctx, name, raw)
 	}
-	if name == tools.NameForwardList || name == tools.NameForwardUpdate {
+	if isDesktopForwardTool(name) {
 		defer cancel()
 		return hub.runDesktopForwardTool(ctx, name, raw)
+	}
+	if isDesktopLocalProxyTool(name) {
+		defer cancel()
+		return hub.runDesktopLocalProxyTool(ctx, name, raw)
 	}
 	if name == mcpSessionReconnect || name == mcpSessionClose {
 		defer cancel()

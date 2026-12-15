@@ -1091,6 +1091,23 @@ func (b *agentBackend) UpdateForward(ctx context.Context, a tools.ForwardUpdateA
 	return b.forwards.Update(a)
 }
 
+// CreateForward adds a saved forward through the configuration store. The host
+// must be an authorized plain SSH host: a forward saved for another host is not
+// something this server may create.
+func (b *agentBackend) CreateForward(ctx context.Context, a tools.ForwardCreateArgs) (string, error) {
+	for _, host := range b.currentHosts() {
+		if host.CatalogID == a.HostID && !host.bootTerminal() {
+			return b.forwards.Create(a, host)
+		}
+	}
+	return hostFailureJSON("not_found", "no authorized plain SSH host has host_id %s; call list_hosts", a.HostID), nil
+}
+
+// RemoveForward deletes a saved forward through the configuration store.
+func (b *agentBackend) RemoveForward(ctx context.Context, a tools.ForwardRemoveArgs) (string, error) {
+	return b.forwards.Remove(a)
+}
+
 // hostConnected reports whether this server has an open connection to a catalog
 // host, which makes deleting it unsafe while a call may be using it.
 func (b *agentBackend) hostConnected(catalogID string) bool {
@@ -1133,7 +1150,7 @@ func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(conte
 func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
 	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
 	isHost := name == tools.NameHostQuery || name == tools.NameHostEdit
-	isForward := name == tools.NameForwardList || name == tools.NameForwardUpdate
+	isForward := name == tools.NameForwardList || name == tools.NameForwardUpdate || name == tools.NameForwardCreate || name == tools.NameForwardRemove
 	var call struct {
 		Session    string   `json:"session"`
 		Sessions   []string `json:"sessions"`
@@ -1261,8 +1278,21 @@ func noteAuditSummary(name string, raw []byte) string {
 // forwardAuditSummary names which saved forward a call concerned, never its
 // destination address.
 func forwardAuditSummary(name string, raw []byte) string {
-	if name == tools.NameForwardList {
+	switch name {
+	case tools.NameForwardList:
 		return "list"
+	case tools.NameForwardCreate:
+		a, err := tools.DecodeForwardCreate(raw)
+		if err != nil {
+			return ""
+		}
+		return "create " + a.Label
+	case tools.NameForwardRemove:
+		a, err := tools.DecodeForwardRemove(raw)
+		if err != nil {
+			return ""
+		}
+		return "remove " + strconv.FormatUint(uint64(a.ForwardID), 10)
 	}
 	a, err := tools.DecodeForwardUpdate(raw)
 	if err != nil {

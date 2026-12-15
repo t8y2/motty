@@ -59,6 +59,9 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | `sftp_write`、`sftp_remove` | 修改远程文件。 |
 | `sftp_upload`、`sftp_download`、`transfer_status` | 按原始字节传输单个文件，不占用终端。需为桌面 HTTP 配置本机目录，访问级别为“询问”或“全部允许”。 |
 | `rzsz_upload`、`rzsz_download` | 在当前终端里用 `rz` / `sz`（ZMODEM）上传或下载一个文件。仅桌面 HTTP MCP。 |
+| `forward_list`、`forward_update`、`forward_create`、`forward_remove` | 列出、修改目标、新建或删除已保存的端口转发。桌面 HTTP MCP 按访问级别立即生效；独立服务仅在“全部允许”下提供，保存后由 Motty 重载应用。 |
+| `forward_start`、`forward_stop` | 启停已保存的端口转发并返回运行状态。仅桌面 HTTP MCP。 |
+| `local_proxy_status`、`local_proxy_start`、`local_proxy_stop`、`local_proxy_test` | 查看、启动、停止或测试已授权且已连接的桌面 SSH 会话的本地代理隧道；启动返回远端端口、配置命令和恢复命令。仅桌面 HTTP MCP。 |
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
 
@@ -200,7 +203,7 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 
 | | |
 | --- | --- |
-| 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove` 和 `note_edit`。没有可读的终端屏幕。 |
+| 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove`、`note_edit`，以及端口转发工具 `forward_list`、`forward_update`、`forward_create`、`forward_remove`。没有可读的终端屏幕。 |
 | 命令 | 通过 SSH exec 通道运行：没有终端，两次调用之间不保留任何状态。 |
 | 只读 | 默认。选 **可运行命令** 后，代理可以运行评为低风险的命令。需要你批准的操作会被拒绝，因为没有人可以询问。 |
 | 全部允许 | 先完成风险确认，才会保存并选中。在已授权主机上直接执行任意风险命令、写入或删除文件，不再请求审批。权限与 HTTP 分别设置。 |

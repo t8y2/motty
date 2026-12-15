@@ -9,6 +9,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/configstore"
+	"motty/internal/portforward"
 )
 
 func loadSavedForwards(t *testing.T, path string) (savedState, []configstore.Entry) {
@@ -158,15 +159,115 @@ func TestHeadlessCatalogOffersForwardsOnlyWithFullAccess(t *testing.T) {
 	}
 	for _, mode := range []gate.Mode{gate.ModeObserve, gate.ModeAsk} {
 		specs := (&agentAccess{mode: mode}).tools()
-		if has(specs, tools.NameForwardList) || has(specs, tools.NameForwardUpdate) {
+		if has(specs, tools.NameForwardList) || has(specs, tools.NameForwardUpdate) || has(specs, tools.NameForwardCreate) || has(specs, tools.NameForwardRemove) {
 			t.Fatalf("mode %v offered port forward tools", mode)
 		}
 	}
 	full := (&agentAccess{mode: gate.ModeAllowAll}).tools()
-	if !has(full, tools.NameForwardList) || !has(full, tools.NameForwardUpdate) {
-		t.Fatal("full access did not offer the port forward tools")
+	for _, name := range []string{tools.NameForwardList, tools.NameForwardUpdate, tools.NameForwardCreate, tools.NameForwardRemove} {
+		if !has(full, name) {
+			t.Fatalf("full access did not offer %s", name)
+		}
 	}
-	if !strings.Contains(agentInstructions, "forward_update") {
-		t.Fatal("the agent instructions do not mention forward_update")
+	for _, name := range []string{"forward_update", "forward_create", "forward_remove"} {
+		if !strings.Contains(agentInstructions, name) {
+			t.Fatalf("the agent instructions do not mention %s", name)
+		}
 	}
+}
+
+func TestHeadlessForwardsCreateAndRemove(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	database := savedForward{ID: 1, Label: "Database", HostLabel: "Production", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 15432, DestinationHost: "10.0.0.5", DestinationPort: 5432}
+	if err := saveState(path, savedState{Forwards: []savedForward{database}}); err != nil {
+		t.Fatal(err)
+	}
+	forwards := newHeadlessForwards(path)
+	t.Cleanup(forwards.Close)
+	host := Host{Label: "Staging", Address: "staging.example.com", User: "deploy", Port: 22}
+	create := func(a tools.ForwardCreateArgs) forwardUpdateReply {
+		t.Helper()
+		out, err := forwards.Create(a, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply forwardUpdateReply
+		if err := json.Unmarshal([]byte(out), &reply); err != nil {
+			t.Fatalf("create reply %q: %v", out, err)
+		}
+		return reply
+	}
+	reply := create(tools.ForwardCreateArgs{Label: "Proxy", Mode: portforward.ModeSOCKS5, LocalPort: 1080, BindAddress: "0.0.0.0", AutoStart: true})
+	if reply.Status != "saved" || reply.Forward.ID != 2 || reply.Forward.Label != "Proxy" || reply.Forward.Mode != "socks5" ||
+		reply.Forward.HostAddress != "staging.example.com" || reply.Forward.BindAddress != "0.0.0.0" || reply.Forward.LocalPort != 1080 || !reply.Forward.AutoStart {
+		t.Fatalf("created forward = %+v", reply)
+	}
+	reloaded, entries := loadSavedForwards(t, path)
+	if forwardCount(entries) != 2 {
+		t.Fatalf("forward records after create = %d, want 2", forwardCount(entries))
+	}
+	var stored savedForward
+	for _, entry := range reloaded.Forwards {
+		if entry.Label == "Proxy" {
+			stored = entry
+		}
+	}
+	if stored.ID != 2 || stored.HostPort != 22 || reloaded.ForwardBindAddresses[savedForwardBindKey(stored)] != "0.0.0.0" {
+		t.Fatalf("stored forward = %+v, bind addresses = %v", stored, reloaded.ForwardBindAddresses)
+	}
+
+	// A repeated name and a record with the same configuration identity are refused.
+	if out, err := forwards.Create(tools.ForwardCreateArgs{Label: "database", Mode: portforward.ModeLocal, LocalPort: 8080, DestinationHost: "10.0.0.1", DestinationPort: 80}, host); err != nil {
+		t.Fatal(err)
+	} else if reply := parseForwardReply(t, out); reply.Status != "validation_error" || reply.Message == "" {
+		t.Fatalf("duplicate label reply = %+v", reply)
+	}
+	if out, err := forwards.Create(tools.ForwardCreateArgs{Label: "Database copy", Mode: portforward.ModeLocal, LocalPort: 5432, DestinationHost: "10.0.0.5", DestinationPort: 5432}, Host{Label: "Production", Address: "prod.example.com", User: "deploy", Port: 22}); err != nil {
+		t.Fatal(err)
+	} else if reply := parseForwardReply(t, out); reply.Status != "saved" {
+		t.Fatalf("distinct forward reply = %+v", reply)
+	}
+	// The same host and destination with a repeated name is refused before saving.
+	if out, err := forwards.Create(tools.ForwardCreateArgs{Label: "Proxy 2", Mode: portforward.ModeSOCKS5, LocalPort: 1080}, host); err != nil {
+		t.Fatal(err)
+	} else if reply := parseForwardReply(t, out); reply.Status != "validation_error" {
+		t.Fatalf("duplicate identity reply = %+v", reply)
+	}
+
+	removed, err := forwards.Remove(tools.ForwardRemoveArgs{ForwardID: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removedReply := parseForwardReply(t, removed)
+	if removedReply.Status != "saved" || removedReply.Forward.ID != 2 || removedReply.Forward.Label != "Proxy" {
+		t.Fatalf("removed forward = %+v", removedReply)
+	}
+	reloaded, entries = loadSavedForwards(t, path)
+	if forwardCount(entries) != 2 {
+		t.Fatalf("forward records after remove = %d, want 2", forwardCount(entries))
+	}
+	if len(reloaded.ForwardBindAddresses) != 0 {
+		t.Fatalf("bind addresses after remove = %v", reloaded.ForwardBindAddresses)
+	}
+	for _, entry := range reloaded.Forwards {
+		if entry.Label == "Proxy" {
+			t.Fatal("removed forward is still saved")
+		}
+	}
+	out, err := forwards.Remove(tools.ForwardRemoveArgs{ForwardID: 99})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := parseForwardReply(t, out); reply.Status != "not_found" {
+		t.Fatalf("unknown remove reply = %+v", reply)
+	}
+}
+
+func parseForwardReply(t *testing.T, raw string) forwardUpdateReply {
+	t.Helper()
+	var reply forwardUpdateReply
+	if err := json.Unmarshal([]byte(raw), &reply); err != nil {
+		t.Fatalf("forward reply %q: %v", raw, err)
+	}
+	return reply
 }

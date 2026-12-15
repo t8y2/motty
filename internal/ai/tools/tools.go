@@ -343,7 +343,8 @@ type HeadlessOptions struct {
 	NoteWrites bool
 	// Hosts offers host_query and host_edit. It requires full access.
 	Hosts bool
-	// Forwards offers forward_list and forward_update. It requires full access.
+	// Forwards offers forward_list, forward_update, forward_create and
+	// forward_remove. It requires full access.
 	Forwards bool
 }
 
