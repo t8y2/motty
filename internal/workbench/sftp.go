@@ -572,6 +572,9 @@ func (state *State) filesPanelShown() bool {
 func (state *State) showFilesPanel(session *Session) {
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
+	if !context.Open && session != nil && session.files != nil && session.files.localOnly {
+		_ = state.refreshLocalDirectory(session.files)
+	}
 	context.Kind = layoutcore.ContextSFTP
 	context.Open = true
 	if state.sftpPanelWidth > 0 && (context.Width <= 0 || context.Width == layoutcore.DefaultContextWidth) {
@@ -585,8 +588,12 @@ func (state *State) showFilesPanel(session *Session) {
 
 // hideFilesPanel closes the file panel and lets an idle connection go.
 func (state *State) hideFilesPanel(session *Session) {
-	workspace := state.deck.ActiveWorkspace()
 	state.releaseIdleSFTP(session)
+	state.collapseFilesPanel()
+}
+
+func (state *State) collapseFilesPanel() {
+	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
 	context.Open = false
 	_ = state.deck.SetContext(workspace, context)
@@ -4101,13 +4108,52 @@ func (state *State) sftpPathPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	return result, true
 }
 
+// A middle click types just the pointed row's path, keeping the selection.
+func (state *State) insertSFTPRowPath(session *Session, folder *sftpFolder, row *sftpRow) bool {
+	view := session.files
+	if !state.filesPanelShown() || state.transfers.open || view.bookmark.open || view.rename != nil ||
+		!view.panelRowsReady(folder) || !sftpPathDropAllowed(view.local, session) || session.term.ended {
+		return false
+	}
+	dir := folder.path
+	if folder.searching() {
+		dir = joinSFTPPath(view.local, folder.search.root, row.where)
+	}
+	displayDir := folder.displayFilename(dir)
+	entry := row.entry
+	entry.Name = folder.displayFilename(entry.Name)
+	if !safePathName(entry.Name) || !utf8.ValidString(displayDir) || pathHasControl(displayDir) {
+		return false
+	}
+	if !view.local && (folder.filenameEncoding != "" || session.term.encoding != "" || session.term.injection.holding()) {
+		// A host may mix encodings, and the terminal encoding can change
+		// while input is queued. Keep the bytes the server listed.
+		raw := path.Join(dir, row.entry.Name)
+		text := path.Join(displayDir, entry.Name)
+		word := shellEscapePath(text)
+		if raw == text {
+			raw = word
+		} else if word != text || strings.ContainsAny(raw, "\\|`[]{}^~") {
+			// Quote the whole word without interpreting legacy bytes as runes.
+			raw, word = shellQuote(raw), shellQuote(text)
+		}
+		if !session.term.sendEncodedText([]byte(raw+" "), []byte(word+" ")) {
+			return false
+		}
+		state.focusTerminalAfterPathDrop(session)
+		return true
+	}
+	return state.insertSFTPPaths(session, view.local, displayDir, []sftpclient.Entry{entry})
+}
+
 // sftpRowPointer opens the row that was double-clicked: a folder is entered, a
 // file is opened for editing. The first click of the pair has already selected
 // the row, so what opens is what was pointed at. The press after a double click
 // is a new single click, so a triple click enters the folder and then selects the
 // row that is now under the pointer.
 func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if event.Kind != gfx.PointerDown || event.Button == gfx.PointerButtonSecondary || event.ClickCount < 1 {
+	middle := event.Button == gfx.PointerButtonMiddle
+	if event.Kind != gfx.PointerDown || event.Button == gfx.PointerButtonSecondary || !middle && event.ClickCount < 1 {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -4139,8 +4185,19 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		}
 		index = folder.first + item(event.Target)
 	}
-	if view.dialog != sftpDialogNone || index >= len(folder.shownRows()) || view.busy && !view.local {
+	rows := folder.shownRows()
+	if view.dialog != sftpDialogNone || index >= len(rows) || view.busy && !view.local {
 		return gfx.EventResult{Handled: true}, true
+	}
+	if middle {
+		sent := state.insertSFTPRowPath(session, folder, &rows[index])
+		// Release the drawer's focus trap without abandoning work in the panel.
+		if sent && state.contextDrawerOpen {
+			state.sftpDrawerMiddleClick = true
+			state.suspendIdleSFTP(session)
+			state.collapseFilesPanel()
+		}
+		return gfx.EventResult{Handled: true, Repaint: sent}, true
 	}
 	var preSelect []int
 	if event.Button == gfx.PointerButtonPrimary && !event.DoubleClick() && !folder.searching() &&

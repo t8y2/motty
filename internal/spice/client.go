@@ -189,8 +189,6 @@ func (c *Client) open(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	c.sessionID = init.sessionID
-	c.mouseSupported = init.supportedMouseModes
-	c.mouseMode = init.currentMouseMode
 	c.mu.Unlock()
 
 	// Attach channels makes the server send its channel list.
