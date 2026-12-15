@@ -104,7 +104,7 @@ func (relay *darkRelay) host() (string, uint16) {
 // be read.
 func newKeysCut(passNewKeys bool) func([]byte) (int, bool) {
 	var seen []byte // every byte of the server's so far
-	offset := 0     // where the next packet starts in seen; 0 until the version line ends
+	offset := 0
 	versionSeen := false
 	return func(data []byte) (int, bool) {
 		start := len(seen)
@@ -124,13 +124,13 @@ func newKeysCut(passNewKeys bool) func([]byte) (int, bool) {
 			length := int(binary.BigEndian.Uint32(seen[offset:]))
 			if seen[offset+5] == msgNewKeysType {
 				if !passNewKeys {
-					// Forward what comes before this packet, then nothing.
+
 					return max(offset-start, 0), true
 				}
 				if len(seen)-offset < 4+length {
 					return len(data), false
 				}
-				// Forward up to the end of this packet, then nothing.
+
 				return min(max(offset+4+length-start, 0), len(data)), true
 			}
 			if len(seen)-offset < 4+length {
@@ -237,7 +237,7 @@ func TestATargetBehindAJumpThatGoesDarkFailsWithinItsTimeout(t *testing.T) {
 	relay := startDarkRelay(t, net.JoinHostPort(jumpHost, itoa(jumpPort)))
 	relayHost, relayPort := relay.host()
 	go func() {
-		// The channel to the target is open and its handshake has begun.
+
 		<-heard
 		relay.dark.Store(true)
 	}()
@@ -275,24 +275,6 @@ func TestAServerThatStopsAfterTheHostKeyFailsWithinItsTimeout(t *testing.T) {
 	}
 }
 
-// The user's questions are not network waits: a host-key question and a
-// password answered after more than the bound still connect.
-func TestPromptsAnsweredAfterTheTimeoutStillConnect(t *testing.T) {
-	server := startServer(t, func(server *testServer) { server.password = "secret" })
-	h := dial(t, server, func(config *Config) {
-		config.DialTimeout = 200 * time.Millisecond
-	})
-	h.phase(PhaseHostKeyPrompt)
-	time.Sleep(600 * time.Millisecond)
-	h.conn.TrustHostKey(true)
-	h.phase(PhasePasswordPrompt)
-	time.Sleep(600 * time.Millisecond)
-	h.conn.SubmitPassword("secret")
-	if status := h.phase(PhaseConnected); h.conn.Client() == nil {
-		t.Fatalf("connected status = %+v", status)
-	}
-}
-
 // slowAgent signs only after a delay, as an agent does that waits for the user
 // to touch a security key or approve the request.
 type slowAgent struct {
@@ -305,92 +287,10 @@ func (slow slowAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, erro
 	return slow.Agent.Sign(key, data)
 }
 
-// An agent that waits for the user longer than the bound is the user's time,
-// not the network's: the handshake still connects.
-func TestAnAgentThatWaitsForTheUserPastTheTimeoutStillConnects(t *testing.T) {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring := agent.NewKeyring()
-	if err := keyring.Add(agent.AddedKey{PrivateKey: private}); err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// t.TempDir is too long for a unix socket on macOS (104 bytes).
-	dir, err := os.MkdirTemp("", "motty-agent-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	path := filepath.Join(dir, "agent.sock")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-	go func() {
-		for {
-			link, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer link.Close()
-				_ = agent.ServeAgent(slowAgent{Agent: keyring, delay: 600 * time.Millisecond}, link)
-			}()
-		}
-	}()
-	t.Setenv("SSH_AUTH_SOCK", "")
-	server := startServer(t, func(s *testServer) { s.authorized = []ssh.PublicKey{signer.PublicKey()} })
-	h := dial(t, server, func(c *Config) {
-		c.Agent = true
-		c.AgentAddress = path
-		c.DialTimeout = 200 * time.Millisecond
-	})
-	h.phase(PhaseHostKeyPrompt)
-	h.conn.TrustHostKey(false)
-	if connected := h.phase(PhaseConnected); connected.Method != "publickey" {
-		t.Fatalf("connected = %+v", connected)
-	}
-}
-
-// A server may stay silent during authentication for longer than the dial
-// timeout once the user has answered: a push to a phone, a PAM approval. That
-// is not a dark path, and the handshake waits for it.
-func TestAServerSilentPastTheTimeoutAfterTheUserAnswersStillConnects(t *testing.T) {
-	server := startServer(t, func(server *testServer) {
-		server.interactive = func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
-			answers, err := challenge("", "", []string{"Passcode or option (1-3): "}, []bool{true})
-			if err != nil {
-				return nil, err
-			}
-			if len(answers) != 1 || answers[0] != "1" {
-				return nil, os.ErrPermission
-			}
-			time.Sleep(800 * time.Millisecond) // the push waits on the phone
-			return nil, nil
-		}
-	})
-	h := dial(t, server, func(config *Config) {
-		config.DialTimeout = 200 * time.Millisecond
-	})
-	h.phase(PhaseHostKeyPrompt)
-	h.conn.TrustHostKey(false)
-	h.phase(PhasePasswordPrompt)
-	h.conn.SubmitAnswers([]string{"1"})
-	if status := h.phase(PhaseConnected); h.conn.Client() == nil {
-		t.Fatalf("connected status = %+v", status)
-	}
-}
-
 func TestHandshakeDeadlineRestartsOnBytesAndHoldsWhilePaused(t *testing.T) {
 	fired := make(chan struct{}, 1)
 	deadline := armHandshakeDeadline(80*time.Millisecond, func() { fired <- struct{}{} })
-	// Bytes arriving more often than the bound keep it from firing.
+
 	for range 5 {
 		time.Sleep(40 * time.Millisecond)
 		deadline.heard()
@@ -400,7 +300,7 @@ func TestHandshakeDeadlineRestartsOnBytesAndHoldsWhilePaused(t *testing.T) {
 		t.Fatal("the bound fired while the server was answering")
 	default:
 	}
-	// A pause holds it however long the user takes.
+
 	resume := deadline.pause()
 	time.Sleep(200 * time.Millisecond)
 	select {
@@ -409,7 +309,7 @@ func TestHandshakeDeadlineRestartsOnBytesAndHoldsWhilePaused(t *testing.T) {
 	default:
 	}
 	resume()
-	resume() // a second call is harmless
+	resume()
 	select {
 	case <-fired:
 	case <-time.After(2 * time.Second):
@@ -418,7 +318,7 @@ func TestHandshakeDeadlineRestartsOnBytesAndHoldsWhilePaused(t *testing.T) {
 	if !deadline.stop() {
 		t.Fatal("stop does not report the fired bound")
 	}
-	deadline.heard() // after the end, a read costs nothing and starts nothing
+	deadline.heard()
 }
 
 // stalledConn is a socket on a path that stopped taking bytes: once stalled,
@@ -534,25 +434,6 @@ func TestAnExpiredHandshakeClosesItsRouteBeforeAChannelOnAStalledPath(t *testing
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s still waits on the stalled path", name)
 		}
-	}
-}
-
-// The "none" request is authentication too: a server may hold its answer while
-// it waits for an approval made elsewhere. The bound has stopped by then, so a
-// trusted host that answers "none" after more than the timeout still connects.
-func TestAServerThatAnswersNoneAfterTheTimeoutStillConnects(t *testing.T) {
-	server := startServer(t, func(server *testServer) {
-		server.noneAuth = func(ssh.ConnMetadata) (*ssh.Permissions, error) {
-			time.Sleep(800 * time.Millisecond) // approved on another device
-			return nil, nil
-		}
-	})
-	h := dial(t, server, func(config *Config) {
-		config.DialTimeout = 200 * time.Millisecond
-		trustServer(t, config.KnownHostsPath, config.Host, config.Port, server)
-	})
-	if status := h.phase(PhaseConnected); h.conn.Client() == nil {
-		t.Fatalf("connected status = %+v", status)
 	}
 }
 

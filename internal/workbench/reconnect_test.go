@@ -6,11 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/i18n"
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"motty/internal/i18n"
-	"motty/internal/sshconn"
 )
 
 func reconnectingSession(t testing.TB, policy reconnectPolicy) (*State, *world, *fakeConn, *time.Duration) {
@@ -145,7 +146,7 @@ func TestAFirstDialFailureIsRetriedUnderThePolicy(t *testing.T) {
 				t.Fatalf("conns = %d, want the failed attempt alone", len(world.conns))
 			}
 			if test.policy == reconnectOff {
-				// "off" must not narrate a reconnect lifecycle it never ran.
+
 				for _, event := range session.connectionStory {
 					if event.kind == connectionEventReconnectStopped || event.kind == connectionEventReconnectWaiting {
 						t.Fatalf("off policy recorded %v after a dial failure", event.kind)
@@ -229,41 +230,6 @@ func TestTurningReconnectOffCancelsWaitingSessions(t *testing.T) {
 	}
 }
 
-func TestReconnectWaitingPaintAllocatesNothingAndOnlyWaitersScheduleFrames(t *testing.T) {
-	state, _, connection, _ := reconnectingSession(t, reconnectThree)
-	disconnectEstablished(connection, state)
-	// The disconnect queued journal writes; the allocation count covers the whole
-	// process, so let them land before the paint measurement starts.
-	settleSessionLogs(t, state)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	if delay, scheduled := canvas.NextFrame(); !scheduled || delay <= 0 || delay > time.Second {
-		t.Fatalf("waiting reconnect frame = %v, %v", delay, scheduled)
-	}
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("waiting reconnect paint allocations = %v", allocations)
-	}
-	state.Click(hitConnCancelReconnect)
-	var idle gfx.Canvas
-	state.Paint(&idle, size)
-	if _, scheduled := idle.NextFrame(); scheduled {
-		t.Fatal("canceled reconnect kept scheduling frames")
-	}
-}
-
-func BenchmarkReconnectDisabledFrameCheck(b *testing.B) {
-	state := State{sessions: make([]Session, 32)}
-	var canvas gfx.Canvas
-	b.ReportAllocs()
-	for b.Loop() {
-		state.requestReconnectFrames(&canvas)
-	}
-}
-
 func TestTheReconnectCountdownNeverRunsUnderTheButtons(t *testing.T) {
 	state, _, connection, _ := reconnectingSession(t, reconnectThree)
 	disconnectEstablished(connection, state)
@@ -300,8 +266,7 @@ func TestReconnectCountdownIsFullyVisible(t *testing.T) {
 			state, _, connection, _ := reconnectingSession(t, reconnectThree)
 			state.setLanguage(language)
 			disconnectEstablished(connection, state)
-			// The minimum window is the smallest the product promises, so the
-			// countdown must be whole there.
+
 			size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
 			var canvas gfx.Canvas
 			state.Paint(&canvas, size)

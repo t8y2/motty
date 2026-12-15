@@ -468,7 +468,7 @@ func dial(t *testing.T, server *testServer, mutate func(*Config)) *harness {
 	config := Config{
 		Host: host, Port: port, User: "tester",
 		KnownHostsPath: filepath.Join(t.TempDir(), "motty", "known_hosts"),
-		IdentityFiles:  []string{}, // never read the developer's real keys
+		IdentityFiles:  []string{},
 		Notify: func() {
 			select {
 			case h.changes <- struct{}{}:

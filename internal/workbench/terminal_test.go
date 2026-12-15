@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/keymap"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 // liveSession opens the selected host and takes its connection to the point

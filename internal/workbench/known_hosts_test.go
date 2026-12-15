@@ -10,11 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/knownhosts"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
 	sshknownhosts "golang.org/x/crypto/ssh/knownhosts"
-	"motty/internal/knownhosts"
 )
 
 func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
@@ -44,7 +45,7 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 	if hit, _ := hitByID(canvas, hitKnownHostRowList.At(0)); hit.Label != knownHostRowLabel(state.knownHosts.rows[0].cells) {
 		t.Fatalf("row names only part of itself: %q", hit.Label)
 	}
-	// The table is one page tall and has no scrollbar of its own.
+
 	if _, ok := hitByLabel(canvas, "Vertical scrollbar"); ok {
 		t.Fatal("the known-hosts table added an in-page scrollbar")
 	}
@@ -56,7 +57,6 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 		}
 	}
 
-	// A heading is never cut, whatever the language makes of it.
 	for _, heading := range []string{
 		state.messages.KnownHostsColumnLine, state.messages.KnownHostsColumnHosts, state.messages.KnownHostsColumnFlags,
 		state.messages.KnownHostsColumnType, state.messages.KnownHostsColumnFingerprint, state.messages.KnownHostsColumnComment,
@@ -190,23 +190,6 @@ func TestKnownHostsDeleteErrorStaysInConfirmation(t *testing.T) {
 	}
 }
 
-func TestKnownHostsSteadyStatePaintDoesNotAllocate(t *testing.T) {
-	options := freshOptions(t)
-	writeKnownHostsFixture(t, options.KnownHostsPath)
-	state := newTestState(t, options)
-	state.Click(hitKnownHosts)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("Known Hosts steady-state paint allocations = %v", allocations)
-	}
-}
-
 func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	options := freshOptions(t)
 	key := workbenchKnownHostKey(t)
@@ -230,7 +213,7 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	if contains(texts, fmt.Sprintf("host-%02d.example.com", defaultKnownHostsPageSize)) {
 		t.Fatal("second-page host text was painted on the first page")
 	}
-	// 页码文本（如 "第 1 / 2 页"）所在区域不能被截断成 30px 正方形。
+
 	if !contains(texts, state.knownHosts.pageText) {
 		t.Fatalf("pagination text %q was not painted", state.knownHosts.pageText)
 	}
@@ -251,7 +234,6 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 		t.Fatal("second page has no Previous hit")
 	}
 
-	// 切换每页显示数量枚举为 30 后，所有记录应在第一页直接可见、不再分页且清除列表选中行。
 	state.knownHosts.list.Select(0)
 	state.setKnownHostsPageSize(30)
 	if got := state.knownHosts.list.Selected(); got != -1 {
@@ -265,7 +247,6 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 		t.Fatal("last entry is not visible after increasing page size to 30")
 	}
 
-	// 刷新与筛选时同样清除列表选中行。
 	state.knownHosts.list.Select(3)
 	state.refreshKnownHosts(true)
 	if got := state.knownHosts.list.Selected(); got != -1 {

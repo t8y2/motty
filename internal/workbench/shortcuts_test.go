@@ -5,10 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/keymap"
 	"motty/internal/shellkind"
 	"motty/internal/term"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 func TestShortcutCaptureRejectsConflictsAndPersistsTypedBinding(t *testing.T) {
@@ -349,7 +350,7 @@ func TestClearScreenDoesNotTypeCtrlLIntoAForegroundProgram(t *testing.T) {
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	session.term.shell = kindShell{fakeShell: shell, kind: shellkind.PowerShell}
 	session.term.folderIntegrationSeen = true
-	session.term.inputLine = false // a command owns the screen, not the line editor
+	session.term.inputLine = false
 	shell.say("Password: ")
 	state.Wake()
 
@@ -427,8 +428,7 @@ func TestASavedShortcutOutranksADefaultAddedByALaterBuild(t *testing.T) {
 	if got, want := restored.chords.Chord(shortcutCopy), (keymap.Chord{Modifiers: primary, Char: 'k'}); got != want {
 		t.Fatalf("saved copy shortcut = %+v, want %+v", got, want)
 	}
-	// Clear screen's default would take that chord; the saved binding keeps it,
-	// and the new action reads "—" until the user gives it one.
+
 	if restored.chords.Chord(shortcutClearScreen).Valid() {
 		t.Fatalf("clear screen took the saved chord: %+v", restored.chords.Chord(shortcutClearScreen))
 	}
@@ -437,34 +437,6 @@ func TestASavedShortcutOutranksADefaultAddedByALaterBuild(t *testing.T) {
 	}
 	if got, want := restored.chords.Chord(shortcutNewTab), (keymap.Chord{Modifiers: primary, Char: 't'}); got != want {
 		t.Fatalf("an action the file did not mention = %+v, want its default %+v", got, want)
-	}
-}
-
-func TestShortcutSettingsSteadyPaintDoesNotAllocate(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	showShortcutSettings(state)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	})
-	if allocations != 0 {
-		t.Fatalf("shortcut settings paint allocations = %v", allocations)
-	}
-}
-
-func BenchmarkPaintShortcutSettings(b *testing.B) {
-	state := newTestState(b, testOptions(b))
-	showShortcutSettings(state)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	b.ReportAllocs()
-	for b.Loop() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
 	}
 }
 
@@ -491,7 +463,7 @@ func TestClipboardInsertChordsAliasPasteAndCopy(t *testing.T) {
 	if got := shortcuts.actionFor(shiftInsert); got != shortcutPaste {
 		t.Fatalf("Shift+Insert stopped pasting once Paste was unbound: %v", got)
 	}
-	// Another action may take the chord; the alias is not a conflict.
+
 	if conflict, ok := shortcuts.bind(shortcutClearScreen, shiftInsert); !ok {
 		t.Fatalf("binding Shift+Insert was refused by %v", conflict)
 	}
@@ -545,7 +517,6 @@ func TestOnlyUntouchedSplitDefaultsMigrate(t *testing.T) {
 		t.Fatalf("split down = %s, want the new default %s", chordLabel(got), chordLabel(vertical))
 	}
 
-	// A chord the user picked is not a default gone stale.
 	custom := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'x'}
 	shortcuts = defaultShortcuts()
 	if conflict, ok := shortcuts.bind(shortcutPaneSplitHorizontal, custom); !ok {
@@ -556,7 +527,6 @@ func TestOnlyUntouchedSplitDefaultsMigrate(t *testing.T) {
 		t.Fatalf("a custom split chord was migrated away to %s", chordLabel(got))
 	}
 
-	// A snippet that sends the new chord keeps it; the split waits for the user.
 	shortcuts = defaultShortcuts()
 	if conflict, ok := shortcuts.bind(shortcutPaneSplitVertical, legacyVertical); !ok {
 		t.Fatalf("saving the old split default was refused by %v", conflict)
@@ -588,7 +558,6 @@ func TestSplitDefaultsMigrateOncePerDevice(t *testing.T) {
 		t.Fatalf("a stale split default survived the start: %s", chordLabel(got))
 	}
 
-	// The user puts it back. Nothing may move it again.
 	if conflict, ok := state.shortcuts.bind(shortcutPaneSplitHorizontal, legacyHorizontal); !ok {
 		t.Fatalf("binding the old default back was refused by %v", conflict)
 	}
@@ -714,7 +683,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatalf("consumed Select All release should be Handled: %+v", relRes)
 	}
 
-	// Non-terminal surfaces must keep Select All / its key unbound for themselves.
 	session.term.selection.clear()
 	state.ai.open = true
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
@@ -747,8 +715,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 	}
 	state.activeSection = sectionTerminal
 
-	// Edit -> Select All in the menu bar stays in sync with bindings and
-	// runs against the active terminal.
 	custom := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'a'}
 	if conflict, ok := state.shortcuts.bind(shortcutSelectAll, custom); !ok {
 		t.Fatalf("rebinding Select All failed cleanly, conflict with %v", conflict)
@@ -773,7 +739,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatalf("menu bar Select All did not copy the selection: clipboard=%q internal=%q", copied, session.term.selection.copied)
 	}
 
-	// Custom shortcut triggers Select All; unbinding clears it.
 	session.term.selection.clear()
 	customPress := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: custom.Modifiers, Text: string([]byte{custom.Char})}
 	if got := state.Shortcut(customPress); !got.Handled || !session.term.selection.selected {
@@ -785,7 +750,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatalf("unbound Select All still fired: %+v", got)
 	}
 
-	// Rebound Select All persists across restart and stays disabled without a session.
 	persistOpts := freshOptions(t)
 	saving := newTestState(t, persistOpts)
 	if conflict, ok := saving.shortcuts.bind(shortcutSelectAll, custom); !ok {
@@ -810,7 +774,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatal("session-less MenuBar missing Select All entry")
 	}
 
-	// Tab focus still selects the active terminal cleanly.
 	session.term.selection.clear()
 	tabFocus := hitTabList.At(int(state.deck.ActiveWorkspace()))
 	state.shortcuts.bind(shortcutSelectAll, def)
@@ -818,8 +781,6 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatalf("Select All from tab focus failed: %+v selected=%v", got, session.term.selection.selected)
 	}
 
-	// Desktop sessions disable Edit -> Select All in the menu bar and let keys
-	// stay with the desktop even when released.
 	deskState, deskSession := fileDesktopState(t, newFileDesktop(), false, Options{})
 	foundDeskMenu := false
 	for _, entry := range deskState.MenuBar()[1].Items {

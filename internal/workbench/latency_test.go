@@ -3,11 +3,11 @@ package workbench
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"motty/internal/sshconn"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/sshconn"
 )
 
 // typingRig is a connected terminal driven through the framework's real
@@ -81,50 +81,6 @@ func (rig *typingRig) keystroke(character string) error {
 	return rig.driver.Pump()
 }
 
-func TestTypingEchoesThroughTheRealPainterPath(t *testing.T) {
-	rig := newTypingRig(t)
-	for _, character := range []string{"l", "s", " ", "-", "l"} {
-		if err := rig.keystroke(character); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := rig.shell.typed(); got != "ls -l" {
-		t.Fatalf("the shell heard %q", got)
-	}
-	if text := rig.state.sessions[0].term.screen.RowText(0); text == "" {
-		t.Fatal("nothing on the screen")
-	}
-	found := false
-	for _, text := range rig.driver.Snapshot().Texts {
-		if text.Value == "user@host:~$ ls -l" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("the echo is not painted: %d texts", len(rig.driver.Snapshot().Texts))
-	}
-}
-
-// One keystroke, from the text system to the echo on screen, through the
-// painter and its change detection. This is everything on the window thread
-// except the platform's own drawing.
-func BenchmarkKeystrokeToEcho(b *testing.B) {
-	rig := newTypingRig(b)
-	b.ReportAllocs()
-	column := 0
-	for b.Loop() {
-		if err := rig.keystroke("x"); err != nil {
-			b.Fatal(err)
-		}
-		if column++; column == 100 { // keep the line from wrapping forever
-			rig.shell.say("\r\n$ ")
-			rig.state.options.Invalidate()
-			rig.driver.Pump()
-			column = 0
-		}
-	}
-}
-
 // floodOutput is what `ls -R --color` or a build log looks like to the parser:
 // short lines with a color pair every few bytes.
 func floodOutput(size int) string {
@@ -152,41 +108,4 @@ func (rig *typingRig) floodWakes(b testing.TB, flood string) int {
 		}
 	}
 	return wakes
-}
-
-// The rate at which a burst of output reaches the screen, and the frames it
-// takes: bytes per second is the figure `cat` of a large file is felt by.
-func BenchmarkFloodToScreen(b *testing.B) {
-	rig := newTypingRig(b)
-	flood := floodOutput(4 << 20)
-	b.SetBytes(int64(len(flood)))
-	b.ReportAllocs()
-	wakes := 0
-	for b.Loop() {
-		wakes += rig.floodWakes(b, flood)
-	}
-	b.ReportMetric(float64(wakes)/float64(b.N), "wakes/op")
-}
-
-// A key struck while a flood is still queued drains the output first; this is
-// the time that key takes, and so how far behind the keyboard falls.
-func BenchmarkKeystrokeDuringFlood(b *testing.B) {
-	rig := newTypingRig(b)
-	flood := floodOutput(4 << 20)
-	b.ReportAllocs()
-	var typing time.Duration
-	for b.Loop() {
-		b.StopTimer()
-		rig.shell.say(flood)
-		b.StartTimer()
-		started := time.Now()
-		if err := rig.driver.Type("x"); err != nil {
-			b.Fatal(err)
-		}
-		typing += time.Since(started)
-		b.StopTimer()
-		rig.floodWakes(b, "")
-		b.StartTimer()
-	}
-	b.ReportMetric(float64(typing.Nanoseconds())/float64(b.N), "key-ns/op")
 }

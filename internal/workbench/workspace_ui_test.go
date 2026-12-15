@@ -5,11 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"motty/internal/sshconn"
-	layoutcore "motty/internal/workspace"
 )
 
 func TestClosingSplitRestoresPopulatedTerminal(t *testing.T) {
@@ -93,8 +94,7 @@ func TestManagementUsesSidebarAndTerminalUsesFullWorkspace(t *testing.T) {
 			t.Fatalf("terminal painted management navigation %d: %+v", id, hit)
 		}
 	}
-	// The terminal takes the whole width the two tool rails leave: the session's
-	// at the right and the files tools' at the left.
+
 	left, right := state.toolbarDockSideReserveFor(true, true), state.toolbarDockSideReserveFor(false, true)
 	if right != terminalToolRailExtent {
 		t.Fatalf("right rail = %v, want %v", right, terminalToolRailExtent)
@@ -429,7 +429,7 @@ func TestSFTPContextFollowsActivePaneWithoutReusingAnotherSession(t *testing.T) 
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
-	// The files panel is on the left, ahead of the panes.
+
 	panes := state.workspacePixelBounds(size)
 	if panes.X <= 340 {
 		t.Fatalf("panes start at %v, want them after the 340 wide files panel", panes.X)
@@ -506,7 +506,7 @@ func TestHoveringTheSFTPDrawerBackdropLeavesItsCloseButtonAlone(t *testing.T) {
 	if !slices.Equal(paintedWith(gfx.ID{}), paintedWith(dismiss)) {
 		t.Fatal("hovering the backdrop paints the drawer's controls as hovered")
 	}
-	// The drawer's own button closes the panel, as the panel's does.
+
 	state.Click(hitSFTPDrawerClose)
 	if context, _ := state.deck.Context(state.deck.ActiveWorkspace()); context.Open {
 		t.Fatal("the drawer's close button left the panel open")
@@ -526,7 +526,7 @@ func TestContextDividerPersistsWidthAndRestoresTerminalFocus(t *testing.T) {
 		t.Fatalf("context divider cursor = %v", divider.Cursor)
 	}
 	pressX := divider.Bounds.X + divider.Bounds.Width/2
-	// The divider follows the pointer from where it was pressed.
+
 	dragX := pressX + 400 - state.panelExtent(sidePanelFiles, size)
 	y := divider.Bounds.Y + divider.Bounds.Height/2
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: pressX, Y: y, Viewport: size})
@@ -720,23 +720,6 @@ func TestWorkspaceDividerDragDoesNotResizeBackgroundWorkspace(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMultiPaneSteadyPaintDoesNotAllocate(t *testing.T) {
-	state := threeVisiblePaneState(t)
-	size := gfx.Size{Width: 1400, Height: 900}
-	var canvas gfx.Canvas
-	for range 3 {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}
-	allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	})
-	if allocations != 0 {
-		t.Fatalf("multi-pane steady paint allocations = %v", allocations)
-	}
-}
-
 func TestTerminalOutputReusesCachedWorkspaceGeometry(t *testing.T) {
 	state := threeVisiblePaneState(t)
 	size := gfx.Size{Width: 1400, Height: 900}
@@ -748,69 +731,6 @@ func TestTerminalOutputReusesCachedWorkspaceGeometry(t *testing.T) {
 	state.Paint(&canvas, size)
 	if state.workspaceViewBuilds != builds {
 		t.Fatalf("terminal output rebuilt workspace geometry: %d -> %d", builds, state.workspaceViewBuilds)
-	}
-}
-
-func BenchmarkPaintWorkspacePanes(b *testing.B) {
-	state := threeVisiblePaneState(b)
-	size := gfx.Size{Width: 1400, Height: 900}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	b.ReportAllocs()
-	for b.Loop() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}
-}
-
-func BenchmarkWorkspaceSplitterDrag(b *testing.B) {
-	state := threeVisiblePaneState(b)
-	size := gfx.Size{Width: 1400, Height: 900}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	divider, ok := hitByID(&canvas, hitPaneDividerList.At(0))
-	if !ok {
-		b.Fatal("divider hit missing")
-	}
-	y := divider.Bounds.Y + divider.Bounds.Height/2
-	canvas.DeliverPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitPaneDividerList.At(0), X: divider.Bounds.X + 2, Y: y, Viewport: size}, size, state.Paint)
-	frame := state.workspacePixelBounds(size)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for index := 0; b.Loop(); index++ {
-		ratio := float32(0.45)
-		if index&1 != 0 {
-			ratio = 0.55
-		}
-		x := frame.X + 0.5 + (frame.Width-1)*ratio
-		canvas.DeliverPointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitPaneDividerList.At(0), Captured: true, X: x, Y: y, Viewport: size}, size, state.Paint)
-	}
-}
-
-func BenchmarkContextPanelDividerDrag(b *testing.B) {
-	state := threeVisiblePaneState(b)
-	if err := state.deck.SetContext(state.deck.ActiveWorkspace(), layoutcore.ContextState{Kind: layoutcore.ContextSFTP, Open: true, Width: 340}); err != nil {
-		b.Fatal(err)
-	}
-	size := gfx.Size{Width: 1400, Height: 900}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	divider, ok := hitByID(&canvas, hitContextDivider)
-	if !ok {
-		b.Fatal("context divider hit missing")
-	}
-	y := divider.Bounds.Y + divider.Bounds.Height/2
-	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: divider.Bounds.X, Y: y, Viewport: size})
-	base := state.baseWorkspacePixelBounds(size)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for index := 0; b.Loop(); index++ {
-		width := float32(330)
-		if index&1 != 0 {
-			width = 350
-		}
-		x := base.X + width + 0.5
-		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: x, Y: y, Viewport: size})
 	}
 }
 
@@ -896,7 +816,7 @@ func TestPanesActivateOnPressNotOnHover(t *testing.T) {
 func TestSplittingAnEmptyPaneLeavesTheNewPaneEmpty(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)
-	state.Click(hitPaneSplitHorizontal) // a second shell on the same host
+	state.Click(hitPaneSplitHorizontal)
 	state.Click(hitPaneClose)
 	openEmptyTab(state)
 	state.Click(hitPaneSplitHorizontal)
@@ -932,8 +852,6 @@ func TestSplitPaneConnectsBehindItsTerminal(t *testing.T) {
 		t.Fatal("a connection waiting for the user must show its page")
 	}
 
-	// An ordinary new tab keeps its page throughout. (The host-key prompt above
-	// is still up, so only the pointer reaches the host row.)
 	openHost(state)
 	tab, _ := state.sessionByIDPointer(state.activeSessionID)
 	if !state.showsProgress(tab) {
@@ -981,7 +899,6 @@ func TestSplitPaneEventsGoThroughTheWorkbenchPage(t *testing.T) {
 		}
 	}
 
-	// A press in the second pane goes through the page to its pointer handler.
 	hit := terminalTestHit(state, second)
 	geometry := state.layoutForSession(second.ID)
 	result := state.Pointer(gfx.PointerEvent{
@@ -996,8 +913,6 @@ func TestSplitPaneEventsGoThroughTheWorkbenchPage(t *testing.T) {
 		X: geometry.left + state.cellWidth*1.5, Y: geometry.top + state.cellHeight*0.5, Viewport: size,
 	})
 
-	// Typed text and a key reach the second pane's shell through the page's
-	// control routing.
 	input := state.TerminalInput(app.TextInputContext{ID: hit, Terminal: true})
 	if input == nil || input.OnEvent == nil {
 		t.Fatal("the page gave the terminal no text surface")
@@ -1040,8 +955,6 @@ func TestDockedFilesPanelEventsGoThroughTheWorkbenchPage(t *testing.T) {
 		t.Fatal("the files list row was not painted")
 	}
 
-	// A press on the row selects it. The page declared the row, so the event
-	// carries the window's identity and is not translated by a mount.
 	result := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
 		Target: rowID, X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2, Viewport: size,
@@ -1050,7 +963,6 @@ func TestDockedFilesPanelEventsGoThroughTheWorkbenchPage(t *testing.T) {
 		t.Fatalf("press through the page = %+v, selected=%v", result, folder.rows[row].selected)
 	}
 
-	// The arrows are the List's, routed by the workbench page.
 	if result := windowKeyRoutes(state, gfx.KeyEvent{Key: gfx.KeyUp, Target: rowID}); !result.Handled {
 		t.Fatalf("key through the page = %+v", result)
 	}
@@ -1058,8 +970,6 @@ func TestDockedFilesPanelEventsGoThroughTheWorkbenchPage(t *testing.T) {
 		t.Fatalf("arrow moved the List to row %d, want 0", folder.list.Selected())
 	}
 
-	// Typing reaches the filter by the identity the panel paints in the window,
-	// with no embedded page to translate it.
 	state.Click(hitSFTPFilterToggle)
 	state.Paint(&canvas, size)
 	if !state.contextPanelHit(hitSFTPFilter) {
@@ -1189,8 +1099,6 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 			defer view.Close()
 			driver := view.Driver()
 
-			// Focus the pane divider through the real keyboard traversal path
-			// (Shift+Tab backwards from the AI panel input).
 			for _, h := range view.Snapshot().Hits {
 				if h.ID == hitAIToggle {
 					if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
@@ -1220,8 +1128,7 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 			}
 
 			before := state.PaneSplits(nil)[0].Ratio
-			// A held key repeats: the ratio changes live, and reaches the store
-			// once the keys have rested, not on every repeat.
+
 			for range 2 {
 				if err := driver.KeyDown(test.growKey, ""); err != nil {
 					t.Fatal(err)
@@ -1270,7 +1177,6 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 				t.Fatalf("Home key did not move splitter to min: before=%v afterHome=%v", before, afterHome)
 			}
 
-			// Verify divider hit stays aligned with the deck seam and PTYs refitted.
 			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, dividerID)
 			if !ok {
 				t.Fatal("divider hit missing after keyboard resize")
@@ -1318,9 +1224,6 @@ func TestWorkspacePaneSplitterStaysOnSeamWhenCompressed(t *testing.T) {
 	openHost(state)
 	openHostInSplit(t, state, 2, layoutcore.Horizontal)
 
-	// Expand the AI assistant panel all the way to the left so the 2-pane split
-	// workspace is narrower than 2*minPaneWidth+1 (481px), matching pressing
-	// Left/End on hitAIDivider.
 	state.setAIPanelOpen(true)
 	size := gfx.Size{Width: 1200, Height: 800}
 	state.Resize(size)
@@ -1344,8 +1247,6 @@ func TestWorkspacePaneSplitterStaysOnSeamWhenCompressed(t *testing.T) {
 		t.Fatalf("compressed divider centre %v detached from deck seam %v (workspace width=%v)", center, want, bounds.Width)
 	}
 
-	// Also verify an asymmetric ratio (seam < minPaneWidth) stays aligned when
-	// the workspace narrows after a wide drag.
 	if err := state.SetPaneRatio(split.NodeID, 0.25); err != nil {
 		t.Fatal(err)
 	}

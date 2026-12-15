@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 // requirePrivateFile checks that a file is readable by its owner alone. Windows

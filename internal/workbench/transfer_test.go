@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/serial"
 	"motty/internal/zmodem"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 // zrqinit is what sz prints first: "rz\r" and a ZRQINIT hex header.
