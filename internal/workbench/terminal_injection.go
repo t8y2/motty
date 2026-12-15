@@ -258,6 +258,7 @@ type injectionInput struct {
 	bytes           []byte
 	logical         []byte
 	typing, unknown bool
+	encoded         bool // bytes already have the encoding required by the shell
 }
 
 // queue keeps raw input in order until the shell can take it.
@@ -269,14 +270,11 @@ func (injection *terminalInjection) queue(p []byte) {
 }
 
 // queueLogical keeps a key event's wire and logical bytes for replay.
-func (injection *terminalInjection) queueLogical(p, logical []byte, typing, unknown bool) {
-	injection.queued = append(injection.queued, injectionInput{
-		kind:    injectionInputLogical,
-		bytes:   append([]byte(nil), p...),
-		logical: append([]byte(nil), logical...),
-		typing:  typing,
-		unknown: unknown,
-	})
+func (injection *terminalInjection) queueLogical(input injectionInput) {
+	input.kind = injectionInputLogical
+	input.bytes = bytes.Clone(input.bytes)
+	input.logical = bytes.Clone(input.logical)
+	injection.queued = append(injection.queued, input)
 }
 
 func (injection *terminalInjection) queueAssistant(p []byte) {
@@ -786,7 +784,7 @@ func (t *terminal) flushInjectionInput() {
 		entry := &queued[index]
 		switch entry.kind {
 		case injectionInputLogical:
-			t.sendLogicalInput(entry.bytes, entry.logical, false, entry.typing, entry.unknown)
+			t.deliverLogicalInput(*entry, false)
 		case injectionInputAssistant:
 			t.sendAssistant(entry.bytes)
 		case injectionInputSecret:

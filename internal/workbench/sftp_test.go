@@ -1648,6 +1648,171 @@ func TestInfoBarOffersSplitsBesideTheTools(t *testing.T) {
 	}
 }
 
+func pressSFTPMiddleRow(state *State, index, clicks int) {
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, ClickCount: clicks,
+		Target: contextID(hitSFTPEntryList.At(index)),
+	})
+}
+
+func middleClickSFTPRow(t *testing.T, driver *app.Driver, view *sftpView, name string) gfx.Point {
+	t.Helper()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	row := sftpListRowID(t, view.active(), sftpRowIndex(t, view, name))
+	bounds := hitOf(t, driver, row).Bounds
+	at := gfx.Point{X: bounds.X + bounds.Width/2, Y: bounds.Y + bounds.Height/2}
+	if err := driver.ClickButton(at.X, at.Y, gfx.PointerButtonMiddle); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func TestSFTPMiddleClickTypesOnlyTheClickedPath(t *testing.T) {
+	state, session, conn, _ := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "docs")
+	clickSFTPRow(t, state, view, "notes.txt")
+	driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 900})
+	middleClickSFTPRow(t, driver, view, "notes.txt")
+	if driver.Snapshot().Focused != terminalOf(state, session) {
+		t.Fatal("typing did not return to the terminal")
+	}
+	if selectedSFTPCount(view) != 2 {
+		t.Fatalf("middle click changed the selection to %v", selectedRows(view))
+	}
+
+	// The narrow window's drawer must release the keyboard as well.
+	if err := driver.Resize(800, 700); err != nil {
+		t.Fatal(err)
+	}
+	middleClickSFTPRow(t, driver, view, "docs")
+	if err := driver.Type("abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.shell(t).typed(); got != "/home/test/notes.txt /home/test/docs abc" {
+		t.Fatalf("shell received %q", got)
+	}
+}
+
+func TestSFTPMiddleClickInDrawerDoesNotPasteOnTheNextPress(t *testing.T) {
+	state, session, conn, _ := openTestSFTP(t)
+	state.options.ClipboardText = func() (string, error) { return "paste", nil }
+	state.options.PrimarySelection = state.options.ClipboardText
+	driver := paneDriver(t, state, gfx.Size{Width: 800, Height: 700})
+	at := middleClickSFTPRow(t, driver, session.files, "docs")
+	if err := driver.PressCount(at.X, at.Y, gfx.PointerButtonMiddle, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.ReleaseCount(at.X, at.Y, gfx.PointerButtonMiddle, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.shell(t).typed(); got != "/home/test/docs " {
+		t.Fatalf("double middle click typed %q", got)
+	}
+	if err := driver.ClickButton(at.X, at.Y, gfx.PointerButtonMiddle); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.shell(t).typed(); got != "/home/test/docs paste" {
+		t.Fatalf("a new middle click in the terminal typed %q", got)
+	}
+}
+
+func TestSFTPMiddleClickInDrawerKeepsBackgroundDeletionRunning(t *testing.T) {
+	state, session, conn, remote := openTestSFTP(t)
+	view := session.files
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	remote.mu.Lock()
+	remote.removeGate = gate
+	remote.mu.Unlock()
+	clickSFTPRow(t, state, view, "docs")
+	state.Click(hitSFTPDelete)
+	state.Click(hitSFTPDialogSubmit)
+	waitUntil(t, state, "removing the file inside docs", func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return remote.removeHeld > 0
+	})
+
+	driver := paneDriver(t, state, gfx.Size{Width: 800, Height: 700})
+	middleClickSFTPRow(t, driver, view, "notes.txt")
+	release()
+	if got := conn.shell(t).typed(); got != "/home/test/notes.txt " {
+		t.Fatalf("middle click typed %q", got)
+	}
+	waitUntil(t, state, "finishing deletion", func() bool { return !view.deletingRemote() })
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if _, left := remote.entries["/home/test/docs"]; left {
+		t.Fatal("closing the drawer interrupted deletion of docs")
+	}
+}
+
+func TestSFTPMiddleClickIncludesSubfoldersInSearchResults(t *testing.T) {
+	state, session, conn, _ := openTestSFTP(t)
+	state.Click(hitSFTPFilterToggle)
+	state.Click(hitSFTPSearchToggle)
+	replaceSFTPFilter(t, state, session, false, "guide")
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.searching() && len(view.shownRows()) == 1
+	})
+	pressSFTPMiddleRow(state, 0, 2)
+	if got := conn.shell(t).typed(); got != "/home/test/docs/guide.md " {
+		t.Fatalf("middle click on a search result typed %q", got)
+	}
+	if !session.files.searching() {
+		t.Fatal("a second middle click left the search")
+	}
+}
+
+func TestSFTPMiddleClickPreservesMixedFilenameEncodings(t *testing.T) {
+	state, session, conn, remote := openTestSFTP(t)
+	state.Click(hitSFTPClose)
+	if !state.setSessionEncoding(session, "GBK") {
+		t.Fatal("could not set the terminal encoding")
+	}
+	// Both names read as 中文.txt, but they address different files.
+	const utf8Name, gbkName = "中文.txt", "\xd6\xd0\xce\xc4.txt"
+	remote.mu.Lock()
+	remote.entries["/home/test"] = []os.FileInfo{
+		workbenchFileInfo{name: utf8Name, mode: 0o644},
+		workbenchFileInfo{name: gbkName, mode: 0o644},
+	}
+	remote.mu.Unlock()
+	state.Click(hitSFTPOpen)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 2 })
+	driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 900})
+	middleClickSFTPRow(t, driver, session.files, utf8Name)
+	// The second path waits for the prompt. A change to the terminal's
+	// encoding in the meantime must not change which file it addresses.
+	session.term.injection.awaitPrompt = true
+	session.term.injection.awaitSince = state.now()
+	middleClickSFTPRow(t, driver, session.files, gbkName)
+	if got := conn.shell(t).typed(); got != "/home/test/"+utf8Name+" " {
+		t.Fatalf("before the prompt the shell received %q", got)
+	}
+	if !state.setSessionEncoding(session, "UTF-8") {
+		t.Fatal("could not switch back to UTF-8")
+	}
+	session.term.flushInjectionInput()
+	if got := conn.shell(t).typed(); got != "/home/test/"+utf8Name+" /home/test/"+gbkName+" " {
+		t.Fatalf("middle clicks typed %q", got)
+	}
+}
+
+func TestSFTPMiddleClickDoesNotSendLocalPathsToTheServer(t *testing.T) {
+	state, session, conn, _ := openTestSFTP(t)
+	dir := localFixture(t)
+	view := openLocalPane(t, state, session, dir)
+	pressSFTPMiddleRow(state, 0, 2)
+	if got := conn.shell(t).typed(); got != "" || view.lfolder.path != dir {
+		t.Fatalf("middle click typed %q and left the panel at %q", got, view.lfolder.path)
+	}
+}
+
 // Double-clicking a folder in the list enters it, and double-clicking a file
 // opens it in the editor; a single click only selects.
 func TestSFTPDoubleClickEntersFoldersAndOpensFiles(t *testing.T) {
