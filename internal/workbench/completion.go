@@ -1267,6 +1267,12 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return handled, true
 	case gfx.KeyEnd:
+		if list.selected < 0 && state.acceptKeyIsRight() && state.shellSuggestionVisible(session) {
+			// End is the shipped accept key's alias on inline suggestions; when
+			// the shell draws one, it takes the key just as it does at a bare
+			// prompt instead of jumping to the last list row.
+			return gfx.EventResult{}, false
+		}
 		session.term.noteAcceptedKey(event)
 		list.selected = len(list.candidates) - 1
 		list.clamp()
@@ -1277,6 +1283,22 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptKeyIsRight reports whether accept-suggestion is still the shipped
+// Right binding, the one for which End is an inline-suggestion alias.
+func (state *State) acceptKeyIsRight() bool {
+	return state.shortcuts.chords.Chord(shortcutAcceptSuggestion) == (keymap.Chord{Key: gfx.KeyRight})
+}
+
+// shellSuggestionVisible reports whether the shell itself paints an inline
+// suggestion after the cursor. Such a suggestion is visible text the user can
+// accept with the shell's own keys until they choose a row of Motty's list.
+func (state *State) shellSuggestionVisible(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	return session.term.recorder.ShellSuggestion(cmdhistory.TermScreen{Term: session.term.screen})
 }
 
 // acceptListSuggestion takes the highlighted candidate when the user presses the
@@ -1306,6 +1328,14 @@ func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) b
 	}
 	list := &state.completion.list
 	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 && state.shellSuggestionVisible(session) {
+		// The automatic list opens beside a shell's own inline suggestion with
+		// no row highlighted. Until the user chooses a row, the accept key
+		// belongs to the suggestion already on screen: fish and
+		// zsh-autosuggestions take their suggestion with Right, and Motty's
+		// list must not silently type its first row instead.
 		return false
 	}
 	if list.selected < 0 || list.selected >= len(list.candidates) {

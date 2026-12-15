@@ -455,6 +455,9 @@ func TestNoLineIsOfferedWhereAnythingSecretOrNotTheShellsOwnCouldBe(t *testing.T
 	if line, prompt, ok := s.rec.LinePromptAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git " || prompt != "$" {
 		t.Fatalf("LinePromptAllowingSuggestion() = %q, %q, %v, want %q, %q, true", line, prompt, ok, "git ", "$")
 	}
+	if !s.rec.ShellSuggestion(TermScreen{s.screen}) {
+		t.Fatal("ShellSuggestion() = false while the shell paints its suggestion after the cursor")
+	}
 	// Moving left into normal text is still not at the end of the line.
 	s.out("checkout\x1b[8D")
 	if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); ok {
@@ -477,6 +480,9 @@ func TestARightHandPromptDoesNotHideTheLine(t *testing.T) {
 	s.typeEchoed("ls")
 	if line, ok := s.line(); !ok || line != "ls" {
 		t.Fatalf("with a right-hand prompt line = %q, %v", line, ok)
+	}
+	if s.rec.ShellSuggestion(TermScreen{s.screen}) {
+		t.Fatal("a right-hand prompt was reported as the shell's inline suggestion")
 	}
 }
 
@@ -540,6 +546,9 @@ func TestCompletionWithCustomZshSuggestionColor(t *testing.T) {
 			}
 			if line, ok := s.line(); ok {
 				t.Fatalf("inline completion overlaps the shell suggestion at %q", line)
+			}
+			if got := s.rec.ShellSuggestion(TermScreen{s.screen}); got != tc.want {
+				t.Fatalf("ShellSuggestion() = %v, want %v", got, tc.want)
 			}
 		})
 	}
