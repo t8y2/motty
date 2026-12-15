@@ -84,8 +84,9 @@ type anBlock struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   anToolContent   `json:"content,omitzero"`
-	Source    *anImage        `json:"source,omitempty"`
+	// Content is a tool_result's text. Its pictures follow it (see buildBody).
+	Content string   `json:"content,omitempty"`
+	Source  *anImage `json:"source,omitempty"`
 	// Thinking, Signature and Data make up thinking and redacted_thinking
 	// blocks, which go back to the API exactly as it sent them.
 	Thinking  string `json:"thinking,omitempty"`
@@ -95,21 +96,9 @@ type anBlock struct {
 	CacheControl *anCacheControl `json:"cache_control,omitempty"`
 }
 
-// anToolContent is what a tool_result holds: its text, or, when the tool
-// returned pictures, text and image blocks.
-type anToolContent struct {
-	text   string
-	blocks []anBlock
-}
-
-func (c anToolContent) IsZero() bool { return c.text == "" && c.blocks == nil }
-
-func (c anToolContent) MarshalJSON() ([]byte, error) {
-	if c.blocks != nil {
-		return json.Marshal(c.blocks)
-	}
-	return json.Marshal(c.text)
-}
+// anToolPictureFmt names the tool call a picture after a round's results came
+// from.
+const anToolPictureFmt = "Returned by tool call %s:"
 
 // anImageBlock is an image block of a picture.
 func anImageBlock(image Image) anBlock {
@@ -222,7 +211,34 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 		}
 		out.Messages = append(out.Messages, anMessage{Role: "user", Content: []anBlock{b}})
 	}
+	// The pictures a round of tool calls returned follow its tool_result
+	// blocks, in the same user message, instead of going inside them. The API
+	// takes either, but some Anthropic-compatible gateways drop every picture
+	// inside a tool_result and pass on only its text, and the model is then
+	// told a screenshot was taken and never sees it. Each picture is named by
+	// the call that returned it, so the words of that call's result (a desktop
+	// capture's region and scale) stay with their picture.
+	type toolPicture struct {
+		call  string
+		image Image
+	}
+	var pictures []toolPicture
+	flush := func() {
+		if len(pictures) == 0 {
+			return
+		}
+		addUser(anBlock{Type: "text", Text: toolImagesNote})
+		for _, picture := range pictures {
+			addUser(anBlock{Type: "text", Text: fmt.Sprintf(anToolPictureFmt, picture.call)})
+			addUser(anImageBlock(picture.image))
+		}
+		pictures = nil
+	}
 	for _, m := range req.Messages {
+		// A system message adds no block: it does not end a round.
+		if m.Role != RoleTool && m.Role != RoleSystem {
+			flush()
+		}
 		switch m.Role {
 		case RoleSystem:
 			if m.Text != "" {
@@ -241,17 +257,10 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 			if m.ToolCallID == "" {
 				return nil, errors.New("llm: tool message without ToolCallID")
 			}
-			content := anToolContent{text: m.Text}
-			if len(m.Images) > 0 {
-				content = anToolContent{blocks: make([]anBlock, 0, 1+len(m.Images))}
-				if m.Text != "" {
-					content.blocks = append(content.blocks, anBlock{Type: "text", Text: m.Text})
-				}
-				for _, image := range m.Images {
-					content.blocks = append(content.blocks, anImageBlock(image))
-				}
+			addUser(anBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: m.Text})
+			for _, image := range m.Images {
+				pictures = append(pictures, toolPicture{call: m.ToolCallID, image: image})
 			}
-			addUser(anBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: content})
 		case RoleAssistant:
 			var blocks []anBlock
 			// Thinking goes first, and only when this request thinks: the API
@@ -287,6 +296,7 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 			return nil, fmt.Errorf("llm: unknown role %q", m.Role)
 		}
 	}
+	flush()
 	if len(out.Messages) == 0 {
 		return nil, errors.New("llm: request has no non-empty messages")
 	}
