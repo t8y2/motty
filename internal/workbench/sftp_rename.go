@@ -166,6 +166,9 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 			return gfx.EventResult{}
 		}
 		view = w.view
+		if dialog := w.dialogView(); dialog.rename != nil {
+			view = dialog
+		}
 	} else if session := state.contextSession(); session != nil && state.filesPanelShown() {
 		view = session.files
 	}
