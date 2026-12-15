@@ -80,6 +80,19 @@ func (state *State) hostsPanelGroupHasMatches(group string) bool {
 
 func (state *State) selectHostsPanelGroup(group string) {
 	panel := &state.hostsPanel
+	group = normalizeHostGroupPath(group)
+	ids := state.hostsPanelGroupIDs(group)
+	if len(ids) == 0 {
+		panel.chooseOne(0)
+		return
+	}
+	panel.batch = hostsPanelBatch{group: group, ids: ids, includesHidden: true}
+}
+
+// hostsPanelGroupIDs lists the panel's visible hosts under group and its
+// subgroups, in the order the panel shows them.
+func (state *State) hostsPanelGroupIDs(group string) []uint32 {
+	panel := &state.hostsPanel
 	panel.groups.setQuery(panel.search.Text(), panel.kind)
 	group = normalizeHostGroupPath(group)
 	indexes := make([]int, 0, len(state.hosts))
@@ -89,8 +102,7 @@ func (state *State) selectHostsPanelGroup(group string) {
 		}
 	}
 	if len(indexes) == 0 {
-		panel.chooseOne(0)
-		return
+		return nil
 	}
 	state.sortHostIndexes(indexes)
 	ids := make([]uint32, 0, len(indexes))
@@ -107,7 +119,7 @@ func (state *State) selectHostsPanelGroup(group string) {
 			ids = append(ids, state.hosts[index].ID)
 		}
 	}
-	panel.batch = hostsPanelBatch{group: group, ids: ids, includesHidden: true}
+	return ids
 }
 
 func (panel *hostsPanel) selectedBatchFor(hostID uint32) []uint32 {
@@ -229,7 +241,7 @@ func (state *State) chooseHostsPanelAction(id gfx.ID) {
 	}
 	switch id {
 	case hitHostsPanelOpenTabs:
-		state.openHostsPanelTabs(selected)
+		state.openHostsInTabs(state.messages.HostsPanel.OpenSelectedTabs, selected)
 	case hitHostsPanelConnect:
 		state.openSelectedHostsWorkspace(selected)
 	case hitHostsPanelEdit:
@@ -254,7 +266,7 @@ func (state *State) chooseHostsPanelAction(id gfx.ID) {
 	}
 }
 
-func (state *State) openHostsPanelTabs(ids []uint32) {
+func (state *State) openHostsInTabs(title string, ids []uint32) {
 	var failures []string
 	count := 0
 	for _, id := range ids {
@@ -275,7 +287,7 @@ func (state *State) openHostsPanelTabs(ids []uint32) {
 			count++
 		}
 	}
-	state.showHostsPanelBatchResult(state.messages.HostsPanel.OpenSelectedTabs, count, failures)
+	state.showHostsPanelBatchResult(title, count, failures)
 }
 
 func (state *State) moveHostsPanelBatch(ids []uint32, group string) {

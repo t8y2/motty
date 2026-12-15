@@ -16,6 +16,7 @@ type HostGroupMessages struct {
 	InvalidName, Conflict, Missing                string
 	Move, Delete, Parent, TopLevel, Cycle         string
 	Pin, Unpin, MoveUp, MoveDown                  string
+	OpenAll                                       string
 	KeepParentFmt, KeepUngrouped                  string
 }
 

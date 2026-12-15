@@ -716,6 +716,7 @@ var EnglishMessages = Messages{
 		InvalidName: "Enter a name without slashes, line breaks or control characters (not . or ..)", Conflict: "A group with this name already exists", Missing: "This group no longer exists",
 		Move: "Move group", Delete: "Delete group", Parent: "Parent group", TopLevel: "Top level", Cycle: "A group cannot be moved into itself or its descendants",
 		Pin: "Pin group", Unpin: "Unpin group", MoveUp: "Move up", MoveDown: "Move down",
+		OpenAll:       "Open all",
 		KeepParentFmt: "Move all hosts to %s", KeepUngrouped: "Move all hosts out of groups",
 	},
 	HostCatalog: HostCatalogMessages{
