@@ -61,6 +61,8 @@ var (
 	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
 	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
+	hitDialogShareTabs            = tree.ID(hostProtocolUiHits, "dialog-share-tabs")
+	hitDialogShareTabsHelp        = tree.ID(hostProtocolUiHits, "dialog-share-tabs-help")
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
@@ -798,6 +800,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case state.clickHostAlgorithmPicker(id):
 	case id == hitDialogForwardX11:
 		editor.forwardX11 = !editor.forwardX11
+	case id == hitDialogShareTabs:
+		editor.shareTabs = !editor.shareTabs
 	case id == hitDialogAgentForward:
 		editor.agentForward = !editor.agentForward
 	case id == hitDialogInteractiveOnly:
@@ -946,6 +950,9 @@ const (
 // restriction.
 func (state *State) sshSwitchRowsHeight() float32 {
 	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
+	if !state.editor.bootTerminal() {
+		height += 12 + 20
+	}
 	if state.editor.auth == authAutomatic {
 		height += 12 + 20
 	}
@@ -1126,7 +1133,7 @@ type hostVNCRowsBody struct {
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
 	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp                                           ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1140,6 +1147,9 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 		for i, header := range editor.form.algoPicker.headers {
 			state.rememberHostControl(hitAlgorithmGroup.At(i), header.Rect())
 		}
+	}
+	if !editor.bootTerminal() {
+		state.paintHelpIcon(canvas, hitDialogShareTabsHelp, m.ShareTabsNote, b.shareTabsHelp.Rect())
 	}
 	if editor.auth == authAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -1205,6 +1215,9 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
+		if !editor.bootTerminal() {
+			_, b.shareTabsHelp = state.declareDialogCheckHelp(hitDialogShareTabs, m.ShareTabs, editor.shareTabs, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
