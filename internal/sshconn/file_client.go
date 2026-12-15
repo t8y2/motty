@@ -447,7 +447,7 @@ func (conn *Conn) wantsDedicatedFileClient() bool {
 	if !conn.config.PrimaryShell && !conn.hasShell.Load() {
 		return false
 	}
-	if conn.config.interactiveOnly() || conn.interactiveOnlySession() {
+	if conn.config.interactiveOnly() || conn.interactiveOnlySession() || conn.commandSessionsDisabled() {
 		return false
 	}
 	// A dedicated transport must reach the same endpoint as the interactive

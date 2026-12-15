@@ -1040,6 +1040,7 @@ var TraditionalMessages = Messages{
 	ConnTooManyAuthAttempts:        "認證失敗，伺服器在嘗試完所有金鑰前結束了連線：嘗試的金鑰超過了它的認證次數上限。請在主機設定的「進階選項」中開啟「僅使用已設定的身分」,或為該主機選擇具體的私密金鑰。",
 	ConnSkippedKeyFmt:              "本次連線已跳過 %s。",
 	ConnProbeRefused:               "伺服器拒絕了背景探測指令，已將該主機設為僅互動工作階段模式。",
+	ConnProbesRefused:              "伺服器拒絕了背景探測指令，已停止向該主機傳送背景探測。",
 	ConnChangedTitle:               "警告：主機金鑰已變更",
 	ConnChangedBodyFmt:             "%s 出示的金鑰與您信任過的不同，這可能意味著遭到攻擊。未傳送任何內容。",
 	ConnChangedTrustedFmt:          "已信任：%s",

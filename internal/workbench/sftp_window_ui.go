@@ -228,6 +228,19 @@ func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
 		})
 }
 
+// listingErrorText reports the error a tab's empty list shows in place of rows:
+// a remote listing that failed while nothing else is on screen. The pane paints
+// it in its list area, so it is not repeated in the status line.
+func (w *sftpWindow) listingErrorText(tab *sftpPaneTab) string {
+	if tab == nil || tab.isLocal() || tab.view == nil || tab.view.busy || tab.view.errorText == "" {
+		return ""
+	}
+	if folder := tab.folder(); folder != nil && len(folder.rows) > 0 {
+		return ""
+	}
+	return tab.view.errorText
+}
+
 // hasStatusBar reports whether the bottom workspace status bar has live
 // operational information to show (browse sync, active error/busy/deletion/
 // compression, or disconnected state). When idle the bar collapses so panes
@@ -244,7 +257,7 @@ func (w *sftpWindow) hasStatusBar() bool {
 			continue
 		}
 		v := tab.view
-		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" || v.status != "" {
+		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" && w.listingErrorText(tab) == "" || v.status != "" {
 			return true
 		}
 		if !tab.isLocal() && !tab.connected() && !tab.pendingConnect && tab.view.worker != nil {
@@ -287,7 +300,7 @@ func (w *sftpWindow) declareStatusLine() {
 	if status == "" && activeTab != nil && activeTab.view != nil {
 		v := activeTab.view
 		status = v.status
-		if v.errorText != "" {
+		if v.errorText != "" && w.listingErrorText(activeTab) == "" {
 			status = v.errorText
 		}
 		if !activeTab.isLocal() && !activeTab.connected() {
@@ -303,7 +316,7 @@ func (w *sftpWindow) declareStatusLine() {
 		}
 	}
 	if status == "" && otherTab != nil && otherTab.view != nil {
-		if otherTab.view.errorText != "" {
+		if otherTab.view.errorText != "" && w.listingErrorText(otherTab) == "" {
 			status = otherTab.view.errorText
 		} else if otherTab.view.status != "" {
 			status = otherTab.view.status
@@ -493,6 +506,7 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	}
 	if len(folder.rows) == 0 {
 		label := m.SFTPEmpty
+		color := theme.MutedForeground
 		if folder.filterInputEditor().String() != "" {
 			label = fmt.Sprintf(m.Tools.FilesFilterCountFmt, 0, sftpVisibleRowCount(folder))
 		}
@@ -501,8 +515,13 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		}
 		if !local && tab.view.busy {
 			label = m.SFTPLoading
+		} else if !local && tab.view.errorText != "" {
+			// A folder that could not be read is not empty: show why it failed
+			// instead of the empty-directory label.
+			label = tab.view.errorText
+			color = w.owner.pal.danger
 		}
-		canvas.LabelCenter(label, listBounds, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Color: theme.MutedForeground})
+		canvas.LabelCenter(label, listBounds, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Color: color})
 	}
 	if w.marquee.folder == folder {
 		w.marquee.paintBand(canvas, listBounds, w.owner.pal.accent)

@@ -80,7 +80,7 @@ func (state *State) monitorOffered(session *Session) bool {
 // withheld for this session: by host setting, device CLI, or a single-channel
 // bastion banner.
 func (session *Session) interactiveOnlySession() bool {
-	return session != nil && !session.isLocal() && (session.host.interactiveOnly() || sshconn.InteractiveOnlyBanner(session.serverVersion))
+	return session != nil && !session.isLocal() && (session.host.probesDisabled() || sshconn.InteractiveOnlyBanner(session.serverVersion))
 }
 
 // unprobedGateway reports whether the session is connected to an SSH bastion or

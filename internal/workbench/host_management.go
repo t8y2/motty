@@ -369,6 +369,7 @@ func (state *State) submitHostDialog() {
 				candidate.System = previous.System
 			}
 			candidate.ProbesAnswered = previous.ProbesAnswered
+			candidate.ProbesRefused = previous.ProbesRefused
 		}
 	} else {
 		used := make(map[string]struct{}, len(state.hosts))

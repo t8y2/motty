@@ -420,9 +420,10 @@ type savedHost struct {
 	User    string   `json:"user,omitempty"`
 	Port    uint16   `json:"port,omitempty"`
 	System  string   `json:"system,omitempty"`
-	// ProbesAnswered is what connections learned about the host, saved beside
-	// System rather than with how it is reached.
+	// ProbesAnswered and ProbesRefused are what connections learned about the
+	// host, saved beside System rather than with how it is reached.
 	ProbesAnswered bool `json:"probes_answered,omitempty"`
+	ProbesRefused  bool `json:"probes_refused,omitempty"`
 	savedTransport
 }
 
@@ -899,6 +900,7 @@ func (state *State) snapshot() savedState {
 			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
 			ProbesAnswered: host.ProbesAnswered,
+			ProbesRefused:  host.ProbesRefused,
 			savedTransport: host.transport(),
 		})
 	}

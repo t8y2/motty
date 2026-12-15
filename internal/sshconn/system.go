@@ -308,7 +308,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	// login message is delivered there and nowhere else, so this probe must not
 	// take that place (ADR 0025).
 	conn.waitPrimaryShell()
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return guess, false
 	}
 	probes := conn.probeState()

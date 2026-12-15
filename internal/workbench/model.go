@@ -91,10 +91,16 @@ type Host struct {
 	// ShareTabs lets other opted-in SSH terminals use this transport.
 	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
-	// probes, shell integration or locale requests are sent beside the shell.
-	// It is how a gateway that permits only an interactive login is reached,
-	// and is learned from the server that refuses the first probe.
+	// probes, shell integration, locale requests or file transports are sent
+	// beside the shell. It is how a gateway that permits only an interactive
+	// login is reached, and is also learned when a server ends the connection
+	// around the client's probes.
 	InteractiveOnly bool
+	// ProbesRefused records that this host's server refused the client's
+	// command probes on a live connection, so no command session is sent to it.
+	// File transports remain available: a bastion may refuse exec while still
+	// serving SFTP. It is learned from connections, not set in the host form.
+	ProbesRefused bool
 	// ProbesAnswered records that this host's server has run one of the
 	// client's command probes, so it permits command sessions. It is what tells
 	// a connection that ended during a probe on a poor link from a gateway that
