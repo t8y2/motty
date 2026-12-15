@@ -1085,6 +1085,7 @@ type State struct {
 	monitorMenuSession      uint32
 	monitorWidth            float32
 	sftpPanelWidth          float32
+	sftpDrawerMiddleClick   bool
 	sftpBookmarks           []sftpBookmark
 	sftpLocalBookmarks      []string
 	secrets                 secretsUI
@@ -3345,6 +3346,14 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
+	// A middle click that dismissed the files drawer must not also paste
+	// into the terminal underneath on the next press of the same sequence.
+	if state.sftpDrawerMiddleClick && event.Kind == gfx.PointerDown {
+		if event.Button == gfx.PointerButtonMiddle && event.ClickCount > 1 {
+			return gfx.EventResult{Handled: true}
+		}
+		state.sftpDrawerMiddleClick = false
+	}
 	if result := state.sftpRenameClick(nil, event); result.Handled {
 		return result
 	}

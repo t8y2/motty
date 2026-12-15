@@ -246,6 +246,13 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	state.Click(contextID(hitSFTPInsertPath))
 	localShellOutput(t, state, session, "ort.txt'") // the quoted path, wrapped by the screen
 
+	// A middle click types the folder's path without entering it.
+	pressSFTPMiddleRow(state, 0, 0)
+	want := shellQuote(filepath.Join(dir, "photos"))
+	waitUntil(t, state, "the quoted folder path", func() bool {
+		return strings.Contains(string(session.term.screen.AppendRetainedText(nil)), want)
+	})
+
 	// Going into a folder and back up.
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: contextID(hitSFTPEntryList.At(0))})
 	if view.lfolder.path != filepath.Join(dir, "photos") {
