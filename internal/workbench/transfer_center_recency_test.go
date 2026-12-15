@@ -108,3 +108,57 @@ func TestTransferCenterRowHost(t *testing.T) {
 		t.Fatalf("clearing B left %d total, %d visible", len(c.entries), c.count)
 	}
 }
+
+func TestTransferCenterFinishedTime(t *testing.T) {
+	state := newTestState(t, Options{})
+	c := &state.transfers
+	c.open = true
+	midnight := time.Date(2026, 12, 15, 0, 0, 0, 0, time.Local)
+	for i, delta := range []time.Duration{-time.Second, time.Second} {
+		finish := midnight.Add(delta)
+		c.entries = append(c.entries, transferEntry{id: i + 1, snapshot: sftpclient.TransferSnapshot{
+			Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Source: "data.csv",
+			StartedAt: finish.Add(-2 * time.Second), FinishedAt: finish.UTC(),
+		}})
+	}
+	state.rebuildTransferCenter()
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 600, Height: 700})
+	if c.rows[1].entry != 1 || !containsCanvasText(&canvas, "12-15 00:00:01") || !containsCanvasText(&canvas, "12-14 23:59:59") {
+		t.Fatal("history should show both local finish dates, latest first")
+	}
+	if status, ok := hitByID(&canvas, hitTransfersStatus.At(2)); !ok || !strings.Contains(status.Label, "2s") {
+		t.Fatal("the finish time should accompany the original duration")
+	}
+
+	// A retry reuses the entry. Never display a previous attempt's finish
+	// time or the fallback used to compute an ongoing transfer's duration.
+	entry := &c.entries[1]
+	for _, phase := range []sftpclient.TransferState{
+		sftpclient.TransferFailed, sftpclient.TransferCanceled, sftpclient.TransferInterrupted,
+	} {
+		entry.snapshot.State = phase
+		state.describeTransfer(entry)
+		if entry.finishedText != "12-15 00:00:01" {
+			t.Errorf("state %v: finish time %q", phase, entry.finishedText)
+		}
+	}
+	entry.owner = &sftpView{}
+	entry.snapshot.Retryable = true
+	entry.snapshot.Error = sftpclient.ErrDestinationExists.Error()
+	for _, phase := range []sftpclient.TransferState{
+		sftpclient.TransferFailed, sftpclient.TransferQueued, sftpclient.TransferPaused, sftpclient.TransferRunning,
+	} {
+		entry.snapshot.State = phase
+		state.describeTransfer(entry)
+		if entry.finishedText != "" {
+			t.Errorf("conflict or active transfer (%v) shows %q", phase, entry.finishedText)
+		}
+	}
+	entry.snapshot.State = sftpclient.TransferCompleted
+	entry.snapshot.FinishedAt = time.Time{}
+	state.describeTransfer(entry)
+	if entry.finishedText != "" {
+		t.Fatalf("missing finish time was replaced by %q", entry.finishedText)
+	}
+}

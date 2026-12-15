@@ -100,7 +100,7 @@ type transferEntry struct {
 	snapshot                                                       sftpclient.TransferSnapshot
 	server, address                                                string
 	sourceServer, sourceAddress                                    string // the other end of a server-to-server copy
-	rowHost, rowName                                               string
+	rowHost, rowName, finishedText                                 string
 	title, status, amount, speed                                   string
 	searchTitle, size, percent, eta, etaDuration, elapsed, outcome string
 	fileIcon                                                       *gfx.Icon
@@ -678,8 +678,11 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		started = snapshot.QueuedAt
 	}
 	ended := snapshot.FinishedAt
+	entry.finishedText = ""
 	if ended.IsZero() {
 		ended = time.Now()
+	} else if !transferActive(snapshot) && !entry.conflict {
+		entry.finishedText = ended.Local().Format("01-02 15:04:05")
 	}
 	entry.elapsed = "—"
 	if !started.IsZero() {

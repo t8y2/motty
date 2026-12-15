@@ -104,9 +104,9 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 				ui.Icon(*glyph).Size(20, 20).Color(tint).Shrink(0)
 			}
 			ui.Column().Grow(1).MinWidth(0).Children(func() {
-				ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).Ellipsis()
+				ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Ellipsis()
 				if entry.rowHost != "" {
-					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).Ellipsis()
+					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).LineHeight(15).Ellipsis()
 				}
 			})
 		})
@@ -207,8 +207,8 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 	} else if width < 630 {
 		rowWidth = min(140, width*0.28)
 	}
-	ui.Row().Width(rowWidth).Height(26).Gap(8).Items(ui.Center).Shrink(0).MinWidth(0).
-		HitWith(statusID, outcome, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: statusHint}).
+	ui.Row().Width(rowWidth).Height(34).Gap(8).Items(ui.Center).Shrink(0).MinWidth(0).
+		HitWith(statusID, outcome, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: statusHint, Description: entry.finishedText}).
 		Children(func() {
 			if snapshot.State == sftpclient.TransferRunning {
 				state.declareTransferProgress(transferFraction(snapshot), 7, 12)
@@ -230,7 +230,12 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 				glyph, tint = icons.X, pal.muted
 			}
 			ui.Icon(glyph).Size(15, 15).Color(tint).Shrink(0)
-			ui.Text(outcome).FontSize(metrics.FontSizeS).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
+			ui.Column().Grow(1).MinWidth(0).Children(func() {
+				ui.Text(outcome).FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(18).Ellipsis()
+				if entry.finishedText != "" {
+					ui.Text(entry.finishedText).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+				}
+			})
 		})
 }
 
