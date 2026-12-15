@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path"
 	"runtime"
 	"slices"
 	"strings"
@@ -81,7 +80,7 @@ func (state *State) paintSFTPDropOverlayWithIcon(canvas *gfx.Canvas, bounds gfx.
 	canvas.LabelCenter(label, text, textStyle)
 }
 
-// Files dragged in from the system. Over the file panel they are uploaded: onto a
+// Files dragged in from the system are copied locally or uploaded: onto a
 // folder row into that folder, anywhere else on the panel into the folder on
 // show. Over the terminal of a server they are uploaded into the folder the
 // shell is in. Over the terminal of a shell on this computer they are typed as
@@ -92,22 +91,27 @@ func (state *State) pointInContext(x, y float32) bool {
 	return state.contextRect.Width > 0 && pointInRect(x, y, state.contextRect)
 }
 
-// dropPanel is the file panel of the active session when it can take an upload
-// at the point: it shows the server's files, is not busy with a dialog or the
-// editor, and the point is on it.
-func (state *State) dropPanel(x, y float32) (*Session, *sftpView) {
-	if state.activeSection != sectionTerminal || state.modal != modalNone || !state.pointInContext(x, y) {
-		return nil, nil
+// dropPanel returns the visible file panel when its current side can take files.
+func (state *State) dropPanel(x, y float32) *sftpView {
+	if state.modal != modalNone || !state.pointInContext(x, y) {
+		return nil
 	}
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.conn == nil {
-		return nil, nil
+	session := state.contextSession()
+	if session == nil || session.files == nil {
+		return nil
 	}
 	view := session.files
-	if view.local || view.dialog != sftpDialogNone || view.editPath != "" || view.path == "" {
-		return nil, nil
+	if view.dialog != sftpDialogNone || view.editPath != "" || view.active().path == "" {
+		return nil
 	}
-	return session, view
+	if view.local {
+		if view.localBusy || view.lfolder.searching() || view.lfolder.navigation.id != 0 {
+			return nil
+		}
+	} else if session.conn == nil || view.worker == nil {
+		return nil
+	}
+	return view
 }
 
 // dropFolderRow is the row of a folder under the pointer, or -1.
@@ -120,9 +124,9 @@ func (state *State) dropFolderRow(view *sftpView, target gfx.ID) int {
 		if target.Scope() != hitSFTPEntryList {
 			return -1
 		}
-		index = view.first + item(target)
+		index = folder.first + item(target)
 	}
-	if view.searching() || index < 0 || index >= len(view.rows) || !view.rows[index].entry.IsDir() {
+	if folder.searching() || index < 0 || index >= len(folder.rows) || !folder.rows[index].entry.IsDir() {
 		return -1
 	}
 	return index
@@ -195,7 +199,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	}
 	switch event.Phase {
 	case gfx.FileDropOver:
-		if _, view := state.dropPanel(event.X, event.Y); view != nil {
+		if view := state.dropPanel(event.X, event.Y); view != nil {
 			row := state.dropFolderRow(view, event.Target)
 			changed := !view.dropping || view.dropRow != row
 			view.dropping, view.dropRow = true, row
@@ -218,13 +222,20 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		if state.clearTerminalDrop() {
 			repaint = true
 		}
-		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) || state.recordingDropArea(), Repaint: repaint}
+		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) || state.recordingDropArea(event.X, event.Y), Repaint: repaint}
 	}
 	repaint := state.clearDrop()
-	if _, view := state.dropPanel(event.X, event.Y); view != nil {
-		remoteDir := view.path
+	if view := state.dropPanel(event.X, event.Y); view != nil {
+		folder := view.active()
+		targetDir := folder.path
 		if row := state.dropFolderRow(view, event.Target); row >= 0 {
-			remoteDir = path.Join(view.path, view.rows[row].entry.Name)
+			targetDir = joinSFTPPath(view.local, folder.path, folder.rows[row].entry.Name)
+		}
+		if view.local {
+			if len(event.Paths) > 0 {
+				state.copyLocalDrop(view, event.Paths, targetDir)
+			}
+			return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
 		}
 		queued := 0
 		var batch []uint64
@@ -237,7 +248,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 				}
 				continue
 			}
-			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), remoteDir); id != 0 {
+			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), targetDir); id != 0 {
 				queued++
 				batch = append(batch, id)
 			} else if firstError == "" {
@@ -246,7 +257,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		}
 		view.recordUploadBatch(batch)
 		if queued > 0 {
-			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, remoteDir)
+			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
 		}
 		if firstError != "" {
 			view.errorText = firstError
@@ -266,7 +277,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		session.term.send([]byte(quotedPaths(event.Paths, session.wslDistro()) + " "))
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.recordingDropArea() && len(event.Paths) == 1 {
+	if state.recordingDropArea(event.X, event.Y) && len(event.Paths) == 1 {
 		state.openRecording(event.Paths[0])
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
