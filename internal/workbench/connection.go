@@ -1037,8 +1037,11 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 // on: its connection is borrowed first, as it was when the tab opened.
 func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
 	config, valid := state.sshConfigFor(s, s.host)
-	// Let the shell receive the login message before any probes (ADR 0025).
-	config.PrimaryShell = true
+	// Let the shell receive the login message before any probes (ADR 0025). A
+	// multiplexer tab that looks for its session before it attaches runs that
+	// command first, and an attach shows no login message: its commands must
+	// not wait for a shell that waits for them.
+	config.PrimaryShell = !s.muxCheckOnOpen
 	s.conn, s.tabShare, s.waitingFor = nil, nil, nil
 	switch {
 	case !valid || avoidShare:

@@ -1448,13 +1448,16 @@ func (state *State) openShell(session *Session) {
 	if t.shell != nil || t.opening != nil || t.ended || session.conn == nil {
 		return
 	}
+	if session.muxCheckOnOpen {
+		session.muxCheckOnOpen = false
+		state.checkMuxOnOpen(session)
+		return
+	}
+	if session.muxChecking {
+		return // its session is being looked for first
+	}
 	size := state.terminalSize(t.screen.Size())
 	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.Backspace.byte()}
-	if session.muxName != "" {
-		// A tab that created its session reaches it again by attaching, so a
-		// session that is gone is not replaced by an empty one of its name.
-		session.containerCommand = session.muxKind.AttachCommand(session.muxName)
-	}
 	// Local directory restoration needs reports even with file-panel following
 	// off. SSH also needs reports for automatic completion, independently of
 	// file-panel following and path tabs. A host confined to the interactive
@@ -1606,7 +1609,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		state.startupTextSession = 0
 	}
 	var invalidEnv invalidHostSetEnvError
-	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.containerCommand == "" {
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
@@ -1636,6 +1639,13 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	}
 	if session.isLocal() {
 		state.rememberRecentConnection(session)
+	}
+	if session.muxName != "" {
+		// A tab that created its session reaches it again by attaching, so a
+		// session that is gone is not replaced by an empty one of its name.
+		// Only once it is open: a create refused here, and retried on a
+		// connection of its own, must still create.
+		session.containerCommand = session.muxKind.AttachCommand(session.muxName)
 	}
 	// A new shell is a new byte stream: choose its charset and drop any partial
 	// character a previous shell left in the decoder.

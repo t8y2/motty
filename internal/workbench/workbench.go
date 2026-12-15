@@ -4351,7 +4351,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.commandSeesHostFiles = seesHostFiles && command != ""
 	if command != "" && mux.name != "" {
-		session.muxName, session.muxKind, session.muxSource = mux.name, mux.kind, mux.source
+		session.muxName, session.muxKind, session.muxSource, session.muxHost = mux.name, mux.kind, mux.source, mux.host
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom

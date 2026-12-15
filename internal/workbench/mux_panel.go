@@ -79,9 +79,19 @@ type muxPanel struct {
 // no saved host ID stands for.
 type muxHostKey struct {
 	hostID        uint32
+	catalog       string
 	user, address string
 	port          uint16
 	jumpPath      string
+}
+
+// muxSharedKeyOf names session's host the same way in every window: a saved host
+// by its catalog id, as the number HostID is a window's own.
+func muxSharedKeyOf(session *Session) muxHostKey {
+	if session.host.CatalogID != "" {
+		return muxHostKey{catalog: session.host.CatalogID}
+	}
+	return muxHostKey{user: session.host.User, address: session.host.Address, port: session.host.Port, jumpPath: session.jumpPath}
 }
 
 func muxKeyOf(session *Session) muxHostKey {
@@ -545,7 +555,7 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 		state.pendingCommandSeesHostFiles = true
 		// A named session can be attached to again when the tab's connection
 		// drops; one the program names itself cannot be found again.
-		state.pendingMux = pendingMuxTab{kind: kind, name: name, source: session.ID}
+		state.pendingMux = pendingMuxTab{kind: kind, name: name, source: session.ID, host: muxSharedKeyOf(session)}
 		defer func() {
 			state.mux.opening, state.pendingCommandSeesHostFiles, state.pendingMux = false, false, pendingMuxTab{}
 		}()
@@ -646,7 +656,7 @@ func (state *State) openMuxRenameForm(session *Session, entry muxsession.Session
 			}
 			if name != entry.Name {
 				if current, ok := state.sessionByIDPointer(sessionID); ok && state.mux.kind == kind {
-					host := muxKeyOf(current)
+					host := muxSharedKeyOf(current)
 					state.runMuxCommandThen(current, kind.RenameCommand(entry.Name, name), func(state *State) {
 						state.renameMuxTabs(host, kind, entry.Name, name)
 					})
@@ -718,28 +728,45 @@ type pendingMuxTab struct {
 	kind   muxsession.Kind
 	name   string
 	source uint32
+	host   muxHostKey
 }
 
 // renameMuxTabs follows a rename the panel made into the tabs attached to the
 // session, so a tab that attaches again finds it under its new name.
+//
+// Every window's tabs follow it: a tab moved to another window attaches to the
+// same session, and a check there must not take the old name to be gone.
 func (state *State) renameMuxTabs(host muxHostKey, kind muxsession.Kind, from, to string) {
-	for index := range state.sessions {
-		tab := &state.sessions[index]
-		if tab.muxName == from && tab.muxKind == kind && state.muxTabHost(tab) == host {
-			tab.muxName = to
-			tab.containerCommand = kind.AttachCommand(to)
+	windows := []*State{state}
+	if state.options.Group != nil {
+		windows = state.options.Group.windows()
+	}
+	for _, window := range windows {
+		for index := range window.sessions {
+			tab := &window.sessions[index]
+			if tab.muxName == from && tab.muxKind == kind && window.muxTabSharedHost(tab) == host {
+				tab.muxName = to
+				tab.containerCommand = kind.AttachCommand(to)
+			}
 		}
 	}
 }
 
-// muxTabHost is the host a multiplexer tab's session runs on, as the panel names
-// it: that of the tab it was opened from while that tab is open, whose route the
-// tab, never dialed through sshConfigFor, may not carry itself.
-func (state *State) muxTabHost(tab *Session) muxHostKey {
-	if source, ok := state.sessionByIDPointer(tab.muxSource); ok && tab.muxSource != 0 {
-		return muxKeyOf(source)
+// muxTabSharedHost is the host a multiplexer tab's session runs on, named as
+// muxSharedKeyOf names it so windows can compare it: that of the tab it was
+// opened from while that tab is open, whose route the tab, never dialed through
+// sshConfigFor, may not carry itself.
+//
+// The tab keeps the name its source tab gave the host when it opened: a tab
+// moved to another window, or whose source tab was closed, still names it so.
+func (state *State) muxTabSharedHost(tab *Session) muxHostKey {
+	if tab.muxHost != (muxHostKey{}) {
+		return tab.muxHost
 	}
-	return muxKeyOf(tab)
+	if source, ok := state.sessionByIDPointer(tab.muxSource); ok && tab.muxSource != 0 {
+		return muxSharedKeyOf(source)
+	}
+	return muxSharedKeyOf(tab)
 }
 
 // reattachMux brings a tab's multiplexer session back after its connection
@@ -747,7 +774,15 @@ func (state *State) muxTabHost(tab *Session) muxHostKey {
 // opened from while that tab is connected, so the host is logged in to again
 // only when it has to be; it never connects that other tab itself.
 func (state *State) reattachMux(session *Session) {
-	borrow, _ := state.muxRedialSource(session)
+	borrow, wait := state.muxRedialSource(session)
+	if state.muxWaitForSource(session, wait) {
+		// The tab it was opened from is coming back: attach on it once it has,
+		// rather than log in to the host a second time.
+		session.muxManual = true
+		state.postponeMuxReconnect(session)
+		state.status = state.messages.Mux.Loading
+		return
+	}
 	state.reattachMuxChecked(session, borrow, false)
 }
 
@@ -756,23 +791,26 @@ func (state *State) reattachMux(session *Session) {
 // sessions, as the panel does before it opens one: a session that is gone ends
 // the tab for good, saying so, instead of an attach that fails on every Enter.
 // A list that cannot be read says nothing, and leaves it to the attach. A tab
-// with no connection to borrow attaches at once, and the program says whether
-// the session is there.
+// with no connected tab to look through, or one on this machine, dials first and
+// looks on the connection it gets, before its shell attaches (checkMuxOnOpen).
 func (state *State) reattachMuxChecked(session *Session, borrow uint32, automatic bool) {
 	if session.muxChecking {
 		return
 	}
+	session.muxCheckOnOpen = false
 	source, ok := state.sessionByIDPointer(borrow)
 	if borrow == 0 || !ok {
+		session.muxCheckOnOpen = true
 		state.redialMux(session, 0, automatic)
 		return
 	}
-	// A source still logging in answers no command until it has: the attach
-	// goes ahead at once rather than wait for the list.
+	// A source still logging in answers no command until it has: the tab
+	// borrows it at once and looks once the shared connection is up.
 	if gate, ok := muxRunner(source).(muxCommandGate); ok {
 		now, done := context.WithCancel(context.Background())
 		done()
 		if errors.Is(gate.CommandReady(now), context.Canceled) {
+			session.muxCheckOnOpen = true
 			state.redialMux(session, borrow, automatic)
 			return
 		}
@@ -795,16 +833,14 @@ func (state *State) reattachMuxChecked(session *Session, borrow uint32, automati
 			return // automatic reconnect was turned off meanwhile: Enter still works
 		}
 		renamed := tab.muxName != name || tab.muxKind != kind
-		// A list with no session at all says nothing either: no server may be
-		// running where the list looked (another socket, set in a login
-		// shell's files the list command does not read).
-		if !renamed && reading.complete() && len(reading.listing.Sessions) > 0 && muxListShows(kind, name) && !muxListed(reading.listing.Sessions, name) {
+		if !renamed && muxGone(reading, kind, name) {
 			state.endGoneMuxTab(tab)
 			return
 		}
 		// The source may have dropped while the list was read.
 		borrow, wait := state.muxRedialSource(tab)
-		if automatic && wait {
+		if state.muxWaitForSource(tab, wait) {
+			tab.muxManual = tab.muxManual || !automatic
 			state.postponeMuxReconnect(tab)
 			return
 		}
@@ -815,6 +851,66 @@ func (state *State) reattachMuxChecked(session *Session, borrow uint32, automati
 		}
 		state.redialMux(tab, borrow, automatic)
 	})
+}
+
+// muxGone reports whether a reading of kind's sessions shows that session name
+// is gone: the list is whole, it can show the name, and the name is not in it.
+// A host with no server running (after a restart) lists no session at all.
+func muxGone(reading muxReading, kind muxsession.Kind, name string) bool {
+	return reading.complete() && muxListShows(kind, name) && !muxListed(reading.listing.Sessions, name)
+}
+
+// checkMuxOnOpen looks for a tab's session on the connection its dial brought,
+// before its shell attaches, for a tab that could not look before it dialed. A
+// session that is gone ends the tab, as endGoneMuxTab does, and lets the
+// connection go; otherwise the shell opens as it would have.
+func (state *State) checkMuxOnOpen(session *Session) {
+	tabID, kind, name, conn := session.ID, session.muxKind, session.muxName, session.conn
+	session.muxChecking = true
+	state.checkMux(session, kind, func(state *State, reading muxReading) {
+		tab, ok := state.sessionByIDPointer(tabID)
+		if !ok {
+			return
+		}
+		tab.muxChecking = false
+		if tab.conn != conn || tab.term == nil || tab.term.ended {
+			return // the connection this look was for is gone
+		}
+		if tab.muxName == name && tab.muxKind == kind && muxGone(reading, kind, name) {
+			if t := tab.term; t != nil {
+				t.write([]byte("\r\n"))
+				t.say(sgrMuted, fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, name))
+			}
+			// Only this tab lets go of a borrowed connection: the tab it was
+			// borrowed from stays connected.
+			state.disconnect(tab)
+			return
+		}
+		state.openShell(tab)
+	})
+}
+
+// muxSourceWaitLimit bounds how long a tab waits for the tab it was opened from
+// to come back. A source left at a password prompt, or failing to connect,
+// would otherwise keep it waiting for ever; past this it dials on its own.
+const muxSourceWaitLimit = 30 * time.Second
+
+// muxWaitForSource reports whether a tab should keep waiting for its source tab,
+// given muxRedialSource's wait, and starts or ends the tab's wait accordingly.
+func (state *State) muxWaitForSource(session *Session, wait bool) bool {
+	if !wait {
+		session.muxWaiting, session.muxWaitSince = false, 0
+		return false
+	}
+	now := state.now()
+	if !session.muxWaiting {
+		session.muxWaiting, session.muxWaitSince = true, now
+	}
+	if now-session.muxWaitSince >= muxSourceWaitLimit {
+		session.muxWaiting, session.muxWaitSince = false, 0
+		return false
+	}
+	return true
 }
 
 // muxListShows reports whether the list of kind's sessions shows name as it is.
@@ -837,6 +933,11 @@ func muxListShows(kind muxsession.Kind, name string) bool {
 // little longer without spending a try, with a timer of its own: a hidden
 // window paints no frames to bring the next look.
 func (state *State) postponeMuxReconnect(session *Session) {
+	if !session.muxManual && state.connectionReconnect == reconnectOff {
+		// Automatic reconnect was turned off: nothing is to come back on its own.
+		state.cancelReconnect(session)
+		return
+	}
 	if !session.reconnectPending {
 		session.reconnectPending = true
 		state.reconnectWaiters++

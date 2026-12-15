@@ -67,6 +67,7 @@ const reconnectStableHold = 10 * time.Second
 
 func (state *State) cancelReconnect(session *Session) {
 	session.reconnectAttempt = 0
+	session.muxManual, session.muxWaiting, session.muxWaitSince = false, false, 0
 	state.stopReconnect(session)
 }
 
@@ -188,15 +189,18 @@ func (state *State) advanceReconnects() {
 		session := &state.sessions[index]
 		if session.reconnectPending && now >= session.reconnectDue && session.muxName != "" {
 			borrow, wait := state.muxRedialSource(session)
-			if wait || session.muxChecking {
+			if session.muxChecking || state.muxWaitForSource(session, wait) {
 				// The tab it was opened from is coming back, or the host is being
 				// asked for the session: look again shortly rather than log in a
-				// second time. Waiting spends no try.
+				// second time. Waiting spends no try, and has a limit.
 				state.postponeMuxReconnect(session)
 				continue
 			}
 			if state.takeDueReconnect(session, now) {
-				state.reattachMuxChecked(session, borrow, true)
+				// A retry Enter asked for attaches as Enter would have.
+				automatic := !session.muxManual
+				session.muxManual = false
+				state.reattachMuxChecked(session, borrow, automatic)
 			}
 			continue
 		}

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -506,7 +507,15 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 		}
 		// A check the window it left was making answers there, and finds no
 		// tab by the number it had: the tab here is not waiting for it.
+		wasChecking := moved.muxChecking
 		moved.muxChecking = false
+		if wasChecking && moved.muxName != "" && moved.conn != nil && moved.term != nil && moved.term.shell == nil && moved.term.opening == nil &&
+			!moved.term.ended && moved.conn.Status().Phase == sshconn.PhaseConnected {
+			// It was looking for its session before its shell opened: look
+			// again here, and open it.
+			moved.muxCheckOnOpen = true
+			state.openShell(moved)
+		}
 		if moved.muxSource != 0 {
 			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
 			moved.muxSource = 0
