@@ -247,6 +247,7 @@ type Terminal struct {
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string
+	shellSuggestionColor     Color // custom zsh-autosuggestions foreground reported by the owning shell
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
 	inputSawText             bool   // printable non-space text was written at/after inputStart
