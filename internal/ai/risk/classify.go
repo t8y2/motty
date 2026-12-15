@@ -320,6 +320,118 @@ type wrapSpec struct {
 	safer  string
 }
 
+func hasSingleDashLongOpt(optArg map[string]bool) bool {
+	for k := range optArg {
+		if len(k) > 2 && k[0] == '-' && k[1] != '-' {
+			return true
+		}
+	}
+	return false
+}
+
+// takesNextArg reports whether option token t consumes the following argument.
+// In addition to exact entries in optArg, it recognizes clustered POSIX short
+// options (such as "-iu" or "-nu") when the option taking a value is last.
+func takesNextArg(t string, optArg map[string]bool) bool {
+	if len(optArg) == 0 {
+		return false
+	}
+	if optArg[t] {
+		return true
+	}
+	if len(t) > 2 && t[0] == '-' && t[1] != '-' && !hasSingleDashLongOpt(optArg) {
+		for k := 1; k < len(t); k++ {
+			if optArg["-"+t[k:k+1]] {
+				return k == len(t)-1
+			}
+		}
+	}
+	return false
+}
+
+// extractEnvSplitString parses an env -S / --split-string option at args[i].
+// It returns the split-string word, the next index to continue from, and
+// whether args[i] was a split-string option.
+func extractEnvSplitString(args []word, i int, optArg map[string]bool) (word, int, bool) {
+	t := args[i].text
+	if t == "--split-string" {
+		if i+1 < len(args) {
+			return args[i+1], i + 2, true
+		}
+		return word{}, i + 1, true
+	}
+	if strings.HasPrefix(t, "--split-string=") {
+		w := args[i]
+		w.text = t[len("--split-string="):]
+		return w, i + 1, true
+	}
+	if len(t) >= 2 && t[0] == '-' && t[1] != '-' {
+		for k := 1; k < len(t); k++ {
+			if t[k] == 'S' {
+				if k == len(t)-1 {
+					if i+1 < len(args) {
+						return args[i+1], i + 2, true
+					}
+					return word{}, i + 1, true
+				}
+				w := args[i]
+				w.text = t[k+1:]
+				return w, i + 1, true
+			}
+			if optArg["-"+t[k:k+1]] {
+				return word{}, i, false
+			}
+		}
+	}
+	return word{}, i, false
+}
+
+func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a *acc) {
+	if c.depth+1 > maxDepth {
+		a.add(High, "nesting too deep to review", "Split the command into separate steps")
+		return
+	}
+	if s.budget--; s.budget < 0 {
+		a.add(High, "command too complex to review", "Split the command into separate steps")
+		return
+	}
+	if split.dyn() {
+		a.add(High, "env -S runs a command line built from variables or substitutions", "Write the command literally")
+		for _, rw := range rest {
+			if rw.text == "/" || rw.text == "/*" || rw.text == "~" {
+				a.add(Critical, "computed command applied to a filesystem root", "")
+				break
+			}
+		}
+		return
+	}
+	p := &parser{s: s, src: split.text, depth: c.depth + 1}
+	p.run()
+	a.merge(p.acc)
+	if p.err != "" {
+		a.add(High, "could not parse env -S command: "+p.err, "Rewrite it as simpler, well-formed commands")
+		if len(rest) > 0 {
+			s.words(rest, c.in, c.depth+1, a)
+		}
+		return
+	}
+	if len(p.pipes) == 1 && len(p.pipes[0]) == 1 && len(p.pipes[0][0].redirs) == 0 && !p.pipes[0][0].noexec {
+		combined := make([]word, 0, len(p.pipes[0][0].words)+len(rest))
+		combined = append(combined, p.pipes[0][0].words...)
+		combined = append(combined, rest...)
+		next := &call{s: s, name: c.name, args: combined, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
+		s.wrapper(w, next, a)
+		return
+	}
+	for _, pl := range p.pipes {
+		s.pipeline(pl, c.depth+1, a)
+	}
+	if len(rest) > 0 {
+		next := &call{s: s, name: c.name, args: rest, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
+		s.wrapper(w, next, a)
+	}
+}
+
 func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 	if c.name == "command" && hasFlag(c.args, "vV") {
 		return
@@ -335,7 +447,13 @@ func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 			break
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if w.optArg[t] {
+			if c.name == "env" {
+				if split, nextIdx, ok := extractEnvSplitString(args, i, w.optArg); ok {
+					s.envSplitString(w, c, split, args[nextIdx:], a)
+					return
+				}
+			}
+			if takesNextArg(t, w.optArg) {
 				i++
 			}
 			i++
@@ -390,11 +508,21 @@ func (s *state) shell(c *call, a *acc) {
 			break
 		}
 		if len(t) > 1 && (t[0] == '-' || t[0] == '+') {
-			if t[0] == '-' && t[1] != '-' && strings.IndexByte(t, 'c') >= 0 {
-				hasC = true
-			}
-			if t == "-o" || t == "+o" || t == "-O" || t == "+O" || t == "--rcfile" || t == "--init-file" {
-				i++
+			if t[1] == '-' {
+				if t == "--rcfile" || t == "--init-file" {
+					i++
+				}
+			} else {
+				for k := 1; k < len(t); k++ {
+					switch t[k] {
+					case 'c':
+						if t[0] == '-' {
+							hasC = true
+						}
+					case 'o', 'O':
+						i++
+					}
+				}
 			}
 			i++
 			continue
@@ -505,7 +633,7 @@ func positional(args []word, optArg map[string]bool) []word {
 			break
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if optArg[t] {
+			if takesNextArg(t, optArg) {
 				i++
 			}
 			continue
@@ -527,7 +655,7 @@ func findSub(args []word, optArg map[string]bool, idx int) int {
 			return -1
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if optArg[t] {
+			if takesNextArg(t, optArg) {
 				i++
 			}
 			continue
