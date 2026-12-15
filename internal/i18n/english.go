@@ -1511,6 +1511,8 @@ var EnglishMessages = Messages{
 	SFTPErrMoveInvalid:          "Enter a valid destination folder path.",
 	SFTPErrMoveSame:             "The item is already in that folder",
 	SFTPErrMoveInside:           "A folder cannot be moved into itself or one of its subfolders.",
+	SFTPErrCopyInside:           "A folder cannot be copied into itself or one of its subfolders.",
+	SFTPCopyingCountFmt:         "Copying items (%d)…",
 	SFTPMovingFmt:               "Moving %s…",
 	SFTPMovedFmt:                "Moved %s to %s",
 	SFTPMovingCountFmt:          "Moving %d items…",

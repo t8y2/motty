@@ -1511,6 +1511,8 @@ var TraditionalMessages = Messages{
 	SFTPErrMoveInvalid:          "請輸入有效的目標資料夾路徑。",
 	SFTPErrMoveSame:             "該專案已在該資料夾中",
 	SFTPErrMoveInside:           "不能把資料夾移動到自身或其子資料夾中。",
+	SFTPErrCopyInside:           "不能把資料夾複製到自身或其子資料夾中。",
+	SFTPCopyingCountFmt:         "正在複製 %d 項…",
 	SFTPMovingFmt:               "正在移動 %s…",
 	SFTPMovedFmt:                "已將 %s 移動到 %s",
 	SFTPMovingCountFmt:          "正在移動 %d 個專案…",

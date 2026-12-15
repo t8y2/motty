@@ -1479,6 +1479,8 @@ type Messages struct {
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string
 	SFTPErrMoveInside           string
+	SFTPErrCopyInside           string
+	SFTPCopyingCountFmt         string
 	SFTPMovingFmt               string
 	SFTPMovedFmt                string
 	SFTPMovingCountFmt          string
