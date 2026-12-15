@@ -3555,6 +3555,7 @@ var chineseTools = ToolsMessages{
 	HostFieldTags:                     "标签",
 	HostFieldNotes:                    "备注",
 	HostFieldStatus:                   "状态",
+	HostResetWidths:                   "恢复默认列宽",
 	BgGroup:                           "终端背景",
 	BgRow:                             "终端背景图片",
 	BgRowNone:                         "把一张图片放在终端文字后面，只有终端区域变为半透明。",

@@ -17,6 +17,155 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestHostListKeepsTagsWhenShowingStatus(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao"
+	state.hosts[1].Notes = "deployment notes"
+	state.syncVisible()
+	for _, hideStatus := range []bool{true, false} {
+		state.hostFields.hideStatus = hideStatus
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 2000, Height: 900})
+		var labels []string
+		for _, text := range canvas.Texts() {
+			labels = append(labels, text.Value)
+		}
+		for _, want := range []string{"SSH", "LiteLLM", "Nginx", "OpenBao", "deployment notes"} {
+			if !slices.Contains(labels, want) {
+				t.Fatalf("hideStatus=%v: missing %q in %q", hideStatus, want, labels)
+			}
+		}
+		if slices.Contains(labels, state.messages.HostStateIdle) == hideStatus {
+			t.Fatalf("hideStatus=%v: unexpected connection status visibility", hideStatus)
+		}
+	}
+}
+
+func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
+	var c hostListColumns
+	c.layout(880, 110, hostListFields{}, true)
+	if c.widths[hostColNotes] == 0 || c.widths[hostColName] < 110+170+hostColumnGap-0.01 {
+		t.Fatalf("narrow row lost notes or crowded another column: %+v", c.widths)
+	}
+}
+
+func TestHostColumnDragWhileCompressed(t *testing.T) {
+	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124}
+	c := hostListColumns{chosen: preferred}
+	c.layout(880, 110, hostListFields{}, true)
+	before := c.widths
+	c.resize(3, 10, false)
+	c.layout(880, 110, hostListFields{}, true)
+	if delta := c.widths[hostColTags] - before[hostColTags]; delta < 9.99 || delta > 10.01 {
+		t.Fatalf("drag moved tags by %v instead of 10", delta)
+	}
+	c.layout(2000, 110, hostListFields{}, true)
+	for _, k := range []int{hostColAddress, hostColProtocol, hostColStatus} {
+		if c.widths[k] != preferred[k] || c.chosen[k] != preferred[k] {
+			t.Fatalf("drag changed untouched field %d: %v -> %v", k, preferred, c.chosen)
+		}
+	}
+}
+
+func TestHostColumnFitMovesOnlySelectedDivider(t *testing.T) {
+	for _, tc := range []struct {
+		divider int
+		delta   float32
+	}{{0, -500}, {3, 40}, {3, -40}} {
+		c := hostListColumns{chosen: hostColumnWidths{0, 300, 68, 190, 198, 124}}
+		c.layout(2000, 110, hostListFields{}, true)
+		before, saved := c.widths, c.chosen
+		c.resize(tc.divider, tc.delta, true)
+		c.layout(2000, 110, hostListFields{}, true)
+		var shift float32
+		for k := range before {
+			shift += c.widths[k] - before[k]
+			if k == tc.divider {
+				if shift != tc.delta {
+					t.Fatalf("divider %d moved %v, want %v", k, shift, tc.delta)
+				}
+			} else if shift != 0 || c.chosen[k] != saved[k] {
+				t.Fatalf("fitting %d changed divider or preference %d: widths %v, saved %v", tc.divider, k, c.widths, c.chosen)
+			}
+		}
+	}
+}
+
+func TestHostColumnDragFitAndRestore(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao, PostgreSQL, Redis"
+	state.hosts[0].Notes = "deployment notes"
+	state.syncVisible()
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 2000, Height: 900}
+	paint := func() { canvas.Reset(); state.Paint(&canvas, size); canvas.RunAfterPaint() }
+	paint()
+	c := &state.hostList.columns
+	initial := c.widths
+	id := c.handlers.Parts().At(3)
+	hit, ok := hitByID(&canvas, id)
+	if !ok || hit.Role != gfx.RoleSeparator {
+		t.Fatalf("missing tag divider: %+v", hit)
+	}
+	x, y := hit.Bounds.X+(hit.Bounds.Width-1)/2, hit.Bounds.Y+5
+	// Deliver move and release before repainting, as on a quick drag.
+	send := func(kind gfx.PointerEventKind, at float32, clicks int) {
+		t.Helper()
+		e := gfx.PointerEvent{Kind: kind, Target: id, X: at, Y: y, Viewport: size, Button: gfx.PointerButtonPrimary, ClickCount: clicks, Captured: kind != gfx.PointerDown}
+		if !windowPointerRoutes(state, e).Handled {
+			t.Fatalf("unhandled event %v", kind)
+		}
+		if kind != gfx.PointerMove {
+			paint()
+		}
+	}
+	send(gfx.PointerDown, x, 1)
+	send(gfx.PointerMove, x+30, 1)
+	send(gfx.PointerUp, x+30, 1)
+	if c.widths[hostColTags] != initial[hostColTags]+30 || c.widths[hostColNotes] != initial[hostColNotes]-30 {
+		t.Fatalf("drag %v -> %v", initial, c.widths)
+	}
+	wantX := x + 30 + hostColumnGap/2
+	for _, label := range []string{state.messages.Tools.HostFieldNotes, "deployment notes"} {
+		if !slices.ContainsFunc(canvas.Texts(), func(text gfx.Text) bool {
+			return text.Value == label && text.Bounds.X == wantX
+		}) {
+			t.Fatalf("missing %q at notes column x=%v after drag", label, wantX)
+		}
+	}
+	send(gfx.PointerDown, x+30, 2)
+	if !slices.ContainsFunc(canvas.Texts(), func(text gfx.Text) bool { return text.Value == "Redis" }) {
+		t.Fatalf("double click did not fit tags: %v", c.widths)
+	}
+	fitted := c.widths
+	saved := state.snapshot()
+	if saved.HostColumnFits[hostColTags] != fitted[hostColTags] || saved.HostColumnWidths[hostColNotes] != initial[hostColNotes]-30 || saved.HostColumnFits[hostColNotes] != 0 {
+		t.Fatalf("unexpected saved widths after fit: manual %v, fitted %v", saved.HostColumnWidths, saved.HostColumnFits)
+	}
+	if got, want := c.dividers[3].X, x+fitted[hostColTags]-initial[hostColTags]; got < want-0.01 || got > want+0.01 {
+		t.Fatalf("tag divider at %v after fit, want %v", got, want)
+	}
+	state.resetHostColumnWidths()
+	paint()
+	if c.widths != initial {
+		t.Fatalf("reset: %v", c.widths)
+	}
+	state.restore(saved)
+	size.Width = 700
+	paint()
+	state.hostFields.hideTags = true
+	size.Width = 2000
+	paint()
+	if c.widths[hostColTags] != 0 {
+		t.Fatal("hidden tags took space")
+	}
+	state.hostFields.hideTags = false
+	paint()
+	if c.widths != fitted {
+		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
+
 func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

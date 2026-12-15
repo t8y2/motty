@@ -1366,6 +1366,7 @@ type ToolsMessages struct {
 	HostFieldTags                     string
 	HostFieldNotes                    string
 	HostFieldStatus                   string
+	HostResetWidths                   string
 	BgGroup                           string
 	BgRow                             string
 	BgRowNone                         string
