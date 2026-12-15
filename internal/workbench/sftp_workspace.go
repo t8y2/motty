@@ -573,7 +573,7 @@ func (state *State) ensureSFTPWorkspaceInitialized() *sftpWindow {
 // openPinnedSFTPTab switches to the pinned top SFTP tab, initializing the
 // first-open layout if needed and activating any restored active remote tab.
 func (state *State) openPinnedSFTPTab() {
-	if state.terminalOnly {
+	if !state.pinnedSFTPTabVisible() {
 		return
 	}
 	w := state.ensureSFTPWorkspaceInitialized()
@@ -592,6 +592,33 @@ func (state *State) openPinnedSFTPTab() {
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
+}
+
+// openSFTPFromCommandPalette opens the dual-pane SFTP workspace from the
+// command palette even when the top-bar File transfer tab is hidden by default.
+// When the workspace currently has no open sub-tabs, it seeds one from the
+// active connected SSH session (if any) or opens a local tab so the top-bar tab
+// becomes visible and remains closable once all sub-tabs are closed.
+func (state *State) openSFTPFromCommandPalette() {
+	if !state.sftpManagersAvailable() {
+		return
+	}
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+		state.suspendIdleSFTP(session)
+		if state.sftpPinnedTabOff && state.pinnedSFTPCount() == 0 &&
+			session.conn != nil && session.hasServer() && session.phase == sshconn.PhaseConnected {
+			state.openSFTPWindow(session)
+			return
+		}
+	}
+	if state.sftpPinnedTabOff && state.pinnedSFTPCount() == 0 {
+		w := state.ensureSFTPWorkspaceInitialized()
+		if w.totalTabCount() == 0 {
+			w.openLocalTab(0, state.localSideStart(), false)
+		}
+		state.chrome.geometry.valid = false
+	}
+	state.openPinnedSFTPTab()
 }
 
 func (w *sftpWindow) nextPaneTabID() uint64 {
@@ -1010,6 +1037,10 @@ func (w *sftpWindow) removePaneTab(tab *sftpPaneTab, persist bool) {
 	tab.onClosed()
 	if !tab.isLocal() && (tab.ownsConnection || tab.sourceSessionID != 0 || (tab.view != nil && len(tab.view.outgoingCopies) > 0)) {
 		w.retired = append(w.retired, tab)
+	}
+	if w.owner != nil && !w.owner.pinnedSFTPTabVisible() {
+		w.owner.chrome.geometry.valid = false
+		w.owner.leaveHiddenPinnedSFTPTab()
 	}
 	if persist {
 		w.owner.save()
@@ -1762,6 +1793,8 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 			pane.mode = sftpPaneTabs
 		}
 	}
+	state.chrome.geometry.valid = false
+	state.leaveHiddenPinnedSFTPTab()
 }
 
 func (state *State) hostByID(id uint32) (Host, bool) {
