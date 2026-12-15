@@ -40,6 +40,7 @@ type commandEditorView struct {
 	title         ui.Field
 	editor        *text.Editor
 	history       ui.ListState
+	historyIndex  int
 	selectedID    string
 	open          bool
 	height        float32
@@ -170,7 +171,7 @@ func (state *State) toggleCommandEditor() {
 		return
 	}
 	if session.commandEditor == nil {
-		session.commandEditor = &commandEditorView{height: commandEditorStartHeight}
+		session.commandEditor = &commandEditorView{height: commandEditorStartHeight, historyIndex: -1}
 		session.commandEditor.load(commandEditorEntry{})
 	}
 	session.commandEditor.open = true
@@ -292,18 +293,19 @@ func (state *State) declareCommandEditor() {
 func (state *State) declareCommandEditorHistory(view *commandEditorView, history []commandEditorEntry, input gfx.ID, width float32) {
 	m, p := state.messages.CommandEditor, state.pal
 	selected := commandEditorEntryIndex(history, view.selectedID)
-	if !view.history.Changed() {
+	// Restore the row by ID when saving, clearing the draft, or changing history.
+	// Leave the list's selection alone when it moved by keyboard or pointer.
+	if selected != view.historyIndex {
 		view.history.Select(selected)
-	}
-	edit := func(entry commandEditorEntry) {
-		view.load(entry)
-		state.pendingFocus = input
 	}
 	ui.Column().Width(width).Shrink(0).FillHeight().Pad(8).Gap(5).Clip().Background(p.shell).Children(func() {
 		ui.Row().Height(28).Items(ui.Center).Gap(4).Children(func() {
 			ui.Text(m.History).Weight(gfx.WeightSemibold).Color(p.text).Grow(1).Ellipsis()
 			if ui.Button(m.New).Icon(lucideIcons[iconPlus]).IconOnly().Secondary().Size(28, 28).Shrink(0).Tooltip(m.New).Hit(hitCommandEditorNew, m.New).Clicked() {
-				ui.After(func() { edit(commandEditorEntry{}) })
+				ui.After(func() {
+					view.load(commandEditorEntry{})
+					state.pendingFocus = input
+				})
 			}
 		})
 		if len(history) == 0 {
@@ -317,14 +319,20 @@ func (state *State) declareCommandEditorHistory(view *commandEditorView, history
 					ui.Text(label).Mono().FontSize(metrics.FontSizeS).Color(p.text).Grow(1).Ellipsis()
 				})
 			})
-			if row.Index == selected {
+			if row.Index == view.history.Selected() {
 				row.Element.Background(p.surfaceSoft)
 			}
 		}).Label(m.History).Grow(1).FillWidth()
-		if index := view.history.Selected(); view.history.Changed() && index >= 0 && index < len(history) && index != selected {
-			entry := history[index]
-			ui.After(func() { edit(entry) })
+		if selected != view.historyIndex && view.history.Selected() != selected {
+			// Select clamps to the row count from the previous declaration.
+			view.history.Select(selected)
+			ui.Canvas().RequestFrameIn(0)
 		}
+		if index := view.history.Selected(); index >= 0 && index != selected {
+			view.load(history[index])
+			ui.Canvas().RequestFrameIn(0)
+		}
+		view.historyIndex = view.history.Selected()
 	})
 }
 
