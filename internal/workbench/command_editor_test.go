@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -97,7 +98,7 @@ func TestCommandEditorPanelEditsSavesAndSends(t *testing.T) {
 	click(hitCommandEditorSave)
 	click(hitCommandEditorSend)
 	click(hitPasteReviewWhole)
-	if got, want := shell.typed(), "printf '%s\\n' 你好\rpwd"; got != want {
+	if got, want := shell.typed(), "printf '%s\\n' 你好\rpwd\r"; got != want {
 		t.Fatalf("shell input = %q, want %q", got, want)
 	}
 	click(hitCommandEditorClose)
@@ -112,6 +113,48 @@ func TestCommandEditorPanelEditsSavesAndSends(t *testing.T) {
 	other := &Session{HostID: session.HostID + 1, host: Host{CatalogID: "other-host"}}
 	if entries := reopened.commandEditorHistory[reopened.commandEditorHostKey(other)]; len(entries) != 0 {
 		t.Fatalf("another host sees saved commands: %+v", entries)
+	}
+}
+
+func TestCommandEditorHistoryFollowsKeyboardSelection(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.commandEditorHistory = map[string][]commandEditorEntry{
+		state.commandEditorHostKey(session): {
+			{ID: "first", Title: "First command", Command: "echo one"},
+			{ID: "second", Title: "Second command", Command: "echo two"},
+			{ID: "third", Title: "Third command", Command: "echo three"},
+		},
+	}
+	state.toggleCommandEditor()
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Width: 1200, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
+		OnScroll: state.Scroll, OnResize: state.Resize, OnWake: state.Wake,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.ClickLabel("First command"); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.commandEditor.editor.String(); got != "echo one" {
+		t.Fatalf("editor after selecting the first row = %q, want %q", got, "echo one")
+	}
+	for _, want := range []string{"echo two", "echo three"} {
+		if err := view.Keys("down"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if got := session.commandEditor.editor.String(); got != want {
+			t.Fatalf("editor after Down = %q, want %q", got, want)
+		}
+	}
+	if shell.typed() != "" {
+		t.Fatalf("navigating history typed into the shell: %q", shell.typed())
 	}
 }
 
@@ -131,7 +174,7 @@ func TestCommandEditorSendsOnlyToActivePane(t *testing.T) {
 		t.Fatalf("shell input before confirmation: modal=%v first=%q second=%q", state.modal, first.typed(), second.typed())
 	}
 	state.Click(hitPasteReviewWhole)
-	const want = "\x1b[200~echo one\recho two\r\x1b[201~"
+	const want = "\x1b[200~echo one\recho two\r\x1b[201~\r\n"
 	if got := second.typed(); got != want || first.typed() != "" {
 		t.Fatalf("shell input: first = %q, active = %q, want active = %q", first.typed(), got, want)
 	}
@@ -151,5 +194,47 @@ func TestCommandEditorSendsOnlyToActivePane(t *testing.T) {
 	state.sendCommandEditor(session)
 	if first.typed() != "" || second.typed() != wantAfterSingleLine {
 		t.Fatalf("an inactive editor sent input: first=%q second=%q", first.typed(), second.typed())
+	}
+}
+
+func TestCommandEditorBracketedSendWithoutReview(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	state.pasteConfirmOff = true
+	state.toggleCommandEditor()
+	session.term.screen.Write([]byte("\x1b[?2004h"))
+	session.commandEditor.field.SetText("echo one\necho two")
+	state.sendCommandEditor(session)
+	const want = "\x1b[200~echo one\recho two\x1b[201~\r"
+	if state.modal != modalNone || shell.typed() != want {
+		t.Fatalf("send without review: modal=%v input=%q, want %q", state.modal, shell.typed(), want)
+	}
+}
+
+func TestCommandEditorSendsLinesAtTheConfiguredInterval(t *testing.T) {
+	state, first, second, _, secondID := twoPanes(t)
+	state.Click(hitBroadcastTab)
+	state.toggleCommandEditor()
+	session, _ := state.sessionByIDPointer(secondID)
+	session.term.screen.Write([]byte("\x1b[?2004h"))
+	session.commandEditor.field.SetText("echo one\necho two")
+	state.pasteLineDelayMS = 100
+	var now time.Duration
+	state.options.Now = func() time.Duration { return now }
+	state.sendCommandEditor(session)
+	state.Click(hitPasteReviewLines)
+	for _, step := range []struct {
+		at   time.Duration
+		want string
+	}{
+		{0, "echo one\r"},
+		{99 * time.Millisecond, "echo one\r"},
+		{100 * time.Millisecond, "echo one\recho two\r"},
+	} {
+		now = step.at
+		state.Wake()
+		if got := second.typed(); got != step.want || first.typed() != "" {
+			t.Fatalf("at %v first=%q active=%q, want active=%q", now, first.typed(), got, step.want)
+		}
 	}
 }

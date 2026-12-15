@@ -62,7 +62,7 @@ func TestTelnetPasteUsesTheHostsEnterLineEnding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			state, session, server := telnetConsole(t, tt.enterCRLF)
 			state.pasteConfirmOff = true
-			state.pasteTerminalText(session, "show version\nshow running\n")
+			state.pasteTerminalText(session, "show version\nshow running\n", false)
 			if got := readWire(t, server, len(tt.want)); got != tt.want {
 				t.Fatalf("pasted wire bytes = %q, want %q", got, tt.want)
 			}
@@ -99,7 +99,7 @@ func TestConsoleTextInputUsesTheHostsEnterLineEnding(t *testing.T) {
 		return got
 	}
 
-	state.pasteTerminalText(session, "one\ntwo")
+	state.pasteTerminalText(session, "one\ntwo", false)
 	if got, want := take(), "one\r\ntwo"; got != want {
 		t.Errorf("paste sent %q, want %q", got, want)
 	}
@@ -132,7 +132,7 @@ func TestConsoleTextInputUsesTheHostsEnterLineEnding(t *testing.T) {
 // whole still reaches the device with the host's Enter bytes.
 func TestTelnetReviewedPasteUsesTheHostsEnterLineEnding(t *testing.T) {
 	state, session, server := telnetConsole(t, true)
-	state.pasteTerminalText(session, "one\ntwo\n")
+	state.pasteTerminalText(session, "one\ntwo\n", false)
 	if state.modal != modalPasteReview {
 		t.Fatalf("modal = %v, want the paste review", state.modal)
 	}

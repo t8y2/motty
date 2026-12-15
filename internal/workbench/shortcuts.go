@@ -1289,16 +1289,16 @@ func (state *State) pasteIntoTerminal(session *Session) {
 
 // pasteTerminalText sends clipboard, selection and editor text through the
 // same paste review and encoding.
-func (state *State) pasteTerminalText(session *Session, value string, currentPaneOnly bool) bool {
+func (state *State) pasteTerminalText(session *Session, value string, submitCommand bool) bool {
 	if value == "" || session.term == nil || session.term.shell == nil || state.modal != modalNone {
 		return false
 	}
 	state.cancelPasteQueue(session.term)
 	if state.reviewTerminalPaste(session, value) {
-		state.pasteReview.currentPaneOnly = currentPaneOnly
+		state.pasteReview.submitCommand = submitCommand
 		return true
 	}
-	return state.sendWholePaste(session, value, currentPaneOnly)
+	return state.sendWholePaste(session, value, submitCommand)
 }
 
 // clipboardHoldsImage reports whether the system clipboard has a picture, for a
