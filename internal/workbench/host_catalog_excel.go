@@ -38,6 +38,7 @@ const (
 	hostSheetNotes
 	hostSheetSerialLine
 	hostSheetSerialFlow
+	hostSheetTLS
 	hostSheetColumns
 )
 
@@ -77,6 +78,7 @@ func (state *State) hostSheetHeader() [hostSheetColumns]string {
 		hostSheetNotes:      m.Notes,
 		hostSheetSerialLine: m.SerialLine,
 		hostSheetSerialFlow: m.SerialFlow,
+		hostSheetTLS:        m.TLS,
 	}
 }
 
@@ -117,6 +119,7 @@ func hostSheetAliases() map[string]int {
 			hostSheetNotes:      m.Notes,
 			hostSheetSerialLine: m.SerialLine,
 			hostSheetSerialFlow: m.SerialFlow,
+			hostSheetTLS:        m.TLS,
 		} {
 			aliases[strings.ToLower(strings.TrimSpace(name))] = column
 		}
@@ -199,6 +202,7 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 		row[hostSheetNotes] = xlsx.TextCell(host.Notes)
 		row[hostSheetSerialLine] = xlsx.TextCell(serialLine)
 		row[hostSheetSerialFlow] = xlsx.TextCell(serialFlow)
+		row[hostSheetTLS] = xlsx.TextCell(hostSheetYesNoOf(host.Protocol == protocolSPICE && host.SpiceTLS))
 		rows = append(rows, row)
 	}
 	data, err := xlsx.Write(xlsx.Sheet{
@@ -232,6 +236,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "vnc"
 	case protocolRDP:
 		return "rdp"
+	case protocolSPICE:
+		return "spice"
 	case protocolWSL:
 		return "wsl"
 	case protocolADB:
@@ -260,6 +266,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Protocol: "vnc"}, true
 	case "rdp":
 		return savedTransport{Protocol: "rdp"}, true
+	case "spice":
+		return savedTransport{Protocol: "spice"}, true
 	case "wsl":
 		return savedTransport{Protocol: "wsl"}, true
 	case "adb":
@@ -284,7 +292,13 @@ func hostSheetFlow(flow serial.Flow) string {
 // hostSheetViaSSH is the sheet's yes for a remote desktop reached over SSH,
 // which is what makes the desktop port reachable from the server itself.
 func hostSheetViaSSHOf(host Host) string {
-	if host.ViaSSH {
+	return hostSheetYesNoOf(host.ViaSSH)
+}
+
+// hostSheetYesNoOf writes the sheet's yes for a switch that is on, empty for
+// one that is off.
+func hostSheetYesNoOf(on bool) string {
+	if on {
 		return "yes"
 	}
 	return ""
@@ -426,6 +440,9 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 			continue
 		}
 		transport.ViaSSH = hostSheetViaSSHValue(value(columns[hostSheetViaSSH]))
+		if transport.Protocol == "spice" {
+			transport.TLS = hostSheetViaSSHValue(value(columns[hostSheetTLS]))
+		}
 		address := value(columns[hostSheetAddress])
 		if name == "" {
 			// The host form names a host after its address when none is given.

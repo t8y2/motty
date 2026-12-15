@@ -314,16 +314,10 @@ func parseConnection(input string) (connection, error) {
 		}
 	case len(fields) > 0 && fields[0] == "telnet":
 		return connection{}, errBadTarget // the word alone, or with too many arguments
-	case len(fields) == 1 && hasScheme(fields[0], "ftps://"):
-		return parseFTPTarget(fields[0][len("ftps://"):], true)
-	case len(fields) == 1 && hasScheme(fields[0], "ftp://"):
-		return parseFTPTarget(fields[0][len("ftp://"):], false)
-	case len(fields) >= 2 && len(fields) <= 3 && fields[0] == "ftp":
-		rest := fields[1]
-		if len(fields) == 3 {
-			rest += ":" + fields[2]
-		}
-		return parseFTPTarget(rest, false)
+	case len(fields) == 1 && hasScheme(fields[0], "spice+ssh://"):
+		return parseDesktopTarget(fields[0][len("spice+ssh://"):], protocolSPICE, true)
+	case len(fields) == 1 && hasScheme(fields[0], "spice://"):
+		return parseDesktopTarget(fields[0][len("spice://"):], protocolSPICE, false)
 	case len(fields) == 1 && hasScheme(fields[0], "rdp+ssh://"):
 		return parseDesktopTarget(fields[0][len("rdp+ssh://"):], protocolRDP, true)
 	case len(fields) == 1 && hasScheme(fields[0], "vnc+ssh://"):

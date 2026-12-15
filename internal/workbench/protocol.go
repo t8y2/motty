@@ -41,6 +41,7 @@ const (
 	protocolWSL
 	protocolADB
 	protocolWeb
+	protocolSPICE
 )
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -61,12 +62,9 @@ const (
 // of Remote Desktop.
 const (
 	defaultTelnetPort = 23
-	// defaultFTPPort is the control port of an FTP server. A server reached
-	// over explicit FTPS is still asked for it on 21 in practice; 990 is the
-	// implicit-TLS port, which this client does not speak.
-	defaultFTPPort = 21
-	defaultVNCPort = 5900
-	defaultRDPPort = 3389
+	defaultVNCPort    = 5900
+	defaultRDPPort    = 3389
+	defaultSPICEPort  = 5930
 	// defaultETPort is where etserver listens; it is not the SSH port the
 	// bootstrap uses.
 	defaultETPort = 2022
@@ -131,6 +129,8 @@ func (host Host) defaultPort() uint16 {
 		return defaultVNCPort
 	case protocolRDP:
 		return defaultRDPPort
+	case protocolSPICE:
+		return defaultSPICEPort
 	case protocolWSL, protocolADB, protocolWeb:
 		return 0
 	}
@@ -139,7 +139,7 @@ func (host Host) defaultPort() uint16 {
 
 // isDesktop reports whether the protocol carries a remote desktop.
 func (protocol hostProtocol) isDesktop() bool {
-	return protocol == protocolVNC || protocol == protocolRDP
+	return protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 }
 
 func (protocol hostProtocol) supportsPasswordTOTP() bool {
@@ -202,7 +202,7 @@ func (session *Session) canBrowseFiles() bool {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl", "adb" or "web"
+	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
 	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
@@ -329,6 +329,9 @@ type savedTransport struct {
 	// this computer's display, "100" for 100%, omitted for the default of the
 	// platform that opens it.
 	DesktopScale string `json:"desktop_scale,omitempty"`
+	// TLS is a SPICE host's: connect to the server's TLS port and encrypt the
+	// session from the first byte.
+	TLS bool `json:"tls,omitempty"`
 }
 
 func (host Host) transport() savedTransport {
@@ -360,6 +363,9 @@ func (host Host) transport() savedTransport {
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
+		return transport
+	case protocolSPICE:
+		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.TLS = "spice", host.ViaSSH, host.Clipboard, host.Chromeless, host.SpiceTLS
 		return transport
 	case protocolRDP:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "rdp", host.ViaSSH, host.Clipboard, host.Chromeless
@@ -526,6 +532,9 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.PreferredEncoding.Valid() {
 			host.PreferredEncoding = desktop.EncodingAuto
 		}
+	case "spice":
+		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolSPICE, transport.ViaSSH, transport.Clipboard, transport.Chromeless
+		host.SpiceTLS = transport.TLS
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
 		host.AppendTOTP = transport.AppendTOTP
@@ -853,6 +862,19 @@ func hostTarget(host Host) string {
 			target += ":" + strconv.Itoa(int(host.Port))
 		}
 		return target
+	case protocolSPICE:
+		target := "spice://"
+		if host.ViaSSH {
+			target = "spice+ssh://"
+			if host.User != "" {
+				target += host.User + "@"
+			}
+		}
+		target += host.Address
+		if host.Port != defaultSPICEPort {
+			target += ":" + strconv.Itoa(int(host.Port))
+		}
+		return target
 	case protocolRDP:
 		target := "rdp://"
 		if host.ViaSSH {
@@ -1056,13 +1078,17 @@ func (state *State) sayStreamOpened(session *Session) {
 	switch session.host.Protocol {
 	case protocolTelnet:
 		session.term.say(sgrWarn, m.TelnetPlaintext)
-	case protocolVNC:
+	case protocolVNC, protocolSPICE:
 		protected := session.host.tunneled() || session.desktopTunnel
 		if source, ok := session.conn.(desktopSource); ok && source.Desktop() != nil {
 			protected = protected || source.Desktop().Info().Encrypted
 		}
 		if !protected {
-			session.term.say(sgrWarn, state.messages.Desktop.VNCPlaintext)
+			if session.host.Protocol == protocolSPICE {
+				session.term.say(sgrWarn, state.messages.Desktop.SPICEPlaintext)
+			} else {
+				session.term.say(sgrWarn, state.messages.Desktop.VNCPlaintext)
+			}
 		}
 	case protocolSerial:
 		session.term.say(sgrMuted, fmt.Sprintf(m.SerialOpenedFmt, session.host.Address, lineText(session.host.Line)))

@@ -14,6 +14,7 @@ import (
 	"motty/internal/desktop"
 	"motty/internal/desktop/pins"
 	"motty/internal/desktop/rdp"
+	spicebackend "motty/internal/desktop/spice"
 	"motty/internal/desktop/vnc"
 	"motty/internal/rfb"
 	"motty/internal/sftpclient"
@@ -25,6 +26,10 @@ import (
 const vncAccount = "vnc"
 
 const vncAccountPrefix = "vnc:"
+
+// spiceAccount is the vault identity a SPICE ticket password is asked for and
+// kept under: "spice@host:port". SPICE has no user name of its own.
+const spiceAccount = "spice"
 
 // rdpAccountPrefix starts the name of an RDP account in an endpoint: "rdp:alice"
 // is alice's RDP login, whose password is kept in the vault as
@@ -170,6 +175,18 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			return request.VerifyServerKey(typedAddress, publicKeyDER)
 		}
 	}
+	if host.Protocol == protocolSPICE {
+		options.TLS = host.SpiceTLS
+		if request.Verify != nil {
+			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
+			options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
+		}
+		session, err := spicebackend.Open(ctx, dial, address, options)
+		if err != nil {
+			return nil, err
+		}
+		return session, nil
+	}
 	session, err := vnc.Open(ctx, dial, address, options)
 	if err != nil {
 		return nil, err // not the typed nil a Session would hold
@@ -248,6 +265,9 @@ func (conn *desktopConn) endpoint() sshconn.Endpoint {
 	if host.Protocol == protocolRDP {
 		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: rdpAccountPrefix + host.User}
 	}
+	if host.Protocol == protocolSPICE {
+		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: spiceAccount}
+	}
 	if conn.credentialMode {
 		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: vncAccountPrefix + conn.credentialUser}
 	}
@@ -263,6 +283,9 @@ type certReply struct{ accept, save bool }
 // the connection. It blocks until the question is answered or the connection
 // cancelled.
 func (conn *desktopConn) verifyCertificate(address string, der []byte) error {
+	if conn.request.Host.Protocol == protocolSPICE {
+		return conn.verifyIdentity(pins.Endpoint{Protocol: pins.SPICE, Address: address}, spiceCertificateType, der)
+	}
 	return conn.verifyIdentity(pins.Endpoint{Protocol: pins.RDP, Address: address}, rdpCertificateType, der)
 }
 
@@ -345,6 +368,9 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 
 // rdpCertificateType is what the host-key dialog calls an RDP server's key.
 const rdpCertificateType = "RDP certificate (X.509)"
+
+// spiceCertificateType is what the host-key dialog calls a SPICE server's key.
+const spiceCertificateType = "SPICE certificate (X.509)"
 
 const vncServerKeyType = "VNC server key (RSA)"
 
@@ -550,7 +576,7 @@ func (conn *desktopConn) Desktop() desktop.Session {
 // isDesktopAuthFailure reports whether the server refused the password, after
 // which the user is asked again.
 func isDesktopAuthFailure(err error) bool {
-	return errors.Is(err, rfb.ErrAuthFailed) || errors.Is(err, rdp.ErrAuthFailed)
+	return errors.Is(err, rfb.ErrAuthFailed) || errors.Is(err, rdp.ErrAuthFailed) || errors.Is(err, spicebackend.ErrAuthFailed)
 }
 
 func (conn *desktopConn) TrustHostKey(save bool) {

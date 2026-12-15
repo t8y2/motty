@@ -19,7 +19,9 @@ func canForgetServerIdentity(session *Session) bool {
 	if err != nil || address != session.host.Address || port != string(strconv.AppendUint(portBuffer[:0], uint64(session.host.Port), 10)) {
 		return false
 	}
-	return session.host.Protocol == protocolVNC && session.hostKey.Type == vncServerKeyType || session.host.Protocol == protocolRDP && session.hostKey.Type == rdpCertificateType
+	return session.host.Protocol == protocolVNC && session.hostKey.Type == vncServerKeyType ||
+		session.host.Protocol == protocolRDP && session.hostKey.Type == rdpCertificateType ||
+		session.host.Protocol == protocolSPICE && session.hostKey.Type == spiceCertificateType
 }
 
 // Forgetting affects the typed server endpoint, independently of host records.
@@ -35,6 +37,8 @@ func (state *State) forgetServerIdentity(session *Session) bool {
 	protocol := pins.RDP
 	if session.hostKey.Type == vncServerKeyType {
 		protocol = pins.VNC
+	} else if session.hostKey.Type == spiceCertificateType {
+		protocol = pins.SPICE
 	}
 	if err := conn.certs.Forget(pins.Endpoint{Protocol: protocol, Address: session.hostKey.Address}); err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
