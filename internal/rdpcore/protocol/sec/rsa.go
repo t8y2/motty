@@ -17,6 +17,10 @@ func RSAEncrypt(plaintext []byte, key *RSAPublicKey) []byte {
 	m := new(big.Int).SetBytes(reverseBytes(plaintext))
 	n := new(big.Int).SetBytes(reverseBytes(key.Modulus[:modLen]))
 	e := big.NewInt(int64(key.PubExp))
+	// A zero modulus makes Exp skip the reduction and compute m^e in full.
+	if n.Sign() == 0 {
+		return make([]byte, len(key.Modulus))
+	}
 
 	// c = m^e mod n
 	c := new(big.Int).Exp(m, e, n)
