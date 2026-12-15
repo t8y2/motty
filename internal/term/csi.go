@@ -684,6 +684,7 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 	case 2004:
 		m.BracketedPaste = set
 		if !set {
+			t.editReset = true
 			t.EndMultilineInput()
 		}
 	case 2026:
