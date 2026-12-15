@@ -1841,6 +1841,12 @@ var traditionalAIPanel = AIPanelMessages{
 	PromptExplain:     "請解釋這個終端機最近的輸出，並指出其中的問題。",
 }
 var traditionalAISettings = AISettingsMessages{
+	AIDefaultModelGroup:    "預設回答模型",
+	AIDefaultModelRow:      "新對話預設使用的模型",
+	AIDefaultModelDesc:     "下方可同時啟用多個供應商，其已開啟的模型都會出現在聊天輸入框的模型快速切換選單中。",
+	AIDefaultModelNone:     "尚無已啟用的模型",
+	AIDefaultModelSearchPH: "搜尋已啟用的模型…",
+
 	CLIAuthTitle:            "CLI 認證",
 	CLIAuthLogin:            "去登入",
 	CLIAuthDevice:           "裝置碼登入",

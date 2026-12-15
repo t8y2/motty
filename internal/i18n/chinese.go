@@ -1841,6 +1841,12 @@ var chineseAIPanel = AIPanelMessages{
 	PromptExplain:     "请解释这个终端最近的输出,并指出其中的问题。",
 }
 var chineseAISettings = AISettingsMessages{
+	AIDefaultModelGroup:    "默认回答模型",
+	AIDefaultModelRow:      "新对话默认使用的模型",
+	AIDefaultModelDesc:     "下方可同时启用多个服务商，其已开启的模型都会出现在聊天输入框的模型快速切换菜单中。",
+	AIDefaultModelNone:     "尚无已启用的模型",
+	AIDefaultModelSearchPH: "搜索已启用的模型…",
+
 	CLIAuthTitle:            "CLI 认证",
 	CLIAuthLogin:            "去登录",
 	CLIAuthDevice:           "设备码登录",
