@@ -132,11 +132,11 @@ const containerBarHeight = 24
 // which container the shell runs in: a container's prompt often names only a
 // generated host name, or nothing at all.
 func (state *State) declareContainerBar(session *Session, height float32) {
-	// One line of plain text on the terminal's own ground: it names the
+	// One line of plain text in the terminal's own colours: it names the
 	// container without a badge competing with the terminal for attention.
 	ui.Row().Height(height).FillWidth().Shrink(0).Items(ui.Center).PadSides(0, 12, 0, 12).
 		Background(state.terminalGround()).Children(func() {
 		ui.Text(fmt.Sprintf(state.messages.SessionContainerFmt, session.containerName)).
-			FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(height).Shrink(0)
+			FontSize(metrics.FontSizeS).Color(withAlpha(state.termPal.termFG, 0.55)).LineHeight(height).Shrink(0)
 	})
 }
