@@ -522,8 +522,21 @@ func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Read
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if conn.interactiveOnlySession() {
 		return ErrCommandRefused
+	}
+	if conn.ctx != nil {
+		select {
+		case <-conn.ctx.Done():
+			return ErrCanceled
+		default:
+		}
 	}
 	client, err := conn.SessionClient(ctx)
 	if err != nil {
@@ -535,22 +548,46 @@ func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Read
 		stop := context.AfterFunc(conn.ctx, cancel)
 		defer stop()
 	}
+	cancelError := func() error {
+		if conn.ctx != nil && conn.ctx.Err() != nil {
+			return ErrCanceled
+		}
+		return ctx.Err()
+	}
 	session, err := openCommandSession(operationCtx, client)
 	if err != nil {
+		if operationCtx.Err() != nil {
+			return cancelError()
+		}
 		return err
 	}
-	defer session.Close()
+	defer func() {
+		if operationCtx.Err() != nil {
+			go func() {
+				_ = session.Signal(ssh.SIGTERM)
+				session.Close()
+			}()
+		} else {
+			session.Close()
+		}
+	}()
 	session.Stdout = stdout
 	in, err := session.StdinPipe()
 	if err != nil {
 		return err
 	}
 	started := make(chan error, 1)
-	go func() { started <- session.Start(command) }()
+	go func() {
+		if err := operationCtx.Err(); err != nil {
+			started <- err
+			return
+		}
+		started <- session.Start(command)
+	}()
 	select {
 	case err = <-started:
 	case <-operationCtx.Done():
-		return operationCtx.Err()
+		return cancelError()
 	}
 	if err != nil {
 		return classifyCommandStartError(command, err)
@@ -565,6 +602,6 @@ func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Read
 	case err = <-waited:
 		return err
 	case <-operationCtx.Done():
-		return operationCtx.Err()
+		return cancelError()
 	}
 }

@@ -110,3 +110,21 @@ func TestPipeCommandEndsWithItsContext(t *testing.T) {
 		t.Fatal("PipeCommand still running after its context ended")
 	}
 }
+
+func TestPipeCommandReportsAClosedConnectionAsCanceled(t *testing.T) {
+	h := pipeServer(t)
+	input, inputWriter := io.Pipe()
+	defer inputWriter.Close()
+	done := make(chan error, 1)
+	go func() { done <- h.conn.PipeCommand(context.Background(), "hang", input, io.Discard) }()
+	time.Sleep(50 * time.Millisecond)
+	h.conn.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCanceled) {
+			t.Fatalf("PipeCommand on a closed connection = %v, want ErrCanceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("PipeCommand still running after the connection closed")
+	}
+}

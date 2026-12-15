@@ -101,6 +101,7 @@ type lookup struct {
 	addresses []string
 	err       error
 	expires   time.Time
+	timer     *time.Timer // fires when the lookup times out; stopped when answered
 }
 
 func newResolver(dial portforward.DialFunc, pipe PipeFunc) *resolver {
@@ -163,11 +164,12 @@ func (resolver *resolver) DialContext(ctx context.Context, network, address stri
 		// A PermitOpen rule names the host, not its address.
 		return resolver.dial(ctx, network, address)
 	}
-	if loopbackOnly(addresses) {
+	if loopbackOnly(addresses) && hostsLoopbackName(host) {
 		// getent leaves out the loopback addresses of a family the host has
 		// no other address of, such as ::1 on a host without IPv6, and sshd
-		// would try them. A loopback name is in the hosts file, which sshd
-		// reads at once.
+		// would try them. These localhost names are in the hosts file, which
+		// sshd reads at once; other DNS names can point at 127.0.0.1 without
+		// being in it, and handing them to sshd would stall it again.
 		return resolver.dial(ctx, network, address)
 	}
 	return nil, last
@@ -199,18 +201,29 @@ func (resolver *resolver) resolve(ctx context.Context, host string) ([]string, e
 		}
 	}
 	if current == nil {
+		now := resolver.now()
+		for name, entry := range resolver.lookups {
+			select {
+			case <-entry.done:
+				if now.After(entry.expires) {
+					delete(resolver.lookups, name)
+				}
+			default:
+			}
+		}
 		resolver.nextID++
 		current = &lookup{id: resolver.nextID, name: key, done: make(chan struct{})}
 		resolver.lookups[key] = current
 		resolver.pending[current.id] = current
+		expiring := current
+		current.timer = time.AfterFunc(resolver.nameTimeout, func() {
+			resolver.finish(expiring, nil, &net.DNSError{Err: "lookup timed out", Name: host, IsTimeout: true}, missingTTL)
+		})
 		input := resolver.input
 		resolver.mu.Unlock()
 		if _, err := fmt.Fprintf(input, "%d %s\n", current.id, key); err != nil {
 			resolver.fail()
 		}
-		time.AfterFunc(resolver.nameTimeout, func() {
-			resolver.finish(current, nil, &net.DNSError{Err: "lookup timed out", Name: host, IsTimeout: true}, missingTTL)
-		})
 	} else {
 		resolver.mu.Unlock()
 	}
@@ -305,6 +318,9 @@ func (resolver *resolver) finish(current *lookup, addresses []string, err error,
 	default:
 	}
 	delete(resolver.pending, current.id)
+	if current.timer != nil {
+		current.timer.Stop()
+	}
 	current.addresses, current.err = addresses, err
 	current.expires = resolver.now().Add(ttl)
 	close(current.done)
@@ -339,6 +355,17 @@ func loopbackOnly(addresses []string) bool {
 		}
 	}
 	return len(addresses) > 0
+}
+
+// hostsLoopbackName reports whether name is one of the standard loopback names
+// that hosts files define. Only those are known to resolve without a DNS query
+// in sshd; a DNS name with an A record pointing at 127.0.0.1 is not.
+func hostsLoopbackName(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	case "localhost", "localhost.localdomain", "localhost4", "localhost6", "ip6-localhost", "ip6-loopback":
+		return true
+	}
+	return false
 }
 
 // lookupName reports whether host is a name the helper may carry: letters,

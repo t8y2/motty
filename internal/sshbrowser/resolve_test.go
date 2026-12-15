@@ -433,6 +433,18 @@ func TestTheBrowserProxyAsksForALoopbackNameByNameWhenItsAddressesRefuse(t *test
 	}
 }
 
+func TestTheBrowserProxyDoesNotHandADNSLoopbackNameBackToSSHD(t *testing.T) {
+	host := newFakeHost()
+	host.names["localtest.me"] = []string{"127.0.0.1"}
+	host.refuse = map[string]error{"127.0.0.1:8080": errors.New("connection refused")}
+	if _, err := host.resolver(t).DialContext(context.Background(), "tcp", "localtest.me:8080"); err == nil {
+		t.Fatal("a refused DNS loopback name reached sshd by name")
+	}
+	if dialed, _, _ := host.record(); !slices.Equal(dialed, []string{"127.0.0.1:8080"}) {
+		t.Fatalf("dialed %q, want only the resolved address: a DNS name pointing at 127.0.0.1 would stall sshd", dialed)
+	}
+}
+
 func TestALateAnswerIsNotTakenForANewerLookupOfTheName(t *testing.T) {
 	requests := make(chan string, 4)
 	var helperOut io.Writer
