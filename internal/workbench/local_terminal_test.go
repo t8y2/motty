@@ -250,7 +250,10 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	pressSFTPMiddleRow(state, 0, 0)
 	want := shellQuote(filepath.Join(dir, "photos"))
 	waitUntil(t, state, "the quoted folder path", func() bool {
-		return strings.Contains(string(session.term.screen.AppendRetainedText(nil)), want)
+		// The shell wraps a long path at the terminal width; a newline in the
+		// retained text is display wrapping, not part of what was typed.
+		text := strings.ReplaceAll(string(session.term.screen.AppendRetainedText(nil)), "\n", "")
+		return strings.Contains(text, want)
 	})
 
 	// Going into a folder and back up.
