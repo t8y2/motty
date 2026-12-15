@@ -76,7 +76,7 @@ func (worker *Worker) uploadKeepBoth(client Remote, next request, generation uin
 			continue
 		}
 		next.remote, result.Path = candidate, candidate
-		result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+		result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation, &result.Skipped)
 		taken := errors.Is(result.Err, ErrDestinationExists) || errors.Is(result.Err, os.ErrExist)
 		if errors.Is(result.Err, ErrSymbolicLink) {
 			// ExistingFail also rejects symlinks in the source or partial path.

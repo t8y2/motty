@@ -209,6 +209,7 @@ var TraditionalMessages = Messages{
 		Upload: "上傳", Download: "下載", RemoteCopy: "遠端複製", To: "到", From: "從", Queued: "排隊中", Running: "傳輸中", Finalizing: "正在收尾", Paused: "已暫停", Completed: "已完成", Failed: "失敗", Canceled: "已取消", Interrupted: "已中斷",
 		Mode: "路徑", Direct: "伺服器直傳",
 		FolderFiles: "資料夾傳輸明細", NotTransferred: "未傳輸",
+		Skipped: "已跳過", UploadMixedFmt: "已上傳 %d 個，跳過 %d 個",
 		InterruptedHint: "連線已中斷；重新連上該主機並開啟檔案面板後，會從斷點繼續傳輸。",
 		SummaryFmt:      "%d 個進行中 · %s/秒", Idle: "目前沒有正在傳輸的任務", ProgressFmt: "%s / %s", FilesFmt: "%d / %d 個檔案", TimeFmt: "%s · 用時 %s",
 		Retry: "重試", Replace: "覆蓋", Resume: "續傳", Skip: "跳過", Conflict: "目標已存在，選擇處理方式：",

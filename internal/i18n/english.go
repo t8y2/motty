@@ -209,6 +209,7 @@ var EnglishMessages = Messages{
 		Upload: "Upload", Download: "Download", RemoteCopy: "Remote copy", To: "to", From: "from", Queued: "Queued", Running: "Transferring", Finalizing: "Finalizing", Paused: "Paused", Completed: "Completed", Failed: "Failed", Canceled: "Canceled", Interrupted: "Interrupted",
 		Mode: "Route", Direct: "Server-run (direct)",
 		FolderFiles: "Files in this folder transfer", NotTransferred: "Not transferred",
+		Skipped: "Skipped", UploadMixedFmt: "Uploaded %d, skipped %d",
 		InterruptedHint: "The connection was lost. This transfer continues from where it stopped once the host's files are open again.",
 		SummaryFmt:      "%d active · %s/s", Idle: "No transfers currently running", ProgressFmt: "%s / %s", FilesFmt: "%d / %d files", TimeFmt: "%s · Duration %s",
 		Retry: "Retry", Replace: "Replace", Resume: "Resume", Skip: "Skip", Conflict: "Destination exists. Choose an action:",
