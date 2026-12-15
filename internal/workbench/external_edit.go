@@ -62,13 +62,15 @@ func externalEditLimit(binary bool) int {
 
 // externalEdit is one remote file open in the system's editor.
 type externalEdit struct {
-	origin  *sftpWindow
-	id      uint32
-	session uint32
-	remote  string
-	name    string
-	dir     string
-	local   string
+	origin    *sftpWindow
+	originTab *sftpPaneTab
+	view      *sftpView
+	id        uint32
+	session   uint32
+	remote    string
+	name      string
+	dir       string
+	local     string
 
 	// revision and bom are what the server's copy was when last read or sent.
 	revision sftpclient.Revision
@@ -126,11 +128,13 @@ type externalEdits struct {
 	// worker is what it was asked of, so a read whose connection ended cannot
 	// keep every later edit of the run waiting for an answer.
 	opening struct {
-		origin  *sftpWindow
-		active  bool
-		session uint32
-		remote  string
-		replace uint32
+		origin    *sftpWindow
+		originTab *sftpPaneTab
+		view      *sftpView
+		active    bool
+		session   uint32
+		remote    string
+		replace   uint32
 		// refresh is the edit already open whose copy the read brings up to date
 		// before the editor is shown it again.
 		refresh uint32
@@ -160,13 +164,27 @@ func (state *State) editByID(id uint32) *externalEdit {
 	return nil
 }
 
-func (state *State) editForRemote(session uint32, remote string) *externalEdit {
+func (state *State) editForRemoteView(view *sftpView, session uint32, remote string) *externalEdit {
 	for index := range state.edits.list {
-		if edit := &state.edits.list[index]; edit.session == session && edit.remote == remote {
+		edit := &state.edits.list[index]
+		if edit.remote != remote {
+			continue
+		}
+		if view != nil && edit.view != nil {
+			if edit.view == view {
+				return edit
+			}
+			continue
+		}
+		if edit.session == session {
 			return edit
 		}
 	}
 	return nil
+}
+
+func (state *State) editForRemote(session uint32, remote string) *externalEdit {
+	return state.editForRemoteView(nil, session, remote)
 }
 
 func (folder *sftpFolder) selectedFilesOnly() bool {
@@ -225,7 +243,7 @@ func (state *State) externalOpenError(view *sftpView, name, message string) {
 
 // A worker that refuses the read cannot accept the rest of the selection either.
 func (state *State) openExternalEditFile(session *Session, view *sftpView, remote string) bool {
-	existing := state.editForRemote(session.ID, remote)
+	existing := state.editForRemoteView(view, session.ID, remote)
 	if existing != nil && !externalEditCopyExists(existing) {
 		// The copy was deleted under the editor. There is nothing left to keep
 		// or to bring up to date: forget the edit and read the file anew.
@@ -253,6 +271,8 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 	}
 	opening.binary = false
 	opening.origin = view.detached
+	opening.originTab = view.paneTab
+	opening.view = view
 	opening.worker = view.worker
 	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))
 	view.errorText = ""
@@ -367,6 +387,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		// was asked from only decides where the answer is shown, so a tab moving
 		// between windows while the file is read cannot lose the answer.
 		if !opening.active || opening.session != session.ID || opening.remote != result.Path ||
+			(opening.view != nil && opening.view != view) ||
 			opening.binary != (result.Operation == sftpclient.OperationOpenBinary) {
 			return false
 		}
@@ -378,6 +399,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		}
 		replace, refresh, binary := opening.replace, opening.refresh, opening.binary
 		opening.active, opening.replace, opening.refresh, opening.binary, opening.worker = false, 0, 0, false, nil
+		opening.originTab, opening.view = nil, nil
 		if remaining := opening.remaining; len(remaining) != 0 {
 			defer state.openNextExternalEdit(session, view, remaining)
 		}
@@ -418,7 +440,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		state.openInSystemEditor(session, view, result.Path, content, revision, binary)
 		return true
 	case sftpclient.OperationSaveText, sftpclient.OperationSaveBinary:
-		edit := state.editForRemote(session.ID, result.Path)
+		edit := state.editForRemoteView(view, session.ID, result.Path)
 		if edit == nil || !edit.saving || edit.binary != (result.Operation == sftpclient.OperationSaveBinary) {
 			return false
 		}
@@ -492,8 +514,8 @@ func (state *State) openInSystemEditor(session *Session, view *sftpView, remote 
 	}
 	state.edits.next++
 	state.edits.list = append(state.edits.list, externalEdit{
-		origin: view.detached,
-		id:     state.edits.next, session: session.ID, remote: remote, name: name, dir: dir, local: local,
+		origin: view.detached, originTab: view.paneTab, view: view,
+		id: state.edits.next, session: session.ID, remote: remote, name: name, dir: dir, local: local,
 		revision: revision, bom: !binary && bytes.HasPrefix(content, externalEditBOM), binary: binary, synced: sha256.Sum256(content),
 		seenSize: info.Size(), seenTime: info.ModTime(), seenSum: sha256.Sum256(content),
 	})
@@ -751,9 +773,18 @@ func externalEditHeldLocally(edit *externalEdit) bool {
 // not look like a save.
 func (state *State) sendExternalEdit(edit *externalEdit, data []byte) {
 	m := state.messages.Tools
-	session, ok := state.sessionByIDPointer(edit.session)
-	if edit.origin != nil {
-		session, ok = &edit.origin.session, !edit.origin.closed
+	var session *Session
+	var ok bool
+	var view *sftpView
+	switch {
+	case edit.originTab != nil:
+		session, ok = &edit.originTab.session, !edit.originTab.closed
+		view = edit.originTab.view
+	default:
+		session, ok = state.sessionByIDPointer(edit.session)
+		if ok {
+			view = session.files
+		}
 	}
 	if !ok {
 		firstFailure := edit.retryWait == 0
@@ -777,12 +808,15 @@ func (state *State) sendExternalEdit(edit *externalEdit, data []byte) {
 		state.reportExternalEdit(edit, state.externalEditBadText(edit))
 		return
 	}
-	if edit.origin != nil && (edit.origin.view == nil || edit.origin.view.worker == nil) && edit.origin.connected() {
-		edit.origin.startBrowser()
+	if edit.originTab != nil {
+		if (view == nil || view.worker == nil) && edit.originTab.connected() {
+			edit.originTab.startBrowser()
+			view = edit.originTab.view
+		}
 	} else if session.files == nil || session.files.worker == nil {
-		state.openSFTP(session) // the panel was closed or missing worker; made again
+		state.openSFTP(session)
+		view = session.files
 	}
-	view := session.files
 	if view == nil || view.worker == nil || !state.saveExternalEdit(view.worker, edit, body, bom) {
 		firstFailure := edit.retryWait == 0
 		state.retryExternalEdit(edit)
@@ -890,24 +924,31 @@ func (state *State) replaceOverConflict(id uint32) string {
 	if edit == nil {
 		return ""
 	}
-	session, ok := state.sessionByIDPointer(edit.session)
-	if edit.origin != nil {
-		session, ok = &edit.origin.session, !edit.origin.closed
+	var view *sftpView
+	var ok bool
+	if edit.originTab != nil {
+		ok = !edit.originTab.closed
+		view = edit.originTab.view
+	} else if session, found := state.sessionByIDPointer(edit.session); found {
+		ok = true
+		view = session.files
 	}
-	if !ok || session.files == nil || session.files.worker == nil {
+	if !ok || view == nil || view.worker == nil {
 		return state.messages.SFTPUnavailable
 	}
 	if !state.externalEditReady() {
 		return state.messages.Tools.ExtEditReplaceBusy
 	}
-	if !state.openExternalEditRead(session.files.worker, edit) {
+	if !state.openExternalEditRead(view.worker, edit) {
 		return state.messages.SFTPUnavailable
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, id
 	state.edits.opening.refresh = 0
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
-	state.edits.opening.worker = session.files.worker
+	state.edits.opening.originTab = edit.originTab
+	state.edits.opening.view = view
+	state.edits.opening.worker = view.worker
 	edit.asking, edit.conflicted = true, false
 	if info, err := os.Stat(edit.local); err == nil {
 		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
@@ -937,10 +978,13 @@ func (state *State) dropExternalEdits(session uint32) {
 
 func isExecutablePathError(err error) bool { return errors.Is(err, app.ErrExecutablePath) }
 
-func (state *State) dropWindowExternalEdits(window *sftpWindow) {
+func (state *State) dropTabExternalEdits(tab *sftpPaneTab) {
+	if tab == nil {
+		return
+	}
 	kept := state.edits.list[:0]
 	for _, edit := range state.edits.list {
-		if edit.origin == window {
+		if edit.originTab == tab || (tab.view != nil && edit.view == tab.view) {
 			closeExternalEdit(&edit)
 			_ = os.RemoveAll(edit.dir)
 			continue
@@ -949,9 +993,11 @@ func (state *State) dropWindowExternalEdits(window *sftpWindow) {
 	}
 	clear(state.edits.list[len(kept):])
 	state.edits.list = kept
-	if state.edits.opening.origin == window {
+	if state.edits.opening.originTab == tab || (tab.view != nil && state.edits.opening.view == tab.view) {
 		state.edits.opening.active, state.edits.opening.worker = false, nil
 		state.edits.opening.remaining = nil
 		state.edits.opening.origin = nil
+		state.edits.opening.originTab = nil
+		state.edits.opening.view = nil
 	}
 }

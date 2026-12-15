@@ -687,9 +687,13 @@ func (state *State) applyLanguage() {
 			state.refreshLocalCoverage(&view.lfolder)
 		}
 	}
-	for _, window := range state.sftpWindows {
-		state.refreshLocalCoverage(&window.view.lfolder)
-		window.view.invalidateDetached()
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() && tab.view != nil {
+				state.refreshLocalCoverage(&tab.view.lfolder)
+			}
+		}
+		w.invalidate()
 	}
 	state.describeTerminalFinds()
 	if state.modal == modalCommandPalette {
@@ -1324,7 +1328,7 @@ func (state *State) setAnimationsOff(off bool) {
 		return
 	}
 	state.animationsOff = off
-	if len(state.sftpWindows) > 0 {
+	if state.sftpWorkspace != nil && !state.sftpWorkspace.closed {
 		state.invalidateSFTPWindows()
 	}
 	state.invalidateRemoteToolsWindows()

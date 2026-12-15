@@ -765,14 +765,14 @@ func (d *fileDocument) hostColor() string {
 	if d.owner == nil || d.local {
 		return ""
 	}
-	if d.origin != nil {
-		return d.origin.session.host.Color
+	if d.originTab != nil {
+		return d.originTab.session.host.Color
 	}
 	if d.view == nil {
 		return ""
 	}
-	if d.view.detached != nil {
-		return d.view.detached.session.host.Color
+	if d.view.paneTab != nil {
+		return d.view.paneTab.session.host.Color
 	}
 	for index := range d.owner.sessions {
 		if d.owner.sessions[index].files == d.view {

@@ -133,8 +133,6 @@ func (state *State) tabMiddlePointer(event gfx.PointerEvent) (gfx.EventResult, b
 	switch event.Target.Scope() {
 	case hitTabList, hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(item(event.Target)))
-	case fileTabList, fileTabCloseList:
-		state.requestCloseSFTPTab(state.sftpWindows[uint32(item(event.Target))])
 	case docTabList, docTabCloseList:
 		state.requestCloseDocumentTab(state.documentTabByID(uint32(item(event.Target))))
 	default:

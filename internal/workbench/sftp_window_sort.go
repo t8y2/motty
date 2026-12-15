@@ -28,16 +28,33 @@ func (order *sftpWindowSort) toggle(column int) {
 	}
 }
 
-func (w *sftpWindow) sortFolder(local bool) {
-	w.folder(local).sortRows(w.ui.sort[sideIndex(local)])
-	w.selectionChanged(local)
+func (w *sftpWindow) sortFolderOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.sortTabFolder(tab)
 }
 
-// sortFolderToTop re-sorts one pane's folder after the user clicked a column
-// header and puts the list back at its first row.
-func (w *sftpWindow) sortFolderToTop(local bool) {
-	w.sortFolder(local)
-	w.folder(local).resetSFTPListToTop()
+func (w *sftpWindow) sortTabFolder(tab *sftpPaneTab) {
+	if tab == nil {
+		return
+	}
+	if folder := tab.folder(); folder != nil {
+		folder.sortRows(tab.sort)
+		w.markTabSelectionChanged(tab)
+	}
+}
+
+func (w *sftpWindow) sortFolderToTopOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.sortTabFolder(tab)
+	if folder := tab.folder(); folder != nil {
+		folder.resetSFTPListToTop()
+	}
 }
 
 func (folder *sftpFolder) sortRows(order sftpWindowSort) {
@@ -117,11 +134,6 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 	folder.listPendingFirst = folder.first
 }
 
-// resetSFTPListToTop scrolls a freshly re-sorted folder back to its first row.
-// sortRows keeps the old top row in place so a refresh does not move the list
-// under the user, but a sort the user asked for by clicking a column should
-// show the list from the top; otherwise the scrollbar lands wherever the file
-// that used to be on top moved to.
 func (folder *sftpFolder) resetSFTPListToTop() {
 	folder.first = 0
 	folder.scrollOffset = 0
@@ -130,21 +142,25 @@ func (folder *sftpFolder) resetSFTPListToTop() {
 }
 
 func (view *sftpView) sortFilteredFolder(local bool) {
-	if view.detached != nil {
-		view.detached.sortFolder(local)
-	} else {
-		folder := &view.sftpFolder
-		if local {
-			folder = &view.lfolder
-		}
-		folder.sortRows(folder.sortOrder)
+	if view.detached != nil && view.paneTab != nil {
+		view.detached.sortTabFolder(view.paneTab)
+		return
 	}
+	folder := &view.sftpFolder
+	if local {
+		folder = &view.lfolder
+	}
+	folder.sortRows(folder.sortOrder)
 }
 
-// Resolve by owning browser, never by whichever tab happens to be active.
+// Resolve by owning browser tab or terminal session, never by whichever tab
+// happens to be active.
 func (state *State) sftpSession(view *sftpView) (*Session, bool) {
-	if view.detached != nil {
-		return &view.detached.session, !view.detached.closed
+	if view == nil {
+		return nil, false
+	}
+	if view.paneTab != nil {
+		return &view.paneTab.session, !view.paneTab.closed
 	}
 	for i := range state.sessions {
 		if state.sessions[i].files == view {

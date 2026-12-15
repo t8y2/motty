@@ -109,7 +109,8 @@ func (state *State) menuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.sftpHeaderMenuOwns(state.popups.owner) {
 		if w := state.activeSFTPWindow(); w != nil {
-			if w.view == nil || w.view.dialog != sftpDialogNone || w.view.editPath != "" {
+			tab := w.activeSideTab()
+			if tab == nil || tab.view == nil || tab.view.dialog != sftpDialogNone || tab.view.editPath != "" {
 				return gfx.EventResult{}, false
 			}
 		} else {

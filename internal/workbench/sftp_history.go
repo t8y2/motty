@@ -236,13 +236,15 @@ func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpP
 		// A removed or hidden directory is normal here; leave it unselected.
 		folder.applyReveal(sftpReveal{dir: nav.path, name: nav.parentEntry})
 	}
-	if w := view.detached; w != nil {
-		side := sideIndex(local)
-		// Same-path refresh keeps its precise offset; navigation restores a place.
-		if restore || w.shownPaths[side] != folder.path {
-			w.ui.offset[side] = float32(folder.first) * sftpRowHeight
+	if w := view.detached; w != nil && view.paneTab != nil {
+		tab := view.paneTab
+		if restore || tab.shownPath != folder.path {
+			tab.offset = float32(folder.first) * sftpRowHeight
+			if side, ok := w.sideOfTab(tab); ok && w.activeTabOn(side) == tab {
+				w.ui.offset[side] = tab.offset
+			}
 		}
-		w.shownPaths[side] = folder.path
+		tab.shownPath = folder.path
 	}
 }
 
@@ -262,8 +264,15 @@ func (state *State) sftpNavigationReady(view *sftpView, local bool) bool {
 	if view == nil || view.dialog != sftpDialogNone || view.editPath != "" {
 		return false
 	}
-	if w := view.detached; w != nil && (w.closed || w.closeConfirm || w.sudoSFTPOpen || w.view.bookmark.open || w.browse.pending != nil || w.externalConflict != 0 || local && w.pendingLocal != "" || !local && !w.connected()) {
-		return false
+	if w := view.detached; w != nil {
+		if w.closed || w.closeConfirm || w.sudoSFTPOpen || view.bookmark.open || w.browse.pending != nil || w.externalConflict != 0 {
+			return false
+		}
+		if tab := view.paneTab; tab != nil {
+			if tab.closed || (local && tab.pendingLocal != "") || (!local && !tab.connected()) {
+				return false
+			}
+		}
 	}
 	if local {
 		return view.lfolder.navigation.id == 0
@@ -309,10 +318,12 @@ func (state *State) navigateSFTPRecent(view *sftpView, local bool, index int) bo
 }
 
 func (state *State) navigateSFTPFolder(view *sftpView, local bool, directory string, kind sftpNavigationKind, index int) {
-	if w := view.detached; w != nil {
+	if w := view.detached; w != nil && view.paneTab != nil {
 		w.cancelDrag()
-		w.activeLocal, view.local = local, local
-		w.startBrowseNavigationHistory(local, directory, kind, index)
+		if side, ok := w.sideOfTab(view.paneTab); ok {
+			w.setActiveSide(side)
+		}
+		w.startBrowseNavigationForTab(view.paneTab, directory, kind, index)
 		return
 	}
 	if local {
@@ -328,7 +339,7 @@ func (state *State) navigateLocalDirectory(view *sftpView, directory string) err
 
 func (state *State) cancelSFTPNavigation(view *sftpView) {
 	if view.detached != nil {
-		view.detached.cancelBrowseNavigation(false, view.navigation.path)
+		view.detached.cancelBrowseNavigationForView(view, view.navigation.path)
 	}
 	view.navigation = sftpNavigation{}
 	view.remoteSeq++
@@ -346,12 +357,12 @@ func (state *State) cancelSFTPNavigation(view *sftpView) {
 
 func (state *State) cancelSFTPLocalNavigation(view *sftpView) {
 	if view.detached != nil {
-		view.detached.cancelBrowseNavigation(true, view.lfolder.navigation.path)
+		view.detached.cancelBrowseNavigationForView(view, view.lfolder.navigation.path)
 	}
 	view.localSeq++
 	view.lfolder.navigation = sftpNavigation{}
-	if view.detached != nil {
-		view.detached.pendingLocal = ""
+	if view.paneTab != nil {
+		view.paneTab.pendingLocal = ""
 	}
 	state.retireLocalListingStatus(view)
 }

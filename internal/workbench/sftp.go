@@ -158,7 +158,8 @@ type sftpView struct {
 	uploadBatchSeq uint64
 	uploadBatches  map[uint64]uploadBatchRef
 
-	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
+	detached  *sftpWindow  // optional dual-pane workspace owner; transport/navigation stay per view
+	paneTab   *sftpPaneTab // owning sub-tab inside the dual-pane workspace
 	worker    *sftpclient.Worker
 	openFiles func() (sftpclient.Remote, error) // the server's files again, outside the worker's queue; nil when unavailable
 	// shared is the one subsystem this panel's documents read through (see
@@ -1252,7 +1253,7 @@ func (view *sftpView) forgetListings() {
 	// cache.
 	clear(view.prefetching)
 	if view.detached != nil {
-		view.detached.invalidateDirectoryTree(false)
+		view.detached.invalidateDirectoryTreeForView(view)
 	}
 }
 
@@ -1417,9 +1418,9 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		for index := range rows {
 			entries[index] = rows[index].entry
 		}
-		view.detached.observeDirectoryTreeListing(false, remotePath, entries)
-		if changed {
-			view.detached.syncDirectoryTreeToPath(false, remotePath)
+		view.detached.observeDirectoryTreeListingForView(view, remotePath, entries)
+		if changed && view.paneTab != nil {
+			view.detached.syncDirectoryTreeToPathForTab(view.paneTab, remotePath)
 		}
 	}
 	state.applySFTPFilter(view, &view.sftpFolder, true)
@@ -1439,7 +1440,7 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 	}
 	state.syncTerminalDirectory(view)
 	if view.detached != nil {
-		view.detached.browseListingCommitted(false, remotePath)
+		view.detached.browseListingCommittedForView(view, remotePath)
 	}
 }
 
@@ -1508,11 +1509,11 @@ func (state *State) finishSFTPPrefetch(view *sftpView, result sftpclient.Result)
 				view.status = keep
 			}
 		} else if view.detached != nil {
-			view.detached.observeDirectoryTreeListing(false, result.Path, entries)
+			view.detached.observeDirectoryTreeListingForView(view, result.Path, entries)
 		}
 	default:
 		if view.detached != nil {
-			view.detached.observeDirectoryTreeListing(false, result.Path, entries)
+			view.detached.observeDirectoryTreeListingForView(view, result.Path, entries)
 		}
 	}
 }
@@ -1537,7 +1538,7 @@ func (state *State) updateSFTPRows(view *sftpView, entries []sftpclient.Entry) {
 	view.allRows = prepareRemoteSFTPRows(view.allRows, entries, view.filenameEncoding)
 	state.loadTypeIcons(view, view.allRows)
 	if view.detached != nil {
-		view.detached.observeDirectoryTreeListing(false, view.path, entries)
+		view.detached.observeDirectoryTreeListingForView(view, view.path, entries)
 	}
 	for index := range view.allRows {
 		if _, ok := selected[view.allRows[index].entry.Name]; ok {
@@ -1638,8 +1639,8 @@ func seedKnownSFTPLinks(view *sftpView, directory string, entries []sftpclient.E
 		}
 	}
 	var treeDirs map[string]struct{}
-	if view.detached != nil && view.detached.directoryTree[1].enabled {
-		if node := directoryTreeResolveNode(&view.detached.directoryTree[1], false, directory); node != nil && len(node.children) > 0 {
+	if view.paneTab != nil && view.paneTab.directoryTree.enabled {
+		if node := directoryTreeResolveNode(&view.paneTab.directoryTree, false, directory); node != nil && len(node.children) > 0 {
 			treeDirs = make(map[string]struct{}, len(node.children))
 			for _, child := range node.children {
 				treeDirs[child.name] = struct{}{}
@@ -2057,9 +2058,13 @@ func (state *State) sftpViewsForSession(view *sftpView) []*sftpView {
 		if mainSession, ok := state.sessionByIDPointer(session.ID); ok && mainSession.files != nil {
 			views = append(views, mainSession.files)
 		}
-		if w := state.sftpWindows[session.ID]; w != nil && !w.closed && w.view != nil {
-			if !slices.Contains(views, w.view) {
-				views = append(views, w.view)
+		if w := state.sftpWorkspace; w != nil && !w.closed {
+			for _, tab := range w.allTabs() {
+				if !tab.isLocal() && tab.view != nil && (tab.session.ID == session.ID || (session.HostID != 0 && tab.hostID == session.HostID)) {
+					if !slices.Contains(views, tab.view) {
+						views = append(views, tab.view)
+					}
+				}
 			}
 		}
 	}
@@ -2109,9 +2114,9 @@ func (state *State) refreshSFTPViewsAfterTransfers(view *sftpView) {
 				}
 			}
 		}
-		if v.detached != nil {
-			v.detached.invalidateDirectoryTree(false)
-			v.detached.loadExpandedDirectoryTree(false)
+		if v.detached != nil && v.paneTab != nil {
+			v.detached.invalidateDirectoryTreeForView(v)
+			v.detached.loadExpandedDirectoryTreeForTab(v.paneTab)
 			v.detached.invalidate()
 		}
 	}
@@ -2223,8 +2228,8 @@ func (state *State) releaseRemoteCopySource(dest *sftpView, id uint64) {
 	}
 	origin.source = nil
 	dest.remoteCopies[id] = origin
-	if len(src.outgoingCopies) == 0 && src.detached != nil && src.detached.closed {
-		src.detached.releaseConnection()
+	if len(src.outgoingCopies) == 0 && src.paneTab != nil && src.paneTab.closed {
+		src.paneTab.releaseConnection()
 	}
 }
 
@@ -2754,7 +2759,7 @@ func (state *State) dropSFTPDeletedRows(view *sftpView, folder *sftpFolder, name
 		for index := range folder.allRows {
 			entries[index] = folder.allRows[index].entry
 		}
-		view.detached.observeDirectoryTreeListing(folder == &view.lfolder, folder.path, entries)
+		view.detached.observeDirectoryTreeListingForView(view, folder.path, entries)
 	}
 	view.invalidateDetached()
 }
@@ -3394,7 +3399,7 @@ func (state *State) pumpSFTP(session *Session) {
 				view.approximate = result.Approximate
 				view.adoptSFTPFilenameEncoding(session.host.Encoding)
 			}
-			if result.Operation == sftpclient.OperationList && result.Background && view.detached != nil && view.detached.acceptDirectoryTreeResult(result) {
+			if result.Operation == sftpclient.OperationList && result.Background && view.detached != nil && view.detached.acceptDirectoryTreeResultForView(view, result) {
 				continue
 			}
 			if result.Background && result.FollowUp {
@@ -3477,7 +3482,7 @@ func (state *State) pumpSFTP(session *Session) {
 				state.finishSFTPDelete(view, result)
 				continue
 			}
-			if view.detached != nil && view.detached.browseDirectoryCreated(result) {
+			if view.detached != nil && view.detached.browseDirectoryCreatedForView(view, result) {
 				continue
 			}
 			view.busy = false
@@ -3520,8 +3525,8 @@ func (state *State) pumpSFTP(session *Session) {
 				view.moveTargetDir = ""
 				state.listSFTP(view, view.path)
 				if view.detached != nil {
-					view.detached.refreshDirectoryTreeNode(false, view.path)
-					view.detached.refreshDirectoryTreeNode(false, targetDir)
+					view.detached.refreshDirectoryTreeNodeForView(view, view.path)
+					view.detached.refreshDirectoryTreeNodeForView(view, targetDir)
 				}
 				continue
 			}
@@ -3548,7 +3553,7 @@ func (state *State) pumpSFTP(session *Session) {
 				state.listSFTP(view, view.navigation.deleteFallback)
 				continue
 			}
-			if result.Operation == sftpclient.OperationList && result.Err != nil && view.detached != nil && view.detached.browseListingFailed(false, result.Path, result.Err) {
+			if result.Operation == sftpclient.OperationList && result.Err != nil && view.detached != nil && view.detached.browseListingFailedForView(view, result.Path, result.Err) {
 				continue
 			}
 			if result.Operation == sftpclient.OperationList && view.pathRequest != "" && result.Path == view.pathRequest {
@@ -3563,8 +3568,10 @@ func (state *State) pumpSFTP(session *Session) {
 				if result.Err == nil && !state.sftpPathInput {
 					// The accepted path replaces the editor with breadcrumbs; hand
 					// the keyboard to the control that takes its place.
-					if view.sftpFolder.pathEditing && view.detached != nil {
-						view.detached.pendingFocus = sftpWindowPathEdit[1]
+					if view.sftpFolder.pathEditing && view.detached != nil && view.paneTab != nil {
+						if side, ok := view.detached.sideOfTab(view.paneTab); ok {
+							view.detached.pendingFocus = sftpWindowPathEdit[side]
+						}
 					}
 					view.sftpFolder.pathEditing = false
 				}
@@ -3667,8 +3674,8 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 				view.keepRenameSelection = false
 				if wasMove && view.detached != nil {
-					view.detached.refreshDirectoryTreeNode(false, view.path)
-					view.detached.refreshDirectoryTreeNode(false, targetDir)
+					view.detached.refreshDirectoryTreeNodeForView(view, view.path)
+					view.detached.refreshDirectoryTreeNodeForView(view, targetDir)
 				}
 			case sftpclient.OperationReadLink:
 				state.showSFTPSaveLinkAs(view, result)

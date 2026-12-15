@@ -266,19 +266,23 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 			if event.Target != id {
 				continue
 			}
-			local := side == 0
-			folder := w.folder(local)
-			if w.view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
+			tab := w.visibleTabOn(side)
+			if tab == nil || !tab.ready() {
 				return gfx.EventResult{}, false
 			}
-			if (!local && w.view.busy) || (local && w.view.localBusy) {
+			local := tab.isLocal()
+			folder := tab.folder()
+			if tab.view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
+				return gfx.EventResult{}, false
+			}
+			if (!local && tab.view.busy) || (local && tab.view.localBusy) {
 				return gfx.EventResult{}, false
 			}
 			if !pointInRect(event.X, event.Y, w.ui.list[side]) {
 				return gfx.EventResult{}, false
 			}
 			w.cancelDrag()
-			w.activeLocal, w.view.local = local, local
+			w.setActiveSide(side)
 			marquee.begin(folder, local, w.ui.listRows[side], gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
 			marquee.armed = true
 			return handled, true
@@ -291,7 +295,7 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	switch event.Kind {
 	case gfx.PointerMove:
 		if marquee.settle(gfx.Point{X: event.X, Y: event.Y}) {
-			w.selectionChanged(marquee.local)
+			w.markSideSelectionChanged(w.activeSide)
 		}
 		return handled, true
 	case gfx.PointerUp:
@@ -303,7 +307,7 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		}
 		marquee.finish()
 		if changed {
-			w.selectionChanged(marquee.local)
+			w.markSideSelectionChanged(w.activeSide)
 		}
 		return handled, true
 	case gfx.PointerExit:

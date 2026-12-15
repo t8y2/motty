@@ -34,8 +34,6 @@ func windowTabFromHit(id gfx.ID) windowTab {
 	switch id.Scope() {
 	case hitTabList:
 		return windowTab{kind: windowTabWorkspace, id: uint32(item(id))}
-	case fileTabList:
-		return windowTab{kind: windowTabFile, id: uint32(item(id))}
 	case docTabList:
 		return windowTab{kind: windowTabDocument, id: uint32(item(id))}
 	}

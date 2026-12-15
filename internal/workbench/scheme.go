@@ -264,7 +264,7 @@ func (state *State) rebuildTerminalLook() {
 		state.reportTerminalColors(login.term)
 	}
 	if previous != nil && previousPalette != *state.pal {
-		if len(state.sftpWindows) > 0 {
+		if state.sftpWorkspace != nil && !state.sftpWorkspace.closed {
 			state.invalidateSFTPWindows()
 		}
 		state.invalidateRemoteToolsWindows()

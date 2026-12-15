@@ -262,43 +262,13 @@ func (state *State) dropStates() []*State {
 	return states
 }
 
-// fileDropWindowAt is the server window under a screen point, other than the
-// drag's source. Only a window of its own can be found this way; a file tab is
-// found through the tab strip.
+// fileDropWindowAt is kept for cross-window compatibility; standalone SFTP
+// windows have been unified into the pinned SFTP workspace tab.
 func (state *State) fileDropWindowAt(at gfx.Point, exclude *sftpWindow) *sftpWindow {
-	for _, member := range state.dropStates() {
-		for _, w := range member.sftpWindows {
-			if w == nil || w == exclude || w.closed || w.window == nil || w.frame == nil {
-				continue
-			}
-			if w.visible != nil && !w.visible() {
-				continue
-			}
-			if frame, ok := w.frame(); ok && pointInRect(at.X, at.Y, frame) {
-				return w
-			}
-		}
-	}
 	return nil
 }
 
-// fileDragTabAt is the file tab under a screen point, other than the drag's
-// source: any main window of the process, including this one.
 func (state *State) fileDragTabAt(at gfx.Point, exclude *sftpWindow) (*State, uint32, bool) {
-	for _, member := range state.dropStates() {
-		if member.closed || member.frame == nil || (member.windowVisible != nil && !member.windowVisible()) {
-			continue
-		}
-		frame, ok := member.frame()
-		if !ok || !pointInRect(at.X, at.Y, frame) {
-			continue
-		}
-		if id, ok := member.fileTabAtWindowPoint(at.X-frame.X, at.Y-frame.Y); ok {
-			if w := member.sftpWindows[id]; w != nil && w != exclude {
-				return member, id, true
-			}
-		}
-	}
 	return nil, 0, false
 }
 

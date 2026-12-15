@@ -187,12 +187,12 @@ func TestFlexibleShortcutsLeaveTextEditingAndEscCancellationAvailable(t *testing
 }
 
 func TestFlexibleShortcutLeavesEmbeddedFileFieldsEditable(t *testing.T) {
-	state, local := openLocal(t)
-	manager := state.newSFTPWindow(local)
-	state.sftpTabs = []*sftpWindow{manager}
-	state.activeSFTPTab, state.activeSection = local.ID, sectionSFTP
+	state, _ := openLocal(t)
+	state.openPinnedSFTPTab()
+	manager := state.sftpWorkspace
+	localTab := manager.visibleTabOn(0)
 	state.shortcuts.bind(shortcutCommandPalette, keymap.Chord{Char: 'x'})
-	manager.view.lfolder.filterOpen = true
+	localTab.folder().filterOpen = true
 	for _, id := range []gfx.ID{sftpWindowPath[0], sftpWindowFilter[0]} {
 		if !state.shortcutTextInput(id) {
 			t.Fatalf("file field %v was not recognized as native input", id)
