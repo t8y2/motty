@@ -1,6 +1,9 @@
 package risk
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 type state struct {
 	budget int
@@ -386,6 +389,149 @@ func extractEnvSplitString(args []word, i int, optArg map[string]bool) (word, in
 	return word{}, i, false
 }
 
+// splitEnvArgs splits an env -S / --split-string payload into the arguments
+// env will pass to the command, following the escaping and quoting rules of
+// env's split-string parser: inside quotes a backslash escapes the recognized
+// sequences, and outside double quotes \_ separates arguments just like
+// whitespace.
+func splitEnvArgs(src string) ([]word, error) {
+	var words []word
+	var sb strings.Builder
+	var quoted, hasVar, unqVar bool
+	var quoteAt, tailAt int
+	var inArg, dq, sq bool
+	start := func() {
+		if !inArg {
+			inArg = true
+			quoteAt = -1
+		}
+	}
+	markQuoted := func() {
+		start()
+		if quoteAt < 0 {
+			quoteAt = sb.Len()
+		}
+		quoted = true
+	}
+	flush := func() {
+		if !inArg {
+			return
+		}
+		w := word{text: sb.String(), quoted: quoted, hasVar: hasVar, unqVar: unqVar, quoteAt: quoteAt}
+		if hasVar {
+			w.tail = w.text[tailAt:]
+		}
+		words = append(words, w)
+		sb.Reset()
+		quoted, hasVar, unqVar, inArg = false, false, false, false
+		quoteAt, tailAt = -1, 0
+	}
+	separate := func() {
+		flush()
+	}
+	for i := 0; i < len(src); {
+		c := src[i]
+		switch {
+		case c == '\'' && !dq:
+			markQuoted()
+			sq = !sq
+			i++
+		case c == '"' && !sq:
+			markQuoted()
+			dq = !dq
+			i++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f':
+			if sq || dq {
+				start()
+				sb.WriteByte(c)
+			} else {
+				separate()
+			}
+			i++
+		case c == '#' && !inArg:
+			i = len(src)
+		case c == '\\':
+			if sq && (i+1 >= len(src) || (src[i+1] != '\\' && src[i+1] != '\'')) {
+				markQuoted()
+				sb.WriteByte('\\')
+				i++
+				continue
+			}
+			if i+1 >= len(src) {
+				return nil, fmt.Errorf("invalid backslash at end of -S string")
+			}
+			escaped := src[i+1]
+			i += 2
+			switch escaped {
+			case '"', '#', '$', '\'', '\\':
+			case '_':
+				if !dq {
+					separate()
+					continue
+				}
+				escaped = ' '
+			case 'c':
+				if dq {
+					return nil, fmt.Errorf("'\\c' must not appear in double-quoted -S string")
+				}
+				goto done
+			case 'f', 'n', 'r', 't', 'v':
+				switch escaped {
+				case 'f':
+					escaped = '\f'
+				case 'n':
+					escaped = '\n'
+				case 'r':
+					escaped = '\r'
+				case 't':
+					escaped = '\t'
+				case 'v':
+					escaped = '\v'
+				}
+			default:
+				return nil, fmt.Errorf("invalid sequence '\\%c' in -S", escaped)
+			}
+			markQuoted()
+			sb.WriteByte(escaped)
+		case c == '$':
+			if sq {
+				start()
+				sb.WriteByte('$')
+				i++
+				continue
+			}
+			if i+1 >= len(src) || src[i+1] != '{' {
+				return nil, fmt.Errorf("only ${VARNAME} expansion is supported in -S")
+			}
+			end := strings.IndexByte(src[i+2:], '}')
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated variable in -S")
+			}
+			name := src[i+2 : i+2+end]
+			if !validIdent(name) {
+				return nil, fmt.Errorf("invalid variable name %q in -S", name)
+			}
+			start()
+			hasVar = true
+			if !dq {
+				unqVar = true
+			}
+			tailAt = sb.Len()
+			i += end + 3
+		default:
+			start()
+			sb.WriteByte(c)
+			i++
+		}
+	}
+	if dq || sq {
+		return nil, fmt.Errorf("no terminating quote in -S string")
+	}
+done:
+	flush()
+	return words, nil
+}
+
 func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a *acc) {
 	if c.depth+1 > maxDepth {
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
@@ -405,31 +551,22 @@ func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a 
 		}
 		return
 	}
-	p := &parser{s: s, src: split.text, depth: c.depth + 1}
-	p.run()
-	a.merge(p.acc)
-	if p.err != "" {
-		a.add(High, "could not parse env -S command: "+p.err, "Rewrite it as simpler, well-formed commands")
+	words, err := splitEnvArgs(split.text)
+	if err != nil {
+		a.add(High, "could not parse env -S command: "+err.Error(), "Rewrite it as simpler, well-formed commands")
 		if len(rest) > 0 {
 			s.words(rest, c.in, c.depth+1, a)
 		}
 		return
 	}
-	if len(p.pipes) == 1 && len(p.pipes[0]) == 1 && len(p.pipes[0][0].redirs) == 0 && !p.pipes[0][0].noexec {
-		combined := make([]word, 0, len(p.pipes[0][0].words)+len(rest))
-		combined = append(combined, p.pipes[0][0].words...)
-		combined = append(combined, rest...)
-		next := &call{s: s, name: c.name, args: combined, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
-		s.wrapper(w, next, a)
+	combined := make([]word, 0, len(words)+len(rest))
+	combined = append(combined, words...)
+	combined = append(combined, rest...)
+	if len(combined) == 0 {
 		return
 	}
-	for _, pl := range p.pipes {
-		s.pipeline(pl, c.depth+1, a)
-	}
-	if len(rest) > 0 {
-		next := &call{s: s, name: c.name, args: rest, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
-		s.wrapper(w, next, a)
-	}
+	next := &call{s: s, name: c.name, args: combined, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
+	s.wrapper(w, next, a)
 }
 
 func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
