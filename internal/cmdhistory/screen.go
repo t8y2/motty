@@ -55,7 +55,7 @@ func (s TermScreen) Span(y, from, to int, trim bool) string {
 	}
 	from = max(from, 0)
 	if trim {
-		for to > from && (cells[to-1].R == 0 || cells[to-1].R == ' ' || suggestion(cells[to-1])) {
+		for to > from && (cells[to-1].R == 0 || cells[to-1].R == ' ' || term.GreySuggestion(cells[to-1])) {
 			to--
 		}
 	}
@@ -107,24 +107,6 @@ func (s TermScreen) ShellSuggestion(y, x int, rightPrompt string) bool {
 			return false
 		}
 		x = 0
-	}
-	return false
-}
-
-// suggestion reports a cell drawn the way shells draw a suggestion for the rest
-// of the line (fish, zsh-autosuggestions): dim, bright black or a plain grey.
-// Such text is not on the command line yet, so it is never part of a command.
-func suggestion(cell term.Cell) bool {
-	if cell.Attr&term.Dim != 0 {
-		return true
-	}
-	switch cell.FG.Kind() {
-	case term.PaletteColor:
-		index := cell.FG.Index()
-		return index == 8 || index >= 232
-	case term.TrueColor:
-		red, green, blue := cell.FG.Components()
-		return red == green && green == blue && red > 0x30 && red < 0xb0
 	}
 	return false
 }

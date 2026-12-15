@@ -329,6 +329,9 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 		return "", "", false
 	}
 	customSuggestion := allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right)
+	// A color reported by the shell can also be used by syntax highlighting
+	// and by text the user accepted, so only trust it while the cursor is
+	// known to rest at the end of the typed line.
 	if customSuggestion && (!r.promptOwned || r.tainted || !screen.ShellSuggestion(y, x, r.right)) {
 		return "", "", false
 	}

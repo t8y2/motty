@@ -791,11 +791,27 @@ fi
 precmd_functions+=(__motty_report)
 __motty_zsh_suggestion_color() {
     [[ -n '__MOTTY_INPUT_TOKEN__' ]] || return 0
-    local style=${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE-} color=
-    style=${style%%,*}
-    case $style in
-        fg=\#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]|fg=[0-9]|fg=[0-9][0-9]|fg=[0-9][0-9][0-9]) color=${style#fg=} ;;
-    esac
+    local style=${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE-} color= field
+    local -a fields
+    fields=(${(s:,:)style})
+    for field in $fields; do
+        case $field in
+            fg=\#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]])
+                color=${field#fg=} ;;
+            fg=black) color=0 ;;
+            fg=red) color=1 ;;
+            fg=green) color=2 ;;
+            fg=yellow) color=3 ;;
+            fg=blue) color=4 ;;
+            fg=magenta) color=5 ;;
+            fg=cyan) color=6 ;;
+            fg=white) color=7 ;;
+            fg=[0-9]|fg=[0-9][0-9]|fg=[0-9][0-9][0-9])
+                color=${field#fg=}
+                (( 10#$color <= 255 )) || color= ;;
+            fg=default) color= ;;
+        esac
+    done
     builtin printf '\033]777;motty-suggestion;__MOTTY_INPUT_TOKEN__;%s\007' "$color"
 }
 precmd_functions+=(__motty_zsh_suggestion_color)
