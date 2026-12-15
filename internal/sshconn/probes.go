@@ -34,7 +34,13 @@ type auxiliaryProbes struct {
 	// that permits command sessions, so a later end of the transport is the
 	// link's, however recently a probe failed.
 	answered bool
-	changed  chan struct{}
+	// refused is set once the server refused one of the optional command
+	// probes (for example an exec request or its session channel). Unlike a
+	// close that merely follows a failed probe, this is durable evidence that
+	// the server permits only the interactive session, so later optional
+	// requests on the same transport are withheld.
+	refused bool
+	changed chan struct{}
 }
 
 func newAuxiliaryProbes() *auxiliaryProbes {
@@ -50,12 +56,17 @@ func (probes *auxiliaryProbes) begin() {
 
 // end records how a probe ended: failure is what the server did to it, nil when
 // it finished without a verdict, and answered reports that the server ran it.
-// It reports whether this is the first probe the server ran.
-func (probes *auxiliaryProbes) end(failure error, answered bool) (first bool) {
+// It reports whether this is the first probe the server ran and whether this
+// probe newly recorded a refusal.
+func (probes *auxiliaryProbes) end(failure error, answered bool) (first, refused bool) {
 	probes.mu.Lock()
 	probes.inFlight--
 	if failure != nil {
 		probes.failedAt = time.Now()
+		if errors.Is(failure, ErrCommandRefused) && !probes.refused {
+			probes.refused = true
+			refused = true
+		}
 	}
 	if answered && !probes.answered {
 		probes.answered = true
@@ -66,7 +77,18 @@ func (probes *auxiliaryProbes) end(failure error, answered bool) (first bool) {
 	case probes.changed <- struct{}{}:
 	default:
 	}
-	return first
+	return first, refused
+}
+
+// hasRefused reports whether the server refused an optional command probe on
+// this transport.
+func (probes *auxiliaryProbes) hasRefused() bool {
+	if probes == nil {
+		return false
+	}
+	probes.mu.Lock()
+	defer probes.mu.Unlock()
+	return probes.refused
 }
 
 // settle waits, bounded, for probes that a dead transport is still waking, and
@@ -106,22 +128,22 @@ func (probes *auxiliaryProbes) failedRecentlyLocked() bool {
 	return !probes.answered && !probes.failedAt.IsZero() && time.Since(probes.failedAt) <= auxiliaryProbeWindow
 }
 
-// refused reports whether a probe failed within that window. A tab whose
-// transport ended by its own probes is told so, even though only the owner
-// waited for the reports.
-func (probes *auxiliaryProbes) refused() bool {
-	probes.mu.Lock()
-	defer probes.mu.Unlock()
-	return probes.failedRecentlyLocked()
-}
-
 // endProbeCommand records how one of the connection's own probe commands ended
 // and publishes the first answer the server gave, so that the owner learns this
 // host permits command sessions while the connection is still up.
 func (conn *Conn) endProbeCommand(failure error, answered bool) {
-	if conn.probeState().end(failure, answered) {
-		conn.update(func(status *Status) { status.ProbesAnswered = true })
+	first, refused := conn.probeState().end(failure, answered)
+	if !first && !refused {
+		return
 	}
+	conn.update(func(status *Status) {
+		if first {
+			status.ProbesAnswered = true
+		}
+		if refused {
+			status.ProbeRefused = true
+		}
+	})
 }
 
 // probeState is the probe set of the transport this Conn uses: its own, or the

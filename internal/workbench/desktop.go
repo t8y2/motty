@@ -1743,11 +1743,13 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 		if view.ended {
 			fullscreen = fullscreen.Disabled(true)
 		}
-		quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
-		if view.ended {
-			quality = quality.Disabled(true)
+		if session.host.Protocol != protocolSPICE {
+			quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
+			if view.ended {
+				quality = quality.Disabled(true)
+			}
+			state.declareDesktopQualityMenu(session, view, quality)
 		}
-		state.declareDesktopQualityMenu(session, view, quality)
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
@@ -2205,6 +2207,8 @@ func (state *State) hostSubtitle(host Host) string {
 			return state.messages.Desktop.ProtocolRDP
 		}
 		return host.User
+	case host.Protocol == protocolSPICE && !host.ViaSSH:
+		return state.messages.Desktop.ProtocolSPICE
 	case host.isDesktop() && !host.ViaSSH && host.User == "":
 		return state.messages.Desktop.ProtocolVNC
 	}
@@ -2220,6 +2224,16 @@ func (state *State) rdpCertificateDescription(key sshconn.HostKeyInfo) string {
 		return fmt.Sprintf(m.CertChangedFmt, key.Address, key.Known[0])
 	}
 	return fmt.Sprintf(m.CertNewFmt, key.Address)
+}
+
+// spiceCertificateDescription is the line the host-key dialog opens with when
+// it asks about a SPICE server's TLS certificate.
+func (state *State) spiceCertificateDescription(key sshconn.HostKeyInfo) string {
+	m := state.messages.Desktop
+	if len(key.Known) > 0 {
+		return fmt.Sprintf(m.SpiceCertChangedFmt, key.Address, key.Known[0])
+	}
+	return fmt.Sprintf(m.SpiceCertNewFmt, key.Address)
 }
 
 func (state *State) vncKeyDescription(key sshconn.HostKeyInfo) string {

@@ -2,6 +2,12 @@ package i18n
 
 // AISettingsMessages are the texts of the assistant's settings section.
 type AISettingsMessages struct {
+	AIDefaultModelGroup    string
+	AIDefaultModelRow      string
+	AIDefaultModelDesc     string
+	AIDefaultModelNone     string
+	AIDefaultModelSearchPH string
+
 	Title       string
 	Description string
 	// StoreErrorFmt takes the reason the assistant's database could not be used.

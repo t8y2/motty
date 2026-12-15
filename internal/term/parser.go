@@ -97,10 +97,9 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		t.feed(p[i])
 		i++
 	}
-	// Keep the lower rows reachable after the shell moves its cursor back up.
-	if t.multilineInputBottom != 0 && t.inputStartSet && !t.onAlt {
-		t.multilineInputBottom = max(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
-	}
+	// Track the rows of a multiline edit buffer, including one the line editor
+	// repainted after recalling a history entry.
+	t.noteEditedRow()
 	t.version++
 	return len(p), nil
 }
@@ -672,6 +671,7 @@ func (t *Terminal) endOSC() {
 		}
 	case 777:
 		t.inputEnvironmentReport(text)
+		t.shellSuggestionColorReport(text)
 		t.homeDirectoryReport(text)
 		t.shellDirectoryReport(text)
 		t.osc777(text)

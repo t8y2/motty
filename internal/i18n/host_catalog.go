@@ -31,4 +31,5 @@ type HostCatalogExcelMessages struct {
 	Notes      string
 	SerialLine string
 	SerialFlow string
+	TLS        string
 }

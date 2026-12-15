@@ -1,4 +1,4 @@
-# Remote desktops (VNC and RDP)
+# Remote desktops (VNC, RDP and SPICE)
 
 A remote-desktop host is a tab that shows a picture instead of a terminal. The
 protocol-independent part lives in `internal/desktop` and the workbench; a
@@ -6,7 +6,11 @@ protocol is a backend that implements `desktop.Session`. VNC is the first
 (`internal/rfb` + `internal/desktop/vnc`). RDP is the second
 (`internal/rdpcore` + `internal/desktop/rdp`); it needed `desktop.Options` to grow
 the account, the size and the certificate hook, and the workbench the protocol
-entry, the certificate question and the pin store.
+entry, the certificate question and the pin store. SPICE is the third
+(`internal/spice` + `internal/desktop/spice`): a pure-Go client for QEMU/KVM
+remote desktops with the QXL display channel, QUIC/LZ/GLZ/LZ4/JPEG decoding,
+scancode input, cursor shapes, a ticket-password prompt, explicit TLS, and
+clipboard/resize through the guest's spice-vdagent.
 
 ## Boundaries
 
@@ -773,6 +777,55 @@ Linux desktop pasting the file list the other way, reconnect after a
 network loss.
 The console session switch was not exercised either: it needs a Windows host with
 a console session, and xrdp ignores the field.
+
+
+## SPICE
+
+A SPICE host connects to the server's plaintext port (typically 5930 with QEMU)
+or, with **Use TLS** checked, directly to its TLS port. SPICE's TLS port starts a
+TLS handshake before any SPICE byte; the certificate is checked through the same
+pin store and certificate question as RDP (`spice:` entries in
+`rdp_certificates`), under the key type "SPICE certificate (X.509)". A plaintext
+connection refuses a TLS-only server with a clear "server requires TLS" error
+and never upgrades or falls back silently. The ticket password is asked through
+the ordinary password dialog and can be saved like VNC/RDP passwords; an empty
+ticket is sent first so servers without ticketing connect without a prompt.
+Servers that offer only SASL are reported as unsupported.
+
+The main, display, inputs and cursor channels are opened over the same
+`Dialer`, so direct connections, the global or host proxy and SSH tunnels all
+work. The backend supports:
+
+- QXL display drawing: solid/pattern brushes, copy/blend with clipping and
+  masks, opaque, blackness/whiteness/invers, Rop3, transparent, alpha blend,
+  ROP3/composite operations, text glyphs, strokes and copy-bits, over the
+  primary and created surfaces.
+- Image decoding: QUIC, LZ (RGB/PLT/RGBA), GLZ and zlib-linked GLZ, LZ4, JPEG,
+  JPEG alpha, raw indexed/RGB bitmaps and palettes, with the protocol's image
+  and palette caches bounded to 64 MiB / 65536 entries and 4096 palettes.
+- Pointer shapes (alpha, monochrome, 4/16/32-bit cursors), server and client
+  mouse modes, wheel, scancode keyboard input, and committed text for ASCII and
+  basic Latin characters. SPICE's inputs channel has no Unicode event: text
+  outside that scancode table returns `desktop/spice.ErrUnsupportedCharacter`
+  rather than being dropped or overwriting the remote clipboard.
+- Text clipboard and dynamic desktop resize through spice-vdagent, gated by the
+  host's clipboard switch and implemented with `desktop.ClipboardSharer` and
+  `desktop.Resizer`. Without the agent, resize and clipboard are unavailable.
+
+Not implemented in this version: audio, file transfer, multiple monitors, video
+streams (MJPEG/VP8/H.264), SASL/GSSAPI, channel migration, and the interpolation
+filters of scaled/composite drawing. The host form therefore offers no quality
+menu or encoding choices for SPICE, and the desktop toolbar shows encryption
+status honestly: plain SPICE displays as not encrypted, TLS or an SSH tunnel
+displays as TLS/encrypted.
+
+Tests: `internal/spice` has decoder, display drawing, protocol framing,
+acknowledgement, password/TLS/SASL and fuzz tests; `internal/desktop/spice` has
+an end-to-end fake SPICE server suite (link/auth, TLS certificate callback,
+NEED_SECURED, mini and full headers, display, input, clipboard, resize and
+cursor). A real QEMU/KVM SPICE server was not available in this environment;
+real-server rendering and platform keyboard behavior remain to be verified on a
+machine with QEMU or a SPICE display server.
 
 ## Follow-ups
 

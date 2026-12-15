@@ -312,6 +312,10 @@ func parseConnection(input string) (connection, error) {
 		}
 	case len(fields) > 0 && fields[0] == "telnet":
 		return connection{}, errBadTarget // the word alone, or with too many arguments
+	case len(fields) == 1 && hasScheme(fields[0], "spice+ssh://"):
+		return parseDesktopTarget(fields[0][len("spice+ssh://"):], protocolSPICE, true)
+	case len(fields) == 1 && hasScheme(fields[0], "spice://"):
+		return parseDesktopTarget(fields[0][len("spice://"):], protocolSPICE, false)
 	case len(fields) == 1 && hasScheme(fields[0], "rdp+ssh://"):
 		return parseDesktopTarget(fields[0][len("rdp+ssh://"):], protocolRDP, true)
 	case len(fields) == 1 && hasScheme(fields[0], "vnc+ssh://"):

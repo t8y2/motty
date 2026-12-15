@@ -145,7 +145,7 @@ type LockKeys struct {
 
 // Info describes a connection for display.
 type Info struct {
-	// Protocol is "VNC" or "RDP".
+	// Protocol is "VNC", "RDP" or "SPICE".
 	Protocol string
 	// Name is what the remote system calls itself, if it says.
 	Name string
@@ -608,9 +608,15 @@ type Options struct {
 	// its interface at that scale (RDP), so that text and controls come out the
 	// size the user's own display makes them; zero is 1.
 	Scale float32
-	// VerifyCertificate checks an RDP server's DER certificate before any
-	// secret is sent. address is the user-entered name used for pinning.
-	// A callback error ends the connection. Nil is only used by tests.
+	// TLS makes a SPICE connection use TLS. SPICE has a separate TLS port:
+	// the client dials its address and runs the TLS handshake before any SPICE
+	// bytes, rather than upgrading a plaintext connection. VNC and RDP choose
+	// their security from the protocol and ignore this.
+	TLS bool
+	// VerifyCertificate checks a SPICE or RDP server's DER certificate before
+	// any secret is sent. address is the user-entered name used for pinning.
+	// A callback error ends the connection. Nil is only used by tests for
+	// SPICE (and never for RDP, which verifies against the server's identity).
 	VerifyCertificate func(address string, der []byte) error
 	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
 	// before the client sends credentials. Nil does not trust an RSA-AES server.

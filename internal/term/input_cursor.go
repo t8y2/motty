@@ -21,6 +21,7 @@ const maxInputMove = 4096
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 	t.inputSawText = false
+	t.editReset = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
 	if !own || t.onAlt || t.pend {
@@ -67,6 +68,7 @@ func (t *Terminal) markInputStart(own bool) {
 		t.EndMultilineInput()
 	}
 	t.inputStartSet, t.inputSawText = false, false
+	t.editReset = false
 	if own {
 		t.notePromptColumn()
 		t.promptDrawing = false
@@ -199,6 +201,28 @@ func (t *Terminal) BeginMultilineInput() {
 	if t.inputStartSet && t.modes.BracketedPaste && !t.onAlt {
 		t.multilineInputBottom = max(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	}
+}
+
+// noteEditedRow extends the multiline edit range to the row the shell's line
+// editor left the cursor on. Recalling a multiline history entry repaints the
+// buffer across hard-broken rows with the cursor on one of them, so no
+// bracketed paste is involved, while temporary rows the editor draws below the
+// input (a completion list) leave the cursor back on the input row. A
+// continuation prompt (PS2) ends the previous edit session in bracketed paste
+// mode before it is printed, so rows below it are not taken for input.
+func (t *Terminal) noteEditedRow() {
+	if !t.inputStartSet || !t.promptActive || t.onAlt {
+		return
+	}
+	line := t.scrolled + uint64(t.cy) + 1
+	if t.multilineInputBottom != 0 {
+		t.multilineInputBottom = max(t.multilineInputBottom, line)
+		return
+	}
+	if t.editReset || !t.modes.BracketedPaste || line <= t.inputStart.Line {
+		return
+	}
+	t.multilineInputBottom = line
 }
 
 // EndMultilineInput stops treating hard line breaks as part of the current input.

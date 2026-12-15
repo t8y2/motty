@@ -1676,6 +1676,16 @@ func (state *State) adoptProbeRefusal(session *Session, status sshconn.Status) {
 		return
 	}
 	state.setHostInteractiveOnly(session)
+	// A server can refuse a probe without ending the connection (the gateway
+	// stays connected through login and closes later when the asset shell
+	// exits). Say so as soon as the host's policy changes, not only on a
+	// failure that may never reach this tab's screen.
+	if status.Phase == sshconn.PhaseConnected {
+		if t := session.term; t != nil && !t.probeRefusalTold {
+			t.sayAbovePrompt(sgrWarn, state.messages.ConnProbeRefused)
+			t.probeRefusalTold = true
+		}
+	}
 }
 
 // adoptProbesAnswered records on the host that its server ran a command probe,
@@ -1777,11 +1787,13 @@ func formatEndpoint(endpoint sshconn.Endpoint) string {
 func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	t, m := session.term, state.messages
 	switch {
-	case errors.Is(status.Err, sshconn.ErrHostKeyChanged) || errors.Is(status.Err, sshconn.ErrHostKeyRejected) && status.HostKey.Type == rdpCertificateType && len(status.HostKey.Known) > 0:
+	case errors.Is(status.Err, sshconn.ErrHostKeyChanged) || errors.Is(status.Err, sshconn.ErrHostKeyRejected) && (status.HostKey.Type == rdpCertificateType || status.HostKey.Type == spiceCertificateType) && len(status.HostKey.Known) > 0:
 		t.say(sgrFail, m.ConnChangedTitle)
 		t.say("", "")
 		if status.HostKey.Type == vncServerKeyType {
 			t.say("", state.vncKeyDescription(status.HostKey))
+		} else if status.HostKey.Type == spiceCertificateType {
+			t.say("", state.spiceCertificateDescription(status.HostKey))
 		} else {
 			t.say("", fmt.Sprintf(m.ConnChangedBodyFmt, status.HostKey.Address))
 		}
@@ -1791,7 +1803,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		t.say("", fmt.Sprintf(m.ConnChangedPresented, status.HostKey.Fingerprint))
 		t.say("", "")
-		if status.HostKey.Type == vncServerKeyType || status.HostKey.Type == rdpCertificateType {
+		if status.HostKey.Type == vncServerKeyType || status.HostKey.Type == rdpCertificateType || status.HostKey.Type == spiceCertificateType {
 			t.say(sgrMuted, m.HostKeyForgetHint)
 		} else {
 			t.say(sgrMuted, fmt.Sprintf(m.ConnChangedHintFmt, status.HostKey.File))
@@ -1814,8 +1826,9 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	default:
 		t.say(sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
 	}
-	if status.ProbeRefused && session.host.interactiveOnly() {
+	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)
+		t.probeRefusalTold = true
 	}
 	if session.reconnectPending {
 		t.say(sgrMuted, fmt.Sprintf(m.ConnReconnectWaitingFmt, session.reconnectAttempt, clockText(int64(reconnectDelay(session.reconnectAttempt)/time.Second))))
@@ -1899,6 +1912,8 @@ func (state *State) showNextPrompt() {
 			state.hostKeyDescription = fmt.Sprintf(state.messages.HostKeyDescriptionFmt, session.hostKey.Address)
 			if session.hostKey.Type == rdpCertificateType {
 				state.hostKeyDescription = state.rdpCertificateDescription(session.hostKey)
+			} else if session.hostKey.Type == spiceCertificateType {
+				state.hostKeyDescription = state.spiceCertificateDescription(session.hostKey)
 			} else if session.hostKey.Type == vncServerKeyType {
 				state.hostKeyDescription = state.vncKeyDescription(session.hostKey)
 			} else if session.hostKey.Changed {

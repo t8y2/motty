@@ -3867,7 +3867,7 @@ func (state *State) declareHostFormBody(title string) {
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
 	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
-	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
+	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
 	// value at the end of the declaration; the form paints the protocol and the
@@ -4141,7 +4141,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
 	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
-	vncHost := protocol == protocolVNC || protocol == protocolRDP
+	vncHost := protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
 	state.paintHostGroupPicker(canvas, b.group.Rect())
