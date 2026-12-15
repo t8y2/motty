@@ -506,7 +506,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
-			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, !state.sftpPinnedTabOff, hitSettingsPinnedSFTPTab)
+			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
@@ -584,7 +584,12 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
 	case hitSettingsPinnedSFTPTab:
-		state.sftpPinnedTabOff = !state.sftpPinnedTabOff
+		state.sftpPinnedTab = !state.sftpPinnedTab
+		if !state.sftpPinnedTab {
+			// Turning the setting off hides the tab now, even while sub-tabs are
+			// open; a later entry from a session, host or palette reveals it again.
+			state.sftpPinnedTabRevealed = false
+		}
 		state.chrome.geometry.valid = false
 		state.leaveHiddenPinnedSFTPTab()
 		state.save()
@@ -758,7 +763,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
-	state.sftpPinnedTabOff = saved.SFTPPinnedTabOff
+	state.sftpPinnedTab = saved.SFTPPinnedTab
+	state.sftpPinnedTabRevealed = false
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()

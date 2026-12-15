@@ -65,6 +65,10 @@ func (state *State) openSFTPWindow(source *Session) {
 	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
+	if !state.sftpPinnedTab {
+		state.sftpPinnedTabRevealed = true
+		state.chrome.geometry.valid = false
+	}
 	w := state.ensureSFTPWorkspaceInitialized()
 	state.clearBroadcast()
 	state.setActiveSection(sectionSFTP)

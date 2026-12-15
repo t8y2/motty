@@ -2763,7 +2763,7 @@ var traditionalTools = ToolsMessages{
 	FilesClearCompleted:                  "上傳和下載完成後自動清除記錄",
 	FilesClearCompletedDescription:       "成功上傳或下載後清除該任務的傳輸記錄。失敗和待處理任務會保留。",
 	FilesPinnedTab:                       "預設顯示檔案傳輸分頁",
-	FilesPinnedTabDescription:            "關閉後，沒有已開啟的傳輸子分頁時隱藏頂欄的檔案傳輸分頁；可從工作階段、右鍵主機卡片或指令面板的「檔案傳輸」入口進入，全部關閉後再次隱藏。",
+	FilesPinnedTabDescription:            "關閉後隱藏頂欄的檔案傳輸分頁；從工作階段、右鍵主機卡片或指令面板的「檔案傳輸」入口進入時顯示，全部子分頁關閉後再次隱藏。",
 	FilesDirectoryTree:                   "雙欄檔案傳輸預設顯示目錄樹",
 	FilesPreviewLimit:                    "檔案預覽上限",
 	FilesPreviewLimitDescription:         "檔案視窗一次載入記憶體的最大大小（MB）。可直接輸入數字或點按步進器，沒有上限。改動對之後開啟的檔案生效；圖片另受 1600 萬畫素限制。",

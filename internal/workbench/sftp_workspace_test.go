@@ -830,6 +830,9 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 	// while topTabCount / activateTopTab (Ctrl+1..9) remain scoped to session tabs.
 	t.Run("CtrlTabCyclesPinnedSFTPInBothOrientations", func(t *testing.T) {
 		state, _, _, _ := openTestSFTP(t)
+		// The pinned tab is hidden by default; show it for this Ctrl+Tab test.
+		state.sftpPinnedTab = true
+		state.chrome.geometry.valid = false
 		// Horizontal mode: 1 workspace + pinned SFTP = 2 stops.
 		state.setTabOrientation(tabsHorizontal)
 		state.setActiveSection(sectionTerminal)
@@ -1159,6 +1162,8 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 			dialed++
 			return &fakeConn{}
 		}
+		state.sftpPinnedTab = true
+		state.chrome.geometry.valid = false
 		state.setTabOrientation(tabsHorizontal)
 		state.setActiveSection(sectionTerminal)
 		if !state.cycleWindowTabs(1) || state.activeSection != sectionSFTP {
@@ -1347,7 +1352,8 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 
 // TestSFTPPinnedTabDefaultVisibilitySetting verifies the Settings -> Files ->
 // Dual-pane file transfer toggle controlling whether the top-bar File transfer
-// tab is shown by default when zero sub-tabs are open.
+// tab is shown by default. Off is the default, and turning it off hides the tab
+// immediately even while sub-tabs are open.
 func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	state, source, _, _ := openTestSFTP(t)
 	viewport := gfx.Size{Width: 1280, Height: 800}
@@ -1358,18 +1364,18 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 		return &canvas
 	}
 
-	// Default ON: top bar shows the pinned SFTP tab even with 0 sub-tabs.
-	if state.sftpPinnedTabOff {
-		t.Fatal("sftpPinnedTabOff = true by default, want false")
+	// Default OFF: top bar hides the pinned SFTP tab with 0 sub-tabs.
+	if state.sftpPinnedTab {
+		t.Fatal("sftpPinnedTab = true by default, want false")
 	}
 	if state.pinnedSFTPCount() != 0 {
 		t.Fatalf("initial pinnedSFTPCount = %d, want 0", state.pinnedSFTPCount())
 	}
-	if _, ok := paintBar().HitBounds(hitPinnedSFTP); !ok {
-		t.Fatal("expected hitPinnedSFTP to be visible by default")
+	if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("hitPinnedSFTP visible by default, want hidden")
 	}
 
-	// Open Settings -> Files and toggle "Show file transfer tab by default" OFF.
+	// Open Settings -> Files and toggle "Show file transfer tab by default" ON.
 	state.openSettings()
 	state.settingsCategory = settingsFiles
 	var settingsCanvas gfx.Canvas
@@ -1378,53 +1384,48 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 		t.Fatal("hitSettingsPinnedSFTPTab missing from Files settings page")
 	}
 	state.Click(hitSettingsPinnedSFTPTab)
-	if !state.sftpPinnedTabOff {
-		t.Fatal("clicking hitSettingsPinnedSFTPTab did not disable default visibility")
+	if !state.sftpPinnedTab {
+		t.Fatal("clicking hitSettingsPinnedSFTPTab did not enable default visibility")
+	}
+	if _, ok := paintBar().HitBounds(hitPinnedSFTP); !ok {
+		t.Fatal("hitPinnedSFTP did not appear immediately after enabling default visibility")
 	}
 
-	// With count == 0 and setting OFF, the tab is hidden in both horizontal and
-	// vertical tab modes, skipped by Ctrl+Tab, omitted from the command palette,
-	// and unreachable via hitPinnedSFTP.
-	for _, orient := range []tabOrientation{tabsHorizontal, tabsVertical} {
-		state.setTabOrientation(orient)
-		if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
-			t.Fatalf("orientation %v: hitPinnedSFTP still visible while off with 0 sub-tabs", orient)
-		}
-	}
-	state.setTabOrientation(tabsHorizontal)
-	state.closeSettingsTab()
-	state.setActiveSection(sectionTerminal)
-	if state.cycleWindowTabs(1) && state.activeSection == sectionSFTP {
-		t.Fatal("cycleWindowTabs entered hidden SFTP tab with 0 sub-tabs")
-	}
-	state.Click(hitPinnedSFTP)
-	if state.activeSection == sectionSFTP {
-		t.Fatal("clicking hitPinnedSFTP opened hidden SFTP tab with 0 sub-tabs")
-	}
-	state.openCommandPalette()
-	foundPaletteSFTP := false
-	for _, entry := range state.commandPalette.entries {
-		if entry.target == hitCommandPaletteSFTP {
-			foundPaletteSFTP = true
-		}
-	}
-	if !foundPaletteSFTP {
-		t.Fatal("command palette did not offer hitCommandPaletteSFTP while top-bar tab was hidden")
-	}
-	state.closeCommandPalette()
-
-	// Persistence round-trip preserves sftp_pinned_tab_off.
+	// Persistence round-trip preserves sftp_pinned_tab.
 	snap := state.snapshot()
-	if !snap.SFTPPinnedTabOff {
-		t.Fatal("snapshot did not record SFTPPinnedTabOff=true")
+	if !snap.SFTPPinnedTab {
+		t.Fatal("snapshot did not record SFTPPinnedTab=true")
 	}
 	restored := newTestState(t, freshOptions(t))
 	restored.restoreSFTPSettings(snap)
-	if !restored.sftpPinnedTabOff || restored.pinnedSFTPTabVisible() {
-		t.Fatalf("restored sftpPinnedTabOff=%v visible=%v, want true/false", restored.sftpPinnedTabOff, restored.pinnedSFTPTabVisible())
+	if !restored.sftpPinnedTab || !restored.pinnedSFTPTabVisible() {
+		t.Fatalf("restored sftpPinnedTab=%v visible=%v, want true/true", restored.sftpPinnedTab, restored.pinnedSFTPTabVisible())
 	}
 
-	// Entering via an active terminal session reveals the top-bar tab.
+	// Opening SFTP while default visibility is ON keeps the tab visible with
+	// sub-tabs, and turning default visibility OFF hides it immediately even
+	// though sub-tabs remain open and leaves the SFTP section.
+	state.closeSettingsTab()
+	state.openSFTPWindow(source)
+	if state.pinnedSFTPCount() == 0 {
+		t.Fatal("openSFTPWindow did not create any SFTP sub-tabs")
+	}
+	state.openSettings()
+	state.settingsCategory = settingsFiles
+	state.Paint(&settingsCanvas, viewport)
+	state.Click(hitSettingsPinnedSFTPTab)
+	if state.sftpPinnedTab {
+		t.Fatal("clicking hitSettingsPinnedSFTPTab did not disable default visibility")
+	}
+	if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("hitPinnedSFTP still visible after turning the setting off with open sub-tabs")
+	}
+	state.closeSettingsTab()
+	if state.activeSection == sectionSFTP {
+		t.Fatal("turning the setting off left the SFTP section active while its tab was hidden")
+	}
+
+	// Entering via an active terminal session reveals the top-bar tab again.
 	state.openSFTPWindow(source)
 	if state.activeSection != sectionSFTP {
 		t.Fatalf("activeSection after openSFTPWindow = %v, want sectionSFTP", state.activeSection)
@@ -1452,10 +1453,38 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 		t.Fatal("hitPinnedSFTP stayed visible after closing all SFTP sub-tabs")
 	}
 
+	// With the setting OFF and zero sub-tabs the tab is hidden in both
+	// orientations, skipped by Ctrl+Tab, and unreachable via hitPinnedSFTP.
+	for _, orient := range []tabOrientation{tabsHorizontal, tabsVertical} {
+		state.setTabOrientation(orient)
+		if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
+			t.Fatalf("orientation %v: hitPinnedSFTP still visible while off with 0 sub-tabs", orient)
+		}
+	}
+	state.setTabOrientation(tabsHorizontal)
+	state.setActiveSection(sectionTerminal)
+	if state.cycleWindowTabs(1) && state.activeSection == sectionSFTP {
+		t.Fatal("cycleWindowTabs entered hidden SFTP tab with 0 sub-tabs")
+	}
+	state.Click(hitPinnedSFTP)
+	if state.activeSection == sectionSFTP {
+		t.Fatal("clicking hitPinnedSFTP opened hidden SFTP tab with 0 sub-tabs")
+	}
+	state.openCommandPalette()
+	foundPaletteSFTP := false
+	for _, entry := range state.commandPalette.entries {
+		if entry.target == hitCommandPaletteSFTP {
+			foundPaletteSFTP = true
+		}
+	}
+	if !foundPaletteSFTP {
+		t.Fatal("command palette did not offer hitCommandPaletteSFTP while top-bar tab was hidden")
+	}
+	state.closeCommandPalette()
+
 	// Entering via a host card right-click (even with no open terminal tabs)
 	// reveals the tab, and closing its last sub-tab returns to Hosts.
 	hostOnly := newTestState(t, freshOptions(t))
-	hostOnly.sftpPinnedTabOff = true
 	hostOnly.sftpWorkspaceInitialized = true
 	hostOnly.options.Dial = func(sshconn.Config) Connection { return &fakeConn{} }
 	host := Host{ID: 777, CatalogID: "h-777", Label: "web-01", Protocol: protocolSSH, Address: "10.0.0.77", Port: 22, User: "root"}
@@ -1487,13 +1516,15 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 		t.Fatalf("after closing command-palette SFTP tab: section=%v visible=%v", hostOnly.activeSection, hostOnly.pinnedSFTPTabVisible())
 	}
 
-	// Restore defaults in Files settings brings default visibility back ON.
+	// Restore defaults in Files settings returns the hidden-by-default state.
+	state.openSFTPWindow(source)
+	state.sftpPinnedTab = true
 	state.restoreSettingsDefaults(settingsFiles)
-	if state.sftpPinnedTabOff {
-		t.Fatal("restoreSettingsDefaults(settingsFiles) did not reset sftpPinnedTabOff")
+	if state.sftpPinnedTab {
+		t.Fatal("restoreSettingsDefaults(settingsFiles) did not reset sftpPinnedTab")
 	}
-	if _, ok := paintBar().HitBounds(hitPinnedSFTP); !ok {
-		t.Fatal("hitPinnedSFTP did not reappear after restoring Files defaults")
+	if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("hitPinnedSFTP stayed visible after restoring Files defaults")
 	}
 }
 
@@ -1519,13 +1550,20 @@ func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
 		t.Fatalf("pinnedSFTPCount = %d, want >= 2", state.pinnedSFTPCount())
 	}
 
+	// The tab was revealed by entering the workspace, so hovering it offers close-all.
+	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing while revealed by entry")
+	}
+
 	// When default visibility is ON, hovering the tab must NOT show a close button.
+	state.sftpPinnedTab = true
+	state.chrome.geometry.valid = false
 	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); ok {
 		t.Fatal("hitPinnedSFTPClose appeared while default visibility was ON")
 	}
 
-	// Disable default visibility.
-	state.sftpPinnedTabOff = true
+	// Turn default visibility back off; the tab stays revealed by entry.
+	state.sftpPinnedTab = false
 	state.chrome.geometry.valid = false
 
 	// Not hovered: count badge shown, close button absent.

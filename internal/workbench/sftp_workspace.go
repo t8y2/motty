@@ -573,8 +573,12 @@ func (state *State) ensureSFTPWorkspaceInitialized() *sftpWindow {
 // openPinnedSFTPTab switches to the pinned top SFTP tab, initializing the
 // first-open layout if needed and activating any restored active remote tab.
 func (state *State) openPinnedSFTPTab() {
-	if !state.pinnedSFTPTabVisible() {
+	if !state.sftpManagersAvailable() {
 		return
+	}
+	if !state.sftpPinnedTab {
+		state.sftpPinnedTabRevealed = true
+		state.chrome.geometry.valid = false
 	}
 	w := state.ensureSFTPWorkspaceInitialized()
 	changed := state.activeSection != sectionSFTP
@@ -605,13 +609,13 @@ func (state *State) openSFTPFromCommandPalette() {
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		state.suspendIdleSFTP(session)
-		if state.sftpPinnedTabOff && state.pinnedSFTPCount() == 0 &&
+		if !state.sftpPinnedTab && state.pinnedSFTPCount() == 0 &&
 			session.conn != nil && session.hasServer() && session.phase == sshconn.PhaseConnected {
 			state.openSFTPWindow(session)
 			return
 		}
 	}
-	if state.sftpPinnedTabOff && state.pinnedSFTPCount() == 0 {
+	if !state.sftpPinnedTab && state.pinnedSFTPCount() == 0 {
 		w := state.ensureSFTPWorkspaceInitialized()
 		if w.totalTabCount() == 0 {
 			w.openLocalTab(0, state.localSideStart(), false)
