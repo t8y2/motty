@@ -2004,6 +2004,10 @@ func (state *State) shellEnded(session *Session) {
 	}
 	t.shell.Close()
 	t.shell = nil
+	// A program that asked for mouse reports (tmux, a full-screen interface)
+	// never turns them off when the connection drops under it. Nothing reads
+	// them now, so a drag selects the text it left on screen again.
+	t.screen.StopMouseReports()
 	t.stopIdleKeepAlive()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
