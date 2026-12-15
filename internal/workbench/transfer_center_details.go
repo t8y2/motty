@@ -258,6 +258,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 	add(m.Elapsed, entry.elapsed, clock)
 	if snapshot.State == sftpclient.TransferRunning {
 		add(m.Speed, entry.speed, gfx.Icon{})
+		if entry.etaDuration != "" {
+			add(m.Remaining, entry.etaDuration, clock)
+		}
 	}
 	if !snapshot.FinishedAt.IsZero() && !transferActive(snapshot) {
 		add(m.FinishedAt, transferDetailTime(snapshot.FinishedAt), clock)
