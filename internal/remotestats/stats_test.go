@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -269,6 +270,35 @@ func BenchmarkParseReading(b *testing.B) {
 func TestCommandEscapesReachTheShellOnce(t *testing.T) {
 	if strings.Contains(command, `\\`) {
 		t.Fatalf("monitor command contains a doubled backslash")
+	}
+}
+
+// A slow GPU tool under load makes each probe wait out its timeout before the
+// sample finishes. The watchdog must outlast the longest such sample, or a
+// working command is declared stalled on every reading.
+func TestLinuxWatchdogOutlastsSlowGPUProbes(t *testing.T) {
+	query := regexp.MustCompile(`gpu_timeout='timeout ([0-9]+)'`).FindStringSubmatch(command)
+	process := regexp.MustCompile(`gpu_proc_timeout='timeout ([0-9]+)'`).FindStringSubmatch(command)
+	if query == nil || process == nil {
+		t.Fatal("the sampler script does not set its GPU probe timeouts")
+	}
+	querySeconds, queryErr := strconv.Atoi(query[1])
+	processSeconds, processErr := strconv.Atoi(process[1])
+	if queryErr != nil || processErr != nil {
+		t.Fatalf("probe timeouts query=%q process=%q", query[1], process[1])
+	}
+	// One sample runs the NVIDIA query and the ROCm fallback under gpu_timeout
+	// and the compute-process query under gpu_proc_timeout, in sequence.
+	probes := time.Duration(2*querySeconds+processSeconds) * time.Second
+	for _, seconds := range []int{1, 2, 5, 10, 30, 60} {
+		interval := time.Duration(seconds) * time.Second
+		first, next := linuxWatchdog(interval)
+		if next <= interval+probes {
+			t.Fatalf("interval %ds: watchdog %v does not outlast %v of sleep and probes", seconds, next, interval+probes)
+		}
+		if first <= probes {
+			t.Fatalf("interval %ds: first watchdog %v does not outlast %v of probes", seconds, first, probes)
+		}
 	}
 }
 
