@@ -642,6 +642,14 @@ func (state *State) adoptTransfers(entries []transferEntry) {
 	state.describeTransferSummary()
 }
 
+func (state *State) uploadSkipStatus(files int, skipped sftpclient.UploadSkips) string {
+	m := &state.messages.Transfers
+	if files == skipped.Files {
+		return m.Skipped
+	}
+	return fmt.Sprintf(m.UploadMixedFmt, files-skipped.Files, skipped.Files)
+}
+
 func (state *State) describeTransfer(entry *transferEntry) {
 	snapshot, m := entry.snapshot, state.messages.Transfers
 	entry.title = filepath.Base(snapshot.Source)
@@ -665,6 +673,11 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	}
 	entry.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(snapshot.BytesDone), total)
 	entry.size = total
+	if snapshot.State == sftpclient.TransferCompleted && snapshot.Skipped.Files > 0 {
+		entry.status = state.uploadSkipStatus(snapshot.FilesDone, snapshot.Skipped)
+		entry.size = formatBytes(snapshot.BytesDone - snapshot.Skipped.Bytes)
+		entry.amount = entry.size
+	}
 	entry.speed = fmt.Sprintf(state.messages.Tools.TransferSpeedFmt, formatBytes(snapshot.BytesPerSecond))
 	entry.percent, entry.eta, entry.etaDuration = "—", "", ""
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 {

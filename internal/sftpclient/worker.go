@@ -141,7 +141,16 @@ const (
 	// TransferInterrupted is a transfer a lost connection stopped. Its partial
 	// file stays, and a worker on the same server continues it.
 	TransferInterrupted
+	// TransferSkipped is a folder detail whose destination was left intact.
+	TransferSkipped
 )
+
+// UploadSkips counts existing files left untouched. Their size counts toward
+// progress, but these bytes were neither uploaded nor resumed from a partial.
+type UploadSkips struct {
+	Files int
+	Bytes int64
+}
 
 // UploadConflictDetails compares the two regular files at the time of a conflict.
 type UploadConflictDetails struct {
@@ -175,6 +184,7 @@ type TransferSnapshot struct {
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
 	Resumed        int64
+	Skipped        UploadSkips
 	Error          string
 	Retryable      bool
 	QueuedAt       time.Time
@@ -248,6 +258,7 @@ type Result struct {
 	Removed  int
 	Failures int
 	Resumed  int64
+	Skipped  UploadSkips
 	Document TextDocument
 	// Approximate marks a listing read from `ls` output because the server has
 	// no SFTP: names are exact, times and link details may not be.
@@ -1411,6 +1422,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.snapshot.State = TransferQueued
 	record.snapshot.Error = ""
 	record.snapshot.UploadConflict = nil
+	record.snapshot.Skipped = UploadSkips{}
 	record.snapshot.FilesDone = 0
 	record.snapshot.BytesDone = 0
 	record.snapshot.Resumed = 0
@@ -1700,6 +1712,7 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 		record.snapshot.FilesDone = result.Files
 		record.snapshot.BytesDone = result.Bytes
 		record.snapshot.Resumed = result.Resumed
+		record.snapshot.Skipped = result.Skipped
 		switch {
 		case record.interrupted:
 			// The connection ended the transfer after Interrupt already told the
@@ -1890,7 +1903,7 @@ func (worker *Worker) execute(next request) Result {
 		if next.policy == ExistingKeepBoth {
 			worker.uploadKeepBoth(client, next, generation, &result)
 		} else {
-			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation, &result.Skipped)
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
@@ -2299,7 +2312,7 @@ func SortEntries(entries []Entry) {
 	copy(entries, sorted)
 }
 
-func (worker *Worker) upload(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
+func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
 	if next.local == "" || next.remote == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: upload requires local and remote paths")
 	}
@@ -2330,7 +2343,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 			trusted = 0
 		}
 		sink := newFileSink(worker, next.id, 0, 0)
-		opts := uploadStreamOptions{isolated: next.isolatedUpload}
+		opts := uploadStreamOptions{isolated: next.isolatedUpload, skipped: skipped}
 		bytes, resumed, err = worker.uploadFileWithOptions(advanced, next.local, next.remote, info, next.policy, generation, next.id, trusted, sink, opts)
 		if err == nil {
 			files = 1
@@ -2412,11 +2425,11 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 			task.partialInfo, task.partialExists, task.partialKnown = parent.lookup(path.Base(partial))
 		}
 		progress := &transferProgress{worker: worker, id: next.id}
-		if err := worker.uploadPlanned(advanced, next, generation, filesPlan, progress, gate, details); err != nil {
-			files, bytes, resumed = progress.counts()
+		err = worker.uploadPlanned(advanced, next, generation, filesPlan, progress, gate, details)
+		files, bytes, resumed, *skipped = progress.counts()
+		if err != nil {
 			return files, bytes, resumed, err
 		}
-		files, bytes, resumed = progress.counts()
 	}
 	// The contents are in place, so the folders can take their final mode last:
 	// a read-only source folder, or one the destination already had read-only,
@@ -3356,15 +3369,22 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		}
 		details.start(index)
 		worker.changed()
+		if next.policy == ExistingSkip {
+			opts.skipped = new(UploadSkips)
+		}
 		_, resumed, err := worker.uploadFileWithOptions(client, task.local, task.remote, task.info, next.policy, generation, next.id, 0, progress, opts)
-		err = worker.finishTransferFile(generation, next.id, details, index, err)
+		if opts.skipped != nil && opts.skipped.Files != 0 {
+			details.skip(index)
+		} else {
+			err = worker.finishTransferFile(generation, next.id, details, index, err)
+		}
 		largeLease.release()
 		if err != nil {
 			return false, err
 		}
 		completed[index] = true
 		resumedBytes[index] = resumed
-		progress.fileFinished()
+		progress.fileFinished(opts.skipped)
 		return !worker.handles.isThrottled(), nil
 	}
 	failIndex, err := runConcurrentBounded(worker, generation, next.id, files, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
@@ -3411,6 +3431,7 @@ type transferProgress struct {
 	files   int
 	bytes   int64
 	resumed int64
+	skipped UploadSkips
 }
 
 func (progress *transferProgress) addResumed(n int64) {
@@ -3434,10 +3455,15 @@ func (progress *transferProgress) add(n int64, resumed bool) {
 	progress.reportLocked()
 }
 
-func (progress *transferProgress) fileFinished() {
+func (progress *transferProgress) fileFinished(skipped *UploadSkips) {
 	progress.mu.Lock()
 	defer progress.mu.Unlock()
 	progress.files++
+	if skipped != nil {
+		progress.skipped.Files += skipped.Files
+		progress.skipped.Bytes += skipped.Bytes
+		progress.bytes += skipped.Bytes
+	}
 	progress.reportLocked()
 }
 
@@ -3449,10 +3475,10 @@ func (progress *transferProgress) reportLocked() {
 	}
 }
 
-func (progress *transferProgress) counts() (files int, bytes, resumed int64) {
+func (progress *transferProgress) counts() (files int, bytes, resumed int64, skipped UploadSkips) {
 	progress.mu.Lock()
 	defer progress.mu.Unlock()
-	return progress.files, progress.bytes, progress.resumed
+	return progress.files, progress.bytes, progress.resumed, progress.skipped
 }
 
 func (progress *transferProgress) reset(files int, bytes, resumed int64) {
@@ -3592,6 +3618,7 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 
 type uploadStreamOptions struct {
 	isolated   bool
+	skipped    *UploadSkips // per local file, including zero-length files
 	stop       <-chan struct{}
 	onBackoff  func()
 	largeLease *largeUploadLease
@@ -3639,6 +3666,10 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			return 0, 0, &ConflictError{Path: remotePath, source: sourceInfo, destination: finalInfo}
 		}
 		if policy == ExistingSkip {
+			if opts.skipped != nil {
+				*opts.skipped = UploadSkips{Files: 1, Bytes: sourceInfo.Size()}
+				return sourceInfo.Size(), 0, nil
+			}
 			// Already there: counted as done, not copied.
 			sink.addResumed(sourceInfo.Size())
 			return sourceInfo.Size(), sourceInfo.Size(), nil

@@ -3347,6 +3347,17 @@ func validRemoteBaseName(value string) bool {
 	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, `/\`+"\x00")
 }
 
+func (state *State) sftpUploadStatus(result sftpclient.Result) string {
+	if result.Skipped.Files == 0 {
+		return fmt.Sprintf(state.messages.SFTPUploadedFmt, formatBytes(result.Bytes), result.Path)
+	}
+	status := state.uploadSkipStatus(result.Files, result.Skipped)
+	if result.Files > result.Skipped.Files {
+		status += " · " + formatBytes(result.Bytes-result.Skipped.Bytes)
+	}
+	return status + " · " + result.Path
+}
+
 func (state *State) pumpSFTP(session *Session) {
 	if session.files == nil {
 		return
@@ -3459,7 +3470,7 @@ func (state *State) pumpSFTP(session *Session) {
 					}
 				} else if result.Operation == sftpclient.OperationUpload {
 					view.refreshAfterTransfers = true
-					view.refreshStatus = fmt.Sprintf(state.messages.SFTPUploadedFmt, formatBytes(result.Bytes), result.Path)
+					view.refreshStatus = state.sftpUploadStatus(result)
 					view.status = view.refreshStatus
 					if result.Path != "" {
 						dir := view.transferDir(result.Path)
@@ -3649,7 +3660,7 @@ func (state *State) pumpSFTP(session *Session) {
 				view.status = fmt.Sprintf(state.messages.SFTPDownloadedFmt, formatBytes(result.Bytes), result.LocalPath)
 				state.refreshLocalViewsForDownload(result.LocalPath)
 			case sftpclient.OperationUpload:
-				view.refreshStatus = fmt.Sprintf(state.messages.SFTPUploadedFmt, formatBytes(result.Bytes), result.Path)
+				view.refreshStatus = state.sftpUploadStatus(result)
 				if result.Path != "" {
 					view.recordTransferTargetDir(view.transferDir(result.Path))
 				}

@@ -966,6 +966,104 @@ func TestSFTPUploadsMultipleFilesAndDirectories(t *testing.T) {
 	}
 }
 
+func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	root := t.TempDir()
+	docs, other := filepath.Join(root, "docs"), filepath.Join(root, "other")
+	for _, dir := range []string{docs, other} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := remote.Mkdir("/home/test/other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "guide.md"), []byte("EDIT!\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pick := []string{other, docs}
+	state.options.OpenDirectories = func(app.OpenDirectoryOptions) ([]string, error) { return pick, nil }
+	// Keep docs queued until the first folder's conflict has been answered.
+	view.worker.SetParallel(1)
+	remote.mu.Lock()
+	state.Click(hitSFTPUploadDirectory)
+	paused := len(view.transfers) == 2 && view.worker.Pause(view.transfers[1].ID)
+	remote.mu.Unlock()
+	if !paused {
+		t.Fatal("could not hold the second upload")
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	if len(view.conflictPrompt.targets) != 1 || len(view.conflictPrompt.pending) != 1 {
+		t.Fatalf("expected one conflict and one pending upload: %+v", view.conflictPrompt)
+	}
+	state.Click(hitTransferConflictSkipAll)
+	waitSFTP(t, state, session, func(v *sftpView) bool {
+		return !v.busy && state.transfers.entries[0].snapshot.State == sftpclient.TransferCompleted
+	})
+	if !view.worker.Resume(state.transfers.entries[1].snapshot.ID) {
+		t.Fatal("could not resume the second upload")
+	}
+	m := state.messages.Transfers
+	check := func(index, wantFiles int, wantStatus, wantSize string) {
+		t.Helper()
+		waitSFTP(t, state, session, func(v *sftpView) bool {
+			if state.transferConflictView() != nil {
+				t.Fatal("unexpected additional conflict prompt")
+			}
+			return !v.busy && state.transfers.entries[index].snapshot.State == sftpclient.TransferCompleted &&
+				strings.Contains(v.status, "/home/test/docs")
+		})
+		entry := &state.transfers.entries[index]
+		if entry.status != wantStatus || entry.size != wantSize || entry.amount != wantSize || !strings.Contains(view.status, wantStatus) {
+			t.Errorf("center = %q %q, panel = %q, want %q %q", entry.status, entry.size, view.status, wantStatus, wantSize)
+		}
+		if entry.snapshot.Files.Len() != wantFiles {
+			t.Fatalf("got %d details, want %d", entry.snapshot.Files.Len(), wantFiles)
+		}
+		for i := 0; i < entry.snapshot.Files.Len(); i++ {
+			file, _ := entry.snapshot.Files.At(i)
+			want := m.Completed
+			if file.Path == "guide.md" {
+				want = m.Skipped
+			}
+			if label := state.transferFileLabel(entry, file); label != want {
+				t.Errorf("%s marked %q, want %q", file.Path, label, want)
+			}
+		}
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		if got := string(remote.files["/home/test/docs/guide.md"]); got != "guide\n" {
+			t.Errorf("skipped guide was overwritten: %q", got)
+		}
+		if wantFiles == 2 && string(remote.files["/home/test/docs/new.txt"]) != "new" {
+			t.Error("missing new file")
+		}
+	}
+	check(1, 1, m.Skipped, "0 B")
+
+	// Each subsequent batch needs a fresh choice, including a mixed merge.
+	pick = []string{docs}
+	if err := os.WriteFile(filepath.Join(docs, "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitSFTPUploadDirectory)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	state.Click(hitTransferConflictSkipAll)
+	check(2, 2, fmt.Sprintf(m.UploadMixedFmt, 1, 1), "3 B")
+	state.Click(hitSFTPUploadDirectory)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	state.Click(hitTransferConflictReplace)
+	waitSFTP(t, state, session, func(v *sftpView) bool {
+		return !v.busy && state.transfers.entries[3].snapshot.State == sftpclient.TransferCompleted
+	})
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files["/home/test/docs/guide.md"]); got != "EDIT!\n" {
+		t.Errorf("replacement = %q", got)
+	}
+}
+
 func TestSFTPUploadKeepsAnErrorWhenAnotherFolderIsQueued(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
