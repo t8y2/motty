@@ -125,7 +125,13 @@ type terminalInjection struct {
 	// the full injectionTimeout. It is Unknown when nothing was rejected.
 	rejectedShell shellkind.Kind
 	buf           []byte
-	queued        [][]byte
+	queued        []injectionInput
+	// awaitPrompt holds queued input until the integrated prompt's OSC 133 B
+	// has been parsed. The prompt that follows the ready marker is redrawn with
+	// the shell's own markers; releasing input before it would record the line
+	// at the old prompt and lose it when 133 A resets the recorder.
+	awaitPrompt bool
+	awaitSince  time.Duration
 
 	since      time.Duration // when the shell opened
 	lastOutput time.Duration // when it last wrote while this was waiting
@@ -231,12 +237,60 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 
 // holding reports whether input must wait for the injection to settle.
 func (injection *terminalInjection) holding() bool {
-	return injection.phase == injectionWaiting || injection.phase == injectionSuppressing
+	return injection.phase == injectionWaiting || injection.phase == injectionSuppressing || injection.awaitPrompt
 }
 
-// queue keeps input in order until the shell can take it.
+// injectionInputKind names how a queued input is delivered when released.
+type injectionInputKind uint8
+
+const (
+	injectionInputBytes injectionInputKind = iota
+	injectionInputLogical
+	injectionInputAssistant
+	injectionInputSecret
+)
+
+// injectionInput is one queued write. Logical input carries its key event so
+// its recording and completion bookkeeping runs when the bytes actually reach
+// the shell, against the prompt the shell is at then.
+type injectionInput struct {
+	kind            injectionInputKind
+	bytes           []byte
+	logical         []byte
+	typing, unknown bool
+}
+
+// queue keeps raw input in order until the shell can take it.
 func (injection *terminalInjection) queue(p []byte) {
-	injection.queued = append(injection.queued, append([]byte(nil), p...))
+	injection.queued = append(injection.queued, injectionInput{
+		kind:  injectionInputBytes,
+		bytes: append([]byte(nil), p...),
+	})
+}
+
+// queueLogical keeps a key event's wire and logical bytes for replay.
+func (injection *terminalInjection) queueLogical(p, logical []byte, typing, unknown bool) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:    injectionInputLogical,
+		bytes:   append([]byte(nil), p...),
+		logical: append([]byte(nil), logical...),
+		typing:  typing,
+		unknown: unknown,
+	})
+}
+
+func (injection *terminalInjection) queueAssistant(p []byte) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:  injectionInputAssistant,
+		bytes: append([]byte(nil), p...),
+	})
+}
+
+func (injection *terminalInjection) queueSecret(p []byte) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:  injectionInputSecret,
+		bytes: append([]byte(nil), p...),
+	})
 }
 
 // startInjection probes the shell that just opened and prepares to install its
@@ -376,6 +430,13 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			state.failInjection(session)
 		}
 	default:
+		if injection.awaitPrompt && now-injection.awaitSince >= injectionTimeout {
+			// A shell that printed the ready marker never reported the prompt
+			// that follows it. Release the queued input rather than hold typing
+			// forever; the shell at least runs without completion for that line.
+			t.flushInjectionInput()
+			state.flushPendingExec(t)
+		}
 		if injection.subshell.pending {
 			sub := injection.subshell
 			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
@@ -521,7 +582,17 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
 		// line empty when the redrawn prompt arrives in a later write.
-		t.flushInjectionInput()
+		//
+		// A prompt-reporting shell is about to redraw that prompt with its OSC
+		// 133 markers. Hold queued input until 133 B has been parsed, so the
+		// line is recorded at the integrated prompt instead of the old one, where
+		// the redraw's 133 A would reset it.
+		if t.integrated {
+			injection.awaitPrompt = true
+			injection.awaitSince = state.now()
+		} else {
+			t.flushInjectionInput()
+		}
 		return rest, true
 	}
 	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
@@ -702,14 +773,27 @@ func (state *State) failInjection(session *Session) {
 }
 
 // flushInjectionInput writes what was typed while the injection was settling.
+// Each entry goes through the same path as input typed at that moment, so its
+// recording and completion bookkeeping sees the prompt the shell actually has.
 func (t *terminal) flushInjectionInput() {
+	t.injection.awaitPrompt = false
 	queued := t.injection.queued
 	t.injection.queued = nil
-	for _, chunk := range queued {
+	for index := range queued {
 		if t.shell == nil {
 			return
 		}
-		t.writeShellInput(chunk)
+		entry := &queued[index]
+		switch entry.kind {
+		case injectionInputLogical:
+			t.sendLogicalInput(entry.bytes, entry.logical, false, entry.typing, entry.unknown)
+		case injectionInputAssistant:
+			t.sendAssistant(entry.bytes)
+		case injectionInputSecret:
+			t.sendSecret(entry.bytes)
+		default:
+			t.writeShellInput(entry.bytes)
+		}
 	}
 }
 
@@ -757,6 +841,9 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))
 		default:
+			if injection.awaitPrompt {
+				canvas.RequestFrameIn(max(injection.awaitSince+injectionTimeout-now, time.Millisecond))
+			}
 			if injection.subshell.pending && t.shell != nil && !t.ended {
 				if injection.subshell.outputSeen {
 					if wait := injection.subshell.lastOutput + injectionQuiet - now; wait > 0 {

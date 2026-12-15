@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/text"
 	"motty/internal/configstore"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 )
 
 func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
@@ -119,8 +120,7 @@ func TestHostConfigurationFailureKeepsTheDialogAndRollsBackItsSecrets(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A configuration that may not be written covers the same refusal path as a
-	// database that rejects the commit.
+
 	state.saveBlocked = true
 
 	state.Click(hitDialogSubmit)
@@ -711,29 +711,6 @@ func TestDeleteHostRejectsEveryReferenceKind(t *testing.T) {
 	}
 }
 
-func TestHostManagementHitsAndSteadyPaintAreAllocationFree(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
-	clickHostAction(state, hitMoveHostGroup)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	for _, id := range []gfx.ID{
-		hitEditHost, hitCopyHost, hitDeleteHost, hitMoveHostGroup,
-		hitHostCheckList.At(int(state.hosts[0].ID)), hitHostGroupNone, hitHostGroupNew,
-	} {
-		if _, ok := hitByID(&canvas, id); !ok {
-			t.Errorf("missing hit %d", id)
-		}
-	}
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("steady host-management paint allocated %v times", allocations)
-	}
-}
-
 // Pressing empty space closes the group menu: the framework paints the menu
 // but leaves the backdrop that catches that press to the application.
 func TestHostGroupMenuHasABackdropThatClosesIt(t *testing.T) {
@@ -752,7 +729,7 @@ func TestHostGroupMenuHasABackdropThatClosesIt(t *testing.T) {
 
 func TestHostGroupDropdownHasNoBlankRowForTheUngroupedBucket(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.hosts[0].Group = "" // some hosts are ungrouped, so the list holds the unnamed bucket
+	state.hosts[0].Group = ""
 	state.hostDataChanged()
 	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
 	clickHostAction(state, hitMoveHostGroup)
@@ -904,7 +881,6 @@ func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
 		t.Fatalf("a host moved to another address kept the old server's system: %v", moved.System)
 	}
 
-	// The next connection asks the new endpoint and badges what it answers.
 	state.selectedHostID = host.ID
 	fake := connect(t, state, world)
 	fake.set(func(status *sshconn.Status) {

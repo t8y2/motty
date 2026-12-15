@@ -303,6 +303,10 @@ func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 		w.editFolderFavorite(local)
 		return
 	}
+	if id == hitSFTPBookmarkNewProfile {
+		w.editNewProfile(local)
+		return
+	}
 	favorites := w.favorites(local)
 	if index, ok := id.In(hitSFTPBookmarkRemoveList); ok {
 		// Removing keeps the menu open, as it does for a row of this computer's
@@ -356,12 +360,15 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 		if item.Clicked() {
 			ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkNew) })
 		}
-		menu.Separator()
-		menu.Label(m.DirectoryFavorites)
-		if len(favorites) == 0 {
-			menu.Item(w.owner.messages.Tools.BookmarksEmpty).Disabled(true)
+		if w.pairAvailable() {
+			profile := menu.Item(m.FavoriteProfileAdd).Icon(lucideIcons[iconSFTPProfiles]).
+				Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected()))
+			if profile.Clicked() {
+				ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkNewProfile) })
+			}
 		}
-		for index, favorite := range favorites {
+		menu.Separator()
+		renderFavorite := func(index int, favorite sftpFavorite) {
 			name, description := favorite.folder(local), ""
 			if favorite.bookmark.name != "" {
 				name, description = favorite.bookmark.name, favorite.folder(local)
@@ -383,6 +390,38 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 			})
 			if row.Clicked() {
 				ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkItemList.At(index)) })
+			}
+		}
+		if len(favorites) == 0 {
+			menu.Label(m.DirectoryFavorites)
+			menu.Item(w.owner.messages.Tools.BookmarksEmpty).Disabled(true)
+		} else {
+			paired, single := false, false
+			for _, favorite := range favorites {
+				if favorite.paired() {
+					paired = true
+				} else {
+					single = true
+				}
+			}
+			if paired {
+				menu.Label(m.LocationProfiles)
+				for index, favorite := range favorites {
+					if favorite.paired() {
+						renderFavorite(index, favorite)
+					}
+				}
+			}
+			if single || !paired {
+				if paired {
+					menu.Separator()
+				}
+				menu.Label(m.DirectoryFavorites)
+				for index, favorite := range favorites {
+					if !favorite.paired() {
+						renderFavorite(index, favorite)
+					}
+				}
 			}
 		}
 		if local {
