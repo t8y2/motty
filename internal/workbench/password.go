@@ -149,6 +149,9 @@ func passwordDialogAddress(state *State, session *Session) string {
 	if session.host.isDesktop() && session.endpoint.User == vncAccount {
 		address = fmt.Sprintf("VNC %s:%d", session.endpoint.Host, session.endpoint.Port)
 	}
+	if session.host.isDesktop() && session.endpoint.User == spiceAccount {
+		address = fmt.Sprintf("SPICE %s:%d", session.endpoint.Host, session.endpoint.Port)
+	}
 	if account, ok := strings.CutPrefix(session.endpoint.User, rdpAccountPrefix); ok && session.host.Protocol == protocolRDP {
 		address = fmt.Sprintf("RDP %s@%s:%d", account, session.endpoint.Host, session.endpoint.Port)
 	}

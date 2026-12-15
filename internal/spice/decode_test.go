@@ -1,0 +1,189 @@
+package spice
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"testing"
+)
+
+func be32s(vals ...uint32) []byte {
+	b := make([]byte, 4*len(vals))
+	for i, v := range vals {
+		binary.BigEndian.PutUint32(b[i*4:], v)
+	}
+	return b
+}
+
+func lzHeader(typ, w, h, stride uint32, topDown bool) []byte {
+	td := uint32(0)
+	if topDown {
+		td = 1
+	}
+	return append(be32s(lzMagic, lzVersion, typ, w, h, stride, td), nil...)
+}
+
+func TestDecodeLZRGB32(t *testing.T) {
+	stream := lzHeader(lzImageTypeRGB32, 2, 1, 8, true)
+	stream = append(stream, 1, 10, 20, 30, 40, 50, 60)
+	img, err := decodeLZ(stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{10, 20, 30, 0xff, 40, 50, 60, 0xff}
+	if !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %v want %v", img.Pix, want)
+	}
+}
+
+func TestDecodeLZRGB32ReferenceAndFlip(t *testing.T) {
+	// 3x2, bottom-up, first row two pixels then a 1-pixel reference.
+	stream := lzHeader(lzImageTypeRGB32, 3, 2, 12, false)
+	// row 0 (bottom): literal 1,2,3 then literal 4,5,6, then ref distance 1 len 1.
+	stream = append(stream, 1, 1, 2, 3, 4, 5, 6)
+	// ref: len=1 -> base (ctrl>>5)=1; ofs distance 1 -> stored 0.
+	stream = append(stream, 0x20, 0)
+	// row 1 (top): literal 7,8,9,10,11,12,13,14,15
+	stream = append(stream, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+	img, err := decodeLZ(stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Top row should be row 1 pixels, bottom row row 0.
+	want := []byte{
+		7, 8, 9, 0xff, 10, 11, 12, 0xff, 13, 14, 15, 0xff,
+		1, 2, 3, 0xff, 4, 5, 6, 0xff, 4, 5, 6, 0xff,
+	}
+	if !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %v want %v", img.Pix, want)
+	}
+}
+
+func TestDecodeLZPLT8(t *testing.T) {
+	pal := &palette{ents: []uint32{0x112233, 0xaabbcc}}
+	stream := lzHeader(lzImageTypePLT8, 2, 1, 2, true)
+	stream = append(stream, 1, 0, 1)
+	img, err := decodeLZ(stream, pal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0x33, 0x22, 0x11, 0xff, 0xcc, 0xbb, 0xaa, 0xff}
+	if !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %v want %v", img.Pix, want)
+	}
+}
+
+func TestDecodeLZRGBA(t *testing.T) {
+	stream := lzHeader(lzImageTypeRGBA, 2, 1, 8, true)
+	stream = append(stream, 1, 1, 2, 3, 4, 5, 6) // RGB literals
+	stream = append(stream, 1, 0x40, 0x80)       // alpha literals
+	img, err := decodeLZ(stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{1, 2, 3, 0x40, 4, 5, 6, 0x80}
+	if !bytes.Equal(img.Pix, want) || !img.HasAlpha {
+		t.Fatalf("got %v alpha=%v", img.Pix, img.HasAlpha)
+	}
+}
+
+func glzHeader(typ byte, topDown bool, w, h int, id uint64, win uint32) []byte {
+	t := typ
+	if topDown {
+		t |= 0x10
+	}
+	b := be32s(glzMagic, glzVersion)
+	b = append(b, t)
+	b = append(b, be32s(uint32(w), uint32(h), uint32(w*4))...)
+	var idb [8]byte
+	binary.BigEndian.PutUint64(idb[:], id)
+	b = append(b, idb[:]...)
+	b = append(b, be32s(win)...)
+	return b
+}
+
+func TestDecodeGLZLiteralAndDictionary(t *testing.T) {
+	w := newGLZWindow()
+	s0 := glzHeader(lzImageTypeRGB32, true, 1, 1, 0, 64)
+	s0 = append(s0, 0, 0x10, 0x20, 0x30)
+	img0, err := w.decode(s0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(img0.Pix, []byte{0x10, 0x20, 0x30, 0xff}) {
+		t.Fatalf("img0 = %v", img0.Pix)
+	}
+	// Image 1 references image 0 at pixel 0, length 1.
+	s1 := glzHeader(lzImageTypeRGB32, true, 1, 1, 1, 64)
+	s1 = append(s1, 0x20, 0x00, 0x01)
+	img1, err := w.decode(s1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(img1.Pix, img0.Pix) {
+		t.Fatalf("img1 = %v want %v", img1.Pix, img0.Pix)
+	}
+}
+
+func TestDecodeRawBitmap(t *testing.T) {
+	// 2x1 top-down 8-bit indexed.
+	img, err := decodeRawBitmap(bitmapFormat8Bit, bitmapFlagTopDown, 2, 1, 2, []byte{0, 1}, []uint32{0x112233, 0x445566})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0x33, 0x22, 0x11, 0xff, 0x66, 0x55, 0x44, 0xff}
+	if !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %v want %v", img.Pix, want)
+	}
+	// 1-bit LE: bit 0 is leftmost pixel.
+	img, err = decodeRawBitmap(bitmapFormat1BitLE, bitmapFlagTopDown, 8, 1, 1, []byte{0x01}, []uint32{0, 0xffffff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Pix[0] != 0xff || img.Pix[4] != 0 {
+		t.Fatalf("unexpected 1-bit LE pixels %v", img.Pix)
+	}
+}
+
+func TestDecodeLZ4(t *testing.T) {
+	// Format header top_down=1, 32BIT. One block with literal token: 2
+	// pixels of 4 bytes each.
+	raw := []byte{10, 20, 30, 40, 50, 60, 70, 80}
+	var block []byte
+	block = append(block, byte(len(raw)<<4))
+	block = append(block, raw...)
+	stream := []byte{1, bitmapFormat32Bit}
+	var sz [4]byte
+	binary.BigEndian.PutUint32(sz[:], uint32(len(block)))
+	stream = append(stream, sz[:]...)
+	stream = append(stream, block...)
+	img, err := decodeLZ4(stream, 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{10, 20, 30, 0xff, 50, 60, 70, 0xff}
+	if !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %v want %v", img.Pix, want)
+	}
+}
+
+func TestDecodeJPEGAlpha(t *testing.T) {
+	im := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	im.Set(0, 0, color.RGBA{255, 0, 0, 255})
+	im.Set(1, 0, color.RGBA{0, 255, 0, 255})
+	var jb bytes.Buffer
+	if err := jpeg.Encode(&jb, im, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	alpha := lzHeader(lzImageTypeXXXA, 2, 1, 2, true)
+	alpha = append(alpha, 1, 0x40, 0x80)
+	img, err := decodeJPEGAlpha(jb.Bytes(), alpha, 0, 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Pix[3] != 0x40 || img.Pix[7] != 0x80 || !img.HasAlpha {
+		t.Fatalf("unexpected alpha pixels %v", img.Pix)
+	}
+}

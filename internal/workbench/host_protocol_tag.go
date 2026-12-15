@@ -28,6 +28,8 @@ func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 		index = 5
 	case protocolRDP:
 		index = 3
+	case protocolSPICE:
+		index = 5
 	case protocolADB:
 		index = 7
 	case protocolWeb:

@@ -29,6 +29,7 @@ var (
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
+	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
 	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
 	hitDialogStandardFallback     = tree.ID(hostProtocolUiHits, "dialog-standard-fallback")
 	hitDialogTLSOnlyHelp          = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
@@ -98,6 +99,7 @@ const (
 	connectionSerial
 	connectionVNC
 	connectionRDP
+	connectionSPICE
 	connectionWSL
 	connectionADB
 	connectionWeb
@@ -115,6 +117,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolVNC
 	case connectionRDP:
 		return protocolRDP
+	case connectionSPICE:
+		return protocolSPICE
 	case connectionWSL:
 		return protocolWSL
 	case connectionADB:
@@ -155,6 +159,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionVNC
 	case protocolRDP:
 		return connectionRDP
+	case protocolSPICE:
+		return connectionSPICE
 	case protocolWSL:
 		return connectionWSL
 	case protocolADB:
@@ -168,7 +174,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -203,6 +209,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Desktop.ProtocolVNC
 	case protocolRDP:
 		return state.messages.Desktop.ProtocolRDP
+	case protocolSPICE:
+		return state.messages.Desktop.ProtocolSPICE
 	case protocolADB:
 		return state.messages.Tools.ProtocolADB
 	case protocolWSL:
@@ -425,6 +433,18 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.etPort = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
 			}
+		case protocolSPICE:
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.address = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
+				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+			})
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				slots.password = slots.second
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
+			})
 		case protocolRDP:
 			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -714,7 +734,7 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		}
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
-	case protocolRDP:
+	case protocolRDP, protocolSPICE:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	}
 }
@@ -754,6 +774,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.clipboard = !editor.clipboard
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
+	case id == hitDialogSpiceTLS && editor.protocol == protocolSPICE:
+		editor.spiceTLS = !editor.spiceTLS
 	case id == hitDialogReconnectOnResize && editor.protocol == protocolRDP:
 		editor.reconnectOnResize = !editor.reconnectOnResize
 	case id == hitDialogConsole:
@@ -921,7 +943,7 @@ func (state *State) hostFormHeight() float32 {
 			height += 36
 		}
 	}
-	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP {
+	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
 		// The jump route row sits under the proxy row: SSH hosts and remote
 		// desktops are both reached through one.
 		height += hostFormRowHeight
@@ -1040,7 +1062,7 @@ func (state *State) advancedSectionHeight() float32 {
 
 // hostDialogExtra is the height the protocol-specific rows add to the host dialog.
 func (state *State) hostDialogExtra() float32 {
-	if state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP {
+	if state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
 		return state.desktopRowsHeight()
 	}
 	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL {
@@ -1296,6 +1318,10 @@ func (state *State) declareHostEnterKey() {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
+// spiceRowsHeight is the room of the SPICE switches: the three every remote
+// desktop host has, plus Use TLS.
+const spiceRowsHeight = vncRowsHeight + (12 + 20)
+
 // rdpSwitchCount is the switches only an RDP host has: the console session,
 // remote audio, H.264, microphone, all monitors, TLS without NLA, legacy TLS, raw
 // NTLM tokens and Standard RDP Security.
@@ -1307,6 +1333,9 @@ const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
 func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
 		return rdpRowsHeight + desktopQualityRowsHeight(protocolRDP)
+	}
+	if state.editor.protocol == protocolSPICE {
+		return spiceRowsHeight
 	}
 	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
 }
@@ -1357,6 +1386,9 @@ func (state *State) declareHostVNCRows() {
 		}
 		state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
 		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
+		if editor.protocol == protocolSPICE {
+			state.declareDialogCheck(hitDialogSpiceTLS, m.SpiceTLS, editor.spiceTLS, 12, 0)
+		}
 		if editor.protocol == protocolRDP {
 			state.declareDialogCheck(hitDialogConsole, m.ConsoleSession, editor.console, 12, 0)
 			state.declareDialogCheck(hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
@@ -1371,6 +1403,8 @@ func (state *State) declareHostVNCRows() {
 			state.declareDialogCheck(hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
 		}
 		ui.Slot().Height(16)
-		state.declareDesktopQualityRows()
+		if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
+			state.declareDesktopQualityRows()
+		}
 	})
 }
