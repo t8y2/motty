@@ -31,6 +31,7 @@ type SessionLogsMessages struct {
 	ProtocolSSH, ProtocolLocal            string
 	ProtocolTelnet, ProtocolSerial        string
 	ProtocolVNC, ProtocolRDP              string
+	ProtocolSPICE                         string
 	ReasonNone, ReasonUserClosed          string
 	ReasonConnectFailed, ReasonAuthFailed string
 	ReasonHostKeyRefused                  string
@@ -162,6 +163,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	ProtocolSerial:        "串口",
 	ProtocolVNC:           "VNC",
 	ProtocolRDP:           "RDP",
+	ProtocolSPICE:         "SPICE",
 	ReasonNone:            "没有记录原因",
 	ReasonUserClosed:      "由你关闭",
 	ReasonConnectFailed:   "无法建立连接",
@@ -313,6 +315,7 @@ var englishSessionLogs = SessionLogsMessages{
 	ProtocolSerial:        "Serial",
 	ProtocolVNC:           "VNC",
 	ProtocolRDP:           "RDP",
+	ProtocolSPICE:         "SPICE",
 	ReasonNone:            "No reason recorded",
 	ReasonUserClosed:      "Closed by you",
 	ReasonConnectFailed:   "Could not connect",

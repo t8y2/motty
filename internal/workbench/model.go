@@ -178,6 +178,7 @@ type Host struct {
 	StandardSecurity  bool
 	StandardFallback  bool
 	TLSOnly           bool // use TLS without CredSSP
+	SpiceTLS          bool // SPICE: connect to the TLS port
 	LegacyTLS         bool
 	RawNTLM           bool
 	NoH264            bool
@@ -234,6 +235,7 @@ type reuseHostPolicy struct {
 	standardSecurity  bool
 	standardFallback  bool
 	tlsOnly           bool
+	spiceTLS          bool
 	legacyTLS         bool
 	rawNTLM           bool
 	noH264            bool
@@ -251,7 +253,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}

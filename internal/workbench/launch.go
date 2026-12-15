@@ -828,6 +828,8 @@ func protocolName(protocol hostProtocol) string {
 		return "VNC"
 	case protocolRDP:
 		return "RDP"
+	case protocolSPICE:
+		return "SPICE"
 	case protocolWSL:
 		return "WSL"
 	case protocolADB:

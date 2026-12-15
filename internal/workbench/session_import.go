@@ -742,6 +742,7 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		}
 		host := Host{
 			ID: builder.plan.nextHostID, Label: entry.Name, Group: entry.Group,
+			Notes:   normalizeHostNotes(entry.Notes),
 			Address: entry.Host, User: entry.User, Port: port,
 			LoginCommand: restoredLoginCommand(entry.Command),
 		}
@@ -816,6 +817,7 @@ func planHasSameHost(plan hostImportPlan, host Host) bool {
 func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]struct{}, entry sessionimport.Entry) {
 	host := Host{
 		ID: plan.nextHostID, Label: entry.Name, Group: entry.Group,
+		Notes:   normalizeHostNotes(entry.Notes),
 		Address: entry.Host, Port: uint16(entry.Port), User: entry.User,
 	}
 	switch entry.Protocol {

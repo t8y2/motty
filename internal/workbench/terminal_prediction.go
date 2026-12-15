@@ -299,7 +299,7 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 	}
 	prediction.baseCols = cols
 	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
-	prediction.baseEditEnd = predictionRowEditEnd(base, cols, cursor.X)
+	prediction.baseEditEnd = predictionRowEditEnd(screen, base, cols, cursor.X)
 	return true
 }
 
@@ -500,7 +500,7 @@ func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.
 	// Output that left the row and cursor unchanged (a title, a bell, etc.)
 	// cannot prove or confirm any pending edit, even if a sequence of ops such
 	// as Insert + Backspace or Left + Right restores the base row.
-	if predictionStateMatches(screenRow, cols, cursor.X, base, prediction.anchorX, prediction.baseEditEnd, prediction.baseEditEnd) {
+	if predictionStateMatches(screen, screenRow, cols, cursor.X, base, prediction.anchorX, prediction.baseEditEnd, prediction.baseEditEnd) {
 		return wasVisible
 	}
 
@@ -524,7 +524,7 @@ func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.
 		if dTo > maxErased {
 			maxErased = dTo
 		}
-		if predictionStateMatches(screenRow, cols, cursor.X, sim, simX, simEnd, maxErased) {
+		if predictionStateMatches(screen, screenRow, cols, cursor.X, sim, simX, simEnd, maxErased) {
 			if match == 0 || (prediction.ops[i].inputID > 0 && prediction.ops[i].inputID <= prediction.ackedInput) {
 				match = i + 1
 			}
@@ -733,7 +733,7 @@ func writePredictionCell(cells []term.Cell, col int, r rune, w int) {
 	}
 }
 
-func predictionStateMatches(screenRow term.Row, cols, screenCursorX int, sim []term.Cell, simCursorX, simEditEnd, erasedEnd int) bool {
+func predictionStateMatches(screen *term.Terminal, screenRow term.Row, cols, screenCursorX int, sim []term.Cell, simCursorX, simEditEnd, erasedEnd int) bool {
 	if screenCursorX != simCursorX {
 		return false
 	}
@@ -771,22 +771,22 @@ func predictionStateMatches(screenRow term.Row, cols, screenCursorX int, sim []t
 		}
 	}
 	// Cells erased by Backspace/Delete past the new end must be blank or a
-	// shell's grey autosuggestion, not un-deleted normal text.
+	// shell's autosuggestion, not un-deleted normal text.
 	checkEnd := min(erasedEnd, cols)
 	for col := limit; col < checkEnd; col++ {
 		sc := cellAt(col)
-		if sc.R != 0 && sc.R != ' ' && !predictionSuggestionCell(sc) {
+		if sc.R != 0 && sc.R != ' ' && !screen.IsSuggestionCell(sc) {
 			return false
 		}
 	}
 	return true
 }
 
-func predictionRowEditEnd(cells []term.Cell, cols, cursorX int) int {
+func predictionRowEditEnd(screen *term.Terminal, cells []term.Cell, cols, cursorX int) int {
 	end := cursorX
 	for end < cols {
 		c := cells[end]
-		if c.R == 0 || predictionSuggestionCell(c) {
+		if c.R == 0 || screen.IsSuggestionCell(c) {
 			break
 		}
 		if c.Attr&term.WideHead != 0 {
@@ -802,23 +802,6 @@ func predictionRowEditEnd(cells []term.Cell, cols, cursorX int) int {
 		end--
 	}
 	return end
-}
-
-// predictionSuggestionCell reports a cell drawn the way shells draw a grey
-// autosuggestion after the cursor (fish, zsh-autosuggestions).
-func predictionSuggestionCell(cell term.Cell) bool {
-	if cell.Attr&term.Dim != 0 {
-		return true
-	}
-	switch cell.FG.Kind() {
-	case term.PaletteColor:
-		index := cell.FG.Index()
-		return index == 8 || index >= 232
-	case term.TrueColor:
-		red, green, blue := cell.FG.Components()
-		return red == green && green == blue && red > 0x30 && red < 0xb0
-	}
-	return false
 }
 
 func predictionExtractSuffix(cells []term.Cell, from, to int) string {

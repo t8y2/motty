@@ -50,16 +50,18 @@ func (family Family) known() bool {
 
 // Browser owns a local browser process and its loopback proxy.
 type Browser struct {
-	process *os.Process
-	forward *portforward.Forward
-	stopped chan struct{}
-	stop    sync.Once
+	process  *os.Process
+	forward  *portforward.Forward
+	resolver *resolver
+	stopped  chan struct{}
+	stop     sync.Once
 }
 
 // Start opens a new private browser window of the given family. The browser
 // uses its own profile and proxy, so other browser windows are unaffected.
-// FamilyAuto takes the first browser installed in the usual order.
-func Start(dial portforward.DialFunc, family Family) (*Browser, error) {
+// FamilyAuto takes the first browser installed in the usual order. pipe, when
+// not nil, runs the helper that looks names up on the SSH host.
+func Start(dial portforward.DialFunc, pipe PipeFunc, family Family) (*Browser, error) {
 	path, err := findBrowser(family)
 	if err != nil {
 		return nil, err
@@ -68,23 +70,26 @@ func Start(dial portforward.DialFunc, family Family) (*Browser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create browser profile: %w", err)
 	}
+	resolver := newResolver(dial, pipe)
 	forward, err := portforward.Start(portforward.Config{
 		ListenAddress: "127.0.0.1:0",
 		Mode:          portforward.ModeSOCKS5,
-		Dial:          dial,
+		Dial:          resolver.DialContext,
 		MaxStreams:    256,
 	})
 	if err != nil {
+		resolver.Close()
 		_ = os.RemoveAll(profile)
 		return nil, err
 	}
 	cmd := exec.Command(path, browserArgs(profile, forward.Status().ListenAddress)...)
 	if err := cmd.Start(); err != nil {
 		forward.CloseAsync()
+		resolver.Close()
 		_ = os.RemoveAll(profile)
 		return nil, fmt.Errorf("launch browser: %w", err)
 	}
-	browser := &Browser{process: cmd.Process, forward: forward, stopped: make(chan struct{})}
+	browser := &Browser{process: cmd.Process, forward: forward, resolver: resolver, stopped: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		browser.Close()
@@ -130,6 +135,7 @@ func (browser *Browser) Close() {
 	browser.stop.Do(func() {
 		_ = browser.process.Kill()
 		browser.forward.CloseAsync()
+		browser.resolver.Close()
 		close(browser.stopped)
 	})
 }

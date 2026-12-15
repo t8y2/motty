@@ -215,6 +215,8 @@ func (state *State) hostPrivacySubtitleIsUser(host Host) bool {
 	switch host.Protocol {
 	case protocolVNC, protocolRDP, protocolWSL:
 		return host.User != ""
+	case protocolSPICE:
+		return false
 	default:
 		return true
 	}
@@ -230,10 +232,13 @@ func hostPrivacyVisibleWidth(canvas *gfx.Canvas, value string, style gfx.TextSty
 // hostPrivacyVNCTargetParts splits the one target that carries an account.
 // Direct VNC targets have no account in their address column.
 func hostPrivacyVNCTargetParts(host Host) (prefix, account, endpoint string, ok bool) {
-	if host.Protocol != protocolVNC || !host.ViaSSH || host.User == "" {
+	if (host.Protocol != protocolVNC && host.Protocol != protocolSPICE) || !host.ViaSSH || host.User == "" {
 		return "", "", "", false
 	}
 	prefix = "vnc+ssh://"
+	if host.Protocol == protocolSPICE {
+		prefix = "spice+ssh://"
+	}
 	account = host.User + "@"
 	rest, found := strings.CutPrefix(host.target, prefix)
 	if !found {
@@ -324,7 +329,7 @@ func (state *State) hostPrivacyConnectionWidth(canvas *gfx.Canvas, host Host, av
 		return 0
 	}
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted}
-	if host.Protocol == protocolVNC {
+	if host.Protocol == protocolVNC || host.Protocol == protocolSPICE {
 		return state.hostPrivacyTargetWidth(canvas, host, style, available)
 	}
 	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL()) && host.User == "" {
@@ -354,7 +359,7 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 		return
 	}
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted}
-	if host.Protocol == protocolVNC {
+	if host.Protocol == protocolVNC || host.Protocol == protocolSPICE {
 		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
 		return
 	}

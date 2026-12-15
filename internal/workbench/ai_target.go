@@ -77,6 +77,8 @@ func desktopProtocol(session *Session) string {
 		return "VNC"
 	case session.host.Protocol == protocolRDP:
 		return "RDP"
+	case session.host.Protocol == protocolSPICE:
+		return "SPICE"
 	}
 	return ""
 }

@@ -413,6 +413,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsBackup, entry.label, entry.description)
 	}
 
+	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
 	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
 	row(settingsAssistant, ai.ModelsTitle, "")
 	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)

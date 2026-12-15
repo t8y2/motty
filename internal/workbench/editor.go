@@ -182,6 +182,8 @@ type hostEditor struct {
 	// server needs.
 	reconnectOnResize                                                                                                               bool
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
+	// spiceTLS is a SPICE host's switch to connect to the server's TLS port.
+	spiceTLS bool
 	// standardFallback accepts Standard RDP Security from a server that offers
 	// no TLS; the connection page's action turns it on
 	// (State.retryWithStandardSecurity). Standard security alone and TLS only
@@ -593,6 +595,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
+	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.standardFallback = host.Protocol == protocolRDP && host.StandardFallback
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
@@ -683,8 +686,11 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Backspace = editor.backspace
 	}
 	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
-	if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
+	if editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
+	}
+	if editor.protocol == protocolSPICE {
+		host.SpiceTLS = editor.spiceTLS
 	}
 	if editor.protocol == protocolRDP {
 		host.ReconnectOnResize = editor.reconnectOnResize
@@ -767,7 +773,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	// identity shares its password, a key identity shares its key and login
 	// name. A private-key host pinned to a raw key keeps no identity.
 	switch {
-	case editor.protocol == protocolVNC, editor.protocol == protocolRDP:
+	case editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
 		host.Credential = editor.credential
 	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential
@@ -841,6 +847,7 @@ func (editor *hostEditor) reset() {
 	editor.clipboard = true
 	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
+	editor.spiceTLS = false
 	editor.standardFallback = false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
