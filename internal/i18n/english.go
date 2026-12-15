@@ -214,7 +214,7 @@ var EnglishMessages = Messages{
 		BatchScopeFmt:   "Scope: %s. Only the selected tasks will be processed.",
 		RunningCountFmt: "Transferring %d items", WaitingCountFmt: "%d items waiting", RemainingFmt: "%s left", DurationFmt: "Took %s",
 		PauseAll: "Pause all", ResumeAll: "Resume all", PauseVisible: "Pause visible", ResumeVisible: "Resume visible",
-		Direction: "Direction", AllDirections: "All directions", Search: "Search file names", Details: "Transfer details", FileName: "File name", Size: "Transferred", Speed: "Speed", Elapsed: "Elapsed",
+		Direction: "Direction", AllDirections: "All directions", Search: "Search file names", Details: "Transfer details", FileName: "File name", Size: "Transferred", Speed: "Speed", Elapsed: "Elapsed", Remaining: "Remaining",
 		LocalPath: "Local path", RemotePath: "Remote path", SourcePath: "Source path", TargetPath: "Target path", QueuedAt: "Queued at", StartedAt: "Started at", FinishedAt: "Finished at", Error: "Error",
 	},
 	LocalProxy: englishLocalProxy,

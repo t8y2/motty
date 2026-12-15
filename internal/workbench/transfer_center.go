@@ -97,20 +97,20 @@ var transferDirections = [...]transferDirection{transferAnyDirection, transferUp
 // transferEntry keeps the identity independent of worker-local IDs and tabs.
 // A closed connection releases its view; its finished snapshot remains readable.
 type transferEntry struct {
-	id                                                int
-	owner                                             *sftpView
-	host                                              *transferHost
-	snapshot                                          sftpclient.TransferSnapshot
-	server, address                                   string
-	sourceServer, sourceAddress                       string // the other end of a server-to-server copy
-	title, status, amount, speed                      string
-	searchTitle, size, percent, eta, elapsed, outcome string
-	fileIcon                                          *gfx.Icon
-	typeIcon                                          *fileIconSlot
-	monoIcon                                          bool
-	removed                                           bool
-	conflict                                          bool
-	seen                                              uint64
+	id                                                             int
+	owner                                                          *sftpView
+	host                                                           *transferHost
+	snapshot                                                       sftpclient.TransferSnapshot
+	server, address                                                string
+	sourceServer, sourceAddress                                    string // the other end of a server-to-server copy
+	title, status, amount, speed                                   string
+	searchTitle, size, percent, eta, etaDuration, elapsed, outcome string
+	fileIcon                                                       *gfx.Icon
+	typeIcon                                                       *fileIconSlot
+	monoIcon                                                       bool
+	removed                                                        bool
+	conflict                                                       bool
+	seen                                                           uint64
 }
 
 type transferKey struct {
@@ -666,14 +666,16 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(snapshot.BytesDone), total)
 	entry.size = total
 	entry.speed = fmt.Sprintf(state.messages.Tools.TransferSpeedFmt, formatBytes(snapshot.BytesPerSecond))
-	entry.percent, entry.eta = "—", ""
+	entry.percent, entry.eta, entry.etaDuration = "—", "", ""
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 {
 		entry.percent = transferPercent(transferFraction(snapshot))
 		remaining := snapshot.BytesTotal - max(0, snapshot.BytesDone)
 		if remaining > 0 && snapshot.BytesPerSecond > 0 {
 			seconds := (remaining-1)/snapshot.BytesPerSecond + 1
 			if seconds <= int64(math.MaxInt64)/int64(time.Second) {
-				entry.eta = fmt.Sprintf(m.RemainingFmt, (time.Duration(seconds) * time.Second).String())
+				duration := (time.Duration(seconds) * time.Second).String()
+				entry.etaDuration = duration
+				entry.eta = fmt.Sprintf(m.RemainingFmt, duration)
 			}
 		}
 	}
