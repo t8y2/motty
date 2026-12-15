@@ -493,6 +493,18 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 		}
 		added = append(added, session.ID)
 	}
+	// A multiplexer tab names the tab it was opened from by that window's
+	// number: it follows the move when that tab came along, and is forgotten
+	// otherwise, so it never names an unrelated tab here.
+	for _, id := range added {
+		if moved, ok := state.sessionByIDPointer(id); ok && moved.muxSource != 0 {
+			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
+			moved.muxSource = 0
+			if came {
+				moved.muxSource = uint32(source)
+			}
+		}
+	}
 	index := len(state.workspaceTabs)
 	newPlace, hasNewPlace := -1, false
 	if drop.kind == dropReorder {

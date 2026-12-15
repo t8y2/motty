@@ -893,6 +893,10 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if automatic {
 		session.recordRecent = false
 	}
+	// A multiplexer tab attaching again borrows the tab it was opened on, as it
+	// did when it opened, whatever the sharing setting says about splits.
+	borrow := session.muxBorrow
+	session.muxBorrow = 0
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.avoidShare = false
@@ -1020,8 +1024,8 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	// so the probes wait for it and the server's login message reaches the
 	// terminal (ADR 0025).
 	config.PrimaryShell = true
-	if valid && state.shareConnections == shareConnectionsOn && !avoidShare && session.splitFrom != 0 {
-		if shared, lender := state.shareFrom(session, host); shared != nil {
+	if valid && !avoidShare && (borrow != 0 || state.shareConnections == shareConnectionsOn && session.splitFrom != 0) {
+		if shared, lender := state.shareFrom(session, host, borrow); shared != nil {
 			session.conn, session.shared, session.sharedFrom = shared, true, lender.ID
 			state.finishStartingConnection(session, automatic)
 			// Nothing will report that it is connected, so say so now: the shell
@@ -1141,12 +1145,16 @@ func (state *State) sshDebugLogEnabled() bool {
 // question, and a transport dialed without them cannot start asking (no RTT,
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
-func (state *State) shareFrom(session *Session, host Host) (Connection, *Session) {
+func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
 	address := state.sessionAddress(host)
+	if only == 0 {
+		only = session.splitFrom
+	}
 	for index := range state.sessions {
 		other := &state.sessions[index]
-		// A split borrows only the transport of the pane it repeats.
-		if session.splitFrom != 0 && other.ID != session.splitFrom {
+		// A split borrows only the transport of the pane it repeats, and a
+		// multiplexer tab only that of the tab it was opened on.
+		if only != 0 && other.ID != only {
 			continue
 		}
 		// The saved host may have been edited since this transport was opened.

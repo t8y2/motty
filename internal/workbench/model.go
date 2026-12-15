@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/muxsession"
 	"time"
 
 	"motty/internal/desktop"
@@ -432,6 +433,18 @@ type Session struct {
 	// host is one the shell can open. A container's shell sees another file
 	// system.
 	commandSeesHostFiles bool
+	// muxName is the multiplexer session a tab the panel opened is attached
+	// to, of the kind muxKind, and muxSource the tab whose connection it was
+	// opened on. A tab that knows its session's name can bring it back when its
+	// connection drops: it attaches again, on the source tab's connection while
+	// that tab is up, so the host is logged in to once. A session opened with
+	// no name has none, and its tab is not dialed again.
+	muxName   string
+	muxKind   muxsession.Kind
+	muxSource uint32
+	// muxBorrow, set for one dial, is the tab whose connection that dial
+	// borrows instead of opening its own.
+	muxBorrow uint32
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool

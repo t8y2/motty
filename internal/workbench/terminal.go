@@ -1429,6 +1429,11 @@ func (state *State) openShell(session *Session) {
 	}
 	size := state.terminalSize(t.screen.Size())
 	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.Backspace.byte()}
+	if session.muxName != "" {
+		// A tab that created its session reaches it again by attaching, so a
+		// session that is gone is not replaced by an empty one of its name.
+		session.containerCommand = session.muxKind.AttachCommand(session.muxName)
+	}
 	// Local directory restoration needs reports even with file-panel following
 	// off. SSH also needs reports for automatic completion, independently of
 	// file-panel following and path tabs. A host confined to the interactive
@@ -1957,7 +1962,7 @@ func (state *State) reconnectHint() string {
 // offering Enter there would leave the key doing nothing: it says what the tab
 // can still be used for instead.
 func (state *State) endedHint(session *Session) string {
-	if session.containerCommand == "" {
+	if session.redialable() {
 		return state.reconnectHint()
 	}
 	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()

@@ -121,11 +121,12 @@ func (state *State) queueReconnect(session *Session) bool {
 }
 
 func (state *State) updateReconnect(session *Session, status sshconn.Status) {
-	if session.containerCommand != "" && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+	if !session.redialable() && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
 		session.established = false
 		state.cancelReconnect(session)
 		return
 	}
+
 	switch status.Phase {
 	case sshconn.PhaseConnected:
 		if !session.established {
@@ -185,6 +186,22 @@ func (state *State) advanceReconnects() {
 	now := state.now()
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		if session.reconnectPending && now >= session.reconnectDue && session.muxName != "" {
+			borrow, wait := state.muxRedialSource(session)
+			if wait {
+				// The tab it was opened from is coming back: attach on it once it
+				// is up rather than log in a second time. Waiting spends no try.
+				session.reconnectDue = now + reconnectMuxSourceWait
+				// A hidden window paints no frames: its own timer brings the
+				// next look.
+				if session.reconnectStop != nil {
+					session.reconnectStop()
+				}
+				session.reconnectStop = state.scheduleWake(reconnectMuxSourceWait)
+				continue
+			}
+			session.muxBorrow = borrow
+		}
 		if state.takeDueReconnect(session, now) {
 			state.startConnectionMode(session, session.host, true)
 		}

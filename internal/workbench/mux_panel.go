@@ -542,7 +542,12 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 		state.mux.opening = true
 		// The multiplexer runs on the host, so the tab reaches the host's files.
 		state.pendingCommandSeesHostFiles = true
-		defer func() { state.mux.opening, state.pendingCommandSeesHostFiles = false, false }()
+		// A named session can be attached to again when the tab's connection
+		// drops; one the program names itself cannot be found again.
+		state.pendingMux = pendingMuxTab{kind: kind, name: name, source: session.ID}
+		defer func() {
+			state.mux.opening, state.pendingCommandSeesHostFiles, state.pendingMux = false, false, pendingMuxTab{}
+		}()
 		return state.openCommandTab(session, name, command)
 	}()
 	if err != nil {
@@ -557,6 +562,12 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 // runMuxCommand runs one management command and reads the list again once it is
 // done, whether or not it worked: a failure may mean the list was already stale.
 func (state *State) runMuxCommand(session *Session, command string) {
+	state.runMuxCommandThen(session, command, nil)
+}
+
+// runMuxCommandThen is runMuxCommand that also calls done, on the UI thread,
+// once the command has succeeded.
+func (state *State) runMuxCommandThen(session *Session, command string, done func(*State)) {
 	if !muxOffered(session) || command == "" {
 		return
 	}
@@ -573,6 +584,8 @@ func (state *State) runMuxCommand(session *Session, command string) {
 					detail = state.remoteErrorText(err)
 				}
 				state.showActionError(state.messages.Mux.ActionFailed, detail)
+			} else if done != nil {
+				done(state)
 			}
 			if current, ok := state.sessionByIDPointer(sessionID); ok && muxKeyOf(current) == host && state.mux.kind == kind {
 				state.refreshMux(current)
@@ -632,7 +645,10 @@ func (state *State) openMuxRenameForm(session *Session, entry muxsession.Session
 			}
 			if name != entry.Name {
 				if current, ok := state.sessionByIDPointer(sessionID); ok && state.mux.kind == kind {
-					state.runMuxCommand(current, kind.RenameCommand(entry.Name, name))
+					host := muxKeyOf(current)
+					state.runMuxCommandThen(current, kind.RenameCommand(entry.Name, name), func(state *State) {
+						state.renameMuxTabs(host, kind, entry.Name, name)
+					})
 				}
 			}
 			return ""
@@ -693,4 +709,76 @@ func (state *State) muxRailTool(session *Session) (barTool, bool) {
 		style = iconButtonActive
 	}
 	return barTool{id: hitMuxToggle, icon: iconPanelsTopLeft, hint: state.messages.Mux.Title, style: style, disabled: !muxOffered(session)}, true
+}
+
+// pendingMuxTab is the multiplexer session a command tab about to open attaches
+// to, and the tab it is opened from.
+type pendingMuxTab struct {
+	kind   muxsession.Kind
+	name   string
+	source uint32
+}
+
+// renameMuxTabs follows a rename the panel made into the tabs attached to the
+// session, so a tab that attaches again finds it under its new name.
+func (state *State) renameMuxTabs(host muxHostKey, kind muxsession.Kind, from, to string) {
+	for index := range state.sessions {
+		tab := &state.sessions[index]
+		if tab.muxName == from && tab.muxKind == kind && state.muxTabHost(tab) == host {
+			tab.muxName = to
+			tab.containerCommand = kind.AttachCommand(to)
+		}
+	}
+}
+
+// muxTabHost is the host a multiplexer tab's session runs on, as the panel names
+// it: that of the tab it was opened from while that tab is open, whose route the
+// tab, never dialed through sshConfigFor, may not carry itself.
+func (state *State) muxTabHost(tab *Session) muxHostKey {
+	if source, ok := state.sessionByIDPointer(tab.muxSource); ok && tab.muxSource != 0 {
+		return muxKeyOf(source)
+	}
+	return muxKeyOf(tab)
+}
+
+// reattachMux brings a tab's multiplexer session back after its connection
+// ended, when the user asks to connect again. The attach runs on the tab it was
+// opened from while that tab is connected, so the host is logged in to again
+// only when it has to be; it never connects that other tab itself.
+func (state *State) reattachMux(session *Session) {
+	session.muxBorrow, _ = state.muxRedialSource(session)
+	state.startConnection(session, session.host)
+	state.status = state.messages.StatusOpened + session.Title
+}
+
+// reconnectMuxSourceWait is how long an automatic reattach waits before it
+// looks again at a source tab that is still coming back.
+const reconnectMuxSourceWait = time.Second
+
+// muxRedialSource says whose connection a multiplexer tab dialing again
+// borrows: its source tab's, while that is connected. wait reports that the
+// source tab is coming back, so an automatic retry can wait to borrow it. A
+// tab on this machine borrows nothing, and one whose source tab was closed or
+// moved away dials on its own.
+func (state *State) muxRedialSource(session *Session) (borrow uint32, wait bool) {
+	if session.isLocal() || session.muxSource == 0 {
+		return 0, false
+	}
+	source, ok := state.sessionByIDPointer(session.muxSource)
+	if !ok {
+		session.muxSource = 0
+		return 0, false
+	}
+	if source.conn == nil {
+		return 0, source.reconnectPending
+	}
+	// The live status, not the last one this wake applied: a transport that
+	// has just dropped cannot lend a channel.
+	switch source.conn.Status().Phase {
+	case sshconn.PhaseConnected:
+		return source.ID, false
+	case sshconn.PhaseClosed, sshconn.PhaseFailed:
+		return 0, source.reconnectPending
+	}
+	return 0, true
 }
