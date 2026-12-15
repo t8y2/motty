@@ -2851,7 +2851,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
 		if event.Release || event.Repeat {
 			return handled
 		}

@@ -630,7 +630,7 @@ var EnglishMessages = Messages{
 	SettingsShortcuts:                         "Keyboard shortcuts",
 	ShortcutsReset:                            "Reset defaults",
 	ShortcutsTerminalPriority:                 "Send shortcuts to the focused terminal",
-	ShortcutsTerminalPriorityDescription:      "The command palette and app lock shortcuts stay available.",
+	ShortcutsTerminalPriorityDescription:      "The command palette, app lock and copy/paste shortcuts stay available.",
 	ShortcutsDesktopCommandCtrl:               "Use Mac shortcuts in remote desktops",
 	ShortcutsDesktopCommandCtrlDesc:           "Copy, cut, paste, select all, undo, redo, find, save, open and new work in the remote Windows desktop as on this Mac.",
 	ShortcutsDesktopGroup:                     "Remote desktop",

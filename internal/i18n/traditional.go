@@ -630,7 +630,7 @@ var TraditionalMessages = Messages{
 	SettingsShortcuts:                         "鍵盤快速鍵",
 	ShortcutsReset:                            "恢復預設",
 	ShortcutsTerminalPriority:                 "將快速鍵傳送到目前聚焦的終端機",
-	ShortcutsTerminalPriorityDescription:      "命令面板和應用程式鎖的快速鍵仍可使用。",
+	ShortcutsTerminalPriorityDescription:      "命令面板、應用程式鎖和複製貼上的快速鍵仍可使用。",
 	ShortcutsDesktopCommandCtrl:               "遠端桌面裡用 Mac 的快速鍵",
 	ShortcutsDesktopCommandCtrlDesc:           "複製、剪下、貼上、全選、還原、重做、尋找、儲存、開啟和新增在遠端 Windows 裡照常可用",
 	ShortcutsDesktopGroup:                     "遠端桌面",
