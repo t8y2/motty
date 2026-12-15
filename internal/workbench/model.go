@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/muxsession"
 	"time"
 
 	"motty/internal/desktop"
@@ -443,6 +444,35 @@ type Session struct {
 	// host is one the shell can open. A container's shell sees another file
 	// system.
 	commandSeesHostFiles bool
+	// muxName is the multiplexer session a tab the panel opened is attached
+	// to, of the kind muxKind, and muxSource the tab whose connection it was
+	// opened on. A tab that knows its session's name can bring it back when its
+	// connection drops: it attaches again, on the source tab's connection while
+	// that tab is up, so the host is logged in to once. A session opened with
+	// no name has none, and its tab is not dialed again.
+	muxName   string
+	muxKind   muxsession.Kind
+	muxSource uint32
+	// muxHost names the host as muxSharedKeyOf named it for the source tab when
+	// the tab opened: the tab itself may not carry the route it was reached by.
+	muxHost muxHostKey
+	// muxChecking marks a tab whose session is being looked for on the host
+	// before it attaches again.
+	muxChecking bool
+	// muxBorrow, set for one dial, is the tab whose connection that dial
+	// borrows instead of opening its own.
+	muxBorrow uint32
+	// muxCheckOnOpen, set for one dial, has the tab look for its session on
+	// the connection that dial brings before its shell attaches: a tab on this
+	// machine, or one with no connected tab to look through first.
+	muxCheckOnOpen bool
+	// muxManual marks a retry the user asked for that waits for the tab's
+	// source tab to come back; it attaches as Enter would when it does.
+	muxManual bool
+	// muxWaiting and muxWaitSince say the tab has been waiting for its source
+	// tab since then; the wait has a limit.
+	muxWaiting   bool
+	muxWaitSince time.Duration
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool

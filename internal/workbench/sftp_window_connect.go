@@ -95,7 +95,7 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 		return
 	}
 	if state.shareConnections == shareConnectionsOn {
-		s.conn, _ = state.shareFrom(s, s.host)
+		s.conn, _ = state.shareFrom(s, s.host, 0)
 	}
 	if s.conn == nil {
 		s.conn = state.options.Dial(config)

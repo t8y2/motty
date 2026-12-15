@@ -67,6 +67,7 @@ const reconnectStableHold = 10 * time.Second
 
 func (state *State) cancelReconnect(session *Session) {
 	session.reconnectAttempt = 0
+	session.muxManual, session.muxWaiting, session.muxWaitSince = false, false, 0
 	state.stopReconnect(session)
 }
 
@@ -121,11 +122,12 @@ func (state *State) queueReconnect(session *Session) bool {
 }
 
 func (state *State) updateReconnect(session *Session, status sshconn.Status) {
-	if session.containerCommand != "" && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+	if !session.redialable() && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
 		session.established = false
 		state.cancelReconnect(session)
 		return
 	}
+
 	switch status.Phase {
 	case sshconn.PhaseConnected:
 		if !session.established {
@@ -185,6 +187,23 @@ func (state *State) advanceReconnects() {
 	now := state.now()
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		if session.reconnectPending && now >= session.reconnectDue && session.muxName != "" {
+			borrow, wait := state.muxRedialSource(session)
+			if session.muxChecking || state.muxWaitForSource(session, wait) {
+				// The tab it was opened from is coming back, or the host is being
+				// asked for the session: look again shortly rather than log in a
+				// second time. Waiting spends no try, and has a limit.
+				state.postponeMuxReconnect(session)
+				continue
+			}
+			if state.takeDueReconnect(session, now) {
+				// A retry Enter asked for attaches as Enter would have.
+				automatic := !session.muxManual
+				session.muxManual = false
+				state.reattachMuxChecked(session, borrow, automatic)
+			}
+			continue
+		}
 		if state.takeDueReconnect(session, now) {
 			state.startConnectionMode(session, session.host, true)
 		}

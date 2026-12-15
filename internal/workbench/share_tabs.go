@@ -168,7 +168,7 @@ func (state *State) advanceTabShares() {
 		}
 		s.freezeDialedSSHPolicy(s.host)
 		s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
-		state.connectSSHTransport(s, loopbackTunnel(s.host))
+		state.connectSSHTransport(s, loopbackTunnel(s.host), 0)
 		if s.shared {
 			state.startBorrowedShell(s)
 		} else {

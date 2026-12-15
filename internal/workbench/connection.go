@@ -893,6 +893,10 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if automatic {
 		session.recordRecent = false
 	}
+	// A multiplexer tab attaching again borrows the tab it was opened on, as it
+	// did when it opened, whatever the sharing setting says about splits.
+	borrow := session.muxBorrow
+	session.muxBorrow = 0
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.freshOTP = session.avoidShare && session.tabShare != nil
@@ -1026,7 +1030,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
-	state.connectSSHTransport(session, avoidShare)
+	state.connectSSHTransport(session, avoidShare, borrow)
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -1036,18 +1040,31 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 // connectSSHTransport chooses a transport for a terminal, including tabs
 // whose original dial finished while they waited. Only splits and copies
 // follow the global sharing preference.
-func (state *State) connectSSHTransport(s *Session, avoidShare bool) {
+//
+// borrow, if not 0, is the tab a multiplexer tab attaching again was opened
+// on: its connection is borrowed first, as it was when the tab opened.
+func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
 	config, valid := state.sshConfigFor(s, s.host)
-	// Let the shell receive the login message before any probes (ADR 0025).
-	config.PrimaryShell = true
+	// Let the shell receive the login message before any probes (ADR 0025). A
+	// multiplexer tab that looks for its session before it attaches runs that
+	// command first, and an attach shows no login message: its commands must
+	// not wait for a shell that waits for them.
+	config.PrimaryShell = !s.muxCheckOnOpen
 	s.conn, s.tabShare, s.waitingFor = nil, nil, nil
 	switch {
 	case !valid || avoidShare:
+	case borrow != 0:
+		if shared, lender := state.shareFrom(s, s.host, borrow); shared != nil {
+			s.conn, s.sharedFrom = shared, lender.ID
+			break
+		}
+		s.tabShare = state.tabShareFor(s, config)
+		state.shareTab(s)
 	case s.splitFrom == 0:
 		s.tabShare = state.tabShareFor(s, config)
 		state.shareTab(s)
 	case state.shareConnections == shareConnectionsOn:
-		if shared, lender := state.shareFrom(s, s.host); shared != nil {
+		if shared, lender := state.shareFrom(s, s.host, 0); shared != nil {
 			s.conn, s.sharedFrom = shared, lender.ID
 		}
 	}
@@ -1173,12 +1190,16 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 // question, and a transport dialed without them cannot start asking (no RTT,
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
-func (state *State) shareFrom(session *Session, host Host) (Connection, *Session) {
+func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
 	address := state.sessionAddress(host)
+	if only == 0 {
+		only = session.splitFrom
+	}
 	for index := range state.sessions {
 		other := &state.sessions[index]
-		// A split borrows only the transport of the pane it repeats.
-		if session.splitFrom != 0 && other.ID != session.splitFrom {
+		// A split borrows only the transport of the pane it repeats, and a
+		// multiplexer tab only that of the tab it was opened on.
+		if only != 0 && other.ID != only {
 			continue
 		}
 		// The saved host may have been edited since this transport was opened.
