@@ -3,6 +3,7 @@ package rfx
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -86,12 +87,32 @@ type tileJob struct {
 	tc          *tileCoeffs // pre-allocated (simple/first) or existing (upgrade)
 }
 
+// ErrTileOutOfBounds is returned when a progressive tile names coordinates
+// outside its target surface.
+var ErrTileOutOfBounds = errors.New("rfx: tile coordinates outside surface bounds")
+
+// ErrTileBudgetExceeded is returned when allocating new progressive tile state
+// would exceed the decoder's aggregate tile budget across all contexts.
+var ErrTileBudgetExceeded = errors.New("rfx: progressive tile cache budget exceeded")
+
+// maxProgressiveTiles bounds the total cached progressive tiles kept across
+// all contexts. Each tile keeps ~36 KiB of coefficients and signs plus a
+// 16 KiB cached RGBA copy (~52 KiB total). The largest supported desktop
+// surface (7680x7680) needs 120x120 = 14,400 tiles, and two 8K (7680x4320)
+// surfaces need 16,320 tiles; 16,384 preserves independent per-coordinate
+// state for supported surfaces while bounding worst-case memory (~576 MiB of
+// coefficient/sign buffers, ~832 MiB with cached pixels) even if a server
+// opens many narrow surfaces.
+const maxProgressiveTiles = 16384
+
 // Decoder handles RemoteFX Progressive codec decoding.
 type Decoder struct {
-	log      *slog.Logger
-	contexts map[uint32]*contextState
-	work     tileWorkBuf   // sequential fallback
-	pool     []*tileWorker // parallel workers
+	log        *slog.Logger
+	contexts   map[uint32]*contextState
+	totalTiles int           // aggregate cached tiles across all contexts
+	maxTiles   int           // aggregate tile limit (defaults to maxProgressiveTiles)
+	work       tileWorkBuf   // sequential fallback
+	pool       []*tileWorker // parallel workers
 }
 
 type contextState struct {
@@ -169,6 +190,7 @@ func NewDecoder(log *slog.Logger) *Decoder {
 	d := &Decoder{
 		log:      log,
 		contexts: make(map[uint32]*contextState),
+		maxTiles: maxProgressiveTiles,
 	}
 	initWorkBuf(&d.work)
 	for i := 0; i < n; i++ {
@@ -179,10 +201,72 @@ func NewDecoder(log *slog.Logger) *Decoder {
 	return d
 }
 
+func (d *Decoder) tileLimit() int {
+	if d.maxTiles > 0 {
+		return d.maxTiles
+	}
+	return maxProgressiveTiles
+}
+
+// TotalTiles returns the aggregate number of cached tiles held across all contexts.
+func (d *Decoder) TotalTiles() int {
+	return d.totalTiles
+}
+
+// SetMaxTiles overrides the aggregate cached tile limit across all contexts.
+// A non-positive value restores the default limit.
+func (d *Decoder) SetMaxTiles(limit int) {
+	if limit <= 0 {
+		d.maxTiles = maxProgressiveTiles
+		return
+	}
+	d.maxTiles = limit
+}
+
+func surfaceTileGrid(width, height int) (int, int) {
+	if width <= 0 || height <= 0 {
+		return 0, 0
+	}
+	return (width + tileSize - 1) / tileSize, (height + tileSize - 1) / tileSize
+}
+
 // ClearContext removes all stored tile state for a given context ID.
 // Called when encoding context is deleted (DeleteEncodingCtx) or surface is reset.
 func (d *Decoder) ClearContext(id uint32) {
-	delete(d.contexts, id)
+	if ctx := d.contexts[id]; ctx != nil {
+		d.totalTiles -= len(ctx.tiles)
+		if d.totalTiles < 0 {
+			d.totalTiles = 0
+		}
+		delete(d.contexts, id)
+	}
+}
+
+// TrimContext drops cached tiles for id that lie outside a width x height
+// surface while keeping in-bounds tile state intact (for example, when a
+// surface is recreated with the same ID after ResetGraphics).
+func (d *Decoder) TrimContext(id uint32, width, height int) {
+	ctx := d.contexts[id]
+	if ctx == nil {
+		return
+	}
+	maxTileX, maxTileY := surfaceTileGrid(width, height)
+	if maxTileX == 0 || maxTileY == 0 {
+		d.ClearContext(id)
+		return
+	}
+	for key := range ctx.tiles {
+		if key[0] < 0 || key[1] < 0 || key[0] >= maxTileX || key[1] >= maxTileY {
+			delete(ctx.tiles, key)
+			d.totalTiles--
+		}
+	}
+	if d.totalTiles < 0 {
+		d.totalTiles = 0
+	}
+	if len(ctx.tiles) == 0 {
+		delete(d.contexts, id)
+	}
 }
 
 // ClearAllContexts removes all stored tile state across all contexts.
@@ -191,6 +275,7 @@ func (d *Decoder) ClearContext(id uint32) {
 // repeating SYNC and CONTEXT.
 func (d *Decoder) ClearAllContexts() {
 	clear(d.contexts)
+	d.totalTiles = 0
 }
 
 // GetCachedTiles returns cached pixel data for all progressive tiles overlapping
@@ -223,7 +308,21 @@ func (d *Decoder) GetCachedTiles(contextID uint32, left, top, right, bottom int)
 }
 
 // Decode parses RFX Progressive codec data and returns decoded regions.
+// It enforces the decoder's aggregate tile budget across contexts. Callers
+// that decode into a surface with known geometry should use DecodeForSurface
+// so out-of-bounds tile coordinates are rejected before allocation.
 func (d *Decoder) Decode(data []byte, contextID uint32) ([]Region, error) {
+	return d.decode(data, contextID, 0, 0, false)
+}
+
+// DecodeForSurface parses RFX Progressive codec data for a surface of the
+// given pixel dimensions, rejecting any tile whose coordinates fall outside
+// the surface or whose allocation would exceed the aggregate tile budget.
+func (d *Decoder) DecodeForSurface(data []byte, contextID uint32, width, height int) ([]Region, error) {
+	return d.decode(data, contextID, width, height, true)
+}
+
+func (d *Decoder) decode(data []byte, contextID uint32, width, height int, bounded bool) ([]Region, error) {
 	if len(data) < 6 {
 		return nil, fmt.Errorf("rfx: data too short (%d bytes)", len(data))
 	}
@@ -234,7 +333,7 @@ func (d *Decoder) Decode(data []byte, contextID uint32) ([]Region, error) {
 	for off+6 <= len(data) {
 		blockType := binary.LittleEndian.Uint16(data[off:])
 		blockLen := int(binary.LittleEndian.Uint32(data[off+2:]))
-		if blockLen < 6 || off+blockLen > len(data) {
+		if blockLen < 6 || blockLen > len(data)-off {
 			break
 		}
 
@@ -263,12 +362,17 @@ func (d *Decoder) Decode(data []byte, contextID uint32) ([]Region, error) {
 			// empty
 
 		case blockRegion:
-			region, err := d.decodeRegion(blockBody, contextID)
+			region, err := d.decodeRegion(blockBody, contextID, width, height, bounded)
 			if err != nil {
+				for _, prev := range regions {
+					for _, tile := range prev.Tiles {
+						ReleaseTileBuffer(tile.Data)
+					}
+				}
 				d.log.LogAttrs(context.Background(), slog.LevelError, "region decode error", slog.Any("err", err))
-			} else {
-				regions = append(regions, region)
+				return nil, err
 			}
+			regions = append(regions, region)
 		}
 
 		off += blockLen
@@ -278,7 +382,7 @@ func (d *Decoder) Decode(data []byte, contextID uint32) ([]Region, error) {
 }
 
 // decodeRegion parses an RFX_PROGRESSIVE_REGION block.
-func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
+func (d *Decoder) decodeRegion(data []byte, contextID uint32, width, height int, bounded bool) (Region, error) {
 	var region Region
 
 	// tileSize(1) + numRects(2) + numQuants(1) + numProgQuants(1) + flags(1) + numTiles(2) + tileDataSize(4) = 12
@@ -299,11 +403,11 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 
 	// Read destination rects: TS_RFX_RECT = {x(2), y(2), width(2), height(2)}.
 	// Convert to {left, top, right, bottom} for clipping.
+	if numRects*8 > len(data)-off {
+		return region, fmt.Errorf("truncated rects")
+	}
 	region.Rects = make([][4]uint16, numRects)
 	for i := 0; i < numRects; i++ {
-		if off+8 > len(data) {
-			return region, fmt.Errorf("truncated rects")
-		}
 		x := binary.LittleEndian.Uint16(data[off:])
 		y := binary.LittleEndian.Uint16(data[off+2:])
 		w := binary.LittleEndian.Uint16(data[off+4:])
@@ -344,31 +448,93 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 		return region, fmt.Errorf("truncated quants")
 	}
 
-	// Ensure context exists
-	ctx := d.contexts[contextID]
-	if ctx == nil {
-		ctx = &contextState{tiles: make(map[[2]int]*tileCoeffs)}
-		d.contexts[contextID] = ctx
-	}
-
-	// ── Phase 1: Parse tile headers and pre-allocate state (sequential) ──
+	// ── Phase 1: Parse tile headers, validate bounds & budget, pre-allocate state ──
 
 	type parsedTile struct {
 		tileType uint16
 		body     []byte
 	}
-	parsed := make([]parsedTile, 0, numTiles)
+	parsedCap := numTiles
+	if maxPossible := (len(data) - off) / 6; parsedCap > maxPossible {
+		parsedCap = maxPossible
+	}
+	parsed := make([]parsedTile, 0, parsedCap)
 	for i := 0; i < numTiles; i++ {
 		if off+6 > len(data) {
 			break
 		}
 		tileType := binary.LittleEndian.Uint16(data[off:])
 		tileBlockLen := int(binary.LittleEndian.Uint32(data[off+2:]))
-		if tileBlockLen < 6 || off+tileBlockLen > len(data) {
+		if tileBlockLen < 6 || tileBlockLen > len(data)-off {
 			break
 		}
 		parsed = append(parsed, parsedTile{tileType, data[off+6 : off+tileBlockLen]})
 		off += tileBlockLen
+	}
+
+	// Validate every tile's surface geometry and aggregate tile budget before
+	// allocating any new tile state so a malformed region fails atomically.
+	var maxTileX, maxTileY int
+	if bounded {
+		maxTileX, maxTileY = surfaceTileGrid(width, height)
+	}
+	ctx := d.contexts[contextID]
+	limit := d.tileLimit()
+	var newKeys map[[2]int]struct{}
+	var seenCoords map[[2]int]struct{}
+	duplicate := false
+
+	for _, pt := range parsed {
+		if len(pt.body) < 7 {
+			continue // can't read xIdx/yIdx
+		}
+		key := [2]int{
+			int(binary.LittleEndian.Uint16(pt.body[3:5])),
+			int(binary.LittleEndian.Uint16(pt.body[5:7])),
+		}
+		switch pt.tileType {
+		case blockTileSimple, blockTileFirst, blockTileUpgr:
+			if bounded && (key[0] >= maxTileX || key[1] >= maxTileY) {
+				return region, fmt.Errorf("%w: tile (%d,%d) outside %dx%d surface (%dx%d tiles)",
+					ErrTileOutOfBounds, key[0], key[1], width, height, maxTileX, maxTileY)
+			}
+		default:
+			continue
+		}
+		if pt.tileType == blockTileSimple && len(pt.body) < 16 ||
+			pt.tileType == blockTileFirst && len(pt.body) < 17 ||
+			pt.tileType == blockTileUpgr && len(pt.body) < 20 {
+			continue
+		}
+		if pt.tileType == blockTileSimple || pt.tileType == blockTileFirst {
+			if ctx == nil || ctx.tiles[key] == nil {
+				if newKeys == nil {
+					newKeys = make(map[[2]int]struct{})
+				}
+				newKeys[key] = struct{}{}
+				if d.totalTiles+len(newKeys) > limit {
+					return region, fmt.Errorf("%w: %d tiles exceed aggregate limit of %d",
+						ErrTileBudgetExceeded, d.totalTiles+len(newKeys), limit)
+				}
+			}
+		}
+		// Tiles naming the same coordinates share one tileCoeffs and must not
+		// be decoded concurrently.
+		if !duplicate && len(parsed) >= 4 {
+			if seenCoords == nil {
+				seenCoords = make(map[[2]int]struct{}, len(parsed))
+			}
+			if _, exists := seenCoords[key]; exists {
+				duplicate = true
+			} else {
+				seenCoords[key] = struct{}{}
+			}
+		}
+	}
+
+	if ctx == nil && len(newKeys) > 0 {
+		ctx = &contextState{tiles: make(map[[2]int]*tileCoeffs)}
+		d.contexts[contextID] = ctx
 	}
 
 	// Build jobs, pre-allocating map entries so workers never mutate the map.
@@ -388,6 +554,9 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 
 		switch pt.tileType {
 		case blockTileSimple:
+			if len(pt.body) < 16 {
+				continue
+			}
 			nSimple++
 			tc := d.ensureTileCoeffs(ctx, key)
 			jobs = append(jobs, tileJob{
@@ -396,6 +565,9 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 				idx: i, tc: tc,
 			})
 		case blockTileFirst:
+			if len(pt.body) < 17 {
+				continue
+			}
 			nFirst++
 			tc := d.ensureTileCoeffs(ctx, key)
 			jobs = append(jobs, tileJob{
@@ -404,8 +576,14 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 				idx: i, tc: tc,
 			})
 		case blockTileUpgr:
+			if len(pt.body) < 20 {
+				continue
+			}
 			nUpgr++
-			existing := ctx.tiles[key]
+			var existing *tileCoeffs
+			if ctx != nil {
+				existing = ctx.tiles[key]
+			}
 			if existing == nil {
 				d.log.LogAttrs(context.Background(), slog.LevelWarn, "upgrade tile has no base",
 					slog.Int("xIdx", key[0]), slog.Int("yIdx", key[1]))
@@ -422,9 +600,9 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 		}
 	}
 
-	// ── Phase 2: Decode tiles (parallel for ≥4 tiles, sequential otherwise) ──
+	// ── Phase 2: Decode tiles (parallel for ≥4 distinct tiles, sequential otherwise) ──
 
-	if len(jobs) < 4 {
+	if len(jobs) < 4 || duplicate {
 		for _, job := range jobs {
 			dt, dok := d.decodeTileJob(&d.work, job)
 			results[job.idx] = dt
@@ -473,6 +651,7 @@ func (d *Decoder) decodeRegion(data []byte, contextID uint32) (Region, error) {
 }
 
 // ensureTileCoeffs returns the existing tileCoeffs for key, or allocates a new one.
+// Callers must verify the aggregate tile budget before invoking ensureTileCoeffs.
 func (d *Decoder) ensureTileCoeffs(ctx *contextState, key [2]int) *tileCoeffs {
 	tc := ctx.tiles[key]
 	if tc == nil {
@@ -487,6 +666,7 @@ func (d *Decoder) ensureTileCoeffs(ctx *contextState, key [2]int) *tileCoeffs {
 			crSign: signs[8192:12288],
 		}
 		ctx.tiles[key] = tc
+		d.totalTiles++
 	}
 	return tc
 }
@@ -1160,6 +1340,10 @@ func srlRead(srl *bitReader, state *srlState, numBits uint8) int16 {
 	mag := uint32(1)
 	max := uint32((1 << numBits) - 1)
 	for mag < max {
+		// The reader yields zeros past the end; stop rather than count them.
+		if srl.remaining() == 0 {
+			break
+		}
 		bit := srl.readBit()
 		if bit != 0 {
 			break

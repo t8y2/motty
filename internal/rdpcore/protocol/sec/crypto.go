@@ -55,6 +55,9 @@ type RDPCrypto struct {
 // NewRDPCrypto derives session keys from the client and server randoms and
 // creates a new RDPCrypto ready for encrypt/decrypt operations.
 func NewRDPCrypto(clientRandom, serverRandom []byte, method uint32, log *slog.Logger) (*RDPCrypto, error) {
+	if len(clientRandom) < 32 || len(serverRandom) < 32 {
+		return nil, fmt.Errorf("security exchange randoms too short: client %d, server %d bytes", len(clientRandom), len(serverRandom))
+	}
 	macKey, encKey, decKey := deriveSessionKeys(clientRandom, serverRandom, method)
 
 	encCipher, err := rc4.NewCipher(encKey)

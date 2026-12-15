@@ -813,6 +813,9 @@ func (h *Handler) handleCreateSurface(data []byte) {
 		Height: hh,
 		Data:   pixBuf,
 	}
+	// Preserve in-bounds progressive tile state across ResetGraphics surface
+	// recreations while reclaiming tiles outside a shrunk replacement surface.
+	h.progressive.TrimContext(uint32(surfId), int(w), int(hh))
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "surface created", slog.Int("surfaceId", int(surfId)), slog.Int("width", int(w)), slog.Int("height", int(hh)))
 }
 
@@ -826,6 +829,7 @@ func (h *Handler) handleDeleteSurface(data []byte) {
 	}
 	delete(h.surfaces, surfId)
 	delete(h.outputMap, surfId)
+	delete(h.frameProgressiveTiles, surfId)
 	h.progressive.ClearContext(uint32(surfId))
 	h.closeH264Decoder(surfId)
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "surface deleted", slog.Int("surfaceId", int(surfId)))
@@ -1381,7 +1385,7 @@ func (h *Handler) handleWireToSurface2(data []byte) {
 	// Progressive tile state is stored per surface (not per codecContextId).
 	// The server increments codecContextId per PDU, but coeffDiff tiles reference
 	// prior state within the same surface.
-	regions, err := h.progressive.Decode(bitmapData, uint32(surfId))
+	regions, err := h.progressive.DecodeForSurface(bitmapData, uint32(surfId), int(surf.Width), int(surf.Height))
 	if err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "progressive decode error", slog.Int("surfaceId", int(surfId)), slog.Int("ctxId", int(ctxId)), slog.Any("err", err))
 		return
@@ -1629,6 +1633,12 @@ func (h *Handler) handleSolidFill(data []byte) {
 		bottom := int(binary.LittleEndian.Uint16(data[off+6 : off+8]))
 		off += 8
 
+		// Clamp to the surface so a huge rect cannot spin the receive loop.
+		right = min(right, int(surf.Width))
+		bottom = min(bottom, int(surf.Height))
+		if left >= right || top >= bottom {
+			continue
+		}
 		w := right - left
 		hh := bottom - top
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "SolidFill rect", slog.Int("index", i), slog.Int("left", left), slog.Int("top", top), slog.Int("right", right), slog.Int("bottom", bottom), slog.Int("width", w), slog.Int("height", hh))
