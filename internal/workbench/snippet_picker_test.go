@@ -435,3 +435,28 @@ func TestSnippetPickerReturnsKeyboardToTerminal(t *testing.T) {
 		assertEnterReachesTerminal(t, state, shell2, view, "\r")
 	})
 }
+
+func TestSnippetPickerAddButtonOpensNewDraftWhenSnippetsExist(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.snippets.list = []snippet{
+		{Name: "Disk usage", Command: "df -h", Run: true},
+	}
+	state.refreshSnippets()
+	state.openSnippetPicker()
+
+	view := openPickerView(t, state, 1)
+
+	addBtn, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSnippetPickerAdd)
+	if !ok {
+		t.Fatal("snippet picker with existing snippets must render the add button")
+	}
+	if err := view.Click(addBtn.Bounds.X+addBtn.Bounds.Width/2, addBtn.Bounds.Y+addBtn.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("modal = %d, want modalNone after clicking add", state.modal)
+	}
+	if state.activeSection != sectionSnippets || !state.snippets.inline.draft {
+		t.Fatalf("section = %d, draft = %v, want sectionSnippets with a new draft", state.activeSection, state.snippets.inline.draft)
+	}
+}
