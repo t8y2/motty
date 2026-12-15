@@ -13,7 +13,19 @@ const (
 	// script can slow; later ones are a second apart.
 	firstReadingTimeout = 10 * time.Second
 	readingTimeout      = 5 * time.Second
+	// linuxProbeBudget is the longest one Linux sample can spend in GPU probes:
+	// the script runs the NVIDIA query, its compute-process query and the ROCm
+	// fallback one after another, and a host under load can make each wait for
+	// its entire timeout. A sample that long is still a live command making
+	// progress, so the watchdog must allow for it on top of the interval.
+	linuxProbeBudget = time.Duration(2*gpuQueryTimeoutSeconds+gpuProcessTimeoutSeconds) * time.Second
 )
+
+// linuxWatchdog returns the first-reading and per-reading watchdog deadlines
+// for the Linux sampler, which sleeps interval between samples.
+func linuxWatchdog(interval time.Duration) (first, next time.Duration) {
+	return firstReadingTimeout + linuxProbeBudget, interval + readingTimeout + linuxProbeBudget
+}
 
 // Result is one completed sample. An error is terminal for the worker so a
 // refused or unsupported command is never retried in the background.
@@ -60,7 +72,8 @@ type Worker struct {
 // Start begins sampling immediately. It is intentionally the constructor:
 // merely opening a connection creates no worker, timer, or remote command.
 func Start(runner Runner, notify func()) *Worker {
-	return start(runner, notify, firstReadingTimeout, readingTimeout)
+	first, next := linuxWatchdog(time.Second)
+	return start(runner, notify, first, next)
 }
 
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
@@ -78,7 +91,8 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 	if len(selected) > 0 {
 		script = selectedLinux(script, selection(selected))
 	}
-	return startCommand(runner, notify, firstReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout, script, kindPOSIX, selected...)
+	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {

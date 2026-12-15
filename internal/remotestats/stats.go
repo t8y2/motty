@@ -83,13 +83,28 @@ func linuxShellCommand(script string) string {
 // figures appear almost immediately. It reads only Linux procfs and sums the
 // non-loopback interfaces. The loop ends when its output is closed. Process
 // rows are bounded by what MaxGPUs cards at MaxGPUProcesses each can carry.
-const command = `# motty-stats-v2
+// gpuQueryTimeoutSeconds bounds the NVIDIA status query and the ROCm fallback
+// in the sampler script; gpuProcessTimeoutSeconds bounds NVIDIA's compute
+// process query. The script is generated from these constants because the
+// worker's stall budget is worked out from the same numbers: a sample waiting
+// out a probe timeout is slow, not stuck.
+const (
+	gpuQueryTimeoutSeconds   = 3
+	gpuProcessTimeoutSeconds = 2
+)
+
+var command = strings.NewReplacer(
+	"@GPU_QUERY_TIMEOUT@", strconv.Itoa(gpuQueryTimeoutSeconds),
+	"@GPU_PROCESS_TIMEOUT@", strconv.Itoa(gpuProcessTimeoutSeconds),
+).Replace(commandTemplate)
+
+const commandTemplate = `# motty-stats-v2
 LC_ALL=C
 export LC_ALL
 gpu_timeout=
 gpu_proc_timeout=
-if command -v timeout >/dev/null 2>&1; then gpu_timeout='timeout 3'; fi
-if command -v timeout >/dev/null 2>&1; then gpu_proc_timeout='timeout 2'; fi
+if command -v timeout >/dev/null 2>&1; then gpu_timeout='timeout @GPU_QUERY_TIMEOUT@'; fi
+if command -v timeout >/dev/null 2>&1; then gpu_proc_timeout='timeout @GPU_PROCESS_TIMEOUT@'; fi
 # gpu-probe-begin
 gpu_read() {
 	v=-
