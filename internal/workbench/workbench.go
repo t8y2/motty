@@ -4183,6 +4183,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.isWeb() {
+		state.openWebHost(host)
+		return nil
+	}
 	// A serial device is one console, not one connection per tab: two sessions
 	// on it each read part of what the device sends, so the tab in front can sit
 	// blank while an older, hidden one takes the output. Opening the host again
@@ -4295,8 +4299,22 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 	return nil
 }
 
+// openWebHost opens a web-link host in the system browser: it has no session,
+// no tab and no connection of its own.
+func (state *State) openWebHost(host Host) {
+	state.selectedHostID = host.ID
+	state.openExternal(host.Address)
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
 // newHostSession always opens a separate session for explicit new-tab actions.
 func (state *State) newHostSession(host Host) *Session {
+	if host.isWeb() {
+		state.openWebHost(host)
+		return nil
+	}
 	address := state.sessionAddress(host)
 	return state.createHostSession(host, address)
 }

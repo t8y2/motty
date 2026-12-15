@@ -806,6 +806,8 @@ func protocolName(protocol hostProtocol) string {
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolWeb:
+		return "web"
 	}
 	return "SSH"
 }

@@ -344,7 +344,7 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.protocol != protocolWSL && editor.value(fieldAddress) == "" {
+	if editor.protocol != protocolWSL && (editor.value(fieldAddress) == "" || editor.protocol == protocolWeb && strings.TrimSpace(editor.value(fieldAddress)) == "") {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
@@ -372,6 +372,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	} else if editor.protocol == protocolADB {
 		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
 			return messages.Tools.ADBInvalid
+		}
+	} else if editor.protocol == protocolWeb {
+		if !validEndpoint(protocolWeb, strings.TrimSpace(editor.value(fieldAddress))) {
+			return messages.ErrWebURLInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -613,6 +617,9 @@ func (editor *hostEditor) load(host Host) {
 		editor.ports = serialPorts()
 		return
 	}
+	if host.isWeb() {
+		return
+	}
 	editor.port.Insert(strconv.Itoa(int(host.Port)))
 	etPort := host.ETPort
 	if etPort == 0 {
@@ -664,6 +671,8 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory, editor.autoRecord
 	} else if editor.protocol == protocolSerial {
 		host.Line, _ = serial.ParseLine(editor.value(fieldPort), editor.flow)
+	} else if editor.protocol == protocolWeb {
+		host.Address = strings.TrimSpace(editor.value(fieldAddress))
 	} else {
 		host.Port, _ = editor.portNumber()
 	}
@@ -743,7 +752,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
-	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -842,7 +851,7 @@ func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	if protocol == protocolADB {
+	if protocol == protocolADB || protocol == protocolWeb {
 		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
@@ -975,9 +984,12 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 		editor.terminal = terminalSSH
 	}
 	if !editor.iconChosen {
-		if protocol == protocolSerial {
+		switch {
+		case protocol == protocolSerial:
 			editor.icon = hostIconSerial
-		} else if editor.icon == hostIconSerial {
+		case protocol == protocolWeb:
+			editor.icon = hostIconGlobe
+		case editor.icon == hostIconSerial || editor.icon == hostIconGlobe:
 			editor.icon = hostIconAuto
 		}
 	}
