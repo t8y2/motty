@@ -221,7 +221,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPFilter && local.Scope() != hitSFTPEntryList && !session.files.active().onListRow(local) {
+	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	active := session.files.active()

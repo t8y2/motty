@@ -364,6 +364,11 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
 			settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 				func() { state.save() })
+			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
+				func() {
+					state.tabHover = windowTabHover{}
+					state.save()
+				})
 			page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
 			page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
 			numberKey := state.tabNumberChoice()
@@ -568,6 +573,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				func() { state.applyTerminalPadding(); state.save() }, nil)
 			settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 				func() { state.applyTerminalPadding(); state.save() }, nil)
+			page.toggleRow(messages.Tools.MenuWordWrap, messages.Tools.WordWrapDescription, !state.terminalWordWrapOff, hitSettingsWordWrap)
 			settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 				func() { state.applyTerminalGutter(); state.save() }, nil)
 			settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,

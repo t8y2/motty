@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -79,6 +81,8 @@ var (
 	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
 	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
 	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
 	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
@@ -224,6 +228,7 @@ type aiSettingsUI struct {
 	modelSort       aiModelSort
 	modelSearch     text.Editor
 	modelSearchLast string
+	instructions    string
 	modelInput      text.Editor
 	stepsInput      text.Editor
 	mcpPortInput    text.Editor
@@ -614,6 +619,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiOpenModelReasoning(row)
 	case id == hitAISetRedact:
 		state.aiPut("ai.redact", onOff(!state.ai.settings.redact))
+	case id == hitAISaveInstructions:
+		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
+			state.aiPut("ai.instructions", cfg.instructions)
+		}
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:

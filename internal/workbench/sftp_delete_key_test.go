@@ -59,3 +59,50 @@ func TestDockedSFTPPanelDeleteDoesNotActOutsideTheFileList(t *testing.T) {
 		t.Fatalf("Shift+Delete opened a dialog: %v", view.dialog)
 	}
 }
+
+// A marquee drag starts on the list background, which keeps the keyboard:
+// Delete must act on the rows the drag selected the same way it does after a
+// click on a row.
+func TestDockedSFTPPanelDeletesMarqueeSelectionWithDelete(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	driver := sftpPathFocusDriver(t, state)
+	list := hitOf(t, driver, hitSFTPListBackground)
+	view.clearSelection()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	x := list.Bounds.X + 40
+	bottom := list.Bounds.Y + list.Bounds.Height - 6
+	firstRow := list.Bounds.Y + 8
+	if err := driver.Press(x, bottom, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(x, bottom-20); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(x, firstRow); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(x, firstRow, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if got := selectedSFTPCount(view); got != len(view.rows) {
+		t.Fatalf("the marquee drag selected %d rows, want %d", got, len(view.rows))
+	}
+	if got := driver.Snapshot().Focused; got != hitSFTPListBackground {
+		t.Fatalf("the marquee drag left the focus on %v, want the list background", got)
+	}
+	if err := driver.Key(gfx.KeyDelete, 0); err != nil {
+		t.Fatal(err)
+	}
+	if view.dialog != sftpDialogDelete {
+		t.Fatalf("Delete after a marquee selection did not open the delete dialog: dialog=%v", view.dialog)
+	}
+	if len(view.dialogEntries) != len(view.rows) {
+		t.Fatalf("the delete dialog targets %d entries, want the %d dragged rows", len(view.dialogEntries), len(view.rows))
+	}
+}

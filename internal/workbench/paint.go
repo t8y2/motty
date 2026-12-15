@@ -123,6 +123,7 @@ const (
 	iconProcess
 	iconDirectoryTree
 	iconListTree
+	iconWrapText
 	iconFollowFolder
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
@@ -154,6 +155,7 @@ const (
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
 	iconPodman
+	iconContainerd
 	iconCodeXml
 	iconTags
 )
@@ -191,6 +193,7 @@ func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
+	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
@@ -775,6 +778,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.tabHover = windowTabHover{}
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
@@ -850,6 +854,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 // the wheel over its backdrop: the panel keeps still behind it, as it did when
 // its list was painted by hand and the window's own handler saw the event first.
 func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
@@ -2483,6 +2488,7 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		}{
 			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
+			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
 		} {
@@ -2495,6 +2501,11 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		menu.Separator()
 		if menu.Item(m.ExportHosts).Disabled(len(state.hosts) == 0).Clicked() {
 			ui.After(func() { state.click(hitExportHosts, true) })
+		}
+		// The sheet is also the template for adding hosts in bulk, so it stays
+		// available with no host saved yet.
+		if menu.Item(m.ExportHostsExcel).Clicked() {
+			ui.After(func() { state.click(hitExportHostsExcel, true) })
 		}
 	})
 }
@@ -3745,6 +3756,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
+	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
@@ -3774,6 +3786,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
 	iconPodman:              icons.Podman,
+	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 }

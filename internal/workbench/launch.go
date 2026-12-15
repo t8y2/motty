@@ -65,7 +65,8 @@ type LoginStart struct {
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
-//	xshell -url ssh://user:password@host:22          sftp://user@host:22
+//	xshell -url ssh://user:password@host:22 -newtab name
+//	sftp://user@host:22
 //	--interactive-only ssh://user:password@host:22
 //
 // and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
@@ -75,7 +76,8 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 		return strings.Join(words, " "), name, false, false
 	}
 	words := make([]string, 0, len(args))
-	for _, arg := range args {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
 		switch arg {
 		case "":
 			continue
@@ -83,6 +85,14 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 			continue // PuTTY's protocol switch; ssh is the default
 		case "-url":
 			continue // Xshell's switch; a bastion's external-tool template uses it
+		case "-newtab":
+			// Xshell names the tab with the word after the switch. It is the
+			// name of the session, not another destination.
+			if index+1 < len(args) {
+				index++
+				label = args[index]
+			}
+			continue
 		case "--interactive-only":
 			// A bastion's launcher asks for a session that stays on its
 			// interactive shell, with no background probes to close it.
@@ -105,7 +115,7 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
-	return text, "", link, interactiveOnly
+	return text, label, link, interactiveOnly
 }
 
 // secureCRTWords recognizes a SecureCRT command line and rewrites it into the
