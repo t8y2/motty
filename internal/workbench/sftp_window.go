@@ -54,6 +54,7 @@ type sftpForeignDrag struct {
 	active    bool
 	fromLocal bool
 	side      int
+	tabID     uint64
 	target    string
 	row       int
 }

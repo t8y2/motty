@@ -42,9 +42,8 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		offset = 1
 	}
 	activatePinned := func() bool {
-		state.ensureSFTPWorkspaceInitialized()
-		state.setActiveSection(sectionSFTP)
-		return true
+		state.openPinnedSFTPTab()
+		return state.activeSection == sectionSFTP
 	}
 	if state.tabOrientation == tabsHorizontal {
 		regular := state.windowTabCount()

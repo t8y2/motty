@@ -262,14 +262,52 @@ func (state *State) dropStates() []*State {
 	return states
 }
 
-// fileDropWindowAt is kept for cross-window compatibility; standalone SFTP
-// windows have been unified into the pinned SFTP workspace tab.
-func (state *State) fileDropWindowAt(at gfx.Point, exclude *sftpWindow) *sftpWindow {
-	return nil
+// sftpWorkspaceDropTarget is the SFTP workspace tab of another main window
+// under a screen point, and where in its visible folder a file drag would land.
+type sftpWorkspaceDropTarget struct {
+	window *sftpWindow
+	side   int
+	tabID  uint64
+	target string
+	row    int
 }
 
-func (state *State) fileDragTabAt(at gfx.Point, exclude *sftpWindow) (*State, uint32, bool) {
-	return nil, 0, false
+// workspaceDropTargetAt finds another main window's SFTP workspace under a
+// screen point. Every visible pane and sub-tab in that workspace is a target;
+// the source window chooses which state owns the transfer.
+func (state *State) workspaceDropTargetAt(at gfx.Point, exclude *sftpWindow) (sftpWorkspaceDropTarget, bool) {
+	for _, member := range state.dropStates() {
+		if member == nil || member == state || member.closed || member.terminalOnly || member.activeSection != sectionSFTP {
+			continue
+		}
+		if member.windowVisible != nil && !member.windowVisible() {
+			continue
+		}
+		w := member.sftpWorkspace
+		if w == nil || w.closed || w == exclude || member.frame == nil {
+			continue
+		}
+		frame, ok := member.frame()
+		if !ok || !pointInRect(at.X, at.Y, frame) {
+			continue
+		}
+		x, y := at.X-frame.X, at.Y-frame.Y
+		if tab, side, dir, valid := w.subtabDropTarget(x, y, 0); valid {
+			return sftpWorkspaceDropTarget{window: w, side: side, tabID: tab.id, target: dir, row: -1}, true
+		}
+		for side := range 2 {
+			target, row, valid := w.dropTargetSide(side, x, y)
+			if !valid {
+				continue
+			}
+			tab := w.visibleTabOn(side)
+			if tab == nil {
+				continue
+			}
+			return sftpWorkspaceDropTarget{window: w, side: side, target: target, row: row}, true
+		}
+	}
+	return sftpWorkspaceDropTarget{}, false
 }
 
 // terminalPaneAtScreen is the live terminal under a screen point in any main

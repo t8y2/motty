@@ -1077,4 +1077,270 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 			t.Fatalf("tab close did not cancel all concurrent local copies: err1=%v err2=%v", ctx1.Err(), ctx2.Err())
 		}
 	})
+
+	// Borrowed remote tabs must keep their terminal's connection alive while an
+	// open remote document still reads from the tab, even after the tab closes
+	// and its terminal shell has ended.
+	t.Run("BorrowedTabRetiresWithOpenDocument", func(t *testing.T) {
+		state, source, w, _, remoteTab, _, _ := openSFTPWorkspaceFixture(t)
+		fake, ok := source.conn.(*fakeConn)
+		if !ok {
+			t.Fatalf("source connection = %T, want *fakeConn", source.conn)
+		}
+		if remoteTab.ownsConnection || remoteTab.sourceSessionID != source.ID {
+			t.Fatalf("fixture remote tab owns=%v source=%d, want borrowed from %d", remoteTab.ownsConnection, remoteTab.sourceSessionID, source.ID)
+		}
+		state.closeSFTP(source)
+		if source.files != nil {
+			t.Fatal("docked file panel should be closed before the shell ends")
+		}
+		source.keptAfterShell = true
+		doc := &fileDocument{owner: state, originTab: remoteTab, view: remoteTab.view, cacheKey: "borrowed-retired-doc"}
+		if state.fileWindows.documents == nil {
+			state.fileWindows.documents = map[string]*fileDocument{}
+		}
+		state.fileWindows.documents[doc.cacheKey] = doc
+
+		w.removePaneTab(remoteTab, false)
+		if remoteTab.ownsConnection || remoteTab.sourceSessionID != source.ID {
+			t.Fatalf("closed borrowed tab released source too early: owns=%v source=%d", remoteTab.ownsConnection, remoteTab.sourceSessionID)
+		}
+		if len(w.retired) != 1 || w.retired[0] != remoteTab {
+			t.Fatalf("retired tabs = %d, want closed borrowed tab", len(w.retired))
+		}
+		if !state.fileWindowInUse(source) {
+			t.Fatal("retired borrowed tab with an open document was not reported as using its source")
+		}
+		state.releaseKeptConnection(source)
+		fake.mu.Lock()
+		canceled := fake.canceled
+		fake.mu.Unlock()
+		if canceled != 0 {
+			t.Fatalf("source connection canceled while the retired tab still held an open document: canceled=%d", canceled)
+		}
+
+		delete(state.fileWindows.documents, doc.cacheKey)
+		state.releaseClosedSFTPConnections()
+		if remoteTab.sourceSessionID != 0 || len(w.retired) != 0 {
+			t.Fatalf("retired borrowed tab not released after document closed: source=%d retired=%d", remoteTab.sourceSessionID, len(w.retired))
+		}
+		fake.mu.Lock()
+		canceled = fake.canceled
+		fake.mu.Unlock()
+		if canceled == 0 {
+			t.Fatal("source connection was not canceled after the open document closed")
+		}
+	})
+
+	// Ctrl+Tab entering the pinned SFTP tab must connect a restored active remote
+	// tab instead of merely changing activeSection.
+	t.Run("CtrlTabConnectsPendingRestoredTab", func(t *testing.T) {
+		state, _, _, _ := openTestSFTP(t)
+		host := Host{ID: 919, CatalogID: "resume-h", Label: "resume", Protocol: protocolSSH, Address: "10.0.0.19", Port: 22, User: "root"}
+		state.hosts = append(state.hosts, host)
+		state.restoreSFTPWorkspace(&savedSFTPWorkspace{
+			Initialized: true,
+			SplitRatio:  0.5,
+			Panes: [2]savedSFTPWorkspacePane{
+				{Tabs: []savedSFTPPaneTab{{Kind: "local", Path: t.TempDir()}}},
+				{Tabs: []savedSFTPPaneTab{{Kind: "remote", HostID: host.ID, Path: "/srv/resume"}}},
+			},
+		})
+		w := state.sftpWorkspace
+		if w == nil {
+			t.Fatal("sftpWorkspace not created")
+		}
+		remoteTab := w.visibleTabOn(1)
+		if remoteTab == nil || !remoteTab.pendingConnect {
+			t.Fatalf("restored remote tab = %+v, want pendingConnect", remoteTab)
+		}
+		dialed := 0
+		state.options.Dial = func(sshconn.Config) Connection {
+			dialed++
+			return &fakeConn{}
+		}
+		state.setTabOrientation(tabsHorizontal)
+		state.setActiveSection(sectionTerminal)
+		if !state.cycleWindowTabs(1) || state.activeSection != sectionSFTP {
+			t.Fatalf("Ctrl+Tab did not enter pinned SFTP: active=%v", state.activeSection)
+		}
+		if remoteTab.pendingConnect {
+			t.Fatal("Ctrl+Tab left the restored active remote tab pendingConnect")
+		}
+		if dialed != 1 || remoteTab.session.conn == nil {
+			t.Fatalf("Ctrl+Tab did not connect the restored remote tab: dialed=%d conn=%v", dialed, remoteTab.session.conn != nil)
+		}
+	})
+}
+
+// TestSFTPWorkspaceCrossWindowDragDrop covers dragging files between the pinned
+// SFTP workspaces of two windows in the same process group.
+func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
+	group := NewGroup()
+	stateA, _, wA, localTabA, tabA, _, localDirA := openSFTPWorkspaceFixture(t)
+	stateB, _, wB, localTabB, tabB, remoteB, localDirB := openSFTPWorkspaceFixture(t)
+	stateA.options.Group = group
+	stateB.options.Group = group
+	group.join(stateA)
+	group.join(stateB)
+
+	frameA := gfx.Rect{Width: 1280, Height: 800}
+	frameB := gfx.Rect{X: 1400, Y: 120, Width: 1280, Height: 800}
+	stateA.SetWindow(func() (gfx.Rect, bool) { return frameA, true }, func() bool { return true })
+	stateB.SetWindow(func() (gfx.Rect, bool) { return frameB, true }, func() bool { return true })
+
+	remoteB.mu.Lock()
+	remoteB.entries["/srv/drop"] = []os.FileInfo{}
+	remoteB.mu.Unlock()
+	wB.navigateTab(tabB, "/srv/drop")
+	waitSFTPWorkspace(t, stateB, func() bool {
+		return tabB.ready() && !tabB.view.busy && tabB.folder().path == "/srv/drop" &&
+			localTabB.folder().path != "" && localTabB.pendingLocal == ""
+	})
+	var canvasB gfx.Canvas
+	stateB.Paint(&canvasB, gfx.Size{Width: frameB.Width, Height: frameB.Height})
+	remoteList := wB.ui.list[1]
+	if remoteList.Width <= 0 || remoteList.Height <= 0 {
+		t.Fatalf("remote list rect = %+v, want laid out", remoteList)
+	}
+	remotePoint := gfx.Point{X: frameB.X + remoteList.X + remoteList.Width/2, Y: frameB.Y + remoteList.Y + remoteList.Height/2}
+
+	// Remote -> remote across windows: dragging notes.txt from A's remote tab
+	// onto B's visible remote list queues the copy in B's workspace.
+	notesIdx := rowIndexOnSide(t, wA, 1, "notes.txt")
+	notesEntry := tabA.folder().rows[notesIdx].entry
+	wA.drag = sftpWindowDrag{
+		active: true, fromLocal: false, fromSide: 1, fromTabID: tabA.id,
+		sourceDir: tabA.folder().path, entries: []sftpclient.Entry{notesEntry},
+	}
+	wA.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, ScreenX: remotePoint.X, ScreenY: remotePoint.Y, X: -1, Y: -1, Viewport: gfx.Size{Width: frameA.Width, Height: frameA.Height}})
+	if wA.drag.target.kind != sftpDragPeer || wA.drag.target.peer != wB || wA.drag.target.side != 1 || wA.drag.target.dir != "/srv/drop" {
+		t.Fatalf("cross-window remote drag target = %+v, want peer B side 1 /srv/drop", wA.drag.target)
+	}
+	if !wB.foreign.active || wB.foreign.side != 1 || wB.foreign.target != "/srv/drop" || wB.foreign.tabID != 0 {
+		t.Fatalf("foreign highlight = %+v, want B remote list /srv/drop", wB.foreign)
+	}
+	var canvasDrop gfx.Canvas
+	stateB.Paint(&canvasDrop, gfx.Size{Width: frameB.Width, Height: frameB.Height})
+	wA.dropFileDrag()
+	wA.cancelDrag()
+	if wB.foreign.active {
+		t.Fatal("foreign highlight remained active after drag ended")
+	}
+	waitSFTPWorkspace(t, stateB, func() bool {
+		return workspaceTransferCompleted(tabB.view, sftpclient.OperationRemoteCopy, "/srv/drop")
+	})
+	if got := string(remoteB.files["/srv/drop/notes.txt"]); got != "hello world" {
+		t.Fatalf("cross-window remote copy = %q, want hello world", got)
+	}
+	waitSFTPWorkspace(t, stateB, func() bool {
+		return tabB.ready() && !tabB.view.busy && !wB.sideBusy(1) && !wB.anyModalOpen()
+	})
+
+	// Local -> remote across windows: A's local file uploads into B's remote tab.
+	localEntry := localTabA.folder().rows[rowIndexOnSide(t, wA, 0, "local.yml")].entry
+	wA.drag = sftpWindowDrag{
+		active: true, fromLocal: true, fromSide: 0, fromTabID: localTabA.id,
+		sourceDir: localDirA, entries: []sftpclient.Entry{localEntry},
+	}
+	wA.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, ScreenX: remotePoint.X, ScreenY: remotePoint.Y, X: -1, Y: -1, Viewport: gfx.Size{Width: frameA.Width, Height: frameA.Height}})
+	if wA.drag.target.kind != sftpDragPeer || wA.drag.target.peer != wB || wA.drag.target.side != 1 || wA.drag.target.dir != "/srv/drop" {
+		t.Fatalf("cross-window upload target = %+v, want peer B side 1 /srv/drop", wA.drag.target)
+	}
+	wA.dropFileDrag()
+	wA.cancelDrag()
+	waitSFTPWorkspace(t, stateB, func() bool {
+		return workspaceTransferCompleted(tabB.view, sftpclient.OperationUpload, "/srv/drop/local.yml")
+	})
+	if got := string(remoteB.files["/srv/drop/local.yml"]); got != "name: local\n" {
+		t.Fatalf("cross-window upload = %q, want name: local", got)
+	}
+
+	// Remote -> local across windows queues the download on A's worker and lets
+	// B's local tab refresh once the file lands.
+	localList := wB.ui.list[0]
+	if localList.Width <= 0 || localList.Height <= 0 {
+		t.Fatalf("local list rect = %+v, want laid out", localList)
+	}
+	localPoint := gfx.Point{X: frameB.X + localList.X + localList.Width/2, Y: frameB.Y + localList.Y + localList.Height/2}
+	if drop, ok := stateA.workspaceDropTargetAt(localPoint, wA); !ok || drop.side != 0 || drop.window != wB {
+		t.Fatalf("remote -> local cross-window target = %+v ok=%t, want B side 0", drop, ok)
+	}
+	wA.drag = sftpWindowDrag{
+		active: true, fromLocal: false, fromSide: 1, fromTabID: tabA.id,
+		sourceDir: tabA.folder().path, entries: []sftpclient.Entry{notesEntry},
+	}
+	wA.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, ScreenX: localPoint.X, ScreenY: localPoint.Y, X: -1, Y: -1, Viewport: gfx.Size{Width: frameA.Width, Height: frameA.Height}})
+	if wA.drag.target.kind != sftpDragPeer || wA.drag.target.peer != wB || wA.drag.target.side != 0 || !wA.drag.target.local || wA.drag.target.dir != localDirB {
+		t.Fatalf("cross-window download target = %+v, want peer B local %q", wA.drag.target, localDirB)
+	}
+	wA.dropFileDrag()
+	wA.cancelDrag()
+	dstPath := filepath.Join(localDirB, "notes.txt")
+	hasLocalNotes := func() bool {
+		folder := localTabB.folder()
+		if folder == nil {
+			return false
+		}
+		for _, row := range folder.rows {
+			if row.entry.Name == "notes.txt" {
+				return true
+			}
+		}
+		return false
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	downloaded := false
+	for time.Now().Before(deadline) {
+		stateA.Wake()
+		stateB.Wake()
+		data, err := os.ReadFile(dstPath)
+		if err == nil && string(data) == "hello world" && hasLocalNotes() {
+			downloaded = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !downloaded {
+		t.Fatalf("cross-window download did not land and refresh B's local tab: rows=%d", len(localTabB.folder().rows))
+	}
+
+	// A background sub-tab header in another window's workspace resolves to that
+	// tab and highlights its header instead of the foreground file list.
+	oldLocal := localTabB
+	wB.openLocalTab(0, t.TempDir(), false)
+	var canvasHeader gfx.Canvas
+	stateB.Paint(&canvasHeader, gfx.Size{Width: frameB.Width, Height: frameB.Height})
+	var headerRect gfx.Rect
+	for _, item := range wB.panes[0].subtabs {
+		if item.tabID == oldLocal.id && item.box.Valid() {
+			headerRect = item.box.Rect()
+			break
+		}
+	}
+	if headerRect.Width <= 0 || headerRect.Height <= 0 {
+		t.Fatalf("background local sub-tab header for %d not laid out", oldLocal.id)
+	}
+	headerPoint := gfx.Point{X: frameB.X + headerRect.X + headerRect.Width/2, Y: frameB.Y + headerRect.Y + headerRect.Height/2}
+	drop, ok := stateA.workspaceDropTargetAt(headerPoint, wA)
+	if !ok || drop.window != wB || drop.side != 0 || drop.tabID != oldLocal.id || drop.target != localDirB {
+		t.Fatalf("background sub-tab target = %+v ok=%t, want tab %d %q", drop, ok, oldLocal.id, localDirB)
+	}
+	wA.drag = sftpWindowDrag{
+		active: true, fromLocal: true, fromSide: 0, fromTabID: localTabA.id,
+		sourceDir: localDirA, entries: []sftpclient.Entry{localEntry},
+	}
+	wA.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, ScreenX: headerPoint.X, ScreenY: headerPoint.Y, X: -1, Y: -1, Viewport: gfx.Size{Width: frameA.Width, Height: frameA.Height}})
+	if wA.drag.target.kind != sftpDragPeer || wA.drag.target.peer != wB || wA.drag.target.subtabID != oldLocal.id {
+		t.Fatalf("background sub-tab drag target = %+v, want B tab %d", wA.drag.target, oldLocal.id)
+	}
+	if !wB.foreign.active || wB.foreign.tabID != oldLocal.id || wB.foreign.side != 0 {
+		t.Fatalf("background sub-tab highlight = %+v, want tab %d side 0", wB.foreign, oldLocal.id)
+	}
+	var canvasHighlight gfx.Canvas
+	stateB.Paint(&canvasHighlight, gfx.Size{Width: frameB.Width, Height: frameB.Height})
+	wA.cancelDrag()
+	if wB.foreign.active {
+		t.Fatal("background sub-tab highlight remained active after drag ended")
+	}
 }

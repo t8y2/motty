@@ -1045,7 +1045,11 @@ func (tab *sftpPaneTab) startBrowser() {
 		if dir := localStartupFolder(host); dir != "" {
 			if side, ok := w.sideOfTab(tab); ok {
 				if other := w.visibleTabOn(1 - side); other != nil && other.isLocal() && other.folder() != nil {
-					if sameLocalFolder(other.folder().path, state.localSideStart()) {
+					current := other.folder().path
+					if current == "" {
+						current = other.pendingLocal
+					}
+					if sameLocalFolder(current, state.localSideStart()) {
 						_ = state.listLocal(other.view, dir)
 					}
 				}
@@ -1260,6 +1264,45 @@ func (state *State) hasActiveTransfersToLocal(dir string) bool {
 	return false
 }
 
+// refreshLocalViewsForDownload asks every local workspace tab showing a
+// finished download's folder to read it again, including a tab in another
+// window that received a cross-window drag.
+func (state *State) refreshLocalViewsForDownload(localPath string) {
+	if localPath == "" {
+		return
+	}
+	dir := filepath.Dir(localPath)
+	for _, member := range state.dropStates() {
+		if member == nil || member.closed || member.callbacksClosed.Load() {
+			continue
+		}
+		w := member.sftpWorkspace
+		if w == nil || w.closed {
+			continue
+		}
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() {
+				continue
+			}
+			folder := tab.folder()
+			if folder == nil {
+				continue
+			}
+			current := folder.path
+			if current == "" {
+				current = tab.pendingLocal
+			}
+			if !sameLocalFolder(current, dir) {
+				continue
+			}
+			tab.localRefresh = true
+			if member != state {
+				member.invalidateWindow()
+			}
+		}
+	}
+}
+
 func (tab *sftpPaneTab) onClosed() {
 	if tab == nil || tab.closedSignal.Swap(true) {
 		return
@@ -1319,12 +1362,12 @@ func (tab *sftpPaneTab) releaseConnection() {
 		return
 	}
 	state := tab.owner.owner
-	if tab.ownsConnection {
-		for _, d := range state.fileWindows.documents {
-			if (d.originTab == tab || d.view == tab.view) && !d.local && !d.closed {
-				return
-			}
+	for _, d := range state.fileWindows.documents {
+		if d != nil && (d.originTab == tab || d.view == tab.view) && !d.local && !d.closed {
+			return
 		}
+	}
+	if tab.ownsConnection {
 		tab.ownsConnection = false
 		if tab.session.conn != nil && tab.session.conn.Status().Phase != sshconn.PhaseClosed {
 			tab.session.conn.Cancel()

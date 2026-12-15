@@ -86,12 +86,24 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 	w.drag.at = gfx.Point{X: event.X, Y: event.Y}
 	w.drag.outside = event.X < 0 || event.Y < 0 || event.X >= event.Viewport.Width || event.Y >= event.Viewport.Height
 
-	// 1. Terminal pane in another window accepts dragged paths as text.
+	// 1. Terminal pane or SFTP workspace in another window accepts the drag.
 	if w.drag.outside {
 		if state, session, bounds, ok := w.owner.terminalPaneAtScreen(w.drag.screen); ok && sftpPathDropAllowed(w.drag.fromLocal, session) {
 			w.setDragPeerHighlight(nil, false, 0, "", -1)
 			w.setDragTerminalHighlight(state, session.ID, bounds)
 			w.drag.target = sftpDragTarget{kind: sftpDragTerminal, state: state, session: session.ID}
+			return
+		}
+		if drop, ok := w.owner.workspaceDropTargetAt(w.drag.screen, w); ok {
+			w.setDragTerminalHighlight(nil, 0, gfx.Rect{})
+			w.setDragPeerHighlight(drop.window, w.drag.fromLocal, drop.side, drop.target, drop.row)
+			drop.window.foreign.tabID = drop.tabID
+			drop.window.invalidate()
+			dstTab, _ := drop.window.findTabByID(drop.tabID)
+			if dstTab == nil && drop.tabID == 0 {
+				dstTab = drop.window.visibleTabOn(drop.side)
+			}
+			w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: drop.window, side: drop.side, subtabID: drop.tabID, local: dstTab != nil && dstTab.isLocal(), dir: drop.target, row: drop.row}
 			return
 		}
 	}
@@ -177,8 +189,27 @@ func (w *sftpWindow) dropFileDrag() {
 	srcTab, _ := w.findTabByID(w.drag.fromTabID)
 	switch target.kind {
 	case sftpDragPeer:
-		dstTab := w.visibleTabOn(target.side)
-		w.transferBetweenTabs(srcTab, dstTab, w.drag.entries, w.drag.sourceDir, target.dir)
+		peer := target.peer
+		if peer == nil {
+			peer = w
+		}
+		var dstTab *sftpPaneTab
+		if peer != w && target.subtabID != 0 {
+			dstTab, _ = peer.findTabByID(target.subtabID)
+		} else {
+			dstTab = peer.visibleTabOn(target.side)
+		}
+		if dstTab == nil {
+			return
+		}
+		if peer != w && target.local && !w.drag.fromLocal {
+			// A remote -> local drop queues the download on the source window's
+			// worker and Transfer Center, then lets the destination local tab
+			// refresh once the files land.
+			w.transferBetweenTabs(srcTab, dstTab, w.drag.entries, w.drag.sourceDir, target.dir)
+			return
+		}
+		peer.transferBetweenTabs(srcTab, dstTab, w.drag.entries, w.drag.sourceDir, target.dir)
 	case sftpDragSubtab:
 		dstTab, _ := w.findTabByID(target.subtabID)
 		w.transferBetweenTabs(srcTab, dstTab, w.drag.entries, w.drag.sourceDir, target.dir)

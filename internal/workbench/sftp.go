@@ -3472,6 +3472,9 @@ func (state *State) pumpSFTP(session *Session) {
 					view.status = fmt.Sprintf(state.messages.SFTPDownloadedFmt, formatBytes(result.Bytes), result.LocalPath)
 				}
 				state.refreshSFTPTransfers(view)
+				if result.Operation == sftpclient.OperationDownload && result.Err == nil {
+					state.refreshLocalViewsForDownload(result.LocalPath)
+				}
 				state.applyPendingTransferConflicts(view, 0)
 				continue
 			}
@@ -3637,6 +3640,7 @@ func (state *State) pumpSFTP(session *Session) {
 				state.showSFTPListingNavigation(view, result.Path, entries, nav, result.ListID)
 			case sftpclient.OperationDownload:
 				view.status = fmt.Sprintf(state.messages.SFTPDownloadedFmt, formatBytes(result.Bytes), result.LocalPath)
+				state.refreshLocalViewsForDownload(result.LocalPath)
 			case sftpclient.OperationUpload:
 				view.refreshStatus = fmt.Sprintf(state.messages.SFTPUploadedFmt, formatBytes(result.Bytes), result.Path)
 				if result.Path != "" {

@@ -993,7 +993,19 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 
 func (w *sftpWindow) paintForeignDrag(canvas *gfx.Canvas) {
 	side := w.foreign.side
-	if side < 0 || side > 1 || w.ui.list[side].Width <= 0 {
+	if side < 0 || side > 1 {
+		return
+	}
+	if w.foreign.tabID != 0 {
+		for _, item := range w.panes[side].subtabs {
+			if item.tabID == w.foreign.tabID && item.box.Valid() {
+				canvas.RoundedOutline(item.box.Rect(), radius.item, 1.5, withAlpha(w.owner.transferBlue(), 0.85))
+				return
+			}
+		}
+		return
+	}
+	if w.ui.list[side].Width <= 0 {
 		return
 	}
 	dstTab := w.visibleTabOn(side)

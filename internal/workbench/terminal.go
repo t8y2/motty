@@ -2123,6 +2123,11 @@ func (state *State) fileWindowInUse(session *Session) bool {
 			return true
 		}
 	}
+	for _, tab := range w.retired {
+		if tab != nil && !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
 	return false
 }
 
