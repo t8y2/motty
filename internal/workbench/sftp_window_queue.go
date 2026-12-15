@@ -58,7 +58,7 @@ func (w *sftpWindow) queueCount() int {
 		view.queueConflicts = 0
 		for i := range center.entries {
 			e := &center.entries[i]
-			if e.owner == w.view && !e.removed {
+			if (e.owner == w.view || w.left.view != nil && e.owner == w.left.view || w.right.view != nil && e.owner == w.right.view) && !e.removed {
 				view.queueEntries = append(view.queueEntries, i)
 				if e.conflict {
 					view.queueConflicts++
@@ -172,12 +172,12 @@ func (w *sftpWindow) clickQueueConflict(id gfx.ID) bool {
 		}
 		return true
 	case hitSFTPQueueSkipAll:
-		if batch := w.owner.captureViewTransferBatch(w.view, sftpclient.ExistingSkip); len(batch.targets) > 0 {
+		if batch := w.owner.captureWindowTransferBatch(w, sftpclient.ExistingSkip); len(batch.targets) > 0 {
 			w.owner.dispatchTransferBatch(batch)
 		}
 		return true
 	case hitSFTPQueueReplaceAll:
-		if batch := w.owner.captureViewTransferBatch(w.view, sftpclient.ExistingReplace); len(batch.targets) > 0 {
+		if batch := w.owner.captureWindowTransferBatch(w, sftpclient.ExistingReplace); len(batch.targets) > 0 {
 			view.queueBatch = batch
 		}
 		return true
@@ -193,7 +193,7 @@ func (w *sftpWindow) queueDetailsAllowed() bool {
 		(view.queueScroll == nil || !view.queueScroll.Dragging()) &&
 		!view.menuOpen && !w.headerMenuOpen() &&
 		!w.view.bookmarksOpen && !w.view.bookmark.open && !w.fileProperties.open &&
-		w.view.dialog == sftpDialogNone && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.transferConflictOpen() &&
+		!w.anyDialog() && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.transferConflictOpen() &&
 		!(w.window == nil && (state.transfers.open || !state.transferCenterAvailable()))
 }
 
