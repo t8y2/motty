@@ -25,8 +25,9 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoContainerRuntime means the server has neither Docker nor Podman.
-	ErrNoContainerRuntime = errors.New("remotetools: neither docker nor podman is installed")
+	// ErrNoContainerRuntime means the server has neither Docker, Podman nor
+	// nerdctl (containerd).
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman nor nerdctl is installed")
 	// ErrContainerPermission means the engine is installed but its socket
 	// refuses the login user, which a privileged run can get past.
 	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
@@ -274,6 +275,7 @@ type Container struct {
 	State          string // running, exited, paused, ...
 	Status         string // the human line: "Up 2 hours"
 	Ports          string // published ports summary from docker ps
+	Networks       string // the networks docker ps lists, "host" for the host network
 	ComposeProject string // com.docker.compose.project label when present
 	ComposeService string // com.docker.compose.service label when present
 }
@@ -284,13 +286,27 @@ func (container Container) Running() bool { return container.State == "running" 
 // Paused reports whether the container is paused.
 func (container Container) Paused() bool { return container.State == "paused" }
 
-const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
+const containerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{.Networks}}|{{json .Labels}}' 2>&1"
+const portsContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}|{{json .Labels}}' 2>&1"
 const basicContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}' 2>&1"
 const legacyContainerCommand = "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}' 2>&1"
 
+// nerdctlContainerCommand reads the container list from nerdctl, which reaches
+// containerd. Its listing has no State or Networks template fields, but knows
+// the status, published ports, Compose labels and the network label nerdctl
+// stores on the container.
+const nerdctlContainerCommand = `docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "nerdctl/networks"}}' 2>&1`
+
 // Containers lists every container, running ones first.
 func Containers(ctx context.Context, runner Runner) ([]Container, error) {
+	if runtime, known := runnerRuntime(runner); known && runtime == RuntimeContainerd {
+		return nerdctlContainers(ctx, runner)
+	}
 	output, err := runner.RunCommand(ctx, containerCommand, maxOutput)
+	withNetworks := err == nil
+	if err != nil && missingTemplateField(output, "Networks") {
+		output, err = runner.RunCommand(ctx, portsContainerCommand, maxOutput)
+	}
 	if err != nil && (missingTemplateField(output, "Ports") || missingTemplateField(output, "Labels") || strings.Contains(string(output), `function "json" not defined`)) {
 		output, err = runner.RunCommand(ctx, basicContainerCommand, maxOutput)
 	}
@@ -311,7 +327,87 @@ func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 		line, _, _ := strings.Cut(text, "\n")
 		return nil, &Failure{Message: line, Err: err}
 	}
-	return ParseContainers(output)
+	return parseContainers(output, withNetworks)
+}
+
+// nerdctlContainers reads nerdctl's listing. Its engine is containerd, whose
+// CLI reports a container's status line instead of the separate State field
+// Docker has, so the state is derived from the status. A version without the
+// Label method still lists the four fields every nerdctl prints.
+func nerdctlContainers(ctx context.Context, runner Runner) ([]Container, error) {
+	output, err := runner.RunCommand(ctx, nerdctlContainerCommand, maxOutput)
+	if err != nil && templateFieldError(output) {
+		output, err = runner.RunCommand(ctx, legacyContainerCommand, maxOutput)
+		if err == nil {
+			return parseLegacyContainers(output)
+		}
+	}
+	if err != nil {
+		text := strings.TrimSpace(string(output))
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
+		}
+		if text == "" {
+			return nil, err
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return nil, &Failure{Message: line, Err: err}
+	}
+	return parseNerdctlContainers(output)
+}
+
+// parseNerdctlContainers reads the eight columns nerdctlContainerCommand
+// prints. Docker's "{{.Networks}}" is a comma-separated list; nerdctl keeps the
+// same names as a JSON array in its own label.
+func parseNerdctlContainers(output []byte) ([]Container, error) {
+	var list []Container
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 8)
+		if len(parts) != 8 || !validName(parts[0]) {
+			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		c := Container{
+			ID:             parts[0],
+			Name:           parts[1],
+			Image:          parts[2],
+			State:          stateFromStatus(parts[3]),
+			Status:         parts[3],
+			Ports:          strings.TrimSpace(parts[4]),
+			ComposeProject: strings.TrimSpace(parts[5]),
+			ComposeService: strings.TrimSpace(parts[6]),
+			Networks:       nerdctlNetworkNames(parts[7]),
+		}
+		list = append(list, c)
+		if len(list) == maxItems {
+			break
+		}
+	}
+	sort.SliceStable(list, func(a, b int) bool { return list[a].Running() && !list[b].Running() })
+	return list, nil
+}
+
+// nerdctlNetworkNames reads the JSON string array nerdctl stores in the
+// nerdctl/networks label as docker ps' comma-separated network names.
+func nerdctlNetworkNames(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return ""
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(label), &names); err != nil {
+		return ""
+	}
+	clean := names[:0]
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			clean = append(clean, name)
+		}
+	}
+	return strings.Join(clean, ", ")
 }
 
 func stateFromStatus(status string) string {
@@ -361,6 +457,18 @@ func parseLegacyContainers(output []byte) ([]Container, error) {
 // extended seven-column format (with ports and JSON or raw labels) and the
 // five-column format used by older engines and existing fixtures.
 func ParseContainers(output []byte) ([]Container, error) {
+	return parseContainers(output, false)
+}
+
+// parseContainers reads the listing; withNetworks says the output is the
+// eight-column format, whose networks sit between the ports and the labels.
+// The command that ran decides it, not the line: labels may hold a '|'. A
+// line of seven columns still reads as the format without networks.
+func parseContainers(output []byte, withNetworks bool) ([]Container, error) {
+	columns := 7
+	if withNetworks {
+		columns = 8
+	}
 	var list []Container
 	lastExtended := false
 	for _, line := range strings.Split(string(output), "\n") {
@@ -368,8 +476,8 @@ func ParseContainers(output []byte) ([]Container, error) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "|", 7)
-		if len(parts) != 7 && len(parts) != 5 {
+		parts := strings.SplitN(line, "|", columns)
+		if len(parts) != columns && len(parts) != 7 && len(parts) != 5 {
 			// Guard against engines/fixtures that emit raw multiline label
 			// values (such as OCI image descriptions with embedded newlines).
 			if lastExtended && len(list) > 0 {
@@ -400,9 +508,12 @@ func ParseContainers(output []byte) ([]Container, error) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
 		c := Container{ID: parts[0], Name: parts[1], Image: parts[2], State: parts[3], Status: parts[4]}
-		if len(parts) == 7 {
+		if len(parts) >= 7 {
 			c.Ports = strings.TrimSpace(parts[5])
-			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[6])
+			if len(parts) == 8 {
+				c.Networks = strings.TrimSpace(parts[6])
+			}
+			c.ComposeProject, c.ComposeService = parseComposeLabels(parts[len(parts)-1])
 			lastExtended = true
 		} else {
 			lastExtended = false
@@ -551,15 +662,90 @@ func missingShellMessage(shell string, output []byte) bool {
 	return strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory")
 }
 
+// containerLocaleProbeScript checks both that a shell exists inside the
+// container and whether a UTF-8 locale is already active. When the container
+// defaults to C/POSIX (as most official Debian/Ubuntu/Redis images do), it
+// selects an installed UTF-8 locale (preferring C.UTF-8/C.utf8, then
+// en_US.UTF-8/en_US.utf8, or C.UTF-8 on minimal musl/Alpine images without the
+// locale binary). The script intentionally contains no double quotes, single
+// quotes, or backslashes so it survives PowerShell 5.1 native argument passing
+// on Windows hosts without splitting or quote stripping.
+const containerLocaleProbeScript = `l=${LC_ALL:-${LC_CTYPE:-$LANG}}; ` +
+	`case $l in *[Uu][Tt][Ff]*8*) exit 0;; esac; ` +
+	`if command -v locale >/dev/null 2>&1; then ` +
+	`f=; for l in $(locale -a 2>/dev/null); do ` +
+	`case $l in C.UTF-8|C.utf8) echo $l; exit 0;; en_US.UTF-8|en_US.utf8) f=$l;; *[Uu][Tt][Ff]*8*) case x$f in x) f=$l;; esac;; esac; ` +
+	`done; case x$f in x?*) echo $f;; esac; ` +
+	`else echo C.UTF-8; fi`
+
+const maxProbedLocaleLength = 64
+
+// validUTF8LocaleToken strictly validates a probed locale identifier, allowing
+// only safe locale token characters and requiring utf-8/utf8 so untrusted
+// container output can never inject host shell arguments.
+func validUTF8LocaleToken(token string) bool {
+	if token == "" || len(token) > maxProbedLocaleLength {
+		return false
+	}
+	lower := strings.ToLower(token)
+	if !strings.Contains(lower, "utf-8") && !strings.Contains(lower, "utf8") {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' && c != '@' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseProbedUTF8Locale(output []byte) string {
+	for _, line := range strings.Split(string(output), "\n") {
+		token := strings.TrimSpace(line)
+		if validUTF8LocaleToken(token) {
+			return token
+		}
+	}
+	return ""
+}
+
+// containerShellExecCommand builds the interactive container exec command:
+//  1. When the container lacks a UTF-8 locale, passes -e LANG=<loc> -e LC_CTYPE=<loc>
+//     -e LC_ALL= so a container's LC_ALL=C or LC_CTYPE=C cannot override LANG.
+//  2. Enables IUTF8 on the container's own newly allocated PTY via stty (ignoring
+//     errors if stty is absent) before exec'ing the target shell, because docker
+//     exec allocates an inner PTY that does not inherit IUTF8 from the outer sshd PTY.
+func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) string {
+	var b strings.Builder
+	b.WriteString(runtime.CLI())
+	b.WriteString(" exec -it ")
+	if utf8Locale != "" {
+		b.WriteString("-e LANG=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_CTYPE=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_ALL= ")
+	}
+	b.WriteString(id)
+	b.WriteByte(' ')
+	b.WriteString(shell)
+	b.WriteString(" -c 'stty iutf8 2>/dev/null; exec ")
+	b.WriteString(shell)
+	b.WriteByte('\'')
+	return b.String()
+}
+
 func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id string, shells []string) (string, error) {
 	id, err := resolveContainerID(ctx, runner, id)
 	if err != nil {
 		return "", err
 	}
 	for _, shell := range shells {
-		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
+		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c '"+containerLocaleProbeScript+"' 2>&1", maxOutput)
 		if err == nil {
-			return runtime.CLI() + " exec -it " + id + " " + shell, nil
+			return containerShellExecCommand(runtime, id, shell, parseProbedUTF8Locale(output)), nil
 		}
 		if missingShellMessage(shell, output) {
 			continue
@@ -574,14 +760,15 @@ func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id
 	return "", ErrNoShell
 }
 
-// ShellCommand probes a fixed set of shells before opening a PTY. A shell's
-// later exit status belongs to the user and never triggers another candidate.
+// ShellCommand probes a fixed set of shells before opening a PTY, preferring
+// bash for full line editing and falling back to sh and ash. A shell's later
+// exit status belongs to the user and never triggers another candidate.
 func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {
-	return probeContainerShell(ctx, runner, runtime, id, []string{"sh", "bash", "ash"})
+	return probeContainerShell(ctx, runner, runtime, id, []string{"bash", "sh", "ash"})
 }
 
 // ShellCommandPrefer tries preferred first and falls back to the standard
-// container shells (sh, bash, ash) if preferred is not installed.
+// container shells (bash, sh, ash) if preferred is not installed.
 func ShellCommandPrefer(ctx context.Context, runner Runner, runtime Runtime, id, preferred string) (string, error) {
 	preferred = strings.TrimSpace(preferred)
 	if preferred == "" {
@@ -592,7 +779,7 @@ func ShellCommandPrefer(ctx context.Context, runner Runner, runtime Runtime, id,
 	}
 	candidates := make([]string, 0, 4)
 	candidates = append(candidates, preferred)
-	for _, fallback := range [...]string{"sh", "bash", "ash"} {
+	for _, fallback := range [...]string{"bash", "sh", "ash"} {
 		if fallback != preferred {
 			candidates = append(candidates, fallback)
 		}

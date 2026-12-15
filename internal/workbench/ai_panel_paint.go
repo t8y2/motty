@@ -840,7 +840,7 @@ func (state *State) aiModelText() (string, bool) {
 		if provider.ID != ai.modelProvider || !provider.Enabled {
 			continue
 		}
-		if provider.Kind == store.KindCodexCLI {
+		if store.IsCLIKind(provider.Kind) {
 			model := state.aiCurrentModel()
 			if model == nil {
 				model = &store.Model{Name: ai.modelName}

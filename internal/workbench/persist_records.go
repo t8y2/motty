@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+
 	"motty/internal/ai/store"
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
@@ -178,14 +181,34 @@ type recordPayload struct {
 // being kept in memory and lost at the next start. The largest ordinal the
 // record format can carry makes the envelope an upper bound rather than a guess.
 func snippetRecordFits(entry snippet, order int) bool {
-	data, err := json.Marshal(savedSnippet{
-		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
-	})
+	data, err := json.Marshal(entry.saved(order))
 	if err != nil {
 		return false
 	}
 	payload, err := json.Marshal(recordPayload{Ord: 1 << 62, Data: data})
 	return err == nil && len(payload) <= configstore.MaxPayload
+}
+
+// saved is the snippet as a record or the state keeps it. The shortcut's
+// primary modifier is written as the primary one, not as the key it is on this
+// platform, so another platform reads it as its own.
+func (entry snippet) saved(order int) savedSnippet {
+	saved := savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	if entry.Shortcut.Valid() {
+		saved.Shortcut = entry.Shortcut.Name()
+		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
+		saved.ShortcutPrimary = entry.Shortcut.Modifiers&keymap.Primary != 0
+	}
+	return saved
+}
+
+// shortcut is the saved shortcut bound for this platform.
+func (saved savedSnippet) shortcut() (keymap.Chord, bool) {
+	modifiers := gfx.Modifiers(saved.ShortcutModifiers)
+	if saved.ShortcutPrimary {
+		modifiers |= keymap.Primary
+	}
+	return keymap.Parse(modifiers, saved.Shortcut)
 }
 
 // entityField is a list in the state that is stored a record per item.
@@ -302,6 +325,7 @@ var syncedSettings = map[string]bool{
 	"terminal_padding":             true,
 	"linux_ssh_bottom_rows":        true,
 	"terminal_gutter":              true,
+	"terminal_word_wrap_off":       true,
 	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
@@ -492,7 +516,12 @@ type configBase struct {
 	payloads map[configstore.Key][]byte
 	ords     map[configstore.Key]int64
 	maxOrd   int64
-	local    []byte
+	// opaque holds the payloads of records the store has that this build cannot
+	// read. They stay out of the state and are never deleted, but a save that
+	// writes a record with the same key must replace the stored one under its
+	// current payload rather than expect the key to be empty.
+	opaque map[configstore.Key][]byte
+	local  []byte
 	// hostRecords is what the last save wrote for each host. The host list is
 	// the one large list in the state, and a save that edits a single host must
 	// not re-encode every other host; see appendHostEntries.
@@ -528,7 +557,7 @@ type hostRecord struct {
 }
 
 func newConfigBase() *configBase {
-	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}}
+	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}, opaque: map[configstore.Key][]byte{}}
 }
 
 // configDefaults are the data of the records a state with nothing in it would
@@ -929,22 +958,26 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	}
 	lists := map[string][]item{}
 	for _, entry := range entries {
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		var payload recordPayload
 		if json.Unmarshal(entry.Payload, &payload) != nil || len(payload.Data) == 0 {
-			continue // a record this build cannot read is left out, not fatal
+			// A record this build cannot read is left out, not fatal.
+			base.opaque[key] = entry.Payload
+			continue
 		}
 		if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
+			base.opaque[key] = entry.Payload
 			continue
 		}
 		if entry.Kind == kindWorkspaceTemplate {
 			var template WorkspaceTemplate
 			if json.Unmarshal(payload.Data, &template) != nil || template.Validate() != nil || template.ID != entry.ID {
+				base.opaque[key] = entry.Payload
 				continue
 			}
 		}
-		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		base.payloads[key] = entry.Payload
 		base.ords[key] = payload.Ord
 		base.maxOrd = max(base.maxOrd, payload.Ord)
@@ -1135,6 +1168,15 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 			ords[key] = payload.Ord
 		}
 	}
+	if len(base.opaque) > 0 {
+		next := make(map[configstore.Key][]byte, len(base.opaque))
+		for key, payload := range base.opaque {
+			if _, written := payloads[key]; !written {
+				next[key] = payload
+			}
+		}
+		base.opaque = next
+	}
 	base.payloads, base.ords = payloads, ords
 	base.local = local.state
 	if local.windowName != "" {
@@ -1316,6 +1358,11 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		previous, held := base.payloads[key]
 		if !held {
+			if opaque, occupied := base.opaque[key]; occupied {
+				change.Put = append(change.Put, entry)
+				change.Expected[key] = opaque
+				continue
+			}
 			change.Put = append(change.Put, entry)
 			change.Expected[key] = nil
 			continue

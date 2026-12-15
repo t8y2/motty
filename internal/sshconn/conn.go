@@ -64,6 +64,10 @@ var (
 	// working; a caller that can name the setting which avoids it tests this
 	// error first.
 	ErrTooManyAuthAttempts = errors.New("sshconn: too many authentication attempts")
+	// ErrInteractiveOnly reports that the connection is confined to its
+	// interactive session, so a service that needs another session channel on
+	// it (such as SFTP or SCP) is refused instead of sent.
+	ErrInteractiveOnly = errors.New("sshconn: interactive session only")
 )
 
 // maxPasswordAttempts is how many passwords the user may try per method.
@@ -240,10 +244,11 @@ type Status struct {
 	// OpenSSH, so the guess may name the distribution the host was built from
 	// instead of the one it is: it fills a blank, and never more than that.
 	SystemProvisional bool
-	// ProbeRefused reports that the server ended an established connection on
-	// the client's own optional command probes: the pty and shell it permits
-	// were evidently not the whole of what it accepts. The owner should retry
-	// with Config.InteractiveOnly, which is what such a server requires.
+	// ProbeRefused reports that the server refused the client's optional command
+	// probes, by refusing a command channel or by ending the established
+	// connection on one: the pty and shell it permits are evidently the whole
+	// of what it accepts. The owner confines the host to Config.InteractiveOnly,
+	// which is what such a server requires.
 	ProbeRefused bool
 	// ProbesAnswered reports that the server ran one of the client's optional
 	// command probes, so it permits command sessions. A close of such a
@@ -402,7 +407,8 @@ func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || 
 // withheld on this connection, either by configuration or because the server's
 // banner identifies a device CLI or single-channel bastion.
 func (conn *Conn) interactiveOnlySession() bool {
-	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
+		conn.probeState().hasRefused()
 }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
@@ -482,10 +488,14 @@ type Conn struct {
 
 	// agentClient is the local ssh-agent, dialed once for authentication;
 	// agentForwardClient is the client whose "auth-agent@openssh.com" channels
-	// are already being served, each over its own link to the agent.
-	agentmu            sync.Mutex
-	agentClient        agent.ExtendedAgent
-	agentForwardClient *ssh.Client
+	// are already being served, each over its own link to the agent;
+	// agentForwardAccepted records a client whose server already accepted
+	// auth-agent-req@openssh.com once (OpenSSH sshd rejects repeat requests on
+	// the same connection while keeping SSH_AUTH_SOCK active for every session).
+	agentmu              sync.Mutex
+	agentClient          agent.ExtendedAgent
+	agentForwardClient   *ssh.Client
+	agentForwardAccepted *ssh.Client
 
 	// A connection can carry several tabs (see Share). The Conn that dialed is
 	// the owner: it holds the client and the goroutine, and lives on, retired,
@@ -609,27 +619,51 @@ func (conn *Conn) waitPrimaryShell() {
 // drops it for anything but a shell (ADR 0025). It returns early, with the
 // error that ended the wait, when ctx or the connection is done.
 func (conn *Conn) SessionClient(ctx context.Context) (*ssh.Client, error) {
-	if gate := conn.transport(); gate.primary != nil {
-		// A tab sharing the transport also stops waiting when it lets go.
-		var own <-chan struct{}
-		if conn.ctx != nil {
-			own = conn.ctx.Done()
-		}
-		select {
-		case <-gate.primary:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-own:
-			return nil, ErrCanceled
-		case <-gate.ctx.Done():
-			return nil, ErrCanceled
-		}
+	if err := conn.CommandReady(ctx); err != nil {
+		return nil, err
 	}
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
 	}
 	return client, nil
+}
+
+// CommandReady waits until a session that is not the interactive shell may
+// start: until the shell has been accepted, as SessionClient does. A server
+// slow to log a user in keeps every command waiting here, so a caller that
+// bounds how long its command may run starts that clock once this returns. It
+// returns ctx's error, or ErrCanceled when the connection or the tab sharing it
+// is done; a connection that never asked for a shell does not wait. Asked with
+// a context that is done already, it reports without waiting whether the shell
+// has been accepted.
+func (conn *Conn) CommandReady(ctx context.Context) error {
+	gate := conn.transport()
+	if gate.primary == nil {
+		return nil
+	}
+	// A shell accepted already answers at once, even to a context that is
+	// done: a caller may ask without waiting.
+	select {
+	case <-gate.primary:
+		return nil
+	default:
+	}
+	// A tab sharing the transport also stops waiting when it lets go.
+	var own <-chan struct{}
+	if conn.ctx != nil {
+		own = conn.ctx.Done()
+	}
+	select {
+	case <-gate.primary:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-own:
+		return ErrCanceled
+	case <-gate.ctx.Done():
+		return ErrCanceled
+	}
 }
 
 // Status returns the current snapshot.
@@ -993,7 +1027,8 @@ func (conn *Conn) run() {
 		// get a bounded moment to name the cause. A client-initiated close
 		// (keepalive timeout or link change) aborts in-flight probes too, so it
 		// must not be mistaken for a server refusal.
-		probeRefused := closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
+		probeRefused := conn.probeState().hasRefused() ||
+			closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
 		conn.update(func(status *Status) {
 			status.Phase = PhaseClosed
 			status.Err = closedErr

@@ -96,12 +96,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		n.selected = ""
 		n.noteDraft = &noteDraft{}
 		n.view.clearPreviewSelection()
-		if n.imageCancel != nil {
-			n.imageCancel()
-		}
-		n.imageToken++
-		n.images = nil
-		n.imageSource = ""
+		n.clearNoteImages()
 		return
 	}
 	incoming := s.notes.list[i]
@@ -112,12 +107,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		// identity check puts it back on the note the library now has.
 		n.noteDraft = s.noteBuffer(n.selected)
 		n.view.clearPreviewSelection()
-		if n.imageCancel != nil {
-			n.imageCancel()
-		}
-		n.imageToken++
-		n.images = nil
-		n.imageSource = ""
+		n.clearNoteImages()
 		return
 	}
 	if !n.changed() && !n.composing() && string(mustNoteJSON(incoming)) != string(mustNoteJSON(n.draft)) {
@@ -213,12 +203,7 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if token, ok := id.In(hitNoteRows); ok {
 		key := s.notes.view.tokenNotes[token]
 		if s.noteIndex(key) >= 0 && key != n.selected {
-			if n.imageCancel != nil {
-				n.imageCancel()
-			}
-			n.imageToken++
-			n.images = nil
-			n.imageSource = ""
+			n.clearNoteImages()
 			n.error = ""
 			n.view.codeActions.source = ""
 			n.view.codeActions.targets = nil

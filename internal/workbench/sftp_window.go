@@ -198,19 +198,15 @@ func (w *sftpWindow) startBrowser() {
 	state.configureSFTPWorker(w.view)
 	local, remote := w.initialLocal, w.initialRemote
 	host := w.session.host
-	configured := w.ownsConnection && host.Transfer == transferSFTP
-	if configured && host.SFTPLocalStart != "" {
-		if dir, err := localStartupPath(host.SFTPLocalStart); err == nil && state.listLocal(w.view, dir) == nil {
-			local = dir
-		} else {
-			state.listLocal(w.view, local)
-		}
+	if dir := localStartupFolder(host); dir != "" && state.listLocal(w.view, dir) == nil {
+		local = dir
+		w.initialLocal = dir
 	} else {
 		state.listLocal(w.view, local)
 	}
-	if configured && host.SFTPRemoteStart != "" {
-		nav := state.beginSFTPNavigation(w.view, false, host.SFTPRemoteStart, sftpNavigationPassive, 0)
-		state.sftpListingQueued(w.view, w.view.worker.ListStartupFolder(host.SFTPRemoteStart, nav.id))
+	_, remoteStart := hostStartupFolders(host)
+	if remoteStart != "" {
+		state.listSFTPStartup(w.view, remoteStart, remote)
 	} else {
 		state.listSFTP(w.view, remote)
 	}
@@ -941,6 +937,22 @@ func (w *sftpWindow) queueSelection(local bool) {
 	w.queueEntries(local, entries, w.folder(local).path, w.folder(!local).path)
 }
 
+// remoteNavigationAway reports whether the remote side is on its way to a
+// directory other than target. An upload may start while the remote side is
+// busy with other work, but not into the directory the user is leaving: it
+// would land where the user no longer looks.
+func remoteNavigationAway(view *sftpView, target string) bool {
+	if view == nil {
+		return false
+	}
+	for _, pending := range [...]string{view.pathRequest, view.preparingPath} {
+		if pending != "" && pending != target {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
 	w.queueEntriesFrom(w, fromLocal, !fromLocal, entries, sourceDir, targetDir)
 }
@@ -976,9 +988,10 @@ func (w *sftpWindow) queueEntriesFrom(sourceWindow *sftpWindow, sourceLocal bool
 		return
 	}
 	// A busy remote target still takes an upload: the worker queues it, and the
-	// pane it is shown in keeps its own folder. Only a transfer that reads the
-	// remote side waits for it.
-	if targetRemote && (!w.paneConnected(targetLocal) || targetView.worker == nil || targetView.busy && !sourceLocal) || !targetRemote && w.pendingLocal != "" {
+	// pane it is shown in keeps its own folder. It refuses one aimed at a folder
+	// the target pane is already leaving, and any transfer that reads the remote
+	// side waits for it.
+	if targetRemote && (!w.paneConnected(targetLocal) || targetView.worker == nil || targetView.busy && (!sourceLocal || remoteNavigationAway(targetView, targetDir))) || !targetRemote && w.pendingLocal != "" {
 		return
 	}
 	if sourceRemote && targetRemote {

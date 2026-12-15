@@ -175,7 +175,7 @@ var terminalSpecs = []Spec{
 		Description: "Read recent text from a terminal session without changing anything. Use scope \"screen\" for the visible screen or \"scrollback\" for earlier output.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"lines":{"type":"integer","minimum":1,"maximum":500,"default":60,"description":"Number of lines to return, counted from the end."},` +
+			`"lines":{"type":"integer","minimum":1,"maximum":500,"description":"Number of lines to return, counted from the end. Defaults to the full visible screen for scope \"screen\" and 60 for \"scrollback\"."},` +
 			`"scope":{"type":"string","enum":["screen","scrollback"],"default":"screen","description":"Visible screen or scrollback history."}` +
 			`},"additionalProperties":false}`),
 		Kind: Read,
@@ -629,22 +629,24 @@ func DecodeTerminalRead(raw []byte) (TerminalReadArgs, error) {
 	if err := decode(raw, &w); err != nil {
 		return TerminalReadArgs{}, err
 	}
-	a := TerminalReadArgs{Lines: DefaultReadLines, Scope: ScopeScreen}
+	a := TerminalReadArgs{Scope: ScopeScreen}
 	var err error
 	if a.Session, err = session(w.Session); err != nil {
 		return a, err
-	}
-	if w.Lines != nil {
-		if *w.Lines < 1 || *w.Lines > MaxReadLines {
-			return a, fmt.Errorf("lines must be between 1 and %d", MaxReadLines)
-		}
-		a.Lines = *w.Lines
 	}
 	if w.Scope != nil {
 		if *w.Scope != ScopeScreen && *w.Scope != ScopeScrollback {
 			return a, fmt.Errorf("scope must be %q or %q", ScopeScreen, ScopeScrollback)
 		}
 		a.Scope = *w.Scope
+	}
+	if w.Lines != nil {
+		if *w.Lines < 1 || *w.Lines > MaxReadLines {
+			return a, fmt.Errorf("lines must be between 1 and %d", MaxReadLines)
+		}
+		a.Lines = *w.Lines
+	} else if a.Scope == ScopeScrollback {
+		a.Lines = DefaultReadLines
 	}
 	return a, nil
 }

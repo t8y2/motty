@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -79,6 +81,8 @@ var (
 	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
 	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
 	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
 	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
@@ -224,6 +228,7 @@ type aiSettingsUI struct {
 	modelSort       aiModelSort
 	modelSearch     text.Editor
 	modelSearchLast string
+	instructions    string
 	modelInput      text.Editor
 	stepsInput      text.Editor
 	mcpPortInput    text.Editor
@@ -587,7 +592,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetFetchModels:
 		state.aiFetchModels()
 	case id == hitAISetModelProbeAll:
-		if cfg.probeCancel != nil && cfg.probingProvider == cfg.selected && cfg.probingModel == "" {
+		if selected, ok := state.aiSelectedProvider(); ok && cfg.probeCancel != nil && cfg.probingProvider == selected.ID && cfg.probingModel == "" {
 			state.aiProbeAllModels()
 		} else {
 			cfg.dialog = aiDialogProbe
@@ -614,6 +619,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiOpenModelReasoning(row)
 	case id == hitAISetRedact:
 		state.aiPut("ai.redact", onOff(!state.ai.settings.redact))
+	case id == hitAISaveInstructions:
+		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
+			state.aiPut("ai.instructions", cfg.instructions)
+		}
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
@@ -624,6 +633,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetMCPTransferChoose:
+		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferClear:
+		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy:
 		state.aiCopyClientConfig()
@@ -971,6 +984,15 @@ func (state *State) aiScrub(message, key string) string {
 	return message
 }
 
+// aiInspectedProviderID returns the provider ID currently shown in AI settings,
+// falling back to cfg.selected when no provider list is populated.
+func (state *State) aiInspectedProviderID() string {
+	if provider, ok := state.aiSelectedProvider(); ok {
+		return provider.ID
+	}
+	return state.ai.cfg.selected
+}
+
 // aiSelectedProvider lists the inspected provider, the default model's provider,
 // or the first configured provider.
 func (state *State) aiSelectedProvider() (store.Provider, bool) {
@@ -1269,10 +1291,7 @@ func (state *State) aiSubmitProvider() {
 		return
 	}
 	if cfg.editID == "" {
-		state.cancelAIFetch()
-		cfg.selected, cfg.modelsExpanded = provider.ID, false
-		cfg.probeErrModel = ""
-		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported, cfg.modelErr = false, "", false, ""
+		state.aiInspectProvider(provider.ID)
 	}
 	if connectionChanged {
 		if selected, ok := state.aiSelectedProvider(); ok {
@@ -1358,16 +1377,19 @@ func (state *State) aiDeleteProvider(id string) {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
+	inspected, hasInspected := state.aiSelectedProvider()
 	if cfg.fetch != nil && cfg.fetch.providerID == id {
 		state.cancelAIFetch()
 	}
 	if cfg.probingProvider == id {
 		state.aiCancelProbe()
 	}
-	if cfg.selected == id {
+	if cfg.selected == id || (hasInspected && inspected.ID == id) {
 		cfg.probeErrModel = ""
 		cfg.selected, cfg.modelsExpanded, cfg.fetched, cfg.modelErr = "", false, false, ""
+		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
+		cfg.modelFilter = aiModelFilterAll
 	}
 	state.aiWrote()
 }
@@ -1875,7 +1897,7 @@ func (state *State) aiSetProbeResult(providerID, modelName string, res probe.Res
 		cfg.probeResults[providerID] = pm
 	}
 	pm[modelName] = res
-	if providerID == cfg.selected {
+	if providerID != "" && providerID == state.aiInspectedProviderID() {
 		if res.Status == probe.StatusFailed && cfg.probingModel == modelName && res.Error != "" {
 			cfg.probeErrModel = modelName
 		} else if cfg.probeErrModel == modelName && (res.Status == probe.StatusRunning || res.Status == probe.StatusSuccess) {

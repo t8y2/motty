@@ -95,7 +95,7 @@ func (state *State) selectHostsPanelGroup(group string) {
 	state.sortHostIndexes(indexes)
 	ids := make([]uint32, 0, len(indexes))
 	if len(state.hostGroups) > 0 {
-		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, true)
+		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, true, false)
 		for _, row := range rows {
 			if row.Kind == hostTreeHost {
 				ids = append(ids, state.hosts[row.HostIndex].ID)
@@ -264,6 +264,11 @@ func (state *State) openHostsPanelTabs(ids []uint32) {
 			continue
 		}
 		state.pendingWorkspace, state.pendingPane = 0, 0
+		if host.isWeb() {
+			state.openWebHost(host)
+			count++
+			continue
+		}
 		if session := state.newHostSession(host); session == nil {
 			failures = append(failures, state.hostPrivacySemanticLabel(host))
 		} else {

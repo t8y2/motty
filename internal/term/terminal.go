@@ -109,6 +109,11 @@ type Modes struct {
 	// Win32Input is DECSET 9001: the program asked for Windows console key
 	// packets (Vk;Sc;Uc;Kd;Cs;Rc). It is only accepted on Windows.
 	Win32Input bool
+	// SixelDisplay is DECSDM (DECSET 80): a Sixel picture is pinned to the
+	// top left of the screen and leaves the cursor alone. Reset, the picture
+	// is drawn at the cursor, the screen scrolls for it, and the cursor ends
+	// on the row below it.
+	SixelDisplay bool
 }
 
 type pen struct {
@@ -244,7 +249,9 @@ type Terminal struct {
 	promptToken              string
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
-	inputSawText             bool // printable non-space text was written at/after inputStart
+	inputSawText             bool   // printable non-space text was written at/after inputStart
+	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
+	editReset                bool   // the shell left bracketed paste mode for this prompt edit
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see
@@ -431,6 +438,7 @@ func (t *Terminal) ClearScreen() bool {
 		t.inputStartSet = false
 	}
 	t.promptStale = false
+	t.EndMultilineInput()
 	t.dropPromptRows()
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
@@ -937,6 +945,9 @@ func (t *Terminal) pushHistory(l *line) {
 	t.scrolled++
 	if t.histMax == 0 {
 		// Nothing is retained, so the line is dropped as it leaves the screen.
+		if t.images != nil {
+			t.images.dropLine(l.id)
+		}
 		t.noteDropped(l)
 		return
 	}
@@ -1071,10 +1082,15 @@ func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
 			if toHistory {
 				t.pushHistory(l)
 				t.shiftSavedHistory()
+			} else if t.images != nil {
+				t.images.dropLine(l.id)
 			}
 			copy(lines[top:bottom], lines[top+1:bottom+1])
 			lines[bottom] = t.recycle(l)
 		} else {
+			if t.images != nil {
+				t.images.dropLine(lines[top].id)
+			}
 			l := lines[bottom]
 			copy(lines[top+1:bottom+1], lines[top:bottom])
 			lines[top] = t.recycle(l)
@@ -1256,6 +1272,9 @@ func (t *Terminal) eraseRange(l *line, a, b int) {
 	}
 	if t.images != nil {
 		t.images.erase(l.id, a, b)
+		if row, ok := t.screenRow(l.id); ok && t.images.bound > 0 {
+			t.clearCellImages(row, a, b)
+		}
 	}
 	l.dropMarks(a, b)
 	l.fill(a, b, t.blankCell())

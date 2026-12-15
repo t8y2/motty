@@ -5,11 +5,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/probe"
 	"motty/internal/ai/risk"
@@ -255,6 +257,24 @@ func (state *State) paintAISettings(page *settingsPage) {
 		state.paintAICLIAuth(page)
 		state.paintAIModels(page)
 		state.paintAIBehaviour(page)
+		m, cfg := state.messages.AISettings, &state.ai.cfg
+		page.group(m.Instructions, func() {
+			ui.Column().Pad(18).Gap(10).Children(func() {
+				ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
+				ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
+				ui.Row().Children(func() {
+					count := utf8.RuneCountInString(cfg.instructions)
+					overLimit := count > agent.MaxInstructionRunes
+					color := state.pal.muted
+					if overLimit {
+						color = state.pal.danger
+					}
+					ui.Text(fmt.Sprintf("%d / %d", count, agent.MaxInstructionRunes)).FontSize(metrics.FontSizeS).Color(color)
+					ui.Spacer()
+					page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, overLimit || cfg.instructions == state.ai.settings.instructions)
+				})
+			})
+		})
 	})
 }
 
@@ -399,7 +419,7 @@ func (state *State) aiModelsStatus() (string, bool) {
 		return cfg.modelErr, true
 	}
 	if name := cfg.probeErrModel; name != "" {
-		if res, ok := state.aiGetProbeResult(cfg.selected, name); ok && res.Status == probe.StatusFailed {
+		if res, ok := state.aiGetProbeResult(state.aiInspectedProviderID(), name); ok && res.Status == probe.StatusFailed {
 			message := res.Error
 			if res.TimedOut {
 				message = m.ProbeTimedOut
@@ -895,6 +915,10 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		state.paintAIMCPConfig(page, endpoint, ready)
 	})
 	state.paintAIAgents(page)
+	// Keep the optional transfer directory from pushing host access below the viewport.
+	page.group("", func() {
+		state.paintDesktopMCPTransferRoot(page)
+	})
 }
 
 func (page *settingsPage) mcpAccessWarning(message string) {

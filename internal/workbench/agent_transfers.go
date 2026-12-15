@@ -80,11 +80,15 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 	if b.transferRootError != nil {
 		return "", b.transferRootError
 	}
+	return resolveTransferPath(b.currentAccess().roots, local, upload, recursive)
+}
+
+func resolveTransferPath(roots []agentTransferRoot, local string, upload, recursive bool) (string, error) {
 	if !filepath.IsAbs(local) {
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
-	for _, allowed := range b.currentAccess().roots {
+	for _, allowed := range roots {
 		relative, err := filepath.Rel(allowed.configured, local)
 		if err != nil || relative != "." && !filepath.IsLocal(relative) {
 			relative, err = filepath.Rel(allowed.resolved, local)

@@ -37,6 +37,8 @@ func deviceVendorOf(session *Session) remotestats.DeviceVendor {
 		return remotestats.DeviceVRP
 	case strings.EqualFold(software, "cisco"):
 		return remotestats.DeviceIOS
+	case strings.EqualFold(software, "h3c"), strings.EqualFold(software, "comware"):
+		return remotestats.DeviceComware
 	}
 	return 0
 }

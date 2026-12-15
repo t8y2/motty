@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/muxsession"
 	"time"
 
 	"motty/internal/desktop"
@@ -78,6 +79,8 @@ type Host struct {
 	// AgentForward asks the server to let programs in this host's shells use
 	// the local ssh-agent. Off unless the user turned it on.
 	AgentForward bool
+	// ShareTabs lets other opted-in SSH terminals use this transport.
+	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
 	// probes, shell integration or locale requests are sent beside the shell.
 	// It is how a gateway that permits only an interactive login is reached,
@@ -337,9 +340,24 @@ type Session struct {
 	// must not allocate, so the number and label are joined only when they
 	// change; tabHintID catches a session moved to another window, which gives
 	// it a new number.
-	tabHint           string
-	tabHintLabel      string
-	tabHintID         uint32
+	tabHint      string
+	tabHintLabel string
+	tabHintID    uint32
+	// tabDetail caches the connection, tags and notes block a tab's hover
+	// adds below its identity. A warm tab strip must not allocate, so the
+	// block is rebuilt only when one of its inputs changes.
+	tabDetail        string
+	tabDetailAddress string
+	tabDetailTags    string
+	tabDetailNotes   string
+	tabDetailLabel   string
+	tabDetailValid   bool
+	// tabLead caches the identity line followed by tabDetail, for the same
+	// reason: joining them every frame would allocate on a steady strip.
+	tabLead           string
+	tabLeadBase       string
+	tabLeadDetail     string
+	tabLeadValid      bool
 	tabLockedHintBase string
 	tabLockedHintText string
 	tabLockedHint     string
@@ -412,17 +430,56 @@ type Session struct {
 	// until the shell starts.
 	containerSudo         bool
 	containerSudoPassword string
+	// containerName is the container a container shell tab runs in, shown
+	// under its terminal. containerTools is the tools window it was opened
+	// from, brought back when the shell ends and the tab closes with it.
+	containerName  string
+	containerTools *remoteToolsWindow
+	// commandSeesHostFiles marks a containerCommand whose shell runs on the
+	// host itself, as a tmux or screen attach does, so a file uploaded to the
+	// host is one the shell can open. A container's shell sees another file
+	// system.
+	commandSeesHostFiles bool
+	// muxName is the multiplexer session a tab the panel opened is attached
+	// to, of the kind muxKind, and muxSource the tab whose connection it was
+	// opened on. A tab that knows its session's name can bring it back when its
+	// connection drops: it attaches again, on the source tab's connection while
+	// that tab is up, so the host is logged in to once. A session opened with
+	// no name has none, and its tab is not dialed again.
+	muxName   string
+	muxKind   muxsession.Kind
+	muxSource uint32
+	// muxHost names the host as muxSharedKeyOf named it for the source tab when
+	// the tab opened: the tab itself may not carry the route it was reached by.
+	muxHost muxHostKey
+	// muxChecking marks a tab whose session is being looked for on the host
+	// before it attaches again.
+	muxChecking bool
+	// muxBorrow, set for one dial, is the tab whose connection that dial
+	// borrows instead of opening its own.
+	muxBorrow uint32
+	// muxCheckOnOpen, set for one dial, has the tab look for its session on
+	// the connection that dial brings before its shell attaches: a tab on this
+	// machine, or one with no connected tab to look through first.
+	muxCheckOnOpen bool
+	// muxManual marks a retry the user asked for that waits for the tab's
+	// source tab to come back; it attaches as Enter would when it does.
+	muxManual bool
+	// muxWaiting and muxWaitSince say the tab has been waiting for its source
+	// tab since then; the wait has a limit.
+	muxWaiting   bool
+	muxWaitSince time.Duration
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
-	// sharedFrom is the tab whose connection this one borrows. Where the server
-	// refuses the borrowed shell, the tab connects on its own and asks that tab
-	// for the password it was let in with, so the same account is not typed twice.
+	// A refused cross-tab shell needs a separate login with a fresh code.
+	freshOTP bool
+	// tabShare records the SSH policy of this attempt. A waiting tab points
+	// to the attempt it joined, even when the sessions slice is rearranged.
+	tabShare, waitingFor *tabShare
+	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split from. A split repeats the shell
-	// beside it, so it borrows that pane's transport; every other session dials
-	// its own, since a bastion binds a transport to the asset picked on it and
-	// another tab of the same host must still see the menu.
+	// splitFrom is the pane this one was split or copied from.
 	splitFrom uint32
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*

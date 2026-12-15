@@ -54,6 +54,18 @@ func (state *State) hostNotesTooltip(host Host) string {
 	return truncateHostNotesTooltip(normalizeHostNotes(host.Notes))
 }
 
+// hostTagsAndNotesTooltip keeps the session manager and new-tab picker on the
+// same line and length limits, including the localized tag label.
+func hostTagsAndNotesTooltip(label, tags, notes string) string {
+	if tags == "" {
+		return notes
+	}
+	if notes == "" {
+		return label + ": " + tags
+	}
+	return truncateHostNotesTooltip(label + ": " + tags + "\n" + notes)
+}
+
 // hostNotesColumnVisible reports whether the hosts list has a note to show as a
 // column: some host in the catalog carries notes and privacy mode is not hiding
 // them. The list keeps its old columns while no host has notes, so a catalog

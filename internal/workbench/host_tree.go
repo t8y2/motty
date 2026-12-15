@@ -181,6 +181,11 @@ func (state *State) hostListCanDrop(from, to int, where ui.TreeDrop) bool {
 		}
 		return false
 	}
+	if target.Kind == hostTreeHost {
+		// A group dropped above or below a host takes that host's gap, so it can
+		// sit between two hosts of one level rather than only beside another group.
+		return where != ui.TreeDropInside && state.hostGroupBesideHostAllowed(source.GroupIndex, target.HostIndex)
+	}
 	if target.Kind != hostTreeGroup {
 		return false
 	}
@@ -630,6 +635,22 @@ func (state *State) hostListChanges(list *hostCatalogList) {
 					state.reorderHostBeside(hostID, targetID, after)
 				})
 			}
+			return
+		}
+		if source.Kind == hostTreeGroup && target.Kind == hostTreeHost {
+			path := state.hostGroups[source.GroupIndex].Name
+			hostID := state.hosts[target.HostIndex].ID
+			after := move.Where == ui.TreeDropAfter
+			ui.After(func() {
+				if state.activeSection != sectionHosts || state.modal != modalNone {
+					return
+				}
+				groupIndex := state.hostGroupIndex(path)
+				hostIndex := state.hostIndex(hostID)
+				if !state.placeHostGroupBesideHost(groupIndex, hostIndex, after) {
+					state.status, state.dialogError = state.dialogError, ""
+				}
+			})
 			return
 		}
 		if source.Kind == hostTreeGroup && target.Kind == hostTreeGroup {

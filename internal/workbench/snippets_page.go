@@ -407,12 +407,13 @@ func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeD
 		if sameSnippetGroup(form.list[srcIdx].Group, destGroup) {
 			return
 		}
-		form.list[srcIdx].Group = destGroup
-		form.selected = srcIdx
-		state.snippetTreeExpandAncestors(destGroup)
-		form.resetSnippetPreview()
-		state.refreshSnippets()
-		state.save()
+		name := form.list[srcIdx].Name
+		if err := state.moveSnippetWithRetry(srcIdx, destGroup); err != nil {
+			state.reportSnippetSaveFailure(err)
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.Tools.StatusSnippetMovedFmt, name)
+		state.showActionInfo(state.messages.Tools.SnippetsTitle, state.status)
 		return
 	}
 	// Dropping a snippet before/after another snippet: adopt its group and reorder.
@@ -437,7 +438,9 @@ func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeD
 	state.snippetTreeExpandAncestors(entry.Group)
 	form.resetSnippetPreview()
 	state.refreshSnippets()
-	state.save()
+	if err := state.saveWithResult(); err != nil {
+		state.reportSnippetSaveFailure(err)
+	}
 }
 
 func (state *State) clickSnippetsPage(id gfx.ID) bool {

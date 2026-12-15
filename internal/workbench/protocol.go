@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"motty/internal/adb"
 	"motty/internal/charset"
@@ -36,6 +38,7 @@ const (
 	protocolRDP
 	protocolWSL
 	protocolADB
+	protocolWeb
 )
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -65,6 +68,10 @@ const (
 
 // isSSH reports whether the host is reached over SSH.
 func (host Host) isSSH() bool { return host.Protocol == protocolSSH }
+
+// isWeb reports whether the host is a web link opened in the system browser
+// rather than a connection of its own.
+func (host Host) isWeb() bool { return host.Protocol == protocolWeb }
 
 // interactiveOnly reports whether the host is kept to its interactive session:
 // by its own switch, or because that session is a device CLI.
@@ -118,7 +125,7 @@ func (host Host) defaultPort() uint16 {
 		return defaultVNCPort
 	case protocolRDP:
 		return defaultRDPPort
-	case protocolWSL, protocolADB:
+	case protocolWSL, protocolADB, protocolWeb:
 		return 0
 	}
 	return defaultPort
@@ -188,7 +195,7 @@ func (session *Session) canBrowseFiles() bool {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl" or "adb"
+	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl", "adb" or "web"
 	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
@@ -237,6 +244,7 @@ type savedTransport struct {
 	// AgentForward is set for an SSH host whose shells may use the local
 	// ssh-agent.
 	AgentForward bool `json:"agent_forward,omitempty"`
+	ShareTabs    bool `json:"share_tabs,omitempty"`
 	// InteractiveOnly is set for an SSH host that must be sent only the pty and
 	// shell requests, the way a gateway that permits only an interactive login
 	// requires. A host that refused the client's probes is saved this way.
@@ -365,6 +373,8 @@ func (host Host) transport() savedTransport {
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
+	case protocolWeb:
+		return savedTransport{Protocol: "web"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
 		if host.Backspace == backspaceCtrlH {
@@ -394,6 +404,7 @@ func (host Host) transport() savedTransport {
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
@@ -462,6 +473,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
+			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
@@ -530,6 +542,10 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror
 		_, valid := adb.NormalizeSelector(host.Address)
 		return valid
+	case "web":
+		host.Protocol = protocolWeb
+		host.Address = strings.TrimSpace(host.Address)
+		return host.Address == "" || validWebURL(host.Address)
 	case "serial":
 		host.Proxy, host.Credential = nil, ""
 		flow := serial.FlowNone
@@ -564,6 +580,9 @@ func restoredBackspace(saved string) backspaceKey {
 // validEndpoint reports whether address can name a destination of the protocol:
 // a host name for the network protocols, a device name for a serial port.
 func validEndpoint(protocol hostProtocol, address string) bool {
+	if protocol == protocolWeb {
+		return validWebURL(address)
+	}
 	if protocol == protocolADB {
 		_, valid := adb.NormalizeSelector(address)
 		return valid
@@ -586,6 +605,24 @@ func validEndpoint(protocol hostProtocol, address string) bool {
 	return true
 }
 
+// validWebURL reports whether raw is an http or https address the system browser
+// can open. Only the two web schemes are accepted, so a saved link cannot turn
+// into a local file or another program's handler.
+func validWebURL(raw string) bool {
+	if raw == "" || len(raw) > 4096 || raw != strings.TrimSpace(raw) {
+		return false
+	}
+	if strings.IndexFunc(raw, func(r rune) bool { return r < ' ' || r == 0x7f || unicode.IsSpace(r) }) >= 0 {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return (scheme == "http" || scheme == "https") && parsed.Host != ""
+}
+
 // sameEndpoint reports whether two hosts are the same destination: for SSH and
 // Telnet the address, account and port, for a serial port the device. The
 // terminal transport is part of an SSH destination: typing its SSH address must
@@ -597,7 +634,7 @@ func sameEndpoint(a Host, b Host) bool {
 	if a.Protocol != b.Protocol || a.Terminal != b.Terminal || a.Address != b.Address {
 		return false
 	}
-	return a.Protocol == protocolSerial || a.Protocol == protocolADB || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
+	return a.Protocol == protocolSerial || a.Protocol == protocolADB || a.Protocol == protocolWeb || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
 }
 
 // sameDestination reports whether two hosts dial the same server. Unlike
@@ -819,6 +856,8 @@ func hostTarget(host Host) string {
 		return fmt.Sprintf("%s · %s", host.Address, lineText(host.Line))
 	case protocolADB:
 		return host.Address
+	case protocolWeb:
+		return host.Address
 	case protocolTelnet:
 		target := "telnet://" + host.Address
 		if host.Port != defaultTelnetPort {
@@ -853,6 +892,13 @@ func (host *Host) normalizeEndpoint() {
 	}
 	if host.Protocol == protocolSerial {
 		host.User, host.Port = "", 0
+		return
+	}
+	if host.Protocol == protocolWeb {
+		host.Address = strings.TrimSpace(host.Address)
+		host.User, host.Port, host.System = "", 0, sshconn.SystemUnknown
+		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""
+		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
 		return
 	}
 	if host.Port == 0 {

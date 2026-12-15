@@ -875,3 +875,44 @@ func TestAPortableKeyFileTravelsWithTheVault(t *testing.T) {
 		t.Fatalf("on another computer = %q, %v, %v", got, found, err)
 	}
 }
+
+func TestRevisionTracksOnlyTheLiveEncryptedRecord(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	revision := func(name string) [32]byte {
+		t.Helper()
+		got, err := v.Revision(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	absent := revision("first")
+	for _, name := range []string{"first", "second"} {
+		if err := v.Set(name, "same"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := revision("first")
+	if first == absent || first == revision("second") {
+		t.Fatal("independent secrets must have distinct revisions")
+	}
+	if err := v.Set("first", "same"); err != nil {
+		t.Fatal(err)
+	}
+	if first != revision("first") {
+		t.Fatal("unchanged record got a new revision")
+	}
+	if err := v.Set("first", "changed"); err != nil {
+		t.Fatal(err)
+	}
+	if first == revision("first") {
+		t.Fatal("changed record kept the same revision")
+	}
+	v.SetStamper(func() (string, error) { return "2", nil })
+	if err := v.Delete("first"); err != nil {
+		t.Fatal(err)
+	}
+	if revision("first") != absent {
+		t.Fatal("tombstone counted as a saved secret")
+	}
+}

@@ -359,3 +359,63 @@ func TestOwnWorkspaceDoesNotFallBackToTheActiveWorkspace(t *testing.T) {
 		t.Fatalf("a window without a source owns workspace %d", got)
 	}
 }
+
+func mustSession(t *testing.T, state *State, id uint32) *Session {
+	t.Helper()
+	session, ok := state.sessionByIDPointer(id)
+	if !ok {
+		t.Fatalf("session %d is gone", id)
+	}
+	return session
+}
+
+// secondServer opens another host's terminal and file panel in state, with its
+// own in-memory file server, and returns the session and that server.
+func secondServer(t *testing.T, state *State, world *world) (*Session, *workbenchSFTPRemote) {
+	t.Helper()
+	state.activeSection = sectionHosts
+	for _, host := range state.hosts {
+		if host.ID != state.selectedHostID {
+			state.selectedHostID = host.ID
+			break
+		}
+	}
+	fake := connect(t, state, world)
+	fake.set(func(s *sshconn.Status) {
+		s.Phase = sshconn.PhaseConnected
+		s.ServerVersion = "SSH-2.0-Test"
+		s.Method = "password"
+	})
+	state.Wake()
+	fake.shell(t).say("\x1b[0m")
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("the second host has no session")
+	}
+	remote := &workbenchSFTPRemote{
+		cwd:     "/home/test",
+		entries: map[string][]os.FileInfo{"/home/test": nil},
+		files:   map[string][]byte{},
+	}
+	fake.mu.Lock()
+	fake.sftp = remote
+	fake.mu.Unlock()
+	state.openSFTP(session)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy })
+	return session, remote
+}
+
+func waitSFTPTab(t *testing.T, state *State, w *sftpWindow, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if ready() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("file tab did not settle: busy=%t local=%q remote=%q error=%q",
+		w.view.busy, w.view.lfolder.path, w.view.path, w.view.errorText)
+}
