@@ -335,3 +335,35 @@ func TestCustomAlgorithmCategoriesDuringHandshake(t *testing.T) {
 		})
 	}
 }
+
+// ssh-dss is a weak host key offered only when explicitly asked for (compatible
+// or custom) or when a saved DSA key is already on file; the default fallback
+// for known hosts must not add it to an unrelated host's offer.
+func TestDSAHostKeyIsOfferedOnlyWhenAskedForOrAlreadyKnown(t *testing.T) {
+	if slices.Contains(defaultHostKeys(), ssh.InsecureKeyAlgoDSA) {
+		t.Fatalf("the default fallback offers ssh-dss: %v", defaultHostKeys())
+	}
+	if slices.Contains(hostKeyAlgorithms(nil, nil), ssh.InsecureKeyAlgoDSA) {
+		t.Fatal("a new host with defaults offers ssh-dss")
+	}
+	compatible := CompatibleAlgorithms()
+	if !slices.Contains(compatible.HostKeys, ssh.InsecureKeyAlgoDSA) {
+		t.Fatal("compatible mode lacks ssh-dss")
+	}
+	if !slices.Contains(compatible.Weak(), ssh.InsecureKeyAlgoDSA) {
+		t.Fatalf("compatible mode does not mark ssh-dss weak: %v", compatible.Weak())
+	}
+	parsed, err := ParseAlgorithms(ssh.InsecureKeyAlgoDSA)
+	if err != nil || !slices.Equal(parsed.HostKeys, []string{ssh.InsecureKeyAlgoDSA}) {
+		t.Fatalf("custom list: %+v, %v", parsed, err)
+	}
+	known := algorithmsFor(ssh.InsecureKeyAlgoDSA)
+	if got := hostKeyAlgorithms(known, nil); len(got) == 0 || got[0] != ssh.InsecureKeyAlgoDSA {
+		t.Fatalf("a saved DSA host key is not offered first: %v", got)
+	}
+	for _, known := range [][]string{algorithmsFor(ssh.KeyAlgoRSA), algorithmsFor(ssh.KeyAlgoED25519)} {
+		if got := hostKeyAlgorithms(known, nil); slices.Contains(got, ssh.InsecureKeyAlgoDSA) {
+			t.Fatalf("a saved non-DSA host widened its offer with ssh-dss: %v", got)
+		}
+	}
+}

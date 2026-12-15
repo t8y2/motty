@@ -433,8 +433,6 @@ var (
 	settingsParallelChoices         = [...]int{1, 2, 4}
 	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
 	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
-	settingsSFTPWindowOrderChoices  = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
-	settingsSFTPOpenModeChoices     = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
@@ -493,20 +491,6 @@ func (state *State) localDoubleClickLabel(action string) string {
 	}
 }
 
-func (state *State) settingsSFTPWindowOrderLabel(order sftpWindowOrder) string {
-	if order == sftpRemoteLeft {
-		return state.messages.Tools.FilesWindowRemoteLeft
-	}
-	return state.messages.Tools.FilesWindowLocalLeft
-}
-
-func (state *State) settingsSFTPOpenModeLabel(mode sftpOpenMode) string {
-	if mode == sftpOpenTab {
-		return state.messages.Tools.FilesOpenTab
-	}
-	return state.messages.Tools.FilesOpenWindow
-}
-
 func (state *State) paintFilesSettings(page *settingsPage) {
 	m := state.messages.Tools
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
@@ -523,10 +507,6 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 		page.group(m.FilesWindowGroup, func() {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
-			settingsChoiceRow(page, m.FilesWindowOrder, m.FilesWindowOrderDescription, &state.sftpWindowOrder, settingsSFTPWindowOrderChoices[:], state.settingsSFTPWindowOrderLabel,
-				func() { state.invalidateSFTPWindows(); state.save() }, nil)
-			settingsChoiceRow(page, m.FilesOpenMode, m.FilesOpenModeDescription, &state.sftpOpenMode, settingsSFTPOpenModeChoices[:], state.settingsSFTPOpenModeLabel,
-				func() { state.save() }, nil)
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 		})
 		page.group(m.FilesCommonGroup, func() {
@@ -604,10 +584,8 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
 		state.save()
-		for _, window := range state.sftpWindows {
-			if window != nil && !window.closed {
-				window.setDirectoryTreeDefault(state.sftpDirectoryTree)
-			}
+		if w := state.sftpWorkspace; w != nil && !w.closed {
+			w.setDirectoryTreeDefault(state.sftpDirectoryTree)
 		}
 	case hitSettingsConfigureColumns:
 		state.openSFTPColumnSettings()
@@ -670,9 +648,11 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 
 // applySFTPSettings gives every open file panel the current transfer settings.
 func (state *State) applySFTPSettings() {
-	for _, window := range state.sftpWindows {
-		if !window.closed && window.view.worker != nil {
-			state.configureSFTPWorker(window.view)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.view != nil && tab.view.worker != nil {
+				state.configureSFTPWorker(tab.view)
+			}
 		}
 	}
 	for index := range state.sessions {
@@ -792,8 +772,6 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	if state.sftpDefaultSort < 0 || state.sftpDefaultSort >= len(sftpDefaultOrders) {
 		state.sftpDefaultSort = 0
 	}
-	state.sftpWindowOrder = sftpWindowOrderFromString(saved.SFTPWindowOrder)
-	state.sftpOpenMode = sftpOpenModeFromString(saved.SFTPOpenMode)
 	state.filePreviewMB = normalizeFilePreviewMB(saved.FilePreviewMB)
 	state.customEditorPath = strings.TrimSpace(saved.CustomEditorPath)
 	if !validCustomEditorPath(state.customEditorPath) {

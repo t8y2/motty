@@ -282,8 +282,8 @@ func (state *State) finishLocalMove(view *sftpView, result localMoveResult) {
 		state.listLocal(view, view.lfolder.path)
 	}
 	if view.detached != nil {
-		view.detached.refreshDirectoryTreeNode(true, result.sourceDir)
-		view.detached.refreshDirectoryTreeNode(true, result.targetDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.sourceDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.targetDir)
 	}
 	if result.err != nil {
 		detail := fmt.Sprintf(messages.SFTPErrorFmt, result.err)
@@ -319,7 +319,11 @@ func (view *sftpView) flushDeferredPanelListings() {
 }
 
 func (state *State) sftpPanelCanDrag(view *sftpView, folder *sftpFolder) bool {
-	if view == nil || folder == nil || folder.searching() || folder.path == "" {
+	return view.panelRowsReady(folder) && !folder.searching()
+}
+
+func (view *sftpView) panelRowsReady(folder *sftpFolder) bool {
+	if view == nil || folder == nil || folder.path == "" {
 		return false
 	}
 	if view.dialog != sftpDialogNone || view.editPath != "" || view.bookmarksOpen || folder.headerMenuOpen {

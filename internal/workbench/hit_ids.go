@@ -46,19 +46,9 @@ var (
 	panesHits    = tree.Feature("panes")
 	fileTabsHits = tree.Feature("file-tabs")
 
-	fileTabList      = tree.Sub(fileTabsHits, tree.Name("tab"))
-	fileTabCloseList = tree.Sub(fileTabsHits, tree.Name("tab-close"))
-	docTabList       = tree.Sub(fileTabsHits, tree.Name("doc-tab"))
-	docTabCloseList  = tree.Sub(fileTabsHits, tree.Name("doc-tab-close"))
+	docTabList      = tree.Sub(fileTabsHits, tree.Name("doc-tab"))
+	docTabCloseList = tree.Sub(fileTabsHits, tree.Name("doc-tab-close"))
 )
-
-func sftpFileTabID(sessionID uint32) gfx.ID {
-	return fileTabList.At(int(sessionID))
-}
-
-func sftpFileTabCloseID(sessionID uint32) gfx.ID {
-	return fileTabCloseList.At(int(sessionID))
-}
 
 func documentTabID(tabID uint32) gfx.ID {
 	return docTabList.At(int(tabID))

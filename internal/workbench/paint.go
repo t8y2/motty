@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -423,7 +424,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintLocalProxyFocus(canvas)
 	state.transfers.recordHoverPointer(canvas)
 	// Last, so a tooltip is never covered by what it describes.
-	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter {
+	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil && !state.sftpWorkspace.ui.tooltip.Showing().IsZero()
+	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive {
 		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	state.fileNotices.paintAt(canvas, state.Theme(), gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}, state.toastPlacement.position())
@@ -519,6 +521,7 @@ type windowBar struct {
 	assistant  ui.Box
 	transfers  ui.Box
 	broadcast  ui.Box
+	pinnedSFTP ui.Box
 	title      ui.Box
 	titleLabel string
 	tabs       []barTab
@@ -560,6 +563,7 @@ type barTab struct {
 type barGeometry struct {
 	width             float32
 	tabCount          int
+	pinnedSFTPCount   int
 	barButtons        int
 	leftButtons       int
 	broadcastLabel    string
@@ -664,13 +668,6 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 			for _, workspace := range state.workspaceTabs {
 				if uint32(workspace.ID) == tab.id {
 					label, locked = state.tabLabel(workspace), workspace.Locked
-					break
-				}
-			}
-		case windowTabFile:
-			for _, fileTab := range state.sftpTabs {
-				if fileTab != nil && !fileTab.closed && fileTab.session.ID == tab.id {
-					label = state.sftpFileTabTitle(fileTab)
 					break
 				}
 			}
@@ -915,6 +912,9 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 			return result
 		}
 	}
+	if result, handled := state.sftpTabScroll(event); handled {
+		return result
+	}
 	return state.windowPage().Wheel(event)
 }
 
@@ -1104,6 +1104,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		broadcastLabel = state.activeBroadcastLabel()
 	}
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
+	pinnedSFTPCount := state.pinnedSFTPCount()
 	locked := false
 	for _, tab := range state.workspaceTabs {
 		locked = locked || tab.Locked
@@ -1111,6 +1112,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	tabWidths := state.windowTabRequestedWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
+		geometry.pinnedSFTPCount == pinnedSFTPCount &&
 		geometry.barButtons == buttons && geometry.leftButtons == leftButtons && geometry.broadcastLabel == broadcastLabel &&
 		geometry.orientation == state.tabOrientation &&
 		geometry.locked == locked &&
@@ -1135,7 +1137,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		layoutWidths = append(layoutWidths, probeTab.Rect().Width)
 	}
 	*geometry = barGeometry{
-		width: width, tabCount: tabCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
+		width: width, tabCount: tabCount, pinnedSFTPCount: pinnedSFTPCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:         locked,
 		numbers:        state.tabNumbers,
 		orientation:    state.tabOrientation,
@@ -1184,18 +1186,12 @@ func (state *State) declareProbeBar() {
 // new-tab button stays at the end of that room instead of being pushed out of the
 // window. With probe set only the places are declared, for windowBarGeometry.
 func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geometry barGeometry, scroll float32) {
-	m, pal, chrome := state.messages, state.pal, &state.chrome
-	visibleFileTabs := 0
-	for _, tab := range state.sftpTabs {
-		if tab != nil && !tab.closed {
-			visibleFileTabs++
-		}
-	}
-	visibleFileTabs += state.documentTabCount()
-	visibleFileTabs += state.settingsTabCount()
+	m, chrome := state.messages, &state.chrome
+	visibleFileTabs := state.documentTabCount() + state.settingsTabCount()
 	settingsPlace := state.settingsTabPlace()
 	settingsDeclared := false
 	bar.tabs = bar.tabs[:0]
+	bar.pinnedSFTP = ui.Box{}
 	bar.title = ui.Box{}
 	bar.titleLabel = ""
 	if probe {
@@ -1211,9 +1207,10 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		row.Background(state.windowFrameColor())
 	}
 	row.Children(func() {
-		// The terminal-only window has no hosts page to go home to.
+		// The terminal-only window has no hosts page or pinned SFTP workspace.
 		if !state.terminalOnly {
-			state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+			state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap, 0, 0)
+			state.declarePinnedSFTPTab(bar, probe)
 		}
 		state.declareElevatedBadge()
 		state.declareToolbarDockTop(probe, toolbarDockTopLeft)
@@ -1279,83 +1276,6 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 						}
 					}
 					visibleFileIndex := 0
-					for _, fileTab := range state.sftpTabs {
-						if fileTab == nil || fileTab.closed {
-							continue
-						}
-						baseIndex := len(state.workspaceTabs) + visibleFileIndex
-						visibleFileIndex++
-						id, closeID := sftpFileTabID(fileTab.session.ID), sftpFileTabCloseID(fileTab.session.ID)
-						if probe {
-							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(geometry, len(bar.tabs)))
-						} else {
-							entry := barTab{fileSession: fileTab.session.ID, id: id, closeID: closeID}
-							if state.tabNumbers {
-								entry.number = tabNumber(state.windowTabIndex(windowTab{kind: windowTabFile, id: fileTab.session.ID}) + 1)
-							}
-							active := state.activeSection == sectionSFTP && state.activeSFTPTab == fileTab.session.ID
-							hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
-							dropped := state.foreignFileTab == fileTab.session.ID
-							foreground := pal.muted
-							fill := pal.tab
-							switch {
-							case active:
-								fill, foreground = pal.tabActive, pal.text
-							case hovered:
-								fill, foreground = pal.tabHover, pal.text
-							}
-							color := fileTab.session.host.Color
-							entry.tint = color
-							entry.base = fill
-							fill = tabFill(pal, fill, color, active)
-							edge := tabBorderColor(pal, color, active)
-							if dropped {
-								// A file drag from another window would land in this
-								// tab's server folder.
-								fill, edge, foreground = pal.tabActive, pal.accent, pal.text
-							}
-							entry.background = fill
-							first := float32(0)
-							if firstPending {
-								first, firstPending = -scroll, false
-							}
-							label := state.sftpFileTabTitle(fileTab)
-							entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-							entry.box = ui.Row().Size(geometry.widthAt(len(bar.tabs)), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
-								HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
-								entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
-								if state.tabNumbers && entry.number != "" {
-									// File tabs follow the session tabs in the number row,
-									// as they do for the number shortcuts.
-									ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(tabNumberInk(foreground, color, active)).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
-								}
-								ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-								entry.light = ui.Slot().Size(9, 20).MarginSides(0, 0, 0, 7)
-								ui.Spacer()
-								if !active && !hovered {
-									ui.Slot().Size(20, 20)
-									return
-								}
-								var closeFill gfx.Color
-								if ui.Canvas().Hovered() == closeID {
-									closeFill = pal.line
-									if active {
-										closeFill = pal.tabCloseHot
-									}
-								}
-								ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
-									HitWith(closeID, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
-									ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
-								})
-							})
-							bar.tabs = append(bar.tabs, entry)
-						}
-						if settingsPlace == baseIndex+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
-							settingsDeclared = true
-						}
-					}
 					for _, doc := range state.documentTabs {
 						if doc == nil || doc.closed || !doc.inMainTab {
 							continue
@@ -1437,7 +1357,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
 	if !editing {
 		// A tooltip must not cover the field the name is being typed in.
-		tabOptions.Hint = state.workspaceTabHint(workspace, label)
+		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
 		// The tab under the field is not a second focusable control: the field
@@ -1529,16 +1449,14 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 // workspace tab: the connection number and the name the tab shows, the host
 // connection and its tags and notes, then the directory path or desktop status
 // the tab itself cannot fit.
-func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
+func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, number string) string {
 	session := state.tabSession(workspace)
 	hint := label
 	if directory := state.tabDirectory(workspace); directory != "" {
 		hint = directory
 	}
-	// The number is the same session id the assistant's tools take, so a name
-	// shared by two connections is still unambiguous.
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint), state.tabHoverDetail(session))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1615,21 +1533,27 @@ func (state *State) tabHoverDetail(session *Session) string {
 	return session.tabDetail
 }
 
-// tabHoverIdentity is the tab hint's "<session id>:<label>" first line. The
-// result is cached per session because a warm tab strip must not allocate,
-// while formatting the number and joining the label would allocate on every
-// frame. Empty label gives the number alone.
-func (session *Session) tabHoverIdentity(label string) string {
-	if session.tabHintID == session.ID && session.tabHintLabel == label && session.tabHint != "" {
+// Numbered tabs lead with the shortcut position shown on the tab. Keep the
+// stable ID used by the assistant on its own line, even if the numbers match.
+func (session *Session) tabHoverIdentity(label, number, idFmt string) string {
+	if session.tabHintID == session.ID && session.tabHintLabel == label &&
+		session.tabHintNumber == number && session.tabHintIDFmt == idFmt && session.tabHint != "" {
 		return session.tabHint
 	}
 	session.tabHintID, session.tabHintLabel = session.ID, label
-	if label == "" {
-		session.tabHint = fmt.Sprint(session.ID)
-	} else {
-		session.tabHint = fmt.Sprint(session.ID) + ":" + label
+	session.tabHintNumber, session.tabHintIDFmt = number, idFmt
+	prefix := number
+	if prefix == "" {
+		prefix = sessionHandle(session.ID)
 	}
-	return session.tabHint
+	if label != "" {
+		prefix += ":" + label
+	}
+	if number != "" {
+		prefix += "\n" + fmt.Sprintf(idFmt, session.ID)
+	}
+	session.tabHint = prefix
+	return prefix
 }
 
 // tabHoverLead caches the identity line and the detail block joined as the tab
@@ -1684,6 +1608,7 @@ func (state *State) barIconButton(id gfx.ID, icon uint8, label, hint string) ui.
 // the layout kept for them, and the session's name.
 func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	bar := &state.chrome.bar
+	state.paintPinnedSFTPTab(canvas)
 	state.paintWorkspaceTabParts(canvas, state.windowBarTabsRoom(canvas, strip), bar.tabs)
 	state.paintWindowBarTitle(canvas)
 	if label := state.chrome.geometry.broadcastLabel; label != "" {
@@ -1693,11 +1618,209 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	state.paintToolbarDockTop(canvas, &state.toolbarDock.topRight, toolbarDockTop)
 }
 
-// windowBarTitle names what the window shows when the tabs are in the sidebar:
-// the file tab in front, else the active session, else the app's own name.
+// sftpChromeSurface is the seamless surface shared by the active Chrome-style
+// SFTP tab in the horizontal titlebar and the sub-tab strip directly beneath it.
+func (state *State) sftpChromeSurface() gfx.Color {
+	if state.pal.dark {
+		return state.pal.shell
+	}
+	return state.pal.surface
+}
+
+// sftpPaneControlBg is the calm surface for pane headers, path bars, column
+// headers, and the compact single-line footer.
+func (state *State) sftpPaneControlBg() gfx.Color {
+	if state.pal.dark {
+		return state.pal.workspace.Mix(state.pal.shell, 0.72)
+	}
+	return state.pal.workspace.Mix(state.pal.surface, 0.55)
+}
+
+// sftpPaneListBg is the distraction-free file list background.
+func (state *State) sftpPaneListBg() gfx.Color {
+	if state.pal.dark {
+		return state.pal.workspace
+	}
+	return state.pal.surface
+}
+
+// sftpPaneDivider is a crisp, low-glare 1px hairline used across SFTP pane
+// borders, headers, and the central split divider.
+func (state *State) sftpPaneDivider() gfx.Color {
+	if state.pal.dark {
+		return state.pal.line.Mix(state.pal.workspace, 0.30)
+	}
+	return state.pal.line
+}
+
+func (state *State) pinnedSFTPCount() int {
+	if state.sftpWorkspace != nil && !state.sftpWorkspace.closed {
+		return state.sftpWorkspace.totalTabCount()
+	}
+	return 0
+}
+
+func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
+	m := state.messages.SFTPWindow
+	const padX = float32(10)
+	width := padX*2 + 14 + 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
+	if count > 0 {
+		badge := float32(math.Ceil(float64(canvas.TextWidthWeight(strconv.Itoa(count), 10, gfx.WeightMedium))))
+		width += 6 + max(badge+10, 18)
+	}
+	return width
+}
+
+// declarePinnedSFTPTab declares the unclosable Chrome-style SFTP workspace tab
+// next to the Hosts button in both horizontal and vertical tab orientations.
+// In horizontal tab mode a vertical divider separates it from connection tabs.
+func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
+	pal, m := state.pal, state.messages.SFTPWindow
+	showDivider := state.tabOrientation != tabsVertical
+	count := state.pinnedSFTPCount()
+	width := state.pinnedSFTPWidth(ui.Canvas(), count)
+	if probe {
+		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
+		if showDivider {
+			ui.Slot().Size(1, 14).Shrink(0).MarginSides(0, 8, 0, 4)
+		}
+		return
+	}
+	active := state.activeSection == sectionSFTP
+	hovered := ui.Canvas().Hovered() == hitPinnedSFTP
+
+	if active {
+		topInset := max((windowBarHeight-barTabHeight)/2, 4)
+		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, 6, 0, 6).Children(func() {
+			ui.Slot().Height(topInset).Shrink(0)
+			bar.pinnedSFTP = ui.Slot().Size(width, max(windowBarHeight-topInset, barTabHeight)).Shrink(0).
+				HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: true, Hint: m.Title})
+		})
+	} else {
+		fill, fg := gfx.Color{}, pal.muted
+		if hovered {
+			fill, fg = pal.tabHover, pal.text
+		}
+		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6).
+			PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).Radius(radius.item).Background(fill).
+			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
+			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
+			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
+			if count > 0 {
+				ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
+					ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
+				})
+			}
+		})
+	}
+	if showDivider {
+		divider := pal.line
+		if pal.dark {
+			divider = pal.line.Mix(pal.muted, 0.15)
+		}
+		ui.Slot().Width(1).Height(14).Shrink(0).MarginSides(0, 8, 0, 4).Background(divider)
+	}
+}
+
+// paintPinnedSFTPTab draws the active Chrome-style pinned SFTP tab silhouette
+// (rounded top corners + concave outward bottom feet) together with its icon,
+// label, and sub-tab count badge.
+func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
+	if state.activeSection != sectionSFTP {
+		return
+	}
+	box := state.chrome.bar.pinnedSFTP
+	if !box.Valid() {
+		return
+	}
+	rect := snapRect(box.Rect())
+	if rect.Width <= 0 || rect.Height <= 0 {
+		return
+	}
+	pal, m := state.pal, state.messages.SFTPWindow
+	const rTop = float32(8)
+	const rFoot = float32(8)
+	const k = float32(0.55228475)
+
+	w := rect.Width
+	// Extend 1px downward to cleanly bridge over the workspace's 1px top hairline.
+	h := rect.Height + 1
+	totalW := w + 2*rFoot
+	shapeRect := gfx.Rect{X: rect.X - rFoot, Y: rect.Y, Width: totalW, Height: h}
+
+	fillPath := canvas.PathBuilder()
+	fillPath.MoveTo(0, h)
+	fillPath.CubicTo(rFoot*k, h, rFoot, h-rFoot*(1-k), rFoot, h-rFoot)
+	fillPath.LineTo(rFoot, rTop)
+	fillPath.CubicTo(rFoot, rTop*(1-k), rFoot+rTop*(1-k), 0, rFoot+rTop, 0)
+	fillPath.LineTo(rFoot+w-rTop, 0)
+	fillPath.CubicTo(rFoot+w-rTop*(1-k), 0, rFoot+w, rTop*(1-k), rFoot+w, rTop)
+	fillPath.LineTo(rFoot+w, h-rFoot)
+	fillPath.CubicTo(rFoot+w, h-rFoot*(1-k), rFoot+w+rFoot*(1-k), h, totalW, h)
+	fillPath.Close()
+	canvas.DrawPath(fillPath.Path(totalW, h), shapeRect, gfx.PathStyle{Fill: state.sftpChromeSurface()})
+
+	// Crisp open-bottom outline tracing the flared feet, sides, and rounded top.
+	const half = float32(0.5)
+	strokeH := rect.Height
+	strokeRect := gfx.Rect{X: rect.X - rFoot, Y: rect.Y, Width: totalW, Height: strokeH}
+	strokePath := canvas.PathBuilder()
+	strokePath.MoveTo(0, strokeH-half)
+	strokePath.CubicTo(rFoot*k, strokeH-half, rFoot+half, strokeH-rFoot*(1-k), rFoot+half, strokeH-rFoot)
+	strokePath.LineTo(rFoot+half, rTop)
+	strokePath.CubicTo(rFoot+half, rTop*(1-k), rFoot+rTop*(1-k), half, rFoot+rTop, half)
+	strokePath.LineTo(rFoot+w-rTop, half)
+	strokePath.CubicTo(rFoot+w-rTop*(1-k), half, rFoot+w-half, rTop*(1-k), rFoot+w-half, rTop)
+	strokePath.LineTo(rFoot+w-half, strokeH-rFoot)
+	strokePath.CubicTo(rFoot+w-half, strokeH-rFoot*(1-k), rFoot+w+rFoot*(1-k), strokeH-half, totalW, strokeH-half)
+	canvas.DrawPath(strokePath.Path(totalW, strokeH), strokeRect, gfx.PathStyle{
+		Stroke:      state.sftpPaneDivider(),
+		StrokeWidth: 1,
+		Join:        gfx.JoinRound,
+		Cap:         gfx.CapRound,
+	})
+
+	// Icon + label + optional sub-tab count badge stay aligned on the window
+	// bar's vertical centerline so activating SFTP never shifts the text down.
+	fg := pal.text
+	x := rect.X + 10
+	midY := windowBarHeight / 2
+	const iconSide = float32(14)
+	canvas.DrawIcon(lucideIcons[iconFolderOpen], gfx.Rect{X: x, Y: midY - iconSide/2, Width: iconSide, Height: iconSide}, fg)
+	x += iconSide + 6
+
+	titleW := float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
+	const lineH = float32(20)
+	canvas.Label(m.TabTitle, gfx.Rect{X: x, Y: midY - lineH/2, Width: titleW, Height: lineH}, gfx.TextStyle{
+		Size:   metrics.FontSizeS,
+		Weight: gfx.WeightMedium,
+		Color:  fg,
+	})
+	x += titleW
+
+	if count := state.pinnedSFTPCount(); count > 0 {
+		x += 6
+		label := strconv.Itoa(count)
+		badgeTextW := float32(math.Ceil(float64(canvas.TextWidthWeight(label, 10, gfx.WeightMedium))))
+		badgeW := max(badgeTextW+10, 18)
+		const badgeH = float32(16)
+		badgeRect := gfx.Rect{X: x, Y: midY - badgeH/2, Width: badgeW, Height: badgeH}
+		badgeBg := pal.surface
+		if !pal.dark {
+			badgeBg = pal.workspace
+		}
+		canvas.RoundedBorder(badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
+		canvas.LabelCenter(label, badgeRect, gfx.TextStyle{
+			Size:   10,
+			Weight: gfx.WeightMedium,
+			Color:  pal.muted,
+		})
+	}
+}
+
 func (state *State) windowBarTitle() string {
-	if manager := state.activeSFTPWindow(); manager != nil {
-		return state.sftpFileTabTitle(manager)
+	if state.activeSection == sectionSFTP {
+		return state.messages.SFTPWindow.Title
 	}
 	if doc := state.activeDocumentTabWindow(); doc != nil {
 		return state.documentTabTitle(doc)

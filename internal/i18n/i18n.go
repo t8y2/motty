@@ -883,6 +883,7 @@ type Messages struct {
 
 	CloseLockedTabTitle           string
 	TabLockedHint                 string
+	TabSessionIDFmt               string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string

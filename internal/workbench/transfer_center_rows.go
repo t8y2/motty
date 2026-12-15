@@ -75,9 +75,6 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, width float32, details *transferDetails, queue bool) {
 	pal, entry := state.pal, &state.transfers.entries[index]
 	trigger, status := hitTransfersDetails, hitTransfersStatus
-	if queue {
-		trigger, status = sftpWindowQueueRows, sftpWindowQueueStatus
-	}
 	id, statusID := trigger.At(entry.id), status.At(entry.id)
 	hovered := ui.Canvas().Hovered()
 	hover := hovered == rowID || hovered == id || hovered == statusID
@@ -253,9 +250,6 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 	m, snapshot := state.messages.Transfers, entry.snapshot
 	// A file tab can remain visible behind the global center on the same canvas.
 	var mount gfx.Scope
-	if queue {
-		mount = sftpWindowQueueActions
-	}
 	actionID := func(scope gfx.Scope) gfx.ID {
 		return tree.MountID(mount, scope.At(entry.id))
 	}

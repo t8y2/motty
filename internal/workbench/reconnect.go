@@ -208,12 +208,14 @@ func (state *State) advanceReconnects() {
 			state.startConnectionMode(session, session.host, true)
 		}
 	}
-	for _, w := range state.sftpWindows {
-		if w == nil || w.closed || !w.ownsConnection {
-			continue
-		}
-		if state.takeDueReconnect(&w.session, now) {
-			w.dialOwned(true)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() || !tab.ownsConnection {
+				continue
+			}
+			if state.takeDueReconnect(&tab.session, now) {
+				tab.dialOwned(true)
+			}
 		}
 	}
 }
@@ -227,11 +229,13 @@ func (state *State) requestReconnectFrames(canvas *gfx.Canvas) {
 		}
 		canvas.RequestFrameIn(max(session.reconnectDue-now, time.Millisecond))
 	}
-	for _, w := range state.sftpWindows {
-		if w == nil || w.closed || !w.ownsConnection || !w.session.reconnectPending {
-			continue
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() || !tab.ownsConnection || !tab.session.reconnectPending {
+				continue
+			}
+			canvas.RequestFrameIn(max(tab.session.reconnectDue-now, time.Millisecond))
 		}
-		canvas.RequestFrameIn(max(w.session.reconnectDue-now, time.Millisecond))
 	}
 	// A tunnel waiting for its own retry is a waiter too, even when no tab is.
 	for _, tunnel := range state.forwardTunnels {
@@ -296,9 +300,11 @@ func (state *State) applyReconnectPolicy() {
 	for index := range state.sessions {
 		state.applySessionReconnectPolicy(&state.sessions[index], policy)
 	}
-	for _, w := range state.sftpWindows {
-		if w != nil && !w.closed && w.ownsConnection {
-			state.applySessionReconnectPolicy(&w.session, policy)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection {
+				state.applySessionReconnectPolicy(&tab.session, policy)
+			}
 		}
 	}
 	// Forwards that waited for a retry this change took away stop now.

@@ -201,6 +201,28 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	}
 	if count > 0 {
 		switch {
+		case view.detached != nil && view.paneTab != nil:
+			w := view.detached
+			side, _ := w.sideOfTab(view.paneTab)
+			other := w.visibleTabOn(1 - side)
+			otherPath := ""
+			if other != nil && other.ready() && other.folder() != nil {
+				otherPath = other.folder().path
+			}
+			if local {
+				rows.add(components.ContextMenuItem{ID: hitSFTPMenuSend, Label: w.transferButtonLabel(side),
+					Description: otherPath, Value: otherPath, Hint: otherPath, Icon: icon(iconSFTPUpload), Disabled: otherPath == "" || busy})
+			} else {
+				rows.add(components.ContextMenuItem{ID: hitSFTPMenuDownload, Label: messages.SFTPDownload, Icon: icon(iconDownload), Disabled: busy})
+				if other != nil && other.ready() {
+					if other.isLocal() {
+						rows.add(components.ContextMenuItem{ID: hitSFTPMenuDownloadHere, Label: messages.Tools.DownloadHere, Icon: icon(iconFileDown), Disabled: busy})
+					} else {
+						rows.add(components.ContextMenuItem{ID: hitSFTPMenuSend, Label: w.transferButtonLabel(side),
+							Description: otherPath, Value: otherPath, Hint: otherPath, Icon: icon(iconCopy), Disabled: otherPath == "" || busy})
+					}
+				}
+			}
 		case view.localOnly:
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuInsertPath, Label: messages.SFTPInsertPath, Icon: icon(iconTerminal), Disabled: session.term == nil || session.term.shell == nil || busy})
 		case local:

@@ -1065,6 +1065,23 @@ func (t *terminal) sendInput(p []byte, drain, typing bool) bool {
 }
 
 func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bool) bool {
+	return t.deliverLogicalInput(injectionInput{bytes: p, logical: logical, typing: typing, unknown: unknown}, drain)
+}
+
+// sendEncodedText keeps the bytes of an already encoded shell argument while
+// history, recording and completion see its UTF-8 text.
+func (t *terminal) sendEncodedText(wire, text []byte) bool {
+	if t.transferHoldsInput {
+		return false
+	}
+	return t.deliverLogicalInput(injectionInput{bytes: wire, logical: text, typing: true, encoded: true}, true)
+}
+
+func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
+	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
+	if input.encoded {
+		p = logical
+	}
 	// Any other input takes the terminal back from a line-by-line paste: the
 	// remaining lines would otherwise be interleaved with what the user is
 	// typing. The queue's own writes pass through writing.
@@ -1100,7 +1117,7 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 		// The shell has not received this key yet; queue the whole event so its
 		// recording, prompt state and completion bookkeeping run when the shell
 		// actually gets it, at the prompt it is at then.
-		t.injection.queueLogical(p, logical, typing, unknown)
+		t.injection.queueLogical(input)
 		return true
 	}
 	if unknown {
@@ -1126,7 +1143,12 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 			t.onCommand(command)
 		}
 	}
-	accepted := t.writeShellInput(p)
+	var accepted bool
+	if input.encoded {
+		accepted = t.shell.Write(input.bytes)
+	} else {
+		accepted = t.writeShellInput(p)
+	}
 	if accepted {
 		t.observePredictionInput()
 		t.inputSent = true
@@ -2114,8 +2136,21 @@ func (state *State) connectionInUse(session *Session) bool {
 // tab is what keeps its connection alive. The docked file panel does not count:
 // it lives inside the terminal tab and goes whenever that tab does.
 func (state *State) fileWindowInUse(session *Session) bool {
-	w := state.sftpWindows[session.ID]
-	return w != nil && !w.closed
+	w := state.sftpWorkspace
+	if w == nil || w.closed || session == nil {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	for _, tab := range w.retired {
+		if tab != nil && !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseKeptConnection closes a connection that outlived its shell once the
