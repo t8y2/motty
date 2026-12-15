@@ -1390,6 +1390,9 @@ type State struct {
 	pendingContainerSudoPassword string
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
+	// pendingMux is the multiplexer session the next command tab attaches to,
+	// and the tab it is opened from.
+	pendingMux pendingMuxTab
 	// pendingSplitFrom is the session the next session repeats: set by a split
 	// or a duplicated terminal, taken by the pane that opens beside it.
 	pendingSplitFrom uint32
@@ -3031,14 +3034,29 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 }
 
 // canReconnect reports whether a tab has nothing live left to talk to.
+// redialable reports whether the tab can be dialed again when it ends. A tab
+// that runs its own shell can. A command tab borrowed another tab's connection
+// for one command; it can when that command only reattaches to something that
+// outlives the connection on the host, as a named multiplexer session does, so
+// attaching again brings the same session back. A container's shell is gone
+// with its exec, and a session opened with no name cannot be found again: their
+// tabs are not dialed again.
+func (session *Session) redialable() bool {
+	return session.containerCommand == "" || session.muxName != ""
+}
+
 func (state *State) canReconnect(session *Session) bool {
-	return session.containerCommand == "" && (session.restored || session.term != nil && session.term.shell == nil &&
+	return session.redialable() && (session.restored || session.term != nil && session.term.shell == nil &&
 		(session.term.ended || session.phase == sshconn.PhaseFailed || session.phase == sshconn.PhaseClosed))
 }
 
 // reconnect dials a tab's host again in the same tab.
 func (state *State) reconnect(session *Session) {
-	if session.containerCommand != "" {
+	if !session.redialable() {
+		return
+	}
+	if session.muxName != "" {
+		state.reattachMux(session)
 		return
 	}
 	state.startConnection(session, session.host)
@@ -4334,6 +4352,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
+	mux := state.pendingMux
+	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
@@ -4348,6 +4368,9 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		return nil
 	}
 	session.commandSeesHostFiles = seesHostFiles && command != ""
+	if command != "" && mux.name != "" {
+		session.muxName, session.muxKind, session.muxSource, session.muxHost = mux.name, mux.kind, mux.source, mux.host
+	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
 	if command != "" && sudo {

@@ -20,7 +20,7 @@ func (l *lender) Share(func()) (Connection, error) {
 	if !connected || l.world.refuse {
 		return nil, sshconn.ErrNotShareable
 	}
-	child := &fakeConn{}
+	child := &fakeConn{shellErr: l.world.lentShellErr}
 	l.fakeConn.mu.Lock()
 	generation, fingerprint := l.fakeConn.status.ConnectionGeneration, l.fakeConn.status.HostKey.Fingerprint
 	l.fakeConn.mu.Unlock()
@@ -47,6 +47,9 @@ type sharingWorld struct {
 	*world
 	shared []*fakeConn
 	refuse bool
+	// lentShellErr, when set, is what every lent connection answers a shell
+	// request with, as a server at its session limit does.
+	lentShellErr error
 	// slowShells lends connections whose shells open in the background, so a
 	// test can hold the request there.
 	slowShells bool
