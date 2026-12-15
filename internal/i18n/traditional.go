@@ -2527,7 +2527,7 @@ var traditionalTools = ToolsMessages{
 	PasswordHintDescription: "在 sudo、su 和 SSH/SCP 的密碼提示處列出已儲存的密碼，選擇後才會傳送。身分在「設定 > 安全 > 身分」中儲存。",
 	CloseConfirmRow:         "關閉執行中的工作階段前確認",
 
-	CloseWindowConfirmRow: "關閉視窗前確認",
+	CloseWindowConfirmRow: "關閉應用程式視窗前確認",
 
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "終端機裡的程式請求通知時（OSC 9、777、99），顯示系統通知。",
