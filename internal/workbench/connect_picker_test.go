@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -362,6 +363,78 @@ func TestNewTabPickerGroupsHostsAndTheWheelSurvivesTheNextPaint(t *testing.T) {
 	after, ok := hitByID(&canvas, hitCommandPaletteItems.At(int(top/commandPaletteRowStep)))
 	if !ok || after.Label == first.Label {
 		t.Fatalf("the wheel did not change the first row: %q -> %q", first.Label, after.Label)
+	}
+}
+
+func TestNewTabPickerSearchDistinguishesHostsWithTheSameName(t *testing.T) {
+	options := testOptions(t)
+	if err := saveState(options.StatePath, savedState{Hosts: []savedHost{
+		{ID: "east", Label: "Gateway", Group: "East/Edge", Address: "east.example", Tags: []string{"blue", "api"}, Notes: "East node\nPrimary"},
+		{ID: "west", Label: "Gateway", Group: "West/Edge", Address: "west.example", Notes: "West node"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	state.Click(hitNewTab)
+	state.commandPalette.search.Insert("gateway")
+	view := openPickerView(t, state, 1)
+	for index, group := range []string{"East/Edge", "West/Edge"} {
+		snapshot := view.Snapshot()
+		row, ok := hitByIDSnapshot(snapshot.Hits, hitCommandPaletteItems.At(index))
+		if !ok || row.Label != "Gateway" {
+			t.Fatalf("result %d = %q, want Gateway", index, row.Label)
+		}
+		found := false
+		for _, text := range snapshot.Texts {
+			if text.Layer == dialogLayer && text.Value == group && pointInRect(text.Bounds.X, text.Bounds.Y, row.Bounds) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("result %d is missing group %q", index, group)
+		}
+		if err := view.Move(row.Bounds.X+40, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, text := range view.Snapshot().Texts {
+			if text.Layer == tooltipLayer {
+				lines = append(lines, text.Value)
+			}
+		}
+		want := []string{state.messages.FieldTags + ": blue, api\nEast node\nPrimary", "West node"}
+		if got := strings.Join(lines, "\n"); got != want[index] {
+			t.Errorf("hover on %s shows %q, want %q", group, got, want[index])
+		}
+	}
+}
+
+func TestRecentPickerHostHintKeepsLoginTimeAndRespectsPrivacy(t *testing.T) {
+	options := testOptions(t)
+	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	if err := saveState(options.StatePath, savedState{
+		RecentConnectSort: true,
+		Hosts:             []savedHost{{ID: "db", Label: "Database", Address: "db.example", Tags: []string{"prod"}, Notes: strings.Repeat("line\n", 20)}},
+		RecentConnections: map[string]time.Time{"db": now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	state.Click(hitNewTab)
+	state.commandPalette.search.Insert("database")
+	canvas, _ := paintedTexts(state)
+	row, ok := hitByID(canvas, hitCommandPaletteItems.At(0))
+	stamp := now.Local().Format("2006-01-02 15:04:05 MST")
+	if !ok || !strings.HasPrefix(row.Hint, stamp+"\n"+state.messages.FieldTags+": prod\nline") || !strings.HasSuffix(row.Hint, "…") {
+		t.Fatalf("recent host hint = %q", row.Hint)
+	}
+	state.hostPrivacy.enabled = true
+	canvas, _ = paintedTexts(state)
+	if row, ok := hitByID(canvas, hitCommandPaletteItems.At(0)); !ok || row.Hint != stamp {
+		t.Fatalf("private hint = %q, want only %q", row.Hint, stamp)
 	}
 }
 

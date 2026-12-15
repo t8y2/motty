@@ -489,10 +489,7 @@ func (d *hostsPanelRowDrawer) tooltip(host Host) string {
 	label := state.messages.FieldTags
 	if d.tagLabel != label || d.tags != tags || d.notes != notes {
 		d.tagLabel, d.tags, d.notes = label, tags, notes
-		d.hint = label + ": " + tags
-		if notes != "" {
-			d.hint = truncateHostNotesTooltip(d.hint + "\n" + notes)
-		}
+		d.hint = hostTagsAndNotesTooltip(label, tags, notes)
 	}
 	return d.hint
 }
