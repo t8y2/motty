@@ -14,7 +14,7 @@ func allocationSites(fn func()) string {
 	previous := runtime.MemProfileRate
 	runtime.MemProfileRate = 1
 	defer func() { runtime.MemProfileRate = previous }()
-	// A profile publishes an allocation only after the cycles that follow it.
+
 	flush := func() {
 		for range 3 {
 			runtime.GC()

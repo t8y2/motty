@@ -79,6 +79,8 @@ type Host struct {
 	// AgentForward asks the server to let programs in this host's shells use
 	// the local ssh-agent. Off unless the user turned it on.
 	AgentForward bool
+	// ShareTabs lets other opted-in SSH terminals use this transport.
+	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
 	// probes, shell integration or locale requests are sent beside the shell.
 	// It is how a gateway that permits only an interactive login is reached,
@@ -451,14 +453,14 @@ type Session struct {
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
-	// sharedFrom is the tab whose connection this one borrows. Where the server
-	// refuses the borrowed shell, the tab connects on its own and asks that tab
-	// for the password it was let in with, so the same account is not typed twice.
+	// A refused cross-tab shell needs a separate login with a fresh code.
+	freshOTP bool
+	// tabShare records the SSH policy of this attempt. A waiting tab points
+	// to the attempt it joined, even when the sessions slice is rearranged.
+	tabShare, waitingFor *tabShare
+	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split from. A split repeats the shell
-	// beside it, so it borrows that pane's transport; every other session dials
-	// its own, since a bastion binds a transport to the asset picked on it and
-	// another tab of the same host must still see the menu.
+	// splitFrom is the pane this one was split or copied from.
 	splitFrom uint32
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*

@@ -899,7 +899,10 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.muxBorrow = 0
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
+	session.freshOTP = session.avoidShare && session.tabShare != nil
 	session.avoidShare = false
+	session.tabShare, session.waitingFor = nil, nil
+	session.shared, session.sharedFrom = false, 0
 	// A new transport deserves its own attempt: the server may accept another
 	// channel now, or the host may have changed.
 	session.fileConnectionSeparate = false
@@ -931,8 +934,8 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		// forgets; a tab that ends and starts again in this run keeps its own.
 		session.localDirectory = ""
 	}
-	session.restored = false
-	session.autoRestore, session.restoreNote = false, ""
+	session.autoRestore = session.restored && session.autoRestore
+	session.restored, session.restoreNote = false, ""
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
 	session.freezeDialedSSHPolicy(host)
@@ -1019,26 +1022,53 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
-	config, valid := state.sshConfigFor(session, host)
-	// This connection is for a terminal: its first session must be the shell,
-	// so the probes wait for it and the server's login message reaches the
-	// terminal (ADR 0025).
+	state.connectSSHTransport(session, avoidShare, borrow)
+	state.finishStartingConnection(session, automatic)
+	if session.shared {
+		state.startBorrowedShell(session)
+	}
+}
+
+// connectSSHTransport chooses a transport for a terminal, including tabs
+// whose original dial finished while they waited. Only splits and copies
+// follow the global sharing preference.
+//
+// borrow, if not 0, is the tab a multiplexer tab attaching again was opened
+// on: its connection is borrowed first, as it was when the tab opened.
+func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
+	config, valid := state.sshConfigFor(s, s.host)
+	// Let the shell receive the login message before any probes (ADR 0025).
 	config.PrimaryShell = true
-	if valid && !avoidShare && (borrow != 0 || state.shareConnections == shareConnectionsOn && session.splitFrom != 0) {
-		if shared, lender := state.shareFrom(session, host, borrow); shared != nil {
-			session.conn, session.shared, session.sharedFrom = shared, true, lender.ID
-			state.finishStartingConnection(session, automatic)
-			// Nothing will report that it is connected, so say so now: the shell
-			// starts here instead of on a wake nobody would send.
-			if status := session.conn.Status(); status.Version != session.version {
-				state.apply(session, status)
-			}
-			state.pump(session)
-			return
+	s.conn, s.tabShare, s.waitingFor = nil, nil, nil
+	switch {
+	case !valid || avoidShare:
+	case borrow != 0:
+		if shared, lender := state.shareFrom(s, s.host, borrow); shared != nil {
+			s.conn, s.sharedFrom = shared, lender.ID
+			break
+		}
+		s.tabShare = state.tabShareFor(s, config)
+		state.shareTab(s)
+	case s.splitFrom == 0:
+		s.tabShare = state.tabShareFor(s, config)
+		state.shareTab(s)
+	case state.shareConnections == shareConnectionsOn:
+		if shared, lender := state.shareFrom(s, s.host, 0); shared != nil {
+			s.conn, s.sharedFrom = shared, lender.ID
 		}
 	}
-	session.conn, session.shared = state.options.Dial(config), false
-	state.finishStartingConnection(session, automatic)
+	s.shared = s.conn != nil
+	if !s.shared && s.waitingFor == nil {
+		s.conn = state.options.Dial(config)
+	}
+}
+
+// A borrowed connection is ready immediately. No dial will wake this window.
+func (state *State) startBorrowedShell(session *Session) {
+	if status := session.conn.Status(); status.Version != session.version {
+		state.apply(session, status)
+	}
+	state.pump(session)
 }
 
 // freezeDialedSSHPolicy records the host-owned SSH policy this session is about
@@ -1122,20 +1152,24 @@ func (state *State) sshDebugLogEnabled() bool {
 	return state.sshDebugLog.Load()
 }
 
+func (session *Session) sameSSHPolicy(other *Session) bool {
+	return other.jumpPath == session.jumpPath && other.proxyRoute == session.proxyRoute &&
+		slices.EqualFunc(other.jumpPolicies, session.jumpPolicies, jumpPolicy.equal) &&
+		other.dialedAlgoMode == session.dialedAlgoMode && other.dialedAlgoList == session.dialedAlgoList &&
+		other.dialedHostAuth == session.dialedHostAuth && other.dialedHostIdentity == session.dialedHostIdentity &&
+		other.dialedHostCredential == session.dialedHostCredential && other.dialedHostIdentitiesOnly == session.dialedHostIdentitiesOnly &&
+		other.interactiveOnly == session.interactiveOnly && other.deviceConsole == session.deviceConsole &&
+		other.sshOptions.Equal(session.sshOptions) && other.authentication.Equal(session.authentication)
+}
+
 // shareFrom opens a session on the connection the pane a split repeats already
 // has to the same host through the same jumps, so the split needs no new
 // handshake, no new host-key check and no new password. It returns nil when
 // there is no such connection, or when the server will not lend it.
 //
-// A split is the only session that borrows a terminal transport: it repeats the
-// shell beside it, so the pane it split from is the one that lends. Every other
-// session dials its own, even for the same saved host. A bastion binds every
-// channel of a transport to the asset the user picked on it, so a new tab that
-// borrowed another tab's transport would skip the menu and land on that tab's
-// asset. Two saved hosts at one account are two destinations the user chose to
-// keep apart, which is the same rule seen from the lender's side (#1305,
-// #2164). A file window and a monitor source have no splitFrom and follow the
-// host's live transport instead.
+// Splits, file windows and monitors match the same saved host. A new terminal
+// tab has a separate opt-in rule (see shareTab), since some bastions bind
+// every channel to the first asset picked on that connection (#2164).
 //
 // The two sessions must also have dialed the same authentication policy. A
 // transport opened with a key is not a password login: lending it to a host
@@ -1160,13 +1194,7 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		// The saved host may have been edited since this transport was opened.
 		// Compare its dialed account/address, not the next connection's settings.
 		if other.ID == session.ID || other.conn == nil || other.host.CatalogID != host.CatalogID || other.Address != address ||
-			other.jumpPath != session.jumpPath || other.proxyRoute != session.proxyRoute ||
-			!slices.EqualFunc(other.jumpPolicies, session.jumpPolicies, jumpPolicy.equal) ||
-			other.dialedAlgoMode != session.dialedAlgoMode || other.dialedAlgoList != session.dialedAlgoList ||
-			other.dialedHostAuth != session.dialedHostAuth || other.dialedHostIdentity != session.dialedHostIdentity ||
-			other.dialedHostCredential != session.dialedHostCredential || other.dialedHostIdentitiesOnly != session.dialedHostIdentitiesOnly ||
-			other.interactiveOnly != session.interactiveOnly || other.deviceConsole != session.deviceConsole ||
-			!other.sshOptions.Equal(session.sshOptions) || !other.authentication.Equal(session.authentication) {
+			!session.sameSSHPolicy(other) {
 			continue
 		}
 		lender, ok := other.conn.(sharer)
@@ -1285,8 +1313,10 @@ func (state *State) Wake() {
 	state.probeLatency()
 	findNow := state.now()
 	var endedTabs []uint32
+	waiting := false
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		waiting = waiting || session.waitingFor != nil
 		if session.conn != nil {
 			if status := session.conn.Status(); status.Version != session.version {
 				state.apply(session, status)
@@ -1322,6 +1352,9 @@ func (state *State) Wake() {
 		if state.shouldCloseEndedSession(session) {
 			endedTabs = append(endedTabs, session.ID)
 		}
+	}
+	if waiting {
+		state.advanceTabShares()
 	}
 	for _, id := range endedTabs {
 		state.closeEndedSession(id)
@@ -1415,6 +1448,11 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		if errors.Is(status.Err, sshconn.ErrHostKeyChanged) && status.EndpointRole != sshconn.EndpointProxyJump {
 			session.stage = stageHostKey // refused while the key was being checked
 		}
+	}
+	// A late channel error after a disconnect belongs to the old
+	// transport. Let the reconnect policy coordinate the new attempt.
+	if session.tabShare != nil && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+		session.term.abandonShell()
 	}
 	state.recordConnectionStatus(session, previousPhase, status)
 	state.updateReconnect(session, status)
@@ -1584,6 +1622,8 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	terminal.finishExec(endShell)
 	releaseShell(terminal.shell)
 	terminal.shell = nil
+	// As in shellEnded: the program that asked for mouse reports is gone.
+	terminal.screen.StopMouseReports()
 	terminal.stopIdleKeepAlive()
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}

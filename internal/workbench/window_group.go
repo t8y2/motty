@@ -457,6 +457,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	for _, session := range payload.sessions {
 		old := session.ID
 		session.ID = state.nextSessionID
+		if session.tabShare != nil {
+			session.tabShare.id = session.ID
+		}
 		state.nextSessionID++
 		renamed[layoutcore.SessionID(old)] = layoutcore.SessionID(session.ID)
 		session.paneSlot = 0
