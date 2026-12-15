@@ -4,12 +4,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/localshell"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
-	"motty/internal/workbench/icons"
 )
 
 // openContainerTab opens a shell inside a container in a new tab. An SSH host's
@@ -134,14 +132,11 @@ const containerBarHeight = 24
 // which container the shell runs in: a container's prompt often names only a
 // generated host name, or nothing at all.
 func (state *State) declareContainerBar(session *Session, height float32) {
-	pal := state.pal
-	ui.Row().Height(height).FillWidth().Shrink(0).Items(ui.Center).PadSides(0, 10, 0, 10).
+	// One line of plain text on the terminal's own ground: it names the
+	// container without a badge competing with the terminal for attention.
+	ui.Row().Height(height).FillWidth().Shrink(0).Items(ui.Center).PadSides(0, 12, 0, 12).
 		Background(state.terminalGround()).Children(func() {
-		ui.Row().Height(height-6).Items(ui.Center).PadSides(0, 8, 0, 8).Radius(radius.item).
-			Background(withAlpha(pal.accent, 0.14)).Children(func() {
-			ui.Icon(icons.LinuxDocker).Size(14, 14).Shrink(0).Color(pal.accent).MarginSides(0, 6, 0, 0)
-			ui.Text(fmt.Sprintf(state.messages.SessionContainerFmt, session.containerName)).
-				FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.accent).LineHeight(height - 6).Shrink(0)
-		})
+		ui.Text(fmt.Sprintf(state.messages.SessionContainerFmt, session.containerName)).
+			FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(height).Shrink(0)
 	})
 }
