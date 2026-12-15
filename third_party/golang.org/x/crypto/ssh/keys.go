@@ -17,7 +17,6 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
@@ -44,9 +43,11 @@ import (
 // arguments.
 const (
 	KeyAlgoRSA = "ssh-rsa"
-	// Deprecated: DSA is no longer supported.
+	// KeyAlgoDSA is an insecure host-key algorithm implemented for legacy
+	// devices; Motty offers it only when it is explicitly configured.
 	KeyAlgoDSA = InsecureKeyAlgoDSA
-	// Deprecated: DSA is no longer supported.
+	// InsecureKeyAlgoDSA is an insecure host-key algorithm implemented for
+	// legacy devices; Motty offers it only when it is explicitly configured.
 	InsecureKeyAlgoDSA = "ssh-dss"
 	KeyAlgoECDSA256    = "ecdsa-sha2-nistp256"
 	KeyAlgoSKECDSA256  = "sk-ecdsa-sha2-nistp256@openssh.com"
@@ -554,13 +555,16 @@ func (k *dsaPublicKey) Verify(data []byte, sig *Signature) error {
 	if sig.Format != k.Type() {
 		return fmt.Errorf("ssh: signature type %s for key type %s", sig.Format, k.Type())
 	}
-	h := sha1.New()
-	h.Write(data)
-	digest := h.Sum(nil)
-
+	hash, err := hashFunc(sig.Format)
+	if err != nil {
+		return err
+	}
 	if len(sig.Blob) != 40 {
 		return errors.New("ssh: malformed DSA signature")
 	}
+	h := hash.New()
+	h.Write(data)
+	digest := h.Sum(nil)
 
 	r := new(big.Int).SetBytes(sig.Blob[:20])
 	s := new(big.Int).SetBytes(sig.Blob[20:])
