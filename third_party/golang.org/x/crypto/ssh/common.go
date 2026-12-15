@@ -201,6 +201,7 @@ var (
 	insecureHostKeyAlgos = []string{
 		KeyAlgoRSA,
 		CertAlgoRSAv01,
+		KeyAlgoDSA,
 	}
 	// supportedPubKeyAuthAlgos specifies the supported client public key
 	// authentication algorithms. Note that this doesn't include certificate
@@ -301,7 +302,7 @@ func hashFunc(format string) (crypto.Hash, error) {
 		// These algorithms sign the message directly. This case is not build
 		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
-	case KeyAlgoRSA:
+	case KeyAlgoRSA, KeyAlgoDSA:
 		if fips140.Enabled() {
 			return 0, fmt.Errorf("ssh: hash algorithm for format %q not allowed in FIPS 140 mode", format)
 		}
@@ -365,6 +366,8 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 	switch sigAlgo {
 	case KeyAlgoRSA, KeyAlgoRSASHA256, KeyAlgoRSASHA512:
 		return KeyAlgoRSA
+	case KeyAlgoDSA:
+		return KeyAlgoDSA
 	case CertAlgoRSAv01, CertAlgoRSASHA256v01, CertAlgoRSASHA512v01:
 		return CertAlgoRSAv01
 	case KeyAlgoED25519,
