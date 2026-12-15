@@ -430,6 +430,7 @@ type Messages struct {
 	SettingsConnectionReconnectForever        string
 	SettingsSSHDebugLog                       string
 	SettingsSSHDebugLogDescription            string
+	SettingsMonitorAutoOpen                   string
 	SettingsCloseOnEnd                        string
 	SettingsCloseOnEndKeep                    string
 	SettingsCloseOnEndClean                   string

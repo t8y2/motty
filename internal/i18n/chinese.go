@@ -521,6 +521,7 @@ var ChineseMessages = Messages{
 	SettingsConnectionReconnectForever:        "持续重试",
 	SettingsSSHDebugLog:                       "详细 SSH 日志",
 	SettingsSSHDebugLogDescription:            "把脱敏后的 SSH 连接阶段写入最近日志，可通过诊断导出保存。这是阶段摘要，不是原始 ssh -vvv 数据包追踪。默认关闭。",
+	SettingsMonitorAutoOpen:                   "默认显示监控面板",
 	SettingsCloseOnEnd:                        "会话结束时",
 	SettingsCloseOnEndKeep:                    "保留标签页",
 	SettingsCloseOnEndClean:                   "正常退出时关闭",

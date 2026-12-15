@@ -295,6 +295,7 @@ var syncedSettings = map[string]bool{
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
+	"monitor_panel_auto_open":      true,
 	"close_on_end":                 true,
 	"terminal_clipboard":           true,
 	"terminal_cursor_steady":       true,

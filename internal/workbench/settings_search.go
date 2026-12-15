@@ -334,6 +334,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
+	monitorAutoAlias := "resource monitor auto open"
+	switch state.language {
+	case i18n.Chinese:
+		monitorAutoAlias = "资源监控 自动打开 随连接"
+	case i18n.TraditionalChinese:
+		monitorAutoAlias = "資源監控 自動開啟 隨連線"
+	}
+	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"

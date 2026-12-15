@@ -521,6 +521,7 @@ var EnglishMessages = Messages{
 	SettingsConnectionReconnectForever:        "Forever",
 	SettingsSSHDebugLog:                       "Detailed SSH log",
 	SettingsSSHDebugLogDescription:            "Records redacted SSH connection stages in the recent log, which diagnostics export can save. This is a stage summary, not a raw ssh -vvv packet trace. Off by default.",
+	SettingsMonitorAutoOpen:                   "Show monitor panel by default",
 	SettingsCloseOnEnd:                        "When a session ends",
 	SettingsCloseOnEndKeep:                    "Keep the tab",
 	SettingsCloseOnEndClean:                   "Close on clean exit",
