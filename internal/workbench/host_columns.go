@@ -28,19 +28,20 @@ const (
 type hostColumnWidths [hostColCount]float32
 
 type hostListColumns struct {
-	chosen, widths, minimum     hostColumnWidths
-	visible                     [hostColCount]int
-	count                       int
-	handlers                    ui.Handlers
-	draw                        func(*ui.DrawContext)
-	dividers                    [hostColCount - 1]gfx.Rect
-	columns                     [hostColCount]gfx.Rect
-	hits                        [hostColCount - 1]gfx.Rect
-	dragging, fitPending        bool
-	divider                     int
-	startX                      float32
-	startWidths, startChosen    hostColumnWidths
-	compressed, startCompressed bool
+	chosen, widths, minimum  hostColumnWidths
+	visible                  [hostColCount]int
+	count                    int
+	handlers                 ui.Handlers
+	draw                     func(*ui.DrawContext)
+	dividers                 [hostColCount - 1]gfx.Rect
+	columns                  [hostColCount]gfx.Rect
+	hits                     [hostColCount - 1]gfx.Rect
+	dragging, fitPending     bool
+	divider                  int
+	startX                   float32
+	startWidths, startChosen hostColumnWidths
+	scale, startScale        float32
+	fitted, startFitted      hostColumnWidths
 }
 
 // Widths include the trailing gutter. Fit a temporary copy so resizing the
@@ -74,15 +75,18 @@ func (c *hostListColumns) layout(width, lead float32, fields hostListFields, not
 			extra += size - c.minimum[k]
 		}
 	}
-	c.compressed = extra > remaining && extra > 0
+	c.scale = 1
+	if extra > remaining && extra > 0 {
+		c.scale = max(0, remaining) / extra
+	}
 	w[hostColName] = width
 	n := 1
 	for k := hostColAddress; k < hostColCount; k++ {
 		if w[k] == 0 {
 			continue
 		}
-		if c.compressed {
-			w[k] = c.minimum[k] + (w[k]-c.minimum[k])*max(0, remaining)/extra
+		if c.scale < 1 {
+			w[k] = c.minimum[k] + (w[k]-c.minimum[k])*c.scale
 		}
 		w[hostColName] -= w[k]
 		if c.visible[n] != k {
@@ -96,6 +100,11 @@ func (c *hostListColumns) layout(width, lead float32, fields hostListFields, not
 	}
 	w[hostColName] = max(w[hostColName], 0)
 	c.count, c.widths = n, w
+	for i, k := range c.visible[:c.count-1] {
+		if c.fitted[k] > 0 {
+			c.moveDivider(i, c.fitted[k]-c.widths[k], true)
+		}
+	}
 }
 
 func (state *State) declareHostColumns(room gfx.Rect) {
@@ -108,7 +117,8 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 			indent = max(indent, float32(entry.Depth)*hostTreeIndent)
 		}
 	}
-	c.layout(list.rowWidth, lead+indent, state.hostFields, state.hostNotesColumnVisible())
+	notes := state.hostNotesColumnVisible()
+	c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
 	m := state.messages.Tools
 	labels := [hostColCount]string{m.FilesColumnName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus}
 	if c.fitPending {
@@ -116,6 +126,7 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 		k := c.visible[c.divider]
 		fit := state.hostColumnFit(ui.Canvas(), k, labels[k], lead)
 		c.resize(c.divider, fit-c.widths[k], true)
+		c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
 		ui.After(state.save)
 	}
 	ui.Stack().Absolute().Left(room.X).Top(room.Y - hostColumnHeaderHeight).Width(list.rowWidth).Height(hostColumnHeaderHeight).Children(func() {
@@ -160,11 +171,13 @@ func (state *State) paintHostColumnDividers(d *ui.DrawContext) {
 		Paint(c.columns[:], c.dividers[:], c.hits[:], labels[:])
 }
 
-// Dragging pushes the next divider once a neighbour reaches its minimum.
-// A double click can also draw on spare name space to fit a long cell.
-func (c *hostListColumns) resize(divider int, delta float32, fit bool) {
+// Both edits move the selected divider, pushing the next divider only when
+// its neighbour reaches the minimum. A fit never moves a preceding divider.
+func (c *hostListColumns) moveDivider(divider int, delta float32, fit bool) {
 	left, right := c.visible[divider], c.visible[divider+1]
-	before := c.widths
+	if c.widths[right] == hostConnectionLight {
+		return
+	}
 	transfer := func(from, to int, amount float32) float32 {
 		move := min(amount, max(0, c.widths[from]-c.minimum[from]))
 		if move > 0 {
@@ -176,27 +189,50 @@ func (c *hostListColumns) resize(divider int, delta float32, fit bool) {
 	if delta < 0 {
 		if fit {
 			transfer(left, right, -delta)
-		} else {
-			for i := divider; i >= 0 && delta < 0; i-- {
-				delta = -transfer(c.visible[i], right, -delta)
-			}
+			return
+		}
+		for i := divider; i >= 0 && delta < 0; i-- {
+			delta = -transfer(c.visible[i], right, -delta)
 		}
 	} else {
-		if fit && left != hostColName {
-			delta = transfer(hostColName, left, delta)
-		}
 		for _, k := range c.visible[divider+1 : c.count] {
 			delta = transfer(k, left, delta)
 		}
 	}
-	if before == c.widths {
+}
+
+func (c *hostListColumns) resize(divider int, delta float32, fit bool) {
+	if !fit && delta == 0 {
 		return
 	}
-	// After editing a compressed row, keep its visible sizes as the new
-	// baseline. Otherwise the next frame would scale the edit a second time.
+	left := c.visible[divider]
+	before := c.widths
+	// A fit stores only its target. Replay it over the manual widths so the
+	// neighbour's temporary share never becomes a saved preference. Subsequent
+	// edits on a fitted row must not bake those temporary widths in either.
+	c.moveDivider(divider, delta, fit)
+	if fit {
+		c.fitted[left] = c.widths[left]
+		return
+	}
+	if before == c.widths || c.scale <= 0 {
+		return
+	}
+	if c.fitted != (hostColumnWidths{}) {
+		// A leftward drag can also push earlier dividers. Replay those
+		// first, then stop the selected column at its new width.
+		for _, k := range c.visible[:divider+1] {
+			if k == left || before[k] != c.widths[k] {
+				c.fitted[k] = c.widths[k]
+			}
+		}
+		return
+	}
+	// Invert the layout's proportional compression only for edited fields.
+	// Their combined surplus above the minimum stays constant.
 	for _, k := range c.visible[1:c.count] {
-		if c.compressed || c.widths[k] != before[k] {
-			c.chosen[k] = c.widths[k]
+		if c.widths[k] != before[k] {
+			c.chosen[k] = c.minimum[k] + (c.widths[k]-c.minimum[k])/c.scale
 		}
 	}
 }
@@ -211,24 +247,24 @@ func (state *State) hostColumnPointer(e gfx.PointerEvent) gfx.EventResult {
 		}
 		c.divider, c.startX = i, e.X
 		c.startWidths, c.startChosen = c.widths, c.chosen
-		c.startCompressed = c.compressed
+		c.startScale, c.startFitted = c.scale, c.fitted
 		c.fitPending, c.dragging = e.ClickCount >= 2, e.ClickCount < 2
 	case gfx.PointerMove, gfx.PointerUp:
 		if !c.dragging {
 			return gfx.EventResult{}
 		}
 		c.widths, c.chosen = c.startWidths, c.startChosen
-		c.compressed = c.startCompressed
+		c.scale, c.fitted = c.startScale, c.startFitted
 		c.resize(c.divider, e.X-c.startX, false)
 		if e.Kind == gfx.PointerUp {
 			c.dragging = false
-			if c.chosen != c.startChosen {
+			if c.chosen != c.startChosen || c.fitted != c.startFitted {
 				state.save()
 			}
 		}
 	case gfx.PointerExit:
 		if c.dragging {
-			c.chosen = c.startChosen
+			c.chosen, c.fitted = c.startChosen, c.startFitted
 		}
 		c.dragging = false
 	default:
@@ -239,6 +275,7 @@ func (state *State) hostColumnPointer(e gfx.PointerEvent) gfx.EventResult {
 
 func (state *State) resetHostColumnWidths() {
 	state.hostList.columns.chosen = hostColumnWidths{}
+	state.hostList.columns.fitted = hostColumnWidths{}
 	state.save()
 }
 

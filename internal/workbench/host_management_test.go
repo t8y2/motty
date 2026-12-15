@@ -49,6 +49,48 @@ func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
 	}
 }
 
+func TestHostColumnDragWhileCompressed(t *testing.T) {
+	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124}
+	c := hostListColumns{chosen: preferred}
+	c.layout(880, 110, hostListFields{}, true)
+	before := c.widths
+	c.resize(3, 10, false)
+	c.layout(880, 110, hostListFields{}, true)
+	if delta := c.widths[hostColTags] - before[hostColTags]; delta < 9.99 || delta > 10.01 {
+		t.Fatalf("drag moved tags by %v instead of 10", delta)
+	}
+	c.layout(2000, 110, hostListFields{}, true)
+	for _, k := range []int{hostColAddress, hostColProtocol, hostColStatus} {
+		if c.widths[k] != preferred[k] || c.chosen[k] != preferred[k] {
+			t.Fatalf("drag changed untouched field %d: %v -> %v", k, preferred, c.chosen)
+		}
+	}
+}
+
+func TestHostColumnFitMovesOnlySelectedDivider(t *testing.T) {
+	for _, tc := range []struct {
+		divider int
+		delta   float32
+	}{{0, -500}, {3, 40}, {3, -40}} {
+		c := hostListColumns{chosen: hostColumnWidths{0, 300, 68, 190, 198, 124}}
+		c.layout(2000, 110, hostListFields{}, true)
+		before, saved := c.widths, c.chosen
+		c.resize(tc.divider, tc.delta, true)
+		c.layout(2000, 110, hostListFields{}, true)
+		var shift float32
+		for k := range before {
+			shift += c.widths[k] - before[k]
+			if k == tc.divider {
+				if shift != tc.delta {
+					t.Fatalf("divider %d moved %v, want %v", k, shift, tc.delta)
+				}
+			} else if shift != 0 || c.chosen[k] != saved[k] {
+				t.Fatalf("fitting %d changed divider or preference %d: widths %v, saved %v", tc.divider, k, c.widths, c.chosen)
+			}
+		}
+	}
+}
+
 func TestHostColumnDragFitAndRestore(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao, PostgreSQL, Redis"
@@ -97,6 +139,12 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	}
 	fitted := c.widths
 	saved := state.snapshot()
+	if saved.HostColumnFits[hostColTags] != fitted[hostColTags] || saved.HostColumnWidths[hostColNotes] != initial[hostColNotes]-30 || saved.HostColumnFits[hostColNotes] != 0 {
+		t.Fatalf("unexpected saved widths after fit: manual %v, fitted %v", saved.HostColumnWidths, saved.HostColumnFits)
+	}
+	if got, want := c.dividers[3].X, x+fitted[hostColTags]-initial[hostColTags]; got < want-0.01 || got > want+0.01 {
+		t.Fatalf("tag divider at %v after fit, want %v", got, want)
+	}
 	state.resetHostColumnWidths()
 	paint()
 	if c.widths != initial {
