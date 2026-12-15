@@ -3,6 +3,8 @@ package llm
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -20,49 +22,117 @@ func toolImageRequest() Request {
 	}}
 }
 
-func TestAnthropicPutsAToolsPictureInItsResult(t *testing.T) {
-	body, err := (&anthropic{}).buildBody(toolImageRequest())
+// anthropicUserBlocks builds req for the Messages API and returns the blocks of
+// its last message, which must be the user's.
+func anthropicUserBlocks(t *testing.T, req Request) []map[string]any {
+	t.Helper()
+	body, err := (&anthropic{}).buildBody(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
 		Messages []struct {
-			Role    string            `json:"role"`
-			Content []json.RawMessage `json:"content"`
+			Role    string           `json:"role"`
+			Content []map[string]any `json:"content"`
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	results := got.Messages[len(got.Messages)-1]
-	if results.Role != "user" || len(results.Content) != 2 {
-		t.Fatalf("tool results = %s", body)
+	last := got.Messages[len(got.Messages)-1]
+	if last.Role != "user" {
+		t.Fatalf("last message = %s", body)
 	}
-	var first struct {
-		Type      string `json:"type"`
-		ToolUseID string `json:"tool_use_id"`
-		Content   []struct {
-			Type   string `json:"type"`
-			Text   string `json:"text"`
-			Source struct {
-				MediaType string `json:"media_type"`
-				Data      string `json:"data"`
-			} `json:"source"`
-		} `json:"content"`
+	return last.Content
+}
+
+// A picture goes after the round's tool_result blocks, in the same message,
+// not inside its result: some Anthropic-compatible gateways drop every picture
+// inside a tool_result, and the model is then told of a screenshot it never
+// sees. Each result keeps its words, as text alone, and each picture is named
+// by the call that returned it.
+func TestAnthropicSendsAToolsPictureAfterTheRound(t *testing.T) {
+	blocks := anthropicUserBlocks(t, toolImageRequest())
+	if len(blocks) != 5 {
+		t.Fatalf("tool results = %v", blocks)
 	}
-	if err := json.Unmarshal(results.Content[0], &first); err != nil {
-		t.Fatalf("a result with a picture: %v in %s", err, results.Content[0])
+	for index, want := range []struct{ id, text string }{{"a", "screen 1920x1080"}, {"b", "1: desk"}} {
+		if blocks[index]["type"] != "tool_result" || blocks[index]["tool_use_id"] != want.id || blocks[index]["content"] != want.text {
+			t.Fatalf("result %d = %v, want %s's words alone", index, blocks[index], want.id)
+		}
 	}
-	if first.Type != "tool_result" || first.ToolUseID != "a" || len(first.Content) != 2 ||
-		first.Content[0].Text != "screen 1920x1080" || first.Content[1].Type != "image" ||
-		first.Content[1].Source.Data != base64.StdEncoding.EncodeToString(pngHeader) {
-		t.Fatalf("result with a picture = %s", results.Content[0])
+	if blocks[2]["type"] != "text" || blocks[2]["text"] != toolImagesNote {
+		t.Fatalf("before the pictures = %v", blocks[2])
 	}
-	var second struct {
-		Content string `json:"content"`
+	if blocks[3]["type"] != "text" || blocks[3]["text"] != fmt.Sprintf(anToolPictureFmt, "a") {
+		t.Fatalf("the picture's call = %v", blocks[3])
 	}
-	if err := json.Unmarshal(results.Content[1], &second); err != nil || second.Content != "1: desk" {
-		t.Fatalf("a result of text alone is no longer a string: %s", results.Content[1])
+	source, _ := blocks[4]["source"].(map[string]any)
+	if blocks[4]["type"] != "image" || source["data"] != base64.StdEncoding.EncodeToString(pngHeader) {
+		t.Fatalf("picture = %v", blocks[4])
+	}
+}
+
+// A user's words that follow a round come after its pictures: the API wants the
+// tool_result blocks first, and the pictures belong to the round.
+func TestAnthropicPutsARoundsPicturesBeforeTheUsersNextWords(t *testing.T) {
+	req := toolImageRequest()
+	req.Messages = append(req.Messages, Message{Role: RoleUser, Text: "and now?"})
+	blocks := anthropicUserBlocks(t, req)
+	var types []string
+	for _, block := range blocks {
+		types = append(types, block["type"].(string))
+	}
+	if got := strings.Join(types, " "); got != "tool_result tool_result text text image text" || blocks[5]["text"] != "and now?" {
+		t.Fatalf("blocks = %s: %v", got, blocks)
+	}
+}
+
+// Each round's pictures stay with that round: the first's come before the
+// assistant turn that follows, and a system message within a round does not end
+// it. A result that is a picture alone still answers its call.
+func TestAnthropicKeepsEachRoundsPicturesWithIt(t *testing.T) {
+	picture := []Image{{MediaType: ImagePNG, Data: pngHeader}}
+	body, err := (&anthropic{}).buildBody(Request{Model: "m", Messages: []Message{
+		{Role: RoleUser, Text: "look"},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "a", Name: "desktop_screenshot", Arguments: "{}"}}},
+		{Role: RoleTool, ToolCallID: "a", Images: picture},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "b", Name: "desktop_screenshot", Arguments: "{}"}, {ID: "c", Name: "list_sessions", Arguments: "{}"}}},
+		{Role: RoleTool, ToolCallID: "b", Text: "screen", Images: picture},
+		{Role: RoleSystem, Text: "a note"},
+		{Role: RoleTool, ToolCallID: "c", Text: "1: desk"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Messages []struct {
+			Role    string           `json:"role"`
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	var shape []string
+	for _, message := range got.Messages {
+		var blocks []string
+		for _, block := range message.Content {
+			name := block["type"].(string)
+			if call, ok := block["tool_use_id"].(string); ok {
+				name += ":" + call
+			}
+			if call, ok := block["id"].(string); ok {
+				name += ":" + call
+			}
+			blocks = append(blocks, name)
+		}
+		shape = append(shape, message.Role+"["+strings.Join(blocks, " ")+"]")
+	}
+	want := "user[text] assistant[tool_use:a] user[tool_result:a text text image] " +
+		"assistant[tool_use:b tool_use:c] user[tool_result:b tool_result:c text text image]"
+	if got := strings.Join(shape, " "); got != want {
+		t.Fatalf("messages =\n%s\nwant\n%s", got, want)
 	}
 }
 
