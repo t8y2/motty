@@ -1507,6 +1507,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.passwordSaveChoice = false
 		state.rememberSecret(session)
 		state.ensureSessionContextSFTP(session)
+		if previousPhase != sshconn.PhaseConnected {
+			state.autoOpenMonitor(session)
+		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for _, tab := range w.allTabs() {
 				if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {

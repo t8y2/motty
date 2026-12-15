@@ -112,10 +112,14 @@ type savedState struct {
 	// ConnectionDebugLog enables the redacted SSH connection trace written to
 	// the diagnostics log. It is device-local and off by default: a detailed
 	// trace can be large and is only wanted while investigating a failure.
-	ConnectionDebugLog bool   `json:"connection_debug_log,omitempty"`
-	CloseOnEnd         string `json:"close_on_end,omitempty"`
-	RestoreConnect     string `json:"restore_connect,omitempty"`
-	ShareConnections   string `json:"share_connections,omitempty"`
+	ConnectionDebugLog bool `json:"connection_debug_log,omitempty"`
+	// MonitorPanelAutoOpen shows the resource monitor beside a workspace when
+	// its session connects. It is off by default, so no state written before
+	// the choice existed starts sampling on its own.
+	MonitorPanelAutoOpen bool   `json:"monitor_panel_auto_open,omitempty"`
+	CloseOnEnd           string `json:"close_on_end,omitempty"`
+	RestoreConnect       string `json:"restore_connect,omitempty"`
+	ShareConnections     string `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -727,6 +731,7 @@ func (state *State) snapshot() savedState {
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
+		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
 		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
@@ -1505,6 +1510,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
+	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
