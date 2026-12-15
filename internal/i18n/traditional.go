@@ -3555,6 +3555,7 @@ var traditionalTools = ToolsMessages{
 	HostFieldTags:                     "標籤",
 	HostFieldNotes:                    "備註",
 	HostFieldStatus:                   "狀態",
+	HostResetWidths:                   "還原預設欄寬",
 	BgGroup:                           "終端機背景",
 	BgRow:                             "終端機背景圖片",
 	BgRowNone:                         "把一張圖片放在終端機文字後面，只有終端機區域變為半透明。",

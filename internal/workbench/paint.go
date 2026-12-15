@@ -3207,27 +3207,6 @@ func (state *State) declareHostGroupTreeRow(d *hostRowDrawer, width float32) {
 	})
 }
 
-// hostRowColumns is the geometry of one hosts list row: the width each column
-// gets and where it starts. The declaration lays the row out from it.
-type hostRowColumns struct {
-	statusWidth  float32
-	statusStart  float32
-	addressStart float32
-	nameWidth    float32
-	addressWidth float32
-	tagsStart    float32
-	tagsWidth    float32
-	notesWidth   float32
-	showNotes    bool
-	statusWords  bool
-	// The configured layout puts its columns after the name and before the
-	// status; firstWidth is that name row's width and the rest are the optional
-	// columns' places.
-	firstWidth    float32
-	metaWidth     float32
-	protocolWidth float32
-}
-
 // hostRowCheckMargin is the trailing margin after a host row's checkbox or
 // sort grip slot. CheckboxHitExtent already includes horizontal hit padding
 // around the visible square, so only pad when the hit box is narrower than
@@ -3245,197 +3224,35 @@ func hostRowLeadWidth(theme gfx.Theme) float32 {
 	return hostCheckLead + checkWidth + hostRowCheckMargin(theme) + hostAvatarLead + hostAvatarSize + hostAvatarTrail
 }
 
-// hostRowColumnsFor lays out the list's columns for a row of rowWidth whose
-// content starts indent pixels in. With every field on it keeps the layout the
-// list has always used. With fields turned off it gives the name the room they
-// leave, or, when notes are on, the layout the notes column has always used.
-func hostRowColumnsFor(rowWidth, indent, leadWidth float32, fields hostListFields, notesAvailable bool) hostRowColumns {
-	const (
-		statusLeast = float32(124)        // the status in words, with the light before it
-		lightWidth  = hostConnectionLight // the size of the connection light
-		nameLeast   = float32(170)
-	)
-	cols := hostRowColumns{}
-	cols.statusWidth = statusLeast
-	switch {
-	case !fields.statusVisible():
-		cols.statusWidth = 0
-	case rowWidth-statusLeast-indent-leadWidth < nameLeast:
-		cols.statusWidth = lightWidth
-	}
-	cols.statusWords = cols.statusWidth > lightWidth
-	cols.statusStart = rowWidth - cols.statusWidth - indent
-	if !fields.allVisible() {
-		return hostRowColumnsConfigured(cols, rowWidth, leadWidth, fields, notesAvailable)
-	}
-	if notesAvailable {
-		return hostRowColumnsWithNotes(cols, rowWidth, leadWidth)
-	}
-	return hostRowColumnsDefault(cols, rowWidth, leadWidth)
-}
-
-// hostRowColumnsWithNotes is the layout used while the catalog has notes and
-// every field is on: name, address, tags, notes and status share the row.
-func hostRowColumnsWithNotes(cols hostRowColumns, rowWidth, leadWidth float32) hostRowColumns {
-	const (
-		nameLeast = float32(170)
-		columnGap = float32(8)
-	)
-	notesWidth := min(max(rowWidth*0.12, 100), 190)
-	tagsWidth := min(max(rowWidth*0.15, 90), 190)
-	addressWidth := min(max(rowWidth*0.22, 150), 320)
-	nameWidth := cols.statusStart - leadWidth - addressWidth - tagsWidth - notesWidth - 4*columnGap
-	if nameWidth >= nameLeast {
-		cols.showNotes = true
-		cols.notesWidth = notesWidth
-		cols.addressWidth = addressWidth
-		cols.tagsWidth = tagsWidth
-		cols.nameWidth = nameWidth
-		cols.addressStart = leadWidth + nameWidth + columnGap
-		cols.tagsStart = cols.addressStart + addressWidth + columnGap
-		return cols
-	}
-	return hostRowColumnsDefault(cols, rowWidth, leadWidth)
-}
-
-// hostRowColumnsDefault is the original layout: name, address, tags and status.
-func hostRowColumnsDefault(cols hostRowColumns, rowWidth, leadWidth float32) hostRowColumns {
-	const (
-		nameLeast = float32(170)
-	)
-	tagsStart := max(rowWidth*0.65, 560)
-	// The name column takes a fair share of the row on its own, but the address
-	// keeps its own share before the tag column: a long host name must not be
-	// cut short beside columns that have space to spare (#1064), and a masked
-	// address must not be squeezed out by that name.
-	addressShare := max(rowWidth*0.45, 330)
-	addressTarget := min(rowWidth*0.25, max(min(tagsStart, cols.statusStart)-leadWidth-nameLeast-16, 0))
-	cols.addressStart = max(leadWidth+nameLeast+8, min(addressShare, min(tagsStart, cols.statusStart)-8-addressTarget))
-	cols.nameWidth = min(max(rowWidth*0.34, nameLeast), max(cols.addressStart-leadWidth-8, nameLeast))
-	cols.addressWidth = max(min(rowWidth*0.25, min(tagsStart, cols.statusStart)-cols.addressStart-8), 0)
-	cols.tagsStart = tagsStart
-	cols.tagsWidth = min(rowWidth*0.18, cols.statusStart-tagsStart-8)
-	return cols
-}
-
-// hostRowColumnsConfigured lays the row out for a field selection: the name
-// takes what the chosen columns leave, and a column that no longer leaves the
-// name its least readable width gives way, notes first, then tags, protocol and
-// address. The status can be turned off entirely.
-func hostRowColumnsConfigured(cols hostRowColumns, rowWidth, leadWidth float32, fields hostListFields, notesAvailable bool) hostRowColumns {
-	const (
-		columnGap      = float32(8)
-		nameLeast      = float32(170)
-		addressLeast   = float32(150)
-		addressMost    = float32(320)
-		tagsLeast      = float32(90)
-		tagsMost       = float32(190)
-		notesLeast     = float32(100)
-		notesMost      = float32(190)
-		protocolColumn = float32(60)
-		protocolTagGap = float32(5)
-	)
-	addressWidth := float32(0)
-	if fields.addressVisible() {
-		addressWidth = min(max(rowWidth*0.22, addressLeast), addressMost)
-	}
-	protocolWidth := float32(0)
-	if fields.protocolVisible() {
-		protocolWidth = protocolColumn
-	}
-	tagsWidth := float32(0)
-	if fields.tagsVisible() {
-		tagsWidth = min(max(rowWidth*0.15, tagsLeast), tagsMost)
-	}
-	notesWidth := float32(0)
-	if fields.notesVisible() && notesAvailable {
-		notesWidth = min(max(rowWidth*0.12, notesLeast), notesMost)
-	}
-	for {
-		metaWidth := protocolWidth
-		if protocolWidth > 0 && tagsWidth > 0 {
-			metaWidth = protocolWidth + protocolTagGap + tagsWidth
-		} else if protocolWidth == 0 {
-			metaWidth = tagsWidth
-		}
-		leftColumns := 0
-		for _, width := range [3]float32{addressWidth, metaWidth, notesWidth} {
-			if width > 0 {
-				leftColumns++
-			}
-		}
-		gaps := 0
-		if leftColumns > 0 {
-			gaps = leftColumns + 1
-		}
-		nameWidth := cols.statusStart - leadWidth - addressWidth - metaWidth - notesWidth - float32(gaps)*columnGap
-		if nameWidth >= nameLeast || addressWidth == 0 && metaWidth == 0 && notesWidth == 0 {
-			cols.nameWidth = max(nameWidth, 0)
-			cols.addressWidth = addressWidth
-			cols.protocolWidth = protocolWidth
-			cols.tagsWidth = tagsWidth
-			cols.notesWidth = notesWidth
-			cols.metaWidth = metaWidth
-			cols.showNotes = notesWidth > 0
-			if leftColumns > 0 {
-				cols.firstWidth = leadWidth + cols.nameWidth + columnGap
-			} else {
-				cols.firstWidth = leadWidth + cols.nameWidth
-			}
-			return cols
-		}
-		switch {
-		case notesWidth > 0:
-			notesWidth = 0
-		case tagsWidth > 0:
-			tagsWidth = 0
-		case protocolWidth > 0:
-			protocolWidth = 0
-		case addressWidth > 0:
-			addressWidth = 0
-		}
-	}
-}
-
-// declareHostTreeRow declares a host row's columns in the page: the checkbox or
-// sort grip, the avatar, the name and subtitle, the address, the tags, the notes
-// and the status. The note column is one line of the host's notes; the row's
-// tooltip keeps the full text.
 func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32, host Host) {
-	if !state.hostFields.allVisible() {
-		state.declareHostTreeRowConfigured(d, rowWidth, left, host)
-		return
-	}
 	pal, canvas := state.pal, ui.Canvas()
 	theme := state.Theme()
-	cols := hostRowColumnsFor(rowWidth, left, hostRowLeadWidth(theme), state.hostFields, state.hostList.notesAvailable)
+	w := state.hostList.columns.widths
+	firstWidth := max(w[hostColName]-left, 0)
+	nameWidth := max(firstWidth-hostRowLeadWidth(theme)-hostColumnGap, 0)
+	addressWidth := max(w[hostColAddress]-hostColumnGap, 0)
+	tagsWidth := max(w[hostColTags]-hostColumnGap, 0)
+	notesWidth := max(w[hostColNotes]-hostColumnGap, 0)
 	status, _ := state.hostStatus(host)
 	checkMargin := hostRowCheckMargin(theme)
 	protocolLabel := state.hostProtocolTagLabel(host)
-	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 14
-	showProtocol := cols.tagsWidth >= protocolWidth
-	tagCount, tagsRoom := 0, cols.tagsWidth
 	var tagList [maxHostTags]string
-	if showProtocol {
-		tagCount = state.fitHostTags(canvas, host, max(cols.tagsWidth-protocolWidth-5, 0), &tagList)
-	} else if cols.tagsWidth >= 60 {
-		tagCount = state.fitHostTags(canvas, host, cols.tagsWidth, &tagList)
+	tagCount := 0
+	if tagsWidth > 0 {
+		tagCount = state.fitHostTags(canvas, host, tagsWidth, &tagList)
 	}
 	ui.Stack().Width(rowWidth).Height(hostRowHeight).Children(func() {
 		ui.Row().Fill().Items(ui.Center).Children(func() {
-			ui.Row().Width(cols.addressStart).Shrink(0).Items(ui.Center).Children(func() {
+			ui.Row().Width(firstWidth).Shrink(0).Items(ui.Center).Children(func() {
 				checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
 				if state.hostSort.enabled {
-					// Flex measures a checkbox by its full desktop interaction
-					// region, not by the 16px square it paints. Reserve that exact
-					// box for the grip so every following column stays pixel-stable.
 					d.grip = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 				} else {
 					d.check = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 					state.declareHostRowCheck(d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
 				}
 				d.avatar = ui.Slot().Size(hostAvatarSize, hostAvatarSize).MarginSides(0, hostAvatarTrail, 0, hostAvatarLead)
-				ui.Column().Width(cols.nameWidth).Shrink(0).Children(func() {
+				ui.Column().Width(nameWidth).Shrink(0).Children(func() {
 					if state.hostPrivacy.enabled {
 						d.name = ui.Slot().Height(hostNameLeading)
 						d.subtitle = ui.Slot().Height(hostSubtitleLeading)
@@ -3445,25 +3262,26 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 					}
 				})
 			})
-			ui.Row().Width(cols.tagsStart - cols.addressStart).Shrink(0).Children(func() {
-				if cols.addressWidth < 60 { // a sliver of an address says less than nothing
-					return
-				}
-				if state.hostPrivacy.enabled {
-					d.address = ui.Slot().Height(22).Width(cols.addressWidth).Shrink(0)
-				} else {
-					ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(cols.addressWidth).Shrink(0).Ellipsis()
-				}
-			})
-			if showProtocol || tagCount > 0 || cols.showNotes {
-				ui.Row().Width(tagsRoom).Shrink(0).Gap(5).Items(ui.Center).Children(func() {
-					if showProtocol {
-						color := hostProtocolTagColor(pal, host.Protocol)
-						ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-							Background(withAlpha(color, 0.14)).Children(func() {
-							ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
-						})
+			if addressWidth > 0 {
+				ui.Row().Width(w[hostColAddress]).Shrink(0).Items(ui.Center).Children(func() {
+					if state.hostPrivacy.enabled {
+						d.address = ui.Slot().Height(22).Width(addressWidth).Shrink(0)
+					} else {
+						ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(addressWidth).Shrink(0).Ellipsis()
 					}
+				})
+			}
+			if w[hostColProtocol] > 0 {
+				ui.Row().Width(w[hostColProtocol]).Shrink(0).Items(ui.Center).Children(func() {
+					color := hostProtocolTagColor(pal, host.Protocol)
+					ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
+						Background(withAlpha(color, 0.14)).Children(func() {
+						ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
+					})
+				})
+			}
+			if tagsWidth > 0 {
+				ui.Row().Width(w[hostColTags]).Shrink(0).Gap(hostRowBadgeGap).Items(ui.Center).Children(func() {
 					for _, tag := range tagList[:tagCount] {
 						ui.Badge(tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(pal.surface).Children(func() {
@@ -3472,118 +3290,23 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 					}
 				})
 			}
-			if cols.showNotes {
-				ui.Row().Width(cols.notesWidth).MarginSides(0, 0, 0, 8).Shrink(0).Items(ui.Center).Children(func() {
+			if notesWidth > 0 {
+				ui.Row().Width(w[hostColNotes]).Shrink(0).Items(ui.Center).Children(func() {
 					if note := hostNotesPreview(host.Notes); note != "" {
-						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(cols.notesWidth).Shrink(0).Ellipsis()
+						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(notesWidth).Shrink(0).Ellipsis()
 					}
 				})
 			}
 		})
-		ui.Row().Fill().Justify(ui.End).Items(ui.Center).Children(func() {
-			if !cols.statusWords {
-				// The light alone, still inset from the row's right edge.
-				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, left, 0, 0)
-				return
-			}
-			d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-			if !host.isWeb() {
-				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
-			}
-		})
-	})
-}
-
-// declareHostTreeRowConfigured declares a host row under the user's field
-// selection: the name and whichever of the address, protocol, tags, notes and
-// status columns are on. The geometry dropped any column that no longer left
-// the name its least width, so every child here has room.
-func (state *State) declareHostTreeRowConfigured(d *hostRowDrawer, rowWidth, left float32, host Host) {
-	pal, canvas := state.pal, ui.Canvas()
-	theme := state.Theme()
-	cols := hostRowColumnsFor(rowWidth, left, hostRowLeadWidth(theme), state.hostFields, state.hostList.notesAvailable)
-	status, _ := state.hostStatus(host)
-	checkMargin := hostRowCheckMargin(theme)
-	protocolLabel := state.hostProtocolTagLabel(host)
-	var tagList [maxHostTags]string
-	tagCount := 0
-	if cols.tagsWidth > 0 {
-		tagCount = state.fitHostTags(canvas, host, cols.tagsWidth, &tagList)
-	}
-	ui.Stack().Width(rowWidth).Height(hostRowHeight).Children(func() {
-		ui.Row().Fill().Items(ui.Center).Children(func() {
-			ui.Row().Width(cols.firstWidth).Shrink(0).Items(ui.Center).Children(func() {
-				checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
-				if state.hostSort.enabled {
-					d.grip = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
-				} else {
-					d.check = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
-					state.declareHostRowCheck(d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
-				}
-				d.avatar = ui.Slot().Size(hostAvatarSize, hostAvatarSize).MarginSides(0, hostAvatarTrail, 0, hostAvatarLead)
-				ui.Column().Width(cols.nameWidth).Shrink(0).Children(func() {
-					if state.hostPrivacy.enabled {
-						d.name = ui.Slot().Height(hostNameLeading)
-						d.subtitle = ui.Slot().Height(hostSubtitleLeading)
-					} else {
-						ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(hostNameLeading).Ellipsis()
-						ui.Text(state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(hostSubtitleLeading).Ellipsis()
-					}
-				})
-			})
-			if cols.addressWidth > 0 {
-				ui.Row().Width(cols.addressWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if state.hostPrivacy.enabled {
-						d.address = ui.Slot().Height(22).Width(cols.addressWidth).Shrink(0)
-					} else {
-						ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(cols.addressWidth).Shrink(0).Ellipsis()
-					}
-				})
-			}
-			if cols.metaWidth > 0 {
-				ui.Row().Width(cols.metaWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if cols.protocolWidth > 0 {
-						ui.Row().Width(cols.protocolWidth).Shrink(0).Items(ui.Center).Children(func() {
-							color := hostProtocolTagColor(pal, host.Protocol)
-							ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-								Background(withAlpha(color, 0.14)).Children(func() {
-								ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
-							})
-						})
-					}
-					if cols.tagsWidth > 0 {
-						tags := ui.Row().Width(cols.tagsWidth).Shrink(0).Gap(5).Items(ui.Center)
-						if cols.protocolWidth > 0 {
-							tags = tags.MarginSides(0, 0, 0, 5)
-						}
-						tags.Children(func() {
-							for _, tag := range tagList[:tagCount] {
-								ui.Badge(tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-									Background(pal.surface).Children(func() {
-									ui.Text(tag).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-								})
-							}
-						})
-					}
-				})
-			}
-			if cols.notesWidth > 0 {
-				ui.Row().Width(cols.notesWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if note := hostNotesPreview(host.Notes); note != "" {
-						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(cols.notesWidth).Shrink(0).Ellipsis()
-					}
-				})
-			}
-		})
-		if cols.statusWidth > 0 {
+		if w[hostColStatus] > 0 {
 			ui.Row().Fill().Justify(ui.End).Items(ui.Center).Children(func() {
-				if !cols.statusWords {
+				if w[hostColStatus] == hostConnectionLight {
 					d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, left, 0, 0)
 					return
 				}
 				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
 				if !host.isWeb() {
-					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(w[hostColStatus]-15).Shrink(0).MarginSides(0, left, 0, 0).Ellipsis()
 				}
 			})
 		}
@@ -3802,7 +3525,7 @@ func (state *State) fitHostTags(canvas *gfx.Canvas, host Host, width float32, sh
 		}
 		shown[count] = tag
 		count++
-		used += pill + 5
+		used += pill + hostRowBadgeGap
 		if !found {
 			break
 		}
