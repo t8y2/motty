@@ -21,6 +21,7 @@ var (
 type sudoSFTPDialog struct {
 	sessionID   uint32
 	window      *sftpWindow
+	paneTab     *sftpPaneTab
 	conn        Connection
 	password    text.Editor
 	field       ui.Field
@@ -70,17 +71,10 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 		state.showActionError(state.messages.SFTPSudoEnable, state.messages.SFTPUnavailable)
 		return
 	}
-	if view.detached != nil && view.detached.window != nil {
-		w := view.detached
-		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w, conn: session.conn}
-		w.sudoSFTPOpen = true
-		w.cancelDrag()
-		w.invalidate()
-		return
-	}
 	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, conn: session.conn}
 	if view.detached != nil {
 		state.sudoSFTP.window = view.detached
+		state.sudoSFTP.paneTab = view.paneTab
 	}
 	state.modal = modalSudoSFTP
 }
@@ -92,6 +86,7 @@ func (state *State) submitSudoSFTP() {
 	commands, returnTools := state.sudoSFTP.commands, state.sudoSFTP.returnTools
 	dashboard, logs := state.sudoSFTP.dashboard, state.sudoSFTP.logs
 	window := state.sudoSFTP.window
+	paneTab := state.sudoSFTP.paneTab
 	conn := state.sudoSFTP.conn
 	state.closeModal()
 	if commands {
@@ -124,9 +119,9 @@ func (state *State) submitSudoSFTP() {
 		}
 		return
 	}
-	if window != nil {
-		if !window.closed && (conn == nil || window.session.conn == conn) {
-			state.toggleSudoSFTPWithPassword(&window.session, password)
+	if window != nil && paneTab != nil {
+		if !window.closed && !paneTab.closed && (conn == nil || paneTab.session.conn == conn) {
+			state.toggleSudoSFTPWithPassword(&paneTab.session, password)
 		}
 		return
 	}
@@ -172,9 +167,9 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// before the replacement worker starts issuing fresh listings, and forget
 	// what the old worker read: elevation changes what this account may see, so
 	// children and their errors are no longer trustworthy.
-	if window := view.detached; window != nil {
-		window.clearDirectoryTreeRequests()
-		window.invalidateDirectoryTree(false)
+	if window := view.detached; window != nil && view.paneTab != nil {
+		view.paneTab.clearDirectoryTreeRequests()
+		window.invalidateDirectoryTreeForView(view)
 	}
 	state.refreshSFTPTransfers(view)
 	state.archiveTransfers(view)
@@ -204,8 +199,8 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// The tree prefetch must run on the replacement worker: the unelevated
 	// worker is closed, and prefetching there would mark every expanded node
 	// unavailable instead of rereading it under the new privileges.
-	if window := view.detached; window != nil {
-		window.loadExpandedDirectoryTree(false)
+	if window := view.detached; window != nil && view.paneTab != nil {
+		window.loadExpandedDirectoryTreeForTab(view.paneTab)
 	}
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
@@ -274,9 +269,10 @@ func (w *sftpWindow) submitSudoSFTP() {
 	}
 	password := w.sudoSFTP.password.String()
 	conn := w.sudoSFTP.conn
+	paneTab := w.sudoSFTP.paneTab
 	w.closeSudoSFTP()
-	if !w.closed && (conn == nil || w.session.conn == conn) {
-		w.owner.toggleSudoSFTPWithPassword(&w.session, password)
+	if !w.closed && paneTab != nil && !paneTab.closed && (conn == nil || paneTab.session.conn == conn) {
+		w.owner.toggleSudoSFTPWithPassword(&paneTab.session, password)
 	}
 	w.invalidate()
 }

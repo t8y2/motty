@@ -475,7 +475,11 @@ func (state *State) dispatchTransferBatch(batch transferBatch) {
 			retried = true
 			target.owner.errorText = ""
 			if target.owner.detached != nil && entry.snapshot.Operation == sftpclient.OperationDownload {
-				target.owner.detached.localRefresh = true
+				for _, tab := range target.owner.detached.allTabs() {
+					if tab.isLocal() {
+						tab.localRefresh = true
+					}
+				}
 			}
 			target.owner.invalidateDetached()
 		}

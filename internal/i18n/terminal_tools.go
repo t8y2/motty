@@ -611,14 +611,6 @@ type ToolsMessages struct {
 	FilesDirectoryTree                             string
 	FilesPreviewLimit                              string
 	FilesPreviewLimitDescription                   string
-	FilesWindowOrder                               string
-	FilesWindowOrderDescription                    string
-	FilesWindowLocalLeft                           string
-	FilesWindowRemoteLeft                          string
-	FilesOpenMode                                  string
-	FilesOpenModeDescription                       string
-	FilesOpenWindow                                string
-	FilesOpenTab                                   string
 	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
 	FilesParallel                                  string
 	FilesPathInput                                 string

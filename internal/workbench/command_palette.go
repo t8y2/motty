@@ -215,6 +215,9 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.SettingsInterfaceTerminalOnlyOff, hitTerminalOnlyToggle)
 		}
 	}
+	if state.sftpManagersAvailable() {
+		palette.add(messages.SFTPWindow.Title, hitPinnedSFTP)
+	}
 	state.devAddPaletteCommands(palette)
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)

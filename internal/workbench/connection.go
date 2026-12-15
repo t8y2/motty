@@ -1499,8 +1499,12 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.passwordSaveChoice = false
 		state.rememberSecret(session)
 		state.ensureSessionContextSFTP(session)
-		if w := state.sftpWindows[session.ID]; w != nil && !w.closed && !w.ownsConnection {
-			w.syncBorrowedConnection()
+		if w := state.sftpWorkspace; w != nil && !w.closed {
+			for _, tab := range w.allTabs() {
+				if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+					tab.syncBorrowedConnection()
+				}
+			}
 		}
 		if previousPhase != sshconn.PhaseConnected && session.host.Protocol == protocolADB &&
 			session.host.AutoMirror && !session.mirrorOpened {
@@ -2102,8 +2106,12 @@ func (state *State) promptSession() *Session {
 	if tunnel := state.forwardTunnelByID(state.modalSession); tunnel != nil && !tunnel.closed {
 		return &tunnel.session
 	}
-	if w := state.sftpWindows[state.modalSession]; w != nil && w.ownsConnection && !w.closed {
-		return &w.session
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == state.modalSession {
+				return &tab.session
+			}
+		}
 	}
 	if session := state.dedicatedFileSession(state.modalSession); session != nil {
 		return session
