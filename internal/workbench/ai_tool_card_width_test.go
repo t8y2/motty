@@ -13,6 +13,10 @@ import (
 
 func TestAIToolCardsFollowConversationWidth(t *testing.T) {
 	state, _ := panelState(t, nil)
+	outsideTolerance := func(got, want float32) bool {
+		delta := got - want
+		return delta < -1 || delta > 1
+	}
 	cases := []aiItem{
 		{kind: aiTool, status: aiToolDone, call: llm.ToolCall{Name: tools.NameSFTPWrite, Arguments: `{"path":"/a"}`}, result: "ok"},
 		{kind: aiTool, status: aiToolDone, call: llm.ToolCall{Name: tools.NameSFTPWrite, Arguments: `{"path":"/a/much/longer/file"}`}, result: strings.Repeat("long output with extra detail ", 4)},
@@ -45,7 +49,7 @@ func TestAIToolCardsFollowConversationWidth(t *testing.T) {
 						continue
 					}
 					cards++
-					if abs32(rect.Bounds.X-aiPad) > 1 || abs32(rect.Bounds.Width-(width-2*aiPad)) > 1 {
+					if outsideTolerance(rect.Bounds.X, aiPad) || outsideTolerance(rect.Bounds.Width, width-2*aiPad) {
 						t.Errorf("card %d: x=%v width=%v, want x=%v width=%v", cards, rect.Bounds.X, rect.Bounds.Width, aiPad, width-2*aiPad)
 					}
 				}
