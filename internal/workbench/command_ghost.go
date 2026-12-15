@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text/pinyin"
 	"motty/internal/cmdhistory"
 	"motty/internal/term"
 )
@@ -205,6 +206,40 @@ func snippetNameKeywordCandidate(line string, entry snippet) bool {
 		return false
 	}
 	return snippetNameUsable(entry) && snippetKeyword(line, entry.Name)
+}
+
+// snippetNamePinyinCandidate reports whether the line spells part of the quick
+// command's name in pinyin (#2913): "gj" and "guanji" both find 关机, the way the
+// connect picker finds 北京 by "bj". A Chinese name is otherwise only reachable
+// with the input method switched on, so the reading gives a keyboard without it
+// a path in. Only a lower-case Latin or digit line is read this way: the typed
+// text is real terminal input, and a label in upper case must not be taken over
+// by a reading the user did not spell. A prefix or keyword of the name keeps
+// its place, so the stronger name match is listed once.
+func snippetNamePinyinCandidate(line string, entry snippet) bool {
+	if !pinyinKeyword(line) {
+		return false
+	}
+	if snippetNamePrefixCandidate(line, entry) || snippetNameKeywordCandidate(line, entry) {
+		return false
+	}
+	return snippetNameUsable(entry) && pinyin.Match(entry.Name, line)
+}
+
+// pinyinKeyword reports whether line may be read as a pinyin keyword: two or
+// more lower-case Latin letters or digits. One letter would match too many
+// names, and any other byte is not part of a spelling.
+func pinyinKeyword(line string) bool {
+	if len(line) < 2 {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // snippetNameUsable reports whether a name match may be offered at all: the

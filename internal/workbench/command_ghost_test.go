@@ -1,6 +1,10 @@
 package workbench
 
-import "testing"
+import (
+	"testing"
+
+	"motty/internal/completion"
+)
 
 func TestSnippetKeywordFindsMixedScriptNameInEitherScript(t *testing.T) {
 	const name = "检测bbr是否开启"
@@ -30,5 +34,72 @@ func TestSnippetKeywordKeepsLatinWordBoundary(t *testing.T) {
 		if got := snippetKeyword(tc.line, tc.name); got != tc.want {
 			t.Errorf("snippetKeyword(%q, %q) = %v, want %v", tc.line, tc.name, got, tc.want)
 		}
+	}
+}
+
+// A Chinese-named quick command is named by pinyin initials or syllables
+// without switching the input method on.
+func TestSnippetNamePinyinCandidate(t *testing.T) {
+	shutdown := snippet{Name: "关机", Command: "shutdown -h now"}
+	restart := snippet{Name: "重启 nginx", Command: "systemctl restart nginx"}
+	deploy := snippet{Name: "Deploy prod", Command: "echo deploy"}
+	hidden := snippet{Name: "关机", Command: " shutdown -h now"}
+	for _, tc := range []struct {
+		name  string
+		line  string
+		entry snippet
+		want  bool
+	}{
+		{"initials", "gj", shutdown, true},
+		{"syllables", "guanji", shutdown, true},
+		{"stretch across syllables", "uanj", shutdown, true},
+		{"polyphone first reading", "zq", restart, true},
+		{"polyphone other reading", "cq", restart, true},
+		{"upper case is typed input", "GJ", shutdown, false},
+		{"one letter is too broad", "g", shutdown, false},
+		{"han is a keyword match", "关", shutdown, false},
+		{"latin name has no reading", "plo", deploy, false},
+		{"hidden command is never offered", "gj", hidden, false},
+		{"name prefix keeps its own row", "gj", snippet{Name: "gj关机", Command: "echo hi"}, false},
+	} {
+		if got := snippetNamePinyinCandidate(tc.line, tc.entry); got != tc.want {
+			t.Errorf("%s: snippetNamePinyinCandidate(%q, %q) = %v, want %v", tc.name, tc.line, tc.entry.Name, got, tc.want)
+		}
+	}
+}
+
+func TestSnippetNamePinyinOffersCompletionRow(t *testing.T) {
+	state := &State{snippets: snippetsUI{list: []snippet{
+		{Name: "关机", Command: "shutdown -h now"},
+		{Name: "重启 nginx", Command: "systemctl restart nginx"},
+	}}}
+	for _, tc := range []struct{ line, command string }{
+		{"gj", "shutdown -h now"},
+		{"guanji", "shutdown -h now"},
+		{"cq", "systemctl restart nginx"},
+	} {
+		var got []completion.Candidate
+		state.addSnippetCandidates(tc.line, func(candidate completion.Candidate) { got = append(got, candidate) })
+		if len(got) != 1 || got[0].Text != tc.command || !got[0].ReplaceLine || !got[0].Snippet {
+			t.Errorf("addSnippetCandidates(%q) = %+v, want one replace-line row for %q", tc.line, got, tc.command)
+		}
+	}
+	var got []completion.Candidate
+	state.addSnippetCandidates("GJ", func(candidate completion.Candidate) { got = append(got, candidate) })
+	if len(got) != 0 {
+		t.Errorf("upper-case input matched pinyin rows: %+v", got)
+	}
+}
+
+// A name matched by pinyin is listed once, even when it also starts with the
+// typed text.
+func TestSnippetNamePinyinDoesNotRepeatPrefixMatch(t *testing.T) {
+	state := &State{snippets: snippetsUI{list: []snippet{
+		{Name: "gj关机", Command: "echo hi"},
+	}}}
+	var got []completion.Candidate
+	state.addSnippetCandidates("gj", func(candidate completion.Candidate) { got = append(got, candidate) })
+	if len(got) != 1 {
+		t.Fatalf("addSnippetCandidates(\"gj\") listed %d rows, want one: %+v", len(got), got)
 	}
 }

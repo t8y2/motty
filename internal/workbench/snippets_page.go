@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/term"
 	"motty/internal/workbench/icons"
@@ -176,6 +177,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
+				!pinyin.Match(entry.Name, query) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.cells[2]), query) {

@@ -6,6 +6,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"motty/internal/fuzzy"
 )
 
 // clickCommandPaletteClose paints the open palette and clicks the dialog's close
@@ -70,4 +71,53 @@ func setCommandPaletteQuery(state *State, query string) []string {
 		primaries = append(primaries, name)
 	}
 	return primaries
+}
+
+// A snippet named in Chinese is found by its pinyin initials or syllables in
+// the snippet picker and the Snippets page search, the way the connect picker
+// finds a host by pinyin.
+func TestSnippetNamePinyinFindsInSnippetPickerAndPageSearch(t *testing.T) {
+	_, options := newWorld(t)
+	seedSnippets(t, options,
+		snippet{Name: "关机", Command: "shutdown -h now"},
+		snippet{Name: "重启 nginx", Command: "systemctl restart nginx"},
+	)
+	state := newTestState(t, options)
+	if len(state.snippets.list) != 2 {
+		t.Fatalf("loaded %d snippets, want 2", len(state.snippets.list))
+	}
+	state.commandPalette.snippets = true
+	state.snippetSend.target = sendCurrent
+	state.rebuildSnippetPicker()
+	state.commandPalette.search.Insert("gj")
+	state.refreshCommandPalette()
+	commandPaletteRow(t, state, hitSnippetSendList.At(0))
+
+	state.commandPalette.search = text.Editor{}
+	state.commandPalette.search.Insert("cq")
+	state.refreshCommandPalette()
+	commandPaletteRow(t, state, hitSnippetSendList.At(1))
+
+	state.snippets.treeSearch.Insert("gj")
+	state.rebuildSnippetTreeRows()
+	if len(state.snippets.visible) != 1 || state.snippets.list[state.snippets.visible[0]].Name != "关机" {
+		t.Fatalf("Snippets page search for pinyin listed %v, want only 关机", state.snippets.visible)
+	}
+}
+
+// The command palette's snippet rows carry the name for pinyin matching; a row
+// without it, or a keyword that is not pinyin, still matches only as text.
+func TestPalettePinyinMatchesSnippetName(t *testing.T) {
+	entry := commandPaletteEntry{label: "Snippet: 关机", primary: "关机", pinyin: "关机", search: "snippet: 关机 shutdown -h now"}
+	compiled := fuzzy.Compile("gj")
+	if _, ok := scorePaletteEntry(0, &entry, compiled, paletteQueryMinScore("gj"), []string{"gj"}); !ok {
+		t.Fatal("palette did not match a snippet name by pinyin initials")
+	}
+	plain := commandPaletteEntry{label: "Snippet: 关机", primary: "关机", search: "snippet: 关机 shutdown -h now"}
+	if _, ok := scorePaletteEntry(0, &plain, compiled, paletteQueryMinScore("gj"), []string{"gj"}); ok {
+		t.Fatal("a row without a pinyin name matched its query")
+	}
+	if matchesPinyinWords("关机", []string{"GJ"}) || matchesPinyinWords("关机", []string{"关"}) {
+		t.Fatal("a non-pinyin keyword matched a name")
+	}
 }

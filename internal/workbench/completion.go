@@ -1024,11 +1024,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // all named.
 //
 // A quick command is also offered when the line types its name rather than its
-// command (#2020), or a keyword from inside that name (#2156): the name is a
-// label, so accepting that row replaces the typed text with the command instead
-// of continuing it. A line that is a prefix of the command keeps the plain
-// continuation, which is the smaller change to the line and never rewrites what
-// the user typed.
+// command (#2020), a keyword from inside that name (#2156), or the name in
+// pinyin initials or syllables (#2913): the name is a label, so accepting that
+// row replaces the typed text with the command instead of continuing it. A line
+// that is a prefix of the command keeps the plain continuation, which is the
+// smaller change to the line and never rewrites what the user typed.
 //
 // A command that cannot be typed as one line still has a name row: accepting it
 // pastes the command onto the prompt as text, so the code appears and waits for
@@ -1054,45 +1054,57 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	}
 	// Name matches come after every command suffix: continuing what the user
 	// typed is the smaller change. A prefix of the name is the stronger name
-	// match, so every prefix is listed before any keyword found inside a name.
-	for _, keyword := range []bool{false, true} {
+	// match, then a keyword found inside a name, then the name read in pinyin.
+	for tier := 0; tier < 3; tier++ {
 		for index := range state.snippets.list {
 			entry := &state.snippets.list[index]
 			if snippetHintCandidate(line, entry.Command) {
 				continue
 			}
-			matched := snippetNamePrefixCandidate(line, *entry)
-			if keyword {
+			var matched bool
+			switch tier {
+			case 0:
+				matched = snippetNamePrefixCandidate(line, *entry)
+			case 1:
 				matched = snippetNameKeywordCandidate(line, *entry)
+			case 2:
+				matched = snippetNamePinyinCandidate(line, *entry)
 			}
 			if !matched {
 				continue
 			}
-			if snippetTypable(entry.Command) {
-				add(completion.Candidate{
-					Text:         entry.Command,
-					Insert:       entry.Command,
-					Desc:         entry.Name,
-					Kind:         completion.KindCommand,
-					ReplaceLine:  true,
-					Snippet:      true,
-					SnippetGroup: entry.Group,
-					SnippetIcon:  entry.Icon.saved(),
-				})
-				continue
-			}
-			add(completion.Candidate{
-				Text:         snippetPreview(entry.Command),
-				Desc:         entry.Name,
-				Kind:         completion.KindCommand,
-				Snippet:      true,
-				SnippetSend:  true,
-				SnippetIndex: index,
-				SnippetGroup: entry.Group,
-				SnippetIcon:  entry.Icon.saved(),
-			})
+			state.addSnippetNameCandidates(index, entry, add)
 		}
 	}
+}
+
+// addSnippetNameCandidates offers the row for a quick command the line named.
+// A command that can be typed on one line replaces the typed text with it; one
+// that cannot still has a row, which pastes the code or asks for its values.
+func (state *State) addSnippetNameCandidates(index int, entry *snippet, add func(completion.Candidate)) {
+	if snippetTypable(entry.Command) {
+		add(completion.Candidate{
+			Text:         entry.Command,
+			Insert:       entry.Command,
+			Desc:         entry.Name,
+			Kind:         completion.KindCommand,
+			ReplaceLine:  true,
+			Snippet:      true,
+			SnippetGroup: entry.Group,
+			SnippetIcon:  entry.Icon.saved(),
+		})
+		return
+	}
+	add(completion.Candidate{
+		Text:         snippetPreview(entry.Command),
+		Desc:         entry.Name,
+		Kind:         completion.KindCommand,
+		Snippet:      true,
+		SnippetSend:  true,
+		SnippetIndex: index,
+		SnippetGroup: entry.Group,
+		SnippetIcon:  entry.Icon.saved(),
+	})
 }
 
 // snippetPreview is the one-line command a send row shows: the first line of a
