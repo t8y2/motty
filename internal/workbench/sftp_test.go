@@ -834,6 +834,9 @@ func TestSFTPRemoteTextEditorPaintsStableControls(t *testing.T) {
 			t.Fatalf("missing editor control %q", label)
 		}
 	}
+	// AllocsPerRun counts every goroutine's allocations: the session's own
+	// background work (its completion catalog, its log) must be done first.
+	settleSessionBackground(t, state)
 	state.Paint(&canvas, size)
 	allocations := testing.AllocsPerRun(100, func() {
 		canvas.Reset()
