@@ -154,8 +154,16 @@ type Gate struct {
 	// It is set wherever HostManageEnabled is, so reading the whole catalog is
 	// no more available than changing it.
 	HostWriteFullAccess bool
-	Backend             Backend
-	Policy              risk.Policy
+	// ForwardManageEnabled makes the saved port forward tools reachable through
+	// a backend that implements ForwardManageBackend. Only the window-free server
+	// sets it.
+	ForwardManageEnabled bool
+	// ForwardWriteFullAccess refuses both port forward tools outside ModeAllowAll.
+	// It is set wherever ForwardManageEnabled is, so reading the saved forwards
+	// is no more available than changing them.
+	ForwardWriteFullAccess bool
+	Backend                Backend
+	Policy                 risk.Policy
 	// Scope, when set, is the AutoUpTo of Policy that the user can change while
 	// the request runs: each decision reads it, so a change applies from the
 	// next action on. An approval already asked stays asked.
@@ -270,6 +278,9 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if name == tools.NameHostQuery || name == tools.NameHostEdit {
 		return g.runHostManageTool(ctx, name, raw)
+	}
+	if name == tools.NameForwardList || name == tools.NameForwardUpdate {
+		return g.runForwardManageTool(ctx, name, raw)
 	}
 	// A backend whose view of the world comes from the saved state refreshes it
 	// once per call, so every lookup within this call sees one consistent read.

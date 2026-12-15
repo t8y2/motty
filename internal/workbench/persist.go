@@ -935,12 +935,7 @@ func (state *State) snapshot() savedState {
 		}
 	}
 	for _, forward := range state.forwards {
-		saved.Forwards = append(saved.Forwards, savedForward{
-			ID: forward.ID, Label: forward.Label, Mode: forward.savedMode(), HostLabel: forward.HostLabel, HostAddress: forward.HostAddress,
-			HostUser: forward.HostUser, HostPort: forward.HostPort, LocalPort: forward.LocalPort,
-			DestinationHost: forward.DestinationHost, DestinationPort: forward.DestinationPort,
-			Resume: forward.Resume, AutoStart: forward.AutoStart, ViaShell: forward.ViaShell, Relay: forward.Relay,
-		})
+		saved.Forwards = append(saved.Forwards, savedForwardOf(forward))
 		if address := bindAddressForSave(strings.TrimSpace(forward.BindAddress)); address != "" {
 			if saved.ForwardBindAddresses == nil {
 				saved.ForwardBindAddresses = make(map[string]string)

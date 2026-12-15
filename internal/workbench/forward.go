@@ -542,7 +542,7 @@ func (editor *forwardEditor) validate(state *State) string {
 			return state.messages.ErrForwardPortInvalid
 		}
 		destination := editor.value(forwardFieldDestinationHost)
-		if destination == "" || strings.ContainsAny(destination, " \t\r\n") {
+		if !portforward.ValidDestinationHost(destination) {
 			return state.messages.ErrForwardDestinationRequired
 		}
 	}
@@ -1198,34 +1198,11 @@ func (state *State) restoreForwards(saved []savedForward) {
 func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addresses map[string]string) {
 	previous := state.forwards
 	state.forwards = nil
-	wanted := make([]uint32, len(saved))
+	numbers := savedForwardNumbers(saved)
 	for index, entry := range saved {
-		wanted[index] = entry.ID
-	}
-	numbers := recordNumbers(wanted)
-	next := uint32(1)
-	for index, entry := range saved {
-		mode, modeOK := restoreForwardMode(entry.Mode)
-		if !modeOK || entry.Label == "" || entry.HostAddress == "" || entry.HostPort == 0 || entry.LocalPort == 0 {
+		forward, ok := forwardRecordFromSaved(entry, numbers[index])
+		if !ok {
 			continue
-		}
-		if (mode == portforward.ModeLocal || mode == portforward.ModeRemote) && (entry.DestinationHost == "" || entry.DestinationPort == 0) {
-			continue
-		}
-		if numbers[index] == 0 {
-			numbers[index] = freeRecordNumber(numbers, &next)
-		}
-		forward := forwardRecord{
-			ID: numbers[index], Label: entry.Label, Mode: mode,
-			HostLabel: entry.HostLabel, HostAddress: entry.HostAddress, HostUser: entry.HostUser, HostPort: entry.HostPort,
-			LocalPort: entry.LocalPort, Resume: entry.Resume, AutoStart: entry.AutoStart, ViaShell: entry.ViaShell, Relay: entry.Relay,
-		}
-		if !modeUsesServerDestination(mode) {
-			forward.ViaShell, forward.Relay = false, ""
-		}
-		if mode == portforward.ModeLocal || mode == portforward.ModeRemote {
-			forward.DestinationHost = entry.DestinationHost
-			forward.DestinationPort = entry.DestinationPort
 		}
 		forward.BindAddress = forwardBindAddressFrom(forward, addresses)
 		// A number tells which record this is; an older save without one falls
