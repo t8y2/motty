@@ -892,3 +892,90 @@ func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
 		t.Fatalf("the new server's answer did not reach the badge: %v", answered.System)
 	}
 }
+
+// Deleting the last host in a folder keeps the folder by default: the
+// checkbox that would take it is there, unchecked.
+func TestDeletingTheLastHostKeepsItsGroupByDefault(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	if state.modal != modalDeleteHost {
+		t.Fatalf("delete dialog did not open: modal=%d", state.modal)
+	}
+	canvas, _ := paintedTexts(state)
+	choice, ok := hitByID(canvas, hitHostDeleteEmptyGroups)
+	if !ok || choice.Role != gfx.RoleCheckbox || choice.Checked {
+		t.Fatalf("empty-group choice = %+v found=%v", choice, ok)
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if len(state.hosts) != 2 || state.hostGroupIndex("Team/Prod") < 0 || state.hostGroupIndex("Team") < 0 {
+		t.Fatalf("default deletion lost the folder: hosts=%d groups=%+v", len(state.hosts), state.hostGroups)
+	}
+	restarted := newTestState(t, options)
+	for _, path := range []string{"Team/Prod", "Team"} {
+		if restarted.hostGroupIndex(path) < 0 {
+			t.Fatalf("folder %q disappeared at restart", path)
+		}
+	}
+}
+
+// The delete dialog's choice removes the folders the deletion empties, with
+// their subtrees, and leaves folders that were already empty alone.
+func TestDeleteHostsCanAlsoDeleteEmptiedGroups(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	if !state.createHostRootGroup("Keep") {
+		t.Fatalf("could not create the empty folder: %q", state.dialogError)
+	}
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	state.Click(hitHostDeleteEmptyGroups)
+	canvas, _ := paintedTexts(state)
+	if choice, ok := hitByID(canvas, hitHostDeleteEmptyGroups); !ok || !choice.Checked {
+		t.Fatalf("empty-group choice was not checked: %+v found=%v", choice, ok)
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if len(state.hosts) != 2 {
+		t.Fatalf("hosts left = %+v", state.hosts)
+	}
+	for _, path := range []string{"Team/Prod", "Team"} {
+		if state.hostGroupIndex(path) >= 0 {
+			t.Fatalf("emptied folder %q survived the chosen deletion: %+v", path, state.hostGroups)
+		}
+	}
+	if state.hostGroupIndex("Keep") < 0 {
+		t.Fatal("an already empty folder was removed")
+	}
+	restarted := newTestState(t, options)
+	if restarted.hostGroupIndex("Team/Prod") >= 0 || restarted.hostGroupIndex("Team") >= 0 || restarted.hostGroupIndex("Keep") < 0 {
+		t.Fatalf("folders after restart = %+v", restarted.hostGroups)
+	}
+}
+
+// A folder that keeps a host is not emptied, so the delete dialog offers no
+// choice for it.
+func TestEmptyGroupChoiceIsNotOfferedWhenTheGroupKeepsAHost(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts[1].Group = "Team/Prod"
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitHostDeleteEmptyGroups); ok {
+		t.Fatal("the empty-group choice was offered while another host remains in the folder")
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if state.hostGroupIndex("Team/Prod") < 0 || len(state.hosts) != 2 || state.hosts[1].Group != "Team/Prod" {
+		t.Fatalf("folder or remaining host changed: hosts=%+v groups=%+v", state.hosts, state.hostGroups)
+	}
+}

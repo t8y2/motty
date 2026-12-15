@@ -261,6 +261,7 @@ func createSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 		}
 		jump = &jumpHost
 	}
+	retainSavedHostGroups(state, host)
 	state.Hosts = append(state.Hosts, host)
 	if jump != nil {
 		state.Proxies = append(state.Proxies, hostProxyRoute(host, *jump))
@@ -274,6 +275,7 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 		return hostEditFailure("not_found", "no saved host has id %s", a.HostID)
 	}
 	host := state.Hosts[index]
+	previous := host
 	if a.Protocol != nil && *a.Protocol != "" && *a.Protocol != protocolDisplayName(host.Protocol) {
 		if !protocolUsesCredential(*a.Protocol) {
 			host.Credential = ""
@@ -369,6 +371,7 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			state.Proxies = append(state.Proxies, hostProxyRoute(host, jumpHost))
 		}
 	}
+	retainSavedHostGroups(state, previous, host)
 	return hostEditSaved(host.ID)
 }
 
@@ -392,10 +395,32 @@ func deleteSavedHost(state *savedState, a tools.HostEditArgs, connected func(str
 		users = slices.Compact(users)
 		return hostEditFailure("conflict", "host %s is used as a jump host by %d host(s): %s", host.ID, len(users), strings.Join(users, ", "))
 	}
+	retainSavedHostGroups(state, host)
 	state.Hosts = slices.Delete(state.Hosts, index, index+1)
 	state.Proxies = removeTargetRoutes(state.Proxies, host.ID)
 	state.AgentHosts = removeString(state.AgentHosts, host.ID)
 	return hostEditSaved(host.ID)
+}
+
+// retainSavedHostGroups makes the folders named by hosts part of the saved
+// catalog before those hosts leave or change group, so a folder outlives its
+// last host as it does in the window.
+func retainSavedHostGroups(state *savedState, hosts ...savedHost) {
+	for _, host := range hosts {
+		for path := normalizeHostGroupPath(host.Group); path != ""; path = hostGroupParent(path) {
+			found := false
+			for index := range state.HostGroups {
+				if state.HostGroups[index].Name == path {
+					state.HostGroups[index].Explicit = true
+					found = true
+					break
+				}
+			}
+			if !found {
+				state.HostGroups = append(state.HostGroups, savedHostGroup{Name: path, Explicit: true})
+			}
+		}
+	}
 }
 
 func createSavedHostGroup(state *savedState, a tools.HostEditArgs) hostEditOutcome {

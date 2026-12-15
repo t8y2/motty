@@ -4602,6 +4602,9 @@ func (state *State) declareDeleteHostDialog() {
 	if state.hostsPanel.batchDelete {
 		body += float32(min(len(state.hostActionIDs), 7)*23 + 10)
 	}
+	if state.hostDeleteEmptyGroupsLabel() != "" {
+		body += dialogCheckRowHeight
+	}
 	viewport := dialogViewport()
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, state.hostDialogText, body)
 	dialog := ui.Dialog(ui.DialogSpec{
@@ -4620,7 +4623,8 @@ func (state *State) declareDeleteHostDialog() {
 // declareDeleteHostBody lays out the confirmation's error line, when the host
 // could not be deleted.
 func (state *State) declareDeleteHostBody() {
-	if !state.hostsPanel.batchDelete && state.dialogError == "" {
+	emptyGroupsLabel := state.hostDeleteEmptyGroupsLabel()
+	if !state.hostsPanel.batchDelete && state.dialogError == "" && emptyGroupsLabel == "" {
 		return
 	}
 	ui.Column().Fill().Children(func() {
@@ -4633,6 +4637,9 @@ func (state *State) declareDeleteHostBody() {
 					}
 				}
 			})
+		}
+		if emptyGroupsLabel != "" {
+			state.declareDialogCheck(hitHostDeleteEmptyGroups, emptyGroupsLabel, state.hostDeleteEmptyGroups, dialogCheckGapAbove, dialogCheckGapBelow)
 		}
 		if state.dialogError != "" {
 			ui.TextSelectionArea(&state.dialogErrorSelection).Children(func() {

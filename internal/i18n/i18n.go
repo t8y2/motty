@@ -775,6 +775,7 @@ type Messages struct {
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
 	DeleteHostRoutesFmt                  string
+	DeleteHostEmptyGroupsFmt             string
 	DeleteHostConfirm                    string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string

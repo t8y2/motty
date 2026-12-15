@@ -862,6 +862,7 @@ var TraditionalMessages = Messages{
 	DeleteHostTitle:                      "刪除主機",
 	DeleteHostDescriptionFmt:             "刪除選取的 %d 台主機？此操作無法撤銷。",
 	DeleteHostRoutesFmt:                  "刪除選取的 %d 台主機及使用它們的 %d 條跳板路由？此操作無法撤銷。",
+	DeleteHostEmptyGroupsFmt:             "同時刪除變空的群組：%s",
 	DeleteHostConfirm:                    "刪除",
 	HostDeleteBlockedForwardFmt:          "「%s」正在用於連接埠轉發，請先刪除相關轉發規則。",
 	HostDeleteBlockedSessionFmt:          "請先關閉「%s」的相關工作階段，再刪除此主機。",

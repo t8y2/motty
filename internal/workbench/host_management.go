@@ -851,6 +851,7 @@ func (state *State) openDeleteHosts() {
 
 func (state *State) openDeleteCapturedHosts() {
 	state.hostsPanel.batchDelete = false
+	state.hostDeleteEmptyGroups = false
 	if len(state.hostActionIDs) == 0 {
 		return
 	}
@@ -903,6 +904,11 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	case hitHostDeleteDismiss, hitHostDeleteClose, hitHostDeleteCancel:
 		state.modal = modalNone
 		state.dialogError = ""
+		state.hostDeleteEmptyGroups = false
+	case hitHostDeleteEmptyGroups:
+		if len(state.emptiedHostGroups(state.hostActionIDs)) > 0 {
+			state.hostDeleteEmptyGroups = !state.hostDeleteEmptyGroups
+		}
 	case hitHostDeleteConfirm:
 		batch, count := state.hostsPanel.batchDelete, len(state.hostActionIDs)
 		state.confirmDeleteHosts()
@@ -974,6 +980,10 @@ func (state *State) confirmDeleteHosts() {
 	// path the deleted hosts named, and its ancestors, as a folder the catalog
 	// keeps even while it holds no host.
 	state.retainHostGroups(state.hostActionIDs)
+	var emptied []string
+	if state.hostDeleteEmptyGroups {
+		emptied = state.emptiedHostGroups(state.hostActionIDs)
+	}
 	// A jump route joins two catalog hosts. Deleting either end takes the route
 	// with it, as the confirmation says, so no route is left naming a host that
 	// no longer exists.
@@ -987,8 +997,12 @@ func (state *State) confirmDeleteHosts() {
 	}
 	clear(state.hosts[len(kept):])
 	state.hosts = kept
+	if len(emptied) > 0 {
+		state.deleteEmptiedHostGroups(emptied)
+	}
 	state.hostSelections = state.hostSelections[:0]
 	state.hostActionIDs = state.hostActionIDs[:0]
+	state.hostDeleteEmptyGroups = false
 	state.modal = modalNone
 	state.dialogError = ""
 	state.hostDataChanged()
@@ -1011,6 +1025,81 @@ func (state *State) retainHostGroups(ids []uint32) {
 				state.hostGroups[index].Explicit = true
 			}
 		}
+	}
+}
+
+// hostDeleteEmptyGroupsLabel names the groups the pending deletion would leave
+// empty, for the delete dialog's checkbox, or returns "" when none would.
+func (state *State) hostDeleteEmptyGroupsLabel() string {
+	groups := state.emptiedHostGroups(state.hostActionIDs)
+	if len(groups) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(state.messages.DeleteHostEmptyGroupsFmt, strings.Join(groups, state.messages.SettingsStartupJoiner))
+}
+
+// emptiedHostGroups lists the folders deleting ids would leave without a host.
+// Only the outermost folders that become empty are returned: removing one takes
+// its subtree with it, and folders that were already empty are not offered. The
+// unnamed bucket is never a folder the deletion removes.
+func (state *State) emptiedHostGroups(ids []uint32) []string {
+	deleted := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		deleted[id] = true
+	}
+	emptied := make([]string, 0, len(state.hostGroups))
+	for _, group := range state.hostGroups {
+		if group.Name == "" {
+			continue
+		}
+		had, remaining := false, false
+		for index := range state.hosts {
+			host := &state.hosts[index]
+			if !hostGroupWithin(strings.TrimSpace(host.Group), group.Name) {
+				continue
+			}
+			if !deleted[host.ID] {
+				remaining = true
+				break
+			}
+			had = true
+		}
+		if had && !remaining {
+			emptied = append(emptied, group.Name)
+		}
+	}
+	roots := make([]string, 0, len(emptied))
+	for _, path := range emptied {
+		covered := false
+		for _, root := range roots {
+			if hostGroupWithin(path, root) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			roots = append(roots, path)
+		}
+	}
+	return roots
+}
+
+// deleteEmptiedHostGroups removes the folders, and their subtrees, that the
+// chosen host deletion left empty, and lets notes forget the deleted group tags.
+func (state *State) deleteEmptiedHostGroups(paths []string) {
+	for _, path := range paths {
+		kept := state.hostGroups[:0]
+		for _, group := range state.hostGroups {
+			if !hostGroupWithin(group.Name, path) {
+				kept = append(kept, group)
+			}
+		}
+		clear(state.hostGroups[len(kept):])
+		state.hostGroups = kept
+		if state.hostFilterOn && hostGroupWithin(state.hostFilter, path) {
+			state.hostFilterOn = false
+		}
+		state.queueNoteGroupChange(path, "", true)
 	}
 }
 
