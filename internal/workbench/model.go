@@ -30,6 +30,15 @@ type Host struct {
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	// FTPSecure is an FTP host's: the server must take explicit FTPS, so the
+	// connection fails rather than falling back to the clear. It arrives from an
+	// imported FileZilla site or an ftps:// address; the host form has no switch
+	// for it yet.
+	// ponytail: opportunistic TLS is the only mode the form can express, since a
+	// plain ftp:// host negotiates TLS when the server offers it and warns in the
+	// file manager when it cannot. Upgrade path: one checkbox row in the host
+	// form's endpoint block, writing this field.
+	FTPSecure bool
 	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
 	// It is meaningful only for protocolADB, and off unless the user chose it.
 	AutoMirror bool

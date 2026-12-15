@@ -1,6 +1,6 @@
 ---
-title: Serial, Telnet, ADB and local shell
-description: Other connection types, including Android devices over adb.
+title: Serial, Telnet, FTP, ADB and local shell
+description: Other connection types, including FTP shares and Android devices over adb.
 ---
 A terminal tab does not have to be SSH. Serial, Telnet, local shells and Android
 devices all use the same terminal.
@@ -20,6 +20,26 @@ needs: remote echo, suppress go-ahead, terminal type, window size and binary.
   Telnet is not encrypted and has no authentication of its own. Everything you
   type travels in the clear.
 </Callout>
+
+## FTP
+
+FTP is files only, so an FTP host has no terminal tab: connecting opens the file
+manager, and the panel works there as it does over SFTP - browse, upload,
+download, rename, delete, and the transfer centre.
+
+Enter the address, the port (21 unless the server says otherwise), the account and
+its password. An empty account signs in as "anonymous". A host imported from
+FileZilla as a secure site, or saved from an "ftps://" address, insists on
+explicit TLS and fails rather than fall back; every other FTP host asks the server
+for TLS and uses it when the server offers it.
+
+<Callout type="warn">
+  Plain FTP sends the account, the password and every byte transferred in the clear.
+  Prefer an FTPS site when the server offers one, and SSH when it offers that.
+</Callout>
+
+A host's outbound proxy carries the data connections as well as the control one,
+so a server only reachable through a gateway is reached the same way twice.
 
 ## ADB
 

@@ -2,13 +2,22 @@ package workbench
 
 import (
 	"errors"
+
 	"motty/internal/sshconn"
 )
 
 // A host-menu connection has no terminal, pane or persisted session. SSH's
 // existing authentication dialogs and vault still own host trust and secrets.
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || !state.sftpManagersAvailable() {
+	if (!host.isSSH() && host.Protocol != protocolFTP) || host.bootTerminal() || host.ID == localHostID {
+		return
+	}
+	// An FTP host has no terminal, so its manager is the whole session: it opens
+	// as a tab even where an SSH manager would open a separate window, which is
+	// what connecting to one from the new-tab picker promises. A tab needs no
+	// native window factory, so this also works where a window would not.
+	asTab := state.sftpOpenMode == sftpOpenTab || host.Protocol == protocolFTP
+	if !asTab && !state.sftpManagersAvailable() {
 		return
 	}
 	for _, w := range state.sftpWindows {
@@ -23,7 +32,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	state.nextSessionID++
 	w := state.newSFTPWindow(&source)
 	w.ownsConnection = true
-	if state.sftpOpenMode == sftpOpenTab {
+	if asTab {
 		w.openTab()
 	} else {
 		w.show()
@@ -70,6 +79,14 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	if s.host.Protocol == protocolFTP {
+		// An FTP host is no SSH server: no host key to trust, no algorithm to
+		// choose and no route to build. The connection logs in, and the panel
+		// dials a session of its own for each listing and each transfer.
+		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
+		w.invalidate()
+		return
+	}
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
@@ -100,6 +117,7 @@ func (state *State) raiseSFTPAuthentication(session *Session) {
 	}
 	if state.dedicatedFileSession(session.ID) != nil {
 		state.options.Raise()
+		return
 	}
 }
 
@@ -130,6 +148,7 @@ func (state *State) pumpSFTPConnections() {
 		if s.phase == sshconn.PhaseConnected {
 			w.reveal()
 			state.rememberSecret(s)
+			state.warnFTPPlaintext(w, s)
 			if w.view.worker == nil && w.view.lfolder.path == "" {
 				w.startBrowser()
 			} else if w.boundConn != s.conn || w.view.worker == nil {
@@ -137,6 +156,7 @@ func (state *State) pumpSFTPConnections() {
 			}
 		} else if s.phase == sshconn.PhaseFailed {
 			w.reveal()
+		} else if isPromptPhase(s.phase) {
 		}
 		w.view.invalidateDetached()
 	}

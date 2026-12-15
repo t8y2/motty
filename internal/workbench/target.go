@@ -248,6 +248,8 @@ type connection struct {
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
 	viaSSH bool
+	// ftpSecure is set by the ftps:// form: the server must take explicit FTPS.
+	ftpSecure bool
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -312,6 +314,16 @@ func parseConnection(input string) (connection, error) {
 		}
 	case len(fields) > 0 && fields[0] == "telnet":
 		return connection{}, errBadTarget // the word alone, or with too many arguments
+	case len(fields) == 1 && hasScheme(fields[0], "ftps://"):
+		return parseFTPTarget(fields[0][len("ftps://"):], true)
+	case len(fields) == 1 && hasScheme(fields[0], "ftp://"):
+		return parseFTPTarget(fields[0][len("ftp://"):], false)
+	case len(fields) >= 2 && len(fields) <= 3 && fields[0] == "ftp":
+		rest := fields[1]
+		if len(fields) == 3 {
+			rest += ":" + fields[2]
+		}
+		return parseFTPTarget(rest, false)
 	case len(fields) == 1 && hasScheme(fields[0], "rdp+ssh://"):
 		return parseDesktopTarget(fields[0][len("rdp+ssh://"):], protocolRDP, true)
 	case len(fields) == 1 && hasScheme(fields[0], "vnc+ssh://"):
@@ -341,6 +353,20 @@ func parseConnection(input string) (connection, error) {
 
 // parseDesktopTarget reads the payload of a remote desktop link, whose scheme
 // named the protocol and whose port defaults to that protocol's own.
+// parseFTPTarget reads an ftp:// or ftps:// address, or the "ftp host [port]"
+// form. An FTP server has no shell to give, so the target opens the file manager
+// (see openParsedHost), which asks the server for the account password itself.
+func parseFTPTarget(payload string, secure bool) (connection, error) {
+	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, defaultFTPPort)
+	if err != nil {
+		return connection{}, err
+	}
+	return connection{
+		target: parsed, protocol: protocolFTP, password: password, files: true,
+		ftpSecure: secure, explicitProtocol: true,
+	}, nil
+}
+
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
 	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, Host{Protocol: protocol}.defaultPort())
 	if err != nil {
