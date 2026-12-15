@@ -8,8 +8,93 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/cmdhistory"
+	"motty/internal/sshconn"
 	"motty/internal/term"
 )
+
+// Keys typed while the shell integration is settling are queued for the shell
+// and released at the integrated prompt. Their recording and completion state
+// must start at that prompt: the redraw's OSC 133 A resets the recorder, so
+// bookkeeping made at the old prompt is lost and the first line after
+// connecting has no ghost or list until Enter starts a new one.
+func TestCompletionWorksForInputTypedDuringInjection(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	t0 := session.term
+	if !state.ActivatePane(session.ID) {
+		t.Fatal("the session has no pane")
+	}
+	const token = "early-typing-token"
+	t0.folderToken = token
+	t0.screen.SetPromptToken(token)
+	t0.commandReporting = false
+	t0.folderIntegrationSeen = false
+	t0.promptStarted, t0.promptReady, t0.promptDirty = false, false, false
+	t0.inputLine = false
+	t0.injection = terminalInjection{
+		phase:   injectionSuppressing,
+		token:   token,
+		marker:  sshconn.IntegrationReadyMarker(token),
+		echoTag: sshconn.IntegrationEchoTag(token),
+		started: state.now(),
+	}
+	state.history.on = true
+	state.history.suggestOff, state.history.inlineOff = false, false
+	state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(session): {{Command: "git status", Count: 2, Used: time.Now()}},
+	}
+	shell.onWrite = func(p []byte) { shell.say(completionShellEcho(string(p))) }
+	shell.say("\r\nuser@host:~$ ")
+	state.Wake()
+
+	// The user starts typing before the ready marker: the keys are held behind
+	// the activation line and must not touch the old prompt's state yet.
+	state.typed(session, []byte("git s"))
+	if got := shell.typed(); got != "" {
+		t.Fatalf("input reached the shell during the injection: %q", got)
+	}
+	if t0.promptDirty {
+		t.Fatal("queued input dirtied the prompt it has not reached")
+	}
+	if line, ok := t0.recorder.Line(cmdhistory.TermScreen{Term: t0.screen}); ok || line != "" {
+		t.Fatalf("queued input was recorded at the old prompt: %q, %v", line, ok)
+	}
+
+	// The activation finishes and the shell redraws its integrated prompt.
+	hidden := "echo of the activation\r\n" + "\x1b]133;C;motty=" + token + "\x07"
+	prompt := "\r\x1b[2K\x1b]777;motty-input;" + token + ";utf8;\x07" +
+		"\x1b]133;A;motty=" + token + "\x07user@host:~$ \x1b]133;B;motty=" + token + "\x07"
+	shell.say(hidden + string(sshconn.IntegrationReadyMarker(token)) + prompt)
+	state.Wake()
+	if got := shell.typed(); got != "git s" {
+		t.Fatalf("queued input = %q, want it released at the integrated prompt", got)
+	}
+	state.Wake() // the shell echoes the released line
+	if line, ok := t0.recorder.Line(cmdhistory.TermScreen{Term: t0.screen}); !ok || line != "git s" {
+		t.Fatalf("recorder line = %q, %v; want %q, true", line, ok, "git s")
+	}
+	if !state.completionEligible(session) {
+		t.Fatal("the first line typed during injection is not completion-eligible")
+	}
+	if rest, ok := state.commandGhost(session); !ok || rest != "tatus" {
+		t.Fatalf("ghost = %q, %v; want %q, true", rest, ok, "tatus")
+	}
+	state.openCompletions()
+	if list := &state.completion.list; !list.active || len(list.candidates) == 0 {
+		t.Fatalf("completion list active=%v candidates=%d", list.active, len(list.candidates))
+	}
+	state.closeCompletionList()
+
+	// Typing more of the same line keeps the suggestion; no new line is needed.
+	state.typed(session, []byte("t"))
+	state.Wake()
+	if line, ok := t0.recorder.Line(cmdhistory.TermScreen{Term: t0.screen}); !ok || line != "git st" {
+		t.Fatalf("recorder line after more typing = %q, %v; want %q, true", line, ok, "git st")
+	}
+	if rest, ok := state.commandGhost(session); !ok || rest != "atus" {
+		t.Fatalf("ghost after more typing = %q, %v; want %q, true", rest, ok, "atus")
+	}
+}
 
 func TestConsoleInputKeepsWireBytesSeparateFromLogicalInput(t *testing.T) {
 	state, _, _, shell := liveSession(t)

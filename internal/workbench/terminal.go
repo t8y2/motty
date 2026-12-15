@@ -749,6 +749,12 @@ func (state *State) configureTerminal(session *Session) {
 			t.inputLine = true
 			t.captureKnownPrompt()
 			t.prediction.newPrompt()
+			if t.injection.awaitPrompt {
+				// The integrated prompt is complete: release input typed while the
+				// injection settled through the normal path, before any assistant
+				// command that was waiting for this prompt.
+				t.flushInjectionInput()
+			}
 			state.flushPendingExec(t)
 		}
 	})
@@ -1086,6 +1092,13 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 		t.selection.clear()
 		t.screen.ScrollToBottom()
 	}
+	if t.injection.holding() {
+		// The shell has not received this key yet; queue the whole event so its
+		// recording, prompt state and completion bookkeeping run when the shell
+		// actually gets it, at the prompt it is at then.
+		t.injection.queueLogical(p, logical, typing, unknown)
+		return true
+	}
 	if unknown {
 		t.autofill.UnknownInput()
 	} else if len(logical) > 0 {
@@ -1150,6 +1163,10 @@ func (t *terminal) sendAssistant(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
+	if t.injection.holding() {
+		t.injection.queueAssistant(p)
+		return true
+	}
 	t.selection.clear()
 	t.screen.ScrollToBottom()
 	accepted := t.writeShellInput(p)
@@ -1191,6 +1208,10 @@ func (t *terminal) sendSecret(p []byte) bool {
 	t.pauseInitialization()
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if t.injection.holding() {
+		t.injection.queueSecret(p)
+		return true
 	}
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
@@ -1850,6 +1871,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 		// An integration handshake may finish while locked. Preserve its
 		// parser state, but never release queued typing into the hidden shell.
 		t.injection.queued = nil
+		t.injection.awaitPrompt = false
 	}
 	if !wasExec && t.injection.phase == injectionSuppressing {
 		rest, applied := state.applyInjection(session, data)
