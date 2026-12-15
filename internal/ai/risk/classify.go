@@ -1,6 +1,9 @@
 package risk
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 type state struct {
 	budget int
@@ -320,6 +323,252 @@ type wrapSpec struct {
 	safer  string
 }
 
+func hasSingleDashLongOpt(optArg map[string]bool) bool {
+	for k := range optArg {
+		if len(k) > 2 && k[0] == '-' && k[1] != '-' {
+			return true
+		}
+	}
+	return false
+}
+
+// takesNextArg reports whether option token t consumes the following argument.
+// In addition to exact entries in optArg, it recognizes clustered POSIX short
+// options (such as "-iu" or "-nu") when the option taking a value is last.
+func takesNextArg(t string, optArg map[string]bool) bool {
+	if len(optArg) == 0 {
+		return false
+	}
+	if optArg[t] {
+		return true
+	}
+	if len(t) > 2 && t[0] == '-' && t[1] != '-' && !hasSingleDashLongOpt(optArg) {
+		for k := 1; k < len(t); k++ {
+			if optArg["-"+t[k:k+1]] {
+				return k == len(t)-1
+			}
+		}
+	}
+	return false
+}
+
+// extractEnvSplitString parses an env -S / --split-string option at args[i].
+// It returns the split-string word, the next index to continue from, and
+// whether args[i] was a split-string option.
+func extractEnvSplitString(args []word, i int, optArg map[string]bool) (word, int, bool) {
+	t := args[i].text
+	if t == "--split-string" {
+		if i+1 < len(args) {
+			return args[i+1], i + 2, true
+		}
+		return word{}, i + 1, true
+	}
+	if strings.HasPrefix(t, "--split-string=") {
+		w := args[i]
+		w.text = t[len("--split-string="):]
+		return w, i + 1, true
+	}
+	if len(t) >= 2 && t[0] == '-' && t[1] != '-' {
+		for k := 1; k < len(t); k++ {
+			if t[k] == 'S' {
+				if k == len(t)-1 {
+					if i+1 < len(args) {
+						return args[i+1], i + 2, true
+					}
+					return word{}, i + 1, true
+				}
+				w := args[i]
+				w.text = t[k+1:]
+				return w, i + 1, true
+			}
+			if optArg["-"+t[k:k+1]] {
+				return word{}, i, false
+			}
+		}
+	}
+	return word{}, i, false
+}
+
+// splitEnvArgs splits an env -S / --split-string payload into the arguments
+// env will pass to the command, following the escaping and quoting rules of
+// env's split-string parser: inside quotes a backslash escapes the recognized
+// sequences, and outside double quotes \_ separates arguments just like
+// whitespace.
+func splitEnvArgs(src string) ([]word, error) {
+	var words []word
+	var sb strings.Builder
+	var quoted, hasVar, unqVar bool
+	var quoteAt, tailAt int
+	var inArg, dq, sq bool
+	start := func() {
+		if !inArg {
+			inArg = true
+			quoteAt = -1
+		}
+	}
+	markQuoted := func() {
+		start()
+		if quoteAt < 0 {
+			quoteAt = sb.Len()
+		}
+		quoted = true
+	}
+	flush := func() {
+		if !inArg {
+			return
+		}
+		w := word{text: sb.String(), quoted: quoted, hasVar: hasVar, unqVar: unqVar, quoteAt: quoteAt}
+		if hasVar {
+			w.tail = w.text[tailAt:]
+		}
+		words = append(words, w)
+		sb.Reset()
+		quoted, hasVar, unqVar, inArg = false, false, false, false
+		quoteAt, tailAt = -1, 0
+	}
+	separate := func() {
+		flush()
+	}
+	for i := 0; i < len(src); {
+		c := src[i]
+		switch {
+		case c == '\'' && !dq:
+			markQuoted()
+			sq = !sq
+			i++
+		case c == '"' && !sq:
+			markQuoted()
+			dq = !dq
+			i++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f':
+			if sq || dq {
+				start()
+				sb.WriteByte(c)
+			} else {
+				separate()
+			}
+			i++
+		case c == '#' && !inArg:
+			i = len(src)
+		case c == '\\':
+			if sq && (i+1 >= len(src) || (src[i+1] != '\\' && src[i+1] != '\'')) {
+				markQuoted()
+				sb.WriteByte('\\')
+				i++
+				continue
+			}
+			if i+1 >= len(src) {
+				return nil, fmt.Errorf("invalid backslash at end of -S string")
+			}
+			escaped := src[i+1]
+			i += 2
+			switch escaped {
+			case '"', '#', '$', '\'', '\\':
+			case '_':
+				if !dq {
+					separate()
+					continue
+				}
+				escaped = ' '
+			case 'c':
+				if dq {
+					return nil, fmt.Errorf("'\\c' must not appear in double-quoted -S string")
+				}
+				goto done
+			case 'f', 'n', 'r', 't', 'v':
+				switch escaped {
+				case 'f':
+					escaped = '\f'
+				case 'n':
+					escaped = '\n'
+				case 'r':
+					escaped = '\r'
+				case 't':
+					escaped = '\t'
+				case 'v':
+					escaped = '\v'
+				}
+			default:
+				return nil, fmt.Errorf("invalid sequence '\\%c' in -S", escaped)
+			}
+			markQuoted()
+			sb.WriteByte(escaped)
+		case c == '$':
+			if sq {
+				start()
+				sb.WriteByte('$')
+				i++
+				continue
+			}
+			if i+1 >= len(src) || src[i+1] != '{' {
+				return nil, fmt.Errorf("only ${VARNAME} expansion is supported in -S")
+			}
+			end := strings.IndexByte(src[i+2:], '}')
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated variable in -S")
+			}
+			name := src[i+2 : i+2+end]
+			if !validIdent(name) {
+				return nil, fmt.Errorf("invalid variable name %q in -S", name)
+			}
+			start()
+			hasVar = true
+			if !dq {
+				unqVar = true
+			}
+			tailAt = sb.Len()
+			i += end + 3
+		default:
+			start()
+			sb.WriteByte(c)
+			i++
+		}
+	}
+	if dq || sq {
+		return nil, fmt.Errorf("no terminating quote in -S string")
+	}
+done:
+	flush()
+	return words, nil
+}
+
+func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a *acc) {
+	if c.depth+1 > maxDepth {
+		a.add(High, "nesting too deep to review", "Split the command into separate steps")
+		return
+	}
+	if s.budget--; s.budget < 0 {
+		a.add(High, "command too complex to review", "Split the command into separate steps")
+		return
+	}
+	if split.dyn() {
+		a.add(High, "env -S runs a command line built from variables or substitutions", "Write the command literally")
+		for _, rw := range rest {
+			if rw.text == "/" || rw.text == "/*" || rw.text == "~" {
+				a.add(Critical, "computed command applied to a filesystem root", "")
+				break
+			}
+		}
+		return
+	}
+	words, err := splitEnvArgs(split.text)
+	if err != nil {
+		a.add(High, "could not parse env -S command: "+err.Error(), "Rewrite it as simpler, well-formed commands")
+		if len(rest) > 0 {
+			s.words(rest, c.in, c.depth+1, a)
+		}
+		return
+	}
+	combined := make([]word, 0, len(words)+len(rest))
+	combined = append(combined, words...)
+	combined = append(combined, rest...)
+	if len(combined) == 0 {
+		return
+	}
+	next := &call{s: s, name: c.name, args: combined, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
+	s.wrapper(w, next, a)
+}
+
 func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 	if c.name == "command" && hasFlag(c.args, "vV") {
 		return
@@ -335,7 +584,13 @@ func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 			break
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if w.optArg[t] {
+			if c.name == "env" {
+				if split, nextIdx, ok := extractEnvSplitString(args, i, w.optArg); ok {
+					s.envSplitString(w, c, split, args[nextIdx:], a)
+					return
+				}
+			}
+			if takesNextArg(t, w.optArg) {
 				i++
 			}
 			i++
@@ -390,11 +645,21 @@ func (s *state) shell(c *call, a *acc) {
 			break
 		}
 		if len(t) > 1 && (t[0] == '-' || t[0] == '+') {
-			if t[0] == '-' && t[1] != '-' && strings.IndexByte(t, 'c') >= 0 {
-				hasC = true
-			}
-			if t == "-o" || t == "+o" || t == "-O" || t == "+O" || t == "--rcfile" || t == "--init-file" {
-				i++
+			if t[1] == '-' {
+				if t == "--rcfile" || t == "--init-file" {
+					i++
+				}
+			} else {
+				for k := 1; k < len(t); k++ {
+					switch t[k] {
+					case 'c':
+						if t[0] == '-' {
+							hasC = true
+						}
+					case 'o', 'O':
+						i++
+					}
+				}
 			}
 			i++
 			continue
@@ -505,7 +770,7 @@ func positional(args []word, optArg map[string]bool) []word {
 			break
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if optArg[t] {
+			if takesNextArg(t, optArg) {
 				i++
 			}
 			continue
@@ -527,7 +792,7 @@ func findSub(args []word, optArg map[string]bool, idx int) int {
 			return -1
 		}
 		if len(t) > 1 && t[0] == '-' {
-			if optArg[t] {
+			if takesNextArg(t, optArg) {
 				i++
 			}
 			continue
