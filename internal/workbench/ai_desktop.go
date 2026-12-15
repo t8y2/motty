@@ -82,6 +82,14 @@ const (
 	desktopDragSteps  = 12
 	desktopDragPause  = 15 * time.Millisecond
 	desktopWheelPause = 12 * time.Millisecond
+	// A long type action is sent in chunks with a pause between them: a single
+	// 129-character burst came out garbled on Windows Server 2022 RDP, while
+	// the same text in 32-character chunks with 300 ms gaps arrived intact
+	// (PR #3140 review, issue #2582).
+	// shortcut: the chunk size and gap are tuned to that retest; recheck if
+	// longer text or a slower RDP link still loses characters.
+	desktopTypeChunk = 32
+	desktopTypePause = 300 * time.Millisecond
 )
 
 // Screenshot sizes and JPEG qualities, by detail. The standard picture reads a
@@ -336,8 +344,17 @@ func (run *desktopAIRun) step(ctx context.Context, input *desktopAIInput, action
 				}
 			}
 			if line != "" {
-				if err := run.remote.SendText(line); err != nil {
-					return err
+				runes := []rune(line)
+				for start := 0; start < len(runes); start += desktopTypeChunk {
+					if start > 0 {
+						if err := wait(desktopTypePause); err != nil {
+							return err
+						}
+					}
+					end := min(start+desktopTypeChunk, len(runes))
+					if err := input.typeText(string(runes[start:end])); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -421,6 +438,35 @@ func (input *desktopAIInput) modifiers(mods tools.DesktopMods, down bool) error 
 		}
 		if err := input.keyUp(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// typeText types text as key presses, one character at a time, not as
+// character-style text (Session.SendText): the assistant types into the
+// remote's own console, where applications such as Windows PowerShell 5.1
+// with PSReadLine 2.0 ignore Unicode keyboard events but accept scancodes. The
+// backend's SendKey decides the encoding (on RDP a character with a US key
+// goes as its scancode; others stay Unicode).
+func (input *desktopAIInput) typeText(text string) error {
+	for _, r := range text {
+		switch r {
+		case '\r', '\n':
+			if err := input.tap(tools.DesktopKey{Name: "Enter"}); err != nil {
+				return err
+			}
+		case '\t':
+			if err := input.tap(tools.DesktopKey{Name: "Tab"}); err != nil {
+				return err
+			}
+		default:
+			if err := input.keyDown(desktop.KeyEvent{Rune: r}); err != nil {
+				return err
+			}
+			if err := input.keyUp(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
