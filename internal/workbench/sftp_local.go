@@ -123,6 +123,15 @@ func (state *State) toggleSFTPPane(view *sftpView) {
 		return
 	}
 	dir := view.lfolder.path
+	if dir == "" && view.startupLocal != "" {
+		startup := view.startupLocal
+		view.startupLocal = ""
+		if state.listLocal(view, startup) == nil {
+			return
+		}
+		view.lfolder.path = ""
+		view.errorText = ""
+	}
 	if dir == "" {
 		if session, ok := state.sftpSession(view); ok {
 			dir = session.fileHistory[0].path

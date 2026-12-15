@@ -189,7 +189,7 @@ func TestDraggedFolderKeepsItsTransportWhenThePanelIsReopened(t *testing.T) {
 				dedicated := &fakeConn{sftp: separateConnectionRemote()}
 				current := session.files.openFiles
 				state.options.Dial = func(sshconn.Config) Connection { return dedicated }
-				state.startFileConnection(session, session.files, "/home/test")
+				state.startFileConnection(session, session.files, "/home/test", false, "")
 				dedicated.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
 				waitSFTP(t, state, session, func(v *sftpView) bool {
 					return v.dedicated != nil && v.dedicated.ready

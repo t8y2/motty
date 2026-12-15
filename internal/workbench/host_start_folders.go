@@ -68,6 +68,31 @@ func (state *State) chooseLocalStartFolder() {
 	}
 }
 
+// hostStartupFolders returns a host's configured SFTP startup folders when
+// they apply: an SSH host whose file transfer protocol is SFTP, the same hosts
+// whose editor offers the setting.
+func hostStartupFolders(host Host) (local, remote string) {
+	if host.Transfer != transferSFTP {
+		return "", ""
+	}
+	return host.SFTPLocalStart, host.SFTPRemoteStart
+}
+
+// localStartupFolder is the directory a host's local startup folder names on
+// this computer, or "" when none is configured or it is not a usable local
+// path.
+func localStartupFolder(host Host) string {
+	configured, _ := hostStartupFolders(host)
+	if configured == "" {
+		return ""
+	}
+	directory, err := localStartupPath(configured)
+	if err != nil {
+		return ""
+	}
+	return directory
+}
+
 func localStartupPath(directory string) (string, error) {
 	if suffix, ok := sftpclient.StartupHomeSuffix(directory); ok {
 		home, err := os.UserHomeDir()
