@@ -226,6 +226,8 @@ func snippetNameUsable(entry snippet) bool {
 // snippetKeyword reports whether line names a word inside name. Chinese text
 // has no word boundaries and matches anywhere; a Latin word must start a word,
 // so a fragment inside another one ("rod" in "prod") cannot take over the line.
+// A label that mixes scripts without a space ("检测bbr是否开启") still starts a
+// Latin word after the Chinese text, so its English part is found too.
 // A keyword is at least two runes and holds no spaces: one letter or a whole
 // command line would match too much to be offered automatically.
 func snippetKeyword(line, name string) bool {
@@ -253,10 +255,13 @@ func snippetKeyword(line, name string) bool {
 	return false
 }
 
-// wordBoundaryBefore reports whether at starts a word of name.
+// wordBoundaryBefore reports whether at starts a word of name. A Latin keyword
+// is bounded only by a character outside Latin letters and digits: a CJK
+// character ends the Latin word it sits beside, while a Latin letter keeps a
+// fragment inside a word unreachable.
 func wordBoundaryBefore(name string, at int) bool {
 	r, _ := utf8.DecodeLastRuneInString(name[:at])
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	return !unicode.Is(unicode.Latin, r) && !unicode.IsDigit(r)
 }
 
 // snippetTypable reports whether command can become the completed line as the
