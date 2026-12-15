@@ -116,7 +116,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 	if mode != noteSplit {
 		v.splitScroll.active = false
 	}
-	hasImages := len(noteImageURLs(n.body.String())) > 0
+	hasImages := len(n.noteImageRefs()) > 0
 	ui.Column().FillWidth().FillHeight().MarginSides(6, 6, 6, 6).Children(func() {
 		ui.Row().Height(28).Items(ui.Center).Children(func() {
 			p.title.Bind(&n.title)

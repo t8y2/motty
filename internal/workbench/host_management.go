@@ -125,8 +125,12 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitExportHosts:
 		state.exportHostCatalog()
+	case hitExportHostsExcel:
+		state.exportHostCatalogExcel()
 	case hitImportHostCatalog:
 		state.importHostCatalog()
+	case hitImportHostCatalogExcel:
+		state.importHostCatalogExcel()
 	default:
 		return false
 	}
@@ -708,6 +712,12 @@ func hostPasswordPartFor(host Host) string {
 	return hostPasswordPart
 }
 
+// vncPasswordAccountChanged reports whether a VNC edit or copy targets a different password.
+func vncPasswordAccountChanged(source *Host, current Host) bool {
+	return source != nil && source.Protocol == protocolVNC && current.Protocol == protocolVNC &&
+		hostPasswordPartFor(*source) != hostPasswordPartFor(current)
+}
+
 // hostDialogPasswordChanges plans what the form's password field does to the
 // vault: the text in it is the host's password. A field that held the saved
 // password and was emptied removes it; a field that never showed it (the vault
@@ -722,8 +732,7 @@ func (state *State) hostDialogPasswordChanges(host Host, source *Host) (changes 
 		// as it is, for the day the host goes back to it.
 		return nil, ""
 	}
-	if source != nil && source.Protocol == protocolVNC && host.Protocol == protocolVNC && state.editor.passwordSaved &&
-		hostPasswordPartFor(*source) != hostPasswordPartFor(host) {
+	if state.editor.passwordSaved && vncPasswordAccountChanged(source, host) {
 		previous, _ := hostPasswordSecretName(*source)
 		if typed == "" {
 			return nil, "" // changing the account must not delete another account's secret

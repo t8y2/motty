@@ -19,7 +19,7 @@ const (
 
 // HostSelectorProtocols are the protocol names host_create and host_update
 // accept. "ssh" is the default; an empty string means the same.
-var HostSelectorProtocols = []string{"ssh", "telnet", "serial", "vnc", "rdp", "wsl", "adb"}
+var HostSelectorProtocols = []string{"ssh", "telnet", "serial", "vnc", "rdp", "wsl", "adb", "web"}
 
 // HostQueryArgs selects what to read from the saved catalog.
 type HostQueryArgs struct {
@@ -77,11 +77,11 @@ var hostSpecs = []Spec{
 	},
 	{
 		Name:        NameHostEdit,
-		Description: "Change the saved host catalog. action create needs label and address (protocol defaults to ssh); update changes only the fields given for host_id; delete requires an exact host_id and never a wildcard. Host fields: protocol (ssh, telnet, serial, vnc, rdp, wsl, adb), label, address, port, user, group, tags, notes, credential_id (an existing saved credential, checked; its secret is never seen), jump_host_id (an existing SSH host to route through), proxy_profile_id (an existing saved outbound proxy profile; empty clears it). Group actions: group_create (name, optional parent), group_rename (name, new_name), group_move (name, parent), group_delete (name; only an empty group). create refuses a repeat of the same name in the same group; for a protocol other than SSH it also refuses the same address, port and protocol, while SSH profiles may share an address and port. A new host is not opened to agents. delete refuses a host that is the jump host of another, and a host this server is connected to. Returns the saved host id.",
+		Description: "Change the saved host catalog. action create needs label and address (protocol defaults to ssh); update changes only the fields given for host_id; delete requires an exact host_id and never a wildcard. Host fields: protocol (ssh, telnet, serial, vnc, rdp, wsl, adb, web), label, address, port, user, group, tags, notes, credential_id (an existing saved credential, checked; its secret is never seen), jump_host_id (an existing SSH host to route through), proxy_profile_id (an existing saved outbound proxy profile; empty clears it). Group actions: group_create (name, optional parent), group_rename (name, new_name), group_move (name, parent), group_delete (name; only an empty group). create refuses a repeat of the same name in the same group; for a protocol other than SSH it also refuses the same address, port and protocol, while SSH profiles may share an address and port. A new host is not opened to agents. delete refuses a host that is the jump host of another, and a host this server is connected to. Returns the saved host id.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"action":{"type":"string","enum":["create","update","delete","group_create","group_rename","group_move","group_delete"]},` +
 			`"host_id":{"type":"string","maxLength":256},` +
-			`"protocol":{"type":"string","enum":["ssh","telnet","serial","vnc","rdp","wsl","adb"]},` +
+			`"protocol":{"type":"string","enum":["ssh","telnet","serial","vnc","rdp","wsl","adb","web"]},` +
 			`"label":{"type":"string","maxLength":256},` +
 			`"address":{"type":"string","maxLength":1024},` +
 			`"port":{"type":"integer","minimum":1,"maximum":65535},` +

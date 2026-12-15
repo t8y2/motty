@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -44,6 +45,10 @@ const (
 	muxOutputLimit   = 256 << 10
 )
 
+// muxLoginWait is how long a list waits for its host to accept the shell
+// before its own time limit starts. Tests shorten it.
+var muxLoginWait = time.Minute
+
 // muxPanel is the panel's window state. The sessions it lists are kept per host
 // and program, so switching tabs between two terminals of one host shows that
 // host's list at once, while it is read again (muxTerminalSwitched).
@@ -60,6 +65,12 @@ type muxPanel struct {
 	// whose list was just read, so showing it or connecting it does not ask
 	// for the list again.
 	opening bool
+	// loggingIn holds the terminals whose list waits for the host to accept
+	// the shell, with the connection it waits on (awaitMuxLogin).
+	loggingIn map[uint32]muxCommandGate
+	// waitedLogin holds the terminals whose wait is over, with its connection:
+	// their list is read from then on without waiting again.
+	waitedLogin map[uint32]muxCommandGate
 }
 
 // muxHostKey names the host whose sessions a list holds: the saved host, or
@@ -193,6 +204,12 @@ func (state *State) closeMuxPanel() {
 
 // muxRunner is where a session's multiplexer commands run. The sudo switch is
 // not applied: a session belongs to the account that started it.
+// muxCommandGate is a connection whose commands wait for its shell to be
+// accepted before they start (sshconn.Conn.CommandReady).
+type muxCommandGate interface {
+	CommandReady(context.Context) error
+}
+
 func muxRunner(session *Session) remotestats.DetailRunner {
 	if session.isLocal() {
 		return commandRunnerFor(session)
@@ -265,8 +282,122 @@ func (state *State) refreshMux(session *Session) {
 		data.stale = true
 		return
 	}
+	if state.awaitMuxLogin(session) {
+		return
+	}
 	data.stale = false
 	state.readMux(session, state.mux.kind, nil)
+}
+
+// pruneMuxLogins forgets the login waits of terminals that are gone or have
+// been dialed again since: the connections they name are not held on to.
+func (state *State) pruneMuxLogins() {
+	for _, waits := range []map[uint32]muxCommandGate{state.mux.loggingIn, state.mux.waitedLogin} {
+		for id, gate := range waits {
+			session, ok := state.sessionByIDPointer(id)
+			if !ok {
+				delete(waits, id)
+				continue
+			}
+			if now, _ := muxRunner(session).(muxCommandGate); now != gate {
+				delete(waits, id)
+			}
+		}
+	}
+}
+
+// forgetMuxLogin drops a closed terminal's login waits.
+func (state *State) forgetMuxLogin(id uint32) {
+	delete(state.mux.loggingIn, id)
+	delete(state.mux.waitedLogin, id)
+}
+
+// muxAwaitingLogin reports whether the terminal's list waits for its host to
+// accept the shell. The list is loading then, as far as the panel shows it.
+func (state *State) muxAwaitingLogin(session *Session) bool {
+	if session == nil {
+		return false
+	}
+	waiting, ok := state.mux.loggingIn[session.ID]
+	if !ok {
+		return false
+	}
+	gate, _ := muxRunner(session).(muxCommandGate)
+	return waiting == gate
+}
+
+// awaitMuxLogin holds a list back while the terminal's host has not accepted
+// its shell yet, and reports whether it did. A host slow to log the user in
+// holds every command until then, which can take most of a list's time limit:
+// the list would fail on a host that answers it at once. The wait is the
+// terminal's own and holds nothing of the host's, so another terminal on the
+// same host lists it meanwhile. Once the shell is accepted, or after
+// muxLoginWait, the list is read if this terminal is still the one on show:
+// read, not waited for again, so a shell that never comes ends in the list's
+// own error. A terminal no longer on show has its list marked stale.
+func (state *State) awaitMuxLogin(session *Session) bool {
+	gate, ok := muxRunner(session).(muxCommandGate)
+	if !ok {
+		return false
+	}
+	state.pruneMuxLogins()
+	if waiting, ok := state.mux.loggingIn[session.ID]; ok && waiting == gate {
+		return true
+	}
+	if state.mux.waitedLogin[session.ID] == gate {
+		return false
+	}
+	// A context that is done already asks without waiting: a shell accepted
+	// already, or a connection that is gone, answers something else, and the
+	// list reads, or fails, at once.
+	now, done := context.WithCancel(context.Background())
+	done()
+	if err := gate.CommandReady(now); !errors.Is(err, context.Canceled) {
+		return false
+	}
+	if state.mux.loggingIn == nil {
+		state.mux.loggingIn = map[uint32]muxCommandGate{}
+	}
+	// A wait on a connection the terminal has since dialed again in place is
+	// superseded: its end reads nothing.
+	state.mux.loggingIn[session.ID] = gate
+	sessionID := session.ID
+	go func() {
+		login, stop := context.WithTimeout(context.Background(), muxLoginWait)
+		_ = gate.CommandReady(login)
+		stop()
+		state.aiPost(func(state *State) {
+			if state.mux.loggingIn[sessionID] != gate {
+				return
+			}
+			delete(state.mux.loggingIn, sessionID)
+			current, ok := state.sessionByIDPointer(sessionID)
+			if !ok {
+				delete(state.mux.waitedLogin, sessionID)
+				return
+			}
+			if state.mux.waitedLogin == nil {
+				state.mux.waitedLogin = map[uint32]muxCommandGate{}
+			}
+			state.mux.waitedLogin[sessionID] = gate
+			if !muxOffered(current) {
+				return
+			}
+			data := state.muxData(current)
+			if !state.mux.open || state.muxSession() != current || data.loading {
+				data.stale = true
+				return
+			}
+			if now, _ := muxRunner(current).(muxCommandGate); now != gate {
+				// Dialed again since: the new connection's login is its own.
+				state.refreshMux(current)
+				return
+			}
+			data.stale = false
+			state.readMux(current, state.mux.kind, nil)
+		})
+	}()
+	return true
 }
 
 // muxReading is what one run of the list command answered.
@@ -294,8 +425,8 @@ func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*S
 	data.loading = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
-		defer cancel()
 		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+		cancel()
 		listing, parseErr := muxsession.ReadList(kind, output)
 		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
 		state.aiPost(func(state *State) {
@@ -409,7 +540,9 @@ func (state *State) openMuxTab(session *Session, kind muxsession.Kind, name stri
 	}
 	err := func() error {
 		state.mux.opening = true
-		defer func() { state.mux.opening = false }()
+		// The multiplexer runs on the host, so the tab reaches the host's files.
+		state.pendingCommandSeesHostFiles = true
+		defer func() { state.mux.opening, state.pendingCommandSeesHostFiles = false, false }()
 		return state.openCommandTab(session, name, command)
 	}()
 	if err != nil {

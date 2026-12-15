@@ -4,7 +4,9 @@ package sshconn
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +15,36 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 const (
 	cygwinSocketPrefix  = "!<socket >"
 	maxCygwinSocketSize = 256
+
+	// pageantPipePrefix begins the named pipe PuTTY Pageant listens on for
+	// OpenSSH-style agents, \\.\pipe\pageant.<user>.<hash>. It sits beside the
+	// OpenSSH service's pipe and the WM_COPYDATA IPC that older Pageant clients
+	// use.
+	pageantPipePrefix = `\\.\pipe\pageant.`
+
+	// cryptProtectMemoryBlockSize and cryptProtectMemoryCrossProcess match
+	// PuTTY's capi_obfuscate_string: "Pageant" padded to a whole block, then
+	// obscured with the per-user key every process of the user shares.
+	cryptProtectMemoryBlockSize    = 8
+	cryptProtectMemoryCrossProcess = 0x1
+)
+
+var (
+	pageantSecur32      = windows.NewLazySystemDLL("secur32.dll")
+	pageantAdvapi32     = windows.NewLazySystemDLL("advapi32.dll")
+	pageantCrypt32      = windows.NewLazySystemDLL("crypt32.dll")
+	getUserNameExW      = pageantSecur32.NewProc("GetUserNameExW")
+	getUserNameW        = pageantAdvapi32.NewProc("GetUserNameW")
+	cryptProtectMemoryW = pageantCrypt32.NewProc("CryptProtectMemory")
 )
 
 type cygwinSocket struct {
@@ -157,4 +182,149 @@ func writeFull(writer io.Writer, data []byte) error {
 		data = data[n:]
 	}
 	return nil
+}
+
+// defaultWindowsAgentAddress is the agent a Windows user has without
+// configuring one. The OpenSSH Authentication Agent service, and the managers
+// that stand in for it (1Password, Bitwarden), publish the well-known pipe; a
+// user who runs PuTTY instead has only Pageant, whose pipe carries a name
+// PuTTY derives from the user name. Reach whichever one is actually there, and
+// fall back to the OpenSSH pipe so an absent agent is reported at a path the
+// user recognises.
+func defaultWindowsAgentAddress() string {
+	if namedPipeExists(openSSHAgentPipe) {
+		return openSSHAgentPipe
+	}
+	if pageant := pageantAgentAddress(); pageant != "" {
+		return pageant
+	}
+	return openSSHAgentPipe
+}
+
+// pageantAgentAddress is the pipe PuTTY Pageant is listening on, or "" when it
+// is not running. It computes the name Pageant itself uses, and, when that
+// exact name is absent, accepts any of the current user's `pageant.<user>.*`
+// pipes so a PuTTY build whose obfuscation differs is still reached.
+func pageantAgentAddress() string {
+	if name := pageantPipeName(); namedPipeExists(name) {
+		return name
+	}
+	return findPageantPipe()
+}
+
+// pageantPipeName is \\.\pipe\pageant.<user>.<hash>, the name PuTTY's Pageant
+// server listens on and its own client dials (windows/utils/agent_named_pipe_name.c).
+func pageantPipeName() string {
+	return pageantPipePrefix + pageantUsername() + "." + pageantPipeSuffix()
+}
+
+// pageantPipeSuffix is SHA-256, in lower-case hex, of the SSH string formed by
+// PuTTY's CryptProtectMemory-obfuscated word "Pageant": the length prefix and
+// the eight obscured bytes, exactly as capi_obfuscate_string hashes them.
+func pageantPipeSuffix() string {
+	block := make([]byte, cryptProtectMemoryBlockSize)
+	copy(block, "Pageant") // the trailing NUL stays, as in PuTTY
+	obscureMemory(block)
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(block)))
+	hash := sha256.New()
+	hash.Write(length[:])
+	hash.Write(block)
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// obscureMemory runs CryptProtectMemory's cross-process mode in place. PuTTY
+// ignores a failure and hashes whatever the buffer still holds, so a machine
+// that cannot obscure the word yields the same plaintext hash on both sides.
+func obscureMemory(data []byte) {
+	if len(data) == 0 || len(data)%cryptProtectMemoryBlockSize != 0 {
+		return
+	}
+	if err := cryptProtectMemoryW.Find(); err != nil {
+		return
+	}
+	cryptProtectMemoryW.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), cryptProtectMemoryCrossProcess)
+}
+
+// pageantUsername is the user name Pageant puts in its pipe: the principal's
+// local part when Windows offers one, else the plain login name, matching
+// PuTTY's get_username.
+func pageantUsername() string {
+	if name, ok := principalUserName(); ok {
+		if at := strings.IndexByte(name, '@'); at >= 0 {
+			name = name[:at]
+		}
+		return name
+	}
+	return localUserName()
+}
+
+// principalUserName reads NameUserPrincipal (user@realm) through secur32.
+func principalUserName() (string, bool) {
+	const nameUserPrincipal = 8
+	if err := getUserNameExW.Find(); err != nil {
+		return "", false
+	}
+	var size uint32
+	getUserNameExW.Call(nameUserPrincipal, 0, uintptr(unsafe.Pointer(&size)))
+	if size == 0 {
+		return "", false
+	}
+	buf := make([]uint16, size)
+	ok, _, _ := getUserNameExW.Call(nameUserPrincipal, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if ok == 0 || size == 0 {
+		return "", false
+	}
+	return windows.UTF16ToString(buf[:size]), true
+}
+
+// localUserName reads the login name through advapi32's GetUserNameW.
+func localUserName() string {
+	if err := getUserNameW.Find(); err != nil {
+		return ""
+	}
+	var size uint32
+	getUserNameW.Call(0, uintptr(unsafe.Pointer(&size)))
+	if size == 0 {
+		size = 256 // pre-XP SP2 does not report the needed length
+	}
+	buf := make([]uint16, size)
+	ok, _, _ := getUserNameW.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if ok == 0 || size == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
+}
+
+// namedPipeExists reports whether a pipe with this exact name is present in the
+// pipe namespace.
+func namedPipeExists(name string) bool {
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false
+	}
+	var data windows.Win32finddata
+	handle, err := windows.FindFirstFile(path, &data)
+	if err != nil {
+		return false
+	}
+	windows.FindClose(handle)
+	return true
+}
+
+// findPageantPipe returns the first pipe matching the current user's Pageant
+// namespace, or "" when none exists.
+func findPageantPipe() string {
+	pattern := pageantPipePrefix + pageantUsername() + ".*"
+	path, err := windows.UTF16PtrFromString(pattern)
+	if err != nil {
+		return ""
+	}
+	var data windows.Win32finddata
+	handle, err := windows.FindFirstFile(path, &data)
+	if err != nil {
+		return ""
+	}
+	defer windows.FindClose(handle)
+	return pageantPipePrefix + windows.UTF16ToString(data.FileName[:])
 }

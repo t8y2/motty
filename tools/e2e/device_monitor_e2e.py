@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""End to end for resource monitoring of a network device (issue #2474): a
-switch's command line is sampled through a console channel of its own, and the
-monitor shows the device's CPU, memory and interface rates without typing
+"""End-to-end resource monitoring for a network device (issues #2474/#2557).
+
+A switch's command line is sampled through a console channel of its own, and
+the monitor shows the device's CPU, memory and interface rates without typing
 anything into the user's terminal.
 
-The fixture serves a VRP device CLI and names its vendor in the identification
-string, so the host needs no setting:
+The fixture serves a VRP device CLI by default, or Comware V5 with
+`E2E_DEVICE_CLI_VENDOR=comware`, and names its vendor in the identification
+string so the host needs no setting:
 
     cd tools/e2esshd && go build -o /tmp/e2esshd . && cd ../..
     E2E_DEVICE_CLI=1 E2ESSHD_BANNER=SSH-2.0-HUAWEI-1.5 /tmp/e2esshd 2311 > /tmp/dc-monitor.log 2>&1 &
     go build -tags vivahead -o /tmp/motty-head ./cmd/motty
     python3 tools/e2e/device_monitor_e2e.py 2311 /tmp/dc-monitor.log
+
+H3C S7506/Comware V5 uses the same script with:
+
+    E2E_DEVICE_CLI=1 E2E_DEVICE_CLI_VENDOR=comware E2ESSHD_BANNER=SSH-2.0-H3C-Comware-7.1.064 /tmp/e2esshd 2311 > /tmp/dc-monitor.log 2>&1 &
+    python3 tools/e2e/device_monitor_e2e.py 2311 /tmp/dc-monitor.log comware
 
 The first shot is the overview (CPU, memory, aggregate interface rates); the
 second is the interfaces page, one row per port.
@@ -24,6 +31,9 @@ import time
 
 port = sys.argv[1] if len(sys.argv) > 1 else "2311"
 log_path = sys.argv[2] if len(sys.argv) > 2 else "/tmp/dc-monitor.log"
+vendor = (sys.argv[3] if len(sys.argv) > 3 else "vrp").lower()
+prompt = "<H3C>" if vendor in ("comware", "h3c") else "<switch>"
+paging_command = "screen-length disable" if prompt == "<H3C>" else "screen-length 0 temporary"
 
 home = tempfile.mkdtemp()
 data = os.path.join(home, "motty-data")
@@ -94,8 +104,8 @@ run("""
 texts, _ = cmd("texts")
 if "信任并保存" in texts:
     run('click "信任并保存"')
-run("""
-    waitfor "<switch>" 8000
+run(f"""
+    waitfor "{prompt}" 8000
     settle 500
     resize 1400 900
     appearance dark
@@ -129,7 +139,8 @@ run("shot /tmp/motty-switch-network.png")
 with open(log_path) as f:
     log = f.read()
 sent = re.findall(r'device-cli command="(.*)"', log)
-for command in ("screen-length 0 temporary", "display cpu-usage", "display memory-usage", "display interface"):
+memory_command = "display memory" if prompt == "<H3C>" else "display memory-usage"
+for command in (paging_command, "display cpu-usage", memory_command, "display interface"):
     check(f"the sampler ran {command} on the device", command in sent, sent)
 
 proc.stdin.close()

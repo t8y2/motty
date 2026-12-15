@@ -112,3 +112,28 @@ func TestATerminalToolAimedAtADesktopNamesTheDesktopTools(t *testing.T) {
 		t.Fatalf("terminal_exec on a desktop = %+v", result)
 	}
 }
+
+// A selector the model writes as tab:<number> or session:<id> names the same
+// desktop as its bare ID does, so the tool is turned away before the user is
+// asked to approve a command that can never run there.
+func TestATerminalToolAimedAtADesktopIsRefusedBeforeApprovalWhateverTheSelector(t *testing.T) {
+	for _, selector := range []string{"1", "session:1", "tab:1"} {
+		t.Run(selector, func(t *testing.T) {
+			backend := &desktopBackend{fakeBackend: &fakeBackend{}}
+			target := SessionInfo{ID: "1", TabNumber: "1", Desktop: "RDP", Ready: true}
+			asked := 0
+			g := Gate{
+				Backend: backend, Target: &target, TabNumberRouting: true, Policy: risk.Policy{Enabled: true},
+				Approver: func(context.Context, Request) (bool, string, error) { asked++; return true, "", nil },
+			}
+			raw := []byte(`{"session":"` + selector + `","command":"ls"}`)
+			result := g.Run(context.Background(), tools.NameTerminalExec, raw)
+			if !result.IsError || !strings.Contains(result.Text, tools.NameDesktopScreenshot) {
+				t.Fatalf("terminal_exec on a desktop by %q = %+v", selector, result)
+			}
+			if asked != 0 || backend.execs.Load() != 0 {
+				t.Fatalf("by %q the user was asked %d times and %d commands ran", selector, asked, backend.execs.Load())
+			}
+		})
+	}
+}

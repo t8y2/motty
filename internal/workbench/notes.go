@@ -122,6 +122,9 @@ type notesUI struct {
 	// splitters and the fields bound to the editors above.
 	page           notePageUI
 	images         []noteImage
+	assets         map[string]gfx.Bitmap
+	assetVersion   uint64
+	imagePath      string
 	imageSource    string
 	imageToken     uint64
 	followConflict string
@@ -491,7 +494,7 @@ func (s *State) selectNoteWithoutSave(id string) {
 	s.notes.view.codeActions.targets = nil
 	s.notes.view.codeActions.copied = gfx.ID{}
 	n := &s.notes
-	s.cancelNoteImages()
+	n.clearNoteImages()
 	n.selected = id
 	n.noteDraft = s.noteBuffer(id)
 	n.selection = noteEditorSelection{}

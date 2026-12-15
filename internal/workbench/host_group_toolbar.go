@@ -31,11 +31,25 @@ func (state *State) hostShownGroupIndexes() []int {
 }
 
 func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
+	// Beside the tree the controls move the tree's own folds, which only open
+	// and close its subgroups: the list keeps the expansion it has.
+	if state.hostSide.visible {
+		for _, row := range state.hostSideRows {
+			if row.Kind != hostSideRowGroup || !row.Branch {
+				continue
+			}
+			if state.hostSideExpanded(state.hostGroups[row.GroupIndex]) {
+				collapse = true
+			} else {
+				expand = true
+			}
+		}
+		return expand, collapse
+	}
 	// The group headers of the list and grid are the only place the controls
-	// act in those views, so a flat list or a leaf filter offers nothing. The
-	// tree view always has its groups to open and close, and a protocol filter
-	// lists the groups it kept.
-	if !state.hostSide.visible && (state.hostFilterOn || state.hostsFlat()) {
+	// act in those views, so a flat list or a leaf filter offers nothing. A
+	// protocol filter lists the groups it kept.
+	if state.hostFilterOn || state.hostsFlat() {
 		return false, false
 	}
 	// A protocol filter lists its own folds: what the controls would open and
@@ -73,11 +87,16 @@ func (state *State) hostGroupControlsOffered() bool {
 	return state.hasHostFilter() && !state.hostFilterOn
 }
 
-// setHostGroupFolds moves whichever expansion the toolbar's tree is showing: a
-// protocol filter lists its own folds, so the controls move those there, and the
-// catalog's expansion otherwise. The hosts panel keeps its own path through
-// setHostsPanelGroupsExpanded, which is the catalog's expansion too.
+// setHostGroupFolds moves whichever expansion the controls beside them are
+// showing: beside the tree they move its own subgroups, a protocol filter lists
+// its own folds when the tree is away, and the catalog's expansion otherwise.
+// The hosts panel keeps its own path through setHostsPanelGroupsExpanded, which
+// is the catalog's expansion too.
 func (state *State) setHostGroupFolds(expanded bool) {
+	if state.hostSide.visible {
+		state.setHostSideFolds(expanded)
+		return
+	}
 	if state.hostSearchGroups.byProtocolFilter() {
 		state.setFilteredHostGroupsExpanded(expanded)
 		return

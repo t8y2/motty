@@ -62,7 +62,7 @@ need only the libraries they load at run time: Vulkan, XCB and Cairo.
 | Pin viva | Ubuntu | resolves `vivaui/viva` main to one commit |
 | Release draft ready | Ubuntu | checks the tag body is the committed notes, waits for the draft release, and holds its body to those notes |
 | macOS | macOS 15 (arm64) | `.dmg` and `.zip` for arm64 and amd64; signed, notarized and stapled |
-| Linux | Ubuntu | `.tar.gz` and `.deb` (amd64, arm64), and a `PKGBUILD` and `.SRCINFO` for each architecture; not code-signed |
+| Linux | Ubuntu | `.tar.gz`, `.deb` and `.rpm` (amd64, arm64), and a `PKGBUILD` and `.SRCINFO` for each architecture; not code-signed |
 | Windows | Windows Server 2022 | an NSIS installer and a portable zip for amd64 and arm64; the programs and the installers signed, then checked to carry the certificate's signature (`windows-package.yml`) |
 | Checksums | Ubuntu | signs every package of the release, writes `SIGNATURES` and `SHA256SUMS`, and verifies the whole release |
 | Publish | Ubuntu | copies the packages to the mirror, publishes the verified draft, then flips `latest.json` |
@@ -116,7 +116,7 @@ The tag is a promise that the artifacts are right, so the *Checksums* job proves
 it before *Publish* runs. `tools/release.sh --sums TAG --expect-viva SHA` stops
 the release unless
 
-- the draft holds exactly the eighteen assets of the matrix and nothing else;
+- the draft holds exactly the twenty assets of the matrix and nothing else;
 - `SHA256SUMS` lists every package and matches the uploaded bytes;
 - `SIGNATURES` has one line per package and each signature verifies against the
   key compiled into the app, bound to that file name and version;
@@ -476,7 +476,7 @@ Every release carries the packages below for every platform and architecture:
 | --- | --- | --- |
 | macOS | `.dmg`, `.zip` | `.dmg`, `.zip` |
 | Windows | `.exe` installer, portable `.zip` | `.exe` installer, portable `.zip` |
-| Linux | `.deb`, `.tar.gz` | `.deb`, `.tar.gz` |
+| Linux | `.deb`, `.rpm`, `.tar.gz` | `.deb`, `.rpm`, `.tar.gz` |
 
 The macOS `.zip` holds the same signed bundle; it is what the
 in-app updater downloads, so a release without it would leave macOS unable to
@@ -497,7 +497,7 @@ their data. Scoop-managed copies must use `scoop update motty`; read-only or oth
 unsupported copies still go to the download page.
 
 A signed release also carries `SIGNATURES`, the minisign signature of every
-package. That is 18 release assets: the packages above, the two PKGBUILD and
+package. That is 20 release assets: the packages above, the two PKGBUILD and
 .SRCINFO files for each Linux architecture, `SHA256SUMS` and `SIGNATURES`.
 
 `tools/release.sh` refuses to upload when one of those is missing, so a run with

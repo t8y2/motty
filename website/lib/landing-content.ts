@@ -271,7 +271,7 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       },
       {
         q: 'Which platforms does Motty run on?',
-        a: 'macOS on Apple silicon and Intel, Windows on x64 and arm64, and Linux on x64 and arm64. Every release ships a .dmg and a .zip for macOS, an installer and a .zip for Windows, and .deb and .tar.gz packages for Linux.',
+        a: 'macOS on Apple silicon and Intel, Windows on x64 and arm64, and Linux on x64 and arm64. Every release ships a .dmg and a .zip for macOS, an installer and a .zip for Windows, and .deb, .rpm and .tar.gz packages for Linux.',
       },
       {
         q: 'Does Motty use Electron?',
@@ -414,7 +414,7 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       },
       {
         q: 'Motty 支持哪些平台？',
-        a: '支持 Apple 芯片与 Intel 的 macOS、x64 与 arm64 的 Windows，以及 x64 与 arm64 的 Linux。每个版本都提供 macOS 的 .dmg 与 .zip、Windows 的安装程序与 .zip、Linux 的 .deb 与 .tar.gz。',
+        a: '支持 Apple 芯片与 Intel 的 macOS、x64 与 arm64 的 Windows，以及 x64 与 arm64 的 Linux。每个版本都提供 macOS 的 .dmg 与 .zip、Windows 的安装程序与 .zip、Linux 的 .deb、.rpm 与 .tar.gz。',
       },
       {
         q: 'Motty 用 Electron 吗？',

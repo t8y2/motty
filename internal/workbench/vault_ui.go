@@ -203,7 +203,7 @@ func (session *Session) hasSentOTP(endpoint sshconn.Endpoint, role sshconn.Endpo
 	if endpoint.Host == "" {
 		endpoint, role = session.endpoint, session.role
 	}
-	return session.otpSent[otpEndpoint{endpoint, role}]
+	return session.freshOTP || session.otpSent[otpEndpoint{endpoint, role}]
 }
 
 func (session *Session) recordOTPSent() {
@@ -222,6 +222,9 @@ func (state *State) autofill(session *Session) autofillResult {
 		return state.autofillOTP(session)
 	}
 	totpName := state.promptPasswordTOTP(session, session.questions)
+	if session.freshOTP && totpName != "" {
+		return autofillNone
+	}
 	name, kind := state.promptSecret(session, totpName)
 	var value string
 	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" {
@@ -296,7 +299,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	case status.Phase == sshconn.PhasePasswordPrompt && isPasswordQuestion(status.Questions, totpName != ""):
 		name = state.passwordSecret(session.host, status.Endpoint, status.EndpointRole)
 		if totpName != "" {
-			if _, ok := state.savedPasswordTOTP(totpName); !ok {
+			if _, ok := state.savedPasswordTOTP(totpName); !ok || session.freshOTP {
 				return false
 			}
 		}

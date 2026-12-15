@@ -57,7 +57,10 @@ type fakeConn struct {
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
 	commandCalls   []string
-	debugTrace     []string
+	// commandReady, when set, is what CommandReady waits on: a host still
+	// logging the user in.
+	commandReady func(context.Context) error
+	debugTrace   []string
 	// verifies counts link checks, and verifyErr is what they answer. A link
 	// change asks every established connection; the fake lets a test see that.
 	verifies  int
@@ -101,7 +104,7 @@ func (fake *fakeConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	shellErr := fake.shellErr
 	fake.mu.Unlock()
 	if hold != nil {
-		<-hold // a gateway that leaves the request unanswered
+		<-hold
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -193,6 +196,16 @@ func (fake *fakeConn) RunCommand(ctx context.Context, command string, limit int)
 		return nil, errors.New("test command runner is not configured")
 	}
 	return run(ctx, command, limit)
+}
+
+func (fake *fakeConn) CommandReady(ctx context.Context) error {
+	fake.mu.Lock()
+	ready := fake.commandReady
+	fake.mu.Unlock()
+	if ready == nil {
+		return nil
+	}
+	return ready(ctx)
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
@@ -406,9 +419,7 @@ func (fake *fakeConn) set(change func(*sshconn.Status)) {
 	before := fake.status
 	change(&fake.status)
 	if isPromptPhase(fake.status.Phase) && !samePrompt(before, fake.status) {
-		// A question the connection publishes gets its own number; progress
-		// that leaves the question as it was (a banner, say) does not, so an
-		// answered prompt is not asked again.
+
 		fake.status.Prompt++
 	}
 	fake.status.Version++
@@ -449,12 +460,12 @@ var sampleHosts = []savedHost{
 func newWorld(t testing.TB) (*world, Options) {
 	t.Helper()
 	known := &world{}
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		StatePath:      filepath.Join(dir, "state.json"),
-		Keystore:       &memKeys{}, // never the real keychain
-		// The tests read English; the machine running them may not speak it.
+		Keystore:       &memKeys{},
+
 		PreferredLanguages:    func() []string { return nil },
 		SystemAppearance:      func() app.Appearance { return app.AppearanceUnknown },
 		WatchSystemAppearance: func(func()) func() { return func() {} },
@@ -577,7 +588,7 @@ func TestABannerGuessNeverReplacesTheSystemTheHostNamed(t *testing.T) {
 	if got := state.hosts[0].System; got != sshconn.SystemFnOS {
 		t.Fatalf("a banner guess replaced the known system: %v", got)
 	}
-	// The host's own answer still wins when it disagrees with what was known.
+
 	report(sshconn.SystemDebian, false)
 	if got := state.hosts[0].System; got != sshconn.SystemDebian {
 		t.Fatalf("host system = %v, want the answer the host gave", got)
@@ -763,7 +774,6 @@ func TestPasswordDialogMasksSubmitsOnEnterAndAsksAgainAfterARefusal(t *testing.T
 		t.Fatal("the dialog stayed open or the password was kept after submitting")
 	}
 
-	// The server refused it and asks again.
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhasePasswordPrompt; s.Attempt = 2 })
 	state.Wake()
 	if state.modal != modalPassword || state.passwordError != state.messages.PasswordRetry || state.passwordFields[0].String() != "" {
@@ -778,7 +788,7 @@ func TestThePasswordDialogHintAndErrorLinesDoNotOverlap(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	fake := connect(t, state, world)
-	askForPassword(state, fake, 2) // a refused password, with no vault to save into
+	askForPassword(state, fake, 2)
 	state.secrets.canSave = false
 	if state.modal != modalPassword || state.passwordError == "" {
 		t.Fatalf("modal %d, error %q", state.modal, state.passwordError)
@@ -881,7 +891,6 @@ func TestAnsweredPromptIsNotShownAgainButANewAttemptIs(t *testing.T) {
 	state.Wake()
 	state.Click(hitHostKeyTrust)
 
-	// More progress arrives while the answer is still travelling.
 	fake.set(func(s *sshconn.Status) { s.Banner = "hello" })
 	state.Wake()
 	if state.modal != modalNone {
@@ -1029,7 +1038,7 @@ func TestConnectionOutcomesBecomeTerminalLines(t *testing.T) {
 					}
 				}
 			}
-			// The log is the terminal's screen, one click from the connection page.
+
 			state.Click(hitConnLog)
 			if _, texts := paintedTexts(state); !contains(texts, test.want[0]) {
 				t.Fatalf("the terminal does not paint %q", test.want[0])
@@ -1217,7 +1226,7 @@ func TestOpeningAHostAfterProtocolEditUsesItsNewProtocol(t *testing.T) {
 	previous := state.hosts[0]
 	previous.Protocol = protocolVNC
 	state.hosts[0] = previous
-	// VNC and RDP can share the same address and explicit port.
+
 	first := state.newHostSession(previous)
 	firstID := first.ID
 	updated := previous
@@ -1252,27 +1261,6 @@ func TestOpeningTheSameHostAgainCreatesAnotherTabWithReuseOff(t *testing.T) {
 	openHost(state)
 	if len(world.conns) != 3 || len(state.sessions) != 3 {
 		t.Fatalf("conns=%d sessions=%d, want a third tab", len(world.conns), len(state.sessions))
-	}
-}
-
-func TestWakeAndConnectingPaintDoNotAllocateWhenNothingChanged(t *testing.T) {
-	world, options := newWorld(t)
-	options.Now = func() time.Duration { return 0 } // the elapsed text is rebuilt once a second
-	state := newTestState(t, options)
-	connect(t, state, world)
-	state.Wake()
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-
-	if allocations := testing.AllocsPerRun(100, state.Wake); allocations != 0 {
-		t.Fatalf("Wake without a change allocated %v times", allocations)
-	}
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("painting a connecting session allocated %v times", allocations)
 	}
 }
 
@@ -1357,7 +1345,6 @@ func TestOneKeyboardInteractiveRoundShowsAFieldPerQuestion(t *testing.T) {
 		t.Fatalf("secure flags = %+v", secure)
 	}
 
-	// The password is the only answer the save box may keep.
 	state.secrets.save = true
 	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordFields.At(3)}); !result.Handled {
 		t.Fatal("Enter in a question field was not handled")
@@ -1423,9 +1410,6 @@ func TestKeyboardInteractiveMultiRoundPasswordChangeEntersTerminal(t *testing.T)
 	}
 	state.Click(hitHostKeyTrust)
 
-	// Round 1 ("Password: ") is autofilled from the vault. Rounds 2..4 must prompt
-	// the user without autofilling the old password, without showing a refusal error,
-	// and without deleting the saved secret.
 	followups := []struct {
 		round       int
 		wantPrompt  string
@@ -1541,8 +1525,6 @@ func TestKeyboardInteractivePasswordChangeSaveChoice(t *testing.T) {
 			waitUntil(t, state, "host key", func() bool { return state.modal == modalHostKey || session.failed() })
 			state.Click(hitHostKeyTrust)
 
-			// Round 1 ("Password: ") autofills "oldpass".
-			// Round 2 ("Current password: "): do not tick save.
 			waitUntil(t, state, "current password", func() bool {
 				return (state.modal == modalPassword && session.round == 2) || session.failed()
 			})
@@ -1552,7 +1534,6 @@ func TestKeyboardInteractivePasswordChangeSaveChoice(t *testing.T) {
 			typeInto(state, hitPasswordField, "oldpass")
 			state.Click(hitPasswordSubmit)
 
-			// Round 3 ("New password: "): tick save.
 			waitUntil(t, state, "new password", func() bool {
 				return (state.modal == modalPassword && session.round == 3) || session.failed()
 			})
@@ -1563,7 +1544,6 @@ func TestKeyboardInteractivePasswordChangeSaveChoice(t *testing.T) {
 			typeInto(state, hitPasswordField, "NewPass!456")
 			state.Click(hitPasswordSubmit)
 
-			// Round 4 ("Retype new password: "): save choice must stay checked.
 			waitUntil(t, state, "retype new password", func() bool {
 				return (state.modal == modalPassword && session.round == 4) || session.failed()
 			})

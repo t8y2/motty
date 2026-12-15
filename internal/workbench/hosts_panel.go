@@ -239,7 +239,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true, false)
 	state.pruneHostsPanelBatch()
 }
 
@@ -394,7 +394,7 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		if addressHidden {
 			return hidden
 		}
@@ -489,10 +489,7 @@ func (d *hostsPanelRowDrawer) tooltip(host Host) string {
 	label := state.messages.FieldTags
 	if d.tagLabel != label || d.tags != tags || d.notes != notes {
 		d.tagLabel, d.tags, d.notes = label, tags, notes
-		d.hint = label + ": " + tags
-		if notes != "" {
-			d.hint = truncateHostNotesTooltip(d.hint + "\n" + notes)
-		}
+		d.hint = hostTagsAndNotesTooltip(label, tags, notes)
 	}
 	return d.hint
 }

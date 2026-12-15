@@ -97,6 +97,10 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		t.feed(p[i])
 		i++
 	}
+	// Keep the lower rows reachable after the shell moves its cursor back up.
+	if t.multilineInputBottom != 0 && t.inputStartSet && !t.onAlt {
+		t.multilineInputBottom = max(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
+	}
 	t.version++
 	return len(p), nil
 }

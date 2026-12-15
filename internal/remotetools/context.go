@@ -94,7 +94,7 @@ func ForContext(runner Runner, contextName string) Runner {
 		copyRunner.dockerContext = contextName
 		return &copyRunner
 	case *engineRunner:
-		if r.runtime == RuntimePodman {
+		if r.runtime != RuntimeDocker {
 			return runner
 		}
 		copyRunner := *r

@@ -123,6 +123,7 @@ const (
 	iconProcess
 	iconDirectoryTree
 	iconListTree
+	iconWrapText
 	iconFollowFolder
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
@@ -154,6 +155,7 @@ const (
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
 	iconPodman
+	iconContainerd
 	iconCodeXml
 	iconTags
 )
@@ -191,6 +193,7 @@ func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
+	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
@@ -775,6 +778,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.tabHover = windowTabHover{}
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
@@ -850,6 +854,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 // the wheel over its backdrop: the panel keeps still behind it, as it did when
 // its list was painted by hand and the window's own handler saw the event first.
 func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
@@ -1521,8 +1526,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 }
 
 // workspaceTabHint returns the hover tooltip and accessibility hint for a
-// workspace tab: the connection number and the name the tab shows, followed by
-// the directory path or desktop status the tab itself cannot fit.
+// workspace tab: the connection number and the name the tab shows, the host
+// connection and its tags and notes, then the directory path or desktop status
+// the tab itself cannot fit.
 func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
 	session := state.tabSession(workspace)
 	hint := label
@@ -1532,7 +1538,7 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 	// The number is the same session id the assistant's tools take, so a name
 	// shared by two connections is still unambiguous.
 	if session != nil {
-		hint = session.tabHoverIdentity(hint)
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1566,6 +1572,49 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 	return hint
 }
 
+// tabHoverDetail is what a tab's hover adds below its identity: the connection
+// it is dialed to, then the host's tags and notes, the facts the tab itself has
+// no room for. Privacy Mode hides the whole block rather than one field at a
+// time: a tooltip cannot blur a value, and a screen the switch protects must not
+// spell out what the host list deliberately masks. A local shell has no remote
+// connection to name, so it contributes nothing here.
+func (state *State) tabHoverDetail(session *Session) string {
+	address, tags, notes := "", "", ""
+	if !state.hostPrivacy.enabled && session.HostID != localHostID {
+		address = session.Address
+		tags = strings.TrimSpace(session.host.Tags)
+		notes = session.host.notesTip
+	}
+	label := state.messages.FieldTags
+	if session.tabDetailValid && session.tabDetailAddress == address &&
+		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
+		return session.tabDetail
+	}
+	session.tabDetailAddress, session.tabDetailTags = address, tags
+	session.tabDetailNotes, session.tabDetailLabel = notes, label
+	session.tabDetailValid = true
+	var builder strings.Builder
+	if address != "" {
+		builder.WriteString(address)
+	}
+	if tags != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(label)
+		builder.WriteString(": ")
+		builder.WriteString(tags)
+	}
+	if notes != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(notes)
+	}
+	session.tabDetail = builder.String()
+	return session.tabDetail
+}
+
 // tabHoverIdentity is the tab hint's "<session id>:<label>" first line. The
 // result is cached per session because a warm tab strip must not allocate,
 // while formatting the number and joining the label would allocate on every
@@ -1581,6 +1630,25 @@ func (session *Session) tabHoverIdentity(label string) string {
 		session.tabHint = fmt.Sprint(session.ID) + ":" + label
 	}
 	return session.tabHint
+}
+
+// tabHoverLead caches the identity line and the detail block joined as the tab
+// hint's first lines, so a steady strip allocates nothing for the join.
+func (session *Session) tabHoverLead(identity, detail string) string {
+	if session.tabLeadValid && session.tabLeadBase == identity && session.tabLeadDetail == detail {
+		return session.tabLead
+	}
+	session.tabLeadBase, session.tabLeadDetail = identity, detail
+	session.tabLeadValid = true
+	switch {
+	case detail == "":
+		session.tabLead = identity
+	case identity == "":
+		session.tabLead = detail
+	default:
+		session.tabLead = identity + "\n" + detail
+	}
+	return session.tabLead
 }
 
 // barButton declares a square icon button of the window bar. These buttons do not
@@ -2444,6 +2512,7 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		}{
 			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
+			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
 		} {
@@ -2456,6 +2525,11 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		menu.Separator()
 		if menu.Item(m.ExportHosts).Disabled(len(state.hosts) == 0).Clicked() {
 			ui.After(func() { state.click(hitExportHosts, true) })
+		}
+		// The sheet is also the template for adding hosts in bulk, so it stays
+		// available with no host saved yet.
+		if menu.Item(m.ExportHostsExcel).Clicked() {
+			ui.After(func() { state.click(hitExportHostsExcel, true) })
 		}
 	})
 }
@@ -3235,7 +3309,9 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 				return
 			}
 			d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-			ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+			if !host.isWeb() {
+				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+			}
 		})
 	})
 }
@@ -3328,7 +3404,9 @@ func (state *State) declareHostTreeRowConfigured(d *hostRowDrawer, rowWidth, lef
 					return
 				}
 				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+				if !host.isWeb() {
+					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+				}
 			})
 		}
 	})
@@ -3528,7 +3606,7 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 	state.paintHostCatalogIcon(canvas, host, d.avatar.Rect(), background)
 	_, dot := state.hostStatus(host)
 	kind, _ := state.hostLight(host)
-	if d.light.Valid() {
+	if d.light.Valid() && !host.isWeb() {
 		lightRect := d.light.Rect()
 		paintLight(canvas, lightRect.X+lightRect.Width/2, lightRect.Y+lightRect.Height/2, kind, dot, background)
 	}
@@ -3563,6 +3641,11 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 	if host.Icon == hostIconAuto {
 		if host.isWSL() {
 			state.paintLocalShellIcon(canvas, host, bounds, background)
+			return
+		}
+		if host.isWeb() {
+			canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
+			paintIcon(canvas, iconGlobe, insetRect(bounds, 0.24), state.pal.accent)
 			return
 		}
 		system := autoIconSystem(host.System, host.Protocol)
@@ -3706,6 +3789,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
+	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
@@ -3735,6 +3819,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
 	iconPodman:              icons.Podman,
+	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 }
@@ -4058,7 +4143,7 @@ func (state *State) declareHostFormBody(title string) {
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && !wsl
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -4332,7 +4417,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
 	vncHost := protocol == protocolVNC || protocol == protocolRDP
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4666,6 +4751,9 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		}
 		if protocol == protocolADB {
 			return icons.Smartphone
+		}
+		if protocol == protocolWeb {
+			return icons.Globe
 		}
 		return icons.Server
 	}

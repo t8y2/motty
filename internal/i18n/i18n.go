@@ -324,6 +324,8 @@ type Messages struct {
 	SettingsTabsWidthUniform                  string
 	SettingsTabDoubleClick                    string
 	SettingsTabDoubleClickNone                string
+	SettingsTabHover                          string
+	SettingsTabHoverOff                       string
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
@@ -433,6 +435,7 @@ type Messages struct {
 	SettingsCloseOnEndAlways                  string
 	SettingsShare                             string
 	SettingsShareDescription                  string
+	ConnTabSeparate                           string
 	ConnShareRefusedFmt                       string
 	PasswordSave                              string
 	KeyPassphraseSave                         string
@@ -505,6 +508,7 @@ type Messages struct {
 	MenuView                                  string
 	CopyHostAddress                           string
 	CopyAddressAndPort                        string
+	CopyWebAddress                            string
 	CopyConnectionName                        string
 	CopyConnectionInfoWithPassword            string
 	CopyPassword                              string
@@ -620,11 +624,17 @@ type Messages struct {
 	HostCatalog      HostCatalogMessages
 	ExportHosts      string
 	ImportCatalog    string
-	ImportMenu       string
-	Connect          string
-	ColumnName       string
-	HostsEmpty       string
-	HostsEmptySub    string
+	// ImportCatalogExcel and ExportHostsExcel are the spreadsheet's entries
+	// beside the catalog's own: the catalog file is the whole backup, the sheet
+	// is the connection list to read and fill in.
+	ImportCatalogExcel string
+	ExportHostsExcel   string
+	ImportMenu         string
+	Connect            string
+	OpenLink           string
+	ColumnName         string
+	HostsEmpty         string
+	HostsEmptySub      string
 
 	// OpenSSH config import.
 	SSHConfigImport             string
@@ -655,12 +665,15 @@ type Messages struct {
 	FieldLabelPlaceholder   string
 	FieldAddress            string
 	FieldAddressPlaceholder string
+	FieldWebURL             string
+	FieldWebURLPlaceholder  string
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
+	FieldPasswordDropHint   string
 	FieldPasswordCopyHint   string
 	FieldAuthentication     string
 	AuthAutomatic           string
@@ -736,6 +749,7 @@ type Messages struct {
 	IconArchive                          string
 	IconWrench                           string
 	ErrAddressRequired                   string
+	ErrWebURLInvalid                     string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
 	ErrAddressTaken                      string
@@ -794,6 +808,26 @@ type Messages struct {
 	HostCatalogImportPasswordTitle       string
 	HostCatalogImportPasswordDescription string
 	HostCatalogImportUnlock              string
+
+	// The host spreadsheet: its columns, and what importing and exporting one
+	// says. The column names are the file's contract, so an import accepts them
+	// in every interface language.
+	HostCatalogExcel                      HostCatalogExcelMessages
+	HostCatalogExcelPickerTitle           string
+	HostCatalogExcelImportFailed          string
+	HostCatalogExcelExportFailedFmt       string
+	HostCatalogExcelNoHeader              string
+	HostCatalogExcelProblemFmt            string
+	HostCatalogExcelMoreProblemsFmt       string
+	HostCatalogExcelNoAddress             string
+	HostCatalogExcelBadProtocolFmt        string
+	HostCatalogExcelBadPortFmt            string
+	HostCatalogExcelBadRow                string
+	HostCatalogExcelSerialLine            string
+	HostCatalogExcelPasswordsFmt          string
+	HostCatalogExcelIncludePasswords      string
+	HostCatalogExcelPlaintextNote         string
+	HostCatalogExcelPasswordReadFailedFmt string
 
 	// Shown when the search box matches no saved host.
 	NoMatches    string
@@ -1556,6 +1590,7 @@ type Messages struct {
 	ConnStepShell              string
 	ConnDetailDialing          string
 	ConnDetailDialingViaFmt    string
+	ConnDetailWaitingForTab    string
 	ConnDetailJumpDialingFmt   string
 	ConnDetailJumpKeyFmt       string
 	ConnDetailJumpLoginFmt     string

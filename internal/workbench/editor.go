@@ -121,13 +121,14 @@ type hostEditor struct {
 	forwardX11 bool
 	// agentForward is the host's "Forward ssh-agent" switch.
 	agentForward bool
+	shareTabs    bool
 	// interactiveOnly is the host's "Interactive session only" switch: it keeps
 	// the connection to the pty and shell a gateway permits.
 	interactiveOnly bool
 	// deviceConsole is the host's "Network device CLI" switch. It implies the
 	// interactive session only, whose switch then shows checked and inert.
 	deviceConsole bool
-	// agentAccess is the "Allow MCP agents to use this host" switch. It is not
+	// agentAccess is the "Allow MCP agents to connect to this host" switch. It is not
 	// part of the host: it is kept for this computer (see savedState.AgentHosts).
 	agentAccess        bool
 	agentAccessChanged bool
@@ -343,7 +344,7 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.protocol != protocolWSL && editor.value(fieldAddress) == "" {
+	if editor.protocol != protocolWSL && (editor.value(fieldAddress) == "" || editor.protocol == protocolWeb && strings.TrimSpace(editor.value(fieldAddress)) == "") {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
@@ -371,6 +372,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	} else if editor.protocol == protocolADB {
 		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
 			return messages.Tools.ADBInvalid
+		}
+	} else if editor.protocol == protocolWeb {
+		if !validEndpoint(protocolWeb, strings.TrimSpace(editor.value(fieldAddress))) {
+			return messages.ErrWebURLInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -546,6 +551,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
+	editor.shareTabs = host.ShareTabs
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
@@ -557,7 +563,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.localStart.Insert(host.SFTPLocalStart)
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -611,6 +617,9 @@ func (editor *hostEditor) load(host Host) {
 		editor.ports = serialPorts()
 		return
 	}
+	if host.isWeb() {
+		return
+	}
 	editor.port.Insert(strconv.Itoa(int(host.Port)))
 	etPort := host.ETPort
 	if etPort == 0 {
@@ -662,6 +671,8 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory, editor.autoRecord
 	} else if editor.protocol == protocolSerial {
 		host.Line, _ = serial.ParseLine(editor.value(fieldPort), editor.flow)
+	} else if editor.protocol == protocolWeb {
+		host.Address = strings.TrimSpace(editor.value(fieldAddress))
 	} else {
 		host.Port, _ = editor.portNumber()
 	}
@@ -714,6 +725,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		host.ForwardX11 = editor.forwardX11
 		host.AgentForward = editor.agentForward
+		host.ShareTabs = editor.shareTabs && !editor.bootTerminal()
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
@@ -740,7 +752,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
-	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -807,6 +819,7 @@ func (editor *hostEditor) reset() {
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
 	editor.autoMirror = false
+	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
@@ -838,7 +851,7 @@ func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	if protocol == protocolADB {
+	if protocol == protocolADB || protocol == protocolWeb {
 		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
@@ -971,9 +984,12 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 		editor.terminal = terminalSSH
 	}
 	if !editor.iconChosen {
-		if protocol == protocolSerial {
+		switch {
+		case protocol == protocolSerial:
 			editor.icon = hostIconSerial
-		} else if editor.icon == hostIconSerial {
+		case protocol == protocolWeb:
+			editor.icon = hostIconGlobe
+		case editor.icon == hostIconSerial || editor.icon == hostIconGlobe:
 			editor.icon = hostIconAuto
 		}
 	}

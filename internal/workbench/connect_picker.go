@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 )
 
 // connectPickerHits is the place of the controls this file paints.
@@ -77,11 +78,15 @@ func (state *State) rebuildConnectPicker() {
 	}
 	var previousGroup *hostGroup
 	state.eachConnectPickerCandidate(func(item connectPickerCandidate) {
+		entry := item.entry()
+		if item.group != nil {
+			entry.hostGroup = state.hostGroupLabel(*item.group)
+		}
 		if item.group != nil && item.group != previousGroup {
-			palette.addHeader(state.hostGroupLabel(*item.group), item.group.Count)
+			palette.addHeader(entry.hostGroup, item.group.Count)
 		}
 		previousGroup = item.group
-		palette.addCandidate(item)
+		palette.entries = append(palette.entries, entry)
 	})
 	palette.rawQuery = ""
 	palette.query = ""
@@ -93,12 +98,20 @@ func (state *State) rebuildConnectPicker() {
 // for local terminals and for hosts when the catalog has no named groups.
 type connectPickerCandidate struct {
 	label, detail string
+	hostHint      string
 	target        gfx.ID
 	group         *hostGroup
 	key           string
 	// searchOnly rows are indexed for the search but stay out of the
 	// unfiltered list until the Local Terminal row is expanded.
 	searchOnly bool
+}
+
+func (item connectPickerCandidate) entry() commandPaletteEntry {
+	return commandPaletteEntry{
+		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
+		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint,
+	}
 }
 
 // eachConnectPickerCandidate keeps both modes' labels, targets and default
@@ -115,7 +128,11 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 		}
 	}
 	addHost := func(host Host, group *hostGroup) {
-		add(connectPickerCandidate{label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)), group: group, key: host.CatalogID})
+		add(connectPickerCandidate{
+			label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
+			group: group, key: host.CatalogID,
+			hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
+		})
 	}
 	if state.namedHostGroups() == 0 {
 		for _, host := range state.hosts {
@@ -131,6 +148,18 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 			}
 		}
 	}
+}
+
+// matchesConnectWords reports whether every keyword of the picker's search is
+// in the row's text or spells its name in pinyin, so "bj" and "beijing" both
+// find 北京. Addresses and group names are searched as text only.
+func matchesConnectWords(search, label string, keywords []string) bool {
+	for _, keyword := range keywords {
+		if !strings.Contains(search, keyword) && !pinyin.Match(label, keyword) {
+			return false
+		}
+	}
+	return true
 }
 
 // shellsListed rebuilds an open picker when the WSL distributions have been

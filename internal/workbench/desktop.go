@@ -316,6 +316,15 @@ func (view *desktopView) close() {
 	}
 }
 
+// closeDesktop discards the picture when its tab or window goes away or the
+// session replaces it. A disconnected tab still displays its last picture.
+func (session *Session) closeDesktop() {
+	if session.desk != nil {
+		session.desk.close()
+		session.desk = nil
+	}
+}
+
 // present brings the picture up to date and reports whether it changed.
 func (view *desktopView) present() bool {
 	changed := view.session.Present(&view.surface)
@@ -603,9 +612,7 @@ func (state *State) openDesktop(session *Session) {
 		state.describe(session)
 		return
 	}
-	if session.desk != nil {
-		session.desk.close()
-	}
+	session.closeDesktop()
 	session.desk = newDesktopView(remote, session.host.Clipboard)
 	if account, ok := remote.(desktop.AccountSource); ok {
 		if _, _, held := account.Account(); held {
@@ -2191,6 +2198,8 @@ func (state *State) hostSubtitle(host Host) string {
 	switch {
 	case host.Protocol == protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case host.Protocol == protocolWeb:
+		return state.messages.Tools.ProtocolWeb
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

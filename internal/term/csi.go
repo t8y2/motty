@@ -342,12 +342,15 @@ func (t *Terminal) eraseDisplay(mode int) {
 		for y := t.cy + 1; y < t.rows; y++ {
 			t.eraseLine2(lines[y])
 		}
+		// A line editor can clear the old tail before redrawing a shorter buffer.
+		t.multilineInputBottom = min(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	case 1:
 		for y := 0; y < t.cy; y++ {
 			t.eraseLine2(lines[y])
 		}
 		t.eraseRange(lines[t.cy], 0, t.cx+1)
 	case 2:
+		t.EndMultilineInput()
 		// Preserve the content before the first clear of a main-screen program,
 		// but keep subsequent clears from treating every dynamic-refresh frame
 		// as new scrollback. OSC 133 C starts a new command and resets the state
@@ -403,6 +406,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.insert(l.id, x, n, t.cols)
+		if t.images.bound > 0 {
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, x+n)
+			}
+		}
 	}
 	// The shift carries the row's text to the right, so it can now reach the
 	// last column.
@@ -441,6 +449,12 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.deleteCells(l.id, x, n)
+		if t.images.bound > 0 {
+			// The cells from x on all change.
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, t.cols)
+			}
+		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
 	// A deletion can join the prefix of one tab to the matching suffix of
@@ -603,6 +617,8 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		if !set {
 			t.pend = false
 		}
+	case 80:
+		m.SixelDisplay = set
 	case 25:
 		m.CursorVisible = set
 	case 47:
@@ -667,6 +683,9 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		m.AlternateScroll = set
 	case 2004:
 		m.BracketedPaste = set
+		if !set {
+			t.EndMultilineInput()
+		}
 	case 2026:
 		t.setSync(set)
 	case 9001:
@@ -701,6 +720,8 @@ func (t *Terminal) modeState(mode int, private bool) int {
 			on = m.Autowrap
 		case 25:
 			on = m.CursorVisible
+		case 80:
+			on = m.SixelDisplay
 		case 47, 1047, 1049:
 			on = m.AltScreen
 		case 1000:
