@@ -2530,7 +2530,7 @@ var englishTools = ToolsMessages{
 	PasswordHintDescription: "Lists saved passwords at sudo, su and SSH/SCP password prompts. Nothing is sent until you choose one. Save identities in Settings > Security > Identities.",
 	CloseConfirmRow:         "Confirm before closing running sessions",
 
-	CloseWindowConfirmRow: "Confirm before closing a window",
+	CloseWindowConfirmRow: "Confirm before closing the app window",
 
 	ProxyRow:                    "Outbound proxy",
 	ProxyConfigure:              "Configure",

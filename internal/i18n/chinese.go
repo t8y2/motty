@@ -2527,7 +2527,7 @@ var chineseTools = ToolsMessages{
 	PasswordHintDescription: "在 sudo、su 和 SSH/SCP 的密码提示处列出已保存的密码，选择后才会发送。身份在「设置 > 安全 > 身份」中保存。",
 	CloseConfirmRow:         "关闭运行中的会话前确认",
 
-	CloseWindowConfirmRow: "关闭窗口前确认",
+	CloseWindowConfirmRow: "关闭应用窗口前确认",
 
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "终端里的程序请求通知时（OSC 9、777、99），显示系统通知。",
