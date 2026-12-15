@@ -317,7 +317,15 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		}
 		c.args = append(c.args, "--input-format", "stream-json")
 	}
-	return streamProcess(ctx, c, newParser(p.kind), emit)
+	emitEvent := emit
+	if p.kind != store.KindOpenCodeCLI || c.flavor != openCodeV2 {
+		emitEvent = func(event llm.Event) {
+			if event.Kind != llm.EventSession {
+				emit(event)
+			}
+		}
+	}
+	return streamProcess(ctx, c, newParser(p.kind), emitEvent)
 }
 
 func sessionName() string {

@@ -78,7 +78,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 14
+const schemaVersion = 15
 
 var migrations = [...]string{
 	// version 1
@@ -168,6 +168,17 @@ var migrations = [...]string{
 	`ALTER TABLE providers ADD COLUMN models_refreshed_at INTEGER NOT NULL DEFAULT 0;`,
 	// version 14: a connection edit invalidates even a nonempty cached catalog.
 	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
+	// version 15: provider-side sessions created while answering a conversation,
+	// so renaming the conversation can rename them in the provider's own history.
+	`CREATE TABLE conversation_sessions (
+		conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+		provider_id     TEXT NOT NULL,
+		provider_kind   TEXT NOT NULL,
+		session_id      TEXT NOT NULL,
+		created         INTEGER NOT NULL,
+		PRIMARY KEY (conversation_id, session_id)
+	);
+	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -906,6 +917,17 @@ type Conversation struct {
 	Updated      time.Time
 }
 
+// ConversationSession records one provider-side session created for a
+// conversation. ProviderID and ProviderKind locate the CLI that owns it;
+// SessionID is the provider's own identifier, used to update its title.
+type ConversationSession struct {
+	ConversationID int64
+	ProviderID     string
+	ProviderKind   string
+	SessionID      string
+	Created        time.Time
+}
+
 // StoredMessage is one persisted message. ToolJSON is opaque and stored
 // verbatim.
 type StoredMessage struct {
@@ -945,6 +967,19 @@ func (s *Store) CreateConversation(title, sessionLabel string) (Conversation, er
 	return Conversation{ID: id, Title: title, SessionLabel: sessionLabel, Created: toTime(now.UnixNano()), Updated: toTime(now.UnixNano())}, nil
 }
 
+// Conversation returns one saved conversation.
+func (s *Store) Conversation(id int64) (Conversation, error) {
+	var c Conversation
+	var created, updated int64
+	err := s.db.QueryRow(`SELECT id,title,session_label,created,updated FROM conversations WHERE id=?`, id).
+		Scan(&c.ID, &c.Title, &c.SessionLabel, &created, &updated)
+	if err != nil {
+		return Conversation{}, wrapDB(err)
+	}
+	c.Created, c.Updated = toTime(created), toTime(updated)
+	return c, nil
+}
+
 // RenameConversation changes a title without touching Updated.
 func (s *Store) RenameConversation(id int64, title string) error {
 	if err := checkTitle(title); err != nil {
@@ -958,6 +993,39 @@ func (s *Store) RenameConversation(id int64, title string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AddConversationSession records a provider-side session for a conversation.
+// Repeating the same conversation and session is harmless.
+func (s *Store) AddConversationSession(conversationID int64, providerID, providerKind, sessionID string) error {
+	if strings.TrimSpace(providerKind) == "" || strings.TrimSpace(sessionID) == "" {
+		return ErrInvalid
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO conversation_sessions(conversation_id,provider_id,provider_kind,session_id,created) VALUES(?,?,?,?,?)`,
+		conversationID, providerID, providerKind, sessionID, time.Now().UnixNano())
+	return wrapDB(err)
+}
+
+// ConversationSessions lists the provider-side sessions recorded for a
+// conversation, oldest first.
+func (s *Store) ConversationSessions(conversationID int64) ([]ConversationSession, error) {
+	rows, err := s.db.Query(`SELECT conversation_id,provider_id,provider_kind,session_id,created
+		FROM conversation_sessions WHERE conversation_id=? ORDER BY created, session_id`, conversationID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	var out []ConversationSession
+	for rows.Next() {
+		var session ConversationSession
+		var created int64
+		if err := rows.Scan(&session.ConversationID, &session.ProviderID, &session.ProviderKind, &session.SessionID, &created); err != nil {
+			return nil, wrapDB(err)
+		}
+		session.Created = toTime(created)
+		out = append(out, session)
+	}
+	return out, wrapDB(rows.Err())
 }
 
 // DeleteConversation removes a conversation and its messages.
