@@ -264,6 +264,11 @@ func (state *State) openHostsPanelTabs(ids []uint32) {
 			continue
 		}
 		state.pendingWorkspace, state.pendingPane = 0, 0
+		if host.isWeb() {
+			state.openWebHost(host)
+			count++
+			continue
+		}
 		if session := state.newHostSession(host); session == nil {
 			failures = append(failures, state.hostPrivacySemanticLabel(host))
 		} else {

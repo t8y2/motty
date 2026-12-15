@@ -205,6 +205,14 @@ func createSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 	if !validImportedAddress(address) {
 		return hostEditFailure("validation_error", "address must be non-empty with no spaces or control characters")
 	}
+	if protocol == "web" {
+		if !validWebURL(address) {
+			return hostEditFailure("validation_error", "address must be an http or https URL")
+		}
+		if derefString(a.User) != "" || a.Port != nil {
+			return hostEditFailure("validation_error", "a web link has no user or port")
+		}
+	}
 	if !validSavedHostGroup(group) {
 		return hostEditFailure("validation_error", "group path is not valid: %s", group)
 	}
@@ -268,6 +276,9 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			host.Credential = ""
 		}
 		host.savedTransport = savedTransport{Protocol: protocolRecordName(*a.Protocol), Credential: host.Credential}
+		if *a.Protocol == "web" {
+			host.Port, host.User = 0, ""
+		}
 	}
 	if a.Label != nil {
 		label := strings.TrimSpace(*a.Label)
@@ -324,6 +335,9 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			return hostEditFailure("not_found", "no saved proxy profile has id %s", profileID)
 		}
 		host.ProxyProfile = profileID
+	}
+	if protocolDisplayName(host.Protocol) == "web" && !validWebURL(strings.TrimSpace(host.Address)) {
+		return hostEditFailure("validation_error", "address must be an http or https URL")
 	}
 	if outcome := rejectDuplicateHost(state.Hosts, host, index); outcome != nil {
 		return *outcome
@@ -625,6 +639,8 @@ func protocolHostProtocol(protocol string) hostProtocol {
 		return protocolWSL
 	case "adb":
 		return protocolADB
+	case "web":
+		return protocolWeb
 	}
 	return protocolSSH
 }

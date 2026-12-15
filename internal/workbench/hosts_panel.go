@@ -394,7 +394,7 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		if addressHidden {
 			return hidden
 		}

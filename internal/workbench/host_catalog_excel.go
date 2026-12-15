@@ -236,6 +236,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "wsl"
 	case protocolADB:
 		return "adb"
+	case protocolWeb:
+		return "web"
 	}
 	return "ssh"
 }
@@ -262,6 +264,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Protocol: "wsl"}, true
 	case "adb":
 		return savedTransport{Protocol: "adb"}, true
+	case "web":
+		return savedTransport{Protocol: "web"}, true
 	}
 	return savedTransport{}, false
 }

@@ -519,6 +519,7 @@ type ToolsMessages struct {
 	ProtocolTelnet         string
 	ProtocolSerial         string
 	ProtocolADB            string
+	ProtocolWeb            string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
