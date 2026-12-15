@@ -2866,7 +2866,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
 		if event.Release || event.Repeat {
 			return handled
 		}
@@ -3220,6 +3220,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalForm || state.modal == modalThemeEditor {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
+	if state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename {
+		// The group pickers are page comboboxes: their open lists take the wheel,
+		// and the dialog keeps it from the window behind it.
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result

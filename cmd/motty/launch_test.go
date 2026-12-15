@@ -401,3 +401,46 @@ func TestCanonicalPathRejectsAFileAnchoringAMissingTail(t *testing.T) {
 		t.Fatal("a path below a file was canonicalized by the resolver")
 	}
 }
+
+func TestOnlyInteractiveHandoffsMayBringAWindowForward(t *testing.T) {
+	for _, test := range []struct {
+		args     []string
+		elevated bool
+		want     bool
+	}{
+		{nil, false, true},
+		{[]string{"--reuse-window"}, false, true},
+		{[]string{"--local-shell", "--dir=C:/proj"}, false, true},
+		{[]string{"--background"}, false, false},
+		{[]string{"--reuse-window", "--background"}, false, false},
+		{[]string{"ssh://host"}, true, false},
+	} {
+		if got := handoffAllowsForeground(test.args, test.elevated); got != test.want {
+			t.Errorf("handoffAllowsForeground(%q, %v) = %v, want %v", test.args, test.elevated, got, test.want)
+		}
+	}
+}
+
+func TestAnElevatedCopyRefusesLocalShellsFromLowerRights(t *testing.T) {
+	local := []string{"--local-shell", "--dir=" + t.TempDir()}
+	bareDir := []string{t.TempDir()}
+	for _, test := range []struct {
+		name                          string
+		args                          []string
+		processElevated, peerElevated bool
+		want                          bool
+	}{
+		{"ordinary copy accepts", local, false, false, true},
+		{"elevated copy accepts elevated peer", local, true, true, true},
+		{"elevated copy refuses lower peer", local, true, false, false},
+		{"elevated copy refuses lower peer directory", bareDir, true, false, false},
+		{"elevated copy opens links from lower peer", []string{"ssh://host"}, true, false, true},
+		{"elevated copy forwards login start", []string{"--background"}, true, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := acceptForwardedLaunch(test.args, test.processElevated, test.peerElevated); got != test.want {
+				t.Fatalf("acceptForwardedLaunch(%q, %v, %v) = %v, want %v", test.args, test.processElevated, test.peerElevated, got, test.want)
+			}
+		})
+	}
+}

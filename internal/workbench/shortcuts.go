@@ -615,7 +615,7 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
-	if !action.globalInTerminal() && state.terminalTakesShortcuts(event.Target) {
+	if !action.globalInTerminal() && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.
 		return gfx.EventResult{}
@@ -811,6 +811,19 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 
 func (action shortcutAction) globalInTerminal() bool {
 	return action == shortcutCommandPalette || action == shortcutAppLock
+}
+
+// terminalClipboardChord reports the terminal's own clipboard commands, which
+// stay with Motty while it forwards the application shortcuts. Copy and Paste
+// keep the bindings the settings page shows; Ctrl+Shift+C and Ctrl+Shift+V are
+// the terminal chords that still work where one of those bindings gives the
+// key to the program (Ctrl+C without a selection, Ctrl+V on Linux and macOS).
+// What each chord does is decided by the normal clipboard checks below.
+func terminalClipboardChord(action shortcutAction, chord keymap.Chord) bool {
+	if action == shortcutCopy || action == shortcutPaste {
+		return true
+	}
+	return chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && (chord.Char == 'c' || chord.Char == 'v')
 }
 
 func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
