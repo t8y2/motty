@@ -526,6 +526,10 @@ type Messages struct {
 	MenuSelectAll                             string
 	MenuClearScreen                           string
 	MenuClearScrollback                       string
+	MenuTerminalSplit                         string
+	MenuTerminalDisplay                       string
+	MenuTerminalSessionTools                  string
+	MenuTerminalMore                          string
 	MenuResourceMonitor                       string
 	LocalTerminal                             string
 	LocalTerminalTitle                        string
