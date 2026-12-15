@@ -582,6 +582,9 @@ func (state *State) showFilesPanel(session *Session) {
 	}
 	_ = state.deck.SetContext(workspace, context)
 	state.openSFTP(session)
+	// The files panel takes room from the same dock as the assistant and the
+	// monitor; when the three no longer fit side by side, the assistant yields.
+	state.reconcileWorkspacePanels(state.viewport, sidePanelFiles)
 	state.fitWorkspaceTerminals(workspace)
 	state.save()
 }

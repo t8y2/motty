@@ -2540,7 +2540,7 @@ func (state *State) Resize(size gfx.Size) {
 	state.fitSFTP(size)
 	// Both panels stay open when the window docks them, but a window that grew
 	// too narrow for both must not leave the assistant under the monitor.
-	state.reconcileAIPanelWithMonitor(size)
+	state.reconcileWorkspacePanels(size, 0)
 }
 
 // terminalSession finds the session whose terminal owns a hit.

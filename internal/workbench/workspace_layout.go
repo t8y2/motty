@@ -259,6 +259,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.syncMonitorTarget()
 	state.closeCompletionList()
 	if state.viewport.Width > 0 && state.viewport.Height > 0 {
+		state.reconcileWorkspacePanels(state.viewport, 0)
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}

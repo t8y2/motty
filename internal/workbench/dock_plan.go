@@ -121,6 +121,7 @@ func (state *State) setPanelEdge(panel sidePanel, edge components.DockEdge) {
 		return
 	}
 	dock.edge, dock.set = edge, true
+	state.reconcileWorkspacePanels(state.viewport, panel)
 	state.panelDockChanged()
 }
 
@@ -290,6 +291,7 @@ func (state *State) setPanelExtent(panel sidePanel, extent float32, size gfx.Siz
 		changed = extent >= 0
 	}
 	if changed {
+		state.reconcileWorkspacePanels(size, panel)
 		state.refitDockedPanels()
 	}
 	return changed
