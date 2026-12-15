@@ -30,7 +30,7 @@ func TestInjectionHidesItsEchoAndReleasesQueuedInput(t *testing.T) {
 	session := &Session{term: t0}
 	state := &State{}
 	marker := sshconn.IntegrationReadyMarker(token)
-	t0.injection = terminalInjection{phase: injectionSuppressing, marker: marker}
+	t0.injection = terminalInjection{phase: injectionSuppressing, marker: marker, probe: shellProbe{directoryOnly: true}}
 
 	if !t0.writeShellInput([]byte("ls\r")) {
 		t.Fatal("input typed during the injection was refused")
@@ -308,7 +308,7 @@ func TestAnswersToQueriesAreNotHeldByTheInjection(t *testing.T) {
 		t.Fatalf("answer written = %q, want it sent while the injection waits", got)
 	}
 	if len(t0.injection.queued) != 0 {
-		t.Fatalf("the answer was queued behind the injection: %q", t0.injection.queued)
+		t.Fatalf("the answer was queued behind the injection: %+v", t0.injection.queued)
 	}
 	t0.writeShellInput([]byte("ls\r"))
 	if len(t0.injection.queued) != 1 {
@@ -871,6 +871,39 @@ func TestInjectionWaitsForAShellPromptThatHasNotBeenDrawn(t *testing.T) {
 	}
 	if t0.injection.phase != injectionFailed || t0.integrated {
 		t.Fatalf("phase = %v integrated = %v, want the injection failed open", t0.injection.phase, t0.integrated)
+	}
+}
+
+// A shell that has drawn an ordinary prompt (no question) still gets the
+// activation line, so the guard against startup questions does not turn off
+// integration for the common case. A fancy prompt that ends in a symbol must
+// keep integrating too.
+func TestQueuedInputIsReleasedWhenTheIntegratedPromptNeverReports(t *testing.T) {
+	screen := term.New(80, 24, 0)
+	t0 := &terminal{screen: screen, folderToken: "token", integrated: true}
+	shell := &fakeShell{}
+	t0.shell = shell
+	session := &Session{term: t0}
+	state := &State{}
+	marker := sshconn.IntegrationReadyMarker("token")
+	t0.injection = terminalInjection{phase: injectionSuppressing, marker: marker}
+	if !t0.writeShellInput([]byte("pwd\r")) {
+		t.Fatal("input typed during the injection was refused")
+	}
+	rest, applied := state.applyInjection(session, append(append([]byte(nil), marker...), []byte("prompt$ ")...))
+	if !applied || string(rest) != "prompt$ " {
+		t.Fatalf("marker released %q (applied %v)", rest, applied)
+	}
+	if len(shell.input) != 0 {
+		t.Fatalf("queued input was released before the integrated prompt reported it: %q", shell.input)
+	}
+	state.advanceInjection(session, t0.injection.awaitSince+injectionTimeout-time.Millisecond)
+	if len(shell.input) != 0 {
+		t.Fatalf("queued input was released before the timeout: %q", shell.input)
+	}
+	state.advanceInjection(session, t0.injection.awaitSince+injectionTimeout)
+	if got := string(shell.input); got != "pwd\r" {
+		t.Fatalf("queued input = %q, want it released after the timeout", got)
 	}
 }
 

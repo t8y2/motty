@@ -54,19 +54,24 @@ type sftpDedicated struct {
 	// path is the folder to list once the connection is up; empty means the
 	// account's home folder, as a listing of "" always does.
 	path string
+	// startup says path is the host's configured startup folder, which falls
+	// back to fallback when it cannot be read.
+	startup  bool
+	fallback string
 	// ready is set once the connection is authenticated and the panel has
 	// switched to it.
 	ready bool
 }
 
 // startFileConnection dials the connection a file panel uses in place of its
-// session's transport. path is what to list once it is up.
-func (state *State) startFileConnection(session *Session, view *sftpView, path string) {
+// session's transport. path is what to list once it is up; startup marks it as
+// the host's startup folder with fallback for when it cannot be read.
+func (state *State) startFileConnection(session *Session, view *sftpView, path string, startup bool, fallback string) {
 	if state.appAccessBlocked() {
 		return
 	}
 	host := session.host
-	dedicated := &sftpDedicated{path: path}
+	dedicated := &sftpDedicated{path: path, startup: startup, fallback: fallback}
 	dedicated.session = Session{
 		ID:       state.nextSessionID,
 		HostID:   session.HostID,
@@ -133,7 +138,7 @@ func (state *State) separateFileConnection(session *Session, view *sftpView, res
 		view.navigation = sftpNavigation{}
 	}
 	view.refreshStatus = ""
-	state.startFileConnection(session, view, path)
+	state.startFileConnection(session, view, path, false, "")
 	return true
 }
 
@@ -164,7 +169,11 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 		view.errorText = ""
 		view.transport.use(dedicated.conn)
 		state.rememberSecret(hidden)
-		state.listSFTP(view, dedicated.path)
+		if dedicated.startup {
+			state.listSFTPStartup(view, dedicated.path, dedicated.fallback)
+		} else {
+			state.listSFTP(view, dedicated.path)
+		}
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:
 		view.dedicated = nil
 		view.busy, view.operation = false, 0

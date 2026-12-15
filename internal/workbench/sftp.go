@@ -182,6 +182,7 @@ type sftpView struct {
 	lfolder           sftpFolder
 	local             bool
 	localOnly         bool   // a local terminal's panel: no server, no worker, no other side to switch to
+	startupLocal      string // the host's local startup folder, used when this view first lists its local side
 	localSeq          uint64 // the latest local listing; an older answer is dropped
 	remoteSeq         uint64 // the latest remote listing prepared; older work is dropped
 	navigationID      uint64
@@ -448,14 +449,26 @@ func (state *State) openSFTP(session *Session) {
 		}
 	}
 	view.restorePath = saved[1].path
+	host := session.host
+	view.startupLocal = localStartupFolder(host)
+	_, remoteStart := hostStartupFolders(host)
+	fallback := saved[1].path
 	if session.fileConnectionSeparate {
 		// This server already refused a channel on the terminal transport:
 		// opening the files the same way would fail the same way, so the panel
 		// connects for itself from the start.
-		state.startFileConnection(session, view, saved[1].path)
+		path := fallback
+		if remoteStart != "" {
+			path = remoteStart
+		}
+		state.startFileConnection(session, view, path, remoteStart != "", fallback)
 		return
 	}
-	state.listSFTP(view, saved[1].path)
+	if remoteStart != "" {
+		state.listSFTPStartup(view, remoteStart, fallback)
+	} else {
+		state.listSFTP(view, fallback)
+	}
 	if !view.busy {
 		view.busy = false
 		view.errorText = state.messages.SFTPUnavailable
@@ -1676,6 +1689,13 @@ func seedKnownSFTPLinks(view *sftpView, directory string, entries []sftpclient.E
 func (state *State) listSFTP(view *sftpView, remotePath string) {
 	nav := state.beginSFTPNavigation(view, false, remotePath, sftpNavigationPassive, 0)
 	state.queueSFTPListing(view, remotePath, nav)
+}
+
+// listSFTPStartup lists the host's configured startup folder, falling back to
+// fallback when that folder cannot be read.
+func (state *State) listSFTPStartup(view *sftpView, directory, fallback string) {
+	nav := state.beginSFTPNavigation(view, false, directory, sftpNavigationPassive, 0)
+	state.sftpListingQueued(view, view.worker.ListStartupFolder(directory, fallback, nav.id))
 }
 
 func (state *State) queueSFTPListing(view *sftpView, remotePath string, nav sftpNavigation) {

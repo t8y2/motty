@@ -705,3 +705,45 @@ func TestFavoriteLimitKeepsTheEditorOnTheDraft(t *testing.T) {
 		t.Fatalf("the draft was not kept once there was room: open=%v %+v", w.view.bookmark.open, state.sftpBookmarks)
 	}
 }
+
+// The places menu names paired favorites as location profiles: it offers a
+// direct way to create one from the two panes and lists saved pairs under
+// their own heading, so the feature is not hidden inside the star editor.
+func TestPlacesMenuOffersLocationProfiles(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	m := state.messages.SFTPWindow
+	w.session.host.CatalogID = "location-profile-host"
+	paint := func() {
+		w.window.Invalidate()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		view.Rest()
+	}
+	w.openDirectoryPlaces(false)
+	paint()
+	dualText(t, view, m.FavoriteProfileAdd)
+	dualClickMenuLabel(t, view, m.FavoriteProfileAdd)
+	paint()
+	b := &w.view.bookmark
+	if !b.open || !b.pair || b.local || b.editing || b.fields[1].String() != dir || b.fields[2].String() != w.view.path {
+		t.Fatalf("new location profile: open=%v pair=%v local=%v editing=%v local=%q server=%q",
+			b.open, b.pair, b.local, b.editing, b.fields[1].String(), b.fields[2].String())
+	}
+	dualText(t, view, m.FavoriteProfileTitle)
+	clickEditorControl(t, w, view, hitSFTPBookmarkSave)
+	if len(state.sftpBookmarks) != 1 || state.sftpBookmarks[0].local != dir || state.sftpBookmarks[0].path != w.view.path {
+		t.Fatalf("the new location profile was not saved: %+v", state.sftpBookmarks)
+	}
+	w.openDirectoryPlaces(false)
+	paint()
+	dualText(t, view, m.LocationProfiles)
+	dualText(t, view, w.view.path)
+	// A folder kept on its own beside a pair is listed under Folder favorites.
+	state.sftpLocalBookmarks = []string{filepath.Join(dir, "tree")}
+	w.openDirectoryPlaces(true)
+	paint()
+	dualText(t, view, m.LocationProfiles)
+	dualText(t, view, m.DirectoryFavorites)
+}

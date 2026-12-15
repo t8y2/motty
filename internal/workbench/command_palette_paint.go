@@ -131,8 +131,18 @@ func (state *State) declareCommandPaletteBody() {
 				ui.Spacer().Height(6).Shrink(0)
 			}
 		}
-		ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
-			Height(36).FillWidth().Shrink(0).NavigationKeys()
+		if palette.snippets && state.snippetSend.target != sendChosen {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
+					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else {
+			ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+				Height(36).FillWidth().Shrink(0).NavigationKeys()
+		}
 		if count == 0 {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil
@@ -296,7 +306,11 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	// the pointer off the list and flashes the first row. Rows are not tab stops:
 	// the pointer and the arrows are the one way the selection moves, so Tab
 	// keeps its normal traversal.
-	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: entry.recencyHint, Selected: entry.checked}).Children(func() {
+	hint := entry.recencyHint
+	if entry.hostHint != "" && !state.hostPrivacy.enabled && !state.hostSort.enabled {
+		hint = entry.hostHint
+	}
+	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
@@ -304,7 +318,12 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
 		}
-		if entry.recency == "" {
+		if entry.hostGroup != "" && palette.query != "" {
+			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)
+				ui.Text(entry.hostGroup).FontSize(metrics.FontSizeS).Color(detailColor).Ellipsis().MaxWidth(width * 0.25).Shrink(1)
+			})
+		} else if entry.recency == "" {
 			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
 		} else {
 			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {

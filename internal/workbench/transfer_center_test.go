@@ -746,3 +746,53 @@ func TestTransferPreviewKeepsTheOldCardPlacement(t *testing.T) {
 		t.Fatalf("preview top = %v, want %v (3px under the trigger)", cardHit.Bounds.Y, wantTop)
 	}
 }
+
+func TestTransferCenterShowsRemainingTimeInListAndDetails(t *testing.T) {
+	state := transferPreviewState(t)
+	entry := &state.transfers.entries[0]
+	entry.snapshot.State = sftpclient.TransferRunning
+	entry.snapshot.BytesTotal = 100 * 1024 * 1024
+	entry.snapshot.BytesDone = 40 * 1024 * 1024
+	entry.snapshot.BytesPerSecond = 2 * 1024 * 1024
+	state.describeTransfer(entry)
+
+	wantDuration := (30 * time.Second).String()
+	wantETA := fmt.Sprintf(state.messages.Transfers.RemainingFmt, wantDuration)
+	if entry.etaDuration != wantDuration || entry.eta != wantETA {
+		t.Fatalf("describeTransfer() eta = (%q, %q), want (%q, %q)", entry.eta, entry.etaDuration, wantETA, wantDuration)
+	}
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func(now time.Duration, hovered gfx.ID) *gfx.Canvas {
+		var canvas gfx.Canvas
+		canvas.SetClock(func() time.Duration { return now })
+		canvas.BeginFrame()
+		canvas.SetInteraction(hovered, gfx.ID{}, gfx.ID{}, false)
+		state.Paint(&canvas, size)
+		canvas.EndFrame()
+		return &canvas
+	}
+
+	// Full transfer center list (max width 760) shows remaining time.
+	first := paint(time.Second, gfx.ID{})
+	if !hasTextValue(first, wantETA) {
+		t.Fatalf("transfer center list did not display remaining time %q", wantETA)
+	}
+
+	// Details card shows remaining time field and duration.
+	row, found := hitByLabelRoleLast(first, entry.title, gfx.RoleButton)
+	if !found {
+		t.Fatalf("transfer row %q not painted", entry.title)
+	}
+	paint(time.Second, row.ID)
+	detailCanvas := paint(time.Second+transferDetailDelay+30*time.Millisecond, row.ID)
+	if !state.transfers.details.open {
+		t.Fatal("details popover did not open")
+	}
+	if !hasTextValue(detailCanvas, state.messages.Transfers.Remaining) {
+		t.Fatalf("details card missing remaining label %q", state.messages.Transfers.Remaining)
+	}
+	if !hasTextValue(detailCanvas, wantDuration) {
+		t.Fatalf("details card missing remaining duration %q", wantDuration)
+	}
+}

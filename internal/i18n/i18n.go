@@ -435,6 +435,7 @@ type Messages struct {
 	SettingsCloseOnEndAlways                  string
 	SettingsShare                             string
 	SettingsShareDescription                  string
+	ConnTabSeparate                           string
 	ConnShareRefusedFmt                       string
 	PasswordSave                              string
 	KeyPassphraseSave                         string
@@ -1587,6 +1588,7 @@ type Messages struct {
 	ConnStepShell              string
 	ConnDetailDialing          string
 	ConnDetailDialingViaFmt    string
+	ConnDetailWaitingForTab    string
 	ConnDetailJumpDialingFmt   string
 	ConnDetailJumpKeyFmt       string
 	ConnDetailJumpLoginFmt     string

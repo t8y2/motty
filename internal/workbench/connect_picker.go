@@ -78,11 +78,15 @@ func (state *State) rebuildConnectPicker() {
 	}
 	var previousGroup *hostGroup
 	state.eachConnectPickerCandidate(func(item connectPickerCandidate) {
+		entry := item.entry()
+		if item.group != nil {
+			entry.hostGroup = state.hostGroupLabel(*item.group)
+		}
 		if item.group != nil && item.group != previousGroup {
-			palette.addHeader(state.hostGroupLabel(*item.group), item.group.Count)
+			palette.addHeader(entry.hostGroup, item.group.Count)
 		}
 		previousGroup = item.group
-		palette.addCandidate(item)
+		palette.entries = append(palette.entries, entry)
 	})
 	palette.rawQuery = ""
 	palette.query = ""
@@ -94,12 +98,20 @@ func (state *State) rebuildConnectPicker() {
 // for local terminals and for hosts when the catalog has no named groups.
 type connectPickerCandidate struct {
 	label, detail string
+	hostHint      string
 	target        gfx.ID
 	group         *hostGroup
 	key           string
 	// searchOnly rows are indexed for the search but stay out of the
 	// unfiltered list until the Local Terminal row is expanded.
 	searchOnly bool
+}
+
+func (item connectPickerCandidate) entry() commandPaletteEntry {
+	return commandPaletteEntry{
+		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
+		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint,
+	}
 }
 
 // eachConnectPickerCandidate keeps both modes' labels, targets and default
@@ -116,7 +128,11 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 		}
 	}
 	addHost := func(host Host, group *hostGroup) {
-		add(connectPickerCandidate{label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)), group: group, key: host.CatalogID})
+		add(connectPickerCandidate{
+			label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
+			group: group, key: host.CatalogID,
+			hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
+		})
 	}
 	if state.namedHostGroups() == 0 {
 		for _, host := range state.hosts {

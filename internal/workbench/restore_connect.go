@@ -82,14 +82,15 @@ func (state *State) connectRestoredSessions() {
 		if visible != nil && !visible[session.ID] {
 			continue
 		}
-		if dialed == maxAutoRestoreConnections {
-			break
+		if dialed == maxAutoRestoreConnections && !state.canJoinRestoringTab(session) {
+			continue
 		}
 		// Mark the origin before dialing: a local shell can succeed synchronously.
 		session.autoRestore = true
 		state.reconnect(session)
-		session.autoRestore = true
-		dialed++
+		if session.waitingFor == nil && !session.shared {
+			dialed++
+		}
 	}
 }
 
@@ -162,8 +163,8 @@ func (state *State) restoredPageKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 
 // shareConnectionsPolicy is whether a split borrows the connection of the pane
 // it repeats. It is the zero value, on: the second shell then needs no
-// handshake, no host-key check and no password. A new tab always dials its own,
-// because a bastion binds a transport to the asset picked on it (see shareFrom).
+// handshake, no host-key check and no password. Cross-tab reuse is a separate
+// choice on each SSH host.
 type shareConnectionsPolicy uint8
 
 const (

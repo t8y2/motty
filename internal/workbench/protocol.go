@@ -237,6 +237,7 @@ type savedTransport struct {
 	// AgentForward is set for an SSH host whose shells may use the local
 	// ssh-agent.
 	AgentForward bool `json:"agent_forward,omitempty"`
+	ShareTabs    bool `json:"share_tabs,omitempty"`
 	// InteractiveOnly is set for an SSH host that must be sent only the pty and
 	// shell requests, the way a gateway that permits only an interactive login
 	// requires. A host that refused the client's probes is saved this way.
@@ -394,6 +395,7 @@ func (host Host) transport() savedTransport {
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
@@ -462,6 +464,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
+			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
