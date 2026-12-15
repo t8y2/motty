@@ -577,7 +577,13 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		position.Column--
 	}
 	linkPosition := terminalLinkPosition(terminal.screen, position)
-	linksEnabled := terminal.screen.Modes().Mouse == term.MouseOff && state.terminalLinkOpens(event.Modifiers)
+	mouseFree := terminal.screen.Modes().Mouse == term.MouseOff
+	linksEnabled := mouseFree && state.terminalLinkOpens(event.Modifiers)
+	// The hover underline and hand pointer show over a link without the
+	// shortcut modifier, so a link says it can be followed before the user
+	// knows to hold Cmd/Ctrl. Shift is the terminal's selection modifier and
+	// never marks a link.
+	linkHover := mouseFree && event.Modifiers&gfx.ModifierShift == 0
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
@@ -646,7 +652,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		return gfx.EventResult{Handled: true, Repaint: selection.begin(terminal.screen.PointAt(position)) || linkChanged}
 	case gfx.PointerMove:
 		if !selection.dragging || !event.Captured {
-			if !linksEnabled {
+			if !linkHover {
 				return gfx.EventResult{Repaint: terminal.links.clear()}
 			}
 			changed := terminal.links.hover(terminal.screen, linkPosition)
@@ -792,13 +798,17 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 }
 
 // pointerCursor is the pointer over the grid. It is text the user selects, so
-// the I-beam, as over any terminal; a program that asked for mouse reports
-// (a multiplexer, a full-screen interface) owns the clicks and the pointer
-// over it is the default arrow. A part painted over the control (the
+// the I-beam, as over any terminal; a link under the pointer is the hand, as a
+// link is everywhere else on the desktop; a program that asked for mouse
+// reports (a multiplexer, a full-screen interface) owns the clicks and the
+// pointer over it is the default arrow. A part painted over the control (the
 // scrollbar, the accept-suggestion badge) declares its own.
 func (terminal *terminal) pointerCursor() gfx.PointerCursor {
 	if terminal.screen.Modes().Mouse != term.MouseOff {
 		return gfx.PointerCursorDefault
+	}
+	if _, ok := terminal.links.hoveredLink(terminal.screen); ok {
+		return gfx.PointerCursorHand
 	}
 	return gfx.PointerCursorText
 }
