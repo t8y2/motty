@@ -547,14 +547,40 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
+	adjusted := position
+	if row := terminal.screen.Row(adjusted.Row); adjusted.Column < len(row.Cells) &&
+		row.Cells[adjusted.Column].Attr&term.WideTail != 0 && adjusted.Column > 0 {
+		adjusted.Column--
+	}
+	linkPosition := terminalLinkPosition(terminal.screen, adjusted)
+	mouseFree := terminal.screen.Modes().Mouse == term.MouseOff
+	linkShortcut := terminalLinkShortcut(event.Modifiers)
+	// A program that tracks the mouse owns every click on the grid except the
+	// platform's link shortcut: Cmd/Ctrl+click on a link stays the terminal's,
+	// while the program keeps the plain clicks and drags its own interface
+	// needs. Plain-click links are a convenience only while the program leaves
+	// the mouse to the terminal.
+	linksEnabled := linkShortcut || mouseFree && state.terminalLinkOpens(event.Modifiers)
+	pressChanged := false
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary &&
+		!mouseFree && linkShortcut && event.ClickCount <= 1 {
+		pressChanged = terminal.links.press(terminal.screen, linkPosition)
+		if terminal.links.pressing {
+			state.terminalMenu.open = false
+			return gfx.EventResult{Handled: true, Repaint: pressChanged}
+		}
+	}
 	// The mouse belongs to a program that asked for it. A program that tracks
 	// the mouse (herdr, vim, tmux) receives the press first, the right button
 	// included, so its own right-click menu still opens: the terminal's
 	// "Right-click to paste" is a convenience only for a program that leaves
 	// the mouse to the terminal, handled below. Shift keeps the terminal's own
 	// menu one press away in both cases.
-	if result, handled := state.terminalMousePointer(session, event, position); handled {
-		result.Repaint = terminal.links.clear() || result.Repaint
+	if result, handled := state.terminalMousePointer(session, event, position, linkPosition); handled {
+		if event.Kind != gfx.PointerMove {
+			pressChanged = terminal.links.clear() || pressChanged
+		}
+		result.Repaint = pressChanged || result.Repaint
 		return result
 	}
 	// The program left the mouse to the terminal, so this right-click is the
@@ -572,18 +598,13 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			state.publishTerminalPrimary(terminal)
 		}
 	}()
-	row := terminal.screen.Row(position.Row)
-	if position.Column < len(row.Cells) && row.Cells[position.Column].Attr&term.WideTail != 0 && position.Column > 0 {
-		position.Column--
-	}
-	linkPosition := terminalLinkPosition(terminal.screen, position)
-	mouseFree := terminal.screen.Modes().Mouse == term.MouseOff
-	linksEnabled := mouseFree && state.terminalLinkOpens(event.Modifiers)
+	position = adjusted
 	// The hover underline and hand pointer show over a link without the
 	// shortcut modifier, so a link says it can be followed before the user
-	// knows to hold Cmd/Ctrl. Shift is the terminal's selection modifier and
-	// never marks a link.
-	linkHover := mouseFree && event.Modifiers&gfx.ModifierShift == 0
+	// knows to hold Cmd/Ctrl, and they stay when a program tracks the mouse:
+	// the shortcut click below remains the terminal's. Shift is the terminal's
+	// selection modifier and never marks a link.
+	linkHover := event.Modifiers&gfx.ModifierShift == 0
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
@@ -799,21 +820,23 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 
 // pointerCursor is the pointer over the grid. It is text the user selects, so
 // the I-beam, as over any terminal; a link under the pointer is the hand, as a
-// link is everywhere else on the desktop; a program that asked for mouse
-// reports (a multiplexer, a full-screen interface) owns the clicks and the
-// pointer over it is the default arrow. A part painted over the control (the
-// scrollbar, the accept-suggestion badge) declares its own.
+// link is everywhere else on the desktop, even while a program owns the mouse
+// because the shortcut click on it is still the terminal's; a program that
+// asked for mouse reports (a multiplexer, a full-screen interface) owns the
+// other clicks and the pointer over its interface is the default arrow. A part
+// painted over the control (the scrollbar, the accept-suggestion badge)
+// declares its own.
 func (terminal *terminal) pointerCursor() gfx.PointerCursor {
-	if terminal.screen.Modes().Mouse != term.MouseOff {
-		return gfx.PointerCursorDefault
-	}
 	if _, ok := terminal.links.hoveredLink(terminal.screen); ok {
 		return gfx.PointerCursorHand
+	}
+	if terminal.screen.Modes().Mouse != term.MouseOff {
+		return gfx.PointerCursorDefault
 	}
 	return gfx.PointerCursorText
 }
 
-func (state *State) terminalMousePointer(session *Session, event gfx.PointerEvent, position term.Position) (gfx.EventResult, bool) {
+func (state *State) terminalMousePointer(session *Session, event gfx.PointerEvent, position term.Position, linkPosition term.BufferPosition) (gfx.EventResult, bool) {
 	terminal := session.term
 	if terminal.selection.dragging {
 		return gfx.EventResult{}, false
@@ -839,12 +862,24 @@ func (state *State) terminalMousePointer(session *Session, event gfx.PointerEven
 	case gfx.PointerMove:
 		button := terminal.mouseButton
 		if button == term.MouseButtonNone {
+			// A link press belongs to the terminal until its release, so the
+			// motion only moves the link hover and is not reported as a drag.
+			if terminal.links.pressing {
+				return gfx.EventResult{}, false
+			}
 			if modes.Mouse != term.MouseAny || event.Modifiers&gfx.ModifierShift != 0 {
 				return gfx.EventResult{}, false
 			}
 		}
+		// With any-motion reporting the terminal forwards the move; the link
+		// hover is still read from the cell under the pointer, so the underline
+		// and hand show over a link the shortcut click can follow.
+		hoverChanged := false
+		if button == term.MouseButtonNone {
+			hoverChanged = terminal.links.hover(terminal.screen, linkPosition)
+		}
 		if terminal.mousePositionValid && terminal.mousePosition == position {
-			return gfx.EventResult{Handled: true}, true
+			return gfx.EventResult{Handled: true, Repaint: hoverChanged}, true
 		}
 		terminal.mousePosition = position
 		terminal.mousePositionValid = true
@@ -852,7 +887,7 @@ func (state *State) terminalMousePointer(session *Session, event gfx.PointerEven
 			Kind: term.MouseMotion, Button: button, Modifiers: terminalMouseModifiers(event.Modifiers),
 			Column: position.Column, Row: position.Row,
 		})
-		return gfx.EventResult{Handled: true, Repaint: repaint}, true
+		return gfx.EventResult{Handled: true, Repaint: hoverChanged || repaint}, true
 	case gfx.PointerUp:
 		button := terminal.mouseButton
 		if button == term.MouseButtonNone {

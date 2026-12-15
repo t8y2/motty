@@ -105,7 +105,7 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	}
 	token := session.term.screen.TokenAt(position)
 	found := classifyToken(token, user)
-	if link, ok := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
+	if link, ok, _ := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
 		// A link says what it points at; plain text is read for what it looks like.
 		found = state.linkActions(session, link.Target)
 	} else if name, ok := underlinedFileTarget(session, position); ok {
