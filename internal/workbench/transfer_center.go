@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -57,10 +58,6 @@ var (
 
 const maxTransferHistory = 500
 
-// gfx.Index names list rows with numbers from 0, so the server headings keep
-// their keys far above the task ids.
-const transferHostHeaderKeyBase = 1 << 30
-
 const (
 	compactTransferVisibleRows = 3
 	compactTransferRowHeight   = float32(58)
@@ -103,6 +100,7 @@ type transferEntry struct {
 	snapshot                                                       sftpclient.TransferSnapshot
 	server, address                                                string
 	sourceServer, sourceAddress                                    string // the other end of a server-to-server copy
+	rowHost, rowName                                               string
 	title, status, amount, speed                                   string
 	searchTitle, size, percent, eta, etaDuration, elapsed, outcome string
 	fileIcon                                                       *gfx.Icon
@@ -186,8 +184,6 @@ type transferCenter struct {
 	host                        *transferHost
 	hosts                       []*transferHost
 	hostChoices                 []*transferHost // nil (all hosts) followed by hosts
-	hostHeaderKeys              map[string]int
-	nextHostHeaderKey           int
 	hostLabel, scopeLabel       string
 	cancelLabel, clearLabel     string
 	pauseLabel                  string
@@ -215,12 +211,6 @@ type transferGroup struct {
 type transferRow struct {
 	group int
 	entry int // index in entries, or -1 for a group header
-
-	// When a section lists more than one server, each server's tasks sit under
-	// its own header row so the reader can tell them apart.
-	host       string
-	hostHeader bool
-	hostKey    int
 }
 
 // transferBody keeps the page List that shows the rows.
@@ -242,10 +232,7 @@ func (center *transferCenter) handlers(state *State) {
 func (center *transferCenter) keyOf(index int) int {
 	row, file := center.rowAt(index)
 	if file >= 0 {
-		return (1 << 29) + file // below the server heading keys
-	}
-	if row.hostHeader {
-		return row.hostKey
+		return (1 << 29) + file
 	}
 	if row.entry < 0 {
 		return row.group
@@ -263,35 +250,6 @@ func (center *transferCenter) compactKeyOf(index int) int {
 		return -1 - index
 	}
 	return center.entries[center.compactRows[index]].id
-}
-
-// hostHeaderKey gives each server header a stable key, so collapsing and
-// scrolling do not jump when a row is rebuilt. A server named in two sections
-// needs two keys: sibling rows in one List must not share one.
-func (center *transferCenter) hostHeaderKey(group int, label string) int {
-	if center.hostHeaderKeys == nil {
-		center.hostHeaderKeys = map[string]int{}
-	}
-	name := strconv.Itoa(group) + "\x00" + label
-	if key, ok := center.hostHeaderKeys[name]; ok {
-		return key
-	}
-	center.nextHostHeaderKey++
-	// gfx.Index names the rows with non-negative numbers, so server headings take
-	// a range far above the task ids rather than a negative number.
-	key := transferHostHeaderKeyBase + center.nextHostHeaderKey
-	center.hostHeaderKeys[name] = key
-	return key
-}
-
-func (center *transferCenter) entryHostLabel(entry *transferEntry) string {
-	if entry.host != nil {
-		return entry.host.label
-	}
-	if entry.server != "" && entry.address != "" {
-		return entry.server + " · " + entry.address
-	}
-	return entry.server
 }
 
 func transferActive(snapshot sftpclient.TransferSnapshot) bool {
@@ -650,6 +608,20 @@ func (state *State) uploadSkipStatus(files int, skipped sftpclient.UploadSkips) 
 	return fmt.Sprintf(m.UploadMixedFmt, files-skipped.Files, skipped.Files)
 }
 
+func transferRowHost(entry *transferEntry) string {
+	if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+		from := cmp.Or(entry.sourceServer, entry.sourceAddress)
+		to := cmp.Or(entry.server, entry.address)
+		if from != "" && to != "" {
+			if from == to && entry.sourceAddress != "" && entry.address != "" {
+				from, to = entry.sourceAddress, entry.address
+			}
+			return from + " → " + to
+		}
+	}
+	return transferDetailHost(entry.server, entry.address)
+}
+
 func (state *State) describeTransfer(entry *transferEntry) {
 	snapshot, m := entry.snapshot, state.messages.Transfers
 	entry.title = filepath.Base(snapshot.Source)
@@ -663,6 +635,11 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})
 	entry.typeIcon = state.attachTypeIcon(entry.title, mode.IsDir())
 	entry.searchTitle = strings.ToLower(entry.title)
+	entry.rowHost = transferRowHost(entry)
+	entry.rowName = entry.title
+	if entry.rowHost != "" {
+		entry.rowName += ", " + entry.rowHost
+	}
 	entry.status = state.transferStateLabel(snapshot.State)
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing

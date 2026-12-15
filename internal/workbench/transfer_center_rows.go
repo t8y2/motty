@@ -16,10 +16,6 @@ func (state *State) declareTransferRow(row ui.ListRow) {
 		state.declareTransferFile(row, &center.entries[item.entry], file)
 		return
 	}
-	if item.hostHeader {
-		state.declareTransferHostHeader(row, item.host)
-		return
-	}
 	if item.entry < 0 {
 		state.declareTransferGroup(row, item.group)
 		return
@@ -90,9 +86,9 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 			}
 			state.declareIconButtonWithOptions(hitTransfersFolderFiles.At(entry.id), icon, state.messages.Transfers.FolderFiles, false, iconButtonQuiet, 14, gfx.HitOptions{Expandable: true, Expanded: expanded}).Size(22, 26)
 		}
-		name := ui.Row().Grow(1).MinWidth(32).Height(30).Gap(8).Items(ui.Center).Radius(radius.control).
+		name := ui.Row().Grow(1).MinWidth(32).Height(34).Gap(8).Items(ui.Center).Radius(radius.control).
 			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.55))).
-			HitWith(id, entry.title, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})
+			HitWith(id, entry.rowName, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})
 		name.Children(func() {
 			if entry.typeIcon.ready() {
 				ui.Image(entry.typeIcon.bitmap).Size(20, 20).Shrink(0)
@@ -107,7 +103,12 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 				}
 				ui.Icon(*glyph).Size(20, 20).Color(tint).Shrink(0)
 			}
-			ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).Ellipsis().Grow(1).MinWidth(0)
+			ui.Column().Grow(1).MinWidth(0).Children(func() {
+				ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).Ellipsis()
+				if entry.rowHost != "" {
+					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).Ellipsis()
+				}
+			})
 		})
 		ref := transferDetailRow{entry: index, id: entry.id}
 		if hover {
@@ -147,19 +148,6 @@ func (state *State) declareTransferGroup(row ui.ListRow, group int) {
 			ui.Icon(glyph).Size(16, 16).Color(tint)
 			ui.Text(section.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text)
 		})
-}
-
-// declareTransferHostHeader names the server a run of tasks belongs to. It is a
-// label rather than a control, so it never takes focus or a click of its own.
-func (state *State) declareTransferHostHeader(row ui.ListRow, label string) {
-	pal := state.pal
-	row.Element.PadX(22).Radius(radius.control).
-		HitWith(hitTransfersList, label, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	row.Element.Children(func() {
-		ui.Icon(icons.Monitor).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).
-			Ellipsis().Grow(1).MinWidth(0)
-	})
 }
 
 func (state *State) transferGroupLook(group int) (gfx.Icon, gfx.Color) {
