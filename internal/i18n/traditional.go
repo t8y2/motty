@@ -120,6 +120,7 @@ var TraditionalMessages = Messages{
 	SessionLogs:    traditionalSessionLogs,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "收藏與快捷位置", DirectoryFavorites: "目錄收藏", CommonFolders: "常用目錄", LocalDrives: "磁碟", FavoriteAdd: "收藏目前目錄", FavoriteEdit: "編輯收藏", FavoriteRemove: "移除收藏", FavoriteLimit: "目錄收藏已達上限，請先移除不再使用的收藏。",
+		LocationProfiles: "位置檔案", FavoriteProfileAdd: "新增位置檔案…", FavoriteProfileTitle: "位置檔案",
 		FavoritePairLocal: "同時開啟本機目錄", FavoritePairRemote: "同時開啟伺服器目錄", FavoriteSync: "開啟時啟用同步瀏覽",
 		LocalHome: "主目錄", LocalDesktop: "桌面", LocalDownloads: "下載", LocalDocuments: "文件", LocalPictures: "圖片", LocalMusic: "音樂", LocalVideos: "影片", LocalMovies: "影片", LocalApplications: "應用程式",
 		FavoriteScope: "適用連線", BrowseRootLabel: "同步目錄：",
@@ -127,7 +128,7 @@ var TraditionalMessages = Messages{
 		DirectoryTree: "目錄樹", ShowDirectoryTree: "顯示目錄樹", HideDirectoryTree: "隱藏目錄樹",
 		DirectoryTreeLoadFailedFmt: "%s，載入失敗：%s", DirectoryTreeTruncated: "目錄內容已截斷",
 		DirectoryTreeNeedsWidth: "視窗過窄，無法同時顯示目錄樹和檔案清單",
-		BrowseSync:              "同步瀏覽", BrowseHint: "開啟兩側對應目錄後開啟同步瀏覽", BrowseRootsFmt: "已配對：%s  ⇄  %s",
+		BrowseSync:              "同步瀏覽", BrowseHint: "新增位置檔案，或開啟兩側對應目錄後開啟同步瀏覽", BrowseRootsFmt: "已配對：%s  ⇄  %s",
 		BrowseOutside:     "已離開配對目錄，或目錄名稱無法對映到本機，同步瀏覽已暫停。可在兩側開啟對應目錄後重新開啟。",
 		BrowseFailedFmt:   "無法開啟對應目錄 %s：%s。同步瀏覽已暫停；請確認兩側目錄後重新開啟。",
 		BrowseCreateTitle: "建立對應目錄？", BrowseCreateDescriptionFmt: "%s上沒有對應目錄：\n%s\n建立後將進入該目錄並繼續同步瀏覽。選擇暫停將保留目前兩側目錄。",

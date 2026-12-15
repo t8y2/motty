@@ -120,6 +120,7 @@ var EnglishMessages = Messages{
 	SessionLogs:    englishSessionLogs,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "Favorites and places", DirectoryFavorites: "Folder favorites", CommonFolders: "Quick access", LocalDrives: "Drives", FavoriteAdd: "Bookmark current folder", FavoriteEdit: "Edit folder bookmark", FavoriteRemove: "Remove", FavoriteLimit: "The folder bookmark limit has been reached. Remove an unused bookmark first.",
+		LocationProfiles: "Location profiles", FavoriteProfileAdd: "New location profile…", FavoriteProfileTitle: "Location profile",
 		FavoritePairLocal: "Also open the local directory", FavoritePairRemote: "Also open the server directory", FavoriteSync: "Enable synchronized browsing when opened",
 		LocalHome: "Home", LocalDesktop: "Desktop", LocalDownloads: "Downloads", LocalDocuments: "Documents", LocalPictures: "Pictures", LocalMusic: "Music", LocalVideos: "Videos", LocalMovies: "Movies", LocalApplications: "Applications",
 		FavoriteScope: "Available to", BrowseRootLabel: "Sync roots:",
@@ -127,7 +128,7 @@ var EnglishMessages = Messages{
 		DirectoryTree: "Directory tree", ShowDirectoryTree: "Show directory tree", HideDirectoryTree: "Hide directory tree",
 		DirectoryTreeLoadFailedFmt: "%s, failed to load: %s", DirectoryTreeTruncated: "Directory contents were truncated",
 		DirectoryTreeNeedsWidth: "The pane is too narrow to show both the directory tree and file list",
-		BrowseSync:              "Synchronized browsing", BrowseHint: "Open matching directories on both sides, then enable synchronized browsing", BrowseRootsFmt: "Paired: %s  ⇄  %s",
+		BrowseSync:              "Synchronized browsing", BrowseHint: "Create a location profile, or open matching directories on both sides, then enable synchronized browsing", BrowseRootsFmt: "Paired: %s  ⇄  %s",
 		BrowseOutside:     "The path is outside the paired directories or cannot be mapped locally. Synchronized browsing is paused. Open matching directories and enable it again.",
 		BrowseFailedFmt:   "Cannot open the corresponding directory %s: %s. Synchronized browsing is paused; check both directories before enabling it again.",
 		BrowseCreateTitle: "Create matching directory?", BrowseCreateDescriptionFmt: "The matching directory does not exist on %s:\n%s\nCreate it to enter the directory and continue synchronized browsing. Pausing keeps both current locations.",

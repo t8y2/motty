@@ -120,6 +120,7 @@ var ChineseMessages = Messages{
 	SessionLogs:    chineseSessionLogs,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "收藏与快捷位置", DirectoryFavorites: "目录收藏", CommonFolders: "常用目录", LocalDrives: "磁盘", FavoriteAdd: "收藏当前目录", FavoriteEdit: "编辑收藏", FavoriteRemove: "移除收藏", FavoriteLimit: "目录收藏已达上限，请先移除不再使用的收藏。",
+		LocationProfiles: "位置档案", FavoriteProfileAdd: "新建位置档案…", FavoriteProfileTitle: "位置档案",
 		FavoritePairLocal: "同时打开本地目录", FavoritePairRemote: "同时打开服务器目录", FavoriteSync: "打开时启用同步浏览",
 		LocalHome: "主目录", LocalDesktop: "桌面", LocalDownloads: "下载", LocalDocuments: "文档", LocalPictures: "图片", LocalMusic: "音乐", LocalVideos: "视频", LocalMovies: "影片", LocalApplications: "应用程序",
 		FavoriteScope: "适用连接", BrowseRootLabel: "同步目录：",
@@ -127,7 +128,7 @@ var ChineseMessages = Messages{
 		DirectoryTree: "目录树", ShowDirectoryTree: "显示目录树", HideDirectoryTree: "隐藏目录树",
 		DirectoryTreeLoadFailedFmt: "%s，加载失败：%s", DirectoryTreeTruncated: "目录内容已截断",
 		DirectoryTreeNeedsWidth: "窗口过窄，无法同时显示目录树和文件列表",
-		BrowseSync:              "同步浏览", BrowseHint: "打开两侧对应目录后开启同步浏览", BrowseRootsFmt: "已配对：%s  ⇄  %s",
+		BrowseSync:              "同步浏览", BrowseHint: "新建位置档案，或打开两侧对应目录后开启同步浏览", BrowseRootsFmt: "已配对：%s  ⇄  %s",
 		BrowseOutside:     "已离开配对目录，或目录名称无法映射到本机，同步浏览已暂停。可在两侧打开对应目录后重新开启。",
 		BrowseFailedFmt:   "无法打开对应目录 %s：%s。同步浏览已暂停；请确认两侧目录后重新开启。",
 		BrowseCreateTitle: "创建对应目录？", BrowseCreateDescriptionFmt: "%s上没有对应目录：\n%s\n创建后将进入该目录并继续同步浏览。选择暂停将保留当前两侧目录。",

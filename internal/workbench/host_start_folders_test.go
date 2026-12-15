@@ -107,6 +107,121 @@ func TestHostStartFoldersTransfer(t *testing.T) {
 	}
 }
 
+// A transfer window opened from a terminal borrows the terminal's connection;
+// the host's startup folders still decide where both panes open, and an
+// unreadable folder falls back to the panes' usual folders.
+func TestHostStartFoldersApplyFromTerminalTransferWindow(t *testing.T) {
+	for _, configured := range []bool{true, false} {
+		name := "configured"
+		if !configured {
+			name = "fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			state, source, _, remote := openTestSFTP(t)
+			startLocal := t.TempDir()
+			source.host.Transfer = transferSFTP
+			wantLocal, wantRemote := startLocal, "/home/test/docs"
+			if configured {
+				source.host.SFTPLocalStart = startLocal
+				source.host.SFTPRemoteStart = "/home/test/docs"
+			} else {
+				source.host.SFTPLocalStart = filepath.Join(startLocal, "missing")
+				source.host.SFTPRemoteStart = "/missing"
+				remote.mu.Lock()
+				remote.missing = map[string]bool{"/missing": true}
+				remote.cwd = "/srv"
+				remote.mu.Unlock()
+				wantLocal = state.localSideStart()
+				wantRemote = "/home/test"
+			}
+			host := &sftpNativeHost{scale: 1}
+			app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+			t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+			var w *sftpWindow
+			if err := app.RunApplication(func(application *app.Application) error {
+				useTestApplication(state, application)
+				state.openSFTPWindow(source)
+				w = state.sftpWindows[source.ID]
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if w == nil {
+				t.Fatal("no transfer window")
+			}
+			if w.ownsConnection {
+				t.Fatal("the window should borrow the terminal's connection")
+			}
+			dualWait(t, state, w, host.windows[0].view, func() bool {
+				return !w.view.busy && w.view.lfolder.path == wantLocal && w.view.path == wantRemote && w.view.errorText == ""
+			})
+		})
+	}
+}
+
+// The docked file panel opens at the host's startup folders too: its remote
+// side lists the configured folder on first open and its local side uses the
+// configured folder the first time it is shown.
+func TestHostStartFoldersApplyToDockedFilePanel(t *testing.T) {
+	for _, mode := range []string{"configured", "fallback", "separate connection"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _, fake, _ := liveSession(t)
+			remote := &workbenchSFTPRemote{
+				cwd: "/home/test",
+				entries: map[string][]os.FileInfo{
+					"/home/test": {
+						workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644},
+						workbenchFileInfo{name: "docs", mode: os.ModeDir | 0o755},
+					},
+					"/home/test/docs": {
+						workbenchFileInfo{name: "guide.md", size: 7, mode: 0o644},
+					},
+				},
+				missing: map[string]bool{},
+			}
+			fake.mu.Lock()
+			fake.sftp = remote
+			fake.mu.Unlock()
+			session, ok := state.sessionByIDPointer(state.activeSessionID)
+			if !ok {
+				t.Fatal("no active session")
+			}
+			t.Cleanup(func() { state.closeSFTP(session) })
+			startLocal := t.TempDir()
+			session.host.Transfer = transferSFTP
+			wantLocal, wantRemote := startLocal, "/home/test/docs"
+			if mode == "fallback" {
+				session.host.SFTPLocalStart = filepath.Join(startLocal, "missing")
+				session.host.SFTPRemoteStart = "/missing"
+				remote.mu.Lock()
+				remote.missing["/missing"] = true
+				remote.mu.Unlock()
+				wantLocal = state.localSideStart()
+				wantRemote = "/home/test"
+			} else {
+				session.host.SFTPLocalStart = startLocal
+				session.host.SFTPRemoteStart = "/home/test/docs"
+			}
+			if mode == "separate connection" {
+				session.fileConnectionSeparate = true
+				dedicated := &fakeConn{sftp: remote}
+				state.options.Dial = func(sshconn.Config) Connection { return dedicated }
+				state.Click(hitSFTPOpen)
+				dedicated.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+			} else {
+				state.Click(hitSFTPOpen)
+			}
+			waitSFTP(t, state, session, func(view *sftpView) bool {
+				return !view.busy && view.path == wantRemote && view.errorText == ""
+			})
+			state.toggleSFTPPane(session.files)
+			waitSFTP(t, state, session, func(view *sftpView) bool {
+				return view.local && view.lfolder.path == wantLocal && view.errorText == ""
+			})
+		})
+	}
+}
+
 func TestLocalStartupPathRequiresAnAbsolutePath(t *testing.T) {
 	if _, err := localStartupPath("relative/dir"); err == nil {
 		t.Fatal("a relative local startup folder was accepted")

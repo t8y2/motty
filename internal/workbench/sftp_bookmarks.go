@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	hitSFTPBrowseSync  = tree.ID(sftpWindowHits, "sync-browsing")
-	hitSFTPBookmarkNew = tree.ID(sftpHits, "bookmark-new")
+	hitSFTPBrowseSync         = tree.ID(sftpWindowHits, "sync-browsing")
+	hitSFTPBookmarkNew        = tree.ID(sftpHits, "bookmark-new")
+	hitSFTPBookmarkNewProfile = tree.ID(sftpHits, "bookmark-new-profile")
 	// The favorite editor's controls. They keep the file window's names so that
 	// every page hosting the view, the docked panel's and a window's own,
 	// routes them to the editor.
@@ -164,6 +165,31 @@ func (w sftpPlaceBrowser) editFolderFavorite(local bool) {
 		kept: editing && favorite.localOnly == "", shared: favorite.bookmark.shared,
 		sync: pair && favorite.bookmark.sync, original: favorite.bookmark, originalLocal: favorite.localOnly,
 		fields: [3]text.Editor{*text.NewEditor(favorite.bookmark.name), *text.NewEditor(localFolder), *text.NewEditor(serverFolder)},
+	}
+}
+
+// editNewProfile opens the favorite editor on a new paired favorite, with both
+// panes' folders filled in: the places menu's location profile entry, beside
+// pressing a pane's star and choosing to keep the other side.
+func (w sftpPlaceBrowser) editNewProfile(local bool) {
+	if !w.pairAvailable() {
+		return
+	}
+	b := &w.view.bookmark
+	if w.view.dialogOpen() || w.navigationBusy() || local && w.localBusy() ||
+		!local && (w.view.busy || !w.connected() || w.session.host.CatalogID == "") {
+		return
+	}
+	w.cancelDrag()
+	w.closeHeaderMenu()
+	w.view.bookmarksOpen = false
+	if window := w.view.detached; window != nil {
+		window.ui.menuOpen = false
+		window.activeLocal = local
+	}
+	*b = sftpBookmarkEditor{
+		open: true, local: local, pair: true,
+		fields: [3]text.Editor{*text.NewEditor(""), *text.NewEditor(w.folder(true).path), *text.NewEditor(w.folder(false).path)},
 	}
 }
 
@@ -399,6 +425,9 @@ func (w sftpPlaceBrowser) declareBookmarkDialog() {
 	title, side := m.FavoriteAdd, 2
 	if b.editing {
 		title = m.FavoriteEdit
+	}
+	if b.pair {
+		title = m.FavoriteProfileTitle
 	}
 	if b.local {
 		side = 1
