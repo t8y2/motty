@@ -862,6 +862,7 @@ var EnglishMessages = Messages{
 	DeleteHostTitle:                      "Delete Hosts",
 	DeleteHostDescriptionFmt:             "Delete %d selected host(s)? This cannot be undone.",
 	DeleteHostRoutesFmt:                  "Delete %d selected host(s) and the %d jump route(s) using them? This cannot be undone.",
+	DeleteHostEmptyGroupsFmt:             "Also delete groups left empty: %s",
 	DeleteHostConfirm:                    "Delete",
 	HostDeleteBlockedForwardFmt:          "Remove the port forwards using %s before deleting this host.",
 	HostDeleteBlockedSessionFmt:          "Close the sessions for %s before deleting this host.",

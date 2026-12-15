@@ -862,6 +862,7 @@ var ChineseMessages = Messages{
 	DeleteHostTitle:                      "删除主机",
 	DeleteHostDescriptionFmt:             "删除选中的 %d 台主机？此操作无法撤销。",
 	DeleteHostRoutesFmt:                  "删除选中的 %d 台主机及使用它们的 %d 条跳板路由？此操作无法撤销。",
+	DeleteHostEmptyGroupsFmt:             "同时删除变空的分组：%s",
 	DeleteHostConfirm:                    "删除",
 	HostDeleteBlockedForwardFmt:          "“%s”正在用于端口转发，请先删除相关转发规则。",
 	HostDeleteBlockedSessionFmt:          "请先关闭“%s”的相关会话，再删除此主机。",

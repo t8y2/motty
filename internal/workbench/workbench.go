@@ -72,6 +72,7 @@ var (
 	hitHostDeleteClose         = tree.ID(shellHits, "host-delete-close")
 	hitHostDeleteCancel        = tree.ID(shellHits, "host-delete-cancel")
 	hitHostDeleteConfirm       = tree.ID(shellHits, "host-delete-confirm")
+	hitHostDeleteEmptyGroups   = tree.ID(shellHits, "host-delete-empty-groups")
 	hitMoveGroupDismiss        = tree.ID(shellHits, "move-group-dismiss")
 	hitMoveGroupClose          = tree.ID(shellHits, "move-group-close")
 	hitMoveGroupCancel         = tree.ID(shellHits, "move-group-cancel")
@@ -711,11 +712,15 @@ type State struct {
 	hostScopeSelection hostScopeSelection
 	hostSelections     []uint32
 	hostActionIDs      []uint32
-	hostGroups         []hostGroup
-	hostSide           hostCatalogSide
-	hostLoginHint      hostDefaultUserHintCache
-	hostsPanel         hostsPanel
-	adbMirroring       map[string]bool
+	// hostDeleteEmptyGroups is the delete dialog's choice to take the groups
+	// the deletion empties with it.
+	hostDeleteEmptyGroups bool
+
+	hostGroups    []hostGroup
+	hostSide      hostCatalogSide
+	hostLoginHint hostDefaultUserHintCache
+	hostsPanel    hostsPanel
+	adbMirroring  map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
 	panelDocks    [sidePanelCount]panelDock
