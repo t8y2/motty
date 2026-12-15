@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"strings"
+	"testing"
 	"time"
 
 	"motty/internal/term"
@@ -44,4 +45,21 @@ func containsSubstring(values []string, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestPredictionStopsBeforeACustomSuggestionColor(t *testing.T) {
+	screen := term.New(40, 4, 0)
+	screen.SetPromptToken("owner")
+	screen.Write([]byte("\x1b]777;motty-suggestion;owner;#d3aa8d\x07"))
+	color := term.RGB(0xd3, 0xaa, 0x8d)
+	cells := make([]term.Cell, 20)
+	for i, r := range "git" {
+		cells[i] = term.Cell{R: r}
+	}
+	for i, r := range " status" {
+		cells[3+i] = term.Cell{R: r, FG: color}
+	}
+	if end := predictionRowEditEnd(screen, cells, 20, 3); end != 3 {
+		t.Fatalf("edit end = %d, want 3 before the colored suggestion", end)
+	}
 }
