@@ -202,8 +202,9 @@ type savedState struct {
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
-	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
-	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
+	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
+	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
+	SFTPWorkspace         *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
 	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
 	SFTPColumns           string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
@@ -800,8 +801,7 @@ func (state *State) snapshot() savedState {
 		SFTPLocalShowHidden:        state.sftpLocalShowHidden,
 		SFTPPanelWidth:             state.sftpPanelWidth,
 		SFTPDefaultSort:            state.sftpDefaultSort,
-		SFTPWindowOrder:            state.sftpWindowOrder.String(),
-		SFTPOpenMode:               state.sftpOpenMode.String(),
+		SFTPWorkspace:              state.savedSFTPWorkspace(),
 		FilePreviewMB:              state.filePreviewMB,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
@@ -1240,6 +1240,7 @@ func (state *State) restore(saved savedState) {
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
+	state.restoreSFTPWorkspace(saved.SFTPWorkspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
 	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {

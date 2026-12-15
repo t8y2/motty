@@ -230,9 +230,6 @@ func (state *State) detachDocumentTabAt(index int, wasActive bool) {
 	case len(state.documentTabs) == 0:
 		state.activeDocumentTab = 0
 		switch {
-		case len(state.sftpTabs) > 0:
-			state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
-			state.setActiveSection(sectionSFTP)
 		case state.deck.ActiveWorkspace() != 0:
 			state.setActiveSection(sectionTerminal)
 		default:
@@ -292,9 +289,6 @@ func (state *State) syncDocumentTabs() {
 		state.activeDocumentTab = 0
 		if state.activeSection == sectionDocument {
 			switch {
-			case len(state.sftpTabs) > 0:
-				state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
-				state.setActiveSection(sectionSFTP)
 			case state.deck.ActiveWorkspace() != 0:
 				state.setActiveSection(sectionTerminal)
 			default:

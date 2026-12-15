@@ -9,18 +9,20 @@ import (
 	"motty/internal/sshconn"
 )
 
-// The native window owns its loading state, including retry and cancellation.
-// Reuse the terminal connection ring and its reduced-motion behavior.
-
-// paintConnectingDetails paints the ring around the badge the connecting view
-// declared. The window's page declares the view, so the window calls it after
-// the page has painted.
-func (w *sftpWindow) paintConnectingDetails(canvas *gfx.Canvas) {
-	state, s := w.owner, &w.session
+// paintPaneConnectingDetails paints the animated connection ring inside one
+// pane while that pane's active remote tab is dialing or awaiting auth.
+func (w *sftpWindow) paintPaneConnectingDetails(canvas *gfx.Canvas, side int, tab *sftpPaneTab) {
+	if tab == nil || tab.isLocal() || tab.pendingConnect || tab.view.worker != nil {
+		return
+	}
+	if !w.ui.connect[side].badge.Valid() {
+		return
+	}
+	state, s := w.owner, &tab.session
 	pal := state.pal
 	failed := s.failed() || s.phase == sshconn.PhaseClosed
 	waiting := isPromptPhase(s.phase)
-	bounds := w.ui.connect.badge.Rect()
+	bounds := w.ui.connect[side].badge.Rect()
 	cx, cy := bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
 	tint := pal.accent
 	icon := uint8(iconSFTPTransfer)
@@ -38,15 +40,17 @@ func (w *sftpWindow) paintConnectingDetails(canvas *gfx.Canvas) {
 	}
 }
 
-// declareConnecting declares the window's loading page: what it is connecting
-// to, what happened, and the one action it can offer.
-func (w *sftpWindow) declareConnecting() {
-	state, s := w.owner, &w.session
+// declarePaneConnecting declares an inline connecting/auth/retry view scoped
+// strictly to one pane so the opposite pane remains fully interactive.
+func (w *sftpWindow) declarePaneConnecting(side int, tab *sftpPaneTab, bounds gfx.Rect) {
+	state, s := w.owner, &tab.session
 	m, pal := state.messages, state.pal
-	size := w.ui.size
 	failed := s.failed() || s.phase == sshconn.PhaseClosed
 	waiting := isPromptPhase(s.phase)
 	title, detail := fmt.Sprintf(m.SFTPWindow.ConnectingFmt, s.Title), s.Address
+	if state.hostPrivacy.enabled && detail != "" {
+		detail = "••••••"
+	}
 	if waiting {
 		detail = m.SFTPWindow.AuthenticationHint
 	}
@@ -56,26 +60,17 @@ func (w *sftpWindow) declareConnecting() {
 			detail = s.err.Error()
 		}
 	}
-	ui.Column().Fill().Center().Pad(20).Children(func() {
-		ui.Column().Width(min(480, max(size.Width-40, 0))).Gap(12).Items(ui.Center).Children(func() {
-			w.ui.connect.badge = ui.Slot().Size(72, 72)
-			ui.Text(title).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(26)
-			ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth().Ellipsis().TextCenter().LineHeight(22)
-			ui.Row().Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-				closeButton := ui.Button(m.ConnClose).Outline()
-				if closeButton.Clicked() {
-					w.closeHostNow()
-				}
+	ui.Column().Fill().Center().Pad(20).Background(state.sftpPaneListBg()).Children(func() {
+		ui.Column().Width(min(400, max(bounds.Width-40, 160))).Gap(12).Items(ui.Center).Children(func() {
+			w.ui.connect[side].badge = ui.Slot().Size(72, 72)
+			ui.Text(title).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(24)
+			ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).FillWidth().Ellipsis().TextCenter().LineHeight(20)
+			ui.Row().Gap(8).MarginSides(10, 0, 0, 0).Children(func() {
+				ui.Button(m.ConnClose).Outline().Hit(sftpPaneConnectClose[side], m.ConnClose)
 				if failed {
-					retry := ui.Button(m.ConnRetry)
-					if retry.Clicked() && (w.session.failed() || w.session.phase == sshconn.PhaseClosed) {
-						w.connect()
-					}
+					ui.Button(m.ConnRetry).Primary().Hit(sftpPaneConnectRetry[side], m.ConnRetry)
 				} else if waiting {
-					authenticate := ui.Button(m.SFTPWindow.Authenticate)
-					if authenticate.Clicked() {
-						w.owner.raiseSFTPAuthentication(&w.session)
-					}
+					ui.Button(m.SFTPWindow.Authenticate).Primary().Hit(sftpPaneConnectAuth[side], m.SFTPWindow.Authenticate)
 				}
 			})
 		})

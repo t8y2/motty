@@ -114,6 +114,7 @@ var (
 	hitPasswordCancel          = tree.ID(shellHits, "password-cancel")
 	hitPasswordClose           = tree.ID(shellHits, "password-close")
 	hitHome                    = tree.ID(shellHits, "home")
+	hitPinnedSFTP              = tree.ID(shellHits, "pinned-sftp")
 	hitNewTab                  = tree.ID(shellHits, "new-tab")
 	hitNewWindow               = tree.ID(shellHits, "new-window")
 	hitConnLog                 = tree.ID(connHits, "conn-log")
@@ -524,16 +525,15 @@ type State struct {
 	// pasteReview holds the multi-line paste confirmation; see paste_review.go.
 	pasteReview pasteReviewUI
 	// reveal is which password fields show their text rather than bullets.
-	reveal      secretReveal
-	sftpWindows map[uint32]*sftpWindow
-	// sftpTabs are the file managers hosted in the main window, in tab order.
-	// They are runtime-only and never enter the persisted workspace deck.
-	sftpTabs          []*sftpWindow
-	activeSFTPTab     uint32
-	documentTabs      []*fileDocument
-	activeDocumentTab uint32
-	nextDocumentTabID uint32
-	documentTabRect   gfx.Rect
+	reveal secretReveal
+	// sftpWorkspace is the singleton dual-pane multi-tab SFTP workspace hosted
+	// in the pinned top SFTP tab.
+	sftpWorkspace            *sftpWindow
+	sftpWorkspaceInitialized bool
+	documentTabs             []*fileDocument
+	activeDocumentTab        uint32
+	nextDocumentTabID        uint32
+	documentTabRect          gfx.Rect
 	// settingsTab is the settings page's tab on the window bar. It is open from
 	// the moment settings are opened until the tab is closed, and whenever the
 	// settings section is in front it is open.
@@ -1049,8 +1049,6 @@ type State struct {
 	sftpShowHidden      bool
 	sftpLocalShowHidden bool
 	sftpDefaultSort     int
-	sftpWindowOrder     sftpWindowOrder
-	sftpOpenMode        sftpOpenMode
 
 	sftpClearCompleted      bool
 	sftpTransferAutoOpenOff bool
@@ -1848,11 +1846,6 @@ func (state *State) setAppearance(appearance appearance) {
 // otherwise stay unseen in them until something else repainted them.
 func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
-	for _, w := range state.sftpWindows {
-		if !w.closed && w.window != nil {
-			w.window.Invalidate()
-		}
-	}
 	state.fileWindows.invalidate()
 }
 
@@ -2572,6 +2565,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clearBroadcast()
 		state.setActiveSection(sectionHosts)
 		state.save()
+	case id == hitPinnedSFTP:
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			state.suspendIdleSFTP(session)
+		}
+		state.openPinnedSFTPTab()
 	case id == hitWorkspaces:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.suspendIdleSFTP(session)
@@ -2789,12 +2787,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 				state.save()
 			}
 		}
-	case id.Scope() == fileTabCloseList:
-		if manager := state.sftpWindows[uint32(item(id))]; manager != nil && !manager.closed {
-			state.requestCloseSFTPTab(manager)
-		}
-	case id.Scope() == fileTabList:
-		state.activateSFTPTab(uint32(item(id)))
 	case id.Scope() == docTabCloseList:
 		if doc := state.documentTabByID(uint32(item(id))); doc != nil {
 			state.requestCloseDocumentTab(doc)
@@ -2983,8 +2975,12 @@ func (state *State) closeActivePaneOrTab() {
 		return
 	}
 	if state.activeSection == sectionSFTP {
-		if manager := state.activeSFTPWindow(); manager != nil {
-			state.requestCloseSFTPTab(manager)
+		if w := state.activeSFTPWindow(); w != nil {
+			if tab := w.activeSideTab(); tab != nil {
+				if side, ok := w.sideOfTab(tab); ok {
+					w.requestClosePaneTab(side, tab.id)
+				}
+			}
 		}
 		return
 	}
@@ -4179,7 +4175,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	tabScope := event.Target.Scope()
-	pageTab := tabScope == fileTabList || tabScope == docTabList || event.Target == hitSettingsTab
+	pageTab := tabScope == docTabList || event.Target == hitSettingsTab
 	if tabScope != hitTabList && !pageTab {
 		return gfx.EventResult{}
 	}

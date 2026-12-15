@@ -110,6 +110,7 @@ type fileDocument struct {
 	confirmCloseAfter       bool
 	notices                 fileNotices
 	origin                  *sftpWindow
+	originTab               *sftpPaneTab
 	view                    *sftpView
 	ui                      fileDocumentUI
 	markdown                fileMarkdownState
@@ -143,8 +144,8 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 			break
 		}
 	}
-	if view.detached != nil {
-		session = &view.detached.session
+	if view.paneTab != nil {
+		session = &view.paneTab.session
 	}
 	if session == nil {
 		return
@@ -155,6 +156,9 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		return
 	}
 	key := fmt.Sprintf("%d:%t:%s", session.ID, local, location)
+	if view.paneTab != nil {
+		key = fmt.Sprintf("tab:%d:%t:%s", view.paneTab.id, local, location)
+	}
 	if existing := state.fileWindows.documents[key]; existing != nil {
 		if existing.inMainTab {
 			state.activateDocumentTab(existing.tabID)
@@ -178,6 +182,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	}
 	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: state.messages.FileWindow.Loading}
 	d.origin = view.detached
+	d.originTab = view.paneTab
 	state.fileWindows.documents[key] = d
 	state.fileWindows.pending = key
 	if local {
@@ -650,8 +655,8 @@ func (d *fileDocument) dispose() {
 	if d.owner.fileWindows.documents[d.cacheKey] == d {
 		delete(d.owner.fileWindows.documents, d.cacheKey)
 	}
-	if d.origin != nil {
-		d.origin.releaseConnection()
+	if d.originTab != nil {
+		d.originTab.releaseConnection()
 	}
 	if d.afterClosed != nil {
 		next := d.afterClosed
@@ -1148,7 +1153,7 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 }
 
 func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kind components.ToastType) {
-	if origin != nil && !origin.closed && (origin.window != nil || state.sftpTabIndex(origin.session.ID) >= 0) {
+	if origin != nil && !origin.closed {
 		origin.notices.show(title, detail, kind)
 		origin.invalidate()
 		return
@@ -1160,7 +1165,7 @@ func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kin
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {
-	if origin != nil && !origin.closed && (origin.window != nil || state.sftpTabIndex(origin.session.ID) >= 0) {
+	if origin != nil && !origin.closed {
 		origin.notices.showPathReason(title, format, location, reason, kind)
 		origin.invalidate()
 		return

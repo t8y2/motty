@@ -197,8 +197,9 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 		return false
 	}
 	if w := state.activeSFTPWindow(); w != nil {
-		return state.modal == modalNone && !state.transfers.open && w.view != nil &&
-			w.view.dialog == sftpDialogNone && w.view.editPath == ""
+		tab := w.activeSideTab()
+		return state.modal == modalNone && !state.transfers.open && tab != nil && tab.view != nil &&
+			tab.view.dialog == sftpDialogNone && tab.view.editPath == ""
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)

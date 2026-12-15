@@ -91,17 +91,26 @@ func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*Stat
 	var w *sftpWindow
 	if err := app.RunApplication(func(application *app.Application) error {
 		useTestApplication(state, application)
+		var invalidator app.Invalidator
+		cfg := state.WindowConfig(app.Config{
+			Title: "Motty SFTP Workspace", Width: 1200, Height: 800, Tree: Tree(),
+			Invalidator: &invalidator,
+			Paint:       state.Paint, OnWake: state.Wake, OnPointer: state.Pointer,
+			OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll,
+			OnFileDrop: state.FileDrop, TextInput: state.SFTPTabInput,
+		})
+		if _, err := application.OpenWindow(cfg, nil); err != nil {
+			return err
+		}
+		state.options.Invalidate = invalidator.Invalidate
 		state.openSFTPWindow(source)
-		w = state.sftpWindows[source.ID]
+		w = state.sftpWorkspace
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if w == nil {
-		t.Fatal("no native transfer window")
-	}
-	if config := host.windows[0].config; config.MinWidth != sftpWindowMinWidth || config.MinHeight != sftpWindowMinHeight {
-		t.Fatalf("transfer window lost its native size limits: %+v", config)
+		t.Fatal("no sftp workspace")
 	}
 	localDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(localDir, "中文上传.yml"), []byte("name: 中文\n"), 0600); err != nil {
@@ -111,7 +120,9 @@ func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*Stat
 	os.Mkdir(filepath.Join(localDir, "tree"), 0700)
 	os.WriteFile(filepath.Join(localDir, "tree", "leaf.txt"), []byte("nested file"), 0600)
 	w.navigate(true, localDir)
-	dualWait(t, state, w, host.windows[0].view, func() bool { return !w.view.busy && len(w.view.rows) == 2 && w.view.lfolder.path == localDir })
+	dualWait(t, state, w, host.windows[0].view, func() bool {
+		return !w.testRemoteView().busy && len(w.testRemoteView().rows) == 2 && w.folder(true).path == localDir
+	})
 	return state, w, remote, host, localDir
 }
 
@@ -129,7 +140,11 @@ func dualWait(t *testing.T, state *State, w *sftpWindow, view *headless.Session,
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("dual pane did not settle: busy=%t status=%s error=%s", w.view.busy, w.view.status, w.view.errorText)
+	rv := w.testRemoteView()
+	if rv != nil {
+		t.Fatalf("dual pane did not settle: busy=%t status=%s error=%s", rv.busy, rv.status, rv.errorText)
+	}
+	t.Fatal("dual pane did not settle")
 }
 
 func dualRow(t *testing.T, w *sftpWindow, local bool, name string) gfx.ID {

@@ -316,34 +316,33 @@ func (state *State) followTerminalDirectory(session *Session) {
 		return
 	}
 	docked := session.files
-	window := state.sftpWindows[session.ID]
+	var wsTab *sftpPaneTab
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		wsTab, _ = w.findOpenTabForSession(session)
+	}
 	dockedCanRefresh := refresh && state.canRefreshDockedSFTPView(session, docked)
-	windowCanRefresh := refresh && window.canRefreshRemote()
+	windowCanRefresh := refresh && wsTab.canRefreshRemoteTab()
 	dockedPrevPath, windowPrevPath := "", ""
 	if dockedCanRefresh {
 		dockedPrevPath = docked.path
 	}
 	if windowCanRefresh {
-		windowPrevPath = window.view.path
+		windowPrevPath = wsTab.view.path
 	}
 	if t.followPath != "" {
 		if state.sftpFollowOff {
 			t.followPath = ""
 		} else if state.followSFTPViews(session, t.followPath) {
-			// Nothing can take the folder yet (a listing, a dialog, an edit is in
-			// the way). Keep the report for the next pump instead of dropping it.
 			t.followPath = ""
 		}
 	}
-	// What was remembered is dropped only when the refresh is issued, so a
-	// view that cannot take it now keeps its cache and its directory tree.
 	if dockedCanRefresh && state.canRefreshDockedSFTPView(session, docked) && docked.path == dockedPrevPath {
 		docked.forgetListings()
 		state.refreshSFTPDirectory(docked, docked.path)
 	}
-	if windowCanRefresh && window.canRefreshRemote() && window.view.path == windowPrevPath {
-		window.view.forgetListings()
-		state.refreshSFTPDirectory(window.view, window.view.path)
+	if windowCanRefresh && wsTab.canRefreshRemoteTab() && wsTab.view.path == windowPrevPath {
+		wsTab.view.forgetListings()
+		state.refreshSFTPDirectory(wsTab.view, wsTab.view.path)
 	}
 }
 
@@ -380,19 +379,16 @@ func (state *State) canRefreshShownLocalFiles(session *Session, view *sftpView) 
 	return true
 }
 
-func (w *sftpWindow) canRefreshRemote() bool {
-	return w != nil && !w.closed && w.connected() && w.view != nil && w.view.worker != nil && w.view.path != "" &&
-		!w.view.busy && !w.view.dropping && !w.listBlocked() && !w.navigationBusy() &&
+func (tab *sftpPaneTab) canRefreshRemoteTab() bool {
+	if tab == nil || tab.closed || tab.isLocal() || !tab.connected() || tab.view == nil || tab.view.worker == nil || tab.view.path == "" {
+		return false
+	}
+	w := tab.owner
+	return w != nil && !w.closed && !tab.view.busy && !tab.view.dropping && !w.localListBlocked() && w.browse.pending == nil &&
 		!w.drag.armed && !w.drag.active && !w.foreign.active &&
-		w.view.editPath == "" && !w.view.pathEditing && !w.view.lfolder.pathEditing
+		tab.view.editPath == "" && !tab.view.pathEditing
 }
 
-// followSFTPViews moves every open file panel for the session to directory: the
-// docked panel and, when the session also has a detached file-transfer window
-// or tab, that window's own view. Both are real panels the user can be looking
-// at, and the detached one was previously never moved at all. It reports
-// whether every panel took the folder now, so a panel that is busy keeps the
-// report for the next pump instead of the other panel's move dropping it.
 func (state *State) followSFTPViews(session *Session, directory string) bool {
 	seq := uint64(0)
 	if session.term != nil {
@@ -407,11 +403,13 @@ func (state *State) followSFTPViews(session *Session, directory string) bool {
 			pending = true
 		}
 	}
-	if window := state.sftpWindows[session.ID]; window != nil && !window.closed {
-		if state.followSFTPView(session, window.view, directory, seq) {
-			followed = true
-		} else {
-			pending = true
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		if tab, _ := w.findOpenTabForSession(session); tab != nil && !tab.isLocal() && tab.view != nil {
+			if state.followSFTPView(session, tab.view, directory, seq) {
+				followed = true
+			} else {
+				pending = true
+			}
 		}
 	}
 	return followed && !pending
@@ -485,8 +483,8 @@ func (state *State) followSFTPView(session *Session, view *sftpView, directory s
 		// sync underneath it keeps the local side in step (and can stop with
 		// its warning when the folder leaves the paired roots). The docked
 		// panel has no such pair and moves directly.
-		if window := view.detached; window != nil {
-			window.startBrowseNavigationHistory(false, directory, sftpNavigationPassive, 0)
+		if window := view.detached; window != nil && view.paneTab != nil {
+			window.startBrowseNavigationForTab(view.paneTab, directory, sftpNavigationPassive, 0)
 		} else {
 			state.openSFTPDirectory(view, directory)
 		}

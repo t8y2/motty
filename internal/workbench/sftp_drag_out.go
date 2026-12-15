@@ -48,17 +48,6 @@ func (state *State) ownWindowAt(at gfx.Point, exclude *sftpWindow) bool {
 				return true
 			}
 		}
-		for _, window := range member.sftpWindows {
-			if window == nil || window == exclude || window.closed || window.window == nil || window.frame == nil {
-				continue
-			}
-			if window.visible != nil && !window.visible() {
-				continue
-			}
-			if frame, ok := window.frame(); ok && pointInRect(at.X, at.Y, frame) {
-				return true
-			}
-		}
 	}
 	return false
 }

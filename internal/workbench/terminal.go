@@ -2114,8 +2114,21 @@ func (state *State) connectionInUse(session *Session) bool {
 // tab is what keeps its connection alive. The docked file panel does not count:
 // it lives inside the terminal tab and goes whenever that tab does.
 func (state *State) fileWindowInUse(session *Session) bool {
-	w := state.sftpWindows[session.ID]
-	return w != nil && !w.closed
+	w := state.sftpWorkspace
+	if w == nil || w.closed || session == nil {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	for _, tab := range w.retired {
+		if tab != nil && !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseKeptConnection closes a connection that outlived its shell once the

@@ -1149,7 +1149,11 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 				center.filter, center.scroll = transferFilterAll, 0
 			}
 			if owner.detached != nil && snapshot.Operation == sftpclient.OperationDownload {
-				owner.detached.localRefresh = true
+				for _, tab := range owner.detached.allTabs() {
+					if tab.isLocal() {
+						tab.localRefresh = true
+					}
+				}
 			}
 		}
 		state.refreshSFTPTransfers(owner)
