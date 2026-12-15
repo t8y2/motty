@@ -56,9 +56,14 @@ func (state *State) clickAIRenameDialog(id gfx.ID) {
 			state.dialogError = err.Error()
 			return
 		}
+		if state.ai.conv == state.ai.rename.id {
+			state.ai.convTitle = title
+		}
+		targets := state.conversationSessionTitleTargets(state.ai.rename.id)
 		state.modal = modalNone
 		state.dialogError = ""
 		state.aiPanelLoadHistory()
+		state.queueExternalSessionTitleSync(targets, title)
 	}
 }
 

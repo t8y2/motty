@@ -366,6 +366,40 @@ func TestKeyRedaction(t *testing.T) {
 	}
 }
 
+func TestConversationSessionsRoundTrip(t *testing.T) {
+	s, _ := openTemp(t)
+	c, err := s.CreateConversation("topic", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Conversation(c.ID)
+	if err != nil || got.Title != "topic" || got.SessionLabel != "host" || !got.Created.Equal(c.Created) {
+		t.Fatalf("Conversation = %+v, %v", got, err)
+	}
+	if _, err := s.Conversation(999); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ses_a", "ses_b", "ses_a"} {
+		if err := s.AddConversationSession(c.ID, "p", "opencode-cli", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddConversationSession(c.ID, "p", "opencode-cli", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	sessions, err := s.ConversationSessions(c.ID)
+	if err != nil || len(sessions) != 2 || sessions[0].SessionID != "ses_a" || sessions[1].SessionID != "ses_b" ||
+		sessions[0].ProviderID != "p" || sessions[0].ProviderKind != "opencode-cli" {
+		t.Fatalf("ConversationSessions = %+v, %v", sessions, err)
+	}
+	if err := s.DeleteConversation(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err = s.ConversationSessions(c.ID); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions survived conversation delete: %+v, %v", sessions, err)
+	}
+}
+
 func TestConversationsRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
 	c1, _ := s.CreateConversation("first", "host-a")

@@ -95,8 +95,14 @@ type aiRun struct {
 	// transport never returns, so a stop that gives up on the request also
 	// releases the SFTP connections it opened instead of keeping them until the
 	// process exits.
-	backend    *aiBackend
-	providerID string
+	backend      *aiBackend
+	providerID   string
+	providerKind string
+	// title is the conversation title sent with this run; provider sessions
+	// created by it receive this title.
+	title string
+	// externalSessions are provider-side session IDs reported during the run.
+	externalSessions []string
 	// attachments are what the question in flight was sent with, to be saved
 	// with it.
 	attachments []aiAttachmentRef
@@ -192,6 +198,9 @@ type aiState struct {
 	itemsRevision  uint64 // changes whenever conversation row structure changes
 	history        []llm.Message
 	conv           int64
+	// convTitle is the saved conversation's current title, used to name
+	// provider-side sessions; empty until the conversation is saved.
+	convTitle string
 	// session names the conversation to providers that route on it; it is
 	// made on the first question and dropped with the conversation.
 	session string
@@ -222,6 +231,9 @@ type aiState struct {
 	pendingRun *aiPendingRun
 	// rename is the conversation-rename dialog's state.
 	rename aiRenameDialog
+	// sessionTitleSync is the tail of the ordered provider-session rename
+	// calls, so a later rename cannot be overwritten by an earlier one.
+	sessionTitleSync <-chan struct{}
 
 	store          *store.Store
 	storeErr       error
@@ -1045,10 +1057,19 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	if ai.session == "" {
 		ai.session = llm.NewSessionID()
 	}
+	title := ai.convTitle
+	if ai.conv == 0 {
+		attachmentName := ""
+		if len(attachments) > 0 {
+			attachmentName = attachments[0].file.Name
+		}
+		title = aiConversationTitle(sent, attachmentName)
+	}
 	config := agent.Config{
 		Provider:          state.aiProvider(provider),
 		Model:             model,
 		SessionID:         ai.session,
+		Title:             title,
 		System:            system,
 		Mode:              ai.mode,
 		UserInHistory:     retry,
@@ -1107,8 +1128,8 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		ai.pendingRun = nil
 	}
 	run := &aiRun{
-		stats: stats, usageBase: usageBase, cancel: cancel, open: -1, providerID: provider.ID,
-		target: target, extras: extras, references: references, targetKey: targetKey, attachments: refs,
+		stats: stats, usageBase: usageBase, cancel: cancel, open: -1, providerID: provider.ID, providerKind: provider.Kind,
+		title: title, target: target, extras: extras, references: references, targetKey: targetKey, attachments: refs,
 		backend: backend, steerable: ai.mode == agent.ModeAgent && agent.Steerable(config.Provider),
 		scope: config.Gate.Scope,
 	}
@@ -1295,6 +1316,10 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 			// Half an answer must not look like the whole of it.
 			ai.appendItem(aiItem{kind: aiNotice, text: state.messages.AIPanel.AnswerTruncated})
 		}
+	case agent.EventSession:
+		if event.SessionID != "" && !slices.Contains(run.externalSessions, event.SessionID) {
+			run.externalSessions = append(run.externalSessions, event.SessionID)
+		}
 	case agent.EventSteer:
 		state.aiDeliverSteer(run)
 	case agent.EventError:
@@ -1411,7 +1436,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		}
 	}
 	ai.history = append(ai.history, messages...)
-	state.aiPersist(messages, run.target, run.extras, run.targetKey, run.attachments)
+	state.aiPersist(run, messages)
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
 		ai.newAfterRun = false
@@ -1422,29 +1447,48 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	}
 }
 
-func (state *State) aiPersist(messages []llm.Message, target gate.SessionInfo, extras []gate.SessionInfo, key string, attachments []aiAttachmentRef) {
+func aiConversationTitle(text, attachmentName string) string {
+	title := strings.TrimSpace(stripContext(text))
+	if title == "" {
+		title = attachmentName
+	}
+	if r := []rune(title); len(r) > 40 {
+		title = string(r[:40])
+	}
+	return strings.TrimSpace(title)
+}
+
+func (state *State) aiPersist(run *aiRun, messages []llm.Message) {
 	ai := &state.ai
-	if !ai.settings.keepHistory || ai.store == nil || len(messages) == 0 {
+	if !ai.settings.keepHistory || ai.store == nil || ai.conv == 0 && len(messages) == 0 {
 		return
 	}
+	attachments := run.attachments
 	if ai.conv == 0 {
-		title := strings.TrimSpace(stripContext(messages[0].Text))
-		if title == "" && len(attachments) > 0 {
-			title = attachments[0].Name
+		attachmentName := ""
+		if len(attachments) > 0 {
+			attachmentName = attachments[0].Name
 		}
-		if r := []rune(title); len(r) > 40 {
-			title = string(r[:40])
-		}
-		label := target.Title
-		for _, extra := range extras {
+		label := run.target.Title
+		for _, extra := range run.extras {
 			label += ", " + extra.Title
 		}
-		conversation, err := ai.store.CreateConversation(strings.TrimSpace(title), label)
+		conversation, err := ai.store.CreateConversation(aiConversationTitle(messages[0].Text, attachmentName), label)
 		if err != nil {
 			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
 			return
 		}
 		ai.conv = conversation.ID
+		ai.convTitle = conversation.Title
+	}
+	for _, sessionID := range run.externalSessions {
+		_ = ai.store.AddConversationSession(ai.conv, run.providerID, run.providerKind, sessionID)
+	}
+	// A rename may have completed while the run was in flight, after the title
+	// passed to the provider was fixed. Bring the new session onto the current
+	// title once it is recorded.
+	if len(run.externalSessions) > 0 && run.title != ai.convTitle {
+		state.syncExternalSessionTitles(run.providerID, run.providerKind, run.externalSessions, ai.convTitle)
 	}
 	asked := false
 	for _, message := range messages {
@@ -1452,8 +1496,8 @@ func (state *State) aiPersist(messages []llm.Message, target gate.SessionInfo, e
 		if message.Role == llm.RoleUser || len(message.ToolCalls) > 0 {
 			var metadata storedTools
 			_ = json.Unmarshal(stored.ToolJSON, &metadata)
-			metadata.TargetLabel = state.aiConversationTargetLabel(target, extras...)
-			metadata.TargetKey = key
+			metadata.TargetLabel = state.aiConversationTargetLabel(run.target, run.extras...)
+			metadata.TargetKey = run.targetKey
 			if len(message.ToolCalls) > 0 {
 				for _, call := range message.ToolCalls {
 					if label := state.aiItemTargetLabel(call.ID); label != "" {
@@ -1550,7 +1594,7 @@ func (state *State) aiNewConversation() {
 func (state *State) aiResetConversation() {
 	ai := &state.ai
 	ai.replaceItems(nil)
-	ai.history, ai.conv, ai.session, ai.notice = nil, 0, "", ""
+	ai.history, ai.conv, ai.convTitle, ai.session, ai.notice = nil, 0, "", "", ""
 	ai.requestNoteReferences = nil
 	ai.approvals = nil
 	ai.autoUpTo = nil // a new conversation starts from the setting
@@ -1567,13 +1611,18 @@ func (state *State) aiOpenConversation(id int64) {
 	if ai.run != nil || ai.store == nil {
 		return
 	}
+	conversation, err := ai.store.Conversation(id)
+	if err != nil {
+		ai.notice = err.Error()
+		return
+	}
 	stored, err := ai.store.Messages(id)
 	if err != nil {
 		ai.notice = err.Error()
 		return
 	}
 	ai.replaceItems(nil)
-	ai.history, ai.conv, ai.session = nil, id, ""
+	ai.history, ai.conv, ai.convTitle, ai.session = nil, id, conversation.Title, ""
 	ai.noteMentions, ai.requestNoteReferences = nil, nil
 	state.aiClearAttachments()
 	// Persisted terminal IDs are not identities across application restarts.
