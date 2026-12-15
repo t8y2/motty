@@ -12,6 +12,8 @@ import (
 type ForwardManageBackend interface {
 	ListForwards(context.Context, tools.ForwardListArgs) (string, error)
 	UpdateForward(context.Context, tools.ForwardUpdateArgs) (string, error)
+	CreateForward(context.Context, tools.ForwardCreateArgs) (string, error)
+	RemoveForward(context.Context, tools.ForwardRemoveArgs) (string, error)
 }
 
 // runForwardManageTool serves the saved port forward tools. Reading and changing
@@ -28,18 +30,33 @@ func (g Gate) runForwardManageTool(ctx context.Context, name string, raw json.Ra
 	}
 	var value string
 	var err error
-	if name == tools.NameForwardList {
+	switch name {
+	case tools.NameForwardList:
 		a, e := tools.DecodeForwardList(raw)
 		if e != nil {
 			return forwardFailure("validation_error", e)
 		}
 		value, err = b.ListForwards(ctx, a)
-	} else {
+	case tools.NameForwardUpdate:
 		a, e := tools.DecodeForwardUpdate(raw)
 		if e != nil {
 			return forwardFailure("validation_error", e)
 		}
 		value, err = b.UpdateForward(ctx, a)
+	case tools.NameForwardCreate:
+		a, e := tools.DecodeForwardCreate(raw)
+		if e != nil {
+			return forwardFailure("validation_error", e)
+		}
+		value, err = b.CreateForward(ctx, a)
+	case tools.NameForwardRemove:
+		a, e := tools.DecodeForwardRemove(raw)
+		if e != nil {
+			return forwardFailure("validation_error", e)
+		}
+		value, err = b.RemoveForward(ctx, a)
+	default:
+		return Result{Text: "unknown port forward tool " + name, IsError: true}
 	}
 	var status struct {
 		Status string `json:"status"`

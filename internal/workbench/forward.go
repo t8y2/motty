@@ -803,36 +803,57 @@ func (state *State) toggleForwardByID(id uint32) {
 	if !ok {
 		return
 	}
-	if forward.runner != nil || forward.pending || forward.starting {
-		tunnelID := forward.sessionID
-		forward.stop()
-		forward.lastError = ""
-		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
-		state.releaseForwardTunnel(tunnelID)
-		state.syncLinkWatch()
+	if forwardRunnerActive(forward) {
+		state.stopForwardRecord(forward)
 		state.status = state.messages.ForwardStoppedStatus + forward.Label
 		return
 	}
+	if state.beginForwardStart(forward) {
+		state.save()
+	}
+}
+
+// forwardRunnerActive reports whether a forward currently runs, waits for a
+// connection or asks the server for its listener.
+func forwardRunnerActive(forward *forwardRecord) bool {
+	return forward.runner != nil || forward.pending || forward.starting
+}
+
+// stopForwardRecord stops whatever a forward is doing and clears its error,
+// leaving the saved record in place.
+func (state *State) stopForwardRecord(forward *forwardRecord) {
+	tunnelID := forward.sessionID
+	forward.stop()
+	forward.lastError = ""
+	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+	state.releaseForwardTunnel(tunnelID)
+	state.syncLinkWatch()
+}
+
+// beginForwardStart starts a stopped forward over a tab or forward tunnel to
+// its host, or dials one in the background when no connection is open. It
+// reports whether the forward became pending, which is when the caller saves.
+func (state *State) beginForwardStart(forward *forwardRecord) bool {
 	forward.reviveSessionID = 0
 	host, ok := state.forwardHost(*forward)
 	if !ok {
 		forward.lastError = state.messages.ForwardHostUnavailable
 		forward.refresh(state.messages, false)
 		state.status = state.messages.ForwardHostUnavailable
-		return
+		return false
 	}
 	// A running forward already holds the port: say so before dialing anything.
 	if message := state.forwardPortConflict(*forward); message != "" {
 		state.failForward(forward, message)
-		return
+		return false
 	}
 	if session := state.connectedSessionForHost(host); session != nil {
 		state.startForward(forward, session)
-		return
+		return false
 	}
 	if tunnel := state.connectedForwardTunnel(host); tunnel != nil {
 		state.startForward(forward, &tunnel.session)
-		return
+		return false
 	}
 	// No tab carries a connection to this host: dial one for the forwards alone,
 	// so a tunnel never costs a terminal window.
@@ -850,7 +871,7 @@ func (state *State) toggleForwardByID(id uint32) {
 		state.dialForwardTunnel(tunnel)
 		state.syncLinkWatch()
 	}
-	state.save()
+	return true
 }
 
 // forwardPortConflict reports the message of a running forward that already

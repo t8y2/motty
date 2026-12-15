@@ -184,3 +184,108 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 	}
 	return forwardEditFailure("not_found", "no saved port forward has that forward_id")
 }
+
+// Create adds one saved forward for an authorized SSH host and commits it.
+func (h *headlessForwards) Create(a tools.ForwardCreateArgs, host Host) (string, error) {
+	store, err := h.writable()
+	if err != nil {
+		return "", err
+	}
+	entries, local, err := store.Load()
+	if err != nil {
+		return "", err
+	}
+	previous, base, err := joinState(entries, local[localKey])
+	if err != nil {
+		return "", err
+	}
+	saved := previous
+	saved.Forwards = slices.Clone(previous.Forwards)
+	saved.ForwardBindAddresses = maps.Clone(previous.ForwardBindAddresses)
+	numbers := savedForwardNumbers(saved.Forwards)
+	existing := make([]forwardRecord, 0, len(saved.Forwards))
+	nextID := uint32(1)
+	for index, entry := range saved.Forwards {
+		if entry.ID >= nextID {
+			nextID = entry.ID + 1
+		}
+		if numbers[index] >= nextID {
+			nextID = numbers[index] + 1
+		}
+		if forward, ok := forwardRecordFromSaved(entry, numbers[index]); ok {
+			existing = append(existing, forward)
+		}
+	}
+	forward := forwardRecordFromCreate(a, host, nextID)
+	if err := validateNewForward(existing, forward); err != nil {
+		return hostFailureJSON("validation_error", "%s", err), nil
+	}
+	entry := savedForwardOf(forward)
+	saved.Forwards = append(saved.Forwards, entry)
+	if address := bindAddressForSave(a.BindAddress); address != "" {
+		if saved.ForwardBindAddresses == nil {
+			saved.ForwardBindAddresses = make(map[string]string)
+		}
+		saved.ForwardBindAddresses[savedForwardBindKey(entry)] = address
+	}
+	changes := changedSavedFields(previous, saved)
+	if _, _, err := writeChangedFields(store, base, nil, changes); err != nil {
+		if errors.Is(err, configstore.ErrConflict) {
+			return hostFailureJSON("conflict", "the saved forwards changed while this create was prepared; list forwards again and retry"), nil
+		}
+		return "", err
+	}
+	return encodeSavedForwardOutcome(forwardViewOf(forward, false)), nil
+}
+
+// Remove deletes one saved forward and its device-local listener address.
+func (h *headlessForwards) Remove(a tools.ForwardRemoveArgs) (string, error) {
+	store, err := h.writable()
+	if err != nil {
+		return "", err
+	}
+	entries, local, err := store.Load()
+	if err != nil {
+		return "", err
+	}
+	previous, base, err := joinState(entries, local[localKey])
+	if err != nil {
+		return "", err
+	}
+	saved := previous
+	saved.Forwards = slices.Clone(previous.Forwards)
+	saved.ForwardBindAddresses = maps.Clone(previous.ForwardBindAddresses)
+	numbers := savedForwardNumbers(saved.Forwards)
+	for index, entry := range saved.Forwards {
+		forward, ok := forwardRecordFromSaved(entry, numbers[index])
+		if !ok || forward.ID != a.ForwardID {
+			continue
+		}
+		forward.BindAddress = forwardBindAddressFrom(forward, saved.ForwardBindAddresses)
+		view := forwardViewOf(forward, false)
+		saved.Forwards = slices.Delete(saved.Forwards, index, index+1)
+		if saved.ForwardBindAddresses != nil {
+			delete(saved.ForwardBindAddresses, savedForwardBindKey(entry))
+			if len(saved.ForwardBindAddresses) == 0 {
+				saved.ForwardBindAddresses = nil
+			}
+		}
+		changes := changedSavedFields(previous, saved)
+		if _, _, err := writeChangedFields(store, base, nil, changes); err != nil {
+			if errors.Is(err, configstore.ErrConflict) {
+				return hostFailureJSON("conflict", "the saved forwards changed while this removal was prepared; list forwards again and retry"), nil
+			}
+			return "", err
+		}
+		return encodeSavedForwardOutcome(view), nil
+	}
+	return hostFailureJSON("not_found", "no saved port forward has that forward_id"), nil
+}
+
+func encodeSavedForwardOutcome(view forwardView) string {
+	raw, _ := json.Marshal(struct {
+		Status  string      `json:"status"`
+		Forward forwardView `json:"forward"`
+	}{Status: "saved", Forward: view})
+	return string(raw)
+}

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"motty/internal/ai/store"
 	"motty/internal/portforward"
+	"motty/internal/sshconn"
 )
 
 func setDesktopMCPMode(t *testing.T, path, mode string) {
@@ -167,5 +169,151 @@ func TestDesktopMCPForwardListAndUpdate(t *testing.T) {
 	}
 	if len(parseList(call("forward_list", `{}`)).Forwards) != 2 {
 		t.Fatal("full access listed a forward on a host not open to agents")
+	}
+}
+
+func TestDesktopMCPForwardCreateStartStopRemove(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := connect(t, state, world)
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ConnectionGeneration = 1
+		status.HostKey.Fingerprint = "SHA256:test"
+	})
+	state.Wake()
+	host := state.hosts[0]
+	if host.CatalogID == "" {
+		t.Fatal("sample host has no catalog id")
+	}
+	state.agentHosts = map[string]bool{host.CatalogID: true}
+	state.save()
+	options.Invalidate = func() {}
+
+	setDesktopMCPMode(t, options.AIStorePath, "observe")
+	if err := state.saveWithResultMode(true); err != nil {
+		t.Fatal(err)
+	}
+	hub := NewAIHub(options.AIStorePath)
+	t.Cleanup(hub.Close)
+	hub.Add(state, nil)
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	call := func(name, args string, answer ...bool) mcpHTTPTestResult {
+		t.Helper()
+		return mcpHTTPToolCall(t, state, hub.Address(), state.ai.mcpToken, name, args, answer...)
+	}
+	createArgs := func(label string, localPort uint16) string {
+		return `{"host_id":"` + host.CatalogID + `","label":"` + label + `","local_port":` + strconv.Itoa(int(localPort)) + `,"destination_host":"10.0.0.5","destination_port":5432}`
+	}
+	localPort := freePort(t)
+	// Observe may list and nothing else.
+	if result := call("forward_create", createArgs("Database", localPort)); !result.IsError || !strings.Contains(result.Content[0].Text, "read-only") {
+		t.Fatalf("Observe create result = %+v", result)
+	}
+	if result := call("forward_remove", `{"forward_id":1}`); !result.IsError || !strings.Contains(result.Content[0].Text, "read-only") {
+		t.Fatalf("Observe remove result = %+v", result)
+	}
+	if result := call("forward_start", `{"forward_id":1}`); !result.IsError || !strings.Contains(result.Content[0].Text, "read-only") {
+		t.Fatalf("Observe start result = %+v", result)
+	}
+	listed := call("forward_list", `{}`)
+	if listed.IsError {
+		t.Fatalf("forward_list returned %s", listed.Content[0].Text)
+	}
+	var listReply forwardListReply
+	if err := json.Unmarshal([]byte(listed.Content[0].Text), &listReply); err != nil {
+		t.Fatalf("forward_list reply %q: %v", listed.Content[0].Text, err)
+	}
+	if len(listReply.Forwards) != 0 {
+		t.Fatal("Observe fixture started with forwards")
+	}
+
+	setDesktopMCPMode(t, options.AIStorePath, "ask")
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	if result := call("forward_create", createArgs("Database", localPort), false); !result.IsError || !strings.Contains(strings.ToLower(result.Content[0].Text), "declined") {
+		t.Fatalf("Ask create decline result = %+v", result)
+	}
+	if len(state.forwards) != 0 {
+		t.Fatal("a declined create added a forward")
+	}
+	if result := call("forward_create", `{"host_id":"no-such-host","label":"Database","local_port":15500,"destination_host":"10.0.0.5","destination_port":5432}`, true); !result.IsError {
+		t.Fatalf("unknown host create result = %+v", result)
+	}
+	if result := call("forward_create", createArgs("Database", localPort), true); result.IsError {
+		t.Fatalf("approved create returned %s", result.Content[0].Text)
+	} else {
+		var created forwardUpdateReply
+		if err := json.Unmarshal([]byte(result.Content[0].Text), &created); err != nil {
+			t.Fatalf("create reply %q: %v", result.Content[0].Text, err)
+		}
+		if created.Status != "saved" || created.Forward.ID != 1 || created.Forward.Label != "Database" || created.Forward.Status != "stopped" || created.Forward.BindAddress != "127.0.0.1" {
+			t.Fatalf("created forward = %+v", created)
+		}
+	}
+	if result := call("forward_create", createArgs("database", freePort(t)), true); !result.IsError || !strings.Contains(result.Content[0].Text, "label") {
+		t.Fatalf("duplicate label create result = %+v", result)
+	}
+	if _, entries := loadSavedForwards(t, options.StatePath); forwardCount(entries) != 1 {
+		t.Fatalf("saved forward records after create = %d, want 1", forwardCount(entries))
+	}
+
+	// Start through the connected authorized session, then stop it.
+	if result := call("forward_start", `{"forward_id":1}`, false); !result.IsError || !strings.Contains(strings.ToLower(result.Content[0].Text), "declined") {
+		t.Fatalf("Ask start decline result = %+v", result)
+	}
+	if state.forwards[0].runner != nil {
+		t.Fatal("a declined start started the forward")
+	}
+	result := call("forward_start", `{"forward_id":1}`, true)
+	if result.IsError {
+		t.Fatalf("approved start returned %s", result.Content[0].Text)
+	}
+	var started forwardUpdateReply
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &started); err != nil {
+		t.Fatalf("start reply %q: %v", result.Content[0].Text, err)
+	}
+	if started.Status != "ok" || started.Forward.Status != "running" || state.forwards[0].runner == nil {
+		t.Fatalf("started forward = %+v, runner=%v", started, state.forwards[0].runner != nil)
+	}
+	result = call("forward_stop", `{"forward_id":1}`, true)
+	if result.IsError {
+		t.Fatalf("approved stop returned %s", result.Content[0].Text)
+	}
+	var stopped forwardUpdateReply
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &stopped); err != nil {
+		t.Fatalf("stop reply %q: %v", result.Content[0].Text, err)
+	}
+	if stopped.Status != "ok" || stopped.Forward.Status != "stopped" || state.forwards[0].runner != nil {
+		t.Fatalf("stopped forward = %+v, runner=%v", stopped, state.forwards[0].runner != nil)
+	}
+	if _, entries := loadSavedForwards(t, options.StatePath); forwardCount(entries) != 1 {
+		t.Fatalf("stopping changed the saved records: %d", forwardCount(entries))
+	}
+
+	setDesktopMCPMode(t, options.AIStorePath, "allow-all")
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	if result := call("forward_remove", `{"forward_id":99}`); !result.IsError || !strings.Contains(result.Content[0].Text, "forward_id") {
+		t.Fatalf("unknown remove result = %+v", result)
+	}
+	if result := call("forward_remove", `{"forward_id":1}`); result.IsError {
+		t.Fatalf("full-access remove returned %s", result.Content[0].Text)
+	}
+	if len(state.forwards) != 0 {
+		t.Fatal("removed forward is still in memory")
+	}
+	if _, entries := loadSavedForwards(t, options.StatePath); forwardCount(entries) != 0 {
+		t.Fatalf("saved forward records after remove = %d, want 0", forwardCount(entries))
 	}
 }

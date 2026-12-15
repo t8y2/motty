@@ -396,15 +396,35 @@ normal SSH authentication still applies. The saved profile updates immediately;
 terminals already connected keep their SSH connection. Use the `session_id` returned
 by `terminal_open` once `list_sessions` shows it is ready.
 
-Port forwards are available through `forward_list` and `forward_update` on both
-servers. `forward_list` returns each saved forward's id, mode, SSH host, listener
-and destination; desktop HTTP lists only forwards whose SSH host is open to
-agents and includes runtime status, while `mcp-serve` lists every saved forward.
-`forward_update` changes the destination host and/or port of a saved local or
-remote forward. On desktop HTTP it follows the same access level as the host
-tools and stops a running forward as editing it in Motty does; `mcp-serve`
-offers both tools only with full access and saves the change for a running Motty
-to apply on reload.
+Port forwards are available through `forward_list`, `forward_update`,
+`forward_create` and `forward_remove` on both servers. `forward_list` returns each
+saved forward's id, mode, SSH host, listener and destination; desktop HTTP lists
+only forwards whose SSH host is open to agents and includes runtime status,
+while `mcp-serve` lists every saved forward. `forward_update` changes the
+destination host and/or port of a saved local or remote forward;
+`forward_create` adds a local, remote, SOCKS5 or HTTP CONNECT forward for an
+authorized `host_id`; `forward_remove` deletes one by id. On desktop HTTP these
+writes follow the access level, apply immediately, and stop a running forward
+when its destination changes, as editing it in Motty does. `mcp-serve` offers
+them only with full access and saves changes for a running Motty to apply on
+reload.
+
+Desktop HTTP MCP additionally starts and stops saved forwards with
+`forward_start` and `forward_stop`; `forward_start` uses a connected session or
+forward tunnel to the host, or connects one in the background, so the returned
+status may be `waiting` or `starting` until `forward_list` shows `running`.
+`forward_start` and `forward_stop` follow the same access level as the other
+desktop writes.
+
+For an authorized desktop SSH session, the desktop HTTP server controls the
+local proxy tunnel with `local_proxy_status`, `local_proxy_start`,
+`local_proxy_stop` and `local_proxy_test`. `local_proxy_status` and
+`local_proxy_test` are read-only; start and stop follow the HTTP access level and
+require a connected session. `local_proxy_start` exposes the local HTTP proxy on
+127.0.0.1 to the server's loopback and returns the remote port,
+`server_proxy_url`, a shell setup command and the matching restore command;
+`local_proxy_test` tests the connected tunnel. Pass `session` from
+`list_sessions` or omit it for the active session.
 
 ### Backup and sync
 

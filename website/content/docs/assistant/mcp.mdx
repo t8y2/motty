@@ -70,6 +70,9 @@ authorized saved hosts.
 | `sftp_write`, `sftp_remove` | Change remote files. |
 | `sftp_upload`, `sftp_download`, `transfer_status` | Transfer one binary file without occupying the terminal. Desktop HTTP transfer root and Ask or Allow all required. |
 | `rzsz_upload`, `rzsz_download` | Upload or download one file through the visible terminal with `rz` / `sz` (ZMODEM). Desktop HTTP MCP only. |
+| `forward_list`, `forward_update`, `forward_create`, `forward_remove` | List, change the destination of, add or remove saved port forwards. Desktop HTTP MCP applies them immediately under the access level; the independent service offers them only with Allow all and saves for Motty to apply on reload. |
+| `forward_start`, `forward_stop` | Start or stop a saved port forward and return its runtime status. Desktop HTTP MCP only. |
+| `local_proxy_status`, `local_proxy_start`, `local_proxy_stop`, `local_proxy_test` | Inspect, start, stop or test the local proxy tunnel of an authorized connected desktop SSH session; start returns the remote port, setup command and restore command. Desktop HTTP MCP only. |
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
 
@@ -244,7 +247,7 @@ omit `session`. Without `--host`, the client sees all SSH hosts open to agents.
 
 | | |
 | --- | --- |
-| Tools | Depending on the access level: `list_sessions` (authorized saved hosts), `host_resources`, `host_activity`, `terminal_exec`, `terminal_exec_many`, `sftp_list`, `sftp_read`, `note_query`. Allow all also offers `sftp_write`, `sftp_remove` and `note_edit`. There is no terminal screen to read. |
+| Tools | Depending on the access level: `list_sessions` (authorized saved hosts), `host_resources`, `host_activity`, `terminal_exec`, `terminal_exec_many`, `sftp_list`, `sftp_read`, `note_query`. Allow all also offers `sftp_write`, `sftp_remove`, `note_edit` and the port forward tools `forward_list`, `forward_update`, `forward_create` and `forward_remove`. There is no terminal screen to read. |
 | Commands | Run through an SSH exec channel: no terminal, and nothing carries over from one call to the next. |
 | Read only | The default. **Commands** lets agents run commands rated low risk. Anything that would need your approval is refused, because nobody is there to ask. |
 | Allow all | Saved and selected only after risk confirmation. Runs commands of any risk level and writes or deletes files on authorized hosts without approval. Configured separately from HTTP. |
