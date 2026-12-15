@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"path/filepath"
@@ -183,6 +184,7 @@ type transferCenter struct {
 
 	host                        *transferHost
 	hosts                       []*transferHost
+	copyNames                   transferCopyNames
 	hostChoices                 []*transferHost // nil (all hosts) followed by hosts
 	hostLabel, scopeLabel       string
 	cancelLabel, clearLabel     string
@@ -608,26 +610,86 @@ func (state *State) uploadSkipStatus(files int, skipped sftpclient.UploadSkips) 
 	return fmt.Sprintf(m.UploadMixedFmt, files-skipped.Files, skipped.Files)
 }
 
+// A copy can use short names until two different endpoints share one.
+// An empty value marks a name that needs its address in the list.
+type transferCopyNames map[string]string
+
+func (names transferCopyNames) add(name, address string) {
+	if name == "" || address == "" {
+		return
+	}
+	if previous, ok := names[name]; ok && previous != address {
+		names[name] = ""
+	} else {
+		names[name] = address
+	}
+}
+
+func (names transferCopyNames) label(name, address string) string {
+	if endpoint, ok := names[name]; ok && endpoint == "" {
+		return transferDetailHost(name, address)
+	}
+	return cmp.Or(name, address)
+}
+
+// An unnamed host or quick connection takes its title from the endpoint.
+// Compare with the archived session address (login@host:port), since the
+// original session and even its catalog entry can be gone by now.
+func transferAddressTitle(title, address string) bool {
+	endpoint := address[strings.LastIndexByte(address, '@')+1:]
+	host := endpoint
+	if colon := strings.LastIndexByte(endpoint, ':'); colon >= 0 {
+		host = endpoint[:colon]
+	}
+	matches := func(name string) bool {
+		return name == host || name == endpoint || name == address
+	}
+	if matches(title) {
+		return true
+	}
+	// autoSessionTitle numbers duplicate tabs from "-2" onwards.
+	if i := strings.LastIndexByte(title, '-'); i > 0 {
+		n, err := strconv.Atoi(title[i+1:])
+		return err == nil && n >= 2 && matches(title[:i])
+	}
+	return false
+}
+
+func (state *State) transferRowEndpoint(name, address string) (string, string) {
+	if state.hostPrivacy.addressHidden() && address != "" && transferAddressTitle(name, address) {
+		return state.messages.Tools.HostPrivacyHiddenHost, ""
+	}
+	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
+		return name, ""
+	}
+	return name, address
+}
+
 func (state *State) transferRowHost(entry *transferEntry) string {
 	if state.hostPrivacy.nameHidden() {
 		return state.messages.Tools.HostPrivacyHiddenHost
 	}
-	// Archived addresses include the login and endpoint in a single string.
-	address, sourceAddress := entry.address, entry.sourceAddress
-	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
-		address, sourceAddress = "", ""
-	}
+	server, address := state.transferRowEndpoint(entry.server, entry.address)
 	if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
-		from := cmp.Or(entry.sourceServer, sourceAddress)
-		to := cmp.Or(entry.server, address)
+		source, sourceAddress := state.transferRowEndpoint(entry.sourceServer, entry.sourceAddress)
+		if source == server && sourceAddress != "" && address != "" {
+			return sourceAddress + " → " + address
+		}
+		from := state.transfers.copyNames.label(source, sourceAddress)
+		to := state.transfers.copyNames.label(server, address)
 		if from != "" && to != "" {
-			if from == to && sourceAddress != "" && address != "" {
-				from, to = sourceAddress, address
-			}
 			return from + " → " + to
 		}
 	}
-	return transferDetailHost(entry.server, address)
+	return transferDetailHost(server, address)
+}
+
+func (state *State) describeTransferName(entry *transferEntry) {
+	entry.rowHost = state.transferRowHost(entry)
+	entry.rowName = entry.title
+	if entry.rowHost != "" {
+		entry.rowName += ", " + entry.rowHost
+	}
 }
 
 func (state *State) describeTransfer(entry *transferEntry) {
@@ -643,11 +705,7 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})
 	entry.typeIcon = state.attachTypeIcon(entry.title, mode.IsDir())
 	entry.searchTitle = strings.ToLower(entry.title)
-	entry.rowHost = state.transferRowHost(entry)
-	entry.rowName = entry.title
-	if entry.rowHost != "" {
-		entry.rowName += ", " + entry.rowHost
-	}
+	state.describeTransferName(entry)
 	entry.status = state.transferStateLabel(snapshot.State)
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing
@@ -728,11 +786,19 @@ func (state *State) describeTransferSummary() {
 	center.active, center.ended, center.failed, center.completed, center.canceled, center.interrupted = 0, 0, 0, 0, 0, 0
 	center.pending = 0
 	var rate, done, total, runningDone, runningTotal int64
+	var copyNames transferCopyNames
 	running := 0
 	knownSize := true
 	for _, entry := range center.entries {
 		if entry.removed {
 			continue
+		}
+		if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+			if copyNames == nil {
+				copyNames = make(transferCopyNames)
+			}
+			copyNames.add(entry.sourceServer, entry.sourceAddress)
+			copyNames.add(entry.server, entry.address)
 		}
 		if entry.snapshot.State == sftpclient.TransferInterrupted {
 			center.interrupted++
@@ -760,6 +826,16 @@ func (state *State) describeTransferSummary() {
 			}
 			if entry.snapshot.State == sftpclient.TransferCanceled {
 				center.canceled++
+			}
+		}
+	}
+	// Adding or removing a copy can also change how earlier rows are named.
+	if !maps.Equal(copyNames, center.copyNames) {
+		center.copyNames = copyNames
+		for i := range center.entries {
+			entry := &center.entries[i]
+			if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+				state.describeTransferName(entry)
 			}
 		}
 	}

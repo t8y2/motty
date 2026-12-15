@@ -69,6 +69,12 @@ func TestTransferCenterRecentAcrossHosts(t *testing.T) {
 	if c.rows[1].entry != 100 || c.rows[2].entry != 101 {
 		t.Fatal("waiting downloads should keep their queue order across hosts")
 	}
+	// Reverse just the queue order so falling back to task IDs cannot pass.
+	a.QueueOrder, b.QueueOrder = 1, 2
+	state.describeTransferSummary()
+	if c.rows[1].entry != 101 || c.rows[2].entry != 100 {
+		t.Fatal("queue order should take precedence over task IDs")
+	}
 }
 
 func TestTransferCenterRowHost(t *testing.T) {
@@ -111,24 +117,80 @@ func TestTransferCenterRowHost(t *testing.T) {
 
 func TestTransferCenterRowHostPrivacy(t *testing.T) {
 	state := newTestState(t, Options{})
-	state.transfers.entries = []transferEntry{{
-		id: 1, server: "staging", address: "ops@192.0.2.1:22",
-		snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Source: "/report.csv"},
-	}}
-	state.hostPrivacy.enabled, state.hostPrivacy.maskAddress = true, true
-	for _, hideName := range []bool{false, true} {
-		state.hostPrivacy.maskName = hideName
+	hidden := state.messages.Tools.HostPrivacyHiddenHost
+	host := Host{Address: "192.0.2.1", User: "ops", Port: 22}
+	quick := Host{Address: "db.example.org", User: "ops", Port: 2222}
+	quick.finish()
+	for _, tc := range []struct {
+		name, server                    string
+		host                            Host
+		maskName, maskAddress, maskUser bool
+		want                            string
+	}{
+		{"address", "staging", host, false, true, false, "staging"},
+		{"user", "staging", host, false, false, true, "staging"},
+		{"name", "staging", host, true, false, false, hidden},
+		{"unnamed", autoHostLabel(host), host, false, true, false, hidden},
+		{"quick connect", quick.target, quick, false, true, false, hidden},
+		{"numbered tab", quick.target + "-2", quick, false, true, false, hidden},
+	} {
+		state.transfers.entries = []transferEntry{{
+			id: 1, server: tc.server, address: state.sessionAddress(tc.host),
+			snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Source: "/report.csv"},
+		}}
+		state.hostPrivacy = hostPrivacyState{enabled: true, maskName: tc.maskName, maskAddress: tc.maskAddress, maskUser: tc.maskUser}
 		state.clickTransferCenter(hitTransfersExpand)
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
-		want := "staging"
-		if hideName {
-			want = state.messages.Tools.HostPrivacyHiddenHost
-		}
 		button, ok := hitByID(&canvas, hitTransfersDetails.At(1))
-		if !ok || !containsCanvasText(&canvas, want) || button.Label != "report.csv, "+want || state.transferRowName(1) != button.Label {
-			t.Errorf("expected only %q as the host, got %q", want, button.Label)
+		if !ok || !containsCanvasText(&canvas, tc.want) || button.Label != "report.csv, "+tc.want || state.transferRowName(1) != button.Label {
+			t.Errorf("%s: expected only %q as the host, got %q", tc.name, tc.want, button.Label)
 		}
+	}
+}
+
+func TestTransferCenterCopyHosts(t *testing.T) {
+	state := newTestState(t, Options{})
+	c := &state.transfers
+	addCopy := func(op sftpclient.Operation, address string) {
+		state.adoptTransfers([]transferEntry{{
+			server: "web", address: address,
+			sourceServer: "build", sourceAddress: "ops@src:22",
+			snapshot: sftpclient.TransferSnapshot{Operation: op, State: sftpclient.TransferCompleted, Source: "/report.csv"},
+		}})
+	}
+	addCopy(sftpclient.OperationRemoteCopy, "ops@a:22")
+	state.clickTransferCenter(hitTransfersExpand)
+	if got := c.entries[0].rowHost; got != "build → web" {
+		t.Fatalf("unambiguous copy: %q", got)
+	}
+
+	// The second copy must disambiguate the first, already archived row too.
+	addCopy(sftpclient.OperationDirectCopy, "ops@b:22")
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+	for i, endpoint := range []string{"a:22", "b:22"} {
+		button, ok := hitByID(&canvas, hitTransfersDetails.At(i+1))
+		label := c.entries[i].rowHost
+		if !ok || !strings.HasPrefix(label, "build → web") || !strings.Contains(label, endpoint) || !containsCanvasText(&canvas, label) || button.Label != "report.csv, "+label {
+			t.Errorf("copy to %s has indistinct host label %q", endpoint, button.Label)
+		}
+	}
+	c.entries[1].removed = true
+	state.describeTransferSummary()
+	if got := c.entries[0].rowHost; got != "build → web" {
+		t.Errorf("removed copy still affects the label: %q", got)
+	}
+
+	// A closed source can also have a name derived from its address.
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskAddress: true}
+	c.entries[1].removed = false
+	c.entries[0].sourceServer = "src"
+	c.entries[1].server = "b"
+	state.rebuildTransferCenter()
+	hidden := state.messages.Tools.HostPrivacyHiddenHost
+	if c.entries[0].rowHost != hidden+" → web" || c.entries[1].rowHost != "build → "+hidden {
+		t.Errorf("masked copies: %q, %q", c.entries[0].rowName, c.entries[1].rowName)
 	}
 }
 
