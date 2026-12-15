@@ -24,7 +24,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action",
+			"language", "d3d11_low_memory_uploads", "tray_icon_off", "close_action",
 			"keep_windows_on_exit", "relaunch_action", "close_window_confirm",
 		},
 	}

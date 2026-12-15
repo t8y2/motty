@@ -4285,11 +4285,7 @@ var traditionalSettingsSections = SettingsSectionMessages{
 	ModifiedEmpty:          "所有設定均處於初始預設狀態。",
 	ModifiedJump:           "定位",
 	CatLayout:              "版面與分頁",
-	NavBasics:              "基礎與介面",
-	NavWorkbench:           "核心工作台",
-	NavIntelligence:        "智慧與擴充",
-	NavSystem:              "安全與系統",
-	LayoutModeGroup:        "工作台模式",
+	LayoutModeGroup:        "工作區模式",
 	LayoutTabsGroup:        "工作階段分頁版面",
 	LayoutNavToolbarsGroup: "導覽列與工具列",
 }

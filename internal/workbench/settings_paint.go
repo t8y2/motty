@@ -371,26 +371,27 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 						state.save()
 					}
 				})
-			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
-			if state.options.StartAtLogin != nil {
-				state.paintLoginSetting(page)
-			}
-			if state.options.D3D11Renderer {
-				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
-			}
+			// Window lifecycle first, in the order its choices depend on one
+			// another: the tray icon decides whether closing can stay in the tray.
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}
-			state.paintJMSHandlerSetting(page)
 			if state.closeActionVisible() {
 				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
 			}
+			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
+			}
+			if state.options.StartAtLogin != nil {
+				state.paintLoginSetting(page)
+			}
+			if state.options.D3D11Renderer {
+				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
 			}
 		})
 	})
@@ -706,6 +707,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintSSHAgentRow(page)
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
+			state.paintJMSHandlerSetting(page)
 			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
 				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)

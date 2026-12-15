@@ -1265,7 +1265,7 @@ type State struct {
 	jmsHandlerThisApp bool
 	jmsHandlerTarget  string
 	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
-	// turning the General setting off can put it back. It is this computer's own.
+	// turning the switch off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
 	sync               syncState
 	// syncScope is what this computer lets cloud sync exchange. It belongs to

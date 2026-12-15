@@ -49,7 +49,7 @@ func TestEverySavedStatePreferenceIsCoveredByModifiedOverview(t *testing.T) {
 			continue
 		}
 		for _, field := range defaults.fields {
-			if _, ok := tracked[field]; !ok && !decomposed[field] && field != "jms_handler_previous" {
+			if _, ok := tracked[field]; !ok && !decomposed[field] {
 				t.Errorf("category %d Restore Defaults field %q is missing from computeModifiedSettings", cat, field)
 			}
 		}

@@ -3,11 +3,11 @@ package workbench
 import "fmt"
 
 // hitSettingsJMSHandlerToggle is the "take over jms:// links" switch on the
-// General settings page.
+// Connection settings page.
 var hitSettingsJMSHandlerToggle = tree.ID(settingsHits, "jms-handler")
 
 // refreshJMSHandler reads which application the system routes jms:// to, so the
-// General setting shows the current handler and its switch matches it. It reads
+// Connection setting shows the current handler and its switch matches it. It reads
 // the system's own registration and changes nothing.
 func (state *State) refreshJMSHandler() {
 	state.jmsHandlerQueried = true
@@ -40,7 +40,7 @@ func (state *State) jmsHandlerDescription() string {
 	}
 }
 
-// jmsHandlerOffered reports whether General shows the jms:// switch, so the
+// jmsHandlerOffered reports whether Connection shows the jms:// switch, so the
 // settings search offers it only where the page draws it. A platform that cannot
 // say who handles the scheme gets no switch: it would mislead.
 func (state *State) jmsHandlerOffered() bool {
@@ -53,8 +53,7 @@ func (state *State) jmsHandlerOffered() bool {
 	return !state.jmsHandlerFailed
 }
 
-// paintJMSHandlerSetting is the jms:// handler row, among the General rows about
-// how the application takes part in the system.
+// paintJMSHandlerSetting is the jms:// handler row in Connection.
 func (state *State) paintJMSHandlerSetting(page *settingsPage) {
 	if !state.jmsHandlerOffered() {
 		return
