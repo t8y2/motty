@@ -952,6 +952,7 @@ var ChineseMessages = Messages{
 	MenuUnlockTab:                  "解锁标签页",
 	CloseLockedTabTitle:            "关闭已锁定的标签页？",
 	TabLockedHint:                  "已锁定，关闭前需要确认",
+	TabSessionIDFmt:                "会话 ID %d",
 	CloseLockedTabDescriptionFmt:   "「%s」已锁定。关闭后，此标签页中的会话将断开，终端也会关闭。",
 	CloseLockedTabsDescriptionFmt:  "包含 %d 个已锁定的标签页。关闭后，这些标签页中的会话将断开，终端也会关闭。",
 	CloseTabsTitleFmt:              "关闭 %d 个标签页？",

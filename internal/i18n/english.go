@@ -952,6 +952,7 @@ var EnglishMessages = Messages{
 	MenuUnlockTab:                  "Unlock Tab",
 	CloseLockedTabTitle:            "Close locked tab?",
 	TabLockedHint:                  "Locked; closing asks first",
+	TabSessionIDFmt:                "Session ID %d",
 	CloseLockedTabDescriptionFmt:   "“%s” is locked. Closing it disconnects its sessions and closes its terminals.",
 	CloseLockedTabsDescriptionFmt:  "Includes %d locked tabs. Their sessions will be disconnected and their terminals closed.",
 	CloseTabsTitleFmt:              "Close %d tabs?",
