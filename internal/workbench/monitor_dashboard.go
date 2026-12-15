@@ -270,7 +270,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	}
 	v.conn, v.shared = nil, false
 	if s.shareConnections == shareConnectionsOn {
-		if shared, _ := s.shareFrom(v, v.host); shared != nil {
+		if shared, _ := s.shareFrom(v, v.host, 0); shared != nil {
 			v.conn, v.shared = shared, true
 		}
 	}

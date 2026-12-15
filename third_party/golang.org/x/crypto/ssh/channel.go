@@ -152,6 +152,13 @@ const (
 	channelOutbound
 )
 
+// An outbound open can be abandoned before the peer has assigned a channel ID.
+const (
+	openWaiting uint32 = iota
+	openDelivered
+	openAbandoned
+)
+
 // channel is an implementation of the Channel interface that works
 // with the mux class.
 type channel struct {
@@ -179,10 +186,14 @@ type channel struct {
 
 	// direction contains either channelOutbound, for channels created
 	// locally, or channelInbound, for channels created by the peer.
-	direction channelDirection
+	direction  channelDirection
+	contextual bool
 
 	// Pending internal channel messages.
-	msg chan interface{}
+	msg       chan interface{}
+	openReply atomic.Uint32
+	aborted   chan struct{}
+	abortOnce sync.Once
 
 	// Since requests have no ID, there can be only one request
 	// with WantReply=true outstanding.  This lock is held by a
@@ -233,6 +244,14 @@ func (ch *channel) writePacket(packet []byte) error {
 	if ch.sentClose {
 		ch.writeMu.Unlock()
 		return io.EOF
+	}
+	if packet[0] != msgChannelClose {
+		select {
+		case <-ch.aborted:
+			ch.writeMu.Unlock()
+			return io.EOF
+		default:
+		}
 	}
 	ch.sentClose = (packet[0] == msgChannelClose)
 	err := ch.mux.conn.writePacket(packet)
@@ -452,6 +471,14 @@ func (ch *channel) handlePacket(packet []byte) error {
 		}
 	}
 
+	select {
+	case <-ch.aborted:
+		if packet[0] != msgChannelClose {
+			return nil
+		}
+	default:
+	}
+
 	switch packet[0] {
 	case msgChannelData, msgChannelExtendedData:
 		return ch.handleData(packet)
@@ -490,7 +517,11 @@ func (ch *channel) handlePacket(packet []byte) error {
 		ch.remoteId = msg.MyID
 		ch.maxRemotePayload = msg.MaxPacketSize
 		ch.remoteWin.add(msg.MyWindow)
-		ch.msg <- msg
+		if ch.openReply.CompareAndSwap(openWaiting, openDelivered) {
+			ch.msg <- msg
+		} else {
+			ch.Abort()
+		}
 	case *windowAdjustMsg:
 		if !ch.remoteWin.add(msg.AdditionalBytes) {
 			return fmt.Errorf("ssh: invalid window update for %d bytes", msg.AdditionalBytes)
@@ -503,7 +534,10 @@ func (ch *channel) handlePacket(packet []byte) error {
 			ch:        ch,
 		}
 
-		ch.incomingRequests <- &req
+		select {
+		case ch.incomingRequests <- &req:
+		case <-ch.aborted:
+		}
 	case *channelRequestSuccessMsg, *channelRequestFailureMsg:
 		// Drop responses that arrive when no SendRequest is waiting, to
 		// prevent a malicious peer from filling ch.msg and stalling the
@@ -523,25 +557,26 @@ func (ch *channel) handlePacket(packet []byte) error {
 	return nil
 }
 
-func (m *mux) newChannel(chanType string, direction channelDirection, extraData []byte) *channel {
+func (m *mux) newChannel(chanType string, direction channelDirection, extraData []byte, contextual bool) (*channel, error) {
 	ch := &channel{
 		remoteWin:        window{Cond: newCond()},
 		myWindow:         channelWindowSize,
 		pending:          newBuffer(),
 		extPending:       newBuffer(),
 		direction:        direction,
+		contextual:       contextual,
 		incomingRequests: make(chan *Request, chanSize),
 		msg:              make(chan interface{}, chanSize),
+		aborted:          make(chan struct{}),
 		chanType:         chanType,
 		extraData:        extraData,
 		mux:              m,
 		packetPool:       make(map[uint32][]byte),
 	}
-	if !m.chanList.add(ch) {
-		// The mux has shut down and will not close the channel.
-		ch.close()
+	if err := m.chanList.add(ch); err != nil {
+		return nil, err
 	}
-	return ch
+	return ch, nil
 }
 
 var errUndecided = errors.New("ssh: must Accept or Reject channel")
@@ -635,6 +670,20 @@ func (ch *channel) Close() error {
 		PeersID: ch.remoteId})
 }
 
+// Aborted is closed when the local caller abandons the channel.
+func (ch *channel) Aborted() <-chan struct{} { return ch.aborted }
+
+// Abort stops local I/O without waiting for the peer to answer this channel.
+func (ch *channel) Abort() {
+	ch.abortOnce.Do(func() {
+		close(ch.aborted)
+		ch.pending.discard()
+		ch.extPending.discard()
+		ch.remoteWin.close()
+		go func() { _ = ch.Close() }()
+	})
+}
+
 // Extended returns an io.ReadWriter that sends and receives data on the given,
 // SSH extended stream. Such streams are used, for example, for stderr.
 func (ch *channel) Extended(code uint32) io.ReadWriter {
@@ -691,7 +740,13 @@ func (ch *channel) SendRequest(name string, wantReply bool, payload []byte) (boo
 	}
 
 	if wantReply {
-		m, ok := (<-ch.msg)
+		var m interface{}
+		var ok bool
+		select {
+		case m, ok = <-ch.msg:
+		case <-ch.aborted:
+			return false, io.EOF
+		}
 		if !ok {
 			return false, io.EOF
 		}

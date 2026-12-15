@@ -2198,6 +2198,8 @@ func (state *State) hostSubtitle(host Host) string {
 	switch {
 	case host.Protocol == protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case host.Protocol == protocolWeb:
+		return state.messages.Tools.ProtocolWeb
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

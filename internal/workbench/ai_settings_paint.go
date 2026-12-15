@@ -915,6 +915,10 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		state.paintAIMCPConfig(page, endpoint, ready)
 	})
 	state.paintAIAgents(page)
+	// Keep the optional transfer directory from pushing host access below the viewport.
+	page.group("", func() {
+		state.paintDesktopMCPTransferRoot(page)
+	})
 }
 
 func (page *settingsPage) mcpAccessWarning(message string) {

@@ -333,6 +333,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			if geometry.bottomGap > 0 {
 				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
+			if chrome.bottom > 0 {
+				state.declareContainerBar(session, chrome.bottom)
+			}
 		})
 	})
 	state.declareCompletionList(session, bounds, geometry)

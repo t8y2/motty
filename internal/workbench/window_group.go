@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -457,6 +458,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	for _, session := range payload.sessions {
 		old := session.ID
 		session.ID = state.nextSessionID
+		if session.tabShare != nil {
+			session.tabShare.id = session.ID
+		}
 		state.nextSessionID++
 		renamed[layoutcore.SessionID(old)] = layoutcore.SessionID(session.ID)
 		session.paneSlot = 0
@@ -492,6 +496,33 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			state.configureTerminal(moved)
 		}
 		added = append(added, session.ID)
+	}
+	// A multiplexer tab names the tab it was opened from by that window's
+	// number: it follows the move when that tab came along, and is forgotten
+	// otherwise, so it never names an unrelated tab here.
+	for _, id := range added {
+		moved, ok := state.sessionByIDPointer(id)
+		if !ok {
+			continue
+		}
+		// A check the window it left was making answers there, and finds no
+		// tab by the number it had: the tab here is not waiting for it.
+		wasChecking := moved.muxChecking
+		moved.muxChecking = false
+		if wasChecking && moved.muxName != "" && moved.conn != nil && moved.term != nil && moved.term.shell == nil && moved.term.opening == nil &&
+			!moved.term.ended && moved.conn.Status().Phase == sshconn.PhaseConnected {
+			// It was looking for its session before its shell opened: look
+			// again here, and open it.
+			moved.muxCheckOnOpen = true
+			state.openShell(moved)
+		}
+		if moved.muxSource != 0 {
+			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
+			moved.muxSource = 0
+			if came {
+				moved.muxSource = uint32(source)
+			}
+		}
 	}
 	index := len(state.workspaceTabs)
 	newPlace, hasNewPlace := -1, false

@@ -189,6 +189,8 @@ func (state *State) describe(session *Session) {
 	session.elapsed = "" // rebuilt by the next paint, in this language
 
 	switch {
+	case session.waitingFor != nil:
+		session.details[stageConnect] = m.ConnDetailWaitingForTab
 	case session.role == sshconn.EndpointProxyJump:
 		switch session.phase {
 		case sshconn.PhaseConnecting:
