@@ -121,6 +121,7 @@ type hostEditor struct {
 	forwardX11 bool
 	// agentForward is the host's "Forward ssh-agent" switch.
 	agentForward bool
+	shareTabs    bool
 	// interactiveOnly is the host's "Interactive session only" switch: it keeps
 	// the connection to the pty and shell a gateway permits.
 	interactiveOnly bool
@@ -546,6 +547,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
+	editor.shareTabs = host.ShareTabs
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
@@ -557,7 +559,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.localStart.Insert(host.SFTPLocalStart)
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -714,6 +716,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		host.ForwardX11 = editor.forwardX11
 		host.AgentForward = editor.agentForward
+		host.ShareTabs = editor.shareTabs && !editor.bootTerminal()
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
@@ -807,6 +810,7 @@ func (editor *hostEditor) reset() {
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
 	editor.autoMirror = false
+	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false

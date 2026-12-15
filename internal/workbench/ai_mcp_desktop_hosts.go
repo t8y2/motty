@@ -151,6 +151,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 			state.pendingDirectory != "" || state.pendingSplitFrom != 0 {
 			return nil, errors.New("a desktop terminal action is already pending")
 		}
+		current.ShareTabs = false
 		session := state.newHostSession(current)
 		if session == nil {
 			return nil, errors.New("could not create a terminal tab")

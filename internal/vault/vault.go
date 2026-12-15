@@ -339,25 +339,49 @@ func (vault *Vault) GetIfKeyLoaded(name string) (string, bool, error) {
 	return vault.get(name)
 }
 
-// get reads a record while the caller holds the vault lock.
+// Revision identifies the encrypted record currently stored under name. It
+// changes on replacement, even when a name is reused. Missing and deleted
+// records have the zero revision.
+func (vault *Vault) Revision(name string) ([32]byte, error) {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if len(vault.file.Records) == 0 {
+		return [32]byte{}, nil
+	}
+	if err := vault.prepare(false); err != nil {
+		return [32]byte{}, err
+	}
+	_, data, err := vault.lookup(name)
+	if data == nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
 func (vault *Vault) get(name string) (string, bool, error) {
+	value, data, err := vault.lookup(name)
+	return value, data != nil, err
+}
+
+// lookup reads a live record while the caller holds the vault lock.
+func (vault *Vault) lookup(name string) (string, []byte, error) {
 	if vault.key == nil {
-		return "", false, nil
+		return "", nil, nil
 	}
 	id := recordID(vault.key, name)
 	for _, entry := range vault.file.Records {
 		if hmac.Equal(entry.ID, id) {
 			plain, err := open(vault.key, entry)
 			if err != nil {
-				return "", false, err
+				return "", nil, err
 			}
 			if plain.Deleted {
-				return "", false, nil
+				return "", nil, nil
 			}
-			return plain.Value, true, nil
+			return plain.Value, entry.Data, nil
 		}
 	}
-	return "", false, nil
+	return "", nil, nil
 }
 
 // Set saves a secret under name, replacing one of the same name, and writes the
