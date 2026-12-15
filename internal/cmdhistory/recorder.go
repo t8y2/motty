@@ -289,7 +289,7 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 	return line, ok
 }
 
-// LineAllowingSuggestion is Line, except that a shell's own grey suggestion
+// LineAllowingSuggestion is Line, except that a shell's own inline suggestion
 // after the cursor does not hide the line. The completion list sits above or
 // below the line and does not collide with inline shell predictions.
 func (r *Recorder) LineAllowingSuggestion(screen Screen) (string, bool) {
@@ -305,7 +305,7 @@ func (r *Recorder) LinePrompt(screen Screen) (line, prompt string, ok bool) {
 	return r.lineAt(screen, false)
 }
 
-// LinePromptAllowingSuggestion is LinePrompt, except that a shell's own grey
+// LinePromptAllowingSuggestion is LinePrompt, except that a shell's own inline
 // suggestion after the cursor does not hide the line.
 func (r *Recorder) LinePromptAllowingSuggestion(screen Screen) (line, prompt string, ok bool) {
 	return r.lineAt(screen, true)
@@ -321,14 +321,15 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
 		first--
 	}
-	if first+r.promptRows != y || x < r.promptX || screen.Wrapped(y) {
+	if first+r.promptRows != y || x < r.promptX {
 		return "", "", false
 	}
-	if allowSuggestion {
-		if strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right {
-			return "", "", false
-		}
-	} else if strings.TrimSpace(screen.Span(y, x, -1, false)) != r.rightShown {
+	wrapped := screen.Wrapped(y)
+	if !allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, false)) != r.rightShown) {
+		return "", "", false
+	}
+	customSuggestion := allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right)
+	if customSuggestion && (!r.promptOwned || r.tainted || !screen.ShellSuggestion(y, x, r.right)) {
 		return "", "", false
 	}
 	prompt := screen.Span(y, 0, r.promptX, true)
@@ -352,6 +353,11 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 		return "", "", false
 	}
 	line = screen.Span(y, r.promptX, x, false)
+	// A custom suggestion color can also appear in syntax highlighting.
+	// Require the echoed keys to reach exactly to the cursor.
+	if customSuggestion && line != string(r.typed) {
+		return "", "", false
+	}
 	if strings.TrimSpace(line) == "" || line[0] == ' ' || line[0] == '\t' {
 		return "", "", false
 	}

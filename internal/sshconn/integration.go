@@ -789,6 +789,16 @@ else
     precmd() { __motty_command_finished; return 0; }
 fi
 precmd_functions+=(__motty_report)
+__motty_zsh_suggestion_color() {
+    [[ -n '__MOTTY_INPUT_TOKEN__' ]] || return 0
+    local style=${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE-} color=
+    style=${style%%,*}
+    case $style in
+        fg=\#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]|fg=[0-9]|fg=[0-9][0-9]|fg=[0-9][0-9][0-9]) color=${style#fg=} ;;
+    esac
+    builtin printf '\033]777;motty-suggestion;__MOTTY_INPUT_TOKEN__;%s\007' "$color"
+}
+precmd_functions+=(__motty_zsh_suggestion_color)
 # The injection hides the activation line, so the first prompt is drawn with
 # the cursor still after the first one. PROMPT_SP would mark that partial line
 # with a full row of spaces, which wraps from there and leaves the old prompt

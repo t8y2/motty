@@ -671,6 +671,7 @@ func (t *Terminal) endOSC() {
 		}
 	case 777:
 		t.inputEnvironmentReport(text)
+		t.shellSuggestionColorReport(text)
 		t.homeDirectoryReport(text)
 		t.shellDirectoryReport(text)
 		t.osc777(text)

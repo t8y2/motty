@@ -480,6 +480,56 @@ func TestARightHandPromptDoesNotHideTheLine(t *testing.T) {
 	}
 }
 
+func TestCompletionWithCustomZshSuggestionColor(t *testing.T) {
+	const color = "\x1b[38;2;211;170;141m"
+	for _, tc := range []struct {
+		name        string
+		redraw      string
+		foreign     bool
+		rightPrompt bool
+		moveCursor  bool
+		want        bool
+	}{
+		{name: "custom color", redraw: color + " status\x1b[0m\x1b[7D", want: true},
+		{name: "with right prompt", redraw: color + " status\x1b[0m\x1b[7D", rightPrompt: true, want: true},
+		{name: "wrapped suggestion", redraw: color + strings.Repeat("x", 42) + "\x1b[0m\x1b[A\x1b[6G", want: true},
+		{name: "foreign report", redraw: color + " status\x1b[0m\x1b[7D", foreign: true},
+		{name: "normal text after suggestion", redraw: color + " status\x1b[0m extra\x1b[13D"},
+		{name: "cursor inside real text in suggestion color", redraw: color + " status\x1b[0m\x1b[7D", moveCursor: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShell(t, 40)
+			s.screen.SetPromptToken("owner")
+			token := "owner"
+			if tc.foreign {
+				token = "foreign"
+			}
+			s.out("\x1b]777;motty-suggestion;" + token + ";#d3aa8d\x07")
+			prompt := "$ "
+			if tc.rightPrompt {
+				prompt += "\x1b7\x1b[30G12:00\x1b8"
+			}
+			s.prompt(prompt)
+			s.rec.SetPromptOwned(true)
+			s.typeEchoed("git")
+			if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git" {
+				t.Fatalf("before suggestion redraw, line = %q, %v", line, ok)
+			}
+			if tc.moveCursor {
+				s.send("\x1b[D")
+			}
+			s.out(tc.redraw)
+			line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen})
+			if ok != tc.want || ok && line != "git" {
+				t.Fatalf("LineAllowingSuggestion() = %q, %v, want visibility %v", line, ok, tc.want)
+			}
+			if line, ok := s.line(); ok {
+				t.Fatalf("inline completion overlaps the shell suggestion at %q", line)
+			}
+		})
+	}
+}
+
 func TestSuggestContinuesWithTheMostRecentCommandThatStartsTheSame(t *testing.T) {
 	entries := []Entry{{Command: "git status"}, {Command: "git checkout main"}, {Command: "git checkout dev"}}
 	if rest, ok := Suggest(entries, "git c"); !ok || rest != "heckout main" {

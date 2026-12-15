@@ -21,6 +21,9 @@ type Screen interface {
 	// the row. With trim, blanks and the grey suggestion text some shells draw
 	// after the cursor are dropped from its end.
 	Span(y, from, to int, trim bool) string
+	// ShellSuggestion reports whether the tail at the given cursor is drawn
+	// in the foreground color reported by the owning shell.
+	ShellSuggestion(y, x int, rightPrompt string) bool
 }
 
 // TermScreen reads the emulator the application draws.
@@ -79,6 +82,33 @@ func (s TermScreen) Span(y, from, to int, trim bool) string {
 		}
 	}
 	return out.String()
+}
+
+func (s TermScreen) ShellSuggestion(y, x int, rightPrompt string) bool {
+	color := s.Term.ShellSuggestionColor()
+	if color == 0 {
+		return false
+	}
+	_, rows := s.Term.Size()
+	for row := y; row < rows && row-y < maxRows; row++ {
+		cells := s.Term.Row(row).Cells
+		start := x
+		for x < len(cells) && cells[x].FG == color && (cells[x].R != 0 || cells[x].Attr&term.WideTail != 0) {
+			x++
+		}
+		if x == start {
+			return false
+		}
+		rest := strings.TrimSpace(s.Span(row, x, -1, true))
+		if !s.Wrapped(row) {
+			return rest == "" || row == y && rest == rightPrompt
+		}
+		if rest != "" {
+			return false
+		}
+		x = 0
+	}
+	return false
 }
 
 // suggestion reports a cell drawn the way shells draw a suggestion for the rest
