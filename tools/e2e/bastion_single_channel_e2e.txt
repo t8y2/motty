@@ -1,0 +1,55 @@
+# 端到端：只允许单一交互会话的堡垒机（阿里云 UsmShell 类）在资产 shell 执行 exit
+# 后必须回到资产菜单，而不能结束整条 SSH 连接（#3126）。
+#
+# 两个触发条件都要挡住：
+#   1. 默认会发后台 exec 探测，探测会在同一连接上开第二个 session 通道；
+#   2. SFTP 文件面板默认会在主连接上请求子系统，也是第二个 session 通道。
+# 「仅交互会话」现在只发 pty-req 和 shell，文件面板明确提示不可用；e2esshd 的
+# E2E_BASTION_TEAR_ON_EXTRA=1 模拟堡垒机：只要一条连接上出现过额外 session 通道，
+# 资产 shell 中 exit 就关闭整条连接，否则回到 asset> 菜单。
+#
+#   cd tools/e2esshd && GOWORK=off go build -o /tmp/e2esshd . && cd ../..
+#   E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.6p1 E2E_BASTION_ASSETS=alpha,beta \
+#     E2E_BASTION_TEAR_ON_EXTRA=1 /tmp/e2esshd 2396 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_single_channel_e2e.txt
+#
+# lang: zh-CN
+click "新建主机"
+settle 500
+click id:shell/dialog-label
+type 单通道堡垒机
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2396
+click id:shell/dialog-password
+type secret
+click "高级选项"
+settle 500
+scroll 700 600 0 800
+settle 300
+click "仅交互会话(不发送后台探测命令)"
+settle 300
+click "添加主机"
+settle 400
+dblclick 500 156
+waitfor "信任此主机" 10000
+click "信任并保存"
+waitfor "asset>" 10000
+key cmd+shift+s
+waitfor "仅交互会话模式不打开文件面板" 5000
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+type exit
+key enter
+settle 800
+shot /tmp/bastion-single-channel.png
+expect text "asset>"
+expect no-text "连接失败" within 1000
+expect no-text "会话已结束" within 1000

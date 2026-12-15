@@ -308,11 +308,14 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	// login message is delivered there and nowhere else, so this probe must not
 	// take that place (ADR 0025).
 	conn.waitPrimaryShell()
+	if conn.interactiveOnlySession() {
+		return guess, false
+	}
 	probes := conn.probeState()
 	probes.begin()
 	session, err := client.NewSession()
 	if err != nil {
-		conn.endProbeCommand(probeOutcome(nil, conn.ctx, err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, classifyCommandSessionError(err)))
 		return guess, false
 	}
 	type answer struct {
@@ -327,7 +330,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	session.Stdout = probeOut
 	go func() {
 		err := session.Run(remoteSystemCommand)
-		answered <- answer{probeOut.Bytes(), err}
+		answered <- answer{probeOut.Bytes(), classifyCommandStartError(remoteSystemCommand, err)}
 	}()
 	timer := time.NewTimer(remoteSystemProbeTimeout)
 	defer timer.Stop()

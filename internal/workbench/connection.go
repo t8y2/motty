@@ -1676,6 +1676,16 @@ func (state *State) adoptProbeRefusal(session *Session, status sshconn.Status) {
 		return
 	}
 	state.setHostInteractiveOnly(session)
+	// A server can refuse a probe without ending the connection (the gateway
+	// stays connected through login and closes later when the asset shell
+	// exits). Say so as soon as the host's policy changes, not only on a
+	// failure that may never reach this tab's screen.
+	if status.Phase == sshconn.PhaseConnected {
+		if t := session.term; t != nil && !t.probeRefusalTold {
+			t.sayAbovePrompt(sgrWarn, state.messages.ConnProbeRefused)
+			t.probeRefusalTold = true
+		}
+	}
 }
 
 // adoptProbesAnswered records on the host that its server ran a command probe,
@@ -1814,8 +1824,9 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	default:
 		t.say(sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
 	}
-	if status.ProbeRefused && session.host.interactiveOnly() {
+	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)
+		t.probeRefusalTold = true
 	}
 	if session.reconnectPending {
 		t.say(sgrMuted, fmt.Sprintf(m.ConnReconnectWaitingFmt, session.reconnectAttempt, clockText(int64(reconnectDelay(session.reconnectAttempt)/time.Second))))
