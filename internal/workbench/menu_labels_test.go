@@ -18,7 +18,7 @@ func init() {
 	for _, id := range []gfx.ID{
 		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopyPassword, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
 		hitHostMenuEdit, hitHostMenuCopyEdit, hitHostMenuSetJump, hitHostMenuMove, hitHostMenuDelete,
-		hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
+		hitGroupOpenAll, hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
 		hitHostBlankNewHost, hitHostBlankNewGroup, hitHostBlankPaste,
 		hitTerminalMenuCopy, hitTerminalMenuPaste, hitTerminalMenuPasteSelection, hitTerminalMenuSelectAll, hitTerminalMenuClearScreen, hitTerminalMenuClear, hitTerminalMenuSave, hitTerminalMenuLog, hitTerminalMenuGutterNumbers, hitTerminalMenuGutterTime, hitTerminalMenuSplitRight, hitTerminalMenuSplitDown, hitTerminalMenuRename, hitTerminalMenuClosePane, hitTerminalMenuFolder, hitTerminalMenuFiles, hitTerminalMenuTransfer, hitTerminalMenuAsk, hitTerminalMenuExplain, hitTerminalMenuHistory, hitTerminalMenuSearch, hitTerminalMenuStats, hitTerminalMenuTools, hitTerminalMenuProcesses, hitTerminalMenuReconnect, hitTerminalMenuRestart, hitTerminalMenuDisconnect,
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
@@ -82,6 +82,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.MoveHostGroup
 	case hitHostMenuDelete:
 		return m.DeleteHost
+	case hitGroupOpenAll:
+		return g.OpenAll
 	case hitGroupSelectDescendants:
 		return m.HostsPanel.SelectDescendants
 	case hitGroupNewHost:

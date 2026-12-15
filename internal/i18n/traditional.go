@@ -716,6 +716,7 @@ var TraditionalMessages = Messages{
 		InvalidName: "名稱不能為空，不能含斜槓、換行或控制字元，也不能為 . 或 ..", Conflict: "已存在同名群組", Missing: "該群組已不存在",
 		Move: "移動整個群組", Delete: "刪除群組", Parent: "上級群組", TopLevel: "頂層", Cycle: "不能移入群組自身或其子群組",
 		Pin: "置頂群組", Unpin: "取消置頂", MoveUp: "上移", MoveDown: "下移",
+		OpenAll:       "開啟全部",
 		KeepParentFmt: "將全部主機移至 %s", KeepUngrouped: "將全部主機移出群組",
 	},
 	HostCatalog: HostCatalogMessages{

@@ -716,6 +716,7 @@ var ChineseMessages = Messages{
 		InvalidName: "名称不能为空，不能含斜杠、换行或控制字符，也不能为 . 或 ..", Conflict: "已存在同名分组", Missing: "该分组已不存在",
 		Move: "移动整个分组", Delete: "删除分组", Parent: "上级分组", TopLevel: "顶层", Cycle: "不能移入分组自身或其子分组",
 		Pin: "置顶分组", Unpin: "取消置顶", MoveUp: "上移", MoveDown: "下移",
+		OpenAll:       "打开全部",
 		KeepParentFmt: "将全部主机移至 %s", KeepUngrouped: "将全部主机移出分组",
 	},
 	HostCatalog: HostCatalogMessages{
