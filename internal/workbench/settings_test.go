@@ -372,6 +372,55 @@ func TestLayoutAndTerminalSettingsStayOnTheirOwnPages(t *testing.T) {
 	}
 }
 
+func TestSettingsResetPreservesPreviousJMSHandler(t *testing.T) {
+	options := freshOptions(t)
+	const previous = "original.app"
+	route := app.SchemeRoute{Handler: previous}
+	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
+	options.ClaimSchemeHandler = func(string) error {
+		route = app.SchemeRoute{Handler: "motty", ThisApp: true}
+		return nil
+	}
+	options.ReleaseSchemeHandler = func(scheme, handler string) error {
+		route = app.SchemeRoute{Handler: handler}
+		return nil
+	}
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	found := false
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if entry.label == state.messages.Tools.GeneralJMSHandler {
+			found = entry.category == settingsConnection
+		}
+	})
+	if !found {
+		t.Fatal("search must locate the jms:// handler in Connection")
+	}
+	state.Click(hitSettingsJMSHandlerToggle)
+	if !route.ThisApp || state.jmsHandlerPrevious != previous {
+		t.Fatal("claiming jms:// did not remember the original handler")
+	}
+	for _, category := range []settingsCategory{settingsGeneral, settingsConnection} {
+		state.selectSettingsCategory(category)
+		state.Click(hitSettingsRestoreDefaults)
+		if state.modal != modalForm {
+			t.Fatalf("missing reset confirmation for category %d", category)
+		}
+		state.Click(hitFormSubmit)
+		if !route.ThisApp || state.jmsHandlerPrevious != previous {
+			t.Errorf("resetting category %d changed the jms:// route or its previous handler", category)
+		}
+	}
+	reopened := newTestState(t, options)
+	reopened.Click(hitSettings)
+	reopened.selectSettingsCategory(settingsConnection)
+	reopened.Click(hitSettingsJMSHandlerToggle)
+	if route.Handler != previous {
+		t.Fatalf("released jms:// to %q, want %q", route.Handler, previous)
+	}
+}
+
 func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)

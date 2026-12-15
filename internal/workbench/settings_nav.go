@@ -57,7 +57,7 @@ var (
 
 const settingsNavWidthMax = float32(212)
 
-// The category rows and section headings have fixed heights, so what it takes
+// The category rows and dividers have fixed heights, so what it takes
 // to reveal one is known without laying the list out.
 const (
 	settingsNavEntryHeight   = float32(31)
@@ -185,9 +185,7 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	return true
 }
 
-// nav declares the category list: the page's title,
-// the search box and one entry per category grouped under four lightweight
-// section headings.
+// nav declares the title, search box and category list with group dividers.
 func (page *settingsPage) nav(width float32) {
 	state := page.state
 	view := &state.settings
