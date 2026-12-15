@@ -2763,7 +2763,7 @@ var chineseTools = ToolsMessages{
 	FilesClearCompleted:                  "上传和下载完成后自动清除记录",
 	FilesClearCompletedDescription:       "成功上传或下载后清除该任务的传输记录。失败和待处理任务会保留。",
 	FilesPinnedTab:                       "默认显示文件传输标签",
-	FilesPinnedTabDescription:            "关闭后，没有已打开的传输子标签时隐藏顶栏的文件传输标签；可从会话、右键主机卡片或命令面板的“文件传输”入口进入，全部关闭后再次隐藏。",
+	FilesPinnedTabDescription:            "关闭后隐藏顶栏的文件传输标签；从会话、右键主机卡片或命令面板的“文件传输”入口进入时显示，全部子标签关闭后再次隐藏。",
 	FilesDirectoryTree:                   "双栏文件传输默认显示目录树",
 	FilesPreviewLimit:                    "文件预览上限",
 	FilesPreviewLimitDescription:         "文件窗口一次载入内存的最大大小（MB）。可直接输入数字或点按步进器，没有上限。改动对之后打开的文件生效；图片另受 1600 万像素限制。",

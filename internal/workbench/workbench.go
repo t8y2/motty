@@ -1048,8 +1048,12 @@ type State struct {
 	sftpLocalDoubleClick string
 	sftpRenameOnClick    bool
 	sftpPanelAutoOpen    bool
-	sftpPinnedTabOff     bool
-	sftpDirectoryTree    bool
+	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer
+	// sub-tab is open. Off by default: entering the workspace from a session,
+	// host or the command palette reveals the tab until all sub-tabs close.
+	sftpPinnedTab         bool
+	sftpPinnedTabRevealed bool
+	sftpDirectoryTree     bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by

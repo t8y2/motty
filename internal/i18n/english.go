@@ -2763,7 +2763,7 @@ var englishTools = ToolsMessages{
 	FilesClearCompleted:                  "Clear completed uploads and downloads automatically",
 	FilesClearCompletedDescription:       "Remove records of successful uploads and downloads. Failed and pending tasks are kept.",
 	FilesPinnedTab:                       "Show file transfer tab by default",
-	FilesPinnedTabDescription:            "When off, hides the top-bar File transfer tab while no transfer sub-tabs are open. Open it from a terminal session, a host card's context menu, or the command palette; it hides again once all sub-tabs are closed.",
+	FilesPinnedTabDescription:            "When off, hides the top-bar File transfer tab. Opening the workspace from a terminal session, a host card's context menu, or the command palette reveals it; it hides again once all sub-tabs are closed.",
 	FilesDirectoryTree:                   "Show the directory tree in dual-pane file transfer by default",
 	FilesPreviewLimit:                    "Preview size limit",
 	FilesPreviewLimitDescription:         "The largest file a document window loads, in MB. Type a number or use the stepper; there is no upper limit. A change applies to files opened afterwards; images are also limited to 16 megapixels.",

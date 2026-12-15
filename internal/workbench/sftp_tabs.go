@@ -18,21 +18,21 @@ func (state *State) sftpManagersAvailable() bool {
 }
 
 // pinnedSFTPTabVisible reports whether the top-bar File transfer tab is shown.
-// When the user disables showing it by default, the tab stays hidden whenever
-// the workspace has zero open sub-tabs and reappears once a session or host
-// entry opens one.
+// With "Show file transfer tab by default" on it is always shown; with it off
+// the tab stays out of the bar until the user enters the workspace from a
+// session, host or the command palette, and hides again once all sub-tabs close.
 func (state *State) pinnedSFTPTabVisible() bool {
 	if !state.sftpManagersAvailable() {
 		return false
 	}
-	return !state.sftpPinnedTabOff || state.pinnedSFTPCount() > 0
+	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0
 }
 
 // pinnedSFTPClosable reports whether hovering the top-bar File transfer tab
 // turns its count badge into a close-all button. This applies only when the
-// tab is hidden by default and currently holds one or more open sub-tabs.
+// tab is not shown by default and currently holds one or more open sub-tabs.
 func (state *State) pinnedSFTPClosable() bool {
-	return state.sftpManagersAvailable() && state.sftpPinnedTabOff && state.pinnedSFTPCount() > 0
+	return state.sftpManagersAvailable() && !state.sftpPinnedTab && state.pinnedSFTPCount() > 0
 }
 
 // confirmCloseAllSFTPTabs asks for a destructive confirmation before closing
@@ -67,6 +67,7 @@ func (state *State) closeAllSFTPTabs() {
 		return
 	}
 	w.closeConfirm = false
+	state.sftpPinnedTabRevealed = false
 	w.closingTab = nil
 	w.allowClose = nil
 	w.cancelDrag()
@@ -87,6 +88,9 @@ func (state *State) closeAllSFTPTabs() {
 // transfer tab is hidden (for example after closing its last sub-tab while
 // default visibility is disabled).
 func (state *State) leaveHiddenPinnedSFTPTab() {
+	if state.pinnedSFTPCount() == 0 {
+		state.sftpPinnedTabRevealed = false
+	}
 	if state.activeSection != sectionSFTP || state.pinnedSFTPTabVisible() {
 		return
 	}
