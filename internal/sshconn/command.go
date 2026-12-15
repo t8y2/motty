@@ -512,3 +512,59 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 		}
 	}
 }
+
+// PipeCommand runs one long-lived command on the authenticated server, the way
+// a script would: no terminal, stdin read from stdin and stdout written to
+// stdout, until the command exits or ctx ends. stdin is copied in the
+// background and the caller closes it when it is done with the command; the
+// command's exit does not wait for it. A non-zero exit is an *ssh.ExitError.
+func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if conn.interactiveOnlySession() {
+		return ErrCommandRefused
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	session, err := openCommandSession(operationCtx, client)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	session.Stdout = stdout
+	in, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	started := make(chan error, 1)
+	go func() { started <- session.Start(command) }()
+	select {
+	case err = <-started:
+	case <-operationCtx.Done():
+		return operationCtx.Err()
+	}
+	if err != nil {
+		return classifyCommandStartError(command, err)
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- session.Wait() }()
+	select {
+	case err = <-waited:
+		return err
+	case <-operationCtx.Done():
+		return operationCtx.Err()
+	}
+}
