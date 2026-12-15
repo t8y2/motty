@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -256,24 +258,56 @@ type aiDefaultModelChoice struct {
 	search string
 }
 
+// aiProviderDetail tells providers with the same display name apart by what
+// the user configured to reach them.
+func aiProviderDetail(provider store.Provider) string {
+	if store.IsCLIKind(provider.Kind) {
+		if provider.CLIPath != "" {
+			if base := filepath.Base(provider.CLIPath); base != "." && base != string(filepath.Separator) {
+				return base
+			}
+		}
+		return provider.Kind
+	}
+	if parsed, err := url.Parse(provider.BaseURL); err == nil && parsed.Host != "" {
+		return parsed.Host
+	}
+	if provider.BaseURL != "" {
+		return provider.BaseURL
+	}
+	return provider.ID
+}
+
 func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 	m, pal := state.messages.AISettings, state.pal
 	cfg := &state.ai.cfg
 	options := cfg.defaultModelOptions[:0]
 	keys := cfg.defaultModelKeys[:0]
 	activeProvider, activeModel := state.aiDefaultModel()
+	nameCounts := make(map[string]int, len(state.ai.providers))
+	for _, provider := range state.ai.providers {
+		if provider.Enabled {
+			nameCounts[provider.Name]++
+		}
+	}
 	for _, provider := range state.ai.providers {
 		if !provider.Enabled {
 			continue
 		}
 		isCLI := store.IsCLIKind(provider.Kind)
 		selected := state.aiProviderModel(provider)
+		providerDetail := provider.Name
+		if nameCounts[provider.Name] > 1 {
+			if extra := aiProviderDetail(provider); extra != "" && extra != providerDetail {
+				providerDetail += " · " + extra
+			}
+		}
 		addModel := func(model store.Model) {
 			fullLabel := state.aiModelLabel(isCLI, model)
 			primary, groupSuffix, hasGroup := strings.Cut(fullLabel, " · ")
-			detail := provider.Name
+			detail := providerDetail
 			if hasGroup && strings.TrimSpace(groupSuffix) != "" {
-				detail = provider.Name + " · " + strings.TrimSpace(groupSuffix)
+				detail = providerDetail + " · " + strings.TrimSpace(groupSuffix)
 			} else {
 				primary = fullLabel
 			}
@@ -282,7 +316,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 			options = append(options, aiDefaultModelChoice{
 				label:  primary,
 				detail: detail,
-				search: provider.Name + " " + model.Name + " " + fullLabel,
+				search: providerDetail + " " + provider.Name + " " + model.Name + " " + fullLabel,
 			})
 		}
 		listed := false

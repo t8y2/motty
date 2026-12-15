@@ -67,10 +67,18 @@ func TestAIDefaultModelPickerSearchesByProviderAndPersists(t *testing.T) {
 		if err := db.SaveProvider(store.Provider{ID: id, Name: id, Kind: store.KindOpenAI, Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.SaveModels(id, []store.Model{{Name: "chat", Enabled: true}}); err != nil {
+		models := []store.Model{{Name: "chat", Enabled: true}}
+		selected := "chat"
+		if id == "alpha" {
+			// alpha starts on a different model so overwriting every
+			// provider's selection would show up as a changed value here.
+			models = append([]store.Model{{Name: "alpha-chat", Enabled: true}}, models...)
+			selected = "alpha-chat"
+		}
+		if err := db.SaveModels(id, models); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.SetProviderModel(id, "chat"); err != nil {
+		if err := db.SetProviderModel(id, selected); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +97,7 @@ func TestAIDefaultModelPickerSearchesByProviderAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider, selections, err := db.ModelSelections()
-	if err != nil || provider != "beta" || selections["alpha"] != "chat" || selections["beta"] != "chat" {
+	if err != nil || provider != "beta" || selections["alpha"] != "alpha-chat" || selections["beta"] != "chat" {
 		t.Fatalf("provider = %q, selections = %v, error = %v", provider, selections, err)
 	}
 	clickPaintedHit(t, driver, hitAIDefaultModelSelect)
@@ -102,8 +110,20 @@ func TestAIDefaultModelPickerSearchesByProviderAndPersists(t *testing.T) {
 			break
 		}
 	}
-	if provider, _, err := db.ModelSelections(); err != nil || provider != "alpha" {
-		t.Fatalf("provider after click = %q, error = %v", provider, err)
+	provider, selections, err = db.ModelSelections()
+	if err != nil || provider != "alpha" || selections["alpha"] != "chat" || selections["beta"] != "chat" {
+		t.Fatalf("provider after click = %q, selections = %v, error = %v", provider, selections, err)
+	}
+	clickPaintedHit(t, driver, hitAIDefaultModelSelect)
+	if err := driver.Type("no-such-model"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	provider, selections, err = db.ModelSelections()
+	if err != nil || provider != "alpha" || selections["alpha"] != "chat" || selections["beta"] != "chat" {
+		t.Fatalf("provider after unmatched search = %q, selections = %v, error = %v", provider, selections, err)
 	}
 }
 
