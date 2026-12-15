@@ -393,7 +393,7 @@ func TestTerminalCommandsUseTheDetectedEngine(t *testing.T) {
 	}
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimePodman, full)
-	if err != nil || command != "podman exec -it "+full+" sh" {
+	if err != nil || command != wantContainerExec(RuntimePodman, full, "bash", "") {
 		t.Fatalf("shell: %q %v", command, err)
 	}
 	if command, ok := LogsCommand(RuntimeContainerd, "web-1"); !ok || command != "nerdctl logs -f --tail 200 web-1" {
@@ -402,8 +402,69 @@ func TestTerminalCommandsUseTheDetectedEngine(t *testing.T) {
 	if command, ok := PullCommand(RuntimeContainerd, "nginx:1"); !ok || command != "nerdctl pull nginx:1" {
 		t.Fatalf("nerdctl pull: %q", command)
 	}
-	if command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimeContainerd, full); err != nil || command != "nerdctl exec -it "+full+" sh" {
+	if command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimeContainerd, full); err != nil || command != wantContainerExec(RuntimeContainerd, full, "bash", "") {
 		t.Fatalf("nerdctl shell: %q %v", command, err)
+	}
+}
+
+// PowerShell 5.1 does not escape double quotes inside native command arguments,
+// so the container shell probe script must contain no double quotes, single
+// quotes, or backslashes inside its single-quoted -c argument.
+func TestWindowsContainerShellProbeIsPowerShell51Safe(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	r := &captureRunner{output: []byte("C.UTF-8\n")}
+	got, err := ShellCommand(context.Background(), ForSystem(r, "windows"), RuntimeDocker, full)
+	if err != nil {
+		t.Fatalf("ShellCommand on windows: %v", err)
+	}
+	want := "docker exec -it -e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8 -e LC_ALL= " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'"
+	if got != want {
+		t.Fatalf("ShellCommand on windows = %q, want %q", got, want)
+	}
+	script := decodePowerShell(t, r.command)
+	prefix := "& $docker exec " + full + " bash -c '"
+	_, after, ok := strings.Cut(script, prefix)
+	if !ok {
+		t.Fatalf("decoded PowerShell missing expected probe invocation:\n%s", script)
+	}
+	arg, _, ok := strings.Cut(after, "' 2>&1")
+	if !ok || arg != containerLocaleProbeScript {
+		t.Fatalf("probe arg = %q, want %q", arg, containerLocaleProbeScript)
+	}
+	if strings.ContainsAny(arg, "\"'\\") {
+		t.Fatalf("probe arg contains characters that PowerShell 5.1 mishandles in native calls: %q", arg)
+	}
+}
+
+// Verify on a real POSIX /bin/sh that the probe detects a UTF-8 locale when
+// LC_ALL=C overrides LANG, and that clearing LC_ALL while setting LANG and
+// LC_CTYPE restores UTF-8 precedence.
+func TestContainerLocaleProbeScriptHandlesLCAllC(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	out, err := localShellRunner{path: "/usr/bin:/bin"}.RunCommand(
+		context.Background(),
+		"LC_ALL=C LC_CTYPE=C LANG=C /bin/sh -c '"+containerLocaleProbeScript+"'",
+		1024,
+	)
+	if err != nil {
+		t.Fatalf("probe under LC_ALL=C failed: %v (%q)", err, out)
+	}
+	locale := parseProbedUTF8Locale(out)
+	if locale == "" {
+		t.Fatalf("probe under LC_ALL=C returned no UTF-8 locale: %q", out)
+	}
+	// Once -e LANG=<locale> -e LC_CTYPE=<locale> -e LC_ALL= is applied, the
+	// probe should treat the environment as UTF-8 and emit nothing.
+	after, err := localShellRunner{path: "/usr/bin:/bin"}.RunCommand(
+		context.Background(),
+		"LC_ALL= LC_CTYPE="+locale+" LANG="+locale+" /bin/sh -c '"+containerLocaleProbeScript+"'",
+		1024,
+	)
+	if err != nil {
+		t.Fatalf("probe after UTF-8 override failed: %v (%q)", err, after)
+	}
+	if got := parseProbedUTF8Locale(after); got != "" {
+		t.Fatalf("probe after UTF-8 override unexpectedly returned %q", got)
 	}
 }
 
