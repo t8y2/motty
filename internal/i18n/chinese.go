@@ -1512,6 +1512,8 @@ var ChineseMessages = Messages{
 	SFTPErrMoveSame:             "该项目已在该文件夹中",
 	SFTPErrMoveInside:           "不能把文件夹移动到自身或其子文件夹中。",
 	SFTPErrCopyInside:           "不能把文件夹复制到自身或其子文件夹中。",
+	SFTPErrCopySymlink:          "不能复制符号链接。",
+	SFTPErrCopySpecialFile:      "只能复制普通文件和文件夹。",
 	SFTPCopyingCountFmt:         "正在复制 %d 项…",
 	SFTPMovingFmt:               "正在移动 %s…",
 	SFTPMovedFmt:                "已将 %s 移动到 %s",

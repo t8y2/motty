@@ -1512,6 +1512,8 @@ var EnglishMessages = Messages{
 	SFTPErrMoveSame:             "The item is already in that folder",
 	SFTPErrMoveInside:           "A folder cannot be moved into itself or one of its subfolders.",
 	SFTPErrCopyInside:           "A folder cannot be copied into itself or one of its subfolders.",
+	SFTPErrCopySymlink:          "Symbolic links cannot be copied.",
+	SFTPErrCopySpecialFile:      "Only regular files and folders can be copied.",
 	SFTPCopyingCountFmt:         "Copying items (%d)…",
 	SFTPMovingFmt:               "Moving %s…",
 	SFTPMovedFmt:                "Moved %s to %s",

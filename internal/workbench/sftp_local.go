@@ -724,6 +724,12 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 // the panel's words. What has no wording of its own keeps the system's.
 func (state *State) localFileError(err error) string {
 	switch {
+	case errors.Is(err, errLocalCopyInside):
+		return state.messages.SFTPErrCopyInside
+	case errors.Is(err, sftpclient.ErrSymbolicLink):
+		return state.messages.SFTPErrCopySymlink
+	case errors.Is(err, sftpclient.ErrNotRegularFile):
+		return state.messages.SFTPErrCopySpecialFile
 	case errors.Is(err, os.ErrExist), errors.Is(err, sftpclient.ErrDestinationExists):
 		return state.messages.SFTPErrDirectoryExists
 	case errors.Is(err, os.ErrPermission):

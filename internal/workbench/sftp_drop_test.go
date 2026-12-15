@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 )
 
@@ -59,6 +60,9 @@ func TestLocalDropRejectsRecursiveCopiesAndExistingFolders(t *testing.T) {
 	if err := copyDroppedPath(photos, other); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("copy into existing folder: %v", err)
 	}
+	if got, err := os.ReadFile(filepath.Join(other, "photos", "a.jpg")); err != nil || string(got) != "jpg" {
+		t.Fatalf("existing folder changed: %q, %v", got, err)
+	}
 }
 
 func TestLocalDropDoesNotFollowLinks(t *testing.T) {
@@ -72,6 +76,54 @@ func TestLocalDropDoesNotFollowLinks(t *testing.T) {
 	}
 	if err := copyDroppedPath(link, t.TempDir()); !errors.Is(err, sftpclient.ErrSymbolicLink) {
 		t.Fatalf("copy of symlink: %v", err)
+	}
+}
+
+func TestLocalDropRollsBackNestedLinkAndAllowsRetry(t *testing.T) {
+	source, dir := localFixture(t), t.TempDir()
+	// WalkDir visits a.jpg before the link, so there is already a file to undo.
+	link := filepath.Join(source, "photos", "z-link")
+	if err := os.Symlink("a.jpg", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := copyDroppedPath(source, dir); !errors.Is(err, sftpclient.ErrSymbolicLink) {
+		t.Fatalf("nested link: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("destination after failed copy: %v, %v", entries, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyDroppedPath(source, dir); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, filepath.Base(source), "photos", "a.jpg")); err != nil || string(got) != "jpg" {
+		t.Fatalf("retried copy: %q, %v", got, err)
+	}
+}
+
+func TestLocalDropRejectsSpecialFiles(t *testing.T) {
+	if info, err := os.Lstat(os.DevNull); err != nil || info.Mode()&os.ModeDevice == 0 || !filepath.IsLocal(filepath.Base(os.DevNull)) {
+		t.Skip("no null device in the filesystem")
+	}
+	if err := copyDroppedPath(os.DevNull, t.TempDir()); !errors.Is(err, sftpclient.ErrNotRegularFile) {
+		t.Fatalf("copy of device: %v", err)
+	}
+}
+
+func TestLocalDropErrorsAreLocalized(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		m := i18n.For(language)
+		state := &State{messages: m}
+		for err, want := range map[error]string{
+			sftpclient.ErrSymbolicLink:   m.SFTPErrCopySymlink,
+			sftpclient.ErrNotRegularFile: m.SFTPErrCopySpecialFile,
+		} {
+			if got := state.localFileError(err); got == "" || got != want || got == err.Error() {
+				t.Errorf("%s: copy error %v displayed as %q, want %q", language, err, got, want)
+			}
+		}
 	}
 }
 

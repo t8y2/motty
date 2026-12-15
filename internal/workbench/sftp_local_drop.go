@@ -44,11 +44,7 @@ func (state *State) copyLocalDrop(view *sftpView, paths []string, dir string) {
 			}
 			view.status = fmt.Sprintf(state.messages.SFTPCopiedCountFmt, copied, dir)
 			if firstErr != nil {
-				reason := state.localFileError(firstErr)
-				if errors.Is(firstErr, errLocalCopyInside) {
-					reason = state.messages.SFTPErrCopyInside
-				}
-				view.errorText = failed + ": " + reason
+				view.errorText = failed + ": " + state.localFileError(firstErr)
 				state.fileOpenNotice(nil, state.messages.SFTPWindow.CopyFiles, view.errorText, components.ToastError)
 			}
 		})
@@ -68,7 +64,8 @@ func copyDroppedPath(source, dir string) error {
 		return err
 	}
 	defer dst.Close()
-	return filepath.WalkDir(source, func(location string, entry os.DirEntry, err error) error {
+	var created []string
+	err = filepath.WalkDir(source, func(location string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -91,11 +88,15 @@ func copyDroppedPath(source, dir string) error {
 					return errLocalCopyInside
 				}
 			}
-			return dst.Mkdir(relative, info.Mode().Perm()|0o700)
+			if err := dst.Mkdir(relative, info.Mode().Perm()|0o700); err != nil {
+				return err
+			}
+			created = append(created, relative)
+			return nil
 		case info.Mode()&os.ModeSymlink != 0:
 			return sftpclient.ErrSymbolicLink
 		case !info.Mode().IsRegular():
-			return os.ErrInvalid
+			return sftpclient.ErrNotRegularFile
 		}
 		in, err := os.Open(location)
 		if err != nil {
@@ -106,11 +107,16 @@ func copyDroppedPath(source, dir string) error {
 		if err != nil {
 			return err
 		}
+		created = append(created, relative)
 		_, copyErr := io.Copy(out, in)
-		if err := errors.Join(copyErr, out.Close()); err != nil {
-			_ = dst.Remove(relative)
-			return err
-		}
-		return nil
+		return errors.Join(copyErr, out.Close())
 	})
+	if err != nil {
+		// Remove children before parents, and only entries this drop created.
+		// A recursive delete could also remove files added by another writer.
+		for _, path := range slices.Backward(created) {
+			_ = dst.Remove(path)
+		}
+	}
+	return err
 }
