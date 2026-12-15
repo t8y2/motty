@@ -93,10 +93,11 @@ type testServer struct {
 	agentForwardAcceptedOnce bool
 	lastConn                 *ssh.ServerConn // the most recent connection, guarded by mu
 
-	mu        sync.Mutex
-	passwords []string // every password the server was offered
-	active    int      // authenticated SSH connections currently open
-	group     sync.WaitGroup
+	mu              sync.Mutex
+	passwords       []string // every password the server was offered
+	active          int      // authenticated SSH connections currently open
+	sessionChannels int      // session channels accepted, for checks that none goes out
+	group           sync.WaitGroup
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -257,6 +258,9 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 							if err != nil {
 								continue
 							}
+							server.mu.Lock()
+							server.sessionChannels++
+							server.mu.Unlock()
 							server.group.Add(1)
 							go func() {
 								defer server.group.Done()
@@ -451,6 +455,12 @@ func (server *testServer) activeConnections() int {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	return server.active
+}
+
+func (server *testServer) sessionsAccepted() int {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.sessionChannels
 }
 
 // harness wires a connection to a notification channel so tests wait on

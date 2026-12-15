@@ -25,16 +25,22 @@ const (
 	cygwinSocketPrefix  = "!<socket >"
 	maxCygwinSocketSize = 256
 
+	// pipeNamespacePrefix is the root of the named pipe namespace; a
+	// FindFirstFile match returns the name below it without this prefix.
+	pipeNamespacePrefix = `\\.\pipe\`
+
 	// pageantPipePrefix begins the named pipe PuTTY Pageant listens on for
 	// OpenSSH-style agents, \\.\pipe\pageant.<user>.<hash>. It sits beside the
 	// OpenSSH service's pipe and the WM_COPYDATA IPC that older Pageant clients
 	// use.
-	pageantPipePrefix = `\\.\pipe\pageant.`
+	pageantPipePrefix = pipeNamespacePrefix + "pageant."
 
-	// cryptProtectMemoryBlockSize and cryptProtectMemoryCrossProcess match
-	// PuTTY's capi_obfuscate_string: "Pageant" padded to a whole block, then
-	// obscured with the per-user key every process of the user shares.
-	cryptProtectMemoryBlockSize    = 8
+	// cryptProtectMemoryBlockSize is Windows' CRYPTPROTECTMEMORY_BLOCK_SIZE,
+	// the granularity CryptProtectMemory requires and PuTTY's
+	// capi_obfuscate_string pads to. cryptProtectMemoryCrossProcess is
+	// CRYPTPROTECTMEMORY_CROSS_PROCESS, the per-user key every process of the
+	// user shares.
+	cryptProtectMemoryBlockSize    = 16
 	cryptProtectMemoryCrossProcess = 0x1
 )
 
@@ -220,10 +226,10 @@ func pageantPipeName() string {
 
 // pageantPipeSuffix is SHA-256, in lower-case hex, of the SSH string formed by
 // PuTTY's CryptProtectMemory-obfuscated word "Pageant": the length prefix and
-// the eight obscured bytes, exactly as capi_obfuscate_string hashes them.
+// the sixteen obscured bytes, exactly as capi_obfuscate_string hashes them.
 func pageantPipeSuffix() string {
 	block := make([]byte, cryptProtectMemoryBlockSize)
-	copy(block, "Pageant") // the trailing NUL stays, as in PuTTY
+	copy(block, "Pageant") // the trailing NUL stays, and the rest is zeroed
 	obscureMemory(block)
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], uint32(len(block)))
@@ -326,5 +332,5 @@ func findPageantPipe() string {
 		return ""
 	}
 	defer windows.FindClose(handle)
-	return pageantPipePrefix + windows.UTF16ToString(data.FileName[:])
+	return pipeNamespacePrefix + windows.UTF16ToString(data.FileName[:])
 }

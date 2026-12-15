@@ -1912,6 +1912,7 @@ type hostsHeaderPlan struct {
 	actionWidths                 [7]float32
 	actionsCondensed             bool
 	showChips, showGroupControls bool
+	showGridSelectAll            bool
 	compactHostControls          bool
 	sideVisible                  bool
 }
@@ -2129,6 +2130,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
 	plan.anySelected = layout.anySelected
+	// Space can clear the selection while this checkbox still has keyboard focus.
+	plan.showGridSelectAll = state.hostView == hostViewGrid &&
+		(plan.anySelected || canvas.FocusVisible() == hitHostSelectAll)
 	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
@@ -2164,6 +2168,8 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		room := layout.main.Width - rowPad - hostCheckLead
 		if !layout.compact {
 			room -= checkWidth + 12 + viewControlsWidth + 2 + 2*hostHeaderRowGap
+		} else if state.hostView == hostViewGrid {
+			room -= checkWidth + 12
 		}
 		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
 		for _, action := range plan.actions {
@@ -2190,8 +2196,15 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		// select-all box and the controls.
 		const chipRowPad = float32(30) // the row's left and right padding
 		room := layout.main.Width - chipRowPad - hostHeaderRowGap
+		if plan.showGridSelectAll {
+			checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+			room -= checkWidth + 12
+		}
 		if !plan.compactHostControls {
-			room -= viewControlsWidth + 40 + 3*hostHeaderRowGap
+			room -= viewControlsWidth + 2*hostHeaderRowGap
+			if state.hostView != hostViewGrid {
+				room -= 40 + hostHeaderRowGap
+			}
 			if plan.showGroupControls {
 				room -= groupControlsWidth + hostHeaderRowGap
 			}
@@ -2289,10 +2302,19 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 		leftPad   = hostCheckLead // the select-all box centres over the rows' checkboxes
 	)
 	checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+	grid := state.hostView == hostViewGrid
+	declareSelectAll := func() {
+		b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
+		selection := state.hostScopeSelection.all
+		state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, selection.label, selection, selection.total == 0 || state.hostSort.enabled)
+	}
 	ui.Column().Absolute().Left(layout.rightHeader.X).Top(layout.rightHeader.Y).
 		Width(layout.rightHeader.Width).Height(layout.rightHeader.Height).Children(func() {
 		if plan.compactHostControls {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
+				if plan.showGridSelectAll {
+					declareSelectAll()
+				}
 				if plan.anySelected {
 					state.declareHostBatchBar(plan)
 				} else {
@@ -2303,16 +2325,18 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 				}
 			})
 			ui.Row().Height(hostHeaderRowHeight).MarginSides(hostHeaderRowGap, 0, 0, 0).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid {
+					declareSelectAll()
+				}
 				state.declareHostGroupControls(plan)
 				ui.Spacer()
 				state.declareHostViewControls()
 			})
 		} else {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid || plan.showGridSelectAll {
+					declareSelectAll()
+				}
 				if plan.anySelected {
 					state.declareHostBatchBar(plan)
 				} else {

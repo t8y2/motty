@@ -1687,6 +1687,9 @@ func (state *State) runContainerTerminalAction(
 				view.failed, view.status = true, state.remoteErrorText(err)
 				return
 			}
+			// The terminal has its command; the footer's "reading" was about
+			// finding it, and stays on show when the window is brought back.
+			view.status = ""
 			view.serial++
 			state.finishRemoteTerminalAction()
 		})

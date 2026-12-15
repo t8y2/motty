@@ -250,7 +250,8 @@ type Terminal struct {
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
 	inputSawText             bool   // printable non-space text was written at/after inputStart
-	multilineInputBottom     uint64 // furthest row reached while editing a multiline paste, or zero
+	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
+	editReset                bool   // the shell left bracketed paste mode for this prompt edit
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see

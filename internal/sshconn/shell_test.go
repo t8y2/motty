@@ -104,22 +104,48 @@ func passwordServer(t *testing.T, shell func(*fakeShell)) *testServer {
 	})
 }
 
-// ptyErase reads the erase character the pty request named for the server's
-// shell session.
-func ptyErase(server *testServer) uint32 {
+// ptyMode reads the value of opcode from the server's most recent pty-req.
+func ptyMode(server *testServer, opcode uint8) (uint32, bool) {
 	server.mu.Lock()
 	shell := server.lastShell
 	server.mu.Unlock()
 	shell.mu.Lock()
 	modes := []byte(shell.modes)
 	shell.mu.Unlock()
-	erase := uint32(0)
 	for ; len(modes) >= 5 && modes[0] != 0; modes = modes[5:] {
-		if modes[0] == ssh.VERASE {
-			erase = binary.BigEndian.Uint32(modes[1:5])
+		if modes[0] == opcode {
+			return binary.BigEndian.Uint32(modes[1:5]), true
 		}
 	}
+	return 0, false
+}
+
+// ptyErase reads the erase character the pty request named for the server's
+// shell session.
+func ptyErase(server *testServer) uint32 {
+	erase, _ := ptyMode(server, ssh.VERASE)
 	return erase
+}
+
+// Default SSH shells request RFC 8160 IUTF8 so canonical-mode line editing
+// erases multibyte UTF-8 characters atomically; hosts with SkipUTF8Locale
+// omit it.
+func TestPtyRequestEnablesIUTF8ByDefaultAndSkipsForLegacyCharset(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.shell = echoShell
+	})
+	w := openShell(t, connect(t, server), 80, 24)
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	if value, ok := ptyMode(server, ttyOpIUTF8); !ok || value != 1 {
+		t.Fatalf("default SSH shell pty IUTF8 = (%d, %v), want (1, true)", value, ok)
+	}
+
+	legacy := openShellWith(t, connect(t, server), ShellConfig{Cols: 80, Rows: 24, SkipUTF8Locale: true})
+	legacy.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	if value, ok := ptyMode(server, ttyOpIUTF8); ok {
+		t.Fatalf("SkipUTF8Locale shell should not send IUTF8, got (%d, true)", value)
+	}
 }
 
 // fakeShellState reads the single shell session the server is running.

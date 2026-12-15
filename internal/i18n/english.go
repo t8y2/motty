@@ -1018,6 +1018,7 @@ var EnglishMessages = Messages{
 	SessionReconnect:               "Connect",
 	SessionReconnectHint:           "Press Enter to connect again.",
 	SessionReconnectHintFmt:        "Press Enter to connect again, or press %s to close the tab.",
+	SessionContainerFmt:            "In container %s",
 	SessionCommandEndedHint:        "The command this tab ran has ended. Close the tab, or open it again from the terminal it came from.",
 	SessionCommandEndedHintFmt:     "The command this tab ran has ended. Press %s to close the tab, or open it again from the terminal it came from.",
 	SessionNoShellInput:            "No shell in this tab: keys are not being sent. Press Enter to connect again.",
@@ -1488,6 +1489,7 @@ var EnglishMessages = Messages{
 	SFTPErrDirectoryRequired:    "Enter a folder name",
 	SFTPErrDirectoryExists:      "An item with this name already exists",
 	SFTPErrPermissionDenied:     "Permission denied",
+	SFTPErrInteractiveOnly:      "Interactive-session-only mode does not open the file panel",
 	SFTPErrReadOnlyLocation:     "This location is read-only",
 	SFTPCreatingDirectoryFmt:    "Creating %s…",
 	SFTPDirectoryCreatedFmt:     "Created folder %s",
@@ -2172,6 +2174,10 @@ var englishAISettings = AISettingsMessages{
 	MCPTokenDesc:             "Clients must send it. Resetting it disconnects every client.",
 	MCPReset:                 "Reset token",
 	MCPResetDone:             "Token reset",
+
+	MCPTransferDirectory:       "Local transfer folder",
+	MCPTransferDirectoryDesc:   "Desktop HTTP MCP can upload from and download to this folder and its subfolders only.",
+	MCPTransferDirectoryChoose: "Choose folder",
 }
 var englishTools = ToolsMessages{
 	SchemeGroup:             "Terminal colors",
@@ -2492,8 +2498,8 @@ var englishTools = ToolsMessages{
 	PasteConfirmDescription: "Show a preview before text containing line breaks reaches the shell. Turn off to paste multi-line text at once, as before.",
 
 	ContainerShellRow:               "Default container shell",
-	ContainerShellDescription:       "Preferred shell or command for container terminals (falls back to sh / bash / ash if missing). Right-click a container to override.",
-	ContainerShellAuto:              "Auto (sh / bash / ash)",
+	ContainerShellDescription:       "Preferred shell or command for container terminals (falls back to bash / sh / ash if missing). Right-click a container to override.",
+	ContainerShellAuto:              "Auto (bash / sh / ash)",
 	ContainerShellCustom:            "Custom command",
 	ContainerShellCustomRow:         "Default container command",
 	ContainerShellCustomDescription: "Command run inside the container, such as bash -l, /bin/ash, or python3.",
@@ -3363,7 +3369,7 @@ var englishTools = ToolsMessages{
 	RemoteRestart:                     "Restart",
 	RemoteLogs:                        "Logs",
 	RemoteEnterShell:                  "Open Shell",
-	RemoteErrNoShell:                  "No interactive shell (sh, bash or ash) is available in this container.",
+	RemoteErrNoShell:                  "No interactive shell (bash, sh or ash) is available in this container.",
 	RemoteShellRequiresRunning:        "Only running containers can open a shell.",
 	RemoteShellUnsupportedHost:        "Container shells on Windows SSH hosts are not supported yet.",
 	RemoteRemove:                      "Remove",

@@ -235,7 +235,7 @@ func main() {
 			// another tab's transport therefore skips the menu.
 			var bastion *bastionState
 			if assets := os.Getenv("E2E_BASTION_ASSETS"); assets != "" {
-				bastion = newBastionState(strings.Split(assets, ","))
+				bastion = newBastionState(strings.Split(assets, ","), conn)
 			}
 			for newChannel := range channels {
 				switch newChannel.ChannelType() {
@@ -261,6 +261,9 @@ func main() {
 					if err == nil {
 						sessions++
 						usedSession = oneSession
+						if bastion != nil {
+							bastion.sessionOpened()
+						}
 						go serve(conn, fixture.sftpRoot, login, bastion, channel, reqs)
 					}
 				case "direct-tcpip":

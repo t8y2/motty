@@ -3918,6 +3918,9 @@ func (state *State) formatSFTPError(err error) string {
 	if errors.Is(err, sftpclient.ErrDestinationExists) || errors.Is(err, os.ErrExist) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDirectoryExists)
 	}
+	if errors.Is(err, sshconn.ErrInteractiveOnly) {
+		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrInteractiveOnly)
+	}
 	if errors.Is(err, os.ErrPermission) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrPermissionDenied)
 	}

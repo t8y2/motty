@@ -1018,6 +1018,7 @@ var ChineseMessages = Messages{
 	SessionReconnect:               "连接",
 	SessionReconnectHint:           "按回车重新连接。",
 	SessionReconnectHintFmt:        "按回车重新连接，或按 %s 关闭标签页。",
+	SessionContainerFmt:            "当前在容器 %s 中",
 	SessionCommandEndedHint:        "此标签页运行的命令已结束。请关闭此标签页，或从原来的终端重新打开。",
 	SessionCommandEndedHintFmt:     "此标签页运行的命令已结束。按 %s 关闭标签页，或从原来的终端重新打开。",
 	SessionNoShellInput:            "此标签没有可用的 Shell，按键未被发送。按回车可重新连接。",
@@ -1488,6 +1489,7 @@ var ChineseMessages = Messages{
 	SFTPErrDirectoryRequired:    "请输入文件夹名称",
 	SFTPErrDirectoryExists:      "该名称已存在",
 	SFTPErrPermissionDenied:     "没有权限操作该文件或目录",
+	SFTPErrInteractiveOnly:      "仅交互会话模式不打开文件面板",
 	SFTPErrReadOnlyLocation:     "该位置只读，无法修改",
 	SFTPCreatingDirectoryFmt:    "正在创建 %s…",
 	SFTPDirectoryCreatedFmt:     "已创建文件夹 %s",
@@ -2172,6 +2174,10 @@ var chineseAISettings = AISettingsMessages{
 	MCPTokenDesc:             "客户端必须携带它。重置后所有客户端都会断开。",
 	MCPReset:                 "重置令牌",
 	MCPResetDone:             "令牌已重置",
+
+	MCPTransferDirectory:       "本机传输目录",
+	MCPTransferDirectoryDesc:   "桌面 HTTP MCP 只能从此文件夹及其子文件夹上传，也只能下载到这里。",
+	MCPTransferDirectoryChoose: "选择文件夹",
 }
 var chineseTools = ToolsMessages{
 	SchemeGroup:             "终端配色",
@@ -2489,8 +2495,8 @@ var chineseTools = ToolsMessages{
 	PasteConfirmDescription: "粘贴包含换行的文本时先显示预览，可选择整段或逐行发送。关闭后按原样一次粘贴。",
 
 	ContainerShellRow:               "容器默认终端",
-	ContainerShellDescription:       "进入容器时优先使用所选 Shell（未安装时回退到 sh / bash / ash），也可右键临时选择。",
-	ContainerShellAuto:              "自动（sh / bash / ash）",
+	ContainerShellDescription:       "进入容器时优先使用所选 Shell（未安装时回退到 bash / sh / ash），也可右键临时选择。",
+	ContainerShellAuto:              "自动（bash / sh / ash）",
 	ContainerShellCustom:            "自定义命令",
 	ContainerShellCustomRow:         "默认进入命令",
 	ContainerShellCustomDescription: "进入容器时执行的命令，例如 bash -l、/bin/ash 或 python3。",
@@ -3363,7 +3369,7 @@ var chineseTools = ToolsMessages{
 	RemoteRestart:                     "重启",
 	RemoteLogs:                        "日志",
 	RemoteEnterShell:                  "进入容器",
-	RemoteErrNoShell:                  "容器中未找到可用的交互 Shell（sh、bash 或 ash）。",
+	RemoteErrNoShell:                  "容器中未找到可用的交互 Shell（bash、sh 或 ash）。",
 	RemoteShellRequiresRunning:        "只能进入正在运行的容器。",
 	RemoteShellUnsupportedHost:        "Windows SSH 主机的容器交互终端尚未支持。",
 	RemoteRemove:                      "删除",
