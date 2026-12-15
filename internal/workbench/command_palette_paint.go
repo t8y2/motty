@@ -131,8 +131,18 @@ func (state *State) declareCommandPaletteBody() {
 				ui.Spacer().Height(6).Shrink(0)
 			}
 		}
-		ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
-			Height(36).FillWidth().Shrink(0).NavigationKeys()
+		if palette.snippets && state.snippetSend.target != sendChosen {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
+					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else {
+			ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+				Height(36).FillWidth().Shrink(0).NavigationKeys()
+		}
 		if count == 0 {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil

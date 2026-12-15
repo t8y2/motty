@@ -23,6 +23,7 @@ var (
 	hitCommandPaletteDismiss = tree.ID(commandPaletteHits, "command-palette-dismiss")
 	hitCommandPaletteClose   = tree.ID(commandPaletteHits, "command-palette-close")
 	hitCommandPaletteSearch  = tree.ID(commandPaletteHits, "command-palette-search")
+	hitSnippetPickerAdd      = tree.ID(commandPaletteHits, "snippet-picker-add")
 	hitCommandPaletteItems   = tree.Sub(commandPaletteHits, tree.Name("command-palette-items"))
 	// The group headings of the new-tab picker are places too: the pointer over
 	// one shows no choice lit, and a press on one chooses nothing.
@@ -630,6 +631,10 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 		// The bar's checkbox is a control of the picker's chrome, not a row of
 		// its searchable list. It switches in place without closing the dialog.
 		state.toggleCommandBarFromPicker()
+		return
+	case hitSnippetPickerAdd:
+		state.closeCommandPalette()
+		state.startInlineSnippetDraft("")
 		return
 	case hitCommandPaletteSearch:
 		return
