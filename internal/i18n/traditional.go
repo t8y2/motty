@@ -948,6 +948,7 @@ var TraditionalMessages = Messages{
 	MenuUnlockTab:                  "解鎖分頁",
 	CloseLockedTabTitle:            "關閉已鎖定的分頁？",
 	TabLockedHint:                  "已鎖定，關閉前需要確認",
+	TabSessionIDFmt:                "工作階段 ID %d",
 	CloseLockedTabDescriptionFmt:   "「%s」已鎖定。關閉後，此分頁中的工作階段將中斷，終端機也會關閉。",
 	CloseLockedTabsDescriptionFmt:  "包含 %d 個已鎖定的分頁。關閉後，這些分頁中的工作階段將中斷，終端機也會關閉。",
 	CloseTabsTitleFmt:              "關閉 %d 個分頁？",

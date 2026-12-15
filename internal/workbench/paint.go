@@ -1437,7 +1437,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
 	if !editing {
 		// A tooltip must not cover the field the name is being typed in.
-		tabOptions.Hint = state.workspaceTabHint(workspace, label)
+		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
 		// The tab under the field is not a second focusable control: the field
@@ -1529,16 +1529,14 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 // workspace tab: the connection number and the name the tab shows, the host
 // connection and its tags and notes, then the directory path or desktop status
 // the tab itself cannot fit.
-func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
+func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, number string) string {
 	session := state.tabSession(workspace)
 	hint := label
 	if directory := state.tabDirectory(workspace); directory != "" {
 		hint = directory
 	}
-	// The number is the same session id the assistant's tools take, so a name
-	// shared by two connections is still unambiguous.
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint), state.tabHoverDetail(session))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1615,21 +1613,27 @@ func (state *State) tabHoverDetail(session *Session) string {
 	return session.tabDetail
 }
 
-// tabHoverIdentity is the tab hint's "<session id>:<label>" first line. The
-// result is cached per session because a warm tab strip must not allocate,
-// while formatting the number and joining the label would allocate on every
-// frame. Empty label gives the number alone.
-func (session *Session) tabHoverIdentity(label string) string {
-	if session.tabHintID == session.ID && session.tabHintLabel == label && session.tabHint != "" {
+// Numbered tabs lead with the shortcut position shown on the tab. Keep the
+// stable ID used by the assistant on its own line, even if the numbers match.
+func (session *Session) tabHoverIdentity(label, number, idFmt string) string {
+	if session.tabHintID == session.ID && session.tabHintLabel == label &&
+		session.tabHintNumber == number && session.tabHintIDFmt == idFmt && session.tabHint != "" {
 		return session.tabHint
 	}
 	session.tabHintID, session.tabHintLabel = session.ID, label
-	if label == "" {
-		session.tabHint = fmt.Sprint(session.ID)
-	} else {
-		session.tabHint = fmt.Sprint(session.ID) + ":" + label
+	session.tabHintNumber, session.tabHintIDFmt = number, idFmt
+	prefix := number
+	if prefix == "" {
+		prefix = sessionHandle(session.ID)
 	}
-	return session.tabHint
+	if label != "" {
+		prefix += ":" + label
+	}
+	if number != "" {
+		prefix += "\n" + fmt.Sprintf(idFmt, session.ID)
+	}
+	session.tabHint = prefix
+	return prefix
 }
 
 // tabHoverLead caches the identity line and the detail block joined as the tab
