@@ -193,6 +193,7 @@ type savedState struct {
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
+	SFTPPinnedTabOff          bool         `json:"sftp_pinned_tab_off,omitempty"`
 	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
 	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
 	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
@@ -798,6 +799,7 @@ func (state *State) snapshot() savedState {
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
+		SFTPPinnedTabOff:           state.sftpPinnedTabOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
 		SFTPRenameOnClick:          state.sftpRenameOnClick,
 		// Stored negated so a state written before the choice was remembered

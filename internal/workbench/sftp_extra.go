@@ -54,6 +54,7 @@ var (
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
 	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
+	hitSettingsPinnedSFTPTab        = tree.ID(sftpHits, "settings-pinned-sftp-tab")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
 	hitSettingsPanelLeft            = tree.ID(sftpHits, "settings-panel-left")
 	hitSettingsPanelRight           = tree.ID(sftpHits, "settings-panel-right")
@@ -505,6 +506,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
+			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, !state.sftpPinnedTabOff, hitSettingsPinnedSFTPTab)
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
@@ -580,6 +582,11 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.save()
 	case hitSettingsClearCompleted:
 		state.sftpClearCompleted = !state.sftpClearCompleted
+		state.save()
+	case hitSettingsPinnedSFTPTab:
+		state.sftpPinnedTabOff = !state.sftpPinnedTabOff
+		state.chrome.geometry.valid = false
+		state.leaveHiddenPinnedSFTPTab()
 		state.save()
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
@@ -751,7 +758,10 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
+	state.sftpPinnedTabOff = saved.SFTPPinnedTabOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
+	state.chrome.geometry.valid = false
+	state.leaveHiddenPinnedSFTPTab()
 	state.sftpRenameOnClick = saved.SFTPRenameOnClick
 	state.sftpShowHidden = !saved.SFTPHiddenOff
 	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
