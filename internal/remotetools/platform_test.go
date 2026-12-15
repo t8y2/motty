@@ -806,3 +806,63 @@ func TestPOSIXWrappedCommandsRunThroughInstalledShells(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsVolumeInspectEscapesDoubleQuotes(t *testing.T) {
+	ctx := context.Background()
+	wantWinFormat := `'motty-vol:{{.Name}}|{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}},{{end}}{{end}}'`
+	wantUnixFormat := `'motty-vol:{{.Name}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}'`
+
+	for _, resolved := range []bool{false, true} {
+		name := "systemRunner"
+		if resolved {
+			name = "engineRunner"
+		}
+		t.Run(name, func(t *testing.T) {
+			results := []scriptedResult{
+				{output: "pgdata|local|local\n"},
+				{output: "c11111111111\n"},
+				{output: "motty-vol:/db|pgdata,\n"},
+			}
+			if resolved {
+				results = append([]scriptedResult{{output: "docker\n"}}, results...)
+			}
+			raw := &scriptedRunner{results: results}
+			runner := ForSystem(raw, "windows")
+			if resolved {
+				var err error
+				runner, _, err = ResolveEngine(ctx, runner)
+				if err != nil {
+					t.Fatalf("ResolveEngine: %v", err)
+				}
+			}
+			volumes, err := Resources(ctx, runner, Volumes)
+			if err != nil || len(volumes) != 1 || !volumes[0].InUse || volumes[0].Cells[3] != "db" || volumes[0].VolumeUsageError != nil {
+				t.Fatalf("volumes = %+v, err = %v", volumes, err)
+			}
+			inspectCmd := raw.commands[len(raw.commands)-1]
+			script := decodePowerShell(t, inspectCmd)
+			if !strings.Contains(script, "& $docker inspect --format "+wantWinFormat+" c11111111111 2>&1") {
+				t.Fatalf("Windows PowerShell volume inspect command did not escape double quotes:\n%s", script)
+			}
+			if strings.Contains(script, wantUnixFormat) {
+				t.Fatalf("Windows PowerShell volume inspect command kept unescaped double quotes:\n%s", script)
+			}
+		})
+	}
+
+	t.Run("unix keeps unescaped double quotes", func(t *testing.T) {
+		raw := &scriptedRunner{results: []scriptedResult{
+			{output: "pgdata|local|local\n"},
+			{output: "c11111111111\n"},
+			{output: "motty-vol:/db|pgdata,\n"},
+		}}
+		volumes, err := Resources(ctx, ForSystem(raw, "linux"), Volumes)
+		if err != nil || len(volumes) != 1 || !volumes[0].InUse || volumes[0].Cells[3] != "db" {
+			t.Fatalf("volumes = %+v, err = %v", volumes, err)
+		}
+		script := unwrapPOSIXShell(t, raw.commands[len(raw.commands)-1])
+		if !strings.Contains(script, "inspect --format "+wantUnixFormat+" c11111111111 2>&1") {
+			t.Fatalf("Unix volume inspect command = %s", script)
+		}
+	})
+}
