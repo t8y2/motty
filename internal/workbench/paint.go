@@ -2365,7 +2365,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// too narrow for both panes the chips come back over the list.
 	plan.sideVisible = layout.sideVisible
 	plan.showChips = state.hasHostFilter() && !layout.sideVisible && !plan.anySelected
-	plan.showGroupControls = plan.showChips && !state.hostFilterOn
+	// The list's expand-all and collapse-all stay while the tree is shown: the
+	// tree's header pair folds only the tree, so these are the list's own.
+	plan.showGroupControls = state.hasHostFilter() && !plan.anySelected && !state.hostFilterOn
 	plan.compactHostControls = layout.compact
 	if plan.showChips {
 		// A short window keeps the chips on a row of their own, above the
