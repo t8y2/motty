@@ -1489,6 +1489,7 @@ var EnglishMessages = Messages{
 	SFTPErrDirectoryRequired:    "Enter a folder name",
 	SFTPErrDirectoryExists:      "An item with this name already exists",
 	SFTPErrPermissionDenied:     "Permission denied",
+	SFTPErrInteractiveOnly:      "Interactive-session-only mode does not open the file panel",
 	SFTPErrReadOnlyLocation:     "This location is read-only",
 	SFTPCreatingDirectoryFmt:    "Creating %s…",
 	SFTPDirectoryCreatedFmt:     "Created folder %s",

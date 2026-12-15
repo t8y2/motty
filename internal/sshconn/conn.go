@@ -64,6 +64,10 @@ var (
 	// working; a caller that can name the setting which avoids it tests this
 	// error first.
 	ErrTooManyAuthAttempts = errors.New("sshconn: too many authentication attempts")
+	// ErrInteractiveOnly reports that the connection is confined to its
+	// interactive session, so a service that needs another session channel on
+	// it (such as SFTP or SCP) is refused instead of sent.
+	ErrInteractiveOnly = errors.New("sshconn: interactive session only")
 )
 
 // maxPasswordAttempts is how many passwords the user may try per method.
@@ -240,10 +244,11 @@ type Status struct {
 	// OpenSSH, so the guess may name the distribution the host was built from
 	// instead of the one it is: it fills a blank, and never more than that.
 	SystemProvisional bool
-	// ProbeRefused reports that the server ended an established connection on
-	// the client's own optional command probes: the pty and shell it permits
-	// were evidently not the whole of what it accepts. The owner should retry
-	// with Config.InteractiveOnly, which is what such a server requires.
+	// ProbeRefused reports that the server refused the client's optional command
+	// probes, by refusing a command channel or by ending the established
+	// connection on one: the pty and shell it permits are evidently the whole
+	// of what it accepts. The owner confines the host to Config.InteractiveOnly,
+	// which is what such a server requires.
 	ProbeRefused bool
 	// ProbesAnswered reports that the server ran one of the client's optional
 	// command probes, so it permits command sessions. A close of such a
@@ -402,7 +407,8 @@ func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || 
 // withheld on this connection, either by configuration or because the server's
 // banner identifies a device CLI or single-channel bastion.
 func (conn *Conn) interactiveOnlySession() bool {
-	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
+		conn.probeState().hasRefused()
 }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
@@ -1021,7 +1027,8 @@ func (conn *Conn) run() {
 		// get a bounded moment to name the cause. A client-initiated close
 		// (keepalive timeout or link change) aborts in-flight probes too, so it
 		// must not be mistaken for a server refusal.
-		probeRefused := closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
+		probeRefused := conn.probeState().hasRefused() ||
+			closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
 		conn.update(func(status *Status) {
 			status.Phase = PhaseClosed
 			status.Err = closedErr

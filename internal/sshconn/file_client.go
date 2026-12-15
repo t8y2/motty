@@ -343,7 +343,14 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // authentication failure latches fileFallback for the lifetime of this Conn so
 // later file operations do not repeatedly pay a failing dial timeout or risk
 // repeated failed auth attempts.
+//
+// A connection confined to its interactive session refuses file transports
+// outright: opening SFTP or SCP would create another session channel on a
+// transport whose server permits only the interactive shell.
 func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
+	if conn.interactiveOnlySession() {
+		return nil, ErrInteractiveOnly
+	}
 	primary, err := conn.SessionClient(ctx)
 	if err != nil {
 		return nil, err
