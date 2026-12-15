@@ -1841,6 +1841,12 @@ var englishAIPanel = AIPanelMessages{
 	PromptExplain:     "Explain the recent output of this terminal and point out anything wrong.",
 }
 var englishAISettings = AISettingsMessages{
+	AIDefaultModelGroup:    "Default reply model",
+	AIDefaultModelRow:      "Default model for new chats",
+	AIDefaultModelDesc:     "Multiple providers can stay enabled below; their enabled models appear in the chat composer's quick model switcher.",
+	AIDefaultModelNone:     "No enabled models",
+	AIDefaultModelSearchPH: "Search enabled models…",
+
 	CLIAuthTitle:            "CLI authentication",
 	CLIAuthLogin:            "Sign in",
 	CLIAuthDevice:           "Device code",

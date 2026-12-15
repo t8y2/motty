@@ -57,6 +57,76 @@ func panelState(t testing.TB, model llm.Provider) (*State, *fakeShell) {
 	return state, shell
 }
 
+func TestAIDefaultModelPickerSearchesByProviderAndPersists(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"alpha", "beta"} {
+		if err := db.SaveProvider(store.Provider{ID: id, Name: id, Kind: store.KindOpenAI, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		models := []store.Model{{Name: "chat", Enabled: true}}
+		selected := "chat"
+		if id == "alpha" {
+			// alpha starts on a different model so overwriting every
+			// provider's selection would show up as a changed value here.
+			models = append([]store.Model{{Name: "alpha-chat", Enabled: true}}, models...)
+			selected = "alpha-chat"
+		}
+		if err := db.SaveModels(id, models); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetProviderModel(id, selected); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetPreferredProvider("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsAssistant)
+	driver := paneDriver(t, state, panelWide)
+	clickPaintedHit(t, driver, hitAIDefaultModelSelect)
+	if err := driver.Type("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	provider, selections, err := db.ModelSelections()
+	if err != nil || provider != "beta" || selections["alpha"] != "alpha-chat" || selections["beta"] != "chat" {
+		t.Fatalf("provider = %q, selections = %v, error = %v", provider, selections, err)
+	}
+	clickPaintedHit(t, driver, hitAIDefaultModelSelect)
+	if err := driver.Type("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleOption && !hit.IsLabel && hit.Label == "chat" {
+			clickPaintedHit(t, driver, hit.ID)
+			break
+		}
+	}
+	provider, selections, err = db.ModelSelections()
+	if err != nil || provider != "alpha" || selections["alpha"] != "chat" || selections["beta"] != "chat" {
+		t.Fatalf("provider after click = %q, selections = %v, error = %v", provider, selections, err)
+	}
+	clickPaintedHit(t, driver, hitAIDefaultModelSelect)
+	if err := driver.Type("no-such-model"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	provider, selections, err = db.ModelSelections()
+	if err != nil || provider != "alpha" || selections["alpha"] != "chat" || selections["beta"] != "chat" {
+		t.Fatalf("provider after unmatched search = %q, selections = %v, error = %v", provider, selections, err)
+	}
+}
+
 // withModel chooses a default model, as the settings section does.
 func withModel(t testing.TB, state *State) {
 	t.Helper()
