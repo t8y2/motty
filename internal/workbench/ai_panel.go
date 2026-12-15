@@ -652,22 +652,40 @@ func (state *State) setAIPanelOpen(open bool) {
 	state.aiPanelSync()
 }
 
-// reconcileAIPanelWithMonitor keeps the assistant and the monitor from being
-// left as two drawers at once: when both are open and the window cannot dock
-// them side by side, the monitor keeps the space and the assistant closes, its
-// conversation preserved, as showMonitor already decides for the reverse order.
-// The window must never hold two drawers, and never a scope-less assistant
-// drawer under the monitor's trapped one. Resize and a question the assistant
-// raises on its own call this.
-func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
-	if !state.ai.open {
+// reconcileWorkspacePanels keeps the open workspace panels within what the
+// dock can show after a change to the open set, a panel's edge or size, the
+// window size or the active workspace. The window must never hold two drawers,
+// and never a scope-less assistant drawer under the monitor's trapped one.
+//
+// The assistant and the monitor must both dock; when they cannot, the monitor
+// keeps the space and the assistant closes, its conversation preserved, as
+// showMonitor already decides for the reverse order. keep names the panel the
+// user just opened or moved, which stays: moving or opening the assistant
+// closes the monitor instead of the assistant. keep may be zero for a passive
+// change such as a window resize or a workspace switch. Opening the files panel
+// also closes a monitor that cannot dock beside it, so the files panel the user
+// asked for is the one shown.
+func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
+	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
 	workspace := state.deck.ActiveWorkspace()
-	if !state.monitorShown(workspace) || state.monitorAndAICanCoexist(workspace, size) {
+	if workspace == 0 {
 		return
 	}
-	state.setAIPanelOpen(false)
+	if state.ai.open && state.monitorShown(workspace) && !state.monitorAndAICanCoexist(workspace, size) {
+		if keep == sidePanelAssistant {
+			state.closeMonitor()
+		} else {
+			state.setAIPanelOpen(false)
+		}
+	}
+	if keep == sidePanelFiles && state.monitorShown(workspace) {
+		plan := state.workspaceDockPlan(workspace, size)
+		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
+			state.closeMonitor()
+		}
+	}
 }
 
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:

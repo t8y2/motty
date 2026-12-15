@@ -38,4 +38,7 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 		}
 	}
 	_ = state.deck.SetContext(id, context)
+	if id == state.deck.ActiveWorkspace() {
+		state.reconcileWorkspacePanels(state.viewport, sidePanelFiles)
+	}
 }
