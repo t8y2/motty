@@ -47,6 +47,7 @@ type toolbarDockDrag struct {
 	drop                       toolbarDockDrop
 }
 type toolbarDockUI struct {
+	shortcutHints           [shortcutActionCount]toolbarHint
 	hits                    [maxBarTools]toolbarDockHit
 	count                   int
 	topLeft, topRight       toolbarDockTopGroup
@@ -73,6 +74,41 @@ type toolbarDockUI struct {
 	bottomLeftBuffer  [maxBarTools]barTool
 	bottomRightBuffer [maxBarTools]barTool
 	sideScratch       [2]toolbarDockSideScratch
+}
+
+// Only pair buttons with keys that run the same action. The broadcast button,
+// for example, opens a menu while its shortcuts immediately toggle a scope.
+var toolbarShortcuts = map[gfx.ID]shortcutAction{
+	hitHostsPanel:          shortcutHostsPanel,
+	hitAIToggle:            shortcutAssistant,
+	hitWindowLocalTerminal: shortcutLocalTerminal,
+	hitCommandPalette:      shortcutCommandPalette,
+	hitWindowSettings:      shortcutSettings,
+	hitTerminalSnippets:    shortcutSnippetPicker,
+	hitPaneSplitHorizontal: shortcutPaneSplitHorizontal,
+	hitPaneSplitVertical:   shortcutPaneSplitVertical,
+	hitPaneClose:           shortcutPaneClose,
+	hitSFTPOpen:            shortcutSFTP,
+}
+
+type toolbarHint struct {
+	label, keys, text string
+}
+
+// Cache the tooltip across paints until the binding or the localized label
+// changes. The files button's label also depends on the active session.
+func (state *State) toolbarShortcutHint(id gfx.ID, label string) string {
+	action := toolbarShortcuts[id]
+	if action == shortcutNone || !state.shortcuts.chords.Chord(action).Valid() {
+		return label
+	}
+	keys := state.shortcuts.labels[action]
+	hint := &state.toolbarDock.shortcutHints[action]
+	if hint.label != label || hint.keys != keys {
+		hint.label, hint.keys = label, keys
+		hint.text = label + " (" + keys + ")"
+	}
+	return hint.text
 }
 
 // toolbarDockSideScratch is what the workbench page's side container leaves for
