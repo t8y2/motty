@@ -72,13 +72,13 @@ func (w *sftpWindow) applyFolderFilter(local bool) {
 	w.cancelDrag()
 	folder := w.folder(local)
 	folder.rememberSelection()
-	w.owner.applySFTPFilter(w.view, folder, false)
+	w.owner.applySFTPFilter(w.paneView(local), folder, false)
 	w.ui.offset[sideIndex(local)] = float32(folder.first) * sftpRowHeight
 }
 
 func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 	if local, ok := w.targetSide(id); ok {
-		w.activeLocal, w.view.local = local, local
+		w.setActivePane(local)
 	}
 	if id == hitSFTPWindowHeaderDismiss {
 		w.closeHeaderMenu()
@@ -89,31 +89,32 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 	}
 	for side := range 2 {
 		folder, local := w.folder(side == 0), side == 0
-		if w.owner.clickSFTPHistory(w.view, local, id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
+		view, remote := w.paneView(local), w.paneRemote(local)
+		if w.owner.clickSFTPHistory(view, local, id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
 			return true
 		}
 		switch id {
 		case sftpWindowMore[side]:
 			w.cancelDrag()
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			folder.headerMenuOpen = true
 			return true
 		case sftpWindowFilterToggle[side]:
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			folder.filterOpen = !folder.filterOpen
 			return true
 		case sftpWindowHeaderEditor[side]:
-			w.activeLocal, w.view.local = local, local
-			w.owner.openSFTPInEditor(w.view)
+			w.setActivePane(local)
+			w.owner.openSFTPInEditor(view)
 			return true
 		case sftpWindowHidden[side]:
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			folder.showHidden = !folder.showHidden
-			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
+			w.owner.rememberSFTPShowHidden(!remote, folder.showHidden)
 			w.applyFolderFilter(local)
 			return true
 		case sftpWindowFilterClear[side]:
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			folder.clearFilter()
 			w.applyFolderFilter(local)
 			return true
@@ -151,9 +152,10 @@ func (w *sftpWindow) filterEscape(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // can reach, the filters and hidden toggle, and the actions the bar could not fit.
 func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	m, folder, local := w.owner.messages, w.folder(side == 0), side == 0
+	remote := w.paneRemote(local)
 	tools := m.Tools
 	var rows menuRows
-	ready := w.owner.sftpNavigationReady(w.view, local)
+	ready := w.owner.sftpNavigationReady(w.paneView(local), !remote)
 	_, canBack := folder.historyTarget(-1)
 	_, canForward := folder.historyTarget(1)
 	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryBack[side], Label: tools.FilesBack, Shortcut: "Alt+Left", Disabled: !ready || !canBack})
@@ -171,17 +173,17 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: sftpWindowFilterToggle[side], Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	if label, disabled := w.owner.sftpEditorItem(w.view, folder); label != "" {
+	if label, disabled := w.owner.sftpEditorItem(w.paneView(local), folder); label != "" {
 		rows.add(components.ContextMenuItem{ID: sftpWindowHeaderEditor[side], Label: label, Icon: lucideIcons[iconExternal], Disabled: disabled})
 	}
-	busy := w.browse.pending != nil || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected())
+	busy := w.browse.pending != nil || !remote && w.pendingLocal != "" || remote && (w.paneView(local).busy || !w.paneConnected(local))
 	rows.add(components.ContextMenuItem{
 		ID:    sftpWindowActions[side].At(sftpWindowActionIndex(hitSFTPCalculateDirectorySize)),
-		Label: m.SFTPWindow.CalculateDirectorySize, Icon: lucideIcons[iconInfo], Disabled: folder.path == "" || !local && w.view.openFiles == nil,
+		Label: m.SFTPWindow.CalculateDirectorySize, Icon: lucideIcons[iconInfo], Disabled: folder.path == "" || remote && w.paneView(local).openFiles == nil,
 	})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFile[side], Label: m.SFTPNewFile, Icon: lucideIcons[iconSFTPNewFile], Disabled: busy})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
-	if !local {
+	if remote {
 		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
 		if paneWidth < sftpPaneTransferWidth {
 			// The bar leaves out Upload and Download on a narrow pane: they are here instead.
@@ -207,12 +209,14 @@ const sftpPaneShortDateWidth = 420
 
 // upDisabled reports whether a side cannot go up a folder now.
 func (w *sftpWindow) upDisabled(local bool) bool {
-	return w.folder(local).path == "" || !local && (w.view.busy || !w.connected())
+	remote, view := w.paneRemote(local), w.paneView(local)
+	return w.folder(local).path == "" || remote && (view.busy || !w.paneConnected(local))
 }
 
 // refreshDisabled reports whether a side cannot be read again now.
 func (w *sftpWindow) refreshDisabled(local bool) bool {
-	return !local && (w.view.busy || (!w.connected() && !w.canReconnectOwned()))
+	remote, view := w.paneRemote(local), w.paneView(local)
+	return remote && (view.busy || (!w.paneConnected(local) && !(!local && w.right.view == nil && w.canReconnectOwned())))
 }
 
 // headerMenuAvailable reports whether the window's More menu may open now. A pane
