@@ -109,5 +109,5 @@ func terminalBufferPositionLess(left, right term.BufferPosition) bool {
 }
 
 func terminalLinkPosition(screen *term.Terminal, position term.Position) term.BufferPosition {
-	return term.BufferPosition{Line: screen.ViewLine(position.Row), Column: position.Column}
+	return term.BufferPosition{Line: screen.ViewLine(0) + position.Row, Column: position.Column}
 }

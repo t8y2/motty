@@ -32,6 +32,7 @@ var (
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime    = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuWordWrap      = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 )
 
 // maxMenuActions bounds what the menu offers for the text under the pointer.
@@ -327,6 +328,10 @@ func (state *State) declareTerminalMenu() {
 		logLabel = messages.MenuOutputLogStop
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	rows.add(components.ContextMenuItem{
+		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
+		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
+	})
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
@@ -344,15 +349,18 @@ func (state *State) declareTerminalMenu() {
 	rows.chord(chord(shortcutPaneSplitHorizontal))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
 	rows.chord(chord(shortcutPaneSplitVertical))
-	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
-		sub.RowHeight(contextMenuRow)
-		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
-			ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
-		}
-		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
-			ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
-		}
-	})
+	// The terminal-only window has no host management to pick another host from.
+	if !state.terminalOnly {
+		rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+			sub.RowHeight(contextMenuRow)
+			if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+				ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+			}
+			if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+				ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+			}
+		})
+	}
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -453,6 +461,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.saveTerminalOutput(session)
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
+	case hitTerminalMenuWordWrap:
+		state.toggleTerminalWordWrap()
 	case hitTerminalMenuGutterNumbers:
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:

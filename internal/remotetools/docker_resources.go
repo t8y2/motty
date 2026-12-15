@@ -51,6 +51,9 @@ func (kind Kind) listingAttempts() []listingAttempt {
 		return []listingAttempt{
 			{"docker network ls --format '{{.ID}}|{{.Name}}|{{.Driver}}|{{.Scope}}' 2>&1", 4, 0},
 			{"docker network ls --format '{{.ID}}|{{.Name}}|{{.Driver}}' 2>&1", 4, 1},
+			// nerdctl has no Driver or Scope template field; its ID is also
+			// empty for the networks it did not create (bridge, host, none).
+			{"docker network ls --format '{{.ID}}|{{.Name}}' 2>&1", 4, 2},
 		}
 	}
 	// Images: .Containers is authoritative on Docker 29+ (zero extra commands).
@@ -315,8 +318,14 @@ func ParseResources(kind Kind, output []byte, fields int) ([]Resource, error) {
 		case Networks:
 			// Cells: name, subnet, ID, driver, scope. The listing has no subnet;
 			// addNetworkSubnets fills that cell from inspect.
-			resource.Key = parts[0]
-			resource.Cells = []string{parts[1], "", parts[0], parts[2], parts[3]}
+			id := parts[0]
+			if id == "" {
+				// nerdctl does not give its built-in networks an ID; their
+				// unique name addresses them instead.
+				id = parts[1]
+			}
+			resource.Key = id
+			resource.Cells = []string{parts[1], "", id, parts[2], parts[3]}
 		}
 		if !referencePattern.MatchString(resource.Key) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
@@ -347,6 +356,7 @@ const networkShortIDLength = 12
 // matches field names without case, so one report reads both engines.
 type networkInspectReport struct {
 	ID      string          `json:"id"`
+	Name    string          `json:"name"`
 	IPAM    networkIPAM     `json:"ipam"`
 	Subnets []networkSubnet `json:"subnets"`
 }
@@ -395,10 +405,13 @@ func addNetworkSubnets(ctx context.Context, runner Runner, list []Resource) {
 	}
 	subnets := make(map[string]string, len(reports)*2)
 	for _, report := range reports {
+		text := report.subnetText()
+		if report.Name != "" {
+			subnets[report.Name] = text
+		}
 		if report.ID == "" {
 			continue
 		}
-		text := report.subnetText()
 		subnets[report.ID] = text
 		if len(report.ID) > networkShortIDLength {
 			subnets[report.ID[:networkShortIDLength]] = text
@@ -647,6 +660,10 @@ func ImageHistory(ctx context.Context, runner Runner, ref string) ([]ImageHistor
 		return nil, fmt.Errorf("remotetools: %q is not an image reference", ref)
 	}
 	output, err := runner.RunCommand(ctx, "docker history --no-trunc --format '{{.ID}}|{{.CreatedSince}}|{{.Size}}|{{.CreatedBy}}' "+ref+" 2>&1", maxOutput)
+	if err != nil && missingTemplateField(output, "ID") {
+		// nerdctl's history row names the layer Snapshot instead of ID.
+		output, err = runner.RunCommand(ctx, "docker history --no-trunc --format '{{.Snapshot}}|{{.CreatedSince}}|{{.Size}}|{{.CreatedBy}}' "+ref+" 2>&1", maxOutput)
+	}
 	if err != nil {
 		if missingContainerCLI(output) {
 			return nil, ErrNoContainerRuntime

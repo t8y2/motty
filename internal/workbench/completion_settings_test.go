@@ -259,7 +259,7 @@ func canvasHasText(canvas *gfx.Canvas, value string) bool {
 }
 
 func TestNewRemovesLegacyDownloadedCatalog(t *testing.T) {
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	legacy := filepath.Join(dir, "completion", "catalog.bin")
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)

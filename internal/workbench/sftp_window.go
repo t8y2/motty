@@ -702,8 +702,22 @@ func (w *sftpWindow) queueSelection(local bool) {
 	w.queueEntries(local, entries, w.folder(local).path, w.folder(!local).path)
 }
 
+// remoteNavigationAway reports whether the remote side is on its way to a
+// directory other than target. An upload may start while the remote side is
+// busy with other work, but not into the directory the user is leaving: it
+// would land where the user no longer looks.
+func (w *sftpWindow) remoteNavigationAway(target string) bool {
+	for _, pending := range [...]string{w.view.pathRequest, w.view.preparingPath} {
+		if pending != "" && pending != target {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy && !fromLocal || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
+	if !w.connected() || w.view.worker == nil || w.view.busy && (!fromLocal || w.remoteNavigationAway(targetDir)) || w.pendingLocal != "" ||
+		sourceDir == "" || targetDir == "" ||
 		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
 		return
 	}

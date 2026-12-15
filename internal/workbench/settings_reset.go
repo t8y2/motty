@@ -25,7 +25,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"language", "terminal_only", "tab_double_click", "tab_hover_delay_ms", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
 		},
@@ -44,7 +44,7 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "icon_color",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
 			"toast_position", "terminal_toolbar_position", "tab_orientation", "horizontal_tab_width",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
@@ -58,6 +58,7 @@ var (
 	terminalDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
+		"terminal_word_wrap_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
 		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",

@@ -12,7 +12,13 @@
 // sound device: the output blocks while it holds enough sound to play, and a
 // receive goroutine parked there would stop the screen updates and the
 // framebuffer lock the display reads under. Each negotiated format gets one
-// player goroutine fed through a bounded queue instead.
+// player goroutine fed through a bounded queue instead. That goroutine also
+// owns the output's lifetime after negotiation: it releases the output when
+// the server stops the sound (SNDC_CLOSE) and opens it again when sound comes
+// back, so a pause frees the device and the receive goroutine never opens it.
+// SNDC_CLOSE closes the released output on a goroutine of its own, which
+// interrupts a Write stuck on a stalled device without the receive goroutine
+// waiting for it.
 package rdpsnd
 
 import (
@@ -66,8 +72,9 @@ const (
 
 // Output opens a player for the PCM the server will send. It is called during
 // format negotiation, at most once per negotiated format, and the handler
-// takes ownership of the writer: Close closes it. A nil Output asks the
-// server for no audio.
+// takes ownership of the writer: Close closes it. Close may run while a Write
+// is in progress, from another goroutine, and must make that Write return; a
+// Write after Close fails. A nil Output asks the server for no audio.
 type Output func(sampleRate uint32, channels uint16) (io.WriteCloser, error)
 
 // Handler speaks the client side of the rdpsnd channel.
@@ -78,6 +85,9 @@ type Handler struct {
 
 	serverFormats []audioFormat
 	version       uint16
+	// mp3 decodes the waves of the MP3 format offered after the PCM one, or
+	// is nil when none is. The receive goroutine alone uses it.
+	mp3 *mp3Decoder
 
 	mu           sync.Mutex
 	clientFormat *audioFormat
@@ -91,6 +101,10 @@ type Handler struct {
 	pendingNo   uint16
 	pendingBlk  byte
 	pendingHead [4]byte
+	// pendingSize is the length of the Wave PDU modulo 64 KiB: BodySize, 16
+	// bits, counts the WaveInfo body and the audio, less the four bytes of
+	// padding.
+	pendingSize int
 
 	// audioBuf is the receive goroutine's scratch for the bytes of a wave
 	// that span two PDUs. It is valid until the next PDU.
@@ -107,40 +121,77 @@ type wave struct {
 }
 
 // player owns an output and the goroutine that writes to it, so that the
-// receive goroutine never waits for the device.
+// receive goroutine never waits for the device: it only queues sound, and
+// every open happens on this goroutine and every close off the receive one.
+// SNDC_CLOSE releases the output, and the goroutine opens a new one through
+// open when the next sound arrives; out is nil in between.
 type player struct {
-	out      io.WriteCloser
+	open     func() (io.WriteCloser, error)
 	log      *slog.Logger
 	maxBytes int
 
 	mu     sync.Mutex
 	wake   *sync.Cond
+	out    io.WriteCloser
 	queue  []wave
 	queued int
 	spare  [][]byte
+	// sound counts the SNDC_CLOSEs: an open that began before the last one
+	// was for the sound that stopped, and neither its output nor its failure
+	// belongs to the next one.
+	sound  uint64
 	closed bool
-	failed bool
-	done   chan struct{}
+	// failures counts the output failures, or failed opens, since the output
+	// last played or the server last stopped. Until retryAt the sound is
+	// confirmed unplayed; then the next wave tries the device again, each
+	// time after a longer wait, so a device that comes back a moment later
+	// plays the rest of the sound.
+	failures int
+	retryAt  time.Time
+	// releasing holds, for each output being closed in the background, a
+	// channel closed once it is: the next open waits for them, since a
+	// device that allows one stream at a time refuses it before.
+	releasing []chan struct{}
+	done      chan struct{}
 }
 
-func newPlayer(out io.WriteCloser, maxBytes int, log *slog.Logger) *player {
-	p := &player{out: out, log: log, maxBytes: maxBytes, done: make(chan struct{})}
+// firstRetry and lastRetry bound the wait before a failed output is tried
+// again; it doubles with each failure in a row. releaseWait bounds how long
+// an open waits for the outputs released before it to close: a device that
+// never finishes closing delays the next sound by that much, not for ever.
+// Tests change them.
+var (
+	firstRetry  = 250 * time.Millisecond
+	lastRetry   = 5 * time.Second
+	releaseWait = time.Second
+)
+
+func newPlayer(out io.WriteCloser, open func() (io.WriteCloser, error), maxBytes int, log *slog.Logger) *player {
+	p := &player{out: out, open: open, log: log, maxBytes: maxBytes, done: make(chan struct{})}
 	p.wake = sync.NewCond(&p.mu)
 	go p.run()
 	return p
 }
 
 // enqueue copies audio and hands it to the player goroutine. It reports false
-// when the output has failed, and the wave then needs its confirmation from the
-// caller. The waves it had to drop to stay within the bound are confirmed here.
+// when the player is closed or waiting to try a failed output again, and the
+// wave then needs its confirmation from the caller. The waves it had to drop
+// to stay within the bound are confirmed here.
 func (p *player) enqueue(audio []byte, timestamp uint16, block byte, send func([]byte) error) bool {
 	p.mu.Lock()
-	if p.failed || p.closed {
+	if p.closed || (p.failures > 0 && time.Now().Before(p.retryAt)) {
 		p.mu.Unlock()
 		return false
 	}
+	limit := p.maxBytes
+	if p.out == nil {
+		// While the output opens, after waiting up to releaseWait for the
+		// one released before it, the queue also holds that wait's worth: the
+		// start of the next sound is kept for the device rather than dropped.
+		limit += int(int64(p.maxBytes) * int64(releaseWait) / int64(maxQueuedMilliseconds*time.Millisecond))
+	}
 	var dropped []wave
-	for len(p.queue) > 0 && p.queued+len(audio) > p.maxBytes {
+	for len(p.queue) > 0 && p.queued+len(audio) > limit {
 		oldest := p.queue[0]
 		p.queue[0] = wave{}
 		p.queue = p.queue[1:]
@@ -166,6 +217,73 @@ func (p *player) enqueue(audio []byte, timestamp uint16, block byte, send func([
 	return true
 }
 
+// failLocked records a failure of the output for the sound playing now and
+// takes the sound still queued, which the caller confirms unplayed. p.mu is
+// held.
+func (p *player) failLocked() []wave {
+	p.failures++
+	wait := firstRetry
+	for i := 1; i < p.failures && wait < lastRetry; i++ {
+		wait *= 2
+	}
+	p.retryAt = time.Now().Add(min(wait, lastRetry))
+	pending := p.queue
+	p.queue, p.queued = nil, 0
+	return pending
+}
+
+// releaseLocked closes an output off the receive goroutine and off the
+// player's: a close waits for the device to stop, and it interrupts a Write
+// stuck on a device that stopped draining. The next open waits for it. p.mu
+// is held.
+func (p *player) releaseLocked(out io.WriteCloser) {
+	released := make(chan struct{})
+	pending := p.releasing[:0]
+	for _, ch := range p.releasing {
+		select {
+		case <-ch:
+		default:
+			pending = append(pending, ch)
+		}
+	}
+	p.releasing = append(pending, released)
+	go func() {
+		defer close(released)
+		out.Close()
+	}()
+}
+
+// awaitReleased waits until the outputs this player released have closed, or
+// until deadline. It reports whether they all closed.
+func (p *player) awaitReleased(deadline time.Time) bool {
+	p.mu.Lock()
+	pending := append([]chan struct{}(nil), p.releasing...)
+	p.mu.Unlock()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	for _, ch := range pending {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
+}
+
+// awaitStopped waits until the goroutine has stopped and every output it
+// released has closed, or until deadline. It reports whether they did.
+func (p *player) awaitStopped(deadline time.Time) bool {
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-p.done:
+	case <-timer.C:
+		return false
+	}
+	return p.awaitReleased(deadline)
+}
+
 func (p *player) run() {
 	defer close(p.done)
 	for {
@@ -174,64 +292,160 @@ func (p *player) run() {
 			p.wake.Wait()
 		}
 		if p.closed {
+			// close released the output.
 			p.mu.Unlock()
 			return
+		}
+		if p.out == nil {
+			sound := p.sound
+			p.mu.Unlock()
+			if !p.awaitReleased(time.Now().Add(releaseWait)) {
+				p.log.Warn("rdpsnd: the last output is still closing")
+			}
+			p.mu.Lock()
+			if p.closed {
+				// close ran while it waited: a closed player opens nothing.
+				p.mu.Unlock()
+				return
+			}
+			p.mu.Unlock()
+			out, err := p.open()
+			p.mu.Lock()
+			if p.closed {
+				// close ran while it opened.
+				if err == nil {
+					p.releaseLocked(out)
+				}
+				p.mu.Unlock()
+				return
+			}
+			if err == nil && p.sound != sound && len(p.queue) == 0 {
+				// The sound it was for stopped and nothing followed yet: the
+				// pause holds no device.
+				p.releaseLocked(out)
+				p.mu.Unlock()
+				continue
+			}
+			if err != nil {
+				// A failure for a sound the server has since stopped is not
+				// the next sound's: its waves try again.
+				var pending []wave
+				if p.sound == sound {
+					pending = p.failLocked()
+				}
+				p.mu.Unlock()
+				p.log.Warn("rdpsnd: cannot open the output", "error", err)
+				// The channel keeps confirming: the server waits for it.
+				for _, rest := range pending {
+					confirm(rest.send, rest.timestamp, rest.block, p.log)
+				}
+				continue
+			}
+			// Opened for the sound now queued, after any SNDC_CLOSE that came
+			// meanwhile.
+			p.out = out
 		}
 		w := p.queue[0]
 		p.queue[0] = wave{}
 		p.queue = p.queue[1:]
 		p.queued -= len(w.audio)
+		out := p.out
 		p.mu.Unlock()
 
-		_, err := p.out.Write(w.audio)
+		_, err := out.Write(w.audio)
 		if err != nil {
 			p.mu.Lock()
-			closed := p.closed
-			if !closed {
-				p.failed = true
-			}
-			pending := p.queue
-			p.queue, p.queued = nil, 0
-			p.mu.Unlock()
-			if closed {
+			if p.closed {
+				// After close the channel may be gone: nothing more is sent.
+				p.mu.Unlock()
 				return
 			}
-			p.log.Warn("rdpsnd: player stopped", "error", err)
+			// SNDC_CLOSE takes the output it releases: an error from that one
+			// ends nothing.
+			owned := p.out == out
+			var pending []wave
+			if owned {
+				p.out = nil
+				pending = p.failLocked()
+				p.releaseLocked(out)
+			}
+			p.mu.Unlock()
+			if owned {
+				p.log.Warn("rdpsnd: player stopped", "error", err)
+			}
 			// The channel keeps confirming: the server waits for it.
 			confirm(w.send, w.timestamp, w.block, p.log)
 			for _, rest := range pending {
 				confirm(rest.send, rest.timestamp, rest.block, p.log)
 			}
-			p.out.Close()
+			continue
+		}
+		p.mu.Lock()
+		if p.closed {
+			// After close the channel may be gone: nothing more is sent.
+			p.mu.Unlock()
 			return
 		}
-		// The render time is the receive timestamp plus how long the sound
-		// took to reach the device; the server uses it to adapt.
-		elapsed := time.Since(w.received).Milliseconds()
-		confirm(w.send, uint16((uint32(w.timestamp)+uint32(elapsed))&0xFFFF), w.block, p.log)
-
-		p.mu.Lock()
+		p.failures = 0
 		if len(p.spare) < 8 {
 			p.spare = append(p.spare, w.audio[:0])
 		}
 		p.mu.Unlock()
+		// The render time is the receive timestamp plus how long the sound
+		// took to reach the device; the server uses it to adapt.
+		elapsed := time.Since(w.received).Milliseconds()
+		confirm(w.send, uint16((uint32(w.timestamp)+uint32(elapsed))&0xFFFF), w.block, p.log)
 	}
 }
 
-// close stops the goroutine and releases the output. Sound not yet written is
-// discarded. Closing the output first lets a Write that is waiting for room
-// return.
+// stop handles SNDC_CLOSE: the server has stopped the sound, as it does when
+// the sound pauses or one track ends before the next. The sound still queued
+// is dropped and confirmed, as enqueue confirms the sound it drops, and the
+// output is released; the next sound opens a new one, on the default device
+// of that moment. Failures of the sound that stopped are forgotten, so the
+// next sound tries the device at once.
+func (p *player) stop() {
+	p.mu.Lock()
+	dropped := p.queue
+	p.queue, p.queued = nil, 0
+	if !p.closed {
+		p.sound++
+		p.failures = 0
+		if p.out != nil {
+			p.releaseLocked(p.out)
+			p.out = nil
+		}
+	}
+	p.mu.Unlock()
+	for _, w := range dropped {
+		confirm(w.send, w.timestamp, w.block, p.log)
+	}
+}
+
+// close stops the goroutine and releases the output; sound not yet written is
+// discarded. Closing the output returns a Write waiting for room, and an
+// output the goroutine is opening is released by the goroutine once it opens.
+// close then waits, for at most releaseWait, until the goroutine has stopped
+// and the outputs have closed: the caller may open the device again at once
+// (a new negotiation, or the next connection), which a device that plays one
+// stream at a time refuses before, and nothing is sent after close returns. A
+// device that never finishes closing delays the caller by that bound, not for
+// ever.
 func (p *player) close() {
 	p.mu.Lock()
-	already := p.closed
-	p.closed = true
-	p.queue, p.queued = nil, 0
-	p.wake.Broadcast()
-	p.mu.Unlock()
-	if !already {
-		p.out.Close()
+	if !p.closed {
+		p.closed = true
+		p.queue, p.queued = nil, 0
+		if p.out != nil {
+			p.releaseLocked(p.out)
+			p.out = nil
+		}
+		p.wake.Broadcast()
 	}
-	<-p.done
+	p.mu.Unlock()
+	if !p.awaitStopped(time.Now().Add(releaseWait)) {
+		p.log.Warn("rdpsnd: the output is still closing")
+	}
 }
 
 // audioFormat is AUDIO_FORMAT (MS-RDPEA 2.2.2.1).
@@ -269,6 +483,7 @@ func (h *Handler) ProcessPDU(data []byte) {
 	message, body, err := decode(data)
 	if err != nil {
 		h.log.Warn("rdpsnd: bad PDU", "error", err)
+		h.dropped()
 		return
 	}
 	switch message {
@@ -277,7 +492,9 @@ func (h *Handler) ProcessPDU(data []byte) {
 	case sndcTraining:
 		h.training(body)
 	case sndcWave:
-		h.waveInfo(body)
+		// BodySize wraps for a wave over 64 KiB: the WaveInfo body is read
+		// as it came.
+		h.waveInfo(data[sndProlog:], int(binary.LittleEndian.Uint16(data[2:4])))
 	case sndcWave2:
 		h.wave2(body)
 	case sndcClose:
@@ -305,6 +522,7 @@ func (h *Handler) Reset() {
 	h.pending = false
 	h.serverFormats = nil
 	h.version = 0
+	h.mp3 = nil
 	h.closePlayer()
 }
 
@@ -316,9 +534,19 @@ func (h *Handler) Close() {
 	h.closePlayer()
 }
 
+// closeChannel handles SNDC_CLOSE. The server plays again with waves in the
+// format it negotiated, sending no new formats, so the format and the player
+// stay; the player releases the output until the sound comes back.
 func (h *Handler) closeChannel() {
-	h.closePlayer()
-	h.clientFormat = nil
+	// xrdp encodes on after the close with the same encoder; a server that
+	// starts a new stream breaks it, which the decoder then finds.
+	h.dropped()
+	h.mu.Lock()
+	out := h.out
+	h.mu.Unlock()
+	if out != nil {
+		out.stop()
+	}
 }
 
 func (h *Handler) closePlayer() {
@@ -334,8 +562,16 @@ func (h *Handler) closePlayer() {
 
 // setPlayer replaces the player, closing the one it replaces.
 func (h *Handler) setPlayer(out io.WriteCloser, format *audioFormat) {
-	next := newPlayer(out, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
+	output, rate, channels := h.output, format.SampleRate, format.Channels
+	open := func() (io.WriteCloser, error) { return output(rate, channels) }
 	h.mu.Lock()
+	if h.closed {
+		// Close ran while the device opened: a closed handler plays nothing.
+		h.mu.Unlock()
+		out.Close()
+		return
+	}
+	next := newPlayer(out, open, int(format.AvgBytes)*maxQueuedMilliseconds/1000, h.log)
 	previous := h.out
 	h.out = next
 	h.clientFormat = format
@@ -367,11 +603,16 @@ func (h *Handler) serverFormatsPDU(body []byte) {
 	}
 
 	h.closePlayer()
+	h.mp3 = nil
 	chosen, writer := h.chooseFormat()
 	if chosen != nil {
 		h.setPlayer(writer, chosen)
 		h.log.Debug("rdpsnd: negotiated PCM",
 			"rate", chosen.SampleRate, "channels", chosen.Channels)
+		if offer := mp3Offer(h.serverFormats, chosen); offer != nil {
+			h.mp3 = newMP3Decoder(*offer, h.log)
+			h.log.Debug("rdpsnd: offering MP3", "rate", offer.SampleRate)
+		}
 	}
 	h.sendClientFormats()
 	if h.version >= qualityModeVersion {
@@ -426,6 +667,9 @@ func (h *Handler) sendClientFormats() {
 	formats := []audioFormat(nil)
 	if h.clientFormat != nil {
 		formats = append(formats, *h.clientFormat)
+		if h.mp3 != nil {
+			formats = append(formats, h.mp3.format)
+		}
 	}
 	size := formatsHeader
 	for i := range formats {
@@ -460,9 +704,10 @@ func (h *Handler) training(body []byte) {
 // waveInfo reads the header of a two-PDU SNDC_WAVE. The first four audio
 // bytes travel in this PDU; the rest arrive in the continuation, whose own
 // four-byte body prefix is padding to replace with them.
-func (h *Handler) waveInfo(body []byte) {
+func (h *Handler) waveInfo(body []byte, bodySize int) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave info too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	h.pending = true
@@ -470,17 +715,23 @@ func (h *Handler) waveInfo(body []byte) {
 	h.pendingNo = binary.LittleEndian.Uint16(body[2:4])
 	h.pendingBlk = body[4]
 	copy(h.pendingHead[:], body[8:12])
+	h.pendingSize = (bodySize - 12 + 4) & 0xFFFF
 }
 
 func (h *Handler) waveContinuation(data []byte) {
 	h.pending = false
-	if len(data) < sndProlog {
-		h.confirm(h.pendingTS, h.pendingBlk)
-		return
+	// The Wave PDU has no header (MS-RDPEA 2.2.3.4): four bytes of padding,
+	// where the four audio bytes the WaveInfo PDU carried go, then the rest
+	// of the audio.
+	// The wave is the longest length the PDU holds that BodySize gives modulo
+	// 64 KiB: anything after it is padding. A shorter PDU is not the wave.
+	body := data
+	if len(body) >= h.pendingSize {
+		body = body[:h.pendingSize+(len(body)-h.pendingSize)/0x10000*0x10000]
 	}
-	body := data[sndProlog:]
-	if len(body) < 4 || len(body) > maxWaveBytes {
-		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(body))
+	if len(body) < h.pendingSize || len(body) < 4 || len(body) > maxWaveBytes {
+		h.log.Warn("rdpsnd: unreadable wave continuation", "bytes", len(data), "want", h.pendingSize)
+		h.dropped()
 		h.confirm(h.pendingTS, h.pendingBlk)
 		return
 	}
@@ -491,9 +742,18 @@ func (h *Handler) waveContinuation(data []byte) {
 }
 
 // wave2 reads a single SNDC_WAVE2 PDU (channel version 6 and newer).
+// dropped tells the MP3 decoder that a wave it may have continued in is
+// lost.
+func (h *Handler) dropped() {
+	if h.mp3 != nil {
+		h.mp3.gap()
+	}
+}
+
 func (h *Handler) wave2(body []byte) {
 	if len(body) < 12 {
 		h.log.Warn("rdpsnd: wave PDU too short", "bytes", len(body))
+		h.dropped()
 		return
 	}
 	timestamp := binary.LittleEndian.Uint16(body[0:2])
@@ -502,6 +762,7 @@ func (h *Handler) wave2(body []byte) {
 	audio := body[12:]
 	if len(audio) > maxWaveBytes {
 		h.log.Warn("rdpsnd: wave PDU too large", "bytes", len(audio))
+		h.dropped()
 		h.confirm(timestamp, block)
 		return
 	}
@@ -519,6 +780,18 @@ func (h *Handler) play(audio []byte, timestamp, formatNo uint16, block byte) {
 	out := h.out
 	negotiated := h.clientFormat != nil
 	h.mu.Unlock()
+	if negotiated && h.mp3 != nil {
+		switch formatNo {
+		case mp3FormatNo:
+			// The PCM of the frames this wave completes plays, and
+			// confirms the wave, as a PCM wave does.
+			audio, formatNo = h.mp3.decode(audio), 0
+		case 0:
+			// xrdp sends a wave as PCM where lame returned nothing for it,
+			// or where MP3 was no smaller, dropping the MP3.
+			h.mp3.gap()
+		}
+	}
 	if !negotiated || formatNo != 0 {
 		if len(audio) > 0 {
 			h.log.Debug("rdpsnd: audio for an unoffered format", "format", formatNo)

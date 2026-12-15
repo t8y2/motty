@@ -52,3 +52,27 @@ func BenchmarkDecodeImage(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSixelExtent measures the pass the parser makes over a Sixel
+// sequence on the window thread to learn where the picture ends.
+func BenchmarkSixelExtent(b *testing.B) {
+	var data []byte
+	for row := 0; row < 2400; row++ {
+		for run := 0; run < 40; run++ {
+			data = append(data, '#')
+			data = strconv.AppendInt(data, int64(row%256), 10)
+			data = append(data, '!', '5', '0', '?'+1<<(row%6))
+		}
+		data = append(data, '$')
+		if row%6 == 5 {
+			data = append(data, '-')
+		}
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if width, height := sixelExtent(data); width != 2000 || height != 2400 {
+			b.Fatalf("extent = %d,%d", width, height)
+		}
+	}
+}

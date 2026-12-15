@@ -29,7 +29,7 @@ func newTwoWindows(t *testing.T) *twoWindows {
 	group := NewGroup()
 	// One process reads and writes one store, so a save in one window is what
 	// the others have to pick up.
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	statePath, knownHosts := filepath.Join(dir, "state.json"), filepath.Join(dir, "known_hosts")
 	if err := saveState(statePath, savedState{Hosts: sampleHosts}); err != nil {
 		t.Fatal(err)

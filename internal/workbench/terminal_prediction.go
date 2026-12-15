@@ -97,20 +97,24 @@ type terminalPrediction struct {
 	sealed bool
 
 	// Without a shell marker, only predict erasing back to where typing
-	// began. Unlike anchorX this column stays put as echoes arrive.
-	inputStartX int
+	// began. Unlike anchorX this column stays put as echoes arrive, and it
+	// belongs to the row it was measured on: a reset that leaves the user on
+	// the same input line (a Tab completion redraws that line) keeps the
+	// boundary, while a new prompt on another row starts without one.
+	inputStartX     int
+	inputStartRowID uint64
+	inputStartCols  int
 
 	ops     [maxTerminalPredictionOps]predictionOp
 	opCount int
 
 	// Snapshot of the confirmed cursor row when the oldest pending op was sent
 	// (or after the last confirmed reconciliation).
-	anchorX, anchorY          int
-	baseRowID, baseRowVersion uint64
-	baseCols                  int
-	baseEditEnd               int
-	baseInline                [terminalPredictionInlineCols]term.Cell
-	baseOverflow              []term.Cell
+	anchorX, anchorY int
+	baseCols         int
+	baseEditEnd      int
+	baseInline       [terminalPredictionInlineCols]term.Cell
+	baseOverflow     []term.Cell
 
 	// Predicted row state obtained by replaying ops[0:opCount] on base.
 	predCursorX  int
@@ -142,7 +146,7 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.phase = terminalPredictionIdle
 	prediction.proven = false
 	prediction.sealed = false
-	prediction.inputStartX = 0
+	// inputStartX stays: the boundary belongs to its row (see inputStart).
 	prediction.opCount = 0
 	prediction.confirmed = 0
 	prediction.predCursorX = 0
@@ -295,7 +299,6 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 	}
 	prediction.baseCols = cols
 	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
-	prediction.baseRowID, prediction.baseRowVersion = screen.LiveCursorStamp()
 	prediction.baseEditEnd = predictionRowEditEnd(base, cols, cursor.X)
 	return true
 }
@@ -354,8 +357,10 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 		prediction.reset()
 		return wasVisible
 	}
-	if prediction.phase == terminalPredictionIdle && prediction.inputStartX == 0 {
+	if prediction.phase == terminalPredictionIdle && prediction.inputStart(screen) == 0 {
 		prediction.inputStartX = prediction.anchorX
+		prediction.inputStartRowID, _ = screen.LiveCursorStamp()
+		prediction.inputStartCols, _ = screen.Size()
 	}
 	prevCount := prediction.opCount
 	for offset := 0; offset < len(input); {
@@ -387,10 +392,26 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 	return wasVisible || prediction.visibleAt(now)
 }
 
+// inputStart is the column where typing on this row began, or zero when the
+// row has no recorded start. The boundary belongs to the row: a reset that
+// stays on the same input line (a Tab completion redraws it) keeps it, while a
+// prompt on another row starts without one.
+func (prediction *terminalPrediction) inputStart(screen *term.Terminal) int {
+	if prediction.inputStartX <= 0 {
+		return 0
+	}
+	id, _ := screen.LiveCursorStamp()
+	cols, _ := screen.Size()
+	if id != prediction.inputStartRowID || cols != prediction.inputStartCols {
+		return 0
+	}
+	return prediction.inputStartX
+}
+
 // A shell marker can also cover recalled text that was already on the line
 // when typing began. Only use it on the same physical line as the cursor.
 func (prediction *terminalPrediction) atInputStart(screen *term.Terminal) bool {
-	start := prediction.inputStartX
+	start := prediction.inputStart(screen)
 	if input, ok := screen.InputStart(); ok {
 		if cursor, ok := screen.CursorPoint(); ok && input.Line == cursor.Line {
 			start = input.Column
@@ -464,18 +485,7 @@ func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte,
 func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.Duration) bool {
 	wasVisible := prediction.visibleAt(now)
 	if prediction.opCount == 0 {
-		start := prediction.inputStartX
 		prediction.reset()
-		// A bell or title update between edits is no proof of echo, but
-		// it doesn't move the boundary of an unchanged input line either.
-		if start > 0 {
-			id, version := screen.LiveCursorStamp()
-			cursor := screen.Cursor()
-			if id == prediction.baseRowID && version == prediction.baseRowVersion &&
-				cursor.X == prediction.anchorX && cursor.Y == prediction.anchorY {
-				prediction.inputStartX = start
-			}
-		}
 		return wasVisible
 	}
 	cols, _ := screen.Size()

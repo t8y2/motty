@@ -57,7 +57,10 @@ type fakeConn struct {
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
 	commandCalls   []string
-	debugTrace     []string
+	// commandReady, when set, is what CommandReady waits on: a host still
+	// logging the user in.
+	commandReady func(context.Context) error
+	debugTrace   []string
 	// verifies counts link checks, and verifyErr is what they answer. A link
 	// change asks every established connection; the fake lets a test see that.
 	verifies  int
@@ -193,6 +196,16 @@ func (fake *fakeConn) RunCommand(ctx context.Context, command string, limit int)
 		return nil, errors.New("test command runner is not configured")
 	}
 	return run(ctx, command, limit)
+}
+
+func (fake *fakeConn) CommandReady(ctx context.Context) error {
+	fake.mu.Lock()
+	ready := fake.commandReady
+	fake.mu.Unlock()
+	if ready == nil {
+		return nil
+	}
+	return ready(ctx)
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
@@ -449,7 +462,7 @@ var sampleHosts = []savedHost{
 func newWorld(t testing.TB) (*world, Options) {
 	t.Helper()
 	known := &world{}
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	options := Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		StatePath:      filepath.Join(dir, "state.json"),
@@ -1261,6 +1274,9 @@ func TestWakeAndConnectingPaintDoNotAllocateWhenNothingChanged(t *testing.T) {
 	state := newTestState(t, options)
 	connect(t, state, world)
 	state.Wake()
+	// The catalog decode and session log writes the new session starts would be
+	// charged to the paints measured below: let them finish first.
+	settleSessionBackground(t, state)
 	var canvas gfx.Canvas
 	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)

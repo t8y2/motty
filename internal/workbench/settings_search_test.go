@@ -534,3 +534,14 @@ func TestSearchFindsTheCloseWindowQuestion(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchFindsCustomInstructionsSetting(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	searchSettings(t, state, state.messages.AISettings.Instructions)
+	for i := 0; i < state.settings.count; i++ {
+		if state.settings.results[i].category == settingsAssistant && state.settings.results[i].label == state.messages.AISettings.Instructions {
+			return
+		}
+	}
+	t.Fatalf("searching %q returned %+v", state.messages.AISettings.Instructions, state.settings.results[:state.settings.count])
+}
