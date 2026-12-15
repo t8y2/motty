@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -746,9 +747,153 @@ func (state *State) muxTabHost(tab *Session) muxHostKey {
 // opened from while that tab is connected, so the host is logged in to again
 // only when it has to be; it never connects that other tab itself.
 func (state *State) reattachMux(session *Session) {
-	session.muxBorrow, _ = state.muxRedialSource(session)
+	borrow, _ := state.muxRedialSource(session)
+	state.reattachMuxChecked(session, borrow, false)
+}
+
+// reattachMuxChecked dials a multiplexer tab again, borrowing the connection of
+// tab borrow if that is not 0. Over that connection it first reads the host's
+// sessions, as the panel does before it opens one: a session that is gone ends
+// the tab for good, saying so, instead of an attach that fails on every Enter.
+// A list that cannot be read says nothing, and leaves it to the attach. A tab
+// with no connection to borrow attaches at once, and the program says whether
+// the session is there.
+func (state *State) reattachMuxChecked(session *Session, borrow uint32, automatic bool) {
+	if session.muxChecking {
+		return
+	}
+	source, ok := state.sessionByIDPointer(borrow)
+	if borrow == 0 || !ok {
+		state.redialMux(session, 0, automatic)
+		return
+	}
+	// A source still logging in answers no command until it has: the attach
+	// goes ahead at once rather than wait for the list.
+	if gate, ok := muxRunner(source).(muxCommandGate); ok {
+		now, done := context.WithCancel(context.Background())
+		done()
+		if errors.Is(gate.CommandReady(now), context.Canceled) {
+			state.redialMux(session, borrow, automatic)
+			return
+		}
+	}
+	tabID, kind, name := session.ID, session.muxKind, session.muxName
+	session.muxChecking = true
+	if !automatic {
+		state.status = state.messages.Mux.Loading
+	}
+	state.checkMux(source, kind, func(state *State, reading muxReading) {
+		tab, ok := state.sessionByIDPointer(tabID)
+		if !ok {
+			return
+		}
+		tab.muxChecking = false
+		if tab.muxName == "" || !state.canReconnect(tab) {
+			return // brought back, or ended, some other way meanwhile
+		}
+		if automatic && state.connectionReconnect == reconnectOff {
+			return // automatic reconnect was turned off meanwhile: Enter still works
+		}
+		renamed := tab.muxName != name || tab.muxKind != kind
+		// A list with no session at all says nothing either: no server may be
+		// running where the list looked (another socket, set in a login
+		// shell's files the list command does not read).
+		if !renamed && reading.complete() && len(reading.listing.Sessions) > 0 && muxListShows(kind, name) && !muxListed(reading.listing.Sessions, name) {
+			state.endGoneMuxTab(tab)
+			return
+		}
+		// The source may have dropped while the list was read.
+		borrow, wait := state.muxRedialSource(tab)
+		if automatic && wait {
+			state.postponeMuxReconnect(tab)
+			return
+		}
+		if renamed {
+			// Renamed while the list was read: look for it under its new name.
+			state.reattachMuxChecked(tab, borrow, automatic)
+			return
+		}
+		state.redialMux(tab, borrow, automatic)
+	})
+}
+
+// muxListShows reports whether the list of kind's sessions shows name as it is.
+// A tmux run with no UTF-8 locale, as a command over SSH often is, lists every
+// character outside ASCII as "_", though attaching by the name still works:
+// the list cannot say such a session is gone.
+func muxListShows(kind muxsession.Kind, name string) bool {
+	if kind != muxsession.Tmux {
+		return true
+	}
+	for index := 0; index < len(name); index++ {
+		if name[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// postponeMuxReconnect keeps a multiplexer tab's automatic reconnect waiting a
+// little longer without spending a try, with a timer of its own: a hidden
+// window paints no frames to bring the next look.
+func (state *State) postponeMuxReconnect(session *Session) {
+	if !session.reconnectPending {
+		session.reconnectPending = true
+		state.reconnectWaiters++
+	}
+	session.reconnectDue = state.now() + reconnectMuxSourceWait
+	if session.reconnectStop != nil {
+		session.reconnectStop()
+	}
+	session.reconnectStop = state.scheduleWake(reconnectMuxSourceWait)
+}
+
+// muxCheckTimeout bounds the look for a session before a tab attaches again. A
+// source tab whose connection has died without saying so yet (a laptop just
+// woken) answers nothing; past this the tab attaches as it would have, and the
+// attach says what it finds.
+var muxCheckTimeout = 3 * time.Second
+
+// checkMux reads kind's sessions on session's connection for a tab about to
+// attach again, and hands the reading to done on the UI thread. Unlike readMux
+// it leaves the panel's list alone: a reading cut short by muxCheckTimeout says
+// nothing about the sessions on show.
+func (state *State) checkMux(session *Session, kind muxsession.Kind, done func(*State, muxReading)) {
+	runner := muxRunner(session)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), muxCheckTimeout)
+		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
+		cancel()
+		listing, parseErr := muxsession.ReadList(kind, output)
+		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
+		state.aiPost(func(state *State) { done(state, reading) })
+	}()
+}
+
+// redialMux dials a multiplexer tab again, on tab borrow's connection if that
+// is not 0.
+func (state *State) redialMux(session *Session, borrow uint32, automatic bool) {
+	session.muxBorrow = borrow
+	if automatic {
+		state.startConnectionMode(session, session.host, true)
+		return
+	}
 	state.startConnection(session, session.host)
 	state.status = state.messages.StatusOpened + session.Title
+}
+
+// endGoneMuxTab stops a tab whose session the host's list no longer holds: it
+// says so and dials nothing, and no automatic retry follows. Enter still looks
+// again: a rename the panel was making while the list was read, or a list read
+// where the session's server does not answer, can be wrong, and a tab must not
+// be lost to it.
+func (state *State) endGoneMuxTab(session *Session) {
+	state.cancelReconnect(session)
+	if t := session.term; t != nil {
+		t.write([]byte("\r\n"))
+		t.say(sgrMuted, fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, session.muxName))
+		t.say(sgrMuted, state.endedHint(session))
+	}
 }
 
 // reconnectMuxSourceWait is how long an automatic reattach waits before it

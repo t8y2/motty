@@ -442,6 +442,9 @@ type Session struct {
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32
+	// muxChecking marks a tab whose session is being looked for on the host
+	// before it attaches again.
+	muxChecking bool
 	// muxBorrow, set for one dial, is the tab whose connection that dial
 	// borrows instead of opening its own.
 	muxBorrow uint32

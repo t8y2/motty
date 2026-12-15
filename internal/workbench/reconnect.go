@@ -188,19 +188,17 @@ func (state *State) advanceReconnects() {
 		session := &state.sessions[index]
 		if session.reconnectPending && now >= session.reconnectDue && session.muxName != "" {
 			borrow, wait := state.muxRedialSource(session)
-			if wait {
-				// The tab it was opened from is coming back: attach on it once it
-				// is up rather than log in a second time. Waiting spends no try.
-				session.reconnectDue = now + reconnectMuxSourceWait
-				// A hidden window paints no frames: its own timer brings the
-				// next look.
-				if session.reconnectStop != nil {
-					session.reconnectStop()
-				}
-				session.reconnectStop = state.scheduleWake(reconnectMuxSourceWait)
+			if wait || session.muxChecking {
+				// The tab it was opened from is coming back, or the host is being
+				// asked for the session: look again shortly rather than log in a
+				// second time. Waiting spends no try.
+				state.postponeMuxReconnect(session)
 				continue
 			}
-			session.muxBorrow = borrow
+			if state.takeDueReconnect(session, now) {
+				state.reattachMuxChecked(session, borrow, true)
+			}
+			continue
 		}
 		if state.takeDueReconnect(session, now) {
 			state.startConnectionMode(session, session.host, true)

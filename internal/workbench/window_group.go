@@ -497,7 +497,14 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	// number: it follows the move when that tab came along, and is forgotten
 	// otherwise, so it never names an unrelated tab here.
 	for _, id := range added {
-		if moved, ok := state.sessionByIDPointer(id); ok && moved.muxSource != 0 {
+		moved, ok := state.sessionByIDPointer(id)
+		if !ok {
+			continue
+		}
+		// A check the window it left was making answers there, and finds no
+		// tab by the number it had: the tab here is not waiting for it.
+		moved.muxChecking = false
+		if moved.muxSource != 0 {
 			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
 			moved.muxSource = 0
 			if came {

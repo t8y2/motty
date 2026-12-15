@@ -249,7 +249,7 @@ func TestAnEndedMuxTabReconnectsAndAttachesAgain(t *testing.T) {
 		}
 		dials, shares := len(world.conns), len(world.shared)
 		state.reconnect(tab)
-		state.Wake()
+		muxChecked(t, state, tab.ID)
 		if len(world.conns) != dials || len(world.shared) != shares+1 {
 			t.Fatalf("create=%v: reconnecting dialed %d and borrowed %d, want to borrow the source once",
 				create, len(world.conns)-dials, len(world.shared)-shares)
@@ -258,6 +258,199 @@ func TestAnEndedMuxTabReconnectsAndAttachesAgain(t *testing.T) {
 		if attach := muxsession.Tmux.AttachCommand("a"); len(configs) != 1 || configs[0].Command != attach {
 			t.Fatalf("create=%v: the reconnected tab ran %+v, want the attach %q", create, configs, attach)
 		}
+	}
+}
+
+// muxChecked waits until a tab attaching again has heard from the host whether
+// its session is still there.
+func muxChecked(t *testing.T, state *State, id uint32) {
+	t.Helper()
+	waitUntil(t, state, "the session check", func() bool {
+		tab, ok := state.sessionByIDPointer(id)
+		return ok && !tab.muxChecking
+	})
+	state.Wake()
+}
+
+// A session ended while its tab was away (from another terminal, or by the host
+// restarting) is looked for before the tab attaches again: the tab says it is
+// gone instead of an attach that fails, nothing is dialed or borrowed for it,
+// and no automatic retry follows. Enter still looks again.
+func TestAMuxTabWhoseSessionIsGoneSaysSoInsteadOfAttaching(t *testing.T) {
+	t.Run("enter", func(t *testing.T) {
+		listing := muxTwoSessions
+		state, world, source := muxSharedHost(t, &listing)
+		tab := muxTabEnded(t, state, world, source, "a", false)
+		listing = "b\t1\t1\t1765242000\tbash\n" // a was ended elsewhere
+		dials, shares := len(world.conns), len(world.shared)
+		state.reconnect(tab)
+		muxChecked(t, state, tab.ID)
+		muxGoneTab(t, state, tab.ID, len(world.conns)-dials, len(world.shared)-shares)
+	})
+	t.Run("automatic", func(t *testing.T) {
+		state, world, _, original, now, _ := muxReconnectingHost(t)
+		tab, _ := state.sessionByIDPointer(state.activeSessionID)
+		original.mu.Lock()
+		original.runCommand = func(context.Context, string, int) ([]byte, error) {
+			return muxAnswer("b\t1\t1\t1765242000\tbash\n"), nil
+		}
+		original.mu.Unlock()
+		disconnectEstablished(world.shared[0], state)
+		dials, shares := len(world.conns), len(world.shared)
+		*now += time.Minute
+		state.Wake()
+		muxChecked(t, state, tab.ID)
+		muxGoneTab(t, state, tab.ID, len(world.conns)-dials, len(world.shared)-shares)
+	})
+}
+
+// The tmux list names every character outside ASCII "_" when the host's
+// command runs with no UTF-8 locale: a session whose name has such characters
+// missing from it is not taken to be gone, and the tab attaches.
+func TestAMuxTabWithANonASCIINameIsNotTakenToBeGone(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	tab := muxTabEnded(t, state, world, source, "开发", true)
+	listing = "__\t1\t0\t1765242000\tbash\n"
+	shares := len(world.shared)
+	state.reconnect(tab)
+	muxChecked(t, state, tab.ID)
+	if len(world.shared) != shares+1 {
+		t.Fatal("a session listed under a mangled name was taken to be gone")
+	}
+}
+
+// blockMuxList makes conn's list command wait for the returned channel, which
+// hands it the answer.
+func blockMuxList(conn *fakeConn) chan string {
+	answers := make(chan string)
+	conn.mu.Lock()
+	conn.runCommand = func(context.Context, string, int) ([]byte, error) {
+		answer, ok := <-answers
+		if !ok {
+			return nil, errors.New("connection lost")
+		}
+		return muxAnswer(answer), nil
+	}
+	conn.mu.Unlock()
+	return answers
+}
+
+// A rename that lands while the host is asked for the session does not leave
+// the tab ended: it is looked for under its new name and attached.
+func TestAMuxTabRenamedWhileItIsCheckedAttachesUnderItsNewName(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	tab := muxTabEnded(t, state, world, source, "a", false)
+	answers := blockMuxList(world.conns[0])
+	shares := len(world.shared)
+	state.reconnect(tab)
+	state.renameMuxTabs(muxKeyOf(source), muxsession.Tmux, "a", "build")
+	renamed := "build\t1\t0\t1765242000\tbash\n"
+	answers <- renamed
+	go func() { answers <- renamed }() // the look under the new name
+	waitUntil(t, state, "the attach", func() bool { return len(world.shared) == shares+1 })
+	if configs := muxShellConfigs(t, world.shared[shares]); configs[0].Command != muxsession.Tmux.AttachCommand("build") {
+		t.Fatalf("the renamed tab ran %q", configs[0].Command)
+	}
+}
+
+// An automatic retry whose source tab drops while the host is asked for the
+// session waits for that tab to come back instead of logging in on its own.
+func TestAMuxTabWhoseSourceDropsWhileItIsCheckedWaitsForIt(t *testing.T) {
+	state, world, _, original, now, _ := muxReconnectingHost(t)
+	tab, _ := state.sessionByIDPointer(state.activeSessionID)
+	tabID := tab.ID
+	answers := blockMuxList(original)
+	disconnectEstablished(world.shared[0], state)
+	*now += time.Minute
+	state.Wake()
+	if tab, _ = state.sessionByIDPointer(tabID); !tab.muxChecking {
+		t.Fatal("the automatic retry did not look for the session")
+	}
+	disconnectEstablished(original, state)
+	close(answers)
+	muxChecked(t, state, tabID)
+	if tab, _ = state.sessionByIDPointer(tabID); !tab.reconnectPending || len(world.conns) != 1 {
+		t.Fatalf("pending=%v dials=%d: want the tab to wait for its source", tab.reconnectPending, len(world.conns))
+	}
+}
+
+// Automatic reconnect turned off while the host is asked for the session stops
+// the retry that was under way: the tab waits for Enter.
+func TestAMuxTabDoesNotDialWhenReconnectIsTurnedOffWhileItIsChecked(t *testing.T) {
+	state, world, _, original, now, _ := muxReconnectingHost(t)
+	tab, _ := state.sessionByIDPointer(state.activeSessionID)
+	answers := blockMuxList(original)
+	disconnectEstablished(world.shared[0], state)
+	*now += time.Minute
+	state.Wake()
+	shares := len(world.shared)
+	state.connectionReconnect = reconnectOff
+	answers <- muxTwoSessions
+	muxChecked(t, state, tab.ID)
+	if len(world.shared) != shares || len(world.conns) != 1 {
+		t.Fatal("the tab dialed after automatic reconnect was turned off")
+	}
+	if tab, _ = state.sessionByIDPointer(tab.ID); !state.canReconnect(tab) {
+		t.Fatal("the tab no longer offers Enter")
+	}
+}
+
+// A list that holds no session at all may come from a server the session is not
+// on (no server answers where the list looked): it says nothing, and the tab
+// attaches.
+func TestAnEmptyMuxListDoesNotSayASessionIsGone(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	tab := muxTabEnded(t, state, world, source, "a", false)
+	listing = ""
+	shares := len(world.shared)
+	state.reconnect(tab)
+	muxChecked(t, state, tab.ID)
+	if len(world.shared) != shares+1 {
+		t.Fatal("an empty list was taken to say the session is gone")
+	}
+}
+
+// A source whose connection died without saying so yet answers no list: the
+// look gives up after a short while and the tab attaches, as it would have
+// without it, instead of waiting out the panel's long timeout.
+func TestAMuxTabAttachesWhenTheSessionCheckGetsNoAnswer(t *testing.T) {
+	previous := muxCheckTimeout
+	muxCheckTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { muxCheckTimeout = previous })
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	tab := muxTabEnded(t, state, world, source, "a", false)
+	world.conns[0].mu.Lock()
+	world.conns[0].runCommand = func(ctx context.Context, _ string, _ int) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	world.conns[0].mu.Unlock()
+	shares := len(world.shared)
+	state.reconnect(tab)
+	waitUntil(t, state, "the attach", func() bool { return len(world.shared) == shares+1 })
+}
+
+func muxGoneTab(t *testing.T, state *State, id uint32, dialed, borrowed int) {
+	t.Helper()
+	tab, _ := state.sessionByIDPointer(id)
+	screen := tab.term.screen.Text()
+	if dialed != 0 || borrowed != 0 {
+		t.Fatalf("a tab whose session is gone dialed %d and borrowed %d", dialed, borrowed)
+	}
+	if !strings.Contains(screen, fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, "a")) || !strings.HasSuffix(strings.TrimRight(screen, "\n "), state.endedHint(tab)) {
+		t.Fatalf("a tab whose session is gone says %q", screen)
+	}
+	if tab.reconnectPending {
+		t.Fatal("a tab whose session is gone retries on its own")
+	}
+	// A list can be wrong (a rename under way, another server socket): Enter
+	// still looks again.
+	if !state.canReconnect(tab) {
+		t.Fatal("a tab whose session is gone no longer answers Enter")
 	}
 }
 
@@ -290,7 +483,7 @@ func TestAMuxTabAttachesAgainUnderTheNameThePanelGaveIt(t *testing.T) {
 	})
 	shares := len(world.shared)
 	state.reconnect(tab)
-	state.Wake()
+	muxChecked(t, state, tab.ID)
 	if len(world.shared) != shares+1 {
 		t.Fatal("the renamed tab did not attach again")
 	}
@@ -373,6 +566,7 @@ func TestAMuxTabWhoseConnectionDropsComesBackWithItsSourceTab(t *testing.T) {
 	world.conns[1].shell(t)
 	*now += time.Minute
 	state.Wake()
+	muxChecked(t, state, tabID)
 	if len(world.conns) != 2 || len(world.shared) != 2 {
 		t.Fatalf("after the source came back: dials=%d borrows=%d, want the mux tab to borrow it", len(world.conns), len(world.shared))
 	}
