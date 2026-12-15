@@ -214,7 +214,7 @@ var ChineseMessages = Messages{
 		BatchScopeFmt:   "范围：%s。仅处理本次选中的任务。",
 		RunningCountFmt: "正在传输 %d 项", WaitingCountFmt: "%d 项等待传输", RemainingFmt: "剩余 %s", DurationFmt: "用时 %s",
 		PauseAll: "全部暂停", ResumeAll: "全部继续", PauseVisible: "暂停筛选项", ResumeVisible: "继续筛选项",
-		Direction: "方向", AllDirections: "全部方向", Search: "搜索文件名", Details: "传输详情", FileName: "文件名", Size: "传输量", Speed: "速度", Elapsed: "已用时间",
+		Direction: "方向", AllDirections: "全部方向", Search: "搜索文件名", Details: "传输详情", FileName: "文件名", Size: "传输量", Speed: "速度", Elapsed: "已用时间", Remaining: "剩余时间",
 		LocalPath: "本地路径", RemotePath: "远程路径", SourcePath: "来源路径", TargetPath: "目标路径", QueuedAt: "入队时间", StartedAt: "开始时间", FinishedAt: "结束时间", Error: "失败原因",
 	},
 	LocalProxy: chineseLocalProxy,
