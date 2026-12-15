@@ -3254,6 +3254,7 @@ var englishTools = ToolsMessages{
 	RemoteUnused:                    "Unused",
 	RemoteImageInUseRemove:          "This image is used by a container. Remove those containers first.",
 	RemoteVolumeUsageUnknown:        "Usage unknown",
+	RemoteVolumeUsagePartialFmt:     "%s (incomplete)",
 	RemoteVolumeUsageFailedFmt:      "Could not check volume usage. %s",
 	RemoteVolumeInUseRemove:         "This volume is used by a container. Remove those containers first.",
 	RemoteColCreated:                "Created",

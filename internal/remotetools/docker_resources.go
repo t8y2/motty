@@ -29,7 +29,7 @@ type Resource struct {
 	Cells            []string
 	Dangling         bool  // true for untagged (<none>:<none>) images
 	InUse            bool  // true when at least one container uses this image or volume
-	VolumeUsageError error // the lookup could not establish that this volume is unused
+	VolumeUsageError error // the volume usage lookup failed or was incomplete
 }
 
 // listingAttempt is one template to try: the command, the number of cells it
@@ -487,14 +487,23 @@ func addVolumeUsers(ctx context.Context, runner Runner, volumes []Resource) {
 		}
 	}
 	for i := range volumes {
-		if !volumes[i].InUse {
-			volumes[i].VolumeUsageError = usageErr
-		}
+		volumes[i].VolumeUsageError = usageErr
 	}
 }
 
 const volumeInspectPrefix = "motty-vol:"
 const volumeInspectFormat = `'` + volumeInspectPrefix + `{{.Name}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}'`
+
+// Windows PowerShell 5.1 strips unescaped double quotes inside single-quoted
+// native CLI arguments; Docker documents escaping them with a backslash.
+const windowsVolumeInspectFormat = `'` + volumeInspectPrefix + `{{.Name}}|{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}},{{end}}{{end}}'`
+
+func volumeInspectFormatFor(runner Runner) string {
+	if runnerSystem(runner) == "windows" {
+		return windowsVolumeInspectFormat
+	}
+	return volumeInspectFormat
+}
 
 func readVolumeMountsViaInspect(ctx context.Context, runner Runner) ([]string, error) {
 	idsOut, err := runner.RunCommand(ctx, "docker ps -a -q 2>&1", maxOutput)
@@ -543,7 +552,7 @@ func readVolumeMountsViaInspect(ctx context.Context, runner Runner) ([]string, e
 }
 
 func inspectVolumeMounts(ctx context.Context, runner Runner, ids []string) ([]string, error) {
-	cmd := "docker inspect --format " + volumeInspectFormat + " " + strings.Join(ids, " ") + " 2>&1"
+	cmd := "docker inspect --format " + volumeInspectFormatFor(runner) + " " + strings.Join(ids, " ") + " 2>&1"
 	output, err := runner.RunCommand(ctx, cmd, maxOutput)
 	var records []string
 	seen := make(map[string]bool, len(ids))

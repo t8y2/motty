@@ -1008,16 +1008,16 @@ func (state *State) removeSelectedResource() {
 		view.status, view.failed = m.RemoteNeedSelection, true
 		return
 	}
-	if resource.VolumeUsageError != nil {
-		view.status, view.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
-		return
-	}
 	if resource.InUse {
 		if kind == remotetools.Volumes {
 			view.status, view.failed = m.RemoteVolumeInUseRemove, true
 		} else {
 			view.status, view.failed = m.RemoteImageInUseRemove, true
 		}
+		return
+	}
+	if resource.VolumeUsageError != nil {
+		view.status, view.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
 		return
 	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
@@ -1865,11 +1865,15 @@ func (state *State) rebuildRemoteRows() {
 				} else {
 					row.cells[4] = state.messages.Tools.RemoteUnused
 				}
-			} else if view.tab == remoteVolumes && !resource.InUse {
+			} else if view.tab == remoteVolumes {
 				row.usageUnknown = resource.VolumeUsageError != nil
-				row.cells[3] = state.messages.Tools.RemoteUnused
-				if row.usageUnknown {
-					row.cells[3] = state.messages.Tools.RemoteVolumeUsageUnknown
+				if !resource.InUse {
+					row.cells[3] = state.messages.Tools.RemoteUnused
+					if row.usageUnknown {
+						row.cells[3] = state.messages.Tools.RemoteVolumeUsageUnknown
+					}
+				} else if row.usageUnknown && row.cells[3] != "" {
+					row.cells[3] = fmt.Sprintf(state.messages.Tools.RemoteVolumeUsagePartialFmt, row.cells[3])
 				}
 			}
 			view.rows = append(view.rows, row)

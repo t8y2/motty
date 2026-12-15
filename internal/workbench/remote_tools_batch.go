@@ -514,16 +514,16 @@ func (state *State) confirmBatchRemoveResources() {
 	}
 	if state.remote.tab == remoteImages || state.remote.tab == remoteVolumes {
 		for _, resource := range targets {
-			if resource.VolumeUsageError != nil {
-				state.remote.status, state.remote.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
-				return
-			}
 			if resource.InUse {
 				if state.remote.tab == remoteVolumes {
 					state.remote.status, state.remote.failed = m.RemoteVolumeInUseRemove, true
 				} else {
 					state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
 				}
+				return
+			}
+			if resource.VolumeUsageError != nil {
+				state.remote.status, state.remote.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
 				return
 			}
 		}

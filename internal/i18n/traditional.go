@@ -3254,6 +3254,7 @@ var traditionalTools = ToolsMessages{
 	RemoteUnused:                    "未使用",
 	RemoteImageInUseRemove:          "該鏡像正被容器使用，請先刪除相關容器。",
 	RemoteVolumeUsageUnknown:        "使用情況未知",
+	RemoteVolumeUsagePartialFmt:     "%s（不完整）",
 	RemoteVolumeUsageFailedFmt:      "無法查詢卷的使用情況。%s",
 	RemoteVolumeInUseRemove:         "該卷正被容器使用，請先刪除相關容器。",
 	RemoteColCreated:                "建立於",

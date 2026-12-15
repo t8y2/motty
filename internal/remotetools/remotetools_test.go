@@ -1111,14 +1111,33 @@ func TestVolumeUsedByPartialInspectFailurePreservesSurvivors(t *testing.T) {
 	if err != nil || len(volumes) != 3 {
 		t.Fatalf("volumes = %+v, %v", volumes, err)
 	}
-	if !volumes[0].InUse || volumes[0].Cells[3] != "web" {
+	if !volumes[0].InUse || volumes[0].Cells[3] != "web" || volumes[0].VolumeUsageError == nil {
 		t.Fatalf("pgdata = %+v", volumes[0])
 	}
-	if !volumes[1].InUse || volumes[1].Cells[3] != "worker" {
+	if !volumes[1].InUse || volumes[1].Cells[3] != "worker" || volumes[1].VolumeUsageError == nil {
 		t.Fatalf("cache = %+v", volumes[1])
 	}
 	if volumes[2].InUse || volumes[2].VolumeUsageError == nil {
 		t.Fatalf("unverified = %+v", volumes[2])
+	}
+}
+
+func TestVolumeUsedByPartialInspectFailureSurfacesErrorWhenAllVolumesInUse(t *testing.T) {
+	listing := "pgdata|local|local\n"
+	ids := "c11111111111\nc99999999999\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: "motty-vol:/web|pgdata,\nError: No such object: c99999999999\n", err: errors.New("exit status 1")},
+		{output: "motty-vol:/web|pgdata,\n"},
+		{output: "Error: No such object: c99999999999\n", err: errors.New("exit status 1")},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 1 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if !volumes[0].InUse || volumes[0].Cells[3] != "web" || volumes[0].VolumeUsageError == nil {
+		t.Fatalf("pgdata = %+v, want InUse=true, Cells[3]=web, and non-nil VolumeUsageError", volumes[0])
 	}
 }
 

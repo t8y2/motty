@@ -1431,10 +1431,10 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 
 		case remoteVolumes:
 			removeLabel := m.RemoteRemove
-			if record.usageUnknown {
-				removeLabel = m.RemoteVolumeUsageUnknown
-			} else if record.inUse {
+			if record.inUse {
 				removeLabel = m.RemoteVolumeInUseRemove
+			} else if record.usageUnknown {
+				removeLabel = m.RemoteVolumeUsageUnknown
 			}
 			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse || record.usageUnknown)
 
