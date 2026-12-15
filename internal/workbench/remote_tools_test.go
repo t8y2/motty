@@ -571,7 +571,7 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.conns) != 1 || len(world.shared) != 1 ||
 		len(original.shells) != 1 || len(world.shared[0].configs) != 1 ||
-		world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash" ||
+		world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash -c 'stty iutf8 2>/dev/null; exec bash'" ||
 		server.ranPart("docker exec 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash -c ") != 1 {
 		t.Fatalf("dials=%d shares=%d originalShells=%d childConfigs=%+v probes=%q", len(world.conns), len(world.shared), len(original.shells), world.shared[0].configs, server.commands)
 	}

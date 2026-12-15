@@ -573,7 +573,7 @@ func TestRemoteComposeChildContainerShellAndLogs(t *testing.T) {
 	clickRemoteToolsAction(t, state, hitRemoteShell)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 ||
-		world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash" {
+		world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash -c 'stty iutf8 2>/dev/null; exec bash'" {
 		t.Fatalf("compose child shell configs = %+v", world.shared)
 	}
 }
@@ -630,7 +630,7 @@ func TestRemoteComposeWindowChildContainerShellAndLogs(t *testing.T) {
 		cw.actRow(hitRemoteShell)
 		host.until(t, func() bool { return !cw.ui.remote.loading && len(state.sessions) == 2 })
 		if cw.ui.remote.failed || cw.closed || len(world.shared) != 1 ||
-			world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash" {
+			world.shared[0].configs[0].Command != "docker exec -it "+containerID+" bash -c 'stty iutf8 2>/dev/null; exec bash'" {
 			t.Fatalf("compose window shell failed=%v status=%q closed=%v shared=%+v", cw.ui.remote.failed, cw.ui.remote.status, cw.closed, world.shared)
 		}
 	})
@@ -721,7 +721,7 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 	}
 	clickRemoteToolsPageHit(t, state, shellHit)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.sessions) == 2 && state.modal == modalNone })
-	if len(world.shared) != 1 || world.shared[0].configs[0].Command != "docker exec -it "+apiID+" bash" {
+	if len(world.shared) != 1 || world.shared[0].configs[0].Command != "docker exec -it "+apiID+" bash -c 'stty iutf8 2>/dev/null; exec bash'" {
 		t.Fatalf("details Enter Shell failed from Compose tab: shared=%+v", world.shared)
 	}
 }

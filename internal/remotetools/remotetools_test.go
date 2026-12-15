@@ -342,12 +342,17 @@ func (runner *shellProbeRunner) RunCommand(_ context.Context, command string, _ 
 	return nil, nil
 }
 
+func wantContainerExec(runtime Runtime, id, shell, locale string) string {
+	return containerShellExecCommand(runtime, id, shell, locale)
+}
+
 func TestContainerShellUsesAPresentBashWithoutLoginFlags(t *testing.T) {
 	runner := &shellProbeRunner{}
 	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	want := "docker exec -it " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'"
 	wantProbe := "docker exec " + full + " bash -c '" + containerLocaleProbeScript + "' 2>&1"
-	if err != nil || command != "docker exec -it "+full+" bash" || len(runner.commands) != 2 ||
+	if err != nil || command != want || len(runner.commands) != 2 ||
 		runner.commands[0] != "docker inspect --format '{{.Id}}' 0f1e2d3c4b5a 2>&1" ||
 		runner.commands[1] != wantProbe {
 		t.Fatalf("command=%q probe=%q err=%v", command, runner.commands, err)
@@ -358,7 +363,7 @@ func TestContainerShellFallsBackOnlyBeforeTheInteractiveSessionStarts(t *testing
 	runner := &shellProbeRunner{missing: map[string]bool{"bash": true}}
 	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
-	if err != nil || command != "docker exec -it "+full+" sh" || len(runner.commands) != 3 {
+	if err != nil || command != wantContainerExec(RuntimeDocker, full, "sh", "") || len(runner.commands) != 3 {
 		t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
 	}
 	runner.missing = map[string]bool{"sh": true, "bash": true, "ash": true}
@@ -374,7 +379,7 @@ func TestContainerShellWithExplicitChoice(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			runner := &shellProbeRunner{}
 			command, err := ShellCommandWith(context.Background(), runner, RuntimeDocker, full, shell)
-			if err != nil || command != "docker exec -it "+full+" "+shell || len(runner.commands) != 1 {
+			if err != nil || command != wantContainerExec(RuntimeDocker, full, shell, "") || len(runner.commands) != 1 {
 				t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
 			}
 		})
@@ -402,8 +407,8 @@ func TestContainerShellPrefer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &shellProbeRunner{missing: tc.missing}
 			got, err := ShellCommandPrefer(context.Background(), runner, RuntimeDocker, full, tc.preferred)
-			if err != nil || got != "docker exec -it "+full+" "+tc.want {
-				t.Fatalf("ShellCommandPrefer(%q) = %q, %v; want %q", tc.preferred, got, err, tc.want)
+			if err != nil || got != wantContainerExec(RuntimeDocker, full, tc.want, "") {
+				t.Fatalf("ShellCommandPrefer(%q) = %q, %v; want %q", tc.preferred, got, err, wantContainerExec(RuntimeDocker, full, tc.want, ""))
 			}
 		})
 	}
@@ -451,37 +456,37 @@ func TestContainerShellLocaleDetectionAndValidation(t *testing.T) {
 			name:         "preserve_existing_utf8_locale",
 			shell:        "bash",
 			localeOutput: "",
-			want:         "docker exec -it " + full + " bash",
+			want:         "docker exec -it " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
 		},
 		{
-			name:         "inject_probed_C_UTF8",
+			name:         "inject_probed_C_UTF8_and_override_LC_ALL_and_LC_CTYPE",
 			shell:        "bash",
 			localeOutput: "C.UTF-8\n",
-			want:         "docker exec -it -e LANG=C.UTF-8 " + full + " bash",
+			want:         "docker exec -it -e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8 -e LC_ALL= " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
 		},
 		{
 			name:         "inject_centos_en_US_utf8",
 			shell:        "sh",
 			localeOutput: "en_US.utf8\n",
-			want:         "docker exec -it -e LANG=en_US.utf8 " + full + " sh",
+			want:         "docker exec -it -e LANG=en_US.utf8 -e LC_CTYPE=en_US.utf8 -e LC_ALL= " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
 		},
 		{
 			name:         "ignore_warning_line_and_extract_locale",
 			shell:        "bash",
 			localeOutput: "warning: something\nC.utf8\n",
-			want:         "docker exec -it -e LANG=C.utf8 " + full + " bash",
+			want:         "docker exec -it -e LANG=C.utf8 -e LC_CTYPE=C.utf8 -e LC_ALL= " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
 		},
 		{
 			name:         "reject_command_injection_output",
 			shell:        "sh",
 			localeOutput: "C.UTF-8;id\n",
-			want:         "docker exec -it " + full + " sh",
+			want:         "docker exec -it " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
 		},
 		{
 			name:         "reject_non_utf8_locale_output",
 			shell:        "sh",
 			localeOutput: "POSIX\n",
-			want:         "docker exec -it " + full + " sh",
+			want:         "docker exec -it " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -507,7 +512,7 @@ func TestContainerShellFallsBackFromMissingBashWithCrun(t *testing.T) {
 		t.Fatal(err)
 	}
 	command, err := ShellCommand(ctx, runner, runtime, id)
-	if err != nil || command != "podman exec -it "+id+" sh" {
+	if err != nil || command != wantContainerExec(RuntimePodman, id, "sh", "") {
 		t.Fatalf("command=%q err=%v", command, err)
 	}
 	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" bash -c '"+containerLocaleProbeScript+"' 2>&1") ||

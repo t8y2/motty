@@ -667,13 +667,16 @@ func missingShellMessage(shell string, output []byte) bool {
 // defaults to C/POSIX (as most official Debian/Ubuntu/Redis images do), it
 // selects an installed UTF-8 locale (preferring C.UTF-8/C.utf8, then
 // en_US.UTF-8/en_US.utf8, or C.UTF-8 on minimal musl/Alpine images without the
-// locale binary) so the exec command can pass -e LANG=<locale>.
-const containerLocaleProbeScript = `case "${LC_ALL:-${LC_CTYPE:-$LANG}}" in *[Uu][Tt][Ff]*8*) exit 0;; esac; ` +
+// locale binary). The script intentionally contains no double quotes, single
+// quotes, or backslashes so it survives PowerShell 5.1 native argument passing
+// on Windows hosts without splitting or quote stripping.
+const containerLocaleProbeScript = `l=${LC_ALL:-${LC_CTYPE:-$LANG}}; ` +
+	`case $l in *[Uu][Tt][Ff]*8*) exit 0;; esac; ` +
 	`if command -v locale >/dev/null 2>&1; then ` +
-	`f=""; for l in $(locale -a 2>/dev/null); do ` +
-	`case "$l" in C.UTF-8|C.utf8) printf "%s\n" "$l"; exit 0;; en_US.UTF-8|en_US.utf8) f="$l";; *[Uu][Tt][Ff]*8*) [ -z "$f" ] && f="$l";; esac; ` +
-	`done; if [ -n "$f" ]; then printf "%s\n" "$f"; fi; ` +
-	`else printf "C.UTF-8\n"; fi`
+	`f=; for l in $(locale -a 2>/dev/null); do ` +
+	`case $l in C.UTF-8|C.utf8) echo $l; exit 0;; en_US.UTF-8|en_US.utf8) f=$l;; *[Uu][Tt][Ff]*8*) case x$f in x) f=$l;; esac;; esac; ` +
+	`done; case x$f in x?*) echo $f;; esac; ` +
+	`else echo C.UTF-8; fi`
 
 const maxProbedLocaleLength = 64
 
@@ -708,14 +711,30 @@ func parseProbedUTF8Locale(output []byte) string {
 	return ""
 }
 
-// containerShellExecCommand builds the interactive container exec command,
-// passing -e LANG=<utf8Locale> when the container lacks a UTF-8 locale so
-// GNU Readline in bash does not treat UTF-8 bytes as Meta commands.
+// containerShellExecCommand builds the interactive container exec command:
+//  1. When the container lacks a UTF-8 locale, passes -e LANG=<loc> -e LC_CTYPE=<loc>
+//     -e LC_ALL= so a container's LC_ALL=C or LC_CTYPE=C cannot override LANG.
+//  2. Enables IUTF8 on the container's own newly allocated PTY via stty (ignoring
+//     errors if stty is absent) before exec'ing the target shell, because docker
+//     exec allocates an inner PTY that does not inherit IUTF8 from the outer sshd PTY.
 func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) string {
+	var b strings.Builder
+	b.WriteString(runtime.CLI())
+	b.WriteString(" exec -it ")
 	if utf8Locale != "" {
-		return runtime.CLI() + " exec -it -e LANG=" + utf8Locale + " " + id + " " + shell
+		b.WriteString("-e LANG=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_CTYPE=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_ALL= ")
 	}
-	return runtime.CLI() + " exec -it " + id + " " + shell
+	b.WriteString(id)
+	b.WriteByte(' ')
+	b.WriteString(shell)
+	b.WriteString(" -c 'stty iutf8 2>/dev/null; exec ")
+	b.WriteString(shell)
+	b.WriteByte('\'')
+	return b.String()
 }
 
 func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id string, shells []string) (string, error) {

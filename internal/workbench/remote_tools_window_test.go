@@ -518,7 +518,7 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 			state.modal != modalNone || w.closed || !w.ui.remote.auto.enabled || w.ui.modal != modalRemoteTools {
 			t.Fatal("container shell lost its original SSH connection or closed tools", w.ui.remote.status)
 		}
-		if len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash" {
+		if len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash -c 'stty iutf8 2>/dev/null; exec bash'" {
 			t.Fatal("container shell was not started in the new tab")
 		}
 		// Custom default command runs directly on 1-click Enter Shell.
