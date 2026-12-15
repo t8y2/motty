@@ -2147,6 +2147,8 @@ func terminalLayoutWithInfoBar(size gfx.Size, cellWidth, cellHeight, barHeight f
 type terminalChrome struct {
 	top        float32
 	bottomRows int
+	// bottom is a strip under the terminal: the container a shell runs in.
+	bottom float32
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
@@ -2159,7 +2161,7 @@ func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chro
 
 func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
 	bounds.Y += chrome.top
-	bounds.Height = max(bounds.Height-chrome.top, 0)
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
 	// usable rows. The control and the PTY lose exactly the same space.
@@ -2219,6 +2221,9 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	}
 	if state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding) {
 		chrome.top += inputNoticeHeight
+	}
+	if session.containerName != "" {
+		chrome.bottom = containerBarHeight
 	}
 	return chrome, true
 }

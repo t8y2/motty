@@ -1018,6 +1018,7 @@ var ChineseMessages = Messages{
 	SessionReconnect:               "连接",
 	SessionReconnectHint:           "按回车重新连接。",
 	SessionReconnectHintFmt:        "按回车重新连接，或按 %s 关闭标签页。",
+	SessionContainerFmt:            "当前在容器 %s 中",
 	SessionCommandEndedHint:        "此标签页运行的命令已结束。请关闭此标签页，或从原来的终端重新打开。",
 	SessionCommandEndedHintFmt:     "此标签页运行的命令已结束。按 %s 关闭标签页，或从原来的终端重新打开。",
 	SessionNoShellInput:            "此标签没有可用的 Shell，按键未被发送。按回车可重新连接。",

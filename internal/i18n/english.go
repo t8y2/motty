@@ -1018,6 +1018,7 @@ var EnglishMessages = Messages{
 	SessionReconnect:               "Connect",
 	SessionReconnectHint:           "Press Enter to connect again.",
 	SessionReconnectHintFmt:        "Press Enter to connect again, or press %s to close the tab.",
+	SessionContainerFmt:            "In container %s",
 	SessionCommandEndedHint:        "The command this tab ran has ended. Close the tab, or open it again from the terminal it came from.",
 	SessionCommandEndedHintFmt:     "The command this tab ran has ended. Press %s to close the tab, or open it again from the terminal it came from.",
 	SessionNoShellInput:            "No shell in this tab: keys are not being sent. Press Enter to connect again.",

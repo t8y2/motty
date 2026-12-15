@@ -1018,6 +1018,7 @@ var TraditionalMessages = Messages{
 	SessionReconnect:               "連線",
 	SessionReconnectHint:           "按Enter重新連線。",
 	SessionReconnectHintFmt:        "按Enter重新連線，或按 %s 關閉分頁。",
+	SessionContainerFmt:            "目前在容器 %s 中",
 	SessionCommandEndedHint:        "此分頁執行的指令已結束。請關閉此分頁，或從原本的終端機重新開啟。",
 	SessionCommandEndedHintFmt:     "此分頁執行的指令已結束。按 %s 關閉分頁，或從原本的終端機重新開啟。",
 	SessionNoShellInput:            "此標籤沒有可用的 Shell，按鍵未被發送。按Enter可重新連線。",
