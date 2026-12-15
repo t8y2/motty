@@ -167,19 +167,15 @@ func (w *sftpWindow) startBrowser() {
 	state.configureSFTPWorker(w.view)
 	local, remote := w.initialLocal, w.initialRemote
 	host := w.session.host
-	configured := w.ownsConnection && host.Transfer == transferSFTP
-	if configured && host.SFTPLocalStart != "" {
-		if dir, err := localStartupPath(host.SFTPLocalStart); err == nil && state.listLocal(w.view, dir) == nil {
-			local = dir
-		} else {
-			state.listLocal(w.view, local)
-		}
+	if dir := localStartupFolder(host); dir != "" && state.listLocal(w.view, dir) == nil {
+		local = dir
+		w.initialLocal = dir
 	} else {
 		state.listLocal(w.view, local)
 	}
-	if configured && host.SFTPRemoteStart != "" {
-		nav := state.beginSFTPNavigation(w.view, false, host.SFTPRemoteStart, sftpNavigationPassive, 0)
-		state.sftpListingQueued(w.view, w.view.worker.ListStartupFolder(host.SFTPRemoteStart, nav.id))
+	_, remoteStart := hostStartupFolders(host)
+	if remoteStart != "" {
+		state.listSFTPStartup(w.view, remoteStart, remote)
 	} else {
 		state.listSFTP(w.view, remote)
 	}

@@ -23,6 +23,7 @@ var (
 	hitCommandPaletteDismiss = tree.ID(commandPaletteHits, "command-palette-dismiss")
 	hitCommandPaletteClose   = tree.ID(commandPaletteHits, "command-palette-close")
 	hitCommandPaletteSearch  = tree.ID(commandPaletteHits, "command-palette-search")
+	hitSnippetPickerAdd      = tree.ID(commandPaletteHits, "snippet-picker-add")
 	hitCommandPaletteItems   = tree.Sub(commandPaletteHits, tree.Name("command-palette-items"))
 	// The group headings of the new-tab picker are places too: the pointer over
 	// one shows no choice lit, and a press on one chooses nothing.
@@ -34,6 +35,8 @@ type commandPaletteEntry struct {
 	primary     string // original-case primary name ranked ahead of prefixes, groups and commands
 	recency     string
 	recencyHint string
+	hostGroup   string // shown beside the name when a search hides the group headings
+	hostHint    string // tags and notes, with the login time in recent order
 	detail      string // shown after the label, muted (a host's address)
 	command     string // snippet command text searched alongside label and detail
 	search      string
@@ -320,15 +323,6 @@ func (entry *commandPaletteEntry) setCommand(command string) {
 	}
 }
 
-// addCandidate adds a row of the new-tab picker, keeping whether a search is
-// the only way it reaches the list.
-func (palette *commandPalette) addCandidate(item connectPickerCandidate) {
-	palette.entries = append(palette.entries, commandPaletteEntry{
-		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
-		target: item.target, searchOnly: item.searchOnly,
-	})
-}
-
 // addHeader names a group in the new-tab picker: a row to read, not to choose.
 func (palette *commandPalette) addHeader(label, detail string) {
 	palette.entries = append(palette.entries, commandPaletteEntry{label: label, detail: detail, header: true})
@@ -441,8 +435,7 @@ func (state *State) refreshCommandPalette() {
 	for index := range palette.entries {
 		entry := &palette.entries[index]
 		if entry.header {
-			// Group names only head the unfiltered list: a search shows what
-			// matches, not the folders the matches came from.
+			// A search shows the group beside each matching host instead.
 			if query == "" {
 				palette.visible = append(palette.visible, index)
 			}
@@ -630,6 +623,10 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 		// The bar's checkbox is a control of the picker's chrome, not a row of
 		// its searchable list. It switches in place without closing the dialog.
 		state.toggleCommandBarFromPicker()
+		return
+	case hitSnippetPickerAdd:
+		state.closeCommandPalette()
+		state.startInlineSnippetDraft("")
 		return
 	case hitCommandPaletteSearch:
 		return

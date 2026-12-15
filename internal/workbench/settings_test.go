@@ -5,10 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/i18n"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/i18n"
 )
 
 // settingsChoiceIn finds a page Choice's segment by its label: the rows of the
@@ -314,6 +315,63 @@ func TestSettingsChoiceAndSearchTakeInputThroughTheWorkbenchPage(t *testing.T) {
 		t.Fatalf("language = %v after the choice's click", state.language)
 	}
 }
+func TestWorkspacePanesSettingCommitsTypedLimitOnEnter(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsLayout)
+	driver := paneDriver(t, state, gfx.Size{Width: 1400, Height: 2400})
+	clickPaintedHit(t, driver, hitSettingsWorkspacePanesValue)
+	if err := driver.Type("4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.deck.PaneLimit() != 4 || newTestState(t, options).workspacePanes() != 4 {
+		t.Fatal("Enter did not apply and save the typed pane limit")
+	}
+}
+
+func TestLayoutAndTerminalSettingsStayOnTheirOwnPages(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.Click(hitSettings)
+	messages := state.messages
+	want := map[string]settingsCategory{
+		messages.SettingsTabHover:          settingsLayout,
+		messages.SettingsWorkspaceMaxPanes: settingsLayout,
+		messages.Tools.MenuWordWrap:        settingsTerminal,
+		messages.Tools.GutterRow:           settingsTerminal,
+		messages.SettingsFileRenameOnClick: settingsFiles,
+	}
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if category, found := want[entry.label]; found && category == entry.category {
+			delete(want, entry.label)
+		}
+	})
+	if len(want) != 0 {
+		t.Fatalf("missing or misplaced search results: %v", want)
+	}
+	state.tabHoverDelayMS = 200
+	state.terminalWordWrapOff = true
+	state.terminalGutter = gutterNumbers
+	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsRestoreDefaults)
+	if state.modal != modalForm || !state.terminalWordWrapOff {
+		t.Fatal("expected confirmation before resetting Terminal")
+	}
+	state.Click(hitFormSubmit)
+	if state.terminalWordWrapOff || state.terminalGutter != gutterOff || state.tabHoverDelayMS != 200 {
+		t.Fatal("Terminal must reset wrap and gutter without changing tab hover")
+	}
+	state.selectSettingsCategory(settingsLayout)
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.tabHoverDelayMS != state.pristine.TabHoverDelayMS {
+		t.Fatal("Layout & tabs did not reset tab hover")
+	}
+}
+
 func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
