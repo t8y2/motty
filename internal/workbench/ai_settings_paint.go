@@ -251,7 +251,6 @@ const (
 var hitAIDefaultModelSelect = tree.ID(settingsHits, "ai-default-model-select")
 
 type aiDefaultModelChoice struct {
-	key    string
 	label  string
 	detail string
 	search string
@@ -281,7 +280,6 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 			key := provider.ID + "\x00" + model.Name
 			keys = append(keys, key)
 			options = append(options, aiDefaultModelChoice{
-				key:    key,
 				label:  primary,
 				detail: detail,
 				search: provider.Name + " " + model.Name + " " + fullLabel,
@@ -302,7 +300,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 	cfg.defaultModelOptions = options
 	cfg.defaultModelKeys = keys
 	page.group(m.AIDefaultModelGroup, func() {
-		controlWidth := min(max(min(float32(320), max(float32(210), page.width*0.44)), 0), max(page.width-60, 0))
+		controlWidth := min(float32(320), max(float32(210), page.width*0.44), max(page.width-60, 0))
 		if len(options) == 0 {
 			page.lineWith(m.AIDefaultModelRow, m.AIDefaultModelDesc, controlWidth, func() {
 				ui.Text(m.AIDefaultModelNone).FontSize(metrics.FontSizeS).Color(pal.muted).TextEnd()
@@ -322,7 +320,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 				Hit(hitAIDefaultModelSelect, m.AIDefaultModelRow)
 			if combo.Changed() {
 				if providerID, modelName, ok := strings.Cut(cfg.defaultModelChoice, "\x00"); ok && providerID != "" && modelName != "" {
-					ui.After(func() { state.aiSetGlobalDefaultModel(providerID, modelName) })
+					state.aiSetGlobalDefaultModel(providerID, modelName)
 				}
 			}
 		})

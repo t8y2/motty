@@ -1411,6 +1411,8 @@ type ToolsMessages struct {
 	X11HintMac                        string
 	X11HintWindows                    string
 	X11HintOther                      string
+	ShareTabs                         string
+	ShareTabsNote                     string
 	AgentForward                      string
 	InteractiveOnly                   string
 	DeviceConsole                     string
