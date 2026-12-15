@@ -1975,6 +1975,7 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		} else {
 			view.surface.Draw(canvas, gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale})
 		}
+		state.paintDesktopTextures(canvas, view, origin, scale)
 	}
 	if view.ai != nil && view.width > 0 && view.height > 0 {
 		state.paintDesktopAI(canvas, view, area, origin, scale)
@@ -2000,6 +2001,61 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		state.desktopFocus = hitTerminalList.At(int(session.ID))
 		view.focusPending = false
 	}
+}
+
+// paintDesktopTextures draws the shared GPU texture layers a session decoded
+// instead of copying through the CPU picture. Each layer's texture is mapped
+// over its whole destination rectangle; the layer's regions clip that draw to
+// the parts CPU updates have not overwritten.
+func (state *State) paintDesktopTextures(canvas *gfx.Canvas, view *desktopView, origin gfx.Point, scale float32) {
+	source, ok := view.session.(desktop.TextureSource)
+	if !ok {
+		return
+	}
+	layers := source.Textures()
+	if len(layers) == 0 {
+		return
+	}
+	oneToOne := view.oneToOne()
+	mapRect := func(r desktop.Rect) gfx.Rect {
+		left := origin.X + float32(r.X)*scale
+		top := origin.Y + float32(r.Y)*scale
+		right := origin.X + float32(r.X+r.Width)*scale
+		bottom := origin.Y + float32(r.Y+r.Height)*scale
+		if !oneToOne {
+			left, top = snapDesktopEdge(left), snapDesktopEdge(top)
+			right, bottom = snapDesktopEdge(right), snapDesktopEdge(bottom)
+		}
+		return gfx.Rect{X: left, Y: top, Width: right - left, Height: bottom - top}
+	}
+	for _, layer := range layers {
+		t := layer.Texture
+		if t.ID == 0 || t.Handle == 0 || t.Width <= 0 || t.Height <= 0 || layer.Dest.Empty() {
+			continue
+		}
+		texture := gfx.NativeTexture{ID: t.ID, Handle: t.Handle, Width: t.Width, Height: t.Height, Version: t.Version}
+		bounds := mapRect(layer.Dest)
+		if len(layer.Regions) == 0 {
+			canvas.DrawTexture(&texture, bounds, 0)
+			continue
+		}
+		for _, region := range layer.Regions {
+			if region.Empty() {
+				continue
+			}
+			clip := mapRect(region)
+			if clip.Width <= 0 || clip.Height <= 0 {
+				continue
+			}
+			canvas.Clip(clip)
+			canvas.DrawTexture(&texture, bounds, 0)
+			canvas.Unclip()
+		}
+	}
+}
+
+func snapDesktopEdge(value float32) float32 {
+	return float32(math.Floor(float64(value) + 0.5))
 }
 
 // claimDesktopFocus gives the keyboard back to the remote desktop that asked

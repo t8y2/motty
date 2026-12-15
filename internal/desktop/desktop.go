@@ -155,6 +155,35 @@ type Info struct {
 	Encrypted bool
 }
 
+// Texture is a picture decoded on the GPU and shared with the window's
+// renderer. Width and Height are its surface size in pixels; Version increases
+// each time a picture is drawn into it.
+type Texture struct {
+	ID      uint64
+	Handle  uintptr
+	Width   int
+	Height  int
+	Version uint32
+}
+
+// TextureLayer places one shared GPU texture over the picture. Dest is where
+// the whole texture sits in picture pixels. Regions, when non-empty, are the
+// parts of Dest still supplied by this texture; an empty Regions means the
+// whole Dest. A session keeps only the regions not overwritten by CPU updates
+// since the texture was last drawn.
+type TextureLayer struct {
+	Texture Texture
+	Dest    Rect
+	Regions []Rect
+}
+
+// TextureSource is a Session whose picture is wholly or partly drawn from
+// shared GPU textures. Its Textures method returns the layers to draw over the
+// CPU picture, bottom to top, and is called on the painting goroutine.
+type TextureSource interface {
+	Textures() []TextureLayer
+}
+
 // Presenter receives the picture. ui.Surface implements it.
 type Presenter interface {
 	// Resize sets the picture's size; its content is undefined until updated.

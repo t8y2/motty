@@ -111,6 +111,13 @@ type Options struct {
 	// Nil, or NoAVC, leaves H.264 out of the advertised capabilities so the
 	// server sends RemoteFX or ClearCodec.
 	H264DecoderFactory egfx.H264DecoderFactory
+	// H264TextureDecoderFactory, when set, enables H.264/AVC with a GPU
+	// decoder that draws each surface into a shared texture the window
+	// renderer samples directly, instead of reading the picture back through
+	// memory. It takes precedence over H264DecoderFactory; a surface whose
+	// GPU decoder cannot be created falls back to H264DecoderFactory when one
+	// is set. Nil leaves the CPU path.
+	H264TextureDecoderFactory egfx.H264TextureDecoderFactory
 
 	// Experience (visual effects)
 	Wallpaper          bool // Show desktop wallpaper
