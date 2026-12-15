@@ -7,9 +7,12 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -55,7 +58,7 @@ func TestSFTPStartupCancellationKeepsSSHConnected(t *testing.T) {
 }
 
 func TestOpenContextPerformsSFTP(t *testing.T) {
-	client, _ := sudoTestClient(t, false)
+	client, _, _, _ := startupTestServer(t, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	remote, err := OpenContext(ctx, client)
@@ -75,7 +78,7 @@ func TestOpenContextPerformsSFTP(t *testing.T) {
 }
 
 func TestOpenContextCancellationEndsOnlyItsSubsystem(t *testing.T) {
-	client, _ := sudoTestClient(t, false)
+	client, _, _, _ := startupTestServer(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	remote, err := OpenContext(ctx, client)
@@ -129,6 +132,13 @@ func startupTestServer(t *testing.T, stall string) (*ssh.Client, <-chan struct{}
 	cfg.AddHostKey(signer)
 	waiting, release, closed, shutdown := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(shutdown) })
+	var root string
+	if stall == "" {
+		root = t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "config.yaml"), []byte("before\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	go func() {
 		socket, err := listener.Accept()
 		if err != nil {
@@ -144,6 +154,20 @@ func startupTestServer(t *testing.T, stall string) (*ssh.Client, <-chan struct{}
 				_ = r.Reply(r.Type == "still-connected", nil)
 			}
 		}()
+		if stall == "" {
+			for incoming := range channels {
+				if incoming.ChannelType() != "session" {
+					_ = incoming.Reject(ssh.UnknownChannelType, "session required")
+					continue
+				}
+				channel, requests, err := incoming.Accept()
+				if err != nil {
+					return
+				}
+				go serveStartupTestSFTP(channel, requests, root)
+			}
+			return
+		}
 		select {
 		case incoming := <-channels:
 			if incoming == nil {
@@ -189,4 +213,22 @@ func startupTestServer(t *testing.T, stall string) (*ssh.Client, <-chan struct{}
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client, waiting, release, closed
+}
+
+func serveStartupTestSFTP(channel ssh.Channel, requests <-chan *ssh.Request, root string) {
+	defer channel.Close()
+	for request := range requests {
+		var subsystem struct{ Name string }
+		if request.Type != "subsystem" || ssh.Unmarshal(request.Payload, &subsystem) != nil || subsystem.Name != "sftp" {
+			_ = request.Reply(false, nil)
+			continue
+		}
+		_ = request.Reply(true, nil)
+		server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(root), sftp.ReadOnly())
+		if err == nil {
+			defer server.Close()
+			_ = server.Serve()
+		}
+		return
+	}
 }

@@ -33,7 +33,7 @@ func (state *State) paintDesktopMCPTransferRoot(page *settingsPage) {
 	} else {
 		description += "\n" + root
 	}
-	page.mcpFrame(m.MCPTransferDirectory, description, state.pal.muted, func() {
+	page.mcpFrame("HTTP MCP · "+m.MCPTransferDirectory, description, state.pal.muted, func() {
 		ui.Row().Gap(8).Children(func() {
 			page.button(hitAISetMCPTransferChoose, m.MCPTransferDirectoryChoose, aiButtonOutline, false)
 			if root != "" {
