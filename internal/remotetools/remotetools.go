@@ -662,15 +662,90 @@ func missingShellMessage(shell string, output []byte) bool {
 	return strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory")
 }
 
+// containerLocaleProbeScript checks both that a shell exists inside the
+// container and whether a UTF-8 locale is already active. When the container
+// defaults to C/POSIX (as most official Debian/Ubuntu/Redis images do), it
+// selects an installed UTF-8 locale (preferring C.UTF-8/C.utf8, then
+// en_US.UTF-8/en_US.utf8, or C.UTF-8 on minimal musl/Alpine images without the
+// locale binary). The script intentionally contains no double quotes, single
+// quotes, or backslashes so it survives PowerShell 5.1 native argument passing
+// on Windows hosts without splitting or quote stripping.
+const containerLocaleProbeScript = `l=${LC_ALL:-${LC_CTYPE:-$LANG}}; ` +
+	`case $l in *[Uu][Tt][Ff]*8*) exit 0;; esac; ` +
+	`if command -v locale >/dev/null 2>&1; then ` +
+	`f=; for l in $(locale -a 2>/dev/null); do ` +
+	`case $l in C.UTF-8|C.utf8) echo $l; exit 0;; en_US.UTF-8|en_US.utf8) f=$l;; *[Uu][Tt][Ff]*8*) case x$f in x) f=$l;; esac;; esac; ` +
+	`done; case x$f in x?*) echo $f;; esac; ` +
+	`else echo C.UTF-8; fi`
+
+const maxProbedLocaleLength = 64
+
+// validUTF8LocaleToken strictly validates a probed locale identifier, allowing
+// only safe locale token characters and requiring utf-8/utf8 so untrusted
+// container output can never inject host shell arguments.
+func validUTF8LocaleToken(token string) bool {
+	if token == "" || len(token) > maxProbedLocaleLength {
+		return false
+	}
+	lower := strings.ToLower(token)
+	if !strings.Contains(lower, "utf-8") && !strings.Contains(lower, "utf8") {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' && c != '@' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseProbedUTF8Locale(output []byte) string {
+	for _, line := range strings.Split(string(output), "\n") {
+		token := strings.TrimSpace(line)
+		if validUTF8LocaleToken(token) {
+			return token
+		}
+	}
+	return ""
+}
+
+// containerShellExecCommand builds the interactive container exec command:
+//  1. When the container lacks a UTF-8 locale, passes -e LANG=<loc> -e LC_CTYPE=<loc>
+//     -e LC_ALL= so a container's LC_ALL=C or LC_CTYPE=C cannot override LANG.
+//  2. Enables IUTF8 on the container's own newly allocated PTY via stty (ignoring
+//     errors if stty is absent) before exec'ing the target shell, because docker
+//     exec allocates an inner PTY that does not inherit IUTF8 from the outer sshd PTY.
+func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) string {
+	var b strings.Builder
+	b.WriteString(runtime.CLI())
+	b.WriteString(" exec -it ")
+	if utf8Locale != "" {
+		b.WriteString("-e LANG=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_CTYPE=")
+		b.WriteString(utf8Locale)
+		b.WriteString(" -e LC_ALL= ")
+	}
+	b.WriteString(id)
+	b.WriteByte(' ')
+	b.WriteString(shell)
+	b.WriteString(" -c 'stty iutf8 2>/dev/null; exec ")
+	b.WriteString(shell)
+	b.WriteByte('\'')
+	return b.String()
+}
+
 func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id string, shells []string) (string, error) {
 	id, err := resolveContainerID(ctx, runner, id)
 	if err != nil {
 		return "", err
 	}
 	for _, shell := range shells {
-		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
+		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c '"+containerLocaleProbeScript+"' 2>&1", maxOutput)
 		if err == nil {
-			return runtime.CLI() + " exec -it " + id + " " + shell, nil
+			return containerShellExecCommand(runtime, id, shell, parseProbedUTF8Locale(output)), nil
 		}
 		if missingShellMessage(shell, output) {
 			continue
@@ -685,14 +760,15 @@ func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id
 	return "", ErrNoShell
 }
 
-// ShellCommand probes a fixed set of shells before opening a PTY. A shell's
-// later exit status belongs to the user and never triggers another candidate.
+// ShellCommand probes a fixed set of shells before opening a PTY, preferring
+// bash for full line editing and falling back to sh and ash. A shell's later
+// exit status belongs to the user and never triggers another candidate.
 func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {
-	return probeContainerShell(ctx, runner, runtime, id, []string{"sh", "bash", "ash"})
+	return probeContainerShell(ctx, runner, runtime, id, []string{"bash", "sh", "ash"})
 }
 
 // ShellCommandPrefer tries preferred first and falls back to the standard
-// container shells (sh, bash, ash) if preferred is not installed.
+// container shells (bash, sh, ash) if preferred is not installed.
 func ShellCommandPrefer(ctx context.Context, runner Runner, runtime Runtime, id, preferred string) (string, error) {
 	preferred = strings.TrimSpace(preferred)
 	if preferred == "" {
@@ -703,7 +779,7 @@ func ShellCommandPrefer(ctx context.Context, runner Runner, runtime Runtime, id,
 	}
 	candidates := make([]string, 0, 4)
 	candidates = append(candidates, preferred)
-	for _, fallback := range [...]string{"sh", "bash", "ash"} {
+	for _, fallback := range [...]string{"bash", "sh", "ash"} {
 		if fallback != preferred {
 			candidates = append(candidates, fallback)
 		}
