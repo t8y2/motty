@@ -359,6 +359,7 @@ var syncedSettings = map[string]bool{
 	"sftp_default_sort":           true,
 	"sftp_window_order":           true,
 	"sftp_open_mode":              true,
+	"sftp_pinned_tab_off":         true,
 	"sftp_directory_tree":         true,
 	"sftp_rename_on_click":        true,
 	"sftp_hidden_off":             true,

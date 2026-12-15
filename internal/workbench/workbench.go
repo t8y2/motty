@@ -116,6 +116,7 @@ var (
 	hitPasswordClose           = tree.ID(shellHits, "password-close")
 	hitHome                    = tree.ID(shellHits, "home")
 	hitPinnedSFTP              = tree.ID(shellHits, "pinned-sftp")
+	hitPinnedSFTPClose         = tree.ID(shellHits, "pinned-sftp-close")
 	hitNewTab                  = tree.ID(shellHits, "new-tab")
 	hitNewWindow               = tree.ID(shellHits, "new-window")
 	hitConnLog                 = tree.ID(connHits, "conn-log")
@@ -1047,6 +1048,7 @@ type State struct {
 	sftpLocalDoubleClick string
 	sftpRenameOnClick    bool
 	sftpPanelAutoOpen    bool
+	sftpPinnedTabOff     bool
 	sftpDirectoryTree    bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
@@ -2574,10 +2576,19 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionHosts)
 		state.save()
 	case id == hitPinnedSFTP:
+		if !state.pinnedSFTPTabVisible() {
+			break
+		}
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.suspendIdleSFTP(session)
 		}
 		state.openPinnedSFTPTab()
+	case id == hitPinnedSFTPClose:
+		if state.pinnedSFTPClosable() {
+			state.confirmCloseAllSFTPTabs()
+		}
+	case id == hitCommandPaletteSFTP:
+		state.openSFTPFromCommandPalette()
 	case id == hitWorkspaces:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.suspendIdleSFTP(session)

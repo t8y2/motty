@@ -24,6 +24,7 @@ var (
 	hitCommandPaletteDismiss = tree.ID(commandPaletteHits, "command-palette-dismiss")
 	hitCommandPaletteClose   = tree.ID(commandPaletteHits, "command-palette-close")
 	hitCommandPaletteSearch  = tree.ID(commandPaletteHits, "command-palette-search")
+	hitCommandPaletteSFTP    = tree.ID(commandPaletteHits, "command-palette-sftp")
 	hitSnippetPickerAdd      = tree.ID(commandPaletteHits, "snippet-picker-add")
 	hitCommandPaletteItems   = tree.Sub(commandPaletteHits, tree.Name("command-palette-items"))
 	// The group headings of the new-tab picker are places too: the pointer over
@@ -220,7 +221,7 @@ func (state *State) rebuildCommandPalette() {
 		}
 	}
 	if state.sftpManagersAvailable() {
-		palette.add(messages.SFTPWindow.Title, hitPinnedSFTP)
+		palette.add(messages.SFTPWindow.Title, hitCommandPaletteSFTP)
 	}
 	state.devAddPaletteCommands(palette)
 	if state.options.NewWindow != nil {
