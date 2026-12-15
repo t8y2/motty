@@ -215,6 +215,9 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			}
 			return []byte("sh: 1: docker: not found"), err
 		}
+		if strings.Contains(command, "docker ps -a -q") {
+			return []byte("a1b2c3d4e5f6\n0f1e2d3c4b5a\n"), nil
+		}
 		if server.containers != "" {
 			return []byte(server.containers), nil
 		}
@@ -235,6 +238,8 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			return []byte(server.containerEnvironment), nil
 		}
 		return []byte(`["PATH=/usr/local/sbin:/usr/local/bin","SERVICE=web","EMPTY="]`), nil
+	case strings.Contains(command, "docker inspect --format") && strings.Contains(command, "motty-vol:"):
+		return []byte("motty-vol:/old-job|\nmotty-vol:/web|\n"), nil
 	case strings.Contains(command, "docker inspect --format"):
 		return []byte("0f1e2d3c4b5a" + strings.Repeat("0", 52) + "\n"), nil
 	case strings.Contains(command, "docker inspect "):
