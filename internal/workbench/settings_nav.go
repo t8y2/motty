@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/i18n"
 )
 
 // The settings page is a list of categories on the left and one category's
@@ -15,6 +14,7 @@ const (
 	settingsGeneral settingsCategory = iota
 	settingsLayout
 	settingsAppearance
+	settingsShortcuts
 	settingsTerminal
 	settingsConnection
 	settingsFiles
@@ -22,7 +22,6 @@ const (
 	settingsMCP
 	settingsSecurity
 	settingsBackup
-	settingsShortcuts
 	settingsAbout
 	settingsCategoryCount
 )
@@ -62,7 +61,7 @@ const settingsNavWidthMax = float32(212)
 // to reveal one is known without laying the list out.
 const (
 	settingsNavEntryHeight   = float32(31)
-	settingsNavSectionHeight = float32(19)
+	settingsNavDividerHeight = float32(13)
 	settingsNavEntryGap      = float32(2)
 )
 
@@ -94,33 +93,27 @@ func (category settingsCategory) icon() uint8 {
 	return iconSettings
 }
 
-// settingsCategorySectionTitle returns the lightweight group heading painted
-// immediately above the first category of each section, or "" for the rest.
-func settingsCategorySectionTitle(m *i18n.Messages, category settingsCategory) string {
+// settingsCategoryStartsGroup reports whether a category opens a new group of
+// the list. Groups are told apart by a hairline rather than a heading: twelve
+// entries are read at a glance, and a heading would only name what the entries
+// under it already say.
+func settingsCategoryStartsGroup(category settingsCategory) bool {
 	switch category {
-	case settingsGeneral:
-		return m.Sections.NavBasics
-	case settingsTerminal:
-		return m.Sections.NavWorkbench
-	case settingsAssistant:
-		return m.Sections.NavIntelligence
-	case settingsSecurity:
-		return m.Sections.NavSystem
+	case settingsTerminal, settingsAssistant, settingsSecurity, settingsAbout:
+		return true
 	}
-	return ""
+	return false
 }
 
-func settingsSectionHeadersBefore(category settingsCategory) int {
-	switch {
-	case category >= settingsSecurity:
-		return 4
-	case category >= settingsAssistant:
-		return 3
-	case category >= settingsTerminal:
-		return 2
-	default:
-		return 1
+// settingsDividersBefore counts the group dividers above a category's entry.
+func settingsDividersBefore(category settingsCategory) int {
+	count := 0
+	for c := settingsCategory(1); c <= category; c++ {
+		if settingsCategoryStartsGroup(c) {
+			count++
+		}
 	}
+	return count
 }
 
 // settingsCategoryName is a category's name, in the list and as the page's title.
@@ -254,9 +247,9 @@ func (page *settingsPage) nav(width float32) {
 			}
 			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 4, 0).Shrink(0).Children(func() {
 				for category := settingsCategory(0); category < settingsCategoryCount; category++ {
-					if heading := settingsCategorySectionTitle(&m, category); heading != "" {
-						ui.Row().Height(settingsNavSectionHeight).Shrink(0).MarginX(12).PadSides(2, 8, 0, 10).Items(ui.Center).Children(func() {
-							ui.Text(heading).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.faint).LineHeight(16).Ellipsis()
+					if settingsCategoryStartsGroup(category) {
+						ui.Column().Height(settingsNavDividerHeight).Shrink(0).MarginX(22).Justify(ui.Center).Children(func() {
+							ui.Column().Height(1).FillWidth().Background(withAlpha(pal.line, 0.7))
 						})
 					}
 					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), category == state.settingsCategory)
@@ -277,9 +270,9 @@ func (state *State) revealSettingsCategory() {
 	if view.navView <= 0 {
 		return
 	}
-	headers := float32(settingsSectionHeadersBefore(state.settingsCategory))
+	dividers := float32(settingsDividersBefore(state.settingsCategory))
 	top := float32(state.settingsCategory)*(settingsNavEntryHeight+settingsNavEntryGap) +
-		headers*(settingsNavSectionHeight+settingsNavEntryGap)
+		dividers*(settingsNavDividerHeight+settingsNavEntryGap)
 	bottom := top + settingsNavEntryHeight
 	if state.settingsCategory == settingsGeneral {
 		top = 0
