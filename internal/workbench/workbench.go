@@ -1388,6 +1388,10 @@ type State struct {
 	// the session that opens. A tab clears it once its shell starts or fails.
 	pendingContainerSudo         bool
 	pendingContainerSudoPassword string
+	// pendingContainerName and pendingContainerTools are the container and
+	// the tools window the next command tab is a shell for.
+	pendingContainerName  string
+	pendingContainerTools *remoteToolsWindow
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
 	// pendingMux is the multiplexer session the next command tab attaches to,
@@ -4350,6 +4354,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingDirectory = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
+	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
+	state.pendingContainerName, state.pendingContainerTools = "", nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -4375,6 +4381,9 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
+	}
+	if command != "" {
+		session.containerName, session.containerTools = containerName, containerTools
 	}
 	state.activeSessionID = session.ID
 	state.setActiveSection(sectionTerminal)

@@ -970,6 +970,9 @@ type Messages struct {
 	// doing nothing. The Fmt form takes the key that closes the tab.
 	SessionCommandEndedHint    string
 	SessionCommandEndedHintFmt string
+	// SessionContainerFmt names the container a container shell tab runs in,
+	// in the strip under its terminal.
+	SessionContainerFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.
