@@ -143,7 +143,7 @@ func muxHost(session *Session) bool {
 	if session.isLocal() {
 		return runtime.GOOS != "windows" || session.wslDistro() != ""
 	}
-	return session.hasServer() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
+	return session.hasServer() && !session.host.probesDisabled() && session.host.System != sshconn.SystemWindows
 }
 
 // muxOffered is muxHost for a terminal that is connected now.

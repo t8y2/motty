@@ -246,10 +246,16 @@ type Status struct {
 	SystemProvisional bool
 	// ProbeRefused reports that the server refused the client's optional command
 	// probes, by refusing a command channel or by ending the established
-	// connection on one: the pty and shell it permits are evidently the whole
-	// of what it accepts. The owner confines the host to Config.InteractiveOnly,
-	// which is what such a server requires.
+	// connection on one. It withholds later command sessions on this transport;
+	// it does not prove file transports are unavailable, since a bastion may
+	// refuse exec requests while serving SFTP.
 	ProbeRefused bool
+	// ProbeRefusalEndedConnection reports that the server ended the established
+	// connection around a failed optional command probe, rather than merely
+	// refusing that probe on a live connection. Only this is evidence that
+	// extra session channels break the transport, so only this confines the
+	// host to Config.InteractiveOnly for a file transport as well.
+	ProbeRefusalEndedConnection bool
 	// ProbesAnswered reports that the server ran one of the client's optional
 	// command probes, so it permits command sessions. A close of such a
 	// connection is never a probe refusal, and neither is one of the host's
@@ -377,6 +383,11 @@ type Config struct {
 	// consumes the user's login banner. With PrimaryShell the probes wait for
 	// OpenShell to accept its shell request (see ADR 0025).
 	PrimaryShell bool
+	// ProbesRefused says the server refused this host's optional command probes
+	// on an earlier connection, so no command session is sent on this one. It
+	// withholds probes, integration probes and commands but leaves file
+	// transports available: refusing exec does not imply refusing SFTP.
+	ProbesRefused bool
 	// NoProbes keeps optional command sessions off this connection entirely.
 	// It is for a connection that carries one service of its own — a file
 	// transport, say — where a server may allow only that channel and where a
@@ -403,12 +414,20 @@ type Config struct {
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
-// interactiveOnlySession reports whether auxiliary exec channels must be
-// withheld on this connection, either by configuration or because the server's
-// banner identifies a device CLI or single-channel bastion.
+// interactiveOnlySession reports whether this connection is confined to its
+// interactive session, either by configuration or because the server's banner
+// identifies a device CLI or single-channel bastion. Such a connection must
+// receive no auxiliary session request of any kind, file transports included.
 func (conn *Conn) interactiveOnlySession() bool {
-	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
-		conn.probeState().hasRefused()
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+}
+
+// commandSessionsDisabled reports whether auxiliary command sessions (exec)
+// must be withheld on this connection: it is confined to its interactive
+// session, the host is known to refuse probes, or the server refused one on
+// this transport. File transports are governed only by interactiveOnlySession.
+func (conn *Conn) commandSessionsDisabled() bool {
+	return conn.interactiveOnlySession() || conn.config.ProbesRefused || conn.probeState().hasRefused()
 }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
@@ -1026,15 +1045,19 @@ func (conn *Conn) run() {
 		// or the connection's own end is woken first is a race, so the reports
 		// get a bounded moment to name the cause. A client-initiated close
 		// (keepalive timeout or link change) aborts in-flight probes too, so it
-		// must not be mistaken for a server refusal.
-		probeRefused := conn.probeState().hasRefused() ||
-			closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
+		// must not be mistaken for a server refusal. A refusal already reported
+		// on the live connection does not make a later close probe-caused.
+		liveRefusal := conn.probeState().hasRefused()
+		endedByProbe := !liveRefusal && closedErr != nil && !conn.isLocalDisconnect() &&
+			conn.probeState().settle(auxiliaryProbeSettle)
+		probeRefused := liveRefusal || endedByProbe
 		conn.update(func(status *Status) {
 			status.Phase = PhaseClosed
 			status.Err = closedErr
 			status.ProbeRefused = probeRefused
+			status.ProbeRefusalEndedConnection = endedByProbe
 		})
-		conn.endShares(closedErr, probeRefused)
+		conn.endShares(closedErr, probeRefused, endedByProbe)
 		return
 	}
 	if conn.ctx.Err() != nil && !errors.Is(err, ErrHostKeyChanged) {
@@ -1134,7 +1157,7 @@ func (conn *Conn) connect() error {
 	// until the answer arrives, so a guess that is about to be checked is not
 	// published at all.
 	guess := classifyBanner(serverVersion)
-	ask := !conn.config.interactiveOnly() && !conn.config.NoProbes && standardImplementation(serverVersion) &&
+	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && standardImplementation(serverVersion) &&
 		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected

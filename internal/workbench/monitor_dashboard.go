@@ -155,7 +155,7 @@ func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 }
 
 func dashboardHostEligible(h Host) bool {
-	return h.isSSH() && !h.bootTerminal() && !h.interactiveOnly() && h.ID != localHostID
+	return h.isSSH() && !h.bootTerminal() && !h.probesDisabled() && h.ID != localHostID
 }
 
 func (s *State) dashboardPanel() *monitoring.Panel {

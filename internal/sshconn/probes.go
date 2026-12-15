@@ -35,10 +35,9 @@ type auxiliaryProbes struct {
 	// link's, however recently a probe failed.
 	answered bool
 	// refused is set once the server refused one of the optional command
-	// probes (for example an exec request or its session channel). Unlike a
-	// close that merely follows a failed probe, this is durable evidence that
-	// the server permits only the interactive session, so later optional
-	// requests on the same transport are withheld.
+	// probes (for example an exec request or its session channel). It withholds
+	// later command sessions on the same transport; it does not prove file
+	// transports are refused, since a bastion may deny exec while serving SFTP.
 	refused bool
 	changed chan struct{}
 }

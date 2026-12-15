@@ -998,6 +998,9 @@ type Messages struct {
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
 	ConnProbeRefused string
+	// ConnProbesRefused explains a live refusal of the client's optional command
+	// probes: the host stops sending background probes but keeps file transfers.
+	ConnProbesRefused string
 
 	// Host key and password prompts.
 	HostKeyTitle                   string

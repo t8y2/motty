@@ -1669,30 +1669,54 @@ func shouldAdoptSystem(known, reported sshconn.RemoteSystem, provisional bool) b
 	return !provisional || known == sshconn.SystemUnknown
 }
 
-// adoptProbeRefusal keeps a host whose server ended the connection on the
-// client's own probes to the interactive session, the only kind it permits. The
-// retry that follows, automatic or by Enter, then opens a shell instead of
-// asking the server the same question again.
+// adoptProbeRefusal records what a refused command probe proves about the
+// host. A server that ended the connection around the probe permits only the
+// interactive session, so the host is confined to it and the retry opens a
+// shell without asking again. A server that refused exec on a live connection
+// only proved that command sessions are unavailable: it accepted the session
+// channel, so a file transport such as SFTP may still work. Such a host stops
+// background commands (ProbesRefused) and keeps file transfers.
 //
 // A server that has run one of the client's probes permits them, so a close
 // that follows a failed probe is the link's, not the server's: a poor network
 // ends connections in the middle of a probe just as a gateway does. Such a host
-// is never saved as interactive-only for it.
+// is never confined for it.
 func (state *State) adoptProbeRefusal(session *Session, status sshconn.Status) {
 	if !status.ProbeRefused || session.host.ProbesAnswered || !session.host.isSSH() || session.host.interactiveOnly() {
 		return
 	}
-	state.setHostInteractiveOnly(session)
-	// A server can refuse a probe without ending the connection (the gateway
-	// stays connected through login and closes later when the asset shell
-	// exits). Say so as soon as the host's policy changes, not only on a
-	// failure that may never reach this tab's screen.
-	if status.Phase == sshconn.PhaseConnected {
-		if t := session.term; t != nil && !t.probeRefusalTold {
-			t.sayAbovePrompt(sgrWarn, state.messages.ConnProbeRefused)
-			t.probeRefusalTold = true
+	if status.ProbeRefusalEndedConnection {
+		state.setHostInteractiveOnly(session)
+		return
+	}
+	if session.host.ProbesRefused {
+		return
+	}
+	state.setHostProbesRefused(session)
+	if t := session.term; t != nil && !t.probeRefusalTold {
+		t.sayAbovePrompt(sgrWarn, state.messages.ConnProbesRefused)
+		t.probeRefusalTold = true
+	}
+}
+
+// setHostProbesRefused records on this tab, the saved host and every other tab
+// open on it that the server refused command probes without closing.
+func (state *State) setHostProbesRefused(session *Session) {
+	session.host.ProbesRefused = true
+	if session.HostID != 0 {
+		for index := range state.hosts {
+			if state.hosts[index].ID == session.HostID {
+				state.hosts[index].ProbesRefused = true
+				break
+			}
+		}
+		for index := range state.sessions {
+			if state.sessions[index].HostID == session.HostID {
+				state.sessions[index].host.ProbesRefused = true
+			}
 		}
 	}
+	state.save()
 }
 
 // adoptProbesAnswered records on the host that its server ran a command probe,

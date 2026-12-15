@@ -1040,6 +1040,7 @@ var ChineseMessages = Messages{
 	ConnTooManyAuthAttempts:        "认证失败,服务器在尝试完所有密钥前结束了连接:尝试的密钥超过了它的认证次数上限。请在主机设置的“高级选项”中打开“仅使用已配置的身份”,或为该主机选择具体的私钥。",
 	ConnSkippedKeyFmt:              "本次连接已跳过 %s。",
 	ConnProbeRefused:               "服务器拒绝了后台探测命令,已将该主机设为仅交互会话模式。",
+	ConnProbesRefused:              "服务器拒绝了后台探测命令，已停止向该主机发送后台探测。",
 	ConnChangedTitle:               "警告:主机密钥已变更",
 	ConnChangedBodyFmt:             "%s 出示的密钥与您信任过的不同,这可能意味着遭到攻击。未发送任何内容。",
 	ConnChangedTrustedFmt:          "已信任:%s",

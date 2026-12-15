@@ -613,6 +613,7 @@ func TestAProbeRefusalKeepsTheHostToItsInteractiveSession(t *testing.T) {
 		status.Phase = sshconn.PhaseClosed
 		status.Err = fmt.Errorf("%w: ssh: disconnect, reason 11", sshconn.ErrDisconnected)
 		status.ProbeRefused = true
+		status.ProbeRefusalEndedConnection = true
 	})
 	state.Wake()
 	if !state.hosts[0].InteractiveOnly {

@@ -36,7 +36,7 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return nil, false, ErrCommandRefused
 	}
 	client, err := conn.SessionClient(ctx)
@@ -106,7 +106,7 @@ func (conn *Conn) streamSudoCommand(ctx context.Context, command, password strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	client, err := conn.SessionClient(ctx)

@@ -1040,6 +1040,7 @@ var EnglishMessages = Messages{
 	ConnTooManyAuthAttempts:        "Authentication failed: the server ended the connection before all keys were tried, because more keys were offered than it allows. Turn on \"Only use configured identities\" in the host's Advanced section, or choose a specific private key for this host.",
 	ConnSkippedKeyFmt:              "Skipped %s for this connection.",
 	ConnProbeRefused:               "The server refused the background probe commands. This host is now set to interactive session only.",
+	ConnProbesRefused:              "The server refused the background probe commands. Background probes are now disabled for this host.",
 	ConnChangedTitle:               "WARNING: THE HOST KEY HAS CHANGED",
 	ConnChangedBodyFmt:             "%s presented a different key than the one you trusted. This can mean an attack. Nothing was sent.",
 	ConnChangedTrustedFmt:          "Trusted:   %s",
