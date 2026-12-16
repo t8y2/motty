@@ -1296,6 +1296,39 @@ func TestSFTPCreateRenameChmodAndRefresh(t *testing.T) {
 	}
 }
 
+func TestSFTPContextMenuRefreshRelistsTheFolder(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"],
+		workbenchFileInfo{name: "arrived.bin", size: 4, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+	remote.mu.Unlock()
+	if sftpRowIndexOrNegative(view, "arrived.bin") >= 0 {
+		t.Fatal("fixture file was listed before the refresh")
+	}
+	rowEnabled := func() bool {
+		rows := state.sftpMenuRows(session, view)
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == hitSFTPMenuRefresh {
+				return !entry.item.Disabled
+			}
+		}
+		return false
+	}
+	if !rowEnabled() {
+		t.Fatal("background menu has no enabled refresh action")
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if !rowEnabled() {
+		t.Fatal("entry menu has no enabled refresh action")
+	}
+	state.chooseSFTPMenu(hitSFTPMenuRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && sftpRowIndexOrNegative(view, "arrived.bin") >= 0
+	})
+}
+
 func TestRemoteRenameAcceptsOnlyBaseNames(t *testing.T) {
 	for _, value := range []string{"renamed.txt", "配置.yaml", ".env", "with space"} {
 		if !validRemoteBaseName(value) {
