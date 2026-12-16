@@ -1229,7 +1229,7 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		// The saved host may have been edited since this transport was opened.
 		// Compare its dialed account/address, not the next connection's settings.
 		if other.ID == session.ID || other.conn == nil || other.host.CatalogID != host.CatalogID || other.Address != address ||
-			!session.sameSSHPolicy(other) {
+			other.host.linkOrigin != host.linkOrigin || !session.sameSSHPolicy(other) {
 			continue
 		}
 		lender, ok := other.conn.(sharer)

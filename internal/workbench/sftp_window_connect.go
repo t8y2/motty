@@ -21,7 +21,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	state.clearBroadcast()
 	state.setActiveSection(sectionSFTP)
 	if host.ID != 0 {
-		if existing, side := w.findOpenTabForHost(host.ID); existing != nil {
+		if existing, side := w.findOpenTabForHost(host.ID, host.linkOrigin); existing != nil {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)

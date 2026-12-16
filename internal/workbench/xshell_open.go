@@ -59,6 +59,7 @@ func (state *State) openXshellFile(path string) {
 		return
 	}
 	host := hostFromSessionEntry(entry)
+	state.setLinkPassword(&host, entry.Password)
 	state.openHostSession(host)
 }
 
@@ -76,9 +77,8 @@ func hostFromSessionEntry(entry sessionimport.Entry) Host {
 		Port:    port,
 	}
 	// A bastion writes the target's login password into the file for Xshell
-	// to use on its own. Answer this one connection with it and drop it; it is
-	// never saved with a host.
-	host.linkPassword = entry.Password
+	// to use on its own. The caller stamps it as a link password, owned by
+	// this one connection; it is never saved with a host.
 	if entry.Protocol == sessionimport.Telnet {
 		host.Protocol = protocolTelnet
 		if entry.Port == 0 {
