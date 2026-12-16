@@ -645,6 +645,7 @@ type State struct {
 	activeSessionID    uint32
 	nextSessionID      uint32
 	nextHostID         uint32
+	nextLinkOrigin     uint64
 	nextIdentityID     uint32
 	nextForwardID      uint32
 	nextForwardStartID uint64
@@ -3269,6 +3270,18 @@ func (state *State) connectParsed(parsed connection) {
 	state.connectParsedInScope(parsed, nil, false)
 }
 
+// setLinkPassword gives host the one-time password a link carried and starts a
+// new link origin for it. The origin outlives the password, which is cleared
+// once answered, so the connection still knows it is a ticket's own.
+func (state *State) setLinkPassword(host *Host, password string) {
+	host.linkPassword = password
+	if password == "" {
+		return
+	}
+	state.nextLinkOrigin++
+	host.linkOrigin = state.nextLinkOrigin
+}
+
 // connectParsedInNewTab is connectParsed for the new-tab picker, where choosing
 // a target always opens a separate session even when reuse is enabled.
 func (state *State) connectParsedInNewTab(parsed connection) {
@@ -3283,7 +3296,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 			return false
 		}
 		chosen := host
-		chosen.linkPassword = parsed.password
+		state.setLinkPassword(&chosen, parsed.password)
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3325,9 +3338,10 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
-		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
+		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
+	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
 	adhoc.finish()
 	adhoc.Label = adhoc.target
@@ -4336,7 +4350,8 @@ func (state *State) openHostSession(host Host) *Session {
 		session := &state.sessions[index]
 		// Match the catalog entry and the dialed address. An edit can leave
 		// the old connection running, and different entries can share an address.
-		if session.containerCommand != "" || session.HostID != host.ID {
+		// A link-originated transport is reused only within its own origin.
+		if session.containerCommand != "" || session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
 			continue
 		}
 		if !session.restored && (session.dialedProtocol != host.Protocol || session.dialedTerminal != host.Terminal) {

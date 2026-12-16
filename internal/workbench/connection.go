@@ -1215,9 +1215,6 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
 func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
-	if host.linkPassword != "" {
-		return nil, nil
-	}
 	address := state.sessionAddress(host)
 	if only == 0 {
 		only = session.splitFrom
@@ -1232,7 +1229,7 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		// The saved host may have been edited since this transport was opened.
 		// Compare its dialed account/address, not the next connection's settings.
 		if other.ID == session.ID || other.conn == nil || other.host.CatalogID != host.CatalogID || other.Address != address ||
-			!session.sameSSHPolicy(other) {
+			other.host.linkOrigin != host.linkOrigin || !session.sameSSHPolicy(other) {
 			continue
 		}
 		lender, ok := other.conn.(sharer)

@@ -19,13 +19,11 @@ import (
 )
 
 func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
-	world, options := newWorld(t)
+	world, options := newSharingWorld(t)
 	options.Invalidate = func() {}
 	state := newTestState(t, options)
 	t.Cleanup(state.Close)
-	conn := connect(t, state, world)
-	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
-	state.Wake()
+	conn := world.connectFirst(t, state)
 	conn.shell(t).say("\x1b[0m")
 	state.Wake()
 	state.shareConnections = shareConnectionsOn
@@ -41,29 +39,144 @@ func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
 	dialsBefore := len(world.conns)
 	state.connectParsed(parsed)
 
-	if len(world.conns) != dialsBefore+1 {
-		t.Fatalf("sftp link with password dialed %d connections, want %d (must not borrow the terminal session)", len(world.conns), dialsBefore+1)
+	if len(world.conns) != dialsBefore+1 || len(world.shared) != 0 {
+		t.Fatalf("sftp link with password dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore, len(world.shared), 1)
 	}
 	w := state.sftpWorkspace
 	if w == nil {
 		t.Fatal("sftp workspace not initialized")
 	}
-	tab, _ := w.findOpenTabForHost(host.ID)
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.hostID == host.ID && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
 	if tab == nil {
 		t.Fatal("sftp link did not open a remote tab")
 	}
 	if !tab.ownsConnection || tab.session.host.linkPassword != "ticket" {
 		t.Fatalf("sftp tab ownsConnection=%v linkPassword=%q, want its own ticket connection", tab.ownsConnection, tab.session.host.linkPassword)
 	}
+	firstOrigin := tab.session.host.linkOrigin
 
 	second, err := parseConnection("sftp://deploy:ticket2@prod.example.com:22")
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.connectParsed(second)
-	if len(world.conns) != dialsBefore+2 {
-		t.Fatalf("second sftp link dialed %d connections, want %d (must not reuse the previous tab's connection)", len(world.conns), dialsBefore+2)
+	if len(world.conns) != dialsBefore+2 || len(world.shared) != 0 {
+		t.Fatalf("second sftp link dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore-1, len(world.shared), 1)
 	}
+	for _, candidate := range state.sftpWorkspace.allTabs() {
+		if candidate.session.host.linkPassword == "ticket2" && candidate.session.host.linkOrigin == firstOrigin {
+			t.Fatal("second sftp link reused the first link's credential origin")
+		}
+	}
+}
+
+func TestSFTPlinkReconnectDoesNotBorrowAfterPasswordUsed(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	world.connectFirst(t, state)
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(parsed)
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	// Answering the password prompt consumes the one-time password; the
+	// origin stays, so a reconnect still authenticates on its own.
+	tab.session.host.linkPassword = ""
+	dialsBefore := len(world.conns)
+	tab.dialOwned(false)
+	if len(world.shared) != 0 {
+		t.Fatalf("reconnect borrowed %d connections, want its own", len(world.shared))
+	}
+	if len(world.conns) != dialsBefore+1 {
+		t.Fatalf("reconnect dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+	}
+}
+
+func TestLinkOpenDoesNotReuseAcrossStartupReuse(t *testing.T) {
+	t.Run("link does not reuse the saved host's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+		world.connectFirst(t, state)
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialsBefore := len(world.conns)
+		state.connectParsed(parsed)
+		if len(world.conns) != dialsBefore+1 {
+			t.Fatalf("ssh link with password dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+		}
+		found := false
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+	})
+	t.Run("saved host does not reuse the link's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.connectParsed(parsed)
+		if len(world.conns) != 1 {
+			t.Fatalf("ssh link dialed %d connections, want 1", len(world.conns))
+		}
+		var linkID uint32
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				linkID = state.sessions[i].ID
+			}
+		}
+		if linkID == 0 {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+		opened := state.openHostSession(state.hosts[0])
+		if opened == nil || opened.ID == linkID {
+			t.Fatal("saved host reused the link's session")
+		}
+		if len(world.conns) != 2 {
+			t.Fatalf("saved host dialed %d connections, want 1 more", len(world.conns)-1)
+		}
+	})
 }
 
 func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {

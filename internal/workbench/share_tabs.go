@@ -34,7 +34,7 @@ func (a tabJump) equal(b tabJump) bool {
 
 func (state *State) tabShareFor(session *Session, config sshconn.Config) *tabShare {
 	host := session.host
-	if !host.ShareTabs || host.CatalogID == "" || host.linkPassword != "" || session.containerCommand != "" ||
+	if !host.ShareTabs || host.CatalogID == "" || host.linkOrigin != 0 || session.containerCommand != "" ||
 		session.mcpOwner != "" || config.Proxy != nil && config.Proxy.Err != nil {
 		return nil
 	}
@@ -100,6 +100,7 @@ func (state *State) tabShareFor(session *Session, config sshconn.Config) *tabSha
 func (s *Session) matchesTab(other *Session) bool {
 	a, b := s.tabShare, other.tabShare
 	return a != nil && b != nil && s.host.ShareTabs && other.host.ShareTabs &&
+		s.host.linkOrigin == other.host.linkOrigin &&
 		a.endpoint == b.endpoint && a.agent == b.agent && a.keepAlive == b.keepAlive &&
 		a.forwardAgent == b.forwardAgent && a.forwardX11 == b.forwardX11 &&
 		a.appendTOTP == b.appendTOTP && slices.EqualFunc(a.jumps, b.jumps, tabJump.equal) &&
