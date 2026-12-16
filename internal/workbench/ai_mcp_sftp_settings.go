@@ -29,11 +29,11 @@ func (state *State) paintDesktopMCPTransferRoot(page *settingsPage) {
 	root := state.ai.settings.mcpTransferRoot
 	description := m.MCPTransferDirectoryDesc
 	if root == "" {
-		description += "\n" + m.AgentTransferNoneDesc
+		description += "\n" + m.MCPTransferDirectoryUnset
 	} else {
 		description += "\n" + root
 	}
-	page.mcpFrame("HTTP MCP · "+m.MCPTransferDirectory, description, state.pal.muted, func() {
+	page.mcpFrame(m.MCPTransferDirectory, description, state.pal.muted, func() {
 		ui.Row().Gap(8).Children(func() {
 			page.button(hitAISetMCPTransferChoose, m.MCPTransferDirectoryChoose, aiButtonOutline, false)
 			if root != "" {

@@ -2197,7 +2197,8 @@ var chineseAISettings = AISettingsMessages{
 	MCPResetDone:             "令牌已重置",
 
 	MCPTransferDirectory:       "本机传输目录",
-	MCPTransferDirectoryDesc:   "桌面 HTTP MCP 只能从此文件夹及其子文件夹上传，也只能下载到这里。",
+	MCPTransferDirectoryDesc:   "SFTP 只能从此目录及其子目录上传文件，也只能下载到这些位置。",
+	MCPTransferDirectoryUnset:  "未选择目录，代理无法使用 SFTP 上传或下载文件。",
 	MCPTransferDirectoryChoose: "选择文件夹",
 }
 var chineseTools = ToolsMessages{
