@@ -185,6 +185,9 @@ func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 	hostA := Host{ID: 101, CatalogID: "h-a", Label: "prod-a", Protocol: protocolSSH, Address: "10.0.0.1", Port: 22, User: "root", Group: "prod"}
 	hostB := Host{ID: 102, CatalogID: "h-b", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.0.2", Port: 22, User: "root", Group: "prod"}
 	state.hosts = append(state.hosts, hostA, hostB)
+	// The pinned tab is hidden by default until the setting asks for it.
+	state.sftpPinnedTab = true
+	state.chrome.geometry.valid = false
 
 	// 1. Pinned SFTP tab appears next to Home in top bar and opens first-open default:
 	// Left = Local (with sub-tab strip visible), Right = Empty.
@@ -1402,6 +1405,24 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	stateA.SetWindow(func() (gfx.Rect, bool) { return frameA, true }, func() bool { return true })
 	stateB.SetWindow(func() (gfx.Rect, bool) { return frameB, true }, func() bool { return true })
 
+	// Both windows point at the same server, so a remote-to-remote drop runs
+	// the direct cp on B's connection instead of relaying through this computer.
+	fakeB, ok := tabB.session.conn.(*fakeConn)
+	if !ok {
+		t.Fatalf("B's file connection = %T, want *fakeConn", tabB.session.conn)
+	}
+	fakeB.mu.Lock()
+	fakeB.exec = func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+		if strings.Contains(command, "cp -pPR --") {
+			remoteB.mu.Lock()
+			remoteB.entries["/srv/drop"] = append(remoteB.entries["/srv/drop"], workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+			remoteB.files["/srv/drop/notes.txt"] = []byte("hello world")
+			remoteB.mu.Unlock()
+		}
+		return sshconn.ExecResult{ExitCode: 0}, nil
+	}
+	fakeB.mu.Unlock()
+
 	remoteB.mu.Lock()
 	remoteB.entries["/srv/drop"] = []os.FileInfo{}
 	remoteB.mu.Unlock()
@@ -1418,8 +1439,9 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	}
 	remotePoint := gfx.Point{X: frameB.X + remoteList.X + remoteList.Width/2, Y: frameB.Y + remoteList.Y + remoteList.Height/2}
 
-	// Remote -> remote across windows: dragging notes.txt from A's remote tab
-	// onto B's visible remote list queues the copy in B's workspace.
+	// Remote -> remote across windows on one server: dragging notes.txt from
+	// A's remote tab onto B's visible remote list queues the direct copy in
+	// B's workspace.
 	notesIdx := rowIndexOnSide(t, wA, 1, "notes.txt")
 	notesEntry := tabA.folder().rows[notesIdx].entry
 	wA.drag = sftpWindowDrag{
@@ -1441,8 +1463,14 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 		t.Fatal("foreign highlight remained active after drag ended")
 	}
 	waitSFTPWorkspace(t, stateB, func() bool {
-		return workspaceTransferCompleted(tabB.view, sftpclient.OperationRemoteCopy, "/srv/drop")
+		return workspaceTransferCompleted(tabB.view, sftpclient.OperationDirectCopy, "/srv/drop")
 	})
+	fakeB.mu.Lock()
+	execCalls := strings.Join(fakeB.commandCalls, "\n")
+	fakeB.mu.Unlock()
+	if !strings.Contains(execCalls, "cp -pPR --") {
+		t.Fatalf("cross-window same-server copy did not run the remote cp: %q", execCalls)
+	}
 	if got := string(remoteB.files["/srv/drop/notes.txt"]); got != "hello world" {
 		t.Fatalf("cross-window remote copy = %q, want hello world", got)
 	}
