@@ -1347,6 +1347,68 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 	return json.Marshal(values)
 }
 
+func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
+	var previous struct {
+		SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories"`
+	}
+	if len(current) == 0 {
+		return next, nil
+	}
+	if err := json.Unmarshal(current, &previous); err != nil {
+		return nil, err
+	}
+	if len(previous.SFTPLastDirectories) == 0 {
+		return next, nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(next, &values); err != nil {
+		return nil, err
+	}
+	dirs := make(map[string]savedSFTPLastDir)
+	if raw := values["sftp_last_directories"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &dirs); err != nil {
+			return nil, err
+		}
+	}
+	if dirs == nil {
+		dirs = make(map[string]savedSFTPLastDir)
+	}
+	for key, prev := range previous.SFTPLastDirectories {
+		cur, exists := dirs[key]
+		if !exists || prev.Updated.After(cur.Updated) {
+			merged := prev
+			if merged.Remote == "" {
+				merged.Remote = cur.Remote
+			}
+			if merged.Local == "" {
+				merged.Local = cur.Local
+			}
+			if merged.Endpoint == "" {
+				merged.Endpoint = cur.Endpoint
+			}
+			dirs[key] = merged
+		} else {
+			if cur.Remote == "" && prev.Remote != "" {
+				cur.Remote = prev.Remote
+			}
+			if cur.Local == "" && prev.Local != "" {
+				cur.Local = prev.Local
+			}
+			if cur.Endpoint == "" && prev.Endpoint != "" {
+				cur.Endpoint = prev.Endpoint
+			}
+			dirs[key] = cur
+		}
+	}
+	pruneSFTPLastDirectories(dirs)
+	raw, err := json.Marshal(dirs)
+	if err != nil {
+		return nil, err
+	}
+	values["sftp_last_directories"] = raw
+	return json.Marshal(values)
+}
+
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
@@ -1402,6 +1464,9 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 			change.MergeLocal = map[string]func([]byte, []byte) ([]byte, error){
 				localKey: func(current, next []byte) ([]byte, error) {
 					merged, err := mergeRecentConnectionTimes(desired, next)
+					if err == nil {
+						merged, err = mergeSFTPLastDirectories(current, merged)
+					}
 					if err == nil {
 						local.state = merged
 					}

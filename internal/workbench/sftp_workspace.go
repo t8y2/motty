@@ -1071,13 +1071,24 @@ func (tab *sftpPaneTab) startBrowser() {
 	remote := tab.initialPath
 	host := tab.session.host
 	_, remoteStart := hostStartupFolders(host)
-	if !tab.restoredPath && remoteStart != "" {
+	switch {
+	case !tab.restoredPath && remoteStart != "":
 		state.listSFTPStartup(tab.view, remoteStart, remote)
-	} else {
+	case !tab.restoredPath && remote == "":
+		if lastRemote := state.lastSFTPRemoteDir(host, tab.session.Address); lastRemote != "" {
+			state.listSFTPStartup(tab.view, lastRemote, "")
+		} else {
+			state.listSFTP(tab.view, remote)
+		}
+	default:
 		state.listSFTP(tab.view, remote)
 	}
 	if !tab.restoredPath {
-		if dir := localStartupFolder(host); dir != "" {
+		dir := localStartupFolder(host)
+		if dir == "" {
+			dir = state.lastSFTPLocalDir(host, tab.session.Address)
+		}
+		if dir != "" {
 			if side, ok := w.sideOfTab(tab); ok {
 				if other := w.visibleTabOn(1 - side); other != nil && other.isLocal() && other.folder() != nil {
 					current := other.folder().path

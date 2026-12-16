@@ -925,6 +925,7 @@ type State struct {
 	// left it.
 	localShellsExpanded bool
 	recentConnections   map[string]time.Time
+	sftpLastDirs        map[string]savedSFTPLastDir
 	localShell          string // executable on this computer; empty uses the platform default
 	// localStartupCommands is the line each local shell types once it starts, by
 	// the choice path it was started with (an executable or a WSL distribution).
