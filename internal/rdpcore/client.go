@@ -2007,6 +2007,15 @@ func (c *Client) sendClientInfo() error {
 	}
 
 	domain, username, password := c.credentials()
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -2016,6 +2025,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 

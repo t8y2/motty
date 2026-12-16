@@ -581,6 +581,10 @@ type Options struct {
 	// user's rights, confined to each directory. Backends without drive
 	// redirection ignore them.
 	SharedFolders []SharedFolder
+	// TimeZone returns this computer's time zone as it is now, which an RDP
+	// server that redirects the client's time zone shows the session's clock
+	// by. Nil means time.Local, which Go reads once when the process starts.
+	TimeZone func() *time.Location
 	// Console asks an RDP server for its console (administrative) session
 	// instead of a new one, as mstsc /admin does. Windows decides whether the
 	// request is granted: the account still needs the right to log on, and what
