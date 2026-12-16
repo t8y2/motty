@@ -131,7 +131,11 @@ saved passwords and the shell are only as private as the transport.
 - **Server-side core**: today the page runs `internal/sshconn` itself and the
   relay moves bytes. Making the relay own the SSH core (secrets, audit, files,
   forwarding, AI) is the architecture decision recorded in
-  `.private/decisions/0042-web-runs-the-ssh-core-on-the-server.md`; until it is
-  accepted and implemented, this browser-side core is the product.
+  `.private/decisions/0042-web-runs-the-ssh-core-on-the-server.md`. Stage 1 is
+  available behind `?core=server`: the relay runs `sshconn`, shells, commands,
+  SFTP and forwarding over `/session`, while the page keeps the workbench and a
+  `workbench.Connection` adapter. It is not the default yet: persistence, AI and
+  remote desktops still use the browser bridges, so the old path stays the
+  product while the remaining stages move over.
 - **Size**: the current build is about 81 MB uncompressed (19 MB gzipped); trim
   unused packages before shipping.

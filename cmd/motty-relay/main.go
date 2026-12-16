@@ -27,6 +27,9 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/configstore"
 	"motty/internal/sessionlog"
+	"motty/internal/storedkeys"
+	"motty/internal/vault"
+	"motty/internal/websession"
 )
 
 var upgrader = websocket.Upgrader{
@@ -95,6 +98,20 @@ func main() {
 	}
 	aiHTTP := newAIHTTPProxy()
 
+	sessionService := &websession.Service{
+		Upgrader:       &upgrader,
+		KnownHostsPath: knownHosts,
+	}
+	if vaultFile, vaultErr := vault.Open(filepath.Join(*data, "vault.json"), vault.FileKeystore{Path: filepath.Join(*data, "vault.key")}); vaultErr != nil {
+		log.Printf("vault: %v (stored keys are unavailable)", vaultErr)
+	} else {
+		if prepareErr := vaultFile.PrepareIfUnlocked(); prepareErr != nil {
+			log.Printf("vault: %v (stored keys wait for the key file)", prepareErr)
+		}
+		sessionService.StoredKey = storedkeys.KeyReader(vaultFile)
+		sessionService.StoredCertificate = storedkeys.CertificateReader(vaultFile)
+	}
+
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if !login.enabled() {
 			http.Redirect(w, r, "/full.html", http.StatusSeeOther)
@@ -114,6 +131,13 @@ func main() {
 	http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
+	})
+
+	http.HandleFunc("/session", func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r, tokenValue) {
+			return
+		}
+		sessionService.ServeHTTP(w, r)
 	})
 
 	http.HandleFunc("/relay", func(w http.ResponseWriter, r *http.Request) {
