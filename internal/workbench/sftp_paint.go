@@ -374,7 +374,7 @@ func (state *State) declareSFTPPanel() {
 			// Keep the same inset below the header; put it above the pinned
 			// row rather than between that row and the first file.
 			ui.Slot().Height(s.listTopPad).Shrink(0)
-			state.declareSFTPParentRow(viewportRowWidth, view.busy, selectedCount == 0)
+			state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0)
 			s.listTopPad = 0
 		}
 		folder.prepareSFTPList()
