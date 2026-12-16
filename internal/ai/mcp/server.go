@@ -77,6 +77,9 @@ const instructions = "Tools to inspect and operate the terminal sessions the use
 type Config struct {
 	// Token is the bearer token clients must present (at least 24 characters).
 	Token string
+	// ClientServer resolves an additional bearer token to its own tool catalog
+	// and session table. The selected server must accept that same token.
+	ClientServer func(token string) *Server
 	// Gate supplies the gate for each tool call.
 	Gate func() gate.Gate
 	// Tools nil preserves the public server's default catalog. An explicit
@@ -96,13 +99,14 @@ type Config struct {
 
 // Server is the MCP HTTP server.
 type Server struct {
-	tokenHash [sha256.Size]byte
-	gate      func() gate.Gate
-	name, ver string
-	guidance  string
-	maxBody   int64
-	timeout   time.Duration
-	dispatch  func(context.Context, string, []byte) gate.Result
+	tokenHash    [sha256.Size]byte
+	clientServer func(string) *Server
+	gate         func() gate.Gate
+	name, ver    string
+	guidance     string
+	maxBody      int64
+	timeout      time.Duration
+	dispatch     func(context.Context, string, []byte) gate.Result
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -139,14 +143,15 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("mcp: Gate provider is required")
 	}
 	s := &Server{
-		tokenHash: sha256.Sum256([]byte(cfg.Token)),
-		gate:      cfg.Gate,
-		name:      cfg.ServerName,
-		ver:       cfg.Version,
-		maxBody:   cfg.MaxBody,
-		timeout:   cfg.CallTimeout,
-		dispatch:  cfg.Dispatch,
-		sessions:  make(map[string]uint64),
+		tokenHash:    sha256.Sum256([]byte(cfg.Token)),
+		clientServer: cfg.ClientServer,
+		gate:         cfg.Gate,
+		name:         cfg.ServerName,
+		ver:          cfg.Version,
+		maxBody:      cfg.MaxBody,
+		timeout:      cfg.CallTimeout,
+		dispatch:     cfg.Dispatch,
+		sessions:     make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
 	if s.guidance == "" {
@@ -298,11 +303,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	if !s.authorized(r.Header.Get("Authorization")) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if !s.authorized(token) {
+		if s.clientServer != nil && len(token) >= MinTokenLen {
+			if client := s.clientServer(token); client != nil && client.authorized(token) {
+				client.handleAuthorized(w, r)
+				return
+			}
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="motty-mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	s.handleAuthorized(w, r)
+}
+
+func (s *Server) handleAuthorized(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -415,13 +431,17 @@ func (s *Server) addSession(id string) {
 // authorized compares the presented bearer token with the configured one in
 // constant time. Both sides are hashed first so the comparison also hides the
 // token's length.
-func (s *Server) authorized(header string) bool {
+func (s *Server) authorized(token string) bool {
+	got := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(got[:], s.tokenHash[:]) == 1
+}
+
+func bearerToken(header string) string {
 	const prefix = "bearer "
 	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
-		return false
+		return ""
 	}
-	got := sha256.Sum256([]byte(strings.TrimSpace(header[len(prefix):])))
-	return subtle.ConstantTimeCompare(got[:], s.tokenHash[:]) == 1
+	return strings.TrimSpace(header[len(prefix):])
 }
 
 func supported(v string) bool {

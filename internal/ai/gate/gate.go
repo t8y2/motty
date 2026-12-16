@@ -512,7 +512,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			return failure(err)
 		}
 		return Result{Text: fmt.Sprintf("sent %d bytes", sent)}
-	case tools.NameTerminalStart, tools.NameTerminalPoll, tools.NameTerminalStop:
+	case tools.NameTerminalStart, tools.NameTerminalPoll, tools.NameTerminalStop, tools.NameTerminalShellOpen, tools.NameTerminalShellSend:
 		return g.runJob(ctx, name, raw)
 	case tools.NameTerminalExecMany:
 		args, err := tools.DecodeTerminalExecMany(raw)

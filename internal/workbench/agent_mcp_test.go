@@ -43,6 +43,7 @@ type agentServer struct {
 	stallSFTP      chan struct{}
 	commandHandler func(ssh.Channel, string, <-chan struct{})
 	refuseSFTP     bool
+	shellHandler   func(ssh.Channel)
 	// challenge, when set, is the keyboard-interactive login in place of the
 	// password callback.
 	challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
@@ -151,6 +152,20 @@ func (server *agentServer) session(channel ssh.Channel, requests <-chan *ssh.Req
 	var running sync.WaitGroup
 	for request := range requests {
 		switch request.Type {
+		case "pty-req":
+			request.Reply(server.shellHandler != nil, nil)
+		case "shell":
+			if server.shellHandler == nil {
+				request.Reply(false, nil)
+				continue
+			}
+			request.Reply(true, nil)
+			running.Add(1)
+			go func() {
+				defer running.Done()
+				server.shellHandler(channel)
+				channel.Close()
+			}()
 		case "exec":
 			var payload struct{ Command string }
 			if ssh.Unmarshal(request.Payload, &payload) != nil {

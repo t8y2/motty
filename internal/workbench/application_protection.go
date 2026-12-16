@@ -177,6 +177,9 @@ func (s *State) lockApplication() {
 func (s *State) sealProfile() {
 	p := s.appProtection
 	p.locked.Store(p.record.Version != 0 || p.openErr != nil)
+	if hub := s.ai.desktopMCPHub; hub != nil && s.appLocked() {
+		hub.disconnectHTTPClients()
+	}
 	p.generation++
 	p.supportChecked = false
 	p.systemAuto = false
