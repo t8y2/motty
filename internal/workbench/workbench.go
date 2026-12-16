@@ -693,6 +693,7 @@ type State struct {
 	bastionAllCountText    string
 	proxyBatch             proxyBatchAssociateDialog
 	activeSection          uint8
+	activeSectionEpoch     uint64
 	hostFilterOn           bool   // only the group named hostFilter is listed
 	hostFilter             string // a group name; empty is the unnamed bucket
 	hostFilterMenu         bool   // the chips that did not fit, as a menu
@@ -726,11 +727,13 @@ type State struct {
 	adbMirroring  map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
-	panelDocks    [sidePanelCount]panelDock
-	dockDragPanel uint8
-	panelDockMenu panelDockMenu
-	panelDockDrag panelDockDrag
-	panelDockDraw func(*ui.DrawContext)
+	panelDocks     [sidePanelCount]panelDock
+	moduleWindows  moduleWindowsState
+	dockDragPanel  uint8
+	panelDockMenu  panelDockMenu
+	pinnedSFTPMenu pinnedSFTPMenu
+	panelDockDrag  panelDockDrag
+	panelDockDraw  func(*ui.DrawContext)
 	// dockDragFrom and dockDragStart are the pointer's position along the drag
 	// and the panel's size across its edge when the press began.
 	dockDragFrom, dockDragStart float32
@@ -1509,6 +1512,7 @@ func (state *State) Close() {
 	state.closeFontPickerPage()
 	state.flushTerminalDirectories()
 	state.closeRemoteToolsWindows()
+	state.closeDetachedModules()
 	state.closeFileWindows()
 	state.closeSFTPWindows()
 	if state.update.install.cancel != nil {
@@ -1872,6 +1876,7 @@ func (state *State) setAppearance(appearance appearance) {
 // otherwise stay unseen in them until something else repainted them.
 func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
+	state.invalidateDetachedModules()
 	state.fileWindows.invalidate()
 }
 
@@ -2318,7 +2323,13 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickLocalShellPickerSetup(id) || state.clickLocalShellPickerElevated(id) {
 		return
 	}
-	switch state.modal {
+	// A detached panel window's action belongs to its own window: the main
+	// window's modal must not capture the hits it dispatches.
+	modal := state.modal
+	if state.moduleWindows.detachedInput {
+		modal = modalNone
+	}
+	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
 		return
@@ -2456,6 +2467,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalSidebarSettings:
 		state.clickSidebarSettings(id)
+		return
+	case modalModuleWindows:
+		state.clickModuleWindowsDialog(id)
 		return
 	case modalSFTPColumns:
 		state.clickSFTPColumnSettings(id)
@@ -3803,6 +3817,11 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return state.desktopPointer(session, event)
 		}
 	}
+	return state.sftpPanelPointer(event)
+}
+
+func (state *State) sftpPanelPointer(event gfx.PointerEvent) gfx.EventResult {
+	state.terminalMenu.pointer = gfx.Point{X: event.X, Y: event.Y}
 	if result, handled := state.sftpMarqueePointer(event); handled {
 		return result
 	}
@@ -4086,6 +4105,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.sidebarSettingsKey(event); result.Handled {
+		return result
+	}
+	if result := state.moduleWindowsDialogKey(event); result.Handled {
 		return result
 	}
 	if result := state.sftpColumnSettingsKey(event); result.Handled {

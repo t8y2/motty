@@ -234,6 +234,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.toolbarDock.bottomViewports = [2]gfx.Rect{}
 	state.toolbarDock.sideViewports = [4]gfx.Rect{}
 	state.contextRect = gfx.Rect{}
+	state.monitorRect = gfx.Rect{}
 	state.hostsBounds, state.chrome.hostList = gfx.Rect{}, gfx.Rect{}
 	state.verticalTabs.bounds, state.verticalTabs.slot = gfx.Rect{}, ui.Box{}
 	// slotRect is not cleared: it is the navigation rail's list rectangle from
@@ -257,8 +258,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 			state.tabInline = tabInline{}
 		}
 	}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	if state.noteSidebarFocusBack && state.activeSection == sectionTerminal {
 		state.noteSidebarFocusBack = false
 		canvas.RequestFocus(state.activeTerminalFocusHit())
@@ -707,8 +710,10 @@ func (state *State) windowPage() *ui.Page {
 // example when a virtualized List measures off-screen rows at new heights).
 func (state *State) retryWindowPage() {
 	state.chrome.workspaceSlot, state.chrome.lockup = ui.Box{}, ui.Box{}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	state.beginMenus()
 }
 
@@ -1088,6 +1093,7 @@ func (state *State) declareShell() {
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
 	state.declarePanelDockDragOverlay()
+	state.declareForeignModuleDragOverlay()
 	state.declareTransferProgressCards()
 }
 
@@ -1693,6 +1699,9 @@ func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
 	if count > 0 {
 		width += 6 + state.pinnedSFTPBadgeWidth(canvas, count)
 	}
+	if state.sftpWorkspaceDetached() {
+		width += 6 + 11
+	}
 	return width
 }
 
@@ -1713,9 +1722,16 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		}
 		return
 	}
-	active := state.activeSection == sectionSFTP
+	detached := state.sftpWorkspaceDetached()
+	active := state.activeSection == sectionSFTP && !detached
 	hovered := ui.Canvas().Hovered() == hitPinnedSFTP || ui.Canvas().Hovered() == hitPinnedSFTPClose
 	showClose := state.pinnedSFTPClosable() && hovered
+
+	if event, ok := ui.Canvas().PointerOn(hitPinnedSFTP); ok &&
+		event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
+		!state.terminalOnly && state.options.OpenContentWindow != nil {
+		state.pinnedSFTPMenu = pinnedSFTPMenu{open: true, at: gfx.Point{X: event.X, Y: event.Y}}
+	}
 
 	if active {
 		topInset := max((windowBarHeight-barTabHeight)/2, 4)
@@ -1760,6 +1776,9 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 						ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
 					})
 				}
+			}
+			if detached {
+				ui.Icon(icons.ExternalLink).Size(11, 11).Color(pal.accent).Shrink(0)
 			}
 		})
 	}
@@ -3913,6 +3932,8 @@ func (state *State) declareDialogs() {
 		state.declareSFTPColumnSettings()
 	case modalSidebarSettings:
 		state.declareSidebarSettings()
+	case modalModuleWindows:
+		state.declareModuleWindowsDialog()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:
@@ -4952,7 +4973,7 @@ func (state *State) declarePasswordCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, func(id gfx.ID) {
+		rows.declare(state.after, menu, func(id gfx.ID) {
 			state.clickPassword(id)
 		})
 	})

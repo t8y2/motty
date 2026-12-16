@@ -224,7 +224,7 @@ func (state *State) paintSFTPColumnResize(canvas *gfx.Canvas, area, clip gfx.Rec
 // sftpColumnPointer handles the docked file panel's column dividers. It runs
 // with the list's pointer, before a row's press can take the divider.
 func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.activeSection != sectionTerminal || state.modal != modalNone || !state.sftpColumnResizeAvailable() {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.sftpColumnResizeAvailable() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)

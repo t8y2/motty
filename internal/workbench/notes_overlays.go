@@ -73,7 +73,7 @@ func (s *State) declareNoteMenu(n *notesUI) {
 	open := true
 	ui.Menu(anchor, &open, func(menu *ui.MenuItems) {
 		menu.WidthRange(210, 210)
-		rows.declare(menu, func(id gfx.ID) { s.click(id, true) })
+		rows.declare(s.after, menu, func(id gfx.ID) { s.click(id, true) })
 	})
 	if !open {
 		v.menu = ""

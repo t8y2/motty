@@ -720,7 +720,7 @@ func (state *State) declareHostCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, state.chooseHostCredential)
+		rows.declare(state.after, menu, state.chooseHostCredential)
 	})
 }
 
