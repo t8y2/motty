@@ -4069,6 +4069,7 @@ func (state *State) declareHostFormBody(title string) {
 	// value at the end of the declaration; the form paints the protocol and the
 	// algorithm mode they were laid out for.
 	form.layoutProtocol = editor.protocol
+	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
 	form.loginPromptLayout = editor.loginPromptShown()
