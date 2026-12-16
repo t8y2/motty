@@ -36,8 +36,20 @@ func (state *State) openSettingsSheet(sheet settingsSheet, opener gfx.ID) {
 	view.sheetFocus = hitSettingsSheetBack
 }
 
-// closeSettingsSheet goes back to the page.
+// closeSettingsSheet takes the sheet away, leaving the focus where it is:
+// what closed it (a search, a category) has its own.
 func (state *State) closeSettingsSheet() {
+	state.settings.sheetOpener = gfx.ID{}
+	state.leaveSettingsSheet()
+}
+
+// backFromSettingsSheet is Back: the page again, with the focus on the row's
+// button that opened the sheet.
+func (state *State) backFromSettingsSheet() {
+	state.leaveSettingsSheet()
+}
+
+func (state *State) leaveSettingsSheet() {
 	switch state.settings.sheet {
 	case settingsSheetSidebar:
 		state.sidebarEditor = sidebarSettingsUI{}
@@ -114,7 +126,8 @@ func (state *State) declareSettingsSheet(margin float32) {
 					}
 				})
 				if !beside {
-					ui.Row().FillWidth().Gap(gap).Items(ui.Center).Children(buttons)
+					// The actions fold onto more lines in a column too narrow for them.
+					ui.Flow().FillWidth().Gap(gap).LineGap(gap).Items(ui.Center).Children(buttons)
 				}
 			})
 		})
@@ -144,7 +157,7 @@ func (state *State) clickSettingsSheet(id gfx.ID) bool {
 		return false
 	}
 	if id == hitSettingsSheetBack {
-		state.closeSettingsSheet()
+		state.backFromSettingsSheet()
 		return true
 	}
 	switch state.settings.sheet {
@@ -167,10 +180,15 @@ func (state *State) settingsSheetKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 	if !state.settingsSheetShown() || state.modal != modalNone {
 		return gfx.EventResult{}, false
 	}
-	if event.Key == gfx.KeyEscape && !event.Release && !event.Repeat && !state.windowPage().Overlay() {
-		state.closeSettingsSheet()
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+	if event.Key != gfx.KeyEscape || event.Release || !state.settingsSheetOwns(event.Target) {
+		return gfx.EventResult{}, false
 	}
+	// A held Escape that closed a popup does not go on to close the sheet.
+	if event.Repeat || state.windowPage().Overlay() {
+		return gfx.EventResult{Handled: event.Repeat}, event.Repeat
+	}
+	state.backFromSettingsSheet()
+	return gfx.EventResult{Handled: true, Repaint: true}, true
 	return gfx.EventResult{}, false
 }
 
@@ -200,4 +218,13 @@ func (state *State) takeSettingsSheetFocus() {
 		canvas.RequestFocusOnce(view.sheetFocus)
 	}
 	view.sheetFocus = gfx.ID{}
+}
+
+// settingsSheetOwns says the focus is the sheet's, or the settings page's
+// around it, so Escape there is Back: a panel docked beside settings, such as
+// the assistant, keeps its own Escape.
+func (state *State) settingsSheetOwns(target gfx.ID) bool {
+	return target.IsZero() || target == hitSettingsViewport || target == hitSettingsSheetBack ||
+		tree.Within(target.Scope(), settingsHits) || tree.Within(target.Scope(), toolbarSettingsHits) ||
+		tree.Within(target.Scope(), sidebarSettingsHits) || tree.Within(target.Scope(), settingsSheetHits)
 }

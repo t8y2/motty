@@ -134,13 +134,16 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 		editor.controlsHeight = 68
 	}
 	editor.bodyWidth = settingsColumnMax
+	if state.terminalOnly || state.elevated {
+		return // this window shows no toolbars to edit, or keeps no settings
+	}
 	// The editor is a sheet of the General page, where the toolbars' rows are:
 	// from a toolbar's own menu it opens there first.
 	if state.activeSection != sectionSettings || state.settingsCategory != settingsGeneral {
 		state.openSettingsCategory(settingsGeneral)
 	}
-	if state.activeSection != sectionSettings || state.terminalOnly {
-		return // this window keeps no settings (an elevated one), or no toolbars
+	if state.activeSection != sectionSettings {
+		return
 	}
 	state.openSettingsSheet(settingsSheetToolbar, hitToolbarSettingsOpen[group])
 }
@@ -310,8 +313,10 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 			reorderHandle(hitToolbarHandles.At(row.Index), label, false, toolbarEntryCardHeight)
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Icon(lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
-				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				if editor.group <= toolbarTerminal {
+				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1).MinWidth(40)
+				// A sheet too narrow for the zone's list beside the name leaves it
+				// out: the tool is placed from the toolbar's own menu then.
+				if editor.group <= toolbarTerminal && state.settings.sheetWidth >= toolbarZoneSheetMin {
 					state.declareToolbarEntryZone(spec, label, index)
 				}
 				checked := entry.Enabled
@@ -324,6 +329,10 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 		})
 	})
 }
+
+// toolbarZoneSheetMin is the narrowest sheet whose rows hold the zone's list
+// beside the handle, the name and the switch.
+const toolbarZoneSheetMin = float32(420)
 
 // toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
 // edge they lie along.

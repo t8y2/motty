@@ -559,6 +559,7 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.closeSettingsSheet()
 	state.selectSettingsCategory(entry.category)
 	view.jump = entry.anchor
 	view.locate = entry.anchor
@@ -629,9 +630,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
-		// Choosing a category leaves the search.
+		// Choosing a category leaves the search. The category a sheet covers
+		// shows its page again, where it was.
+		category := settingsCategory(uint32(item(id)))
+		if category == state.settingsCategory && state.settingsSheetShown() {
+			state.closeSettingsSheet()
+			return true
+		}
 		state.clearSettingsSearch()
-		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
+		state.selectSettingsCategory(category)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true

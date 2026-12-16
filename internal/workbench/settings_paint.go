@@ -253,8 +253,11 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 		view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
 		view.navRect = page.navList.Rect()
 		state.followSettingsNavFocus(canvas)
-		if area, target, ok := state.settingsControlPlace(canvas, page, canvas.Focused()); ok && area == areaNav {
-			settingsRevealIn(page.navList, target, &view.navScroll)
+		if focused := canvas.Focused(); focused != view.pageFocus {
+			view.pageFocus = focused
+			if area, target, ok := state.settingsControlPlace(canvas, page, focused); ok && area == areaNav {
+				settingsRevealIn(page.navList, target, &view.navScroll)
+			}
 		}
 		state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 		state.paintSettingsControls(canvas)
