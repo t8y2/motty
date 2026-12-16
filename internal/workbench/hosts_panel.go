@@ -125,7 +125,7 @@ type hostsPanelRowDrawer struct {
 	fn    func(*ui.DrawContext)
 	// A drawer can be reused for another host as the tree scrolls. Cache by
 	// displayed content so steady paints don't rebuild each row's hint.
-	tagLabel, tags, notes, hint string
+	tip hostTipCache
 }
 
 // hostsPanelWidth is the panel's width inside a content area of the given width.
@@ -468,7 +468,8 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	// centered in the row however the fonts measure their own glyphs: the name
 	// stays at the padding in both modes, the connection fills what is left.
 	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
-	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn).Children(func() {
+	row := ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn)
+	row.Children(func() {
 		ui.Slot().Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
 		ui.Column().Grow(1).MinWidth(0).Children(func() {
 			ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
@@ -480,6 +481,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 		})
 		ui.Slot().Size(hostsPanelLight, hostsPanelLight).Shrink(0)
 	})
+	state.noteHostRowHover(host, entry.HostIndex, row, panel.tree.RowID(i), panel.tree.DisclosureID(i))
 }
 
 func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
@@ -495,21 +497,7 @@ func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
 }
 
 func (d *hostsPanelRowDrawer) tooltip(host Host) string {
-	state := d.owner
-	if state.hostPrivacy.enabled || state.hostSort.enabled {
-		return ""
-	}
-	notes := state.hostNotesTooltip(host)
-	tags := strings.TrimSpace(host.Tags)
-	if tags == "" {
-		return notes
-	}
-	label := state.messages.FieldTags
-	if d.tagLabel != label || d.tags != tags || d.notes != notes {
-		d.tagLabel, d.tags, d.notes = label, tags, notes
-		d.hint = hostTagsAndNotesTooltip(label, tags, notes)
-	}
-	return d.hint
+	return d.tip.tooltip(d.owner, host)
 }
 
 // paint draws a host row's badge and light at the two ends of the
@@ -676,6 +664,7 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	state.declareHostDetailPreview()
 	state.hostsPanelChanges(panel)
 }
 

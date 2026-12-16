@@ -66,6 +66,74 @@ func hostTagsAndNotesTooltip(label, tags, notes string) string {
 	return truncateHostNotesTooltip(label + ": " + tags + "\n" + notes)
 }
 
+// hostInfoTooltip joins the full name and connection of a host with its tags
+// and notes, so a truncated row still tells the user who it signs in as and
+// where it connects when hovered. Empty tail fields leave no blank line.
+func hostInfoTooltip(name, connection, tagLabel, tags, notes string) string {
+	tail := hostTagsAndNotesTooltip(tagLabel, tags, notes)
+	var b strings.Builder
+	b.Grow(len(name) + 1 + len(connection) + 1 + len(tail))
+	if name != "" {
+		b.WriteString(name)
+		b.WriteByte('\n')
+	}
+	b.WriteString(connection)
+	if tail != "" {
+		b.WriteByte('\n')
+		b.WriteString(tail)
+	}
+	return b.String()
+}
+
+// hostTipCache keeps a host row's hover tooltip between paints. Drawers are
+// reused as rows scroll or hosts change, so the tip is rebuilt only when one
+// of the fields it reads has changed.
+type hostTipCache struct {
+	valid         bool
+	name          string
+	hint          string
+	protocol      hostProtocol
+	address       string
+	port          uint16
+	user          string
+	login         string
+	protocolLabel string
+	distribution  string
+	local         bool
+	tagLabel      string
+	tags          string
+	notes         string
+}
+
+// tooltip returns the hover tip of host, or empty while privacy mode or
+// reorder mode hides or suppresses host facts.
+func (c *hostTipCache) tooltip(state *State, host Host) string {
+	if state.hostPrivacy.enabled || state.hostSort.enabled {
+		return ""
+	}
+	name := host.Label
+	tags := strings.TrimSpace(host.Tags)
+	notes := state.hostNotesTooltip(host)
+	tagLabel := state.messages.FieldTags
+	protocolLabel := state.hostProtocolChoiceLabel(host.Protocol)
+	login := state.login(host)
+	distribution := state.messages.WSL.DefaultDistribution
+	local := host.ID == localHostID
+	if c.valid && c.name == name && c.protocol == host.Protocol && c.address == host.Address &&
+		c.port == host.Port && c.user == host.User && c.login == login &&
+		c.protocolLabel == protocolLabel && c.distribution == distribution && c.local == local &&
+		c.tagLabel == tagLabel && c.tags == tags && c.notes == notes {
+		return c.hint
+	}
+	connection := state.hostsPanelDetailLine(host)
+	hint := hostInfoTooltip(name, connection, tagLabel, tags, notes)
+	c.valid, c.name, c.hint = true, name, hint
+	c.protocol, c.address, c.port, c.user, c.login = host.Protocol, host.Address, host.Port, host.User, login
+	c.protocolLabel, c.distribution, c.local = protocolLabel, distribution, local
+	c.tagLabel, c.tags, c.notes = tagLabel, tags, notes
+	return hint
+}
+
 // hostNotesColumnVisible reports whether the hosts list has a note to show as a
 // column: some host in the catalog carries notes and privacy mode is not hiding
 // them. The list keeps its old columns while no host has notes, so a catalog
