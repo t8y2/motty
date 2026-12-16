@@ -520,7 +520,7 @@ func (state *State) declareVaultUnlockBody() {
 	})
 }
 
-func (state *State) openVaultForgetFromHostDialog() {
+func (state *State) openVaultForgetFromDialog() {
 	state.secrets.forgetReturn = state.modal
 	state.openVaultForget()
 }
@@ -531,7 +531,9 @@ func (state *State) openVaultForget() {
 }
 
 func (state *State) clickVaultForget(id gfx.ID) {
-	returningHost := state.secrets.forgetReturn == modalNewHost
+	returning := state.secrets.forgetReturn
+	returningHost := returning == modalNewHost
+	returningCredential := returning == modalCredential
 	state.secrets.forgetReturn = modalNone
 	switch id {
 	case hitVaultForgetConfirm:
@@ -543,6 +545,12 @@ func (state *State) clickVaultForget(id gfx.ID) {
 					state.modal = modalNewHost
 					state.dialogError = state.status
 					state.editor.keyLostError = ""
+					return
+				}
+				if returningCredential {
+					state.modal = modalCredential
+					state.credentialForm.dialogError = state.status
+					state.credentialForm.keyLost = false
 					return
 				}
 				state.closeModal()
@@ -560,11 +568,22 @@ func (state *State) clickVaultForget(id gfx.ID) {
 			state.submitHostDialog()
 			return
 		}
+		if returningCredential {
+			state.modal = modalCredential
+			state.credentialForm.dialogError = ""
+			state.credentialForm.keyLost = false
+			state.submitCredential()
+			return
+		}
 		state.closeModal()
 		state.showNextPrompt()
 	case hitVaultForgetCancel, hitVaultForgetClose, hitVaultForgetDismiss:
 		if returningHost {
 			state.modal = modalNewHost
+			return
+		}
+		if returningCredential {
+			state.modal = modalCredential
 			return
 		}
 		state.closeModal()
