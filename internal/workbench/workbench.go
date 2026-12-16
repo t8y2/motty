@@ -1062,9 +1062,12 @@ type State struct {
 	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer
 	// sub-tab is open. Off by default: entering the workspace from a session,
 	// host or the command palette reveals the tab until all sub-tabs close.
-	sftpPinnedTab         bool
-	sftpPinnedTabRevealed bool
-	sftpDirectoryTree     bool
+	// sftpPinnedTabDismissed hides a tab closed in this window, including one
+	// shown by default, until the workspace is entered again or the app restarts.
+	sftpPinnedTab          bool
+	sftpPinnedTabRevealed  bool
+	sftpPinnedTabDismissed bool
+	sftpDirectoryTree      bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by
@@ -2621,9 +2624,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:
-		if state.pinnedSFTPClosable() {
-			state.confirmCloseAllSFTPTabs()
-		}
+		state.closePinnedSFTPTab()
 	case id == hitCommandPaletteSFTP:
 		state.openSFTPFromCommandPalette()
 	case id == hitWorkspaces:

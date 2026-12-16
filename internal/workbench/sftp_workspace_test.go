@@ -1764,12 +1764,12 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	}
 }
 
-// TestSFTPPinnedTabHoverCloseAllConfirmation verifies that when default
-// visibility is off, hovering the top-bar File transfer tab replaces its count
-// badge with a close button (in both active and inactive states), and clicking
-// it opens a danger confirmation dialog that closes all sub-tabs and hides the
-// top-bar tab once confirmed.
-func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
+// TestSFTPPinnedTabCloseButtonAndConfirmation verifies that hovering the
+// top-bar File transfer tab replaces its count badge with a close button,
+// whether the tab is active or not and whether default visibility is on or off.
+// Clicking it asks for confirmation before closing all sub-tabs and hiding the
+// tab.
+func TestSFTPPinnedTabCloseButtonAndConfirmation(t *testing.T) {
 	state, source, _, _ := openTestSFTP(t)
 	viewport := gfx.Size{Width: 1280, Height: 800}
 
@@ -1786,42 +1786,48 @@ func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
 		t.Fatalf("pinnedSFTPCount = %d, want >= 2", state.pinnedSFTPCount())
 	}
 
-	// The tab was revealed by entering the workspace, so hovering it offers close-all.
+	// Active tab: the close button appears only on hover, for the tab and for
+	// the close icon itself.
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared without hover")
+	}
 	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing while revealed by entry")
+		t.Fatal("hitPinnedSFTPClose missing when hovering the active tab")
+	}
+	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself")
+	}
+	// Hover must not change the tab's layout.
+	rest, _ := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP)
+	hovered, _ := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTP)
+	if rest != hovered {
+		t.Fatalf("hovering the tab changed its bounds from %v to %v", rest, hovered)
 	}
 
-	// When default visibility is ON, hovering the tab must NOT show a close button.
+	// Default visibility ON: hovering still offers the close button.
 	state.sftpPinnedTab = true
 	state.chrome.geometry.valid = false
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared while default visibility was ON")
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared without hover while default visibility is ON")
+	}
+	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover while default visibility is ON")
 	}
 
 	// Turn default visibility back off; the tab stays revealed by entry.
 	state.sftpPinnedTab = false
 	state.chrome.geometry.valid = false
 
-	// Not hovered: count badge shown, close button absent.
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared without hover")
-	}
-
-	// Hovered while active (sectionSFTP): close button appears.
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing on hover while SFTP tab is active")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself (active)")
-	}
-
-	// Hovered while inactive (sectionTerminal): close button also appears.
+	// Inactive tab (sectionTerminal): hover still offers the close button.
 	state.setActiveSection(sectionTerminal)
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared on the inactive tab without hover")
+	}
 	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing on hover while SFTP tab is inactive")
+		t.Fatal("hitPinnedSFTPClose missing when hovering the inactive tab")
 	}
 	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself (inactive)")
+		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon on the inactive tab")
 	}
 
 	// Switch back to SFTP and click the close icon: opens danger confirmation
@@ -1862,5 +1868,101 @@ func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
 	}
 	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP); ok {
 		t.Fatal("hitPinnedSFTP still painted after closing all tabs")
+	}
+}
+
+// TestSFTPPinnedTabCloseWhenShownByDefault verifies closing the tab while
+// "Show file transfer tab by default" is on: an empty tab hides without a
+// dialog, a tab with sub-tabs confirms first, entering the workspace reveals
+// it again, toggling the setting reveals it again, and a restart restores the
+// default visibility.
+func TestSFTPPinnedTabCloseWhenShownByDefault(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	viewport := gfx.Size{Width: 1280, Height: 800}
+
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, viewport)
+		return &canvas
+	}
+
+	state.sftpPinnedTab = true
+	state.setActiveSection(sectionHosts)
+	state.chrome.geometry.valid = false
+	if !state.pinnedSFTPTabVisible() || state.pinnedSFTPCount() != 0 {
+		t.Fatalf("default-shown empty tab: visible=%v count=%d, want true/0", state.pinnedSFTPTabVisible(), state.pinnedSFTPCount())
+	}
+	// The close button appears on hover even with no sub-tabs.
+	var hoverCanvas gfx.Canvas
+	hoverCanvas.SetInteraction(hitPinnedSFTP, gfx.ID{}, gfx.ID{}, false)
+	state.Paint(&hoverCanvas, viewport)
+	if _, ok := hoverCanvas.HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover over the default-shown empty tab")
+	}
+
+	// Closing an empty tab hides it without a confirmation dialog.
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalNone {
+		t.Fatalf("modal after closing empty tab = %v, want modalNone", state.modal)
+	}
+	if state.pinnedSFTPTabVisible() {
+		t.Fatal("empty default-shown tab stayed visible after clicking close")
+	}
+	if _, ok := paint().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("hitPinnedSFTP still painted after closing the empty default-shown tab")
+	}
+
+	// Entering the workspace again reveals the dismissed tab.
+	state.openSFTPWindow(source)
+	if state.activeSection != sectionSFTP || !state.pinnedSFTPTabVisible() {
+		t.Fatalf("after re-entry: section=%v visible=%v, want sectionSFTP/true", state.activeSection, state.pinnedSFTPTabVisible())
+	}
+	if state.pinnedSFTPCount() == 0 {
+		t.Fatal("openSFTPWindow did not create any SFTP sub-tabs")
+	}
+	hoverCanvas = gfx.Canvas{}
+	hoverCanvas.SetInteraction(hitPinnedSFTP, gfx.ID{}, gfx.ID{}, false)
+	state.Paint(&hoverCanvas, viewport)
+	if _, ok := hoverCanvas.HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover after re-entry")
+	}
+
+	// Closing with sub-tabs asks first, then hides the tab while the setting
+	// stays on.
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalForm || !state.form.danger {
+		t.Fatalf("modal=%v danger=%v, want modalForm with danger=true", state.modal, state.form.danger)
+	}
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone || state.pinnedSFTPCount() != 0 {
+		t.Fatalf("after confirm: modal=%v count=%d, want modalNone/0", state.modal, state.pinnedSFTPCount())
+	}
+	if state.pinnedSFTPTabVisible() {
+		t.Fatal("default-shown tab stayed visible after confirming close")
+	}
+	if !state.sftpPinnedTab {
+		t.Fatal("closing the tab changed the Show file transfer tab by default setting")
+	}
+
+	// A fresh launch restores the default-shown tab.
+	restored := newTestState(t, freshOptions(t))
+	restored.restoreSFTPSettings(state.snapshot())
+	if !restored.sftpPinnedTab || !restored.pinnedSFTPTabVisible() {
+		t.Fatalf("restored sftpPinnedTab=%v visible=%v, want true/true", restored.sftpPinnedTab, restored.pinnedSFTPTabVisible())
+	}
+
+	// Toggling the setting off then on also brings the dismissed tab back.
+	state.openSFTPWindow(source)
+	state.Click(hitPinnedSFTPClose)
+	state.Click(hitFormSubmit)
+	state.openSettings()
+	state.settingsCategory = settingsFiles
+	if _, ok := paint().HitBounds(hitSettingsPinnedSFTPTab); !ok {
+		t.Fatal("hitSettingsPinnedSFTPTab missing from Files settings page")
+	}
+	state.Click(hitSettingsPinnedSFTPTab)
+	state.Click(hitSettingsPinnedSFTPTab)
+	if !state.sftpPinnedTab || !state.pinnedSFTPTabVisible() {
+		t.Fatalf("after toggling back on: setting=%v visible=%v, want true/true", state.sftpPinnedTab, state.pinnedSFTPTabVisible())
 	}
 }

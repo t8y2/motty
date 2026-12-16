@@ -151,7 +151,7 @@ var TraditionalMessages = Messages{
 		Open:                   "檔案傳輸", Title: "檔案傳輸", Local: "本機", Remote: "伺服器", Path: "目錄路徑", Name: "名稱", Size: "大小", Modified: "修改時間",
 		Upload: "上傳 →", Download: "← 下載", DragHint: "拖曳檔案或資料夾到另一側，即可複製傳輸", DropUpload: "上傳到", DropDownload: "下載到", DragOutFailed: "無法準備拖出的檔案",
 		CloseTitle: "仍有任務正在進行", CloseDescription: "關閉此視窗會停止尚未完成的傳輸、解壓縮和外部編輯同步。", CloseTabDescription: "關閉此分頁會停止尚未完成的傳輸、解壓縮和外部編輯同步。", CloseTransfers: "停止任務並關閉", Disconnected: "連線已中斷，重新連線後將自動恢復。",
-		CloseAllAction: "關閉全部檔案傳輸分頁", CloseAllTitle: "關閉全部檔案傳輸分頁？", CloseAllDescriptionFmt: "將關閉全部 %d 個已開啟的檔案傳輸子分頁，並隱藏頂部的檔案傳輸分頁。", CloseAllActiveDescriptionFmt: "將關閉全部 %d 個已開啟的檔案傳輸子分頁並隱藏頂部的檔案傳輸分頁，同時停止其中尚未完成的傳輸、解壓縮和外部編輯同步。", CloseAllConfirm: "全部關閉",
+		CloseAllAction: "關閉全部檔案傳輸分頁", CloseTabAction: "關閉檔案傳輸分頁", CloseAllTitle: "關閉全部檔案傳輸分頁？", CloseAllDescriptionFmt: "將關閉全部 %d 個已開啟的檔案傳輸子分頁，並隱藏頂部的檔案傳輸分頁。", CloseAllActiveDescriptionFmt: "將關閉全部 %d 個已開啟的檔案傳輸子分頁並隱藏頂部的檔案傳輸分頁，同時停止其中尚未完成的傳輸、解壓縮和外部編輯同步。", CloseAllConfirm: "全部關閉",
 		TabTitle: "檔案傳輸", EmptyTitle: "連線主機或開啟本機", EmptyDescription: "選擇已儲存的伺服器或本機目錄，開始雙欄檔案瀏覽與傳輸。", SelectHost: "選擇主機", OpenLocal: "開啟本機", LocalFiles: "本機檔案",
 		SearchHosts: "搜尋主機名稱、位址或分組", AllGroups: "全部", ConnectedGroup: "已連線", ConnectedReuse: "已連線 · 複用", NoMatchingHosts: "沒有符合的主機",
 		NewPaneTab: "新增主機或本機分頁", ClosePaneTab: "關閉分頁", PendingConnectTitle: "已記憶工作階段", PendingConnectHint: "點擊連線即可在本欄開啟此伺服器。", ConnectNow: "連線",

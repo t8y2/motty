@@ -587,6 +587,7 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.save()
 	case hitSettingsPinnedSFTPTab:
 		state.sftpPinnedTab = !state.sftpPinnedTab
+		state.sftpPinnedTabDismissed = false
 		if !state.sftpPinnedTab {
 			// Turning the setting off hides the tab now, even while sub-tabs are
 			// open; a later entry from a session, host or palette reveals it again.
@@ -770,6 +771,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpPinnedTab = saved.SFTPPinnedTab
 	state.sftpPinnedTabRevealed = false
+	state.sftpPinnedTabDismissed = false
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()
