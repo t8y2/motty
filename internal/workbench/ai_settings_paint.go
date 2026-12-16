@@ -632,44 +632,10 @@ func (state *State) paintAIModels(page *settingsPage) {
 				cfg.modelsExpanded = false
 			}
 
-			totalCnt, enabledCnt := state.aiModelCounts(provider.ID)
-			filterName := func(filter aiModelFilter) string {
-				switch filter {
-				case aiModelFilterEnabled:
-					return fmt.Sprintf("%s (%d)", m.ModelFilterEnabled, enabledCnt)
-				case aiModelFilterInUse:
-					return m.ModelDefault
-				default:
-					return fmt.Sprintf("%s (%d)", m.ModelFilterAll, totalCnt)
-				}
-			}
-			sortName := func(s aiModelSort) string {
-				switch s {
-				case aiModelSortLatencyAsc:
-					return m.ModelSortLatencyAsc
-				case aiModelSortLatencyDesc:
-					return m.ModelSortLatencyDesc
-				case aiModelSortNameAsc:
-					return m.ModelSortNameAsc
-				default:
-					return m.ModelSortDefault
-				}
-			}
-
-			// Both controls keep the room their labels need. The sort select's natural
-			// width is its widest value plus the select's own chrome. When the two do
-			// not fit on one row they stack, instead of one squeezing the other.
-			const filterSortGap, sortLabelGap = 12, 6
+			filterName, sortName := state.aiModelFilterName(provider.ID), state.aiModelSortName()
 			filterChoices, sortChoices := aiModelFilterChoices[:], aiModelSortChoices[:]
-			availWidth := max(page.width-36, 0)
-			filterWidth := min(settingsChoiceWidth(page, filterChoices, filterName), availWidth)
-			canvas := page.canvas()
-			var widestSort float32
-			for _, s := range sortChoices {
-				widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
-			}
-			sortLabelWidth := canvas.TextWidthWeight(m.ModelSortLabel, metrics.FontSizeM, gfx.WeightRegular)
-			sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), max(availWidth-sortLabelWidth-sortLabelGap, 0))
+			filterWidth, sortWidth, stacked := state.aiModelControlsLayout(page, provider.ID)
+			state.ai.cfg.modelsStacked = stacked
 
 			declareFilter := func() {
 				choice := ui.Choice(&cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
@@ -679,7 +645,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 				}
 			}
 			declareSort := func() {
-				ui.Row().Gap(sortLabelGap).Items(ui.Center).Children(func() {
+				ui.Row().Gap(aiModelSortLabelGap).Items(ui.Center).Children(func() {
 					ui.Text(m.ModelSortLabel).FontSize(metrics.FontSizeM).Color(pal.muted).Shrink(0).
 						LabelFor(hitAISetModelSort)
 					sortSel := ui.Select(&cfg.modelSort, sortChoices, sortName, ui.WithID(hitAISetModelSort)).
@@ -689,12 +655,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 					}
 				})
 			}
-			state.ai.cfg.modelsStacked = filterWidth+filterSortGap+sortLabelWidth+sortLabelGap+sortWidth > availWidth
-			if !state.ai.cfg.modelsStacked {
+			if !stacked {
 				row := page.rowOf(46).PadX(18).Gap(10)
 				page.matchAnchor(m.ModelSortLabel, row, 0)
 				row.Children(func() {
-					ui.Row().Grow(1).Gap(filterSortGap).Items(ui.Center).Children(func() {
+					ui.Row().Grow(1).Gap(aiModelFilterSortGap).Items(ui.Center).Children(func() {
 						declareFilter()
 						ui.Spacer()
 						declareSort()
@@ -858,6 +823,80 @@ func (state *State) paintAIModels(page *settingsPage) {
 			page.button(hitAISetModelAdd, m.ModelAdd, aiButtonOutline, false)
 		})
 	})
+}
+
+// The gaps of the models' filter and sort: between the two, and between the
+// sort's label and its select.
+const aiModelFilterSortGap, aiModelSortLabelGap = 12, 6
+
+// aiModelFilterName names a models filter choice, with the counts of the
+// provider's models the model search leaves.
+func (state *State) aiModelFilterName(providerID string) func(aiModelFilter) string {
+	m := state.messages.AISettings
+	total, enabled := state.aiModelCounts(providerID)
+	return func(filter aiModelFilter) string {
+		switch filter {
+		case aiModelFilterEnabled:
+			return fmt.Sprintf("%s (%d)", m.ModelFilterEnabled, enabled)
+		case aiModelFilterInUse:
+			return m.ModelDefault
+		default:
+			return fmt.Sprintf("%s (%d)", m.ModelFilterAll, total)
+		}
+	}
+}
+
+// aiModelSortName names a models sort choice.
+func (state *State) aiModelSortName() func(aiModelSort) string {
+	m := state.messages.AISettings
+	return func(s aiModelSort) string {
+		switch s {
+		case aiModelSortLatencyAsc:
+			return m.ModelSortLatencyAsc
+		case aiModelSortLatencyDesc:
+			return m.ModelSortLatencyDesc
+		case aiModelSortNameAsc:
+			return m.ModelSortNameAsc
+		default:
+			return m.ModelSortDefault
+		}
+	}
+}
+
+// aiModelControlsLayout is the width of the models' filter and sort on a page
+// this wide, and whether the two stack on rows of their own. Both controls
+// keep the room their labels need: the sort select's natural width is its
+// widest value plus the select's own chrome, and when the two do not fit on
+// one row they stack, instead of one squeezing the other.
+func (state *State) aiModelControlsLayout(page *settingsPage, providerID string) (filterWidth, sortWidth float32, stacked bool) {
+	m := state.messages.AISettings
+	sortName := state.aiModelSortName()
+	availWidth := max(page.width-36, 0)
+	filterWidth = min(settingsChoiceWidth(page, aiModelFilterChoices[:], state.aiModelFilterName(providerID)), availWidth)
+	canvas := page.canvas()
+	var widestSort float32
+	for _, s := range aiModelSortChoices {
+		widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
+	}
+	sortLabelWidth := canvas.TextWidthWeight(m.ModelSortLabel, metrics.FontSizeM, gfx.WeightRegular)
+	sortWidth = min(widestSort+style.SelectDefaultWidth(metrics), max(availWidth-sortLabelWidth-aiModelSortLabelGap, 0))
+	stacked = filterWidth+aiModelFilterSortGap+sortLabelWidth+aiModelSortLabelGap+sortWidth > availWidth
+	return filterWidth, sortWidth, stacked
+}
+
+// noteAIModelsStacked records, on every paint of Settings, whether the
+// selected provider's models filter and sort stack at this page's width: the
+// search's index tells the stacked rows apart, and is built while another
+// category shows.
+func (state *State) noteAIModelsStacked(page *settingsPage) {
+	provider, ok := state.aiSelectedProvider()
+	if !ok || state.ai.storeErr != nil {
+		return
+	}
+	if total, _ := state.aiModelsOf(provider.ID); total == 0 {
+		return
+	}
+	_, _, state.ai.cfg.modelsStacked = state.aiModelControlsLayout(page, provider.ID)
 }
 
 // bindAIInputFields binds the page's handles to the editors the application

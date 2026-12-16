@@ -1172,47 +1172,57 @@ func openSettingsSearchSession(t *testing.T, height int) (*State, *headless.Sess
 	return state, view
 }
 
-// TestSettingsSearchPreviewGivesWayToTheFocus previews a row far down its
-// page, then gives the keyboard's focus to the page's first control, above it:
-// the page brings the focus into view and stays there, rather than the
-// preview pulling it back each time the row leaves the view.
+// TestSettingsSearchPreviewGivesWayToTheFocus previews a row at the top of its
+// page, then gives the keyboard's focus to a control far below it, out of
+// view: the page brings the focus into view and stays there, rather than the
+// preview pulling it back each time the row leaves the view. The control is
+// one the page records, which keeps its place while scrolled out of view.
 func TestSettingsSearchPreviewGivesWayToTheFocus(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	size := gfx.Size{Width: 1280, Height: 620}
-	state.selectSettingsCategory(settingsConnection)
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	page := state.settings.declared.scroll.Rect()
-	var first gfx.ID
-	for _, hit := range canvas.Hits() {
-		if hit.Focusable && hit.Bounds.X > page.X && hit.Bounds.Y >= page.Y {
-			first = hit.ID
-			break
+	about := state.messages.About
+	previewSettingsRow(t, state, about.Version, size)
+	if !state.settings.locateFollow {
+		t.Fatal("the preview does not follow its row")
+	}
+	start := state.settingsScroll
+	var target gfx.ID
+	for _, control := range state.settings.controls {
+		if control.area == areaPage && control.kind == controlHit && control.label == about.Viva {
+			target = control.id
 		}
 	}
-	if first.IsZero() {
-		t.Fatal("the page has no control to focus")
+	if target.IsZero() {
+		t.Fatalf("the About page has no %q control to focus", about.Viva)
 	}
-	previewSettingsRow(t, state, state.messages.SettingsSSHBrowser, size)
-	if state.settingsScroll < 400 {
-		t.Fatalf("the preview left the page at %v; the test wants it far down", state.settingsScroll)
-	}
+	var canvas gfx.Canvas
 	var trail []float32
 	for range 40 {
 		canvas.Reset()
-		canvas.SetInteraction(gfx.ID{}, gfx.ID{}, first, true)
+		canvas.SetInteraction(gfx.ID{}, gfx.ID{}, target, true)
 		state.Paint(&canvas, size)
 		trail = append(trail, state.settingsScroll)
 	}
 	for index := 1; index < len(trail); index++ {
-		if trail[index] > trail[index-1] {
-			t.Fatalf("the page was pulled back down while the focus was brought into view: %v", trail)
+		if trail[index] < trail[index-1] {
+			t.Fatalf("the page was pulled back up while the focus was brought into view: %v", trail)
 		}
 	}
-	if last := trail[len(trail)-1]; last > 100 {
-		t.Fatalf("the focus was left out of view, the page at %v: %v", last, trail)
+	if last := trail[len(trail)-1]; last <= start {
+		t.Fatalf("the page stayed at %v and left the focus out of view: %v", start, trail)
+	}
+	view := state.settings.declared.scroll.Rect()
+	for _, control := range state.settings.controls {
+		if control.id == target && control.kind == controlHit {
+			if rect := control.slot.Rect(); rect.Y < view.Y || rect.Bottom() > view.Bottom() {
+				t.Fatalf("the focus at %v is out of the page's view %v: %v", rect, view, trail)
+			}
+		}
+	}
+	if state.settings.locateFollow {
+		t.Fatal("the preview still follows its row after the focus took the page")
 	}
 }
 
@@ -1704,4 +1714,44 @@ func TestSettingsSearchRingsTheModelSortOnANarrowPage(t *testing.T) {
 	if sort.Bounds.Y < row.Y || sort.Bounds.Y+sort.Bounds.Height > row.Bottom()+0.5 {
 		t.Fatalf("the ring %v is not on the sort %v", row, sort.Bounds)
 	}
+}
+
+// TestSettingsSearchFindsTheStackedModelFilterBeforeTheAssistantPage searches
+// for the models' filter on a page too narrow for the filter and the sort on
+// one row, while another category shows and the assistant's page has never
+// been painted: the filter's own row is among the results.
+func TestSettingsSearchFindsTheStackedModelFilterBeforeTheAssistantPage(t *testing.T) {
+	options := testOptions(t)
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	options.AIProvider = func(store.Provider) llm.Provider { return quietModel{} }
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveProvider(store.Provider{ID: "web", Name: "Work", Kind: store.KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels("web", []store.Model{{Name: "gpt-01", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 900, Height: 620}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if state.settingsCategory == settingsAssistant {
+		t.Fatal("Settings opened on the assistant's page; the test wants another one")
+	}
+	typeInto(state, hitSettingsSearch, state.messages.AISettings.ModelFilterEnabled)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	for index := range state.settings.count {
+		if state.settings.results[index].anchor == settingsModelFilterAnchor {
+			return
+		}
+	}
+	t.Fatalf("no result opens the stacked models filter among %d results", state.settings.count)
 }

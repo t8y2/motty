@@ -198,6 +198,10 @@ func (state *State) declareSettingsWorkspace() {
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
 	margin := settingsPageMargin(areaWidth)
 	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight, anchors: view.anchors}
+	// The search's results are built in the category list, before the page:
+	// they need to know now whether the models' rows stack at this width,
+	// whichever category is shown.
+	state.noteAIModelsStacked(&page)
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
