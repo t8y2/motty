@@ -11,6 +11,10 @@ import (
 
 const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 
+// shellRZProbe asks whether rz is on the login account's path, for uploading
+// files dropped on a terminal as the shell's own user.
+const shellRZProbe = `command -v rz`
+
 // shellProbe asks the login shell which family it belongs to. It is one portable
 // command on purpose: Windows OpenSSH runs exec requests through cmd.exe, which
 // executes only the first line of a multiline command. The integration path is
@@ -117,6 +121,22 @@ func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
 		return ""
 	}
 	return shell
+}
+
+// ProbeRZ reports whether the server has rz on the login account's path. It is
+// an optional command probe: a host confined to its interactive session, a
+// remembered refusal or a banner that is not a standard server answers false
+// without sending it.
+func (conn *Conn) ProbeRZ(ctx context.Context) bool {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return false
+	}
+	probes := conn.probeState()
+	probes.begin()
+	_, err := conn.RunCommand(ctx, shellRZProbe, 256)
+	failure, answered := probeOutcome(ctx, conn.ctx, err)
+	conn.endProbeCommand(failure, answered)
+	return err == nil
 }
 
 // IntegrationArgs is how a shell of this machine starts with directory and

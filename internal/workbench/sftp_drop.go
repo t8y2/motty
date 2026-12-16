@@ -1,18 +1,23 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
+	"motty/internal/zmodem"
 )
 
 // paintSFTPDropOverlay is presentation only: it declares no hits, so the file
@@ -270,6 +275,9 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: len(paths) > 0, Repaint: true}
 	}
 	if upload, ok := state.terminalUploadAt(event.X, event.Y); ok {
+		if state.uploadToTerminalWithRZ(upload, event.Paths) {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		return gfx.EventResult{Handled: state.uploadToTerminalFolder(upload, event.Paths), Repaint: true}
 	}
 	if state.terminalTakesPaths(event.X, event.Y) {
@@ -351,6 +359,112 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 		return terminalDrop{}, false
 	}
 	return terminalDrop{session: session.ID, bounds: bounds, directory: directory}, true
+}
+
+// probeShellRZ asks the host whether the shell can run rz, so files dropped on
+// the terminal can be sent with it as the shell's own user. The answer runs on
+// its own goroutine: the window keeps painting while the server answers.
+func (state *State) probeShellRZ(session *Session) {
+	if session == nil || session.isLocal() || session.conn == nil || session.containerCommand != "" {
+		return
+	}
+	prober, ok := session.conn.(interface{ ProbeRZ(context.Context) bool })
+	if !ok {
+		return
+	}
+	id, conn := session.ID, session.conn
+	session.shellRZAvailable, session.shellRZProbed = false, false
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		available := prober.ProbeRZ(ctx)
+		state.aiPost(func(state *State) {
+			current, ok := state.sessionByIDPointer(id)
+			if !ok || current.conn != conn || current.term == nil {
+				return
+			}
+			current.shellRZAvailable, current.shellRZProbed = available, true
+		})
+	}()
+}
+
+// terminalDropShellReady reports whether the terminal can take a command
+// line: it is a POSIX shell stopped at its own prompt, with no program or
+// pending line owning the keys. armed lets the dropped job itself check for
+// that prompt: its own hold and pending rz job are not a sign of other work.
+func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
+	t := session.term
+	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
+		t.exec != nil || session.transfer.phase != transferNone ||
+		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
+		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.pasteQueue.active || t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	if kind := t.shellKind(); kind != shellkind.POSIX && kind != shellkind.Unknown {
+		return false
+	}
+	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() && !t.promptDirty {
+		return true
+	}
+	return t.execQuiet(false) && t.idleNestedShellPrompt(state.now())
+}
+
+// uploadToTerminalWithRZ sends dropped files with rz in the terminal's shell,
+// so they are written as the shell's current user wherever that user may be
+// (after su, for instance). It reports false when the drop should take the
+// SFTP path instead: the setting is off, the host has no rz, the shell is not
+// at a prompt, a dropped item is a folder or too large, or the job could not
+// be armed.
+func (state *State) uploadToTerminalWithRZ(upload terminalDrop, paths []string) bool {
+	session, ok := state.sessionByIDPointer(upload.session)
+	if !ok || state.sftpDropRZOff || session.containerCommand != "" ||
+		!session.shellRZProbed || !session.shellRZAvailable || !state.terminalDropShellReady(session, false) {
+		return false
+	}
+	if len(paths) == 0 || len(paths) > maxSendFiles {
+		return false
+	}
+	command, err := rzszShellCommand(true, upload.directory, false)
+	if err != nil {
+		return false
+	}
+	files := make([]zmodem.SendFile, 0, len(paths))
+	opened := make([]*os.File, 0, len(paths))
+	abandon := func() bool {
+		for _, file := range opened {
+			file.Close()
+		}
+		return false
+	}
+	var total int64
+	for _, local := range paths {
+		info, err := os.Stat(local)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSendSize {
+			return abandon()
+		}
+		file, err := os.Open(local)
+		if err != nil {
+			return abandon()
+		}
+		opened = append(opened, file)
+		files = append(files, zmodem.SendFile{
+			Name: filepath.Base(local), Size: info.Size(), ModTime: info.ModTime(), Mode: uint32(info.Mode().Perm()), Source: file,
+		})
+		total += info.Size()
+	}
+	job := &rzszJob{
+		sessionID:     session.ID,
+		upload:        true,
+		drop:          true,
+		dropDirectory: upload.directory,
+		dropTotal:     len(paths),
+		sources:       opened,
+		engine:        zmodem.NewSender(files, zmodem.SendOptions{}),
+		bytes:         total,
+	}
+	job.store(rzszSnapshot(session, job))
+	return state.armRZSZ(session, job, command)
 }
 
 // uploadToTerminalFolder queues the dropped files into the folder the terminal's

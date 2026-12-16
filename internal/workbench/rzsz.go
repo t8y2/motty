@@ -11,10 +11,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
 	"motty/internal/zmodem"
+)
+
+// Errors a drop sent with rz reports: the command returned to its prompt
+// without starting a transfer, or the receiver took no file.
+var (
+	errRZNotStarted  = errors.New("rz did not start")
+	errRZNothingSent = errors.New("rz sent no file")
 )
 
 // rz/sz over the terminal the user is looking at. SFTP follows the SSH session,
@@ -45,6 +53,13 @@ type rzszJob struct {
 	armed     time.Duration
 	reason    error
 	done      chan rzszResult
+	// drop marks an upload started by files dropped on the terminal, with the
+	// destination the hover named, how many files were dropped, and the screen
+	// after the command was typed so its return to a prompt can be noticed.
+	drop              bool
+	dropDirectory     string
+	dropTotal         int
+	dropScreenVersion uint64
 
 	// snap is the newest progress. The window thread stores it and the call
 	// that is waiting on done reads it.
@@ -243,17 +258,32 @@ func (state *State) beginRZSZ(session *Session, req tools.RZSZRequest) (*rzszJob
 	if err != nil {
 		return nil, err
 	}
+	if !state.armRZSZ(session, job, command) {
+		return nil, errExecRefuse
+	}
+	return job, nil
+}
+
+// armRZSZ types command into the shell and holds its input until the job ends,
+// as it does once the engine starts. Window thread.
+func (state *State) armRZSZ(session *Session, job *rzszJob, command string) bool {
+	term := session.term
+	if term == nil || term.shell == nil {
+		state.releaseRZSZ(session, job)
+		return false
+	}
 	job.armed = state.now()
 	session.rzsz = job
 	if !term.sendAssistant([]byte(command + "\n")) {
 		session.rzsz = nil
 		state.releaseRZSZ(session, job)
-		return nil, errExecRefuse
+		return false
 	}
-	// The command is in the shell now, so the shell belongs to this job until it
-	// finishes, as it does once the engine starts.
+	if job.drop {
+		job.dropScreenVersion = term.screen.Version()
+	}
 	term.transferHoldsInput = true
-	return job, nil
+	return true
 }
 
 func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string, *rzszJob, error) {
@@ -459,8 +489,19 @@ func (state *State) watchRZSZ() {
 			state.finishRZSZ(session)
 			continue
 		}
+		// A dropped command that has already returned to a prompt started no
+		// transfer (rz is missing or cd failed), so fail now instead of waiting
+		// out the start timeout while the shell sits idle.
+		if job.drop && session.term.screen.Version() > job.dropScreenVersion && state.terminalDropShellReady(session, true) {
+			job.reason = errRZNotStarted
+			state.finishRZSZ(session)
+			continue
+		}
 		if now := state.now(); now > 0 && now-job.armed >= rzszStartWait {
 			job.reason = errors.New("rz/sz did not start; the shell may not be at a prompt, or rz and sz are not installed")
+			if job.drop {
+				job.reason = errRZNotStarted
+			}
 			session.term.sendProtocol([]byte{3})
 			state.finishRZSZ(session)
 		}
@@ -497,7 +538,11 @@ func (state *State) finishRZSZ(session *Session) {
 		files = engine.Progress().Files
 	}
 	if err == nil && files < 1 {
-		err = errors.New("rz/sz finished without transferring the file")
+		if job.drop {
+			err = errRZNothingSent
+		} else {
+			err = errors.New("rz/sz finished without transferring the file")
+		}
 	}
 	status := gate.RZSZStatus{Direction: "download", Files: files, LocalPath: job.localPath, RemoteName: job.remote}
 	if job.upload {
@@ -514,6 +559,49 @@ func (state *State) finishRZSZ(session *Session) {
 	case job.done <- rzszResult{status: status, err: err}:
 	default:
 	}
+	if job.drop {
+		state.settleDropRZSZ(session, job, err, files)
+	}
+}
+
+// settleDropRZSZ reports a drop sent with rz the way other terminal drops
+// report: one notice for the whole batch. Window thread.
+func (state *State) settleDropRZSZ(session *Session, job *rzszJob, err error, files int) {
+	if session == nil || job == nil {
+		return
+	}
+	m := state.messages.Tools
+	total := job.dropTotal
+	if total < 1 {
+		total = 1
+	}
+	if err == nil && files < total {
+		// rz -p skips existing files; a clean finish with fewer files sent means
+		// some of the drop was not uploaded.
+		err = errRZNothingSent
+	}
+	if err == nil {
+		state.fileOpenNotice(nil, session.Title, fmt.Sprintf(m.DropTerminalDoneFmt, files, job.dropDirectory), components.ToastSuccess)
+		return
+	}
+	failed := total - files
+	if failed < 1 {
+		failed = 1
+	}
+	state.fileOpenNotice(nil, session.Title, fmt.Sprintf(m.DropTerminalFailedFmt, failed, total, job.dropDirectory, state.dropRZSZReason(err)), components.ToastError)
+}
+
+// dropRZSZReason names a failed drop transfer in the interface's language.
+func (state *State) dropRZSZReason(err error) string {
+	switch {
+	case errors.Is(err, errRZNotStarted):
+		return state.messages.Tools.DropRZNotStarted
+	case errors.Is(err, errRZNothingSent):
+		return state.messages.Tools.DropRZNothingSent
+	case errors.Is(err, zmodem.ErrCancelled):
+		return state.messages.Tools.TransferCancelled
+	}
+	return err.Error()
 }
 
 func (state *State) releaseRZSZ(session *Session, job *rzszJob) {

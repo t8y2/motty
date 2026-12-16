@@ -773,6 +773,8 @@ type ToolsMessages struct {
 	DropTerminalUploadFmt           string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
+	DropRZNotStarted                string
+	DropRZNothingSent               string
 	DropDesktopFiles                string
 	DesktopFilesTitle               string
 	DesktopFilesOfferedFmt          string // count, size
@@ -1527,6 +1529,8 @@ type ToolsMessages struct {
 	FilesReceiveQuietDescription         string
 	FilesSZOverwrite                     string
 	FilesSZOverwriteDescription          string
+	FilesDropRZ                          string
+	FilesDropRZDescription               string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string
