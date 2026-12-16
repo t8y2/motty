@@ -199,11 +199,13 @@ func (tab *sftpPaneTab) subtabHost() Host {
 	host := tab.session.host
 	state := tab.owner.owner
 	if state != nil {
-		if live, ok := state.hostByID(tab.session.HostID); ok {
-			if host.System != sshconn.SystemUnknown && live.System == sshconn.SystemUnknown {
-				live.System = host.System
+		if host.linkOrigin == 0 {
+			if live, ok := state.hostByID(tab.session.HostID); ok {
+				if host.System != sshconn.SystemUnknown && live.System == sshconn.SystemUnknown {
+					live.System = host.System
+				}
+				host = live
 			}
-			host = live
 		}
 		if tab.sourceSessionID != 0 {
 			if src, ok := state.sessionByIDPointer(tab.sourceSessionID); ok {
@@ -803,6 +805,14 @@ func (w *sftpWindow) cancelSubtabDrag() bool {
 // to the opposite pane (including empty or host-picker panes).
 func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if (w.subtabDrag.armed || w.subtabDrag.active) && (event.Kind == gfx.PointerDown || event.Kind == gfx.PointerUp) && event.Button != gfx.PointerButtonPrimary {
+		dragTabID := w.subtabDrag.tabID
+		w.cancelSubtabDrag()
+		if hit := w.subtabHitFor(dragTabID); !hit.IsZero() {
+			handled.Focus = hit
+		}
+		return handled, true
+	}
 	if event.Kind == gfx.PointerDown {
 		if event.Button == gfx.PointerButtonMiddle {
 			if side, tab, ok := w.subtabTargetAt(event.Target, true); ok {
@@ -866,10 +876,6 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 
 	if !w.subtabDrag.armed && !w.subtabDrag.active {
 		return gfx.EventResult{}, false
-	}
-	if (event.Kind == gfx.PointerDown || event.Kind == gfx.PointerUp) && event.Button != gfx.PointerButtonPrimary {
-		w.cancelSubtabDrag()
-		return handled, true
 	}
 
 	switch event.Kind {
@@ -938,6 +944,9 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 			if prevRect, ok := boxOf(pane.tabs[curIdx-1].id); ok && ghostCenter < prevRect.X+prevRect.Width/2 {
 				pane.tabs[curIdx], pane.tabs[curIdx-1] = pane.tabs[curIdx-1], pane.tabs[curIdx]
 				w.subtabDrag.moved = true
+				if hit := w.subtabHitFor(w.subtabDrag.tabID); !hit.IsZero() {
+					handled.Focus = hit
+				}
 				return handled, true
 			}
 		}
@@ -945,6 +954,9 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 			if nextRect, ok := boxOf(pane.tabs[curIdx+1].id); ok && ghostCenter > nextRect.X+nextRect.Width/2 {
 				pane.tabs[curIdx], pane.tabs[curIdx+1] = pane.tabs[curIdx+1], pane.tabs[curIdx]
 				w.subtabDrag.moved = true
+				if hit := w.subtabHitFor(w.subtabDrag.tabID); !hit.IsZero() {
+					handled.Focus = hit
+				}
 				return handled, true
 			}
 		}
@@ -978,7 +990,11 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 
 	case gfx.PointerExit:
 		if !event.Captured {
+			dragTabID := w.subtabDrag.tabID
 			w.cancelSubtabDrag()
+			if hit := w.subtabHitFor(dragTabID); !hit.IsZero() {
+				handled.Focus = hit
+			}
 		}
 		return handled, true
 	}

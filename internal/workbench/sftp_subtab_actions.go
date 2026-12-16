@@ -293,6 +293,32 @@ func (w *sftpWindow) handleSubtabDoubleClick(side int, tab *sftpPaneTab) gfx.Eve
 	}
 }
 
+// subtabActionHost resolves the Host used for duplicating a remote sub-tab and
+// building its context-menu actions. A password-bearing link tab
+// (session.host.linkOrigin != 0) keeps its own credential origin and metadata
+// instead of substituting the saved catalog host.
+func (tab *sftpPaneTab) subtabActionHost() (Host, bool) {
+	if tab == nil || tab.isLocal() {
+		return Host{ID: localHostID}, false
+	}
+	if tab.session.host.linkOrigin != 0 {
+		return tab.session.host, false
+	}
+	state := tab.owner.owner
+	if state != nil {
+		hostID := tab.hostID
+		if hostID == 0 {
+			hostID = tab.session.HostID
+		}
+		if hostID != 0 {
+			if saved, ok := state.hostByID(hostID); ok {
+				return saved, true
+			}
+		}
+	}
+	return tab.subtabHost(), false
+}
+
 // duplicatePaneTab creates a new sub-tab in the same pane immediately after
 // tabID, preserving its host/local target and current directory.
 func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
@@ -322,12 +348,7 @@ func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
 			}
 		}
 		if dup == nil {
-			host := src.subtabHost()
-			if src.hostID != 0 && host.linkOrigin == 0 {
-				if saved, ok := state.hostByID(src.hostID); ok {
-					host = saved
-				}
-			}
+			host, _ := src.subtabActionHost()
 			dup = w.openRemoteTabFromHost(side, host, dir, false)
 		}
 	}
@@ -493,12 +514,10 @@ func (w *sftpWindow) openSubtabInTerminal(tab *sftpPaneTab) {
 				return
 			}
 		}
-		if tab.session.host.linkOrigin == 0 {
-			if host, ok := state.hostByID(tab.hostID); ok {
-				state.openHostSession(host)
-				return
-			}
-		}
+	}
+	if host, hasSaved := tab.subtabActionHost(); hasSaved {
+		state.openHostSession(host)
+		return
 	}
 	if tab.session.host.Address != "" {
 		state.openHostSession(tab.session.host)
@@ -543,14 +562,7 @@ func (w *sftpWindow) declareSubtabContextMenu() {
 	dir := tab.currentDirectory()
 	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCopyPath, Label: m.SFTPWindow.CopyCurrentPath, Icon: icon(iconCopy), Disabled: dir == ""})
 	if !tab.isLocal() {
-		host := tab.subtabHost()
-		savedHost, hasSavedHost := Host{}, false
-		if host.linkOrigin == 0 {
-			savedHost, hasSavedHost = state.hostByID(tab.hostID)
-			if hasSavedHost {
-				host = savedHost
-			}
-		}
+		host, hasSavedHost := tab.subtabActionHost()
 		rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuOpenTerminal, Label: m.SFTPWindow.OpenInTerminal, Icon: icon(iconTerminal), Disabled: !hasSavedHost && host.Address == ""})
 		rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCopyHost, Label: m.CopyHostAddress, Icon: icon(iconCopy), Disabled: connectionHostAddress(host) == ""})
 		rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCopyName, Label: m.CopyConnectionName, Icon: icon(iconCopy), Disabled: host.Label == ""})
@@ -613,28 +625,18 @@ func (w *sftpWindow) chooseSubtabContextMenuFor(side int, tabID uint64, id gfx.I
 		w.openSubtabInTerminal(tab)
 	case hitSFTPSubtabMenuCopyHost:
 		if !tab.isLocal() {
-			host := tab.subtabHost()
-			if host.linkOrigin == 0 {
-				if saved, ok := state.hostByID(tab.hostID); ok {
-					host = saved
-				}
-			}
+			host, _ := tab.subtabActionHost()
 			state.copyConnectionText(connectionHostAddress(host))
 		}
 	case hitSFTPSubtabMenuCopyName:
 		if !tab.isLocal() {
-			host := tab.subtabHost()
-			if host.linkOrigin == 0 {
-				if saved, ok := state.hostByID(tab.hostID); ok {
-					host = saved
-				}
-			}
+			host, _ := tab.subtabActionHost()
 			state.copyConnectionText(host.Label)
 		}
 	case hitSFTPSubtabMenuEditHost:
-		if !tab.isLocal() && tab.hostID != 0 && tab.session.host.linkOrigin == 0 {
-			if _, ok := state.hostByID(tab.hostID); ok {
-				state.openEditHostID(tab.hostID)
+		if !tab.isLocal() {
+			if host, hasSaved := tab.subtabActionHost(); hasSaved && host.ID != 0 {
+				state.openEditHostID(host.ID)
 			}
 		}
 	case hitSFTPSubtabMenuConnect:

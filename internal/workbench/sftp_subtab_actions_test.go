@@ -638,4 +638,111 @@ func TestSFTPSubtabReviewRegressions(t *testing.T) {
 				dialed, localA.closed, pendingTarget.closed, len(w.panes[0].tabs))
 		}
 	})
+
+	t.Run("LinkOriginTabKeepsCredentialOriginOnDuplicateAndContextMenu", func(t *testing.T) {
+		state, source, w, _, _, _, _ := openSFTPWorkspaceFixture(t)
+		savedHost := Host{
+			ID: 919, CatalogID: "link-saved-919", Label: "saved-prod",
+			Protocol: protocolSSH, Address: "10.0.9.19", Port: 22, User: "ops",
+		}
+		state.hosts = append(state.hosts, savedHost)
+		// Attach savedHost to the live origin-0 terminal session so an origin-0
+		// lookup would borrow it if linkOrigin were lost.
+		source.HostID = savedHost.ID
+		source.host = savedHost
+
+		linkHost := savedHost
+		linkHost.Label = "onetime-link"
+		linkHost.linkPassword = "link-only-password"
+		linkHost.linkOrigin = 42
+
+		var dialedConfigs []sshconn.Config
+		state.options.Dial = func(cfg sshconn.Config) Connection {
+			dialedConfigs = append(dialedConfigs, cfg)
+			return &fakeConn{}
+		}
+
+		linkTab := w.newRemotePaneTab(1, Session{
+			ID: 9919, HostID: savedHost.ID, Title: linkHost.Label, host: linkHost,
+			phase: sshconn.PhaseConnected,
+		}, true, 0, "/srv/link")
+		linkTab.view.busy = false
+		w.panes[1].tabs = append(w.panes[1].tabs, linkTab)
+		w.panes[1].activeTabID = linkTab.id
+
+		// Context menu must NOT show Edit Host for a link-origin tab (no dead no-op item).
+		w.openSubtabContextMenu(1, linkTab.id, gfx.Point{X: 700, Y: 60})
+		var menuCanvas gfx.Canvas
+		state.Paint(&menuCanvas, gfx.Size{Width: 1280, Height: 800})
+		if _, ok := hitByLabelRole(&menuCanvas, state.messages.EditHostTitle, gfx.RoleMenuItem); ok {
+			t.Fatal("link-origin sub-tab context menu unexpectedly showed Edit Host")
+		}
+		w.closeSubtabContextMenu()
+
+		// Duplicating must NOT borrow origin-0 session and MUST dial with the link's own credentials/origin.
+		dup := w.duplicatePaneTab(1, linkTab.id)
+		if dup == nil {
+			t.Fatal("duplicatePaneTab returned nil for link-origin tab")
+		}
+		if !dup.ownsConnection || dup.sourceSessionID != 0 || dup.session.host.linkOrigin != 42 || dup.session.host.linkPassword != "link-only-password" {
+			t.Fatalf("duplicated link-origin tab lost isolation: owns=%v sourceSession=%d linkOrigin=%d linkPassword=%q",
+				dup.ownsConnection, dup.sourceSessionID, dup.session.host.linkOrigin, dup.session.host.linkPassword)
+		}
+		if len(dialedConfigs) != 1 {
+			t.Fatalf("duplicated link-origin tab dialed %d times, want 1", len(dialedConfigs))
+		}
+	})
+
+	t.Run("DragCancelViaPointerExitAndSecondaryButtonUpdatesFocus", func(t *testing.T) {
+		state, _, w, localA, _, _, localDir := openSFTPWorkspaceFixture(t)
+		localB := w.openLocalTab(0, localDir, false)
+		viewport := gfx.Size{Width: 1280, Height: 800}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, viewport)
+
+		boundsA, _ := canvas.HitBounds(sftpPaneSubtabHits[0].At(0))
+		boundsB, _ := canvas.HitBounds(sftpPaneSubtabHits[0].At(1))
+
+		// Live-reorder localA past localB, then cancel drag via PointerExit without capture.
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
+			X: boundsA.X + boundsA.Width/2, Y: boundsA.Y + boundsA.Height/2,
+			Target: sftpPaneSubtabHits[0].At(0),
+		})
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: boundsB.X + boundsB.Width, Y: boundsB.Y + boundsB.Height/2,
+		})
+		exitRes := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerExit, Captured: false})
+		if w.panes[0].tabs[1].id != localA.id || exitRes.Focus != sftpPaneSubtabHits[0].At(1) {
+			t.Fatalf("PointerExit drag cancel left stale focus: tab1=%d want=%d focus=%v",
+				w.panes[0].tabs[1].id, localA.id, exitRes.Focus)
+		}
+		if f2Res := state.Key(gfx.KeyEvent{Key: gfx.KeyF2, Target: exitRes.Focus}); !f2Res.Handled || !w.subtabInlineEditing(localA.id) {
+			t.Fatalf("F2 after PointerExit cancel renamed wrong tab: res=%+v editing=%d want=%d", f2Res, w.subtabInline.tabID, localA.id)
+		}
+		w.cancelSubtabInline()
+
+		// Live-reorder localA back to index 0, then cancel via secondary button press.
+		state.Paint(&canvas, viewport)
+		boundsB0, _ := canvas.HitBounds(sftpPaneSubtabHits[0].At(0))
+		boundsA1, _ := canvas.HitBounds(sftpPaneSubtabHits[0].At(1))
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
+			X: boundsA1.X + boundsA1.Width/2, Y: boundsA1.Y + boundsA1.Height/2,
+			Target: sftpPaneSubtabHits[0].At(1),
+		})
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: boundsB0.X, Y: boundsB0.Y + boundsB0.Height/2,
+		})
+		secRes := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary})
+		if w.panes[0].tabs[0].id != localA.id || secRes.Focus != sftpPaneSubtabHits[0].At(0) {
+			t.Fatalf("secondary-button drag cancel left stale focus: tab0=%d want=%d focus=%v (localB=%d)",
+				w.panes[0].tabs[0].id, localA.id, secRes.Focus, localB.id)
+		}
+		if f2Res := state.Key(gfx.KeyEvent{Key: gfx.KeyF2, Target: secRes.Focus}); !f2Res.Handled || !w.subtabInlineEditing(localA.id) {
+			t.Fatalf("F2 after secondary-button cancel renamed wrong tab: res=%+v editing=%d want=%d", f2Res, w.subtabInline.tabID, localA.id)
+		}
+	})
 }
