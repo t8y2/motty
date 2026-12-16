@@ -948,6 +948,11 @@ func (w *sftpWindow) declareWindowMenu() {
 }
 
 func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
+	// The badge is on the tooltip layer, above the drop hint painted below, so
+	// the dragged file's name stays beside the pointer while a target is shown.
+	if !w.drag.outside && len(w.drag.entries) > 0 {
+		paintSFTPDragBadge(canvas, w.drag.at, w.drag.entries, w.pal)
+	}
 	if w.drag.target.kind == sftpDragNone && w.drag.active {
 		dstSide := 1 - w.drag.fromSide
 		if dstTab := w.visibleTabOn(dstSide); dstTab != nil && dstTab.ready() {
@@ -1004,9 +1009,6 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 		case sftpMoveTargetCrumb:
 			paintSFTPBreadcrumbDropHighlight(canvas, move.rect, w.pal)
 		}
-	}
-	if !w.drag.outside && len(w.drag.entries) > 0 {
-		paintSFTPDragBadge(canvas, w.drag.at, w.drag.entries, w.pal)
 	}
 }
 
