@@ -87,10 +87,39 @@ jobs:
           repository: vivaui/viva
           ref: ${{ env.VIVA_REF }}
           path: viva
+      # setup-go's cache key is the go.sum hash alone, so the first job to save
+      # claims it and later runs can only restore that frozen snapshot. The test
+      # jobs keep their own build cache below instead, restored to the previous
+      # run of the same job on this OS and saved under a key unique to this run.
       - uses: actions/setup-go@v7
         with:
           go-version-file: motty/go.mod
-          cache-dependency-path: motty/go.sum
+          cache: false
+      - name: Locate the Go caches
+        id: go-cache
+        shell: bash
+        run: |
+          gomodcache=$(go env GOMODCACHE)
+          gocache=$(go env GOCACHE)
+          echo "gomodcache=${gomodcache//\\//}" >> "$GITHUB_OUTPUT"
+          echo "gocache=${gocache//\\//}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Go module cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gomodcache }}
+          # Modules for a given go.sum never change, so this key never does.
+          key: go-mod-${{ runner.os }}-${{ hashFiles('motty/go.sum') }}
+      - name: Restore the Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gocache }}
+          # Test results live in the build cache, so a key per run keeps new
+          # results savable while restore keys fall back to this job's previous
+          # run on this OS.
+          key: go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-
+            go-build-${{ runner.os }}-${{ github.job }}-
       - name: Install mosh for the interop test
         run: sudo apt-get update && sudo apt-get install -y mosh
       - name: Test release build
@@ -116,10 +145,39 @@ jobs:
           repository: vivaui/viva
           ref: ${{ env.VIVA_REF }}
           path: viva
+      # setup-go's cache key is the go.sum hash alone, so the first job to save
+      # claims it and later runs can only restore that frozen snapshot. The test
+      # jobs keep their own build cache below instead, restored to the previous
+      # run of the same job on this OS and saved under a key unique to this run.
       - uses: actions/setup-go@v7
         with:
           go-version-file: motty/go.mod
-          cache-dependency-path: motty/go.sum
+          cache: false
+      - name: Locate the Go caches
+        id: go-cache
+        shell: bash
+        run: |
+          gomodcache=$(go env GOMODCACHE)
+          gocache=$(go env GOCACHE)
+          echo "gomodcache=${gomodcache//\\//}" >> "$GITHUB_OUTPUT"
+          echo "gocache=${gocache//\\//}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Go module cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gomodcache }}
+          # Modules for a given go.sum never change, so this key never does.
+          key: go-mod-${{ runner.os }}-${{ hashFiles('motty/go.sum') }}
+      - name: Restore the Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gocache }}
+          # Test results live in the build cache, so a key per run keeps new
+          # results savable while restore keys fall back to this job's previous
+          # run on this OS.
+          key: go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-
+            go-build-${{ runner.os }}-${{ github.job }}-
       - name: Test Windows desktop icon resources and owned shortcuts
         working-directory: motty
         run: go test ./cmd/motty -run '^TestDesktop' -timeout 2m
