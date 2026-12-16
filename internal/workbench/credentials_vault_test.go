@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"motty/internal/vault"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/headless"
 )
 
 // loseVaultKey puts state in the condition of a data directory copied from
@@ -80,6 +83,12 @@ func TestPasswordIdentityRecoversWhenVaultKeyIsLost(t *testing.T) {
 	canvas, _ := paintedTexts(state)
 	if _, ok := hitByID(canvas, hitDialogVaultForget); !ok {
 		t.Fatal("the lost-key error did not offer the vault reset button")
+	}
+	// The lost-key explanation is a full sentence; it must wrap inside the
+	// dialog and grow the dialog to its lines rather than be clipped at the edge.
+	snapshot := app.Snapshot{Width: 1400, Height: 900, Texts: canvas.Texts(), Hits: canvas.Hits()}
+	if problems := headless.CheckLayout(snapshot); len(problems) != 0 {
+		t.Fatalf("identity dialog with a long vault error has layout problems: %+v", problems)
 	}
 
 	// Cancelling the vault reset comes back to the identity dialog with what was typed.

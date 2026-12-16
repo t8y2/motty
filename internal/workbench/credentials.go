@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -393,6 +394,33 @@ func (state *State) deleteCredential(id string) {
 	state.save()
 }
 
+// The identity dialog's width, the room its body keeps on each side of its
+// fields, and the error line under them. A vault error can be a sentence long,
+// so the dialog grows to the lines its words wrap to instead of cutting them at
+// its edge.
+const (
+	credentialDialogWidth = float32(520)
+	credentialBodyPad     = float32(4)
+	credentialProblemLine = float32(18)
+	credentialProblemGap  = float32(12)
+)
+
+// credentialProblemHeight is the room the error under the identity fields
+// takes: its gap above and as many lines as its words need at the body's
+// width, measured the way the paragraph is drawn.
+func (state *State) credentialProblemHeight(canvas *gfx.Canvas, problem string) float32 {
+	if problem == "" {
+		return 0
+	}
+	metrics := state.Theme().Metrics
+	width := credentialDialogWidth - 2*(metrics.PadSurface+metrics.GapItem) - 2*credentialBodyPad
+	// The scratch holds the lines of an error of ordinary length; a longer one
+	// allocates, which is rare enough not to keep room for.
+	var scratch [8]string
+	lines := canvas.WrapLines(scratch[:0], problem, metrics.FontSizeS, gfx.WeightMedium, max(width, 1), math.MaxInt32)
+	return credentialProblemGap + float32(len(lines))*credentialProblemLine
+}
+
 // declareCredentialDialog declares the shared-password dialog in the window
 // page. The page names its two fields and their buttons, so typing, focus and
 // the initial focus are the page's; the dialog keeps no body page of its own.
@@ -405,8 +433,8 @@ func (state *State) declareCredentialDialog() {
 	if form.editing != "" {
 		title = m.DialogEditTitle
 	}
-	const width float32 = 520
-	bodyHeight := withError(float32(68*4+8), form.dialogError)
+	const width float32 = credentialDialogWidth
+	bodyHeight := float32(68*4+8) + state.credentialProblemHeight(ui.Canvas(), form.dialogError)
 	if form.keyLost {
 		bodyHeight += 38
 	}
@@ -431,8 +459,8 @@ func (state *State) declareCredentialDialog() {
 			}
 			if form.dialogError != "" {
 				ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
-					ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
-						Color(state.pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
+					ui.Paragraph(form.dialogError, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+						Color(state.pal.danger).LineHeight(credentialProblemLine).MarginSides(credentialProblemGap, 0, 0, 0)
 				})
 			}
 			if form.keyLost {
