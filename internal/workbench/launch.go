@@ -241,6 +241,7 @@ func (state *State) afterEvent(result *gfx.EventResult) {
 	}
 	state.syncShortcutCapture()
 	state.syncDesktopFullscreen()
+	state.syncWindowTitle()
 }
 
 // runLaunches starts the requests that came in, one at a time, while no dialog

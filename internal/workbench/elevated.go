@@ -61,16 +61,6 @@ func ParseElevatedTerminal(args []string) (shell string, ok bool) {
 	return shell, ok && shell != ""
 }
 
-// WindowTitle is the name the system gives this window in its taskbar and window
-// list. An elevated window says so, because the window itself has no title bar
-// to carry it.
-func (state *State) WindowTitle(product string) string {
-	if state.elevated {
-		return fmt.Sprintf("%s (%s)", product, state.messages.Administrator)
-	}
-	return product
-}
-
 // openProfile loads the profile for a window. An elevated window reads the
 // user's store without opening it for writing: no store comes back, so nothing
 // it does can reach the file.
