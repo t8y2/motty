@@ -13,7 +13,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 4, remoteNetworks: 5, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 4, remoteNetworks: 6, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {
@@ -66,6 +66,12 @@ func (state *State) clickRemoteTableSort(id gfx.ID) bool {
 				key = remotetools.SortMemory
 			}
 			view.sort = key
+		}
+		if view.tab.hasContainerGroups() {
+			// Resources are ordered as groups while their rows are built, so the
+			// containers stay under the resource they were read from.
+			state.rebuildRemoteRows()
+			return true
 		}
 		state.sortRemoteRows()
 		return true

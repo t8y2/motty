@@ -359,12 +359,13 @@ type Session struct {
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
 	// block is rebuilt only when one of its inputs changes.
-	tabDetail        string
-	tabDetailAddress string
-	tabDetailTags    string
-	tabDetailNotes   string
-	tabDetailLabel   string
-	tabDetailValid   bool
+	tabDetail         string
+	tabDetailAddress  string
+	tabDetailProtocol string
+	tabDetailTags     string
+	tabDetailNotes    string
+	tabDetailLabel    string
+	tabDetailValid    bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string
@@ -624,6 +625,7 @@ type Session struct {
 
 	established        bool
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration

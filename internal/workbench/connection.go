@@ -1253,6 +1253,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
+	session.endedAt = time.Time{}
 	session.showLog, session.serverVersion, session.method = false, "", ""
 	session.err, session.shellFailed, session.keptAfterShell = nil, false, false
 	session.agentErr = nil
@@ -1836,11 +1837,20 @@ func (state *State) tell(session *Session, stage announcement, status sshconn.St
 		}
 	case toldEnded:
 		if status.Phase == sshconn.PhaseClosed && status.Err == nil {
-			t.say(sgrMuted, m.ConnClosed)
+			state.sayEndSummary(session, sgrMuted, m.ConnClosed)
 			return
 		}
 		state.tellFailure(session, status)
 	}
+}
+
+// markEnded records the wall-clock moment this attempt ended. The first ending
+// wins so the shell and connection notices racing for the summary share it.
+func (state *State) markEnded(session *Session) time.Time {
+	if session.endedAt.IsZero() {
+		session.endedAt = state.wallNow()
+	}
+	return session.endedAt
 }
 
 func formatEndpoint(endpoint sshconn.Endpoint) string {
@@ -1852,7 +1862,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	t, m := session.term, state.messages
 	switch {
 	case errors.Is(status.Err, sshconn.ErrHostKeyChanged) || errors.Is(status.Err, sshconn.ErrHostKeyRejected) && (status.HostKey.Type == rdpCertificateType || status.HostKey.Type == spiceCertificateType) && len(status.HostKey.Known) > 0:
-		t.say(sgrFail, m.ConnChangedTitle)
+		state.sayEndSummary(session, sgrFail, m.ConnChangedTitle)
 		t.say("", "")
 		if status.HostKey.Type == vncServerKeyType {
 			t.say("", state.vncKeyDescription(status.HostKey))
@@ -1873,22 +1883,22 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 			t.say(sgrMuted, fmt.Sprintf(m.ConnChangedHintFmt, status.HostKey.File))
 		}
 	case errors.Is(status.Err, sshconn.ErrHostKeyRejected):
-		t.say(sgrFail, m.ConnRejected)
+		state.sayEndSummary(session, sgrFail, m.ConnRejected)
 	case errors.Is(status.Err, sshconn.ErrCanceled):
-		t.say(sgrFail, m.ConnCanceled)
+		state.sayEndSummary(session, sgrFail, m.ConnCanceled)
 	case errors.Is(status.Err, sshconn.ErrTooManyAuthAttempts):
-		t.say(sgrFail, m.ConnTooManyAuthAttempts)
+		state.sayEndSummary(session, sgrFail, m.ConnTooManyAuthAttempts)
 	case errors.Is(status.Err, sshconn.ErrAuthFailed):
 		if status.AgentErr != nil {
 			// The login offered the server nothing it could accept because
 			// the agent never supplied a key: saying the server refused the
 			// credentials would blame it for a key it never saw.
-			t.say(sgrFail, m.ConnAgentNoKey)
+			state.sayEndSummary(session, sgrFail, m.ConnAgentNoKey)
 			break
 		}
-		t.say(sgrFail, m.ConnAuthFailed)
+		state.sayEndSummary(session, sgrFail, m.ConnAuthFailed)
 	default:
-		t.say(sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
 	}
 	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)

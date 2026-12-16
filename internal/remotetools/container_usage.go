@@ -40,6 +40,46 @@ func ContainerUsages(ctx context.Context, runner Runner) ([]ContainerUsage, erro
 	return ParseContainerUsages(output)
 }
 
+// ContainerUsageOf reads one usage sample of one container. A tab that lists
+// images, volumes or networks reads no sample of its own, so the details of a
+// container it shows asks for that container. The sample is reported as
+// present or absent: docker samples running containers only, and a stopped one
+// has nothing to report rather than a failure.
+func ContainerUsageOf(ctx context.Context, runner Runner, id string) (ContainerUsage, bool, error) {
+	id = strings.TrimSpace(id)
+	if !containerIDPattern.MatchString(id) {
+		return ContainerUsage{}, false, &Failure{Message: id, Err: ErrMalformed}
+	}
+	output, err := runner.RunCommand(ctx, containerUsageCommandOf(id), maxOutput)
+	if err != nil {
+		text := strings.TrimSpace(string(output))
+		if missingContainerCLI(output) {
+			return ContainerUsage{}, false, ErrNoContainerRuntime
+		}
+		if text == "" {
+			return ContainerUsage{}, false, err
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return ContainerUsage{}, false, &Failure{Message: line, Err: err}
+	}
+	usages, err := ParseContainerUsages(output)
+	if err != nil {
+		return ContainerUsage{}, false, err
+	}
+	for _, usage := range usages {
+		if usage.ID == id || strings.HasPrefix(usage.ID, id) || strings.HasPrefix(id, usage.ID) {
+			return usage, true, nil
+		}
+	}
+	return ContainerUsage{}, false, nil
+}
+
+// containerUsageCommandOf samples one container: the same figures as the
+// listing's command, narrowed to the one the details show.
+func containerUsageCommandOf(id string) string {
+	return "docker stats --no-stream --format '{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.BlockIO}}|{{.PIDs}}' " + id + " 2>&1"
+}
+
 // ParseContainerUsages reads the usage command's output.
 func ParseContainerUsages(output []byte) ([]ContainerUsage, error) {
 	var list []ContainerUsage
