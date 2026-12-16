@@ -1,0 +1,227 @@
+package workbench
+
+import (
+	"fmt"
+	"io"
+	"path"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"motty/internal/sftpclient"
+)
+
+// pickedFile is a file the page picked through its own dialog. It has no path:
+// a browser grants the chosen contents, and the transfer engine reads them
+// through this adapter as if they were a local file.
+type pickedFile struct {
+	file app.FileRef
+}
+
+// pickedFileChunk is one read request. Large enough to keep the number of
+// Promise round trips small, small enough not to hold a big file twice.
+const pickedFileChunk = 1 << 20
+
+func (picked *pickedFile) open() (io.ReadCloser, error) {
+	return &pickedFileReader{file: picked.file}, nil
+}
+
+type pickedFileReader struct {
+	file   app.FileRef
+	offset int64
+	buffer []byte
+}
+
+func (reader *pickedFileReader) Read(p []byte) (int, error) {
+	for len(reader.buffer) == 0 {
+		if reader.offset >= reader.file.Size() {
+			return 0, io.EOF
+		}
+		length := int64(pickedFileChunk)
+		if remaining := reader.file.Size() - reader.offset; remaining < length {
+			length = remaining
+		}
+		done := make(chan struct{})
+		var data []byte
+		var readErr error
+		if err := reader.file.Read(reader.offset, int(length), func(chunk []byte, err error) {
+			data, readErr = chunk, err
+			close(done)
+		}); err != nil {
+			return 0, err
+		}
+		// A browser answers through a Promise on the page's event loop; the
+		// transfer runs on the worker's goroutine, so waiting here leaves the
+		// loop free to settle it.
+		<-done
+		if readErr != nil {
+			return 0, readErr
+		}
+		if len(data) == 0 {
+			return 0, io.EOF
+		}
+		reader.buffer = data
+	}
+	n := copy(p, reader.buffer)
+	reader.buffer = reader.buffer[n:]
+	reader.offset += int64(n)
+	return n, nil
+}
+
+func (reader *pickedFileReader) Close() error { return nil }
+
+// pickedSinkWriter is a save destination the page chose. The transfer writes
+// through it; writes are sequential, and each waits for the browser's Promise
+// so a failure reaches the transfer instead of being dropped.
+type pickedSinkWriter struct {
+	sink *app.FileSink
+}
+
+func (writer *pickedSinkWriter) Write(p []byte) (int, error) {
+	done := make(chan struct{})
+	var writeErr error
+	if err := writer.sink.Write(p, func(err error) {
+		writeErr = err
+		close(done)
+	}); err != nil {
+		return 0, err
+	}
+	<-done
+	if writeErr != nil {
+		return 0, writeErr
+	}
+	return len(p), nil
+}
+
+// pickSFTPUpload asks the page's file dialog for files to upload.
+func (state *State) pickSFTPUpload(view *sftpView) {
+	messages := state.messages
+	err := state.options.PickFiles(app.OpenFileOptions{Title: messages.SFTPUploadTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
+		state.aiPost(func(state *State) {
+			state.queuePickedPageUploads(view, files, err)
+		})
+	})
+	if state.handleSFTPPickerError(view, err, messages.SFTPUploadCanceled) {
+		return
+	}
+}
+
+func (state *State) queuePickedPageUploads(view *sftpView, files []app.FileRef, err error) {
+	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
+		return
+	}
+	if len(files) == 0 {
+		view.status = state.messages.SFTPUploadCanceled
+		return
+	}
+	var firstError string
+	var batch []uint64
+	for _, file := range files {
+		if file.IsDir() {
+			if firstError == "" {
+				firstError = state.messages.SFTPUploadDirectoryInBrowser
+			}
+			continue
+		}
+		if id := state.queuePickedSFTPUpload(view, file); id == 0 && firstError == "" {
+			firstError = view.errorText
+		} else if id != 0 {
+			batch = append(batch, id)
+		}
+	}
+	view.recordUploadBatch(batch)
+	view.errorText = firstError
+}
+
+// queuePickedSFTPUpload queues one picked file into the folder the view shows.
+func (state *State) queuePickedSFTPUpload(view *sftpView, file app.FileRef) uint64 {
+	name, err := view.remoteFilename(file.Name())
+	if err != nil {
+		view.errorText = state.sftpNameEncodingError(view, file.Name())
+		return 0
+	}
+	remotePath := path.Join(view.path, name)
+	picked := &pickedFile{file: file}
+	id, queued := view.worker.QueueUploadContent(name, remotePath, file.Size(), time.Now(), picked.open, sftpclient.ExistingFail)
+	if !queued {
+		view.errorText = state.messages.SFTPUnavailable
+		return 0
+	}
+	view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, file.Name())
+	view.errorText = ""
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+	state.refreshSFTPTransfers(view)
+	return id
+}
+
+// downloadSFTPToPage saves the selection through the page's save dialog. A
+// browser has no folder destination, so a folder in the selection is refused
+// before anything is asked.
+func (state *State) downloadSFTPToPage(view *sftpView, selected []sftpRow) {
+	for index := range selected {
+		if selected[index].entry.IsDir() {
+			view.errorText = state.messages.SFTPDownloadDirectoryInBrowser
+			return
+		}
+	}
+	messages := state.messages
+	for index := range selected {
+		entry := selected[index].entry
+		name := selected[index].filenameLabel()
+		extension := ""
+		if dot := path.Ext(name); len(dot) > 1 {
+			extension = dot[1:]
+		}
+		err := state.options.SaveTo(app.SaveFileOptions{
+			Title: messages.SFTPSaveTitle, SuggestedName: name, DefaultExtension: extension,
+		}, func(sink *app.FileSink, err error) {
+			if sink == nil || err != nil {
+				state.aiPost(func(state *State) {
+					state.handleSFTPPickerError(view, err, messages.SFTPSaveCanceled)
+				})
+				return
+			}
+			state.aiPost(func(state *State) {
+				state.queuePickedSFTPDownload(view, entry, sink)
+			})
+		})
+		if state.handleSFTPPickerError(view, err, messages.SFTPSaveCanceled) {
+			return
+		}
+	}
+}
+
+// queuePickedSFTPDownload streams one remote file into the sink the user chose.
+func (state *State) queuePickedSFTPDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
+	writer := &pickedSinkWriter{sink: sink}
+	_, queued := view.worker.QueueDownloadTo(path.Join(view.path, entry.Name), writer, func(err error) {
+		state.aiPost(func(state *State) {
+			state.finishPickedSFTPDownload(view, sink, err)
+		})
+	})
+	if !queued {
+		_ = sink.Abort(func(error) {})
+		view.errorText = state.messages.SFTPUnavailable
+		return
+	}
+	view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, view.displayFilename(entry.Name))
+	view.errorText = ""
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+	state.refreshSFTPTransfers(view)
+}
+
+// finishPickedSFTPDownload commits the saved file, or discards it when the
+// transfer did not complete: a stopped or broken download leaves no file.
+func (state *State) finishPickedSFTPDownload(view *sftpView, sink *app.FileSink, transferErr error) {
+	settle := func(err error) {
+		if err != nil {
+			view.errorText = fmt.Sprintf(state.messages.SFTPErrorFmt, err)
+		}
+	}
+	if transferErr != nil {
+		settle(sink.Abort(settle))
+		return
+	}
+	settle(sink.Close(settle))
+}

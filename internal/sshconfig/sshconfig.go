@@ -123,7 +123,25 @@ func ParseFile(path string) (Result, error) {
 	}
 	p := newParser(make(map[string]*doc), new([]string))
 	p.includeDir = filepath.Dir(absolute)
-	return p.run(absolute)
+	parsed, err := p.run(absolute)
+	return parsed, err
+}
+
+// ParseContent parses configuration the caller already holds, as a page does
+// when the browser hands over a picked file's bytes instead of a path. There
+// is no file to follow an Include into, so each one that would read a file is
+// reported as a warning; everything written in the contents is imported as
+// usual.
+func ParseContent(name string, data []byte) (Result, error) {
+	// A path none of the caller's files occupy: relative includes resolve
+	// beside it and find nothing, which is the warning they deserve.
+	canonical := canonicalPath(filepath.Join("@picked", filepath.Base(name)))
+	p := newParser(make(map[string]*doc), new([]string))
+	p.docs[canonical] = newDoc(canonical, data, true, 0o600)
+	if err := p.readFile(canonical, 0, nil); err != nil {
+		return Result{}, fmt.Errorf("read SSH config: %w", err)
+	}
+	return p.result(), nil
 }
 
 func newParser(docs map[string]*doc, order *[]string) *parser {
@@ -149,12 +167,17 @@ func (p *parser) run(path string) (Result, error) {
 	if err := p.readFile(path, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
 	}
+	return p.result(), nil
+}
+
+// result evaluates every alias met so far.
+func (p *parser) result() Result {
 	result := Result{Hosts: make([]Host, 0, len(p.aliases))}
 	for _, alias := range p.aliases {
 		result.Hosts = append(result.Hosts, p.evaluate(alias))
 	}
 	result.Warnings = p.warnings
-	return result, nil
+	return result
 }
 
 // document is the file at a canonical path: the one already held (which may

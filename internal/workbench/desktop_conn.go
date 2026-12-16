@@ -67,6 +67,10 @@ type desktopRequest struct {
 	// jump route that goes through the jump host's shell. Empty means a
 	// forwarded channel.
 	TunnelRelay string
+	// Direct opens the server's byte stream when there is no tunnel. Nil dials
+	// with this computer's network stack. A page whose network lives behind a
+	// relay supplies its own dialer here, as it does for SSH.
+	Direct func(context.Context, string, string) (net.Conn, error)
 	// ViaSSH says the username is the SSH gateway's, not the desktop's, for a
 	// server reached on that gateway's loopback. A jump route leaves it false:
 	// the account is the desktop's there.
@@ -119,7 +123,12 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		var socket net.Conn
 		var err error
 		viaProxy := request.Proxy.Uses(address)
-		if viaProxy {
+		if request.Direct != nil {
+			// The host's network reaches through wherever Direct says; a
+			// transport proxy configured for this computer has nothing to add
+			// to that path.
+			socket, err = request.Direct(ctx, network, address)
+		} else if viaProxy {
 			socket, err = request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
 		} else {
 			dialer := net.Dialer{Timeout: request.Timeout, KeepAlive: -1}
@@ -139,8 +148,8 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	}
 	if host.Protocol == protocolRDP {
 		options.Username, options.Domain = rdpAccount(host.User)
-		options.Audio = !host.NoAudio // silent only when the host asked for it
-		options.Microphone = host.Microphone
+		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
+		options.Microphone = host.Microphone && desktopMicrophoneAvailable()
 		if folder, ok := sharedFolderOf(host); ok {
 			options.SharedFolders = append(options.SharedFolders, folder)
 		}
@@ -798,6 +807,7 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		target = desktopTarget{width: size.width, height: size.height, scale: 1}
 	}
 	conn.request.KeepAlive = state.connectionKeepAlive
+	conn.request.Direct = state.options.DialDirect
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
 	conn.request.LockKeys = state.lockKeys()
 	var config sshconn.Config

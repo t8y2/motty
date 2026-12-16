@@ -1,0 +1,137 @@
+# Motty Web (spike)
+
+The Motty workbench compiled to WebAssembly. The page runs the SSH client and
+the workbench itself; the relay serves the page, moves each SSH, VNC and RDP
+byte stream over a WebSocket, and keeps the deployment's state on disk. The
+servers the page reaches see connections from the relay.
+
+## Run
+
+```sh
+./tools/build-web.sh                 # build/web/motty-full.wasm and its page
+go build -o /tmp/motty-relay ./cmd/motty-relay
+(cd tools/e2esshd && go build -o /tmp/e2esshd .)   # any SSH server works
+
+/tmp/e2esshd 2222
+/tmp/motty-relay -listen 127.0.0.1:8090 -static build/web -token spike
+```
+
+Open `http://127.0.0.1:8090/full.html?token=spike`, search for
+`user@host:port`, and connect. For a deployment that is not a single loopback
+user, set `MOTTY_RELAY_PASSWORD`: the relay then serves a login page (with the
+Motty mark) and keeps a signed-in browser on an HttpOnly session cookie for
+seven days. Three wrong passwords make the login ask for a code as well; after
+five it pauses new attempts. Behind TLS, set `MOTTY_RELAY_SECURE_COOKIES=1` so
+the cookie is Secure. `/logout` ends the session and `/healthz` is public for
+orchestrators. The relay:
+
+- serves the page and the `.wasm` with `application/wasm`; the build also
+  writes `motty-full.wasm.gz`, which the relay sends to browsers that accept
+  gzip (about 19 MB instead of 81 MB) and revalidates with an ETag, so a reload
+  does not fetch the module again;
+- accepts `GET /relay?target=host:port&token=...` as a WebSocket and copies the
+  frames to one TCP connection;
+- accepts `GET /forward?token=...` as a WebSocket that binds one listener on
+  the relay for a page's forward. The page asks for the address, and every
+  accepted connection is carried to the page in multiplexed frames; the relay
+  never dials the forward's destination, the page's SSH connection does;
+- serves `GET /shell?token=...&cols=..&rows=..` as a PTY running this machine's
+  login shell, so the page's local terminal works. `-shell` defaults to true;
+  a listener that is not loopback refuses to start without a token, and
+  `-shell=false` removes the endpoint;
+- keeps all of the page's state under `-data` (`build/web-data` by default):
+  `config.db` holds the configuration records, `known_hosts` the trusted keys,
+  `vault.json` and `vault.key` the saved passwords, `history.db` the command
+  history, `session-logs.db` the connection journal. `GET`/`PUT /state`,
+  `/known-hosts`, `/vault`, `/vault-key`, `/history` and `/sessionlog/*` carry
+  them to the page, with the same token. Point `-data` at a directory containing
+  a desktop `config.db` (as `config.db`) to start the page from that
+  configuration. The vault and its key share the volume: the encryption
+  protects copies and backups of it, not a host that is itself compromised;
+- keeps device-local values (window and workspace layout) in the browser's own
+  storage, not on the relay;
+- refuses a wrong token (403) and, given `-allow host:port,...`, any target not
+  on the list. The token can also come from `MOTTY_RELAY_TOKEN`, which is how a
+  container passes it.
+
+## Docker
+
+```sh
+./tools/build-docker.sh          # amd64; GOARCH=arm64 for an arm64 host
+docker run --rm -e MOTTY_RELAY_PASSWORD=change-me \
+  -p 8090:8090 -v motty-web-data:/data motty-web:dev
+```
+
+Open `http://127.0.0.1:8090/`, sign in, and use the page. Everything the
+container saves lives in the `/data` volume (`config.db`, `known_hosts`,
+`rdp_certificates`, `vault.json`, `vault.key`, `history.db`,
+`session-logs.db`), so a named volume survives image upgrades; a host
+directory works too (`-v $PWD/motty-web-data:/data`, owned by uid 1000). The image runs as uid 1000 and refuses to start on its non-loopback
+listener without a login. Put TLS in front of it (a reverse proxy) before
+exposing it, and pass `-e MOTTY_RELAY_SECURE_COOKIES=1` there: the session, the
+saved passwords and the shell are only as private as the transport.
+`-shell=false` removes the container's local shell.
+
+## What works
+
+- Browser login: a password on the server, an HttpOnly session cookie, a code
+  after three wrong attempts, and `/logout`. Without `MOTTY_RELAY_PASSWORD` a
+  loopback deployment keeps the `?token=` development mode.
+- The whole workbench UI: host list, settings, tabs, terminal, dialogs.
+- Hosts and settings persist on the relay: a reload, or another browser on the
+  same relay, gets them back. Host keys the user trusts, passwords the user
+  saves, command history (once 记住命令 is on) and the session journal persist
+  the same way; device-local layout stays in the browser.
+- SSH: host-key confirmation, password and keyboard-interactive prompts, PTY
+  sessions, terminal input and output.
+- Quick connect (`user@host:port`) and the terminal tab.
+- Port forwards. A page cannot bind a port, so a local forward's listener runs
+  on the relay and each connection is carried over the page's SSH connection;
+  publish the port from the container (`-p 8080:8080`) to reach it from
+  outside. SOCKS5 and HTTP CONNECT forwards use the same listener. A remote
+  forward listens on the SSH server as it does on the desktop, and its
+  destination is dialed by the relay, which is the page's client network.
+- Remote desktops: VNC and RDP run in the page, with their byte streams
+  carried by the relay. RDP sound plays and the microphone captures through
+  Web Audio; the browser only offers the microphone in a secure context
+  (HTTPS or localhost), and the server must allow audio recording redirection.
+  The server identities the user trusts (RDP certificates, VNC server keys)
+  are kept on the relay beside `known_hosts`.
+- The terminal rings its bell with a short Web Audio tone, because a browser
+  exposes no system-sound API.
+- Updates come with the deployment: the settings offer no update check or
+  download, because the desktop application's release feed is not what a
+  container installs from. Rebuild the image (and its data volume stays).
+- The assistant: providers, models, conversations and the chat itself. The
+  page runs the real store package and only its SQLite engine lives on the
+  relay, through the `/ai/sql` bridge. Provider requests also go through the
+  relay (`POST /ai/http`), which streams the answer back — a browser cannot
+  open a provider socket, and a page request would need the provider to allow
+  CORS. The relay's own network settings (including its proxy environment)
+  decide how the provider is reached; the provider's per-provider proxy field
+  applies to the desktop build. Saved API keys stay in the relay's vault.
+- Remote files: the SFTP pane browses, renames, deletes and edits the
+  server's files as it does on the desktop. Upload and download use the
+  browser's own file and save dialogs, through the transfer engine (staged
+  partials, conflicts, progress, pause and cancel). A page has no local file
+  list, so the local pane is absent; a folder cannot be uploaded from or saved
+  to a browser dialog, and the pane says so.
+- Local shells.
+
+## What is missing
+
+- **Folder transfers in the browser**: a page's dialogs pick files, not folder
+  trees, so uploading or saving a whole folder needs a different design (a
+  browser directory handle or a server-side archive).
+- **Other file pickers**: the SFTP panes use the browser's dialogs, but host,
+  key, note and backup import/export and AI attachments still call the
+  desktop's synchronous picker, which a browser cannot answer.
+- **Remote-forward destinations on your own machine**: the browser has no
+  local network, so that side of a remote forward is the relay's.
+- **Server-side core**: today the page runs `internal/sshconn` itself and the
+  relay moves bytes. Making the relay own the SSH core (secrets, audit, files,
+  forwarding, AI) is the architecture decision recorded in
+  `.private/decisions/0042-web-runs-the-ssh-core-on-the-server.md`; until it is
+  accepted and implemented, this browser-side core is the product.
+- **Size**: the current build is about 81 MB uncompressed (19 MB gzipped); trim
+  unused packages before shipping.

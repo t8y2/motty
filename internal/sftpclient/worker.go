@@ -356,6 +356,17 @@ type request struct {
 	copyRoot    string
 	// direct is the server-run job of an OperationDirectCopy request.
 	direct DirectJob
+	// contentOpen, contentInfo and contentIdentity carry an upload whose bytes
+	// come from the page rather than a local path: a browser grants a picked
+	// file's contents, not a path the worker could reopen.
+	contentOpen     func() (io.ReadCloser, error)
+	contentInfo     os.FileInfo
+	contentIdentity string
+	// sink is a download's destination when the page owns it, as a browser's
+	// save dialog does. sinkDone runs once when the transfer ends, so the page
+	// can commit or abandon what it wrote.
+	sink     io.Writer
+	sinkDone func(error)
 	// removalEpoch is the worker's removal epoch when a removal was asked
 	// for; CancelRemovals moves the epoch on and so stops it.
 	removalEpoch uint64
@@ -624,6 +635,52 @@ func (worker *Worker) QueueIsolatedUpload(localPath, remotePath string, policy E
 	})
 }
 
+// contentInfo is the os.FileInfo of a file the page holds. A browser tells the
+// page a picked file's name, size and modification time; it grants the
+// contents, never a path or the permission bits a desktop file has.
+type contentInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (info contentInfo) Name() string       { return info.name }
+func (info contentInfo) Size() int64        { return info.size }
+func (info contentInfo) Mode() os.FileMode  { return 0o644 }
+func (info contentInfo) ModTime() time.Time { return info.modTime }
+func (info contentInfo) IsDir() bool        { return false }
+func (info contentInfo) Sys() any           { return nil }
+
+// QueueUploadContent queues one file whose bytes come from open, not from a
+// local path. openSource runs once the destination rules are settled, so a
+// conflict costs no read. The transfer otherwise runs as an ordinary upload:
+// conflict policy, staged partial, progress, pause and cancel all apply. A
+// caller that cannot reproduce the bytes after the pick (a browser cannot
+// reopen a chosen file) still retries from the same request while it lives.
+func (worker *Worker) QueueUploadContent(name, remotePath string, size int64, modTime time.Time, open func() (io.ReadCloser, error), policy ExistingPolicy) (uint64, bool) {
+	if name == "" || remotePath == "" || size < 0 || open == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationUpload, remote: remotePath, policy: policy,
+		contentOpen: open, contentInfo: contentInfo{name: name, size: size, modTime: modTime},
+		contentIdentity: name,
+	})
+}
+
+// QueueDownloadTo queues one remote file whose bytes go to sink, a destination
+// the page owns (a browser's save dialog), instead of a local path. Only a
+// single file is supported: a folder has no counterpart in a browser save
+// dialog. sinkDone runs once when the transfer ends, with its error.
+func (worker *Worker) QueueDownloadTo(remotePath string, sink io.Writer, sinkDone func(error)) (uint64, bool) {
+	if remotePath == "" || sink == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, sink: sink, sinkDone: sinkDone,
+	})
+}
+
 // QueueUploadResume continues an upload over the partial file an interrupted
 // attempt left. trusted is the length of the prefix that attempt wrote and had
 // acknowledged on the server; those bytes are already on the server and are not
@@ -646,6 +703,21 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 
 // ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
 func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	worker.mu.Lock()
+	if index := worker.transferIndexLocked(snapshot.ID); index >= 0 {
+		if record := &worker.transfers[index]; record.request.contentOpen != nil {
+			// The page's file has no path to ask for again; its request still
+			// holds the opener that reads it.
+			next := record.request
+			next.policy = ExistingResume
+			next.trusted = 0
+			next.trustedTotal = 0
+			next.trustedModTime = time.Time{}
+			worker.mu.Unlock()
+			return worker.enqueueTransfer(next)
+		}
+	}
+	worker.mu.Unlock()
 	if snapshot.keepBothBase != "" {
 		return worker.QueueUpload(snapshot.Source, snapshot.keepBothBase, false, ExistingKeepBoth)
 	}
@@ -884,8 +956,14 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
+		if next.contentOpen != nil {
+			source = next.contentInfo.Name()
+		}
 	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
+	}
+	if next.sink != nil {
+		destination = path.Base(next.remote)
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
 		request: next,
@@ -2326,6 +2404,27 @@ func SortEntries(entries []Entry) {
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
+	if next.contentOpen != nil {
+		if next.remote == "" {
+			return 0, 0, 0, fmt.Errorf("sftp: upload requires a remote path")
+		}
+		if _, isSCP := client.(*scpRemote); isSCP {
+			return 0, 0, 0, fmt.Errorf("sftp: a picked file cannot be uploaded over SCP")
+		}
+		advanced, ok := client.(transferRemote)
+		if !ok {
+			return 0, 0, 0, fmt.Errorf("sftp: safe upload is not supported by the remote")
+		}
+		info := next.contentInfo
+		worker.setTotals(next.id, 1, info.Size())
+		worker.setSourceModTime(next.id, info.ModTime())
+		sink := newFileSink(worker, next.id, 0, 0)
+		bytes, resumed, err = worker.uploadStreamWithOptions(advanced, next.contentOpen, info, next.contentIdentity, next.remote, next.policy, generation, next.id, 0, sink, uploadStreamOptions{skipped: skipped})
+		if err == nil {
+			files = 1
+		}
+		return files, bytes, resumed, err
+	}
 	if next.local == "" || next.remote == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: upload requires local and remote paths")
 	}
@@ -4432,6 +4531,37 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 }
 
 func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
+	if next.sink != nil {
+		defer func() {
+			if next.sinkDone != nil {
+				next.sinkDone(err)
+			}
+		}()
+		if next.remote == "" {
+			return 0, 0, 0, fmt.Errorf("sftp: download requires a remote path")
+		}
+		if next.recursive {
+			return 0, 0, 0, fmt.Errorf("sftp: a folder has no save destination in the page")
+		}
+		info, statErr := statRemote(client, next.remote)
+		if statErr != nil {
+			return 0, 0, 0, statErr
+		}
+		if info.IsDir() {
+			return 0, 0, 0, fmt.Errorf("sftp: %s is a folder", next.remote)
+		}
+		worker.setTotals(next.id, 1, info.Size())
+		source, openErr := client.Open(next.remote)
+		if openErr != nil {
+			return 0, 0, 0, openErr
+		}
+		defer source.Close()
+		written, copyErr := worker.copy(next.sink, source, generation, next.id, 0, 0, 0)
+		if copyErr != nil {
+			return 0, written, 0, copyErr
+		}
+		return 1, written, 0, nil
+	}
 	if next.remote == "" || next.local == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: download requires remote and local paths")
 	}
@@ -5939,6 +6069,27 @@ func (worker *Worker) removeRemotePartial(client transferRemote, generation uint
 		return
 	}
 	_ = client.Remove(partial)
+}
+
+// statRemote describes a remote file, following a symbolic link to what it
+// points at: a page's save dialog writes the target, not the link.
+func statRemote(client Remote, remotePath string) (os.FileInfo, error) {
+	if statter, ok := client.(interface {
+		Stat(string) (os.FileInfo, error)
+	}); ok {
+		return statter.Stat(remotePath)
+	}
+	if lstat, ok := client.(transferRemote); ok {
+		info, exists, err := remoteLstat(lstat, remotePath)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, os.ErrNotExist
+		}
+		return info, nil
+	}
+	return nil, fmt.Errorf("sftp: the remote cannot describe %s", remotePath)
 }
 
 func remoteLstat(client transferRemote, remotePath string) (os.FileInfo, bool, error) {

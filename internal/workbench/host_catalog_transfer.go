@@ -295,27 +295,31 @@ func catalogContainsGroup(hosts []Host, name string) bool {
 }
 
 func (state *State) importHostCatalog() {
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:           state.messages.HostCatalogPickerTitle,
+	title := state.messages.HostCatalogPickerTitle
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title:           title,
 		ShowHiddenFiles: true,
 		Filters:         []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.HostCatalogPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, err := readCatalogBytes(paths[0])
-	if err != nil {
-		detail := state.messages.ActionFeedback.ImportHostCatalogFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = state.messages.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(title, backup.ErrTooLarge, state.messages.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ImportHostCatalogFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(state.messages.HostCatalogPickerTitle, err, detail)
-		return
-	}
+		state.importHostCatalogData(data)
+	})
+}
+
+// importHostCatalogData imports a catalog whose bytes are already at hand.
+func (state *State) importHostCatalogData(data []byte) {
 	if encrypted, err := isEncryptedHostCatalog(data); err != nil {
 		detail := state.messages.ActionFeedback.ImportHostCatalogFailed
 		if errors.Is(err, errHostCatalogTooNew) {
@@ -389,17 +393,6 @@ func (state *State) promptEncryptedHostCatalogImport(data []byte) {
 			return ""
 		},
 	}, formField{label: m.HostCatalogExportPassword, secure: true})
-}
-
-func readCatalogBytes(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > backup.MaxSize+1<<16 {
-		return nil, backup.ErrTooLarge
-	}
-	return os.ReadFile(path)
 }
 
 func isEncryptedHostCatalog(data []byte) (bool, error) {

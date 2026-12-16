@@ -196,19 +196,23 @@ func (state *State) noteOTPCommit(host Host) {
 // image is read once; neither it nor the text in it is kept or logged.
 func (state *State) scanOTPImage() {
 	m := state.messages.Tools
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.OTPScanTitle,
 		Filters: []app.FileFilter{{Name: m.OTPScanFilter, Pattern: "*.png;*.jpg;*.jpeg;*.gif"}},
+	}, otp.MaxImageBytes, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case err != nil:
+			state.dialogError = fmt.Sprintf(m.ErrOTPScanReadFmt, err)
+			return
+		case tooLarge:
+			state.dialogError = m.ErrOTPScanTooLarge
+			return
+		}
+		secrets, err := otp.FromImage(data)
+		state.takeScannedSecrets(secrets, err)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.dialogError = fmt.Sprintf(m.ErrOTPScanReadFmt, err)
-		return
-	}
-	secrets, err := otp.FromImageFile(paths[0])
-	state.takeScannedSecrets(secrets, err)
 }
 
 // pasteOTPImage reads the QR code from an image on the clipboard, as scanOTPImage

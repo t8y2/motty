@@ -82,6 +82,10 @@ type debugTracer interface {
 // type, to Connection.
 type realConn struct{ *sshconn.Conn }
 
+// NewConnection adapts an SSH connection for a host that dials it itself, such
+// as one whose TCP stream comes from a WebSocket instead of the local stack.
+func NewConnection(conn *sshconn.Conn) Connection { return realConn{conn} }
+
 func (conn realConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	shell, err := conn.Conn.OpenShell(config)
 	if err != nil {
@@ -362,6 +366,15 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
+	// DialDirect opens a direct byte stream to address as this client reaches
+	// the network: a remote desktop's server, or the destination of a remote
+	// forward. Nil dials with this computer's network stack. A page, which has
+	// no stack of its own, relays through the machine that serves it.
+	DialDirect func(context.Context, string, string) (net.Conn, error)
+	// ListenLocal opens a forward's local listener, the one a user's programs
+	// connect to. Nil binds with this computer's network stack. A page cannot
+	// listen for itself and supplies the listener of the machine serving it.
+	ListenLocal func(network, address string) (net.Listener, error)
 	// ADBDevices discovers local ADB devices, connecting the wireless selector
 	// it is given first. Nil uses the installed adb.
 	ADBDevices func(context.Context, string) ([]adb.Device, error)
@@ -388,6 +401,14 @@ type Options struct {
 	OpenDirectory func(app.OpenDirectoryOptions) (string, error)
 	// OpenDirectories chooses local folders for a single batch upload.
 	OpenDirectories func(app.OpenDirectoryOptions) ([]string, error)
+	// PickFiles chooses files through a picker that answers asynchronously, as
+	// a browser's does. done runs once with the chosen files or the refusal.
+	// Nil uses OpenFiles.
+	PickFiles func(app.OpenFileOptions, func([]app.FileRef, error)) error
+	// SaveTo chooses a download destination through a picker that answers
+	// asynchronously and hands back the sink to write. done runs once with the
+	// sink or the refusal. Nil uses SaveFile.
+	SaveTo func(app.SaveFileOptions, func(*app.FileSink, error)) error
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()
@@ -1406,7 +1427,7 @@ func (state *State) Wake() {
 	defer state.syncShortcutCapture()
 	state.offerClipboard()
 	state.runLaunches()
-	if state.updateAtStart && !state.updateStarted {
+	if state.updateAtStart && !state.updateStarted && !updatesManagedByServer() {
 		state.updateStarted = true
 		state.scheduleUpdateCheck(state.update.firstDelay)
 	}

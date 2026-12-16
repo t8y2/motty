@@ -29,7 +29,7 @@ func (store FileKeystore) Store(_, _ string, secret []byte) error {
 
 // Load reads the key, or reports ErrKeystoreNotFound when there is no file.
 func (store FileKeystore) Load(_, _ string) ([]byte, error) {
-	data, err := os.ReadFile(store.Path)
+	data, err := readFile(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrKeystoreNotFound
 	}
@@ -45,7 +45,7 @@ func (store FileKeystore) Load(_, _ string) ([]byte, error) {
 
 // Delete removes the file; there being none is not an error.
 func (store FileKeystore) Delete(_, _ string) error {
-	if err := os.Remove(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -84,7 +84,7 @@ func (store SealedFileKeystore) Store(_, _ string, secret []byte) error {
 
 // Load reads and opens the key, or reports ErrKeystoreNotFound when there is no file.
 func (store SealedFileKeystore) Load(_, _ string) ([]byte, error) {
-	data, err := os.ReadFile(store.Path)
+	data, err := readFile(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrKeystoreNotFound
 	}
@@ -100,7 +100,7 @@ func (store SealedFileKeystore) Load(_, _ string) ([]byte, error) {
 
 // Delete removes the file; there being none is not an error.
 func (store SealedFileKeystore) Delete(_, _ string) error {
-	if err := os.Remove(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
