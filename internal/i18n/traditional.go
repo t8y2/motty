@@ -1470,6 +1470,7 @@ var TraditionalMessages = Messages{
 	DashboardSudoDisable:        "停止使用 sudo 監控此主機",
 	DashboardSudoHint:           "僅為儀表盤中此主機的監控採集啟用 sudo 權限。",
 	SFTPOpen:                    "開啟",
+	SFTPExecute:                 "執行",
 	SFTPRename:                  "重新命名",
 	SFTPMove:                    "移動到",
 	SFTPDelete:                  "刪除",

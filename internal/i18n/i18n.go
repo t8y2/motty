@@ -1408,6 +1408,7 @@ type Messages struct {
 	DashboardSudoDisable    string
 	DashboardSudoHint       string
 	SFTPOpen                string
+	SFTPExecute             string
 	SFTPRename              string
 	SFTPMove                string
 	SFTPDelete              string
