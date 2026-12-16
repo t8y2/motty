@@ -262,6 +262,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
@@ -1255,6 +1256,7 @@ type State struct {
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
 	wallClock          func() int64
+	outputSaveTime     bool
 	outputLogTimestamp outputLogTimeFormat
 	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
