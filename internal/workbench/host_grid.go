@@ -78,6 +78,7 @@ func (state *State) ensureHostGridDrag() *hostGridDrag {
 // their parts are declared in the page and the page routes their drag.
 type hostGridPaintState struct {
 	draw func(*ui.DrawContext)
+	tips []hostTipCache
 }
 
 // ensureHostGridPaint makes the grid's draw callback, once.
@@ -371,6 +372,8 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 	columns := hostGridColumns(viewport.Width)
 	cardWidth := (viewport.Width - float32(columns-1)*hostCardGap) / float32(columns)
 	state.beginHostSortPaint(canvas, viewport)
+	paint := state.ensureHostGridPaint()
+	tipIndex := 0
 	y := viewport.Y - state.hostsScroll
 	bottom := viewport.Y + viewport.Height
 	lastHeaderGroup := -1
@@ -457,7 +460,11 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				// A card glides from where it was to where a reorder or a move
 				// between groups puts it, the way a list row slides to its place.
 				canvas.BeginGlide(hitHostList.At(int(host.ID)), 0, gfx.Point{X: card.X, Y: card.Y + state.hostsScroll}, rowGlideMotion)
-				state.paintHostCard(canvas, card, host)
+				if tipIndex >= len(paint.tips) {
+					paint.tips = append(paint.tips, hostTipCache{})
+				}
+				state.paintHostCard(canvas, card, host, &paint.tips[tipIndex])
+				tipIndex++
 				canvas.EndPose()
 			}
 		}
@@ -562,7 +569,7 @@ func (state *State) showHostGridCheck(canvas *gfx.Canvas, owner, check gfx.ID) b
 	return len(state.hostSelections) != 0 || hovered == owner || hovered == check || focus == owner || focus == check
 }
 
-func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) {
+func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, tip *hostTipCache) {
 	pal := state.pal
 	id := hitHostList.At(int(host.ID))
 	selected := host.ID == state.selectedHostID
@@ -591,7 +598,7 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 	paintHostColorMark(canvas, card, host.Color)
 	if !state.hostSort.enabled {
 		canvas.HitWithOptions(id, card, state.hostPrivacySemanticLabel(host), gfx.HitOptions{
-			Role: gfx.RoleButton, Selected: selected, Hint: state.hostNotesTooltip(host),
+			Role: gfx.RoleButton, Selected: selected, Hint: tip.tooltip(state, host),
 		})
 		state.hostRowEvents(canvas, id, host)
 	}

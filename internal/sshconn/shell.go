@@ -66,6 +66,9 @@ type ShellConfig struct {
 	// called from any goroutine and must not block; the owner then calls Drain
 	// on its own thread.
 	Notify func()
+	// X11Builtin, when set, is the in-app X11 display server that receives
+	// forwarded X11 connections when no local DISPLAY was chosen explicitly.
+	X11Builtin x11fwd.Builtin
 	// X11, when set, asks the server to forward X11 connections of this
 	// session to the display it describes. Forwarding that cannot be set up
 	// never stops the shell; see Shell.X11Note.
@@ -216,7 +219,7 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	}
 	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{}), kind: kind}
 	if config.X11 != nil {
-		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11)
+		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11, config.X11Builtin)
 	}
 	if config.AgentForward {
 		// The session request names this shell only; the channel handler on
