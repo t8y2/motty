@@ -116,6 +116,9 @@ type settingsUI struct {
 	// The last wheel's motion stays in the view between frames, so the whole
 	// move keeps its curve; every programmatic move clears it.
 	pageMotion, navMotion gfx.Motion
+	// navFocusView is the list's height when the focused entry was last kept
+	// in view, so a window that got shorter under it can be told apart.
+	navFocusView float32
 	// pageShown and navShown are the offsets the last declaration laid out at:
 	// on the way to a target they are the animated values, and the search anchor
 	// is measured from the page's.
@@ -148,7 +151,17 @@ func (state *State) settingsSearching() bool {
 	}
 	query := strings.ToLower(strings.TrimSpace(raw))
 	if query == "" {
+		// Emptying the box puts the categories back as clearing it does: the
+		// list shows the category the results left the page on.
+		was := view.built
 		view.built, view.count, view.raw = false, 0, ""
+		if was {
+			view.selected = -1
+			view.jump, view.locate = "", ""
+			view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+			view.navScroll, view.navMotion = 0, gfx.Motion{}
+			state.revealSettingsCategory()
+		}
 		return false
 	}
 	view.raw, view.language, view.built, view.count = raw, state.language, true, 0
@@ -256,6 +269,21 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
+
+	if state.options.SetGlobalToggleShortcut != nil {
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
+	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if primaryModifier == gfx.ModifierMeta {
+		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+	}
+	for _, help := range state.completionKeys() {
+		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+	}
+
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
@@ -400,6 +428,30 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 
+	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
+	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
+	row(settingsAssistant, ai.ModelsTitle, "")
+	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
+	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
+	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
+	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
+	row(settingsAssistant, ai.SendKey, "")
+	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	row(settingsAssistant, ai.History, ai.HistoryDesc)
+	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
+
+	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
+	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.MCPEndpoint, "")
+	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	row(settingsMCP, ai.AgentConfig, "")
+	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
+
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
 	row(settingsSecurity, m.AppLock.ChangePassword, "")
 	rowSearch(settingsSecurity, m.AppLock.SystemTitle, m.AppLock.SystemDescription, "Windows Hello Touch ID fingerprint biometric 系统解锁 指纹")
@@ -428,44 +480,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		{tools.SyncScopeKnownHosts, tools.SyncScopeKnownHostsDescription},
 	} {
 		row(settingsBackup, entry.label, entry.description)
-	}
-
-	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
-	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
-	row(settingsAssistant, ai.ModelsTitle, "")
-	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
-	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
-	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
-	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
-	row(settingsAssistant, ai.SendKey, "")
-	row(settingsAssistant, ai.Redact, ai.RedactDesc)
-	row(settingsAssistant, ai.History, ai.HistoryDesc)
-	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
-	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
-
-	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
-	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
-	row(settingsMCP, ai.MCPEndpoint, "")
-	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentConfig, "")
-	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
-
-	if state.options.SetGlobalToggleShortcut != nil {
-		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
-	}
-	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
-	if primaryModifier == gfx.ModifierMeta {
-		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
-	}
-	for action := shortcutAction(1); action < shortcutActionCount; action++ {
-		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
-	}
-	for _, help := range state.completionKeys() {
-		row(settingsShortcuts, help.label, help.keys+" "+help.description)
 	}
 
 	about := m.About

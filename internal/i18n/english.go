@@ -3918,8 +3918,9 @@ var englishDesktop = DesktopMessages{
 	ErrNoDesktop:              "The connection has no remote desktop.",
 }
 var englishAbout = AboutMessages{
-	Title:   "About",
-	Tagline: "SSH, SFTP, port forwarding, remote desktop and an AI assistant, in one native window.",
+	Title:      "About",
+	NewVersion: "New version",
+	Tagline:    "SSH, SFTP, port forwarding, remote desktop and an AI assistant, in one native window.",
 
 	InfoTitle:        "Version info",
 	Version:          "Version",

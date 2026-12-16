@@ -3918,8 +3918,9 @@ var traditionalDesktop = DesktopMessages{
 	ErrNoDesktop:              "該連線沒有遠端桌面。",
 }
 var traditionalAbout = AboutMessages{
-	Title:   "關於",
-	Tagline: "SSH、SFTP、連接埠轉發、遠端桌面和 AI 助手，都在一個原生視窗裡。",
+	Title:      "關於",
+	NewVersion: "新版本",
+	Tagline:    "SSH、SFTP、連接埠轉發、遠端桌面和 AI 助手，都在一個原生視窗裡。",
 
 	InfoTitle:        "版本資訊",
 	Version:          "版本",
