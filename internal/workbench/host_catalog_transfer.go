@@ -680,6 +680,9 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	if !host.applyTransport(entry.savedTransport) {
 		return Host{}, false
 	}
+	// An imported host shares no folder: a file from elsewhere must not hand
+	// a directory of this computer to its server. The user sets it here.
+	host.SharedFolder = ""
 	if entry.Label == "" || !validEndpoint(host.Protocol, entry.Address) || !validCatalogID(entry.ID) {
 		return Host{}, false
 	}

@@ -225,6 +225,9 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	applySecurity(config, opts)
 	applyQuality(config, opts)
 	applyAudio(config, opts)
+	for _, folder := range opts.SharedFolders {
+		config.Drives = append(config.Drives, rdpcore.DriveRedirect{Name: folder.Name, LocalPath: folder.Path})
+	}
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.

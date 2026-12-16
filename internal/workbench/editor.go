@@ -156,6 +156,8 @@ type hostEditor struct {
 	advancedOpen            bool
 	startFoldersOpen        bool
 	localStart, remoteStart text.Editor
+	// sharedFolder is an RDP host's local directory shared as a drive.
+	sharedFolder text.Editor
 
 	wslDistro                         string
 	wslUseUser, wslNoGUI              bool
@@ -564,6 +566,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.startFoldersOpen = false
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.localStart.Insert(host.SFTPLocalStart)
+	editor.sharedFolder = text.Editor{}
+	if host.Protocol == protocolRDP {
+		editor.sharedFolder.Insert(host.SharedFolder)
+	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -698,6 +704,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoAudio = editor.noAudio
 		host.Microphone = editor.microphone
 		host.AllMonitors = editor.allMonitors
+		host.SharedFolder = strings.TrimSpace(editor.sharedFolder.String())
 		host.StandardSecurity = editor.standardSecurity
 		// TLS only is a request not to fall back; standard security already
 		// asks for that layer.
@@ -833,6 +840,7 @@ func (editor *hostEditor) reset() {
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
 	editor.startFoldersOpen = false
+	editor.sharedFolder = text.Editor{}
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}

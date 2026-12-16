@@ -5,24 +5,47 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
+	"path"
+	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // Windows FILETIME epoch: January 1, 1601 UTC
 // Difference between Unix epoch (1970-01-01) and Windows epoch (1601-01-01) in 100ns intervals.
 const windowsEpochDiff = 116444736000000000
 
+// maxReadLength bounds the data one read request returns. The server's Length
+// is untrusted: upstream allocated whatever it asked for, up to 4 GiB. A
+// shorter read is a valid answer. Motty.
+const maxReadLength = 16 << 20
+
+// errNotADirectory is returned when FILE_DIRECTORY_FILE names a file. Motty:
+// upstream built a fresh errors.New("not a directory") and compared it with
+// errors.Is, which never matched, so the server got STATUS_UNSUCCESSFUL.
+var errNotADirectory = errors.New("not a directory")
+
 // DiskDevice represents a redirected local directory.
+//
+// Motty: every path is opened through an os.Root, which confines it, symlinks
+// included, to the shared directory at the moment of the system call.
+// Upstream resolved symlinks with filepath.EvalSymlinks and then opened the
+// path by name, so a link swapped in between could lead outside the share,
+// and a path whose parent did not exist yet was checked only lexically.
 type DiskDevice struct {
 	id       uint32
 	name     string
-	root     string // cleaned absolute path
+	root     *os.Root // nil when the directory could not be opened
+	dir      string   // the shared directory, for its volume's free space
 	readOnly bool
 	log      *slog.Logger
 
@@ -30,12 +53,14 @@ type DiskDevice struct {
 	files   map[uint32]*openFile
 	nextID  uint32
 	readBuf []byte // reusable read buffer (avoids per-read allocation)
+	closed  bool   // Close was called: no file is kept open any more
 }
 
 // openFile tracks an open file handle.
 type openFile struct {
 	f             *os.File
-	path          string
+	path          string // slash-separated, relative to the root ("." is the root)
+	flag          int    // the flags f was opened with, to reopen it after a rename
 	isDir         bool
 	deleteOnClose bool
 
@@ -80,10 +105,10 @@ func (d *DiskDevice) HandleIRP(h *Handler, req *IORequest) {
 			var notifyOut [4]byte
 			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, notifyOut[:])
 		default:
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, nil)
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, emptyResponse(req.MajorFn))
 		}
 	case IrpLockControl:
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, emptyResponse(req.MajorFn))
 	case IrpDeviceControl:
 		var ioCtl uint32
 		if len(req.Payload) >= 12 {
@@ -100,86 +125,92 @@ func (d *DiskDevice) HandleIRP(h *Handler, req *IORequest) {
 			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, ctlOut[:])
 		}
 	default:
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, emptyResponse(req.MajorFn))
 	}
 }
 
 // NewDiskDevice creates a new disk device.
 func NewDiskDevice(id uint32, name, localPath string, readOnly bool, log *slog.Logger) *DiskDevice {
-	root, _ := filepath.Abs(filepath.Clean(localPath))
-	// Resolve symlinks/junctions so the prefix check uses the real path.
-	// This prevents symlinks under root from escaping the share boundary.
-	if real, err := filepath.EvalSymlinks(root); err == nil {
-		root = real
+	log = log.With("device", name)
+	root, err := os.OpenRoot(localPath)
+	if err != nil {
+		// The drive is still announced; every open on it fails.
+		log.LogAttrs(context.Background(), slog.LevelWarn, "shared directory unavailable", slog.Any("err", err))
+		root = nil
 	}
 	return &DiskDevice{
 		id:       id,
 		name:     name,
 		root:     root,
+		dir:      localPath,
 		readOnly: readOnly,
-		log:      log.With("device", name),
+		log:      log,
 		files:    make(map[uint32]*openFile),
 		nextID:   1,
 	}
 }
 
-// Close closes every file the server has open on the drive. Motty.
+// Close closes every file the server has open on the drive, and the drive's
+// root. Motty.
 func (d *DiskDevice) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.closed = true
 	for id, of := range d.files {
 		if of.f != nil {
 			of.f.Close()
 		}
 		delete(d.files, id)
 	}
+	if d.root != nil {
+		d.root.Close()
+	}
 }
 
-// resolvePath maps an RDP-style path (backslash-separated) to a local absolute path.
-// Returns the resolved path and true if it stays within root; empty string and false otherwise.
-// Symlinks, junctions, and mount points are resolved to their real paths to prevent
-// a symlink under root from escaping the share boundary.
-func (d *DiskDevice) resolvePath(rdpPath string) (string, bool) {
-	// Convert backslashes to forward slashes
-	p := strings.ReplaceAll(rdpPath, "\\", "/")
-	// Strip leading slash
-	p = strings.TrimLeft(p, "/")
-	// Clean the path
-	p = filepath.Clean(p)
+// maxNameLength is the longest file name a search pattern may be (MS-FSCC:
+// 255 characters). Motty.
+const maxNameLength = 255
 
-	// Reject any path that attempts to escape root via ..
-	if p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") {
-		return "", false
+// The allocation unit the drive reports: 8 sectors of 512 bytes.
+const (
+	sectorsPerUnit = 8
+	bytesPerSector = 512
+	unitBytes      = sectorsPerUnit * bytesPerSector
+)
+
+// volumeUnits is the size and free space of the shared directory's volume in
+// allocation units. Motty: upstream reported a fixed 4 GiB with 2 GiB free (its
+// comments said 1 TB), so Windows refused to copy anything larger onto the
+// drive. Where the space cannot be read, a large volume is reported.
+func (d *DiskDevice) volumeUnits() (total, free uint64) {
+	if totalBytes, freeBytes, ok := diskSpace(d.dir); ok {
+		return totalBytes / unitBytes, freeBytes / unitBytes
 	}
+	return 1 << 40 / unitBytes, 1 << 39 / unitBytes
+}
 
-	full := filepath.Join(d.root, p)
-
-	// Resolve symlinks/junctions to get the real path, then verify it
-	// stays within root. If the target doesn't exist yet (create), resolve
-	// the parent directory instead.
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		// Target doesn't exist — resolve parent to catch symlinked directories
-		parent := filepath.Dir(full)
-		realParent, perr := filepath.EvalSymlinks(parent)
-		if perr != nil {
-			// Parent doesn't exist either; fall back to lexical check
-			if !hasPathPrefix(full, d.root) {
-				return "", false
-			}
-			return full, true
-		}
-		realFull := filepath.Join(realParent, filepath.Base(full))
-		if !hasPathPrefix(realFull, d.root) {
+// resolvePath maps an RDP-style path (either separator) to a slash-separated
+// path relative to the root, "." for the root itself. It refuses "." and ".."
+// components; the root confines the rest. Motty: Windows clients get ':' (an
+// alternate data stream) refused too.
+func (d *DiskDevice) resolvePath(rdpPath string) (string, bool) {
+	p := strings.ReplaceAll(rdpPath, "\\", "/")
+	var parts []string
+	for _, part := range strings.Split(p, "/") {
+		switch {
+		case part == "":
+			continue
+		case part == "." || part == "..":
+			return "", false
+		case runtime.GOOS == "windows" && strings.ContainsRune(part, ':'):
 			return "", false
 		}
-		return full, true
+		parts = append(parts, part)
 	}
-
-	if !hasPathPrefix(real, d.root) {
-		return "", false
+	if len(parts) == 0 {
+		return ".", true
 	}
-	return full, true
+	return path.Join(parts...), true
 }
 
 // allocFileID returns the next available file handle ID.
@@ -211,7 +242,7 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 	createOptions := binary.LittleEndian.Uint32(req.Payload[24:28])
 	pathLen := binary.LittleEndian.Uint32(req.Payload[28:32])
 
-	if uint32(len(req.Payload)) < 32+pathLen {
+	if uint32(len(req.Payload)-32) < pathLen {
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, createOut[:])
 		return
 	}
@@ -231,21 +262,30 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, createOut[:])
 		return
 	}
+	if d.root == nil {
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusObjectPathNotFound, createOut[:])
+		return
+	}
 
 	isDir := createOptions&FileDirectoryFile != 0
 	deleteOnClose := createOptions&FileDeleteOnClose != 0
+	if deleteOnClose && d.readOnly {
+		// Motty: upstream deleted the file at close even on a read-only drive.
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, createOut[:])
+		return
+	}
 
 	// When neither FILE_DIRECTORY_FILE nor FILE_NON_DIRECTORY_FILE is set,
 	// detect the actual type from the filesystem (MS-FSCC behavior).
 	if !isDir && createOptions&FileNonDirectoryFile == 0 {
-		if fi, serr := os.Stat(localPath); serr == nil && fi.IsDir() {
+		if fi, serr := d.root.Stat(localPath); serr == nil && fi.IsDir() {
 			isDir = true
 		}
 	}
 
 	// FILE_NON_DIRECTORY_FILE on a directory must fail with STATUS_FILE_IS_A_DIRECTORY.
 	if createOptions&FileNonDirectoryFile != 0 {
-		if fi, serr := os.Stat(localPath); serr == nil && fi.IsDir() {
+		if fi, serr := d.root.Stat(localPath); serr == nil && fi.IsDir() {
 			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusFileIsADirectory, createOut[:])
 			return
 		}
@@ -253,15 +293,17 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 
 	var f *os.File
 	var info uint8
+	var flag int
 	var err error
 
 	if isDir {
 		info, err = d.createDirectory(localPath, createDisposition)
 		if err == nil {
-			f, err = os.Open(localPath)
+			flag = os.O_RDONLY
+			f, err = d.root.Open(localPath)
 		}
 	} else {
-		f, info, err = d.createFile(localPath, createDisposition)
+		f, flag, info, err = d.createFile(localPath, createDisposition)
 	}
 
 	if err != nil {
@@ -270,6 +312,11 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 	}
 
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		f.Close()
+		return
+	}
 	// Cap open file handles to prevent fd exhaustion from a buggy/malicious server.
 	const maxOpenFiles = 4096
 	if len(d.files) >= maxOpenFiles {
@@ -283,6 +330,7 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 	d.files[fileID] = &openFile{
 		f:             f,
 		path:          localPath,
+		flag:          flag,
 		isDir:         isDir,
 		deleteOnClose: deleteOnClose,
 	}
@@ -298,31 +346,33 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 func (d *DiskDevice) createDirectory(path string, disposition uint32) (uint8, error) {
 	switch disposition {
 	case FileOpen:
-		fi, err := os.Stat(path)
+		fi, err := d.root.Stat(path)
 		if err != nil {
 			return 0, err
 		}
 		if !fi.IsDir() {
-			return 0, &os.PathError{Op: "open", Path: path, Err: errors.New("not a directory")}
+			return 0, errNotADirectory
 		}
 		return FileOpened, nil
 	case FileCreate:
 		if d.readOnly {
 			return 0, os.ErrPermission
 		}
-		if err := os.Mkdir(path, 0755); err != nil {
+		if err := d.root.Mkdir(path, 0755); err != nil {
 			return 0, err
 		}
 		return FileCreated, nil
 	case FileOpenIf:
-		fi, err := os.Stat(path)
+		fi, err := d.root.Stat(path)
 		if err == nil && fi.IsDir() {
 			return FileOpened, nil
 		}
 		if d.readOnly {
 			return 0, os.ErrPermission
 		}
-		if err := os.MkdirAll(path, 0755); err != nil {
+		// Motty: Mkdir, not MkdirAll; a missing parent is an error, as on
+		// Windows.
+		if err := d.root.Mkdir(path, 0755); err != nil {
 			return 0, err
 		}
 		return FileCreated, nil
@@ -331,77 +381,86 @@ func (d *DiskDevice) createDirectory(path string, disposition uint32) (uint8, er
 	}
 }
 
-// createFile handles file creation for IRP_MJ_CREATE.
-func (d *DiskDevice) createFile(path string, disposition uint32) (*os.File, uint8, error) {
+// createFile handles file creation for IRP_MJ_CREATE. It returns the flags the
+// file was opened with.
+func (d *DiskDevice) createFile(path string, disposition uint32) (*os.File, int, uint8, error) {
+	// open opens read-write, or read-only when that is refused.
+	open := func(flag int) (*os.File, int, error) {
+		f, err := d.root.OpenFile(path, os.O_RDWR|flag, 0)
+		if err == nil {
+			return f, os.O_RDWR, nil
+		}
+		f, err = d.root.OpenFile(path, os.O_RDONLY, 0)
+		return f, os.O_RDONLY, err
+	}
 	switch disposition {
 	case FileOpen:
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		f, flag, err := open(0)
 		if err != nil {
-			// Try read-only
-			f, err = os.Open(path)
-			if err != nil {
-				return nil, 0, err
-			}
+			return nil, 0, 0, err
 		}
-		return f, FileOpened, nil
+		return f, flag, FileOpened, nil
 	case FileCreate:
 		if d.readOnly {
-			return nil, 0, os.ErrPermission
+			return nil, 0, 0, os.ErrPermission
 		}
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0644)
+		f, err := d.root.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0644)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		return f, FileCreated, nil
+		return f, os.O_RDWR, FileCreated, nil
 	case FileOpenIf:
 		if d.readOnly {
-			f, err := os.Open(path)
+			f, err := d.root.Open(path)
 			if err != nil {
-				return nil, 0, os.ErrPermission
+				return nil, 0, 0, os.ErrPermission
 			}
-			return f, FileOpened, nil
+			return f, os.O_RDONLY, FileOpened, nil
 		}
-		_, err := os.Stat(path)
+		_, err := d.root.Stat(path)
 		if err == nil {
-			f, err := os.OpenFile(path, os.O_RDWR, 0)
+			f, err := d.root.OpenFile(path, os.O_RDWR, 0)
 			if err != nil {
-				return nil, 0, err
+				return nil, 0, 0, err
 			}
-			return f, FileOpened, nil
+			return f, os.O_RDWR, FileOpened, nil
 		}
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
+		f, err := d.root.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		return f, FileCreated, nil
+		return f, os.O_RDWR, FileCreated, nil
 	case FileOverwrite, FileOverwriteIf:
 		if d.readOnly {
-			return nil, 0, os.ErrPermission
+			return nil, 0, 0, os.ErrPermission
 		}
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
+		flag := os.O_RDWR | os.O_TRUNC
+		if disposition == FileOverwriteIf {
+			// Motty: FILE_OVERWRITE needs the file to exist; upstream
+			// created it.
+			flag |= os.O_CREATE
+		}
+		f, err := d.root.OpenFile(path, flag, 0644)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		return f, FileOverwritten, nil
+		return f, os.O_RDWR, FileOverwritten, nil
 	case FileSupersede:
 		if d.readOnly {
-			return nil, 0, os.ErrPermission
+			return nil, 0, 0, os.ErrPermission
 		}
-		_ = os.Remove(path)
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
+		_ = d.root.Remove(path)
+		f, err := d.root.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		return f, FileSuperseded, nil
+		return f, os.O_RDWR, FileSuperseded, nil
 	default:
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		f, flag, err := open(0)
 		if err != nil {
-			f, err = os.Open(path)
-			if err != nil {
-				return nil, 0, err
-			}
+			return nil, 0, 0, err
 		}
-		return f, FileOpened, nil
+		return f, flag, FileOpened, nil
 	}
 }
 
@@ -414,14 +473,21 @@ func (d *DiskDevice) handleClose(h *Handler, req *IORequest) {
 	}
 	d.mu.Unlock()
 
-	if ok && of.f != nil {
-		of.f.Close()
+	if ok {
+		// Motty: the deletion runs even when the handle has lost its file
+		// (a reopen after a rename failed); upstream skipped it then.
+		if of.f != nil {
+			of.f.Close()
+		}
 		d.log.LogAttrs(context.Background(), slog.LevelDebug, "Close",
 			slog.String("path", of.path),
 			slog.Bool("deleteOnClose", of.deleteOnClose),
 			slog.Int("fileID", int(req.FileID)))
 		if of.deleteOnClose {
-			if err := os.RemoveAll(of.path); err != nil {
+			// Motty: Remove, not RemoveAll. Upstream removed a directory
+			// marked for deletion with everything in it, so rmdir on a
+			// non-empty directory deleted its contents on this computer.
+			if err := d.root.Remove(of.path); err != nil {
 				d.log.LogAttrs(context.Background(), slog.LevelWarn, "delete on close failed",
 					slog.String("path", of.path), slog.Any("err", err))
 			} else {
@@ -438,12 +504,14 @@ func (d *DiskDevice) handleClose(h *Handler, req *IORequest) {
 
 // handleRead processes IRP_MJ_READ.
 func (d *DiskDevice) handleRead(h *Handler, req *IORequest) {
+	// Motty: every answer carries its Length field, failures included.
+	var empty [4]byte
 	if len(req.Payload) < 20 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 		return
 	}
 
-	length := binary.LittleEndian.Uint32(req.Payload[0:4])
+	length := min(binary.LittleEndian.Uint32(req.Payload[0:4]), maxReadLength)
 	offset := binary.LittleEndian.Uint64(req.Payload[4:12])
 
 	d.mu.Lock()
@@ -451,7 +519,11 @@ func (d *DiskDevice) handleRead(h *Handler, req *IORequest) {
 	d.mu.Unlock()
 
 	if !ok || of.f == nil {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoSuchFile, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidHandle, empty[:])
+		return
+	}
+	if offset > 1<<62 {
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 		return
 	}
 
@@ -464,10 +536,12 @@ func (d *DiskDevice) handleRead(h *Handler, req *IORequest) {
 	out := d.readBuf[:need]
 
 	n, err := of.f.ReadAt(out[4:], int64(offset))
-	if n == 0 && err != nil {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusEndOfFile, nil)
+	if err != nil && !errors.Is(err, io.EOF) {
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), empty[:])
 		return
 	}
+	// Motty: a read at or past the end is a success with no data, as FreeRDP
+	// answers; upstream answered STATUS_END_OF_FILE without a Length.
 
 	// Response: length(4) + data
 	binary.LittleEndian.PutUint32(out[0:4], uint32(n))
@@ -476,13 +550,15 @@ func (d *DiskDevice) handleRead(h *Handler, req *IORequest) {
 
 // handleWrite processes IRP_MJ_WRITE.
 func (d *DiskDevice) handleWrite(h *Handler, req *IORequest) {
+	// Response: length(4) + padding(1), failures included (Motty).
+	var out [5]byte
 	if d.readOnly {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, out[:])
 		return
 	}
 
 	if len(req.Payload) < 32 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, out[:])
 		return
 	}
 
@@ -499,26 +575,29 @@ func (d *DiskDevice) handleWrite(h *Handler, req *IORequest) {
 	d.mu.Unlock()
 
 	if !ok || of.f == nil {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoSuchFile, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidHandle, out[:])
+		return
+	}
+	if offset > 1<<62 {
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, out[:])
 		return
 	}
 
 	n, err := of.f.WriteAt(writeData[:length], int64(offset))
 	if err != nil {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), out[:])
 		return
 	}
 
-	// Response: length(4) + padding(1)
-	var out [5]byte
 	binary.LittleEndian.PutUint32(out[0:4], uint32(n))
 	h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
 }
 
 // handleQueryVolumeInfo processes IRP_MJ_QUERY_VOLUME_INFORMATION.
 func (d *DiskDevice) handleQueryVolumeInfo(h *Handler, req *IORequest) {
+	var empty [4]byte
 	if len(req.Payload) < 4 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 		return
 	}
 
@@ -544,30 +623,34 @@ func (d *DiskDevice) handleQueryVolumeInfo(h *Handler, req *IORequest) {
 	case FileFsSizeInformation:
 		// MS-FSCC 2.5.8: Length(4) + TotalAllocationUnits(8) + AvailableAllocationUnits(8) +
 		// SectorsPerAllocationUnit(4) + BytesPerSector(4)
+		total, free := d.volumeUnits()
 		var out [4 + 24]byte
 		binary.LittleEndian.PutUint32(out[0:4], 24)
-		binary.LittleEndian.PutUint64(out[4:12], 1024*1024) // total ~1TB
-		binary.LittleEndian.PutUint64(out[12:20], 512*1024) // available ~512GB
-		binary.LittleEndian.PutUint32(out[20:24], 8)        // sectors per unit
-		binary.LittleEndian.PutUint32(out[24:28], 512)      // bytes per sector
+		binary.LittleEndian.PutUint64(out[4:12], total)
+		binary.LittleEndian.PutUint64(out[12:20], free)
+		binary.LittleEndian.PutUint32(out[20:24], sectorsPerUnit)
+		binary.LittleEndian.PutUint32(out[24:28], bytesPerSector)
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
 
 	case FileFsFullSizeInformation:
 		// MS-FSCC 2.5.4: Length(4) + TotalAllocationUnits(8) + CallerAvailable(8) +
 		// ActualAvailable(8) + SectorsPerAllocationUnit(4) + BytesPerSector(4)
+		total, free := d.volumeUnits()
 		var out [4 + 32]byte
 		binary.LittleEndian.PutUint32(out[0:4], 32)
-		binary.LittleEndian.PutUint64(out[4:12], 1024*1024)
-		binary.LittleEndian.PutUint64(out[12:20], 512*1024)
-		binary.LittleEndian.PutUint64(out[20:28], 512*1024)
-		binary.LittleEndian.PutUint32(out[28:32], 8)
-		binary.LittleEndian.PutUint32(out[32:36], 512)
+		binary.LittleEndian.PutUint64(out[4:12], total)
+		binary.LittleEndian.PutUint64(out[12:20], free)
+		binary.LittleEndian.PutUint64(out[20:28], free)
+		binary.LittleEndian.PutUint32(out[28:32], sectorsPerUnit)
+		binary.LittleEndian.PutUint32(out[32:36], bytesPerSector)
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
 
 	case FileFsAttributeInformation:
 		// MS-FSCC 2.5.1: Length(4) + FileSystemAttributes(4) + MaxComponentNameLen(4) +
 		// FileSystemNameLength(4) + FileSystemName(variable)
-		fsName := encodeUTF16LE("FAT32")
+		// Motty: "NTFS", as mstsc reports. Upstream said FAT32, and
+		// Windows refuses a file of 4 GiB or more on a FAT32 volume.
+		fsName := encodeUTF16LE("NTFS")
 		const hdr = 12
 		out := make([]byte, 4+hdr+len(fsName))
 		binary.LittleEndian.PutUint32(out[0:4], uint32(hdr+len(fsName)))
@@ -587,14 +670,15 @@ func (d *DiskDevice) handleQueryVolumeInfo(h *Handler, req *IORequest) {
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
 
 	default:
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, empty[:])
 	}
 }
 
 // handleQueryInfo processes IRP_MJ_QUERY_INFORMATION.
 func (d *DiskDevice) handleQueryInfo(h *Handler, req *IORequest) {
+	var empty [4]byte
 	if len(req.Payload) < 4 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 		return
 	}
 
@@ -606,16 +690,21 @@ func (d *DiskDevice) handleQueryInfo(h *Handler, req *IORequest) {
 
 	d.mu.Lock()
 	of, ok := d.files[req.FileID]
+	var deletePending bool
+	var filePath string
+	if ok {
+		deletePending, filePath = of.deleteOnClose, of.path
+	}
 	d.mu.Unlock()
 
 	if !ok {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoSuchFile, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidHandle, empty[:])
 		return
 	}
 
-	fi, err := os.Stat(of.path)
+	fi, err := d.root.Stat(filePath)
 	if err != nil {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), empty[:])
 		return
 	}
 
@@ -647,7 +736,7 @@ func (d *DiskDevice) handleQueryInfo(h *Handler, req *IORequest) {
 			binary.LittleEndian.PutUint64(out[12:20], uint64(size))
 		}
 		binary.LittleEndian.PutUint32(out[20:24], 1) // number of links
-		if of.deleteOnClose {
+		if deletePending {
 			out[24] = 1
 		}
 		if fi.IsDir() {
@@ -663,22 +752,20 @@ func (d *DiskDevice) handleQueryInfo(h *Handler, req *IORequest) {
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
 
 	default:
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, empty[:])
 	}
 }
 
 // handleSetInfo processes IRP_MJ_SET_INFORMATION.
 func (d *DiskDevice) handleSetInfo(h *Handler, req *IORequest) {
+	var empty [4]byte
 	if len(req.Payload) < 8 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 		return
 	}
 
 	infoClass := binary.LittleEndian.Uint32(req.Payload[0:4])
-	var setLen uint32
-	if len(req.Payload) >= 8 {
-		setLen = binary.LittleEndian.Uint32(req.Payload[4:8])
-	}
+	setLen := binary.LittleEndian.Uint32(req.Payload[4:8])
 	// padding at [8:32], SetBuffer at [32:]
 	var setData []byte
 	if len(req.Payload) > 32 {
@@ -696,93 +783,227 @@ func (d *DiskDevice) handleSetInfo(h *Handler, req *IORequest) {
 	d.mu.Unlock()
 
 	if !ok {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoSuchFile, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidHandle, empty[:])
+		return
+	}
+
+	// Motty: the response's Length is the request's (MS-RDPEFS 2.2.3.4.9);
+	// upstream answered 0.
+	var done [4]byte
+	binary.LittleEndian.PutUint32(done[:], setLen)
+
+	if d.readOnly && infoClass != FileBasicInformation {
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, empty[:])
 		return
 	}
 
 	switch infoClass {
-	case FileEndOfFileInformation:
-		if d.readOnly {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, nil)
+	case FileEndOfFileInformation, FileAllocationInformation:
+		if len(setData) < 8 {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 			return
 		}
-		if len(setData) < 8 {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		if of.f == nil || of.isDir {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 			return
 		}
 		newSize := int64(binary.LittleEndian.Uint64(setData[0:8]))
-		if err := of.f.Truncate(newSize); err != nil {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), nil)
+		if newSize < 0 {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 			return
 		}
-		var out [4]byte
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
+		if infoClass == FileAllocationInformation {
+			// Motty: upstream refused FileAllocationInformation, which
+			// Windows sends when it copies a file. An allocation shorter
+			// than the file cuts it; a longer one only reserves space,
+			// which is nothing to do here.
+			fi, err := of.f.Stat()
+			if err != nil {
+				h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), empty[:])
+				return
+			}
+			if newSize >= fi.Size() {
+				h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
+				return
+			}
+		}
+		if err := of.f.Truncate(newSize); err != nil {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), empty[:])
+			return
+		}
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
 
 	case FileDispositionInformation:
-		if d.readOnly {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, nil)
-			return
+		deletePending := true // an empty SetBuffer means "mark for deletion"
+		if len(setData) >= 1 {
+			deletePending = setData[0] != 0
+		}
+		if deletePending && of.isDir {
+			// Motty: a directory with anything in it cannot be deleted
+			// (STATUS_DIRECTORY_NOT_EMPTY), so the server deletes its
+			// contents first or gives up.
+			isEmpty, err := d.dirIsEmpty(of.path)
+			if err != nil {
+				h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), empty[:])
+				return
+			}
+			if !isEmpty {
+				h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusDirectoryNotEmpty, empty[:])
+				return
+			}
 		}
 		d.mu.Lock()
-		if len(setData) >= 1 {
-			of.deleteOnClose = setData[0] != 0
-		} else {
-			// Empty SetBuffer means "mark for deletion" (MS-RDPEFS directory delete pattern).
-			of.deleteOnClose = true
-		}
+		of.deleteOnClose = deletePending
 		d.mu.Unlock()
-		var out [4]byte
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
 
 	case FileRenameInformation:
-		if d.readOnly {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, nil)
-			return
-		}
 		// MS-FSCC 2.4.34: ReplaceIfExists(1) + RootDirectory(1) + FileNameLength(4) + FileName(variable)
 		if len(setData) < 6 {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 			return
 		}
-		// replaceIfExists := setData[0]
+		replaceIfExists := setData[0] != 0
 		nameLen := binary.LittleEndian.Uint32(setData[2:6])
-		if uint32(len(setData)) < 6+nameLen {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		if uint32(len(setData)-6) < nameLen {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, empty[:])
 			return
 		}
 		newRdpPath := decodeUTF16LE(setData[6 : 6+nameLen])
 		newPath, ok := d.resolvePath(newRdpPath)
-		if !ok {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, nil)
+		if !ok || newPath == "." {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusAccessDenied, empty[:])
 			return
 		}
-		if err := os.Rename(of.path, newPath); err != nil {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), nil)
+		if status := d.rename(of, newPath, replaceIfExists); status != StatusSuccess {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, status, empty[:])
 			return
 		}
-		d.mu.Lock()
-		of.path = newPath
-		d.mu.Unlock()
-		var out [4]byte
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
 
 	case FileBasicInformation:
-		// Timestamps — acknowledge but don't enforce (os.Chtimes is limited)
-		var out [4]byte
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out[:])
+		// MS-FSCC 2.4.7: CreationTime(8) + LastAccessTime(8) +
+		// LastWriteTime(8) + ChangeTime(8) + FileAttributes(4).
+		// Motty: the access and write times are applied, so a copied file
+		// keeps its date; upstream acknowledged and dropped them. 0 and -1
+		// leave a time as it is.
+		if len(setData) >= 24 && !d.readOnly {
+			atime := setTime(binary.LittleEndian.Uint64(setData[8:16]))
+			mtime := setTime(binary.LittleEndian.Uint64(setData[16:24]))
+			if !atime.IsZero() || !mtime.IsZero() {
+				if err := d.root.Chtimes(of.path, atime, mtime); err != nil {
+					d.log.LogAttrs(context.Background(), slog.LevelDebug, "set times failed",
+						slog.String("path", of.path), slog.Any("err", err))
+				}
+			}
+		}
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
 
 	default:
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, empty[:])
 	}
+}
+
+// rename moves an open file or directory to newPath. Motty: upstream ignored
+// ReplaceIfExists and replaced whatever was there; and Windows refuses to
+// rename a file that is open, so the file is closed for the rename and
+// reopened after it.
+func (d *DiskDevice) rename(of *openFile, newPath string, replaceIfExists bool) uint32 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if newPath == of.path {
+		return StatusSuccess
+	}
+	if target, err := d.root.Lstat(newPath); err == nil {
+		// On a case-insensitive file system "Foo" finds "foo" itself: a
+		// change of case is a rename, not a collision.
+		source, serr := d.root.Lstat(of.path)
+		if !replaceIfExists && (serr != nil || !os.SameFile(source, target)) {
+			return StatusObjectNameCollision
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return osErrToNTStatus(err)
+	}
+	// Every handle on the renamed file, or under the renamed directory, is
+	// closed for the rename (Windows refuses to rename what is open) and
+	// follows it to the new name.
+	oldPath := oldPathPrefix(of.path)
+	var moved []*openFile
+	for _, other := range d.files {
+		if other == of || other.path == of.path || strings.HasPrefix(other.path, oldPath) {
+			moved = append(moved, other)
+		}
+	}
+	if !slices.Contains(moved, of) {
+		moved = append(moved, of)
+	}
+	for _, m := range moved {
+		if m.f != nil {
+			m.f.Close()
+			m.f = nil
+		}
+	}
+	from := of.path
+	renameErr := d.root.Rename(from, newPath)
+	for _, m := range moved {
+		if renameErr == nil {
+			m.path = newPath + strings.TrimPrefix(m.path, from)
+		}
+		// A handle whose file cannot be reopened keeps no file; later
+		// requests on it fail.
+		if f, err := d.root.OpenFile(m.path, m.flag, 0); err == nil {
+			m.f = f
+		}
+		m.dirEntries, m.dirStarted = nil, false
+	}
+	if renameErr != nil {
+		return osErrToNTStatus(renameErr)
+	}
+	return StatusSuccess
+}
+
+// oldPathPrefix is what the paths under p begin with.
+func oldPathPrefix(p string) string {
+	if p == "." {
+		return ""
+	}
+	return p + "/"
+}
+
+// dirIsEmpty reports whether the directory at p holds nothing.
+func (d *DiskDevice) dirIsEmpty(p string) (bool, error) {
+	dir, err := d.root.Open(p)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	_, err = dir.ReadDir(1)
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err
+}
+
+// setTime converts a FILETIME the server sets. 0, -1 and -2 (MS-FSCC
+// 2.4.7: unchanged, stop and resume updating it) leave the time as it is,
+// which a zero time.Time is to Chtimes; so does any other negative value.
+func setTime(ft uint64) time.Time {
+	if ft == 0 || ft >= 1<<63 {
+		return time.Time{}
+	}
+	return filetimeToTime(ft)
 }
 
 // handleQueryDirectory processes IRP_MJ_DIRECTORY_CONTROL / IRP_MN_QUERY_DIRECTORY.
 // Returns one entry per call (MS-RDPEFS 2.2.3.4.10). The server sends repeated
 // requests with InitialQuery=0 until we return STATUS_NO_MORE_FILES.
 func (d *DiskDevice) handleQueryDirectory(h *Handler, req *IORequest) {
+	// Length(4)=0 + Padding(1)=0 per MS-RDPEFS 2.2.3.4.10, for every
+	// failure (Motty).
+	var noMore [5]byte
 	// MS-RDPEFS 2.2.3.3.10: FsInformationClass(4) + InitialQuery(1) + PathLength(4) + Padding(23) + Path(variable)
 	if len(req.Payload) < 32 {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidParameter, noMore[:])
 		return
 	}
 
@@ -802,27 +1023,33 @@ func (d *DiskDevice) handleQueryDirectory(h *Handler, req *IORequest) {
 	d.mu.Unlock()
 
 	if !ok {
-		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoSuchFile, nil)
+		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusInvalidHandle, noMore[:])
 		return
 	}
 
 	if initialQuery {
 		var pattern string
-		if uint32(len(req.Payload)) >= 32+pathLen && pathLen > 0 {
+		if uint32(len(req.Payload)-32) >= pathLen && pathLen > 0 {
 			pattern = decodeUTF16LE(req.Payload[32 : 32+pathLen])
 			// Extract just the filename part for matching
 			if idx := strings.LastIndexAny(pattern, "\\/"); idx >= 0 {
 				pattern = pattern[idx+1:]
 			}
 		}
+		if utf8.RuneCountInString(pattern) > maxNameLength {
+			// Motty: no file name is longer, and matching costs the
+			// pattern's length times each name's.
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusObjectNameInvalid, noMore[:])
+			return
+		}
 
 		d.log.LogAttrs(context.Background(), slog.LevelDebug, "QueryDirectory pattern",
 			slog.String("pattern", pattern),
 			slog.Int("fileID", int(req.FileID)))
 
-		entries, err := os.ReadDir(of.path)
+		entries, err := d.readDir(of.path)
 		if err != nil {
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), nil)
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(err), noMore[:])
 			return
 		}
 
@@ -844,12 +1071,15 @@ func (d *DiskDevice) handleQueryDirectory(h *Handler, req *IORequest) {
 		idx := of.dirIndex
 		if !of.dirStarted || idx >= totalEntries {
 			d.mu.Unlock()
-			// Length(4)=0 + Padding(1)=0 per MS-RDPEFS 2.2.3.4.10
-			var noMore [5]byte
 			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNoMoreFiles, noMore[:])
 			return
 		}
 		of.dirIndex++
+		dirPath := of.path
+		var entry fs.DirEntry
+		if idx >= 2 {
+			entry = of.dirEntries[idx-2]
+		}
 		d.mu.Unlock()
 
 		var name string
@@ -863,24 +1093,26 @@ func (d *DiskDevice) handleQueryDirectory(h *Handler, req *IORequest) {
 				continue
 			}
 			name = "."
-			info, err = os.Stat(of.path)
+			info, err = d.root.Stat(dirPath)
 		case idx == 1: // ".."
-			if !includeMetaDirs {
+			if !includeMetaDirs || dirPath == "." {
+				// Motty: the root's parent is outside the share; it is
+				// left out rather than described.
 				d.mu.Lock()
 				continue
 			}
 			name = ".."
-			parent := filepath.Dir(of.path)
-			info, err = os.Stat(parent)
+			info, err = d.root.Stat(path.Dir(dirPath))
 		default:
-			entry := of.dirEntries[idx-2]
 			name = entry.Name()
 			if !includeMetaDirs && !matchPattern(pattern, name) {
 				d.mu.Lock()
 				continue
 			}
-			// Use os.Stat (not entry.Info/Lstat) so symlinks report target attributes.
-			info, err = os.Stat(filepath.Join(of.path, name))
+			// Stat (not entry.Info/Lstat) so symlinks report target
+			// attributes; a link leading out of the share fails and is
+			// skipped.
+			info, err = d.root.Stat(path.Join(dirPath, name))
 		}
 		if err != nil {
 			// Skip this entry (broken symlink, etc.) and try the next one.
@@ -896,6 +1128,21 @@ func (d *DiskDevice) handleQueryDirectory(h *Handler, req *IORequest) {
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, out)
 		return
 	}
+}
+
+// readDir lists the directory at p in name order.
+func (d *DiskDevice) readDir(p string) ([]fs.DirEntry, error) {
+	dir, err := d.root.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	return entries, nil
 }
 
 // buildDirInfo builds a directory information entry with a Length(4) prefix
@@ -960,21 +1207,66 @@ func timeToFiletime(t time.Time) uint64 {
 	return uint64(t.UnixNano()/100) + windowsEpochDiff
 }
 
-// matchPattern performs Windows-style case-insensitive filename matching.
-// Supports * (match zero or more characters) and ? (match exactly one character).
+// matchPattern performs Windows-style case-insensitive filename matching, as
+// FsRtlIsNameInExpression does: '*' matches any run of characters and '?' any
+// one; the DOS wildcards the Windows API turns patterns into before they reach
+// the drive match as there: '<' (DOS_STAR) any run up to the name's last
+// '.', '>' (DOS_QM) any one character or nothing before a '.' or the end, and
+// '"' (DOS_DOT) a '.' or the end. Every other character, '[' and '\\'
+// included, matches itself. Motty: upstream used filepath.Match, which reads
+// '[' as a character class and '\\' as an escape, and knows no DOS wildcard,
+// so "dir *.txt" from cmd found nothing.
 func matchPattern(pattern, name string) bool {
-	// Case-insensitive: compare in lower case
-	matched, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(name))
-	return matched
+	if pattern == "*.*" {
+		pattern = "*"
+	}
+	p := []rune(strings.ToLower(pattern))
+	n := []rune(strings.ToLower(name))
+	lastDot := -1
+	for i, r := range n {
+		if r == '.' {
+			lastDot = i
+		}
+	}
+	// match[i][j]: p[i:] matches n[j:]; filled from the end.
+	match := make([][]bool, len(p)+1)
+	for i := range match {
+		match[i] = make([]bool, len(n)+1)
+	}
+	match[len(p)][len(n)] = true
+	for i := len(p) - 1; i >= 0; i-- {
+		for j := len(n); j >= 0; j-- {
+			var ok bool
+			switch p[i] {
+			case '*':
+				ok = match[i+1][j] || j < len(n) && match[i][j+1]
+			case '<':
+				// Any run that does not pass the last dot.
+				ok = match[i+1][j] || j < len(n) && j != lastDot && match[i][j+1]
+			case '?':
+				ok = j < len(n) && match[i+1][j+1]
+			case '>':
+				ok = j < len(n) && n[j] != '.' && match[i+1][j+1] || (j == len(n) || n[j] == '.') && match[i+1][j]
+			case '"':
+				ok = j < len(n) && n[j] == '.' && match[i+1][j+1] || j == len(n) && match[i+1][j]
+			default:
+				ok = j < len(n) && n[j] == p[i] && match[i+1][j+1]
+			}
+			match[i][j] = ok
+		}
+	}
+	return match[0][0]
 }
 
 // filetimeToTime converts a Windows FILETIME to time.Time.
 func filetimeToTime(ft uint64) time.Time {
-	if ft == 0 || ft < windowsEpochDiff {
+	if ft == 0 || ft < windowsEpochDiff || ft >= 1<<63 {
 		return time.Time{}
 	}
-	nsec := (int64(ft) - windowsEpochDiff) * 100
-	return time.Unix(nsec/1e9, nsec%1e9)
+	// Motty: seconds and the 100 ns remainder apart, so a late FILETIME
+	// does not overflow int64 nanoseconds.
+	ticks := ft - windowsEpochDiff
+	return time.Unix(int64(ticks/1e7), int64(ticks%1e7)*100)
 }
 
 // fileInfoToAttributes converts os.FileInfo to NT file attributes.
@@ -1000,20 +1292,26 @@ func osErrToNTStatus(err error) uint32 {
 	if err == nil {
 		return StatusSuccess
 	}
-	if errors.Is(err, os.ErrNotExist) {
-		return StatusObjectNameNotFound
-	}
-	if errors.Is(err, os.ErrExist) {
+	switch {
+	case errors.Is(err, errNotADirectory), errors.Is(err, syscall.ENOTDIR):
+		return StatusNotADirectory
+	case errors.Is(err, os.ErrNotExist):
+		// Motty: STATUS_NO_SUCH_FILE, as FreeRDP answers. xrdp reads only
+		// that one as "no such file" and turns STATUS_OBJECT_NAME_NOT_FOUND,
+		// upstream's answer, into EIO, so no file could be created on the
+		// drive.
+		return StatusNoSuchFile
+	case errors.Is(err, os.ErrExist):
 		return StatusObjectNameCollision
-	}
-	if errors.Is(err, os.ErrPermission) {
+	case errors.Is(err, os.ErrPermission):
 		return StatusAccessDenied
-	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
-		if errors.Is(pathErr.Err, errors.New("not a directory")) {
-			return StatusNotADirectory
-		}
+	case errors.Is(err, syscall.ENOTEMPTY):
+		return StatusDirectoryNotEmpty
+	case errors.Is(err, syscall.ENOSPC):
+		return StatusDiskFull
+	case strings.Contains(err.Error(), "path escapes from parent"):
+		// os.Root refused a path or link leading out of the share.
+		return StatusAccessDenied
 	}
 	return StatusUnsuccessful
 }

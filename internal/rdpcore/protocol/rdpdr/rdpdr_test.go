@@ -70,9 +70,12 @@ func TestPathTraversal(t *testing.T) {
 	}
 }
 
+// Motty: the share is confined by os.Root when a path is opened, not by
+// resolvePath, so these open through the drive.
 func TestSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0644)
 
 	// Create a symlink inside root that points outside
 	link := filepath.Join(root, "escape")
@@ -80,18 +83,22 @@ func TestSymlinkEscape(t *testing.T) {
 		t.Skip("symlinks not supported:", err)
 	}
 
-	dev := NewDiskDevice(1, "test", root, false, slog.New(slog.DiscardHandler))
+	d := newTestDrive(t, root, false)
 
 	// Accessing through the symlink should be rejected
-	_, ok := dev.resolvePath("escape\\secret.txt")
-	if ok {
-		t.Error("resolvePath should reject symlink escaping root")
+	if status, _ := d.create(t, "escape\\secret.txt", FileOpen, 0); status == StatusSuccess {
+		t.Error("a file behind a symlink escaping the root was opened")
 	}
-
 	// Direct symlink dir access should also be rejected
-	_, ok = dev.resolvePath("escape")
-	if ok {
-		t.Error("resolvePath should reject symlink directory escaping root")
+	if status, _ := d.create(t, "escape", FileOpen, 0); status == StatusSuccess {
+		t.Error("a symlink directory escaping the root was opened")
+	}
+	// Nor can a file be created through it
+	if status, _ := d.create(t, "escape\\new.txt", FileCreate, 0); status == StatusSuccess {
+		t.Error("a file was created through a symlink escaping the root")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); err == nil {
+		t.Error("a file appeared outside the root")
 	}
 }
 
@@ -102,16 +109,17 @@ func TestSymlinkWithinRoot(t *testing.T) {
 	subdir := filepath.Join(root, "real")
 	os.Mkdir(subdir, 0755)
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(subdir, link); err != nil {
+	// Motty: a relative link. os.Root takes an absolute link for one leading
+	// out of the root, wherever it points.
+	if err := os.Symlink("real", link); err != nil {
 		t.Skip("symlinks not supported:", err)
 	}
 
-	dev := NewDiskDevice(1, "test", root, false, slog.New(slog.DiscardHandler))
+	d := newTestDrive(t, root, false)
 
 	// Symlink within root should be allowed
-	_, ok := dev.resolvePath("link")
-	if !ok {
-		t.Error("resolvePath should allow symlink staying within root")
+	if status, _ := d.create(t, "link", FileOpen, FileDirectoryFile); status != StatusSuccess {
+		t.Errorf("a symlink staying within the root was refused: 0x%08X", status)
 	}
 }
 
