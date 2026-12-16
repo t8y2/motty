@@ -116,9 +116,11 @@ offered. Removing or changing the folder revokes the old transfer scope and
 cancels its unfinished transfers. Use a dedicated folder and keep its
 contents and parents under your control; this is not an OS filesystem sandbox.
 
-Use **Ask** (desktop approval) or **Allow all**. Pass an already connected,
-agent-authorized desktop SSH session ID in `session`, plus absolute
-`local_path` and `remote_path` file paths. Local paths must stay inside the
+Use **Ask** (desktop approval) or **Allow all**. Pass a connected desktop SSH
+session ID in `session`, plus absolute `local_path` and `remote_path` file
+paths. Reusing an open session does not require the host's **Allow MCP agents
+to connect to this host** setting. Agents still need host authorization to
+establish a new connection. Local paths must stay inside the
 configured folder and must not contain symlink components. Each call
 transfers one regular file; there is no recursive mode, SCP, or ZMODEM
 fallback. A manually nested SSH shell does not change the SFTP target.
@@ -131,8 +133,9 @@ a sibling name during replacement.
 
 The response contains a `transfer_id`; call `transfer_status` with that ID
 from the same MCP client session. Only `completed` means the copy succeeded.
-Keep the terminal open while it runs. Revoking the host or local directory
-authorization, or lowering the HTTP access level, cancels active transfers
+Keep the terminal open while it runs. Revoking permission to open new SSH
+connections leaves active transfers running. Clearing or changing the local
+transfer folder or lowering the HTTP access level cancels active transfers
 without disconnecting the terminal. The text tools and standalone transfer
 configuration are unchanged.
 
