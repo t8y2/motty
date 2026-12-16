@@ -3827,6 +3827,8 @@ var englishDesktop = DesktopMessages{
 	RemoteAudio:               "Play remote audio",
 	Microphone:                "Forward local microphone",
 	AllMonitors:               "Use all my monitors for the remote session",
+	SharedFolder:              "Local folder shared as a drive",
+	SharedFolderPlaceholder:   "Empty: share nothing",
 	ReconnectOnResize:         "Reconnect on resize (default: dynamic resolution)",
 	ConsoleSession:            "Connect to the console (admin) session",
 	StandardSecurity:          "Use standard RDP security (no TLS/NLA)",

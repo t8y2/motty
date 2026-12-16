@@ -40,6 +40,7 @@ type hostFormScroll struct {
 	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	localStartField, remoteStartField                                dialogField
+	sharedFolderField                                                dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
