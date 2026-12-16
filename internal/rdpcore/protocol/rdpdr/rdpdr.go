@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Shared header Component values (MS-RDPEFS 2.2.1.1)
@@ -589,26 +590,8 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 		if !includeDevices {
 			continue
 		}
-		var dosName [8]byte
 		name := dev.Name()
-		// PreferredDosName: up to 8 ASCII chars, non-ASCII replaced with
-		// '_'. Motty: an 8-character name fills the field with no null, as
-		// FreeRDP sends it. MS-RDPEFS 2.2.1.3 asks for a null (7 characters
-		// at most), but xrdp reads all 8 bytes and names the drive by this
-		// field alone, so upstream's 7 cut "workNote" to "workNot".
-		for i := 0; i < len(dosName) && i < len(name); i++ {
-			c := name[i]
-			if c > 0x7F {
-				c = '_'
-			}
-			dosName[i] = c
-		}
-		// DeviceData: full drive name as null-terminated ASCII (MS-RDPEFS
-		// 2.2.1.3), matching the MS reference client. NOT UTF-16: Windows
-		// reads this field as the ASCII friendly name, so a UTF-16 value
-		// displays only the first character ("test" -> "t").
-		devData := append([]byte(name), 0)
-		entries = append(entries, devEntry{devType: dev.Type(), id: dev.ID(), dosName: dosName, devData: devData})
+		entries = append(entries, devEntry{devType: dev.Type(), id: dev.ID(), dosName: preferredDosName(name), devData: driveDeviceData(name)})
 	}
 
 	// header(4) + deviceCount(4) + per-device(20 + devDataLen)
@@ -644,6 +627,71 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "device list announced",
 		slog.Int("devices", int(numDevices)))
+}
+
+// preferredDosName is a drive's 8-byte PreferredDosName (MS-RDPEFS 2.2.1.3):
+// up to 8 ASCII characters, with a NUL after fewer. Windows takes the full drive
+// name from DeviceData instead; a server that names the drive from this field
+// alone (xrdp, or Windows without Drive capability version 2) shows it. The
+// name is the drive's leading ASCII letters, digits, spaces, '_', '-' and '.',
+// avoiding the characters the field forbids, and "motty" when there are none.
+// Motty: upstream kept the first 7 bytes, which could be non-ASCII or a
+// character Windows refuses, making it refuse the drive.
+func preferredDosName(name string) [8]byte {
+	var dosName [8]byte
+	n := 0
+	for _, r := range name {
+		allowed := r == ' ' || r == '_' || r == '-' || r == '.' ||
+			(r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+		if !allowed {
+			break
+		}
+		dosName[n] = byte(r)
+		n++
+		if n == len(dosName) {
+			// An 8-character name fills the field with no NUL, as FreeRDP
+			// sends it. MS-RDPEFS 2.2.1.3 asks for a NUL (7 characters at
+			// most), but xrdp reads all 8 bytes and names the drive by
+			// this field alone, so 7 cut "workNote" to "workNot".
+			break
+		}
+	}
+	// A cut name ends in no space or dot, which Windows drops from a name.
+	for n > 0 && (dosName[n-1] == ' ' || dosName[n-1] == '.') {
+		n--
+		dosName[n] = 0
+	}
+	if n == 0 {
+		copy(dosName[:], "motty")
+	}
+	return dosName
+}
+
+// driveDeviceData is the DeviceData of a filesystem device (MS-RDPEFS
+// 2.2.3.1): the drive's full name followed by a NUL. Windows reads the field
+// as 8-bit characters, not as the UTF-16 the specification says — a UTF-16
+// name shows as its first letter — and shows the UTF-8 bytes of the name in
+// full, as FreeRDP and the reference client do. Windows refuses a drive whose
+// name holds '<', '>', '"', '/', '\', '|', a NUL, or a colon before the end;
+// those become '_'. Motty: upstream sent ASCII only and the workbench
+// replaced a non-ASCII directory name with "motty"; the full name now goes as
+// UTF-8.
+func driveDeviceData(name string) []byte {
+	data := make([]byte, 0, len(name)+1)
+	for i, r := range name {
+		switch r {
+		case '<', '>', '"', '/', '\\', '|', 0:
+			r = '_'
+		case ':':
+			// A colon is allowed only at the end, and a name of just ":" is
+			// refused by Windows.
+			if i+utf8.RuneLen(r) != len(name) || len(name) == 1 {
+				r = '_'
+			}
+		}
+		data = utf8.AppendRune(data, r)
+	}
+	return append(data, 0)
 }
 
 // handleDeviceReply processes Server Device Announce Response.

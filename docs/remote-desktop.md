@@ -698,9 +698,14 @@ as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
 local user's rights, confined to the directory by an `os.Root`: a path or a
 symbolic link leading out of it is refused, absolute links included. Empty
 shares nothing, and a host that shares nothing keeps the channel as before
-(joined only for the audio endpoints, its PDUs ignored). A directory name that
-is not plain ASCII is shown as `motty`, since the protocol carries ASCII names
-only. Tested against xrdp, whose `~/thinclient_drives` shows the drive.
+(joined only for the audio endpoints, its PDUs ignored). The full drive name
+travels in the device announcement's `DeviceData` field as UTF-8, with the
+characters Windows refuses in a drive name replaced by `_`, so Windows shows a
+name outside ASCII too. The 8-byte `PreferredDosName` holds at most 7 ASCII
+characters, taken from the directory name's leading ASCII letters, digits,
+spaces, `_`, `-` and `.` (`motty` when there are none); servers that name the
+drive from it alone — xrdp, whose `~/thinclient_drives` shows the drive, and
+older Windows — show that shorter name.
 
 ### Limits
 

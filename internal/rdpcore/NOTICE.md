@@ -168,13 +168,21 @@ Changed:
     handshake run again); upstream then announced an empty list. A Server
     Announce starts the handshake over, so one run again answers once, and a
     User Logged On before its capability response waits for it.
+  * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
+    displays), with the characters Windows refuses in a drive name replaced
+    by `_`; the 8-character `PreferredDosName` that xrdp and older Windows
+    read is taken from the name's leading ASCII letters, digits, spaces, `_`,
+    `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
+    could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
+    Windows refuse the drive.
   * A search pattern longer than a file name (255 characters) is refused;
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has
     (upstream sent none for a lock, an unknown request or device).
-  * A drive name of 8 characters is announced whole, with no null in
-    PreferredDosName, as FreeRDP sends it; xrdp names the drive by that field
-    alone, so upstream's 7 characters cut "workNote" to "workNot".
+  * `PreferredDosName` holds up to 8 characters, with no null when it is
+    full, as FreeRDP sends it: xrdp names the drive by that field alone and
+    reads all 8 bytes, so 7 cut "workNote" to "workNot". A cut name ends in no
+    space or dot.
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
   * A file that is read-only on this computer opens read-only for

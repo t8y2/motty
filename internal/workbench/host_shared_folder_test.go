@@ -32,8 +32,8 @@ func TestASharedFolderIsADriveNamedAfterIt(t *testing.T) {
 	if err := os.Mkdir(unicode, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if folder, ok := sharedFolderOf(Host{Protocol: protocolRDP, SharedFolder: unicode}); !ok || folder.Name != "motty" {
-		t.Errorf("a folder with a non-ASCII name: %+v %v, want the drive motty", folder, ok)
+	if folder, ok := sharedFolderOf(Host{Protocol: protocolRDP, SharedFolder: unicode}); !ok || folder.Name != "资料" {
+		t.Errorf("a folder with a non-ASCII name: %+v %v, want the drive 资料", folder, ok)
 	}
 
 	file := filepath.Join(t.TempDir(), "file.txt")
@@ -78,18 +78,5 @@ func TestAnImportedHostSharesNoFolder(t *testing.T) {
 	}
 	if host.SharedFolder != "" {
 		t.Errorf("the imported host shares %q", host.SharedFolder)
-	}
-}
-
-func TestADriveNameWindowsWouldRefuseIsMotty(t *testing.T) {
-	for _, name := range []string{"a:b", "what?", "star*", `quote"d`, "a<b", "a>b", "pi|pe", `back\slash`, "dot.", "space "} {
-		if got := driveName(filepath.Join("/base", name)); got != "motty" {
-			t.Errorf("driveName(%q) = %q, want motty", name, got)
-		}
-	}
-	for _, name := range []string{"Projects", "work Note", "v1.2", "a_b-c"} {
-		if got := driveName(filepath.Join("/base", name)); got != name {
-			t.Errorf("driveName(%q) = %q, want it kept", name, got)
-		}
 	}
 }

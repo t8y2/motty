@@ -79,21 +79,12 @@ func sharedFolderOf(host Host) (desktop.SharedFolder, bool) {
 }
 
 // driveName is the name the remote system shows for a shared directory: the
-// directory's own name when it is plain ASCII, which is all the protocol
-// carries, and "motty" otherwise.
+// directory's own name. A root or a drive root has none, and is shown as
+// "motty". The protocol carries the full name as UTF-8; a non-ASCII or
+// forbidden character is handled when the device is announced.
 func driveName(dir string) string {
 	name := filepath.Base(dir)
 	if name == "" || name == "." || name == string(filepath.Separator) || strings.HasSuffix(name, ":\\") {
-		return "motty"
-	}
-	// A Windows server takes the name for a share: printable ASCII without
-	// the characters Windows forbids in names, and no trailing dot or space.
-	for _, r := range name {
-		if r < 0x20 || r > 0x7E || strings.ContainsRune(`:*?"<>|\/`, r) {
-			return "motty"
-		}
-	}
-	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return "motty"
 	}
 	return name
