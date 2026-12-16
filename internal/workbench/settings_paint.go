@@ -738,6 +738,7 @@ func (state *State) paintTerminalBlurSetting(page *settingsPage) {
 func (state *State) paintTerminalSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
+		state.paintSchemeSettings(page)
 		page.group(messages.Completion.Group, func() {
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
@@ -810,7 +811,6 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 		})
-		state.paintSchemeSettings(page)
 		state.paintHighlightSettings(page)
 		state.paintAutofillSettings(page)
 		state.paintBackgroundSettings(page)
