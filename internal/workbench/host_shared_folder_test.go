@@ -32,8 +32,8 @@ func TestASharedFolderIsADriveNamedAfterIt(t *testing.T) {
 	if err := os.Mkdir(unicode, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if folder, ok := sharedFolderOf(Host{Protocol: protocolRDP, SharedFolder: unicode}); !ok || folder.Name != "motty" {
-		t.Errorf("a folder with a non-ASCII name: %+v %v, want the drive motty", folder, ok)
+	if folder, ok := sharedFolderOf(Host{Protocol: protocolRDP, SharedFolder: unicode}); !ok || folder.Name != "资料" {
+		t.Errorf("a folder with a non-ASCII name: %+v %v, want the drive 资料", folder, ok)
 	}
 
 	file := filepath.Join(t.TempDir(), "file.txt")

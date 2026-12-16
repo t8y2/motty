@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -352,6 +353,79 @@ func TestDeviceListWireFormat(t *testing.T) {
 	devDataName := string(pdu[28:35])
 	if devDataName != "MYSHARE" {
 		t.Errorf("deviceData name = %q, want MYSHARE", devDataName)
+	}
+}
+
+// driveAnnounce returns the announced device's PreferredDosName and
+// DeviceData for a drive of the given name.
+func driveAnnounce(t *testing.T, name string) (dosName, deviceData string) {
+	t.Helper()
+	var sent [][]byte
+	h := NewHandler(func(data []byte) error {
+		sent = append(sent, append([]byte(nil), data...))
+		return nil
+	}, slog.New(slog.DiscardHandler), "PC")
+	h.AddDrive(1, name, t.TempDir(), false)
+	h.sendDeviceListFiltered(true)
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 PDU, got %d", len(sent))
+	}
+	pdu := sent[0]
+	devDataLen := binary.LittleEndian.Uint32(pdu[24:28])
+	if int(28+devDataLen) != len(pdu) {
+		t.Fatalf("DeviceDataLength %d does not fill the %d-byte PDU", devDataLen, len(pdu))
+	}
+	if pdu[23] != 0 {
+		t.Errorf("PreferredDosName is not null-terminated: % x", pdu[16:24])
+	}
+	return strings.TrimRight(string(pdu[16:24]), "\x00"), string(pdu[28 : 28+devDataLen])
+}
+
+func TestALongDriveNameIsAnnouncedInFull(t *testing.T) {
+	// Windows shows the whole DeviceData name; servers that name the drive
+	// from PreferredDosName (xrdp, older Windows) get the 7-character prefix.
+	dosName, deviceData := driveAnnounce(t, "My Long Folder")
+	if want := "My Long"; dosName != want {
+		t.Errorf("PreferredDosName = %q, want %q", dosName, want)
+	}
+	if want := "My Long Folder\x00"; deviceData != want {
+		t.Errorf("DeviceData = %q, want %q", deviceData, want)
+	}
+}
+
+func TestANonASCIIDriveNameIsAnnouncedInUTF8(t *testing.T) {
+	dosName, deviceData := driveAnnounce(t, "资料")
+	if want := "motty"; dosName != want {
+		t.Errorf("PreferredDosName = %q, want %q", dosName, want)
+	}
+	if want := "资料\x00"; deviceData != want {
+		t.Errorf("DeviceData = %q, want %q", deviceData, want)
+	}
+	for _, name := range []string{"资料 2026", "Project 资料"} {
+		if _, deviceData := driveAnnounce(t, name); deviceData != name+"\x00" {
+			t.Errorf("DeviceData for %q = %q, want the full UTF-8 name", name, deviceData)
+		}
+	}
+}
+
+func TestADriveNameCarriesNoCharacterWindowsRefuses(t *testing.T) {
+	// Windows refuses a drive whose DeviceData name has these characters;
+	// FreeRDP replaces them with '_' and keeps a trailing colon.
+	tests := []struct {
+		name, deviceData, dosName string
+	}{
+		{"a<b>c:\"d/e\\f|g", "a_b_c__d_e_f_g\x00", "a"},
+		{"share:", "share:\x00", "share"},
+		{":", "_\x00", "motty"},
+	}
+	for _, tc := range tests {
+		dosName, deviceData := driveAnnounce(t, tc.name)
+		if deviceData != tc.deviceData {
+			t.Errorf("DeviceData for %q = %q, want %q", tc.name, deviceData, tc.deviceData)
+		}
+		if dosName != tc.dosName {
+			t.Errorf("PreferredDosName for %q = %q, want %q", tc.name, dosName, tc.dosName)
+		}
 	}
 }
 
