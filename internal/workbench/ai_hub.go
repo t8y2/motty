@@ -785,7 +785,11 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 		return gate.ExecResult{}, err
 	}
 	args.Session = local
-	return backend.Exec(ctx, args)
+	result, err := backend.Exec(ctx, args)
+	if err == errPromptNotReady || err == errExecBusy {
+		err = fmt.Errorf("%w. Do not reconnect or retry while busy. Wait for a clean prompt and check terminal_ready in list_sessions. If the command is independent of this shell, choose an idle session on the same host or use terminal_open with an authorized host_id from list_hosts", err)
+	}
+	return result, err
 }
 
 func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {

@@ -69,6 +69,9 @@ func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 				continue
 			}
 			info := b.state.aiSessionInfo(session)
+			if info.Ready && info.Desktop == "" {
+				info.TerminalReady = desktopTerminalReady(session.term)
+			}
 			info.Active = session.ID == b.state.activeSessionID
 			out = append(out, info)
 		}
