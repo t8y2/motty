@@ -216,6 +216,7 @@ type Entry struct {
 	LinkTarget string
 	LinkDir    bool
 	LinkBroken bool
+	LinkMode   os.FileMode
 }
 
 // IsDir reports a folder, or a link that points at one.
@@ -2251,6 +2252,7 @@ func (worker *Worker) describeLinks(client Remote, directory string, entries []E
 		}
 		if info, err := links.Stat(linkPath); err == nil {
 			entry.LinkDir = info.IsDir()
+			entry.LinkMode = info.Mode()
 		} else if errors.Is(err, os.ErrNotExist) {
 			entry.LinkBroken = true
 		}

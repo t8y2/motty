@@ -1470,6 +1470,8 @@ var EnglishMessages = Messages{
 	DashboardSudoDisable:        "Stop using sudo to monitor this host",
 	DashboardSudoHint:           "Elevates monitoring commands for this dashboard host only.",
 	SFTPOpen:                    "Open",
+	SFTPExecute:                 "Execute",
+	SFTPExecuteTerminalBusy:     "Terminal is busy. Return to an empty shell prompt before executing.",
 	SFTPRename:                  "Rename",
 	SFTPMove:                    "Move to",
 	SFTPDelete:                  "Delete",

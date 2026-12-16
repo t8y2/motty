@@ -959,6 +959,9 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				if action == hitSFTPEditExternal && !local {
 					item.Disabled = item.Disabled || !w.owner.externalEditReady()
 				}
+				if action == hitSFTPExecute && !local {
+					item.Disabled = item.Disabled || !w.owner.canExecuteRemoteSFTP(&tab.session, tab.view)
+				}
 				if action == hitSFTPSend || action == hitSFTPDownloadHere {
 					item.Disabled = item.Disabled || !w.canTransferFrom(w.activeSide)
 				}
