@@ -150,7 +150,12 @@ func (color iconColor) recolor(pixels []byte, bgra bool) {
 }
 
 // WindowIcon is the chosen artwork for a new or running window.
-func (state *State) WindowIcon() app.WindowIcon { return state.iconColor.artwork().window }
+func (state *State) WindowIcon() app.WindowIcon {
+	if state == nil {
+		return AppIcon()
+	}
+	return state.iconColor.artwork().window
+}
 
 // StartupIcon returns the logo the saved settings choose for the Dock and
 // taskbar, read before any window exists. A store that cannot be read keeps the
