@@ -53,9 +53,8 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 		w.detachedWindow.Invalidate()
 		return true
 	}
-	w.cancelDrag()
-	w.endSubtabDrag()
-	w.closeAllPopovers()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
 	width, height, origin := state.detachedWindowBounds(moduleSFTPWorkspace, drop)
 	cfg := w.detachedConfig(width, height, origin)
 	win, err := state.options.OpenContentWindow(cfg, nil)
@@ -93,9 +92,8 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 		return
 	}
 	w.chipDrag.cancel()
-	w.cancelDrag()
-	w.endSubtabDrag()
-	w.closeAllPopovers()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
 	w.detached = false
 	win := w.detachedWindow
 	w.detachedWindow = nil
@@ -117,6 +115,8 @@ func (state *State) closeDetachedSFTPWorkspace() {
 		return
 	}
 	w.chipDrag.cancel()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
 	w.detached = false
 	win := w.detachedWindow
 	w.detachedWindow = nil
@@ -308,14 +308,17 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 				if tab == nil || tab.closed || !tab.hasWork() {
 					continue
 				}
+				w.clearTransientUI()
 				w.panes[side].activeTabID = tab.id
 				w.panes[side].mode = sftpPaneTabs
 				w.activeSide = side
 				w.closingTab = tab
 				w.closeConfirm = true
+				w.closeConfirmTitle = ""
+				w.closeConfirmDesc = ""
+				w.closeConfirmAction = ""
 				w.allowClose = func() {
-					w.closeConfirm = false
-					w.closingTab = nil
+					w.clearCloseConfirm()
 					w.removePaneTab(tab, false)
 					if !w.hasWork() {
 						allow()
@@ -323,7 +326,6 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 						w.requestDetachedClose(allow)
 					}
 				}
-				w.cancelDrag()
 				w.invalidate()
 				return
 			}
@@ -342,9 +344,8 @@ func (w *sftpWindow) onDetachedClosed() {
 	}
 	w.detached = false
 	w.detachedWindow = nil
-	w.cancelDrag()
-	w.endSubtabDrag()
-	w.closeAllPopovers()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
 	if w.owner != nil {
 		w.owner.invalidateWindow()
 	}
@@ -355,11 +356,12 @@ func (w *sftpWindow) endSubtabDrag() {
 }
 
 func (w *sftpWindow) closeAllPopovers() {
-	w.ui.menuOpen = false
-	for side := range 2 {
-		w.panes[side].subtabMenuOpen = false
-		w.panes[side].subtabMenuPinned = false
+	if w == nil {
+		return
 	}
+	w.ui.menuOpen = false
+	w.closeSubtabMenus()
+	w.closeSubtabContextMenu()
 }
 
 // declarePinnedSFTPMenu declares the right-click menu on the pinned SFTP tab.
