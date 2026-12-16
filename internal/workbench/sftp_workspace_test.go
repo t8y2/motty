@@ -1178,6 +1178,53 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 	})
 }
 
+// TestSFTPWorkspaceDragBadgeStaysOverDropTarget covers dragging a file onto
+// the opposite pane: the drop hint must not replace the badge that names what
+// is being dragged.
+func TestSFTPWorkspaceDragBadgeStaysOverDropTarget(t *testing.T) {
+	state, _, w, localTab, _, _, localDir := openSFTPWorkspaceFixture(t)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+
+	remoteList := w.ui.list[1]
+	if remoteList.Width <= 0 || remoteList.Height <= 0 {
+		t.Fatalf("remote list rect = %+v, want laid out", remoteList)
+	}
+	entry := localTab.folder().rows[rowIndexOnSide(t, w, 0, "local.yml")].entry
+	w.drag = sftpWindowDrag{
+		active: true, fromLocal: true, fromSide: 0, fromTabID: localTab.id,
+		sourceDir: localDir, entries: []sftpclient.Entry{entry},
+	}
+	point := gfx.Point{X: remoteList.X + remoteList.Width/2, Y: remoteList.Y + remoteList.Height/2}
+	w.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, X: point.X, Y: point.Y, Viewport: size})
+	if w.drag.target.kind != sftpDragPeer || w.drag.target.peer != w || w.drag.target.side != 1 {
+		t.Fatalf("drag target = %+v, want the remote pane", w.drag.target)
+	}
+
+	var painted gfx.Canvas
+	state.Paint(&painted, size)
+	texts := painted.Texts()
+	hint, badge := -1, -1
+	for index, txt := range texts {
+		if txt.Value == state.messages.SFTPWindow.DropUploadHint {
+			hint = index
+		}
+		if txt.Value == "local.yml" && txt.Layer == tooltipLayer {
+			badge = index
+		}
+	}
+	if hint < 0 {
+		t.Fatal("the drop target hint was not painted")
+	}
+	if badge < 0 {
+		t.Fatal("the dragged file badge was not painted over the drop target")
+	}
+	if texts[badge].Layer <= texts[hint].Layer {
+		t.Fatalf("badge layer = %d, drop hint layer = %d; want the badge above the hint", texts[badge].Layer, texts[hint].Layer)
+	}
+}
+
 // TestSFTPWorkspaceCrossWindowDragDrop covers dragging files between the pinned
 // SFTP workspaces of two windows in the same process group.
 func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
