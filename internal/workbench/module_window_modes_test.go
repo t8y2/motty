@@ -163,7 +163,7 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 
 	// Restore General defaults resets all 6 module modes back to main window.
 	state.openSettingsCategory(settingsGeneral)
-	state.restoreSettingsDefaults(settingsGeneral)
+	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
 		if state.moduleWindowMode(m) != moduleModeMain {
 			t.Fatalf("after restore defaults, module %d mode = %v, want moduleModeMain", m, state.moduleWindowMode(m))

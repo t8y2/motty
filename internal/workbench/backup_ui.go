@@ -1058,12 +1058,25 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
-			)
-		})
+		switch state.settingsSubTab() {
+		case settingsTabBackupScope:
+			page.group(m.SyncScopeGroup, func() {
+				page.hintRow(m.SyncScopeDescription)
+				for index, category := range syncCategories {
+					label, description := state.syncCategoryText(category)
+					page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+				}
+			})
+			return
+		case settingsTabBackupFile:
+			page.group(m.BackupGroupFile, func() {
+				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
+				)
+			})
+			return
+		}
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
@@ -1076,18 +1089,13 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
+		})
+		page.group(state.messages.SettingsSecSyncStatus, func() {
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
-		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
 		})
 	})
 }
