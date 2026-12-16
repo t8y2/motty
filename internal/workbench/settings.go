@@ -527,6 +527,12 @@ var settingsWheelMotion = gfx.Motion{Duration: 140 * time.Millisecond, Easing: g
 // of travel; a trackpad moves it by exactly what it reports.
 func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	step := event.StepY(24)
+	if step != 0 && !state.schemeBrowserOpen {
+		// The reader's own scroll ends a focus being brought into view, from
+		// where the page is shown now rather than where the reveal was taking
+		// it. A sideways wheel moves nothing here and leaves it.
+		state.endSettingsReveal()
+	}
 	// The page keeps the target; the declaration eases the value it lays out.
 	motion := gfx.Motion{}
 	if !event.Precise {
@@ -585,6 +591,8 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	before := state.settingsScroll
 	scroll := before
+	// Home and End go to an end of the page; the other keys move by a step.
+	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
 		if state.EditorFor(event.Target) != nil {
@@ -607,12 +615,21 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		case gfx.KeyUp:
 			scroll -= settingsKeyStep
 		case gfx.KeyHome:
-			scroll = 0
+			scroll, relative = 0, false
 		case gfx.KeyEnd:
-			scroll = maxScroll
+			scroll, relative = maxScroll, false
 		}
 	default:
 		return gfx.EventResult{}, false
+	}
+	// Only a key that scrolls the page ends a focus being brought into view:
+	// the page then goes on from where it is shown, not from the reveal's aim.
+	if state.settings.revealing {
+		if relative {
+			scroll += view.pageShown - before
+		}
+		state.endSettingsReveal()
+		before = state.settingsScroll
 	}
 	state.settingsScroll = min(max(scroll, 0), maxScroll)
 	if state.settingsScroll == before {
@@ -1338,4 +1355,17 @@ func (state *State) setAnimationsOff(off bool) {
 	for _, document := range state.fileWindows.documents {
 		document.invalidateWindows()
 	}
+}
+
+// endSettingsReveal stops bringing the keyboard's focus into view. A reveal
+// under way has already set the scrolls' targets past what the last paint
+// showed; the reader's own scroll goes from what they see instead.
+func (state *State) endSettingsReveal() {
+	view := &state.settings
+	if !view.revealing {
+		return
+	}
+	view.revealing = false
+	state.settingsScroll, view.pageMotion = view.pageShown, gfx.Motion{}
+	view.navScroll, view.navMotion = view.navShown, gfx.Motion{}
 }

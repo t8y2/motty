@@ -745,3 +745,161 @@ func TestSettingsWheelPageMovesOneScreenOfThePage(t *testing.T) {
 		t.Fatalf("a page notch up left the page at %v, want the top", state.settingsScroll)
 	}
 }
+
+// The page's title and its page-wide actions stay at the top while the groups
+// scroll beneath them: a quick wheel to either end no longer carries the header
+// away with the content, and the header takes none of the scroll's room.
+func TestSettingsHeaderStaysAboveTheScrollingGroups(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1000, Height: 520}
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return &canvas
+	}
+	before, ok := hitByID(paint(), hitSettingsRestoreDefaults)
+	if !ok {
+		t.Fatal("the terminal page has no restore-defaults button")
+	}
+	state.scrollSettings(gfx.ScrollEvent{DeltaY: 10000, Precise: true})
+	if state.settingsScroll <= 0 {
+		t.Fatal("the wheel did not scroll the settings page")
+	}
+	after, ok := hitByID(paint(), hitSettingsRestoreDefaults)
+	if !ok {
+		t.Fatal("scrolling to the end took the restore-defaults button off the page")
+	}
+	if after.Bounds != before.Bounds {
+		t.Fatalf("the header moved with the page: %+v then %+v", before.Bounds, after.Bounds)
+	}
+	view := state.settings.pageView
+	if bounds := state.settingsWorkspaceBounds(gfx.Rect{Width: size.Width, Height: size.Height}); view >= bounds.Height {
+		t.Fatalf("the scroll shows %v of the %v the workspace has: the header is still inside it", view, bounds.Height)
+	}
+	if view <= 0 {
+		t.Fatalf("the scroll has no room: %v", view)
+	}
+}
+
+// A row scrolled under the fixed header keeps none of its hit there: the
+// header's buttons take their own press at every scroll offset.
+func TestSettingsRowsScrolledUnderTheHeaderTakeNoPress(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	header := state.settings.declared.headerRow.Rect()
+	if header.Height <= 0 {
+		t.Fatal("the page has no header row")
+	}
+	inside := func(b gfx.Rect) bool {
+		return b.X >= header.X-1 && b.X+b.Width <= header.X+header.Width+1 &&
+			b.Y < header.Y+header.Height-1 && b.Y+b.Height > header.Y+1
+	}
+	for offset := float32(0); offset < 2400; offset += 37 {
+		state.settingsScroll = offset
+		state.settings.pageMotion = gfx.Motion{}
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, size)
+		for _, hit := range canvas.Hits() {
+			switch hit.ID {
+			case hitSettingsRestoreDefaults, hitSettingsViewport, hitSettingsPageBar:
+				continue
+			}
+			if inside(hit.Bounds) {
+				t.Fatalf("at offset %v the hit %v %q (%+v) lies over the header %+v", offset, hit.ID, hit.Label, hit.Bounds, header)
+			}
+		}
+		if hit, ok := hitByID(&canvas, hitSettingsRestoreDefaults); !ok || !inside(hit.Bounds) {
+			t.Fatalf("at offset %v the restore-defaults button is %+v, %v", offset, hit.Bounds, ok)
+		}
+	}
+}
+
+// Previewing a result in another category from deep in a long page lands the
+// row inside the scroll, below the fixed header, even though the page kept an
+// offset the new category does not have.
+func TestSettingsSearchPreviewFromADeepPageShowsTheRow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1280, Height: 800}
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return &canvas
+	}
+	paint()
+	state.scrollSettings(gfx.ScrollEvent{DeltaY: 100000, Precise: true})
+	paint()
+	if state.settingsScroll < 1000 {
+		t.Fatalf("the terminal page only scrolled to %v", state.settingsScroll)
+	}
+	typeInto(state, hitSettingsSearch, state.messages.SettingsConnectionTimeout)
+	paint()
+	index := -1
+	for i := 0; i < state.settings.count; i++ {
+		if state.settings.results[i].anchor == state.messages.SettingsConnectionTimeout {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the search found no connection timeout row")
+	}
+	state.previewSettingsResult(index)
+	for range 3 {
+		paint()
+	}
+	if state.settingsCategory != settingsConnection {
+		t.Fatalf("the preview opened category %d", state.settingsCategory)
+	}
+	canvas := paint()
+	row, ok := settingsChoiceIn(canvas, state.settingsTimeoutLabel(5*time.Second))
+	if !ok {
+		t.Fatal("the connection timeout choice is not painted")
+	}
+	view := state.settings.declared.scroll.Rect()
+	if row.Bounds.Y < view.Y || row.Bounds.Y+row.Bounds.Height > view.Y+view.Height {
+		t.Fatalf("the previewed row %+v is not inside the scroll %+v", row.Bounds, view)
+	}
+}
+
+// Search results scrolled up under the search field leave it its own press:
+// the deferred hits of the list are clipped to the list, not to the column.
+func TestSettingsSearchResultsScrolledUpLeaveTheFieldItsPress(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1280, Height: 600}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, "e")
+	state.Paint(&canvas, size)
+	if state.settings.count < 12 {
+		t.Fatalf("the search found only %d settings", state.settings.count)
+	}
+	field, ok := hitByID(&canvas, hitSettingsSearch)
+	if !ok {
+		t.Fatal("the search field has no hit")
+	}
+	for offset := float32(0); offset < 600; offset += 18 {
+		state.settings.navScroll = offset
+		state.settings.navMotion = gfx.Motion{}
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, size)
+		for _, hit := range canvas.Hits() {
+			if hit.ID == hitSettingsSearch || hit.Offscreen || hit.Bounds.Y >= field.Bounds.Y && hit.Bounds.Y+hit.Bounds.Height <= field.Bounds.Y+field.Bounds.Height {
+				continue
+			}
+			b := hit.Bounds
+			if b.X < field.Bounds.X+field.Bounds.Width && b.X+b.Width > field.Bounds.X &&
+				b.Y < field.Bounds.Y+field.Bounds.Height-1 && b.Y+b.Height > field.Bounds.Y+1 {
+				t.Fatalf("at offset %v the hit %q (%+v) lies over the search field %+v", offset, hit.Label, b, field.Bounds)
+			}
+		}
+	}
+}
