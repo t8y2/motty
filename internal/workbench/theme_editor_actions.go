@@ -52,7 +52,7 @@ func (state *State) clickThemeEditor(id gfx.ID) {
 		}
 		before := state.savedCustomSchemes()
 		schemes := state.terminalSchemes
-		application := state.applicationTheme
+		application := state.applicationTheme.clone()
 		schemeID, err := state.saveCustomScheme(e.collectDraft())
 		if err != nil {
 			e.error = err.Error()

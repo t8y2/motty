@@ -299,6 +299,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
+	if state.appearanceMode == appearanceCustom {
+		rowSearch(settingsAppearance, m.Themes.CustomMode, m.Themes.CustomModeDescription, "custom dark light system theme mode")
+		rowSearch(settingsAppearance, m.Themes.ThemeCode, m.Themes.ThemeCodeDescription, "theme code template import download nord catppuccin")
+	}
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {

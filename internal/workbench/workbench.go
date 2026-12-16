@@ -1914,7 +1914,7 @@ func (state *State) resolveAppearance() appearance {
 	case appearancePinnedDark:
 		return appearanceDark
 	case appearanceCustom:
-		return state.applicationTheme.colorAppearance()
+		return state.resolveCustomAppearance()
 	}
 	if state.options.SystemAppearance() == app.AppearanceLight {
 		return appearanceLight
@@ -1925,13 +1925,24 @@ func (state *State) resolveAppearance() appearance {
 // chooseAppearanceMode makes the user's choice, pinning a look or following the
 // system again, and reports whether anything changed.
 func (state *State) chooseAppearanceMode(mode appearanceMode) bool {
-	changed := state.appearanceMode != mode
-	if mode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
-		state.seedApplicationThemeFromTerminal()
+	previousMode := state.appearanceMode
+	changed := previousMode != mode
+	if mode == appearanceCustom && state.applicationTheme.Mode == "" && state.applicationTheme.Dark == nil && state.applicationTheme.Light == nil {
+		switch previousMode {
+		case appearancePinnedLight:
+			state.applicationTheme.setCustomMode(customModeLight)
+		case appearanceFollowSystem:
+			state.applicationTheme.setCustomMode(customModeSystem)
+		default:
+			state.applicationTheme.setCustomMode(customModeDark)
+		}
 	}
 	state.appearanceMode = mode
-	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
 	state.syncNativeAppearance() // before the system is read: a pin hides it
+	if mode == appearanceCustom {
+		state.ensureActiveCustomVariantSeeded()
+	}
+	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
 	look := state.resolveAppearance()
 	lookChanged := look != state.appearance
 	state.setAppearance(look)
@@ -1948,7 +1959,12 @@ func (state *State) syncNativeAppearance() {
 	case appearancePinnedDark:
 		state.options.SetNativeAppearance(app.AppearanceDark)
 	case appearanceCustom:
-		if state.resolveAppearance() == appearanceLight {
+		if state.applicationTheme.customMode() == customModeSystem {
+			state.options.SetNativeAppearance(app.AppearanceUnknown)
+			return
+		}
+		look := state.resolveCustomAppearance()
+		if state.applicationTheme.colorAppearanceFor(look) == appearanceLight {
 			state.options.SetNativeAppearance(app.AppearanceLight)
 		} else {
 			state.options.SetNativeAppearance(app.AppearanceDark)
@@ -1961,8 +1977,12 @@ func (state *State) syncNativeAppearance() {
 // systemAppearanceChanged is what the system's switch between light and dark
 // comes to. A user who pinned a look keeps it.
 func (state *State) systemAppearanceChanged() {
-	if state.closed || state.appearanceMode != appearanceFollowSystem {
+	if state.closed || !state.followsSystemAppearance() {
 		return
+	}
+	if state.appearanceMode == appearanceCustom {
+		state.ensureActiveCustomVariantSeeded()
+		state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
 	}
 	if look := state.resolveAppearance(); look != state.appearance {
 		state.setAppearance(look)
@@ -2871,13 +2891,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)
 	case id == hitTheme:
-		// The button flips the look that is showing, which is a choice.
-		if state.appearance.toggled() == appearanceLight {
-			state.chooseAppearanceMode(appearancePinnedLight)
-		} else {
-			state.chooseAppearanceMode(appearancePinnedDark)
-		}
-		state.save()
+		state.cycleThemeButton()
 	case id == hitCommandPalette:
 		state.openCommandPalette()
 	case id == hitHistoryOpen:

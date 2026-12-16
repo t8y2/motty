@@ -1664,11 +1664,9 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalSchemes[appearanceDark] = state.normalizeSchemeID(saved.TerminalSchemeDark)
 		state.terminalSchemes[appearanceLight] = state.normalizeSchemeID(saved.TerminalSchemeLight)
 	}
-	// 旧版自定义外观没有终端配色快照，待终端主题恢复后补齐，保留手动覆盖。
-	if state.appearanceMode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
-		state.seedApplicationThemeFromTerminal()
-	}
+	// 旧版或未初始化的自定义外观变体没有终端配色快照，待终端主题恢复后补齐，保留手动覆盖。
 	if state.appearanceMode == appearanceCustom {
+		state.ensureActiveCustomVariantSeeded()
 		state.refreshApplicationTheme()
 	}
 	state.terminalPad = terminalPadFromString(saved.TerminalPadding)
@@ -2098,6 +2096,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 	if saved.ApplicationTheme != nil {
 		if theme := saved.ApplicationTheme.snapshot(); theme != nil {
 			state.applicationTheme = *theme
+			state.applicationTheme.normalize()
 		}
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())

@@ -229,8 +229,23 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 			tool.hint, tool.style = state.messages.HideAppNavigation, iconButtonActive
 		}
 	case hitTheme:
-		tool.icon, tool.hint = iconSun, state.messages.LabelThemeToLight
-		if state.appearance == appearanceLight {
+		if state.appearanceMode == appearanceCustom {
+			switch state.applicationTheme.customMode() {
+			case customModeDark:
+				tool.icon, tool.hint = iconSun, state.messages.Themes.SwitchToCustomLight
+			case customModeLight:
+				tool.icon, tool.hint = iconDesktop, state.messages.Themes.SwitchToCustomSystem
+			default:
+				tool.icon, tool.hint = iconMoon, state.messages.Themes.SwitchToCustomDark
+			}
+			break
+		}
+		switch state.appearanceMode {
+		case appearancePinnedDark:
+			tool.icon, tool.hint = iconSun, state.messages.LabelThemeToLight
+		case appearancePinnedLight:
+			tool.icon, tool.hint = iconDesktop, state.messages.LabelThemeToSystem
+		default:
 			tool.icon, tool.hint = iconMoon, state.messages.LabelThemeToDark
 		}
 	case hitTransferCenter:
