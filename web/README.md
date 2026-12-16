@@ -1,9 +1,9 @@
 # Motty Web (spike)
 
-The Motty workbench compiled to WebAssembly. The page runs the SSH client and
-the workbench itself; the relay serves the page, moves each SSH, VNC and RDP
-byte stream over a WebSocket, and keeps the deployment's state on disk. The
-servers the page reaches see connections from the relay.
+The Motty workbench compiled to WebAssembly. The page renders the workbench;
+the relay serves it, runs each SSH session (`/session`) and remote-desktop
+client (`/desktop`) over WebSockets, and keeps the deployment's state on disk.
+The servers the page reaches see connections from the relay.
 
 ## Run
 
@@ -27,7 +27,7 @@ orchestrators. The relay:
 
 - serves the page and the `.wasm` with `application/wasm`; the build also
   writes `motty-full.wasm.br` and `.gz`, which the relay sends to browsers that
-  accept Brotli (about 17 MB instead of 91 MB; gzip is about 21 MB) and
+  accept Brotli (about 16 MB instead of 85 MB; gzip is about 20 MB) and
   revalidates with an ETag, so a reload does not fetch the module again;
 - accepts `GET /relay?target=host:port&token=...` as a WebSocket and copies the
   frames to one TCP connection;
@@ -91,12 +91,12 @@ saved passwords and the shell are only as private as the transport.
   outside. SOCKS5 and HTTP CONNECT forwards use the same listener. A remote
   forward listens on the SSH server as it does on the desktop, and its
   destination is dialed by the relay, which is the page's client network.
-- Remote desktops: VNC and RDP run in the page, with their byte streams
-  carried by the relay. RDP sound plays and the microphone captures through
-  Web Audio; the browser only offers the microphone in a secure context
-  (HTTPS or localhost), and the server must allow audio recording redirection.
-  The server identities the user trusts (RDP certificates, VNC server keys)
-  are kept on the relay beside `known_hosts`.
+- Remote desktops: the relay runs the VNC, RDP and SPICE clients and sends
+  framebuffer rectangles to the page, which paints them and sends pointer,
+  keyboard, text and clipboard input back. The server identities the user
+  trusts (RDP certificates, VNC server keys) are kept on the relay beside
+  `known_hosts`. RDP audio, microphone redirection and local drive sharing are
+  not part of the server-rendered path.
 - The terminal rings its bell with a short Web Audio tone, because a browser
   exposes no system-sound API.
 - Updates come with the deployment: the settings offer no update check or
@@ -128,15 +128,19 @@ saved passwords and the shell are only as private as the transport.
   editor, and importing another client's session files.
 - **Remote-forward destinations on your own machine**: the browser has no
   local network, so that side of a remote forward is the relay's.
-- **Server-side core, remaining bridges**: the relay now owns the SSH core. The
-  page's `workbench.Connection` adapter speaks `/session` to a relay-side
-  `sshconn` session (shells, commands, SFTP, forwarding, host-key/password prompts,
-  shell integration and shared tabs). Persistence, AI provider execution and
-  remote desktops still use the relay's HTTP/socket bridges; the architecture
-  decision and remaining migration stages are in
+- **Server-side core**: the relay owns the SSH core and the remote desktop
+  protocols. The page's `workbench.Connection` adapter speaks `/session` to a
+  relay-side `sshconn` session (shells, commands, SFTP, forwarding,
+  host-key/password prompts, shell integration and shared tabs) and `/desktop` to
+  the relay's VNC/RDP/SPICE clients. The relay keeps configuration
+  (`config.db`), trusted hosts, vault and vault key, command history, session
+  journal, RDP pins and the assistant database; the page's synchronous storage
+  calls read and write those relay endpoints, and provider HTTP goes through
+  the relay's `/ai/http` proxy. The design is recorded in
   `.private/decisions/0042-web-runs-the-ssh-core-on-the-server.md`.
-- **Size**: the current build is about 91.3 MB uncompressed, 17.4 MB with
-  Brotli and 21.4 MB gzipped. The page build omits the desktop-only
-  session-import parsers and their archive/crypto dependencies, and the
-  desktop Nerd Font lives outside the modules the page links; the rest is the
-  workbench UI and Viva.
+- **Size**: the current build is about 84.5 MB uncompressed, 16.1 MB with
+  Brotli and 19.8 MB gzipped. The page build omits the desktop-only
+  session-import parsers and their archive/crypto dependencies, no longer
+  links the VNC/RDP/SPICE client stacks (the relay runs them), and the desktop
+  Nerd Font lives outside the modules the page links; the rest is the workbench
+  UI and Viva.

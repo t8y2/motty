@@ -44,7 +44,14 @@ func main() {
 	} else {
 		shellURL += "/shell"
 	}
+	desktopURL := relayURL
+	if index := strings.LastIndex(desktopURL, "/relay"); index >= 0 {
+		desktopURL = desktopURL[:index] + "/desktop"
+	} else {
+		desktopURL += "/desktop"
+	}
 	js.Global().Set("mottyShellURL", shellURL)
+	js.Global().Set("mottyDesktopURL", desktopURL)
 	js.Global().Set("mottyRelayToken", relayToken)
 
 	// The configuration and known hosts live on the relay; this seeds them
