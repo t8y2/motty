@@ -55,6 +55,7 @@ const (
 	iconLock
 	iconRefresh
 	iconArrowUp
+	iconArrowRight
 	iconFolderOpen
 	iconActivity
 	// iconGauge is the resource monitor's own glyph: the speedometer that says
@@ -3647,6 +3648,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPanelsTopLeft:   icons.PanelsTopLeft,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
+	iconArrowRight:      icons.ArrowRight,
 	iconFolderOpen:      icons.FolderOpen,
 	iconFolderSolid:     icons.FolderSolid,
 	iconFolderSolidOpen: icons.FolderSolidOpen,

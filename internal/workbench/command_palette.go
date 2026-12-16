@@ -33,14 +33,15 @@ var (
 )
 
 type commandPaletteEntry struct {
-	label       string
-	primary     string // original-case primary name ranked ahead of prefixes, groups and commands
-	recency     string
-	recencyHint string
-	hostGroup   string // shown beside the name when a search hides the group headings
-	hostHint    string // tags and notes, with the login time in recent order
-	detail      string // shown after the label, muted (a host's address)
-	command     string // snippet command text searched alongside label and detail
+	label          string
+	accessibleName string // accessible name when the visible label alone is ambiguous
+	primary        string // original-case primary name ranked ahead of prefixes, groups and commands
+	recency        string
+	recencyHint    string
+	hostGroup      string // shown beside the name when a search hides the group headings
+	hostHint       string // tags and notes, with the login time in recent order
+	detail         string // shown after the label, muted (a host's address)
+	command        string // snippet command text searched alongside label and detail
 	// pinyin is the snippet name searched by its pinyin initials or syllables,
 	// as the connect picker searches host names; empty for every other row.
 	pinyin string
@@ -67,6 +68,9 @@ type commandPaletteEntry struct {
 	// newHost marks the fallback row a typed target added: choosing it opens the
 	// New Host form on that target instead of running a command.
 	newHost bool
+	// quickConnect marks a temporary connection candidate appended by the
+	// connect picker, carrying the parsed destination and protocol.
+	quickConnect *connection
 }
 
 // folds reports whether the entry is a header that opens and closes a group.
@@ -506,6 +510,11 @@ func (state *State) refreshCommandPalette() {
 			palette.visible = append(palette.visible, match.index)
 		}
 	}
+	// In the connect picker (default view), append quick-connect candidates
+	// after filtered matches when the query names a valid target.
+	if rawQuery != "" && palette.connect && !palette.workspaces {
+		state.appendConnectPickerQuickEntries(rawQuery)
+	}
 	// A target the user typed is the last thing the palette offers: when nothing
 	// else answered the search, creating the host it names is the next step.
 	if query != "" && !palette.connect && !palette.snippets && len(palette.visible) == 0 {
@@ -694,6 +703,16 @@ func (state *State) executeCommandPalette(visible int) {
 		return
 	}
 	entry := &palette.entries[palette.visible[visible]]
+	if entry.quickConnect != nil {
+		conn := *entry.quickConnect
+		state.closeCommandPalette()
+		state.pendingWorkspace, state.pendingPane = 0, 0
+		state.connectParsedInNewTab(conn)
+		if state.modal == modalNone && state.terminalPage() && state.pendingFocus.IsZero() {
+			state.returnKeyboardToTerminal()
+		}
+		return
+	}
 	if entry.newHost {
 		state.openNewHostFromTarget(palette.rawQuery)
 		return
