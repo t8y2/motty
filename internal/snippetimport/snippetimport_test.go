@@ -103,8 +103,8 @@ func TestParseNetcattySnippets(t *testing.T) {
 		first.Group != "Ops/Web" || first.Run || !first.Lines {
 		t.Fatalf("first entry = %+v", first)
 	}
-	if first.Shortcut != "control+f1" {
-		t.Fatalf("first shortcut = %q, want control+f1", first.Shortcut)
+	if chord, ok := ParseChord(first.Shortcut); !ok || chord.Modifiers != gfx.ModifierControl || chord.Key != gfx.KeyF1 {
+		t.Fatalf("first shortcut = %q, parsed as %+v, %v; want Control+F1", first.Shortcut, chord, ok)
 	}
 	second := result.Entries[1]
 	if second.Name != "Multi line" || !second.Run || second.Lines || second.Shortcut != "f8" {
