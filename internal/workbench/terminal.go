@@ -1527,6 +1527,7 @@ func (state *State) openShell(session *Session) {
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
 		config.X11 = &environ
+		config.X11Builtin = state.x11Builtin()
 	}
 	if session.host.AgentForward && session.host.isSSH() && !session.host.bootTerminal() {
 		config.AgentForward = true
