@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,7 +27,8 @@ import (
 // the local directories file transfers may use. A value is never changed once
 // published.
 type agentAccess struct {
-	mode gate.Mode
+	mode    gate.Mode
+	catalog []tools.Spec
 	// roots are the --transfer-root directories, then those allowed on the
 	// settings page that the command line does not already name.
 	roots []agentTransferRoot
@@ -36,20 +38,43 @@ type agentAccess struct {
 func (access *agentAccess) writes() bool { return access.mode == gate.ModeAllowAll }
 
 // offers is what decides the catalog the access offers.
-func (access *agentAccess) offers() tools.HeadlessOptions {
+func (access *agentAccess) offers(options AgentOptions) tools.HeadlessOptions {
 	return tools.HeadlessOptions{
 		Commands:   access.mode != gate.ModeObserve,
 		WriteFiles: access.writes(),
 		LocalFiles: len(access.roots) > 0,
-		Notes:      true,
+		Sudo:       access.writes() && (options.AllowSudo || options.SudoNoPassword),
+		Shell:      access.writes() && options.AllowShell,
+		Notes:      len(options.HostSelectors) == 0,
 		NoteWrites: access.writes(),
-		Hosts:      access.writes(),
-		Forwards:   access.writes(),
+		Hosts:      access.writes() && len(options.HostSelectors) == 0,
+		Forwards:   access.writes() && len(options.HostSelectors) == 0,
 	}
 }
 
-// tools is the catalog the access offers.
-func (access *agentAccess) tools() []tools.Spec { return tools.Headless(access.offers()) }
+func (options AgentOptions) validateAccess() error {
+	switch options.AccessLimit {
+	case "", "observe", "ask", "allow-all":
+	default:
+		return errors.New("--access must be observe, ask or allow-all")
+	}
+	if options.AllowSudo && options.SudoNoPassword {
+		return errors.New("choose only one of --allow-sudo and --sudo-nopasswd")
+	}
+	if options.AllowSudo && len(options.HostSelectors) == 0 {
+		return errors.New("--allow-sudo requires an explicit --host")
+	}
+	if len(options.AllowedTools) > 0 {
+		full := agentAccess{mode: gate.ModeAllowAll, roots: []agentTransferRoot{{}}}
+		available := tools.Headless(full.offers(options))
+		for _, name := range options.AllowedTools {
+			if !slices.ContainsFunc(available, func(spec tools.Spec) bool { return spec.Name == name }) {
+				return fmt.Errorf("--allow-tool %q is unknown or disabled by this configuration", name)
+			}
+		}
+	}
+	return nil
+}
 
 // agentModeRank orders the levels from least to most allowed.
 func agentModeRank(mode gate.Mode) int {
@@ -65,7 +90,7 @@ func agentModeRank(mode gate.Mode) int {
 // agentInstructions do not depend on the level: a client reads them once, when
 // it connects, and the level can change afterwards.
 const agentInstructions = "Tools to work on the saved hosts the user opened to you in Motty. Call list_hosts or list_sessions to get a host id. " +
-	"A host connects when you first use it. Commands run without a terminal and keep no state between calls. " +
+	"A host connects when you first use it. Ordinary commands keep no state. If offered, terminal_shell_open starts a private persistent shell; use terminal_shell_send, terminal_poll and terminal_stop with its job_id. Never send passwords. terminal_sudo_exec runs a separate privileged command. " +
 	"What the tools may do follows the access level the user sets in Motty, and the tool list changes with it while this server runs. " +
 	"Nobody can approve anything here: under the read-only and command levels a call that would need approval is refused; " +
 	"under full access, commands, file changes and note edits run without approval, and a note edit also writes the Markdown file a linked note points to. " +
@@ -124,8 +149,12 @@ func (b *agentBackend) refreshAccess() error {
 		b.savedRoots = &saved
 		b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
 	}
+	level := mcpModeFromSetting(mode)
+	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
+		level = mcpModeFromSetting(limit)
+	}
 	b.applyAccessLocked(&agentAccess{
-		mode:  mcpModeFromSetting(mode),
+		mode:  level,
 		roots: mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
 	})
 	return nil
@@ -137,6 +166,16 @@ func (b *agentBackend) refreshAccess() error {
 // was removed is canceled too. The caller holds accessMu.
 func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	previous := b.currentAccess()
+	changed := previous.catalog == nil || previous.offers(b.options) != next.offers(b.options)
+	next.catalog = previous.catalog
+	if changed {
+		next.catalog = tools.Headless(next.offers(b.options))
+		if allowed := b.options.AllowedTools; len(allowed) > 0 {
+			next.catalog = slices.DeleteFunc(next.catalog, func(spec tools.Spec) bool {
+				return !slices.Contains(allowed, spec.Name)
+			})
+		}
+	}
 	b.access.Store(next)
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
 	b.mu.Lock()
@@ -154,7 +193,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 		task.mu.Unlock()
 	}
 	b.mu.Unlock()
-	if b.accessChanged != nil && previous.offers() != next.offers() {
+	if b.accessChanged != nil && changed {
 		b.accessChanged(next)
 	}
 }

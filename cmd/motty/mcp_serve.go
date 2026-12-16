@@ -27,6 +27,15 @@ func runMCPServe(args []string) int {
 		hosts = append(hosts, value)
 		return nil
 	})
+	access := flags.String("access", "allow-all", "Client ceiling: observe, ask, or allow-all (still bounded by Motty settings)")
+	allowSudo := flags.Bool("allow-sudo", false, "Enable sudo with the saved login password on explicitly selected --host entries under full access")
+	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer sudo without sending a password under full access")
+	allowShell := flags.Bool("allow-shell", false, "Enable persistent SSH shells under full access")
+	var allowedTools []string
+	flags.Func("allow-tool", "Restrict this client to the named MCP tools (repeatable)", func(name string) error {
+		allowedTools = append(allowedTools, name)
+		return nil
+	})
 	var transferRoots []string
 	flags.Func("transfer-root", "Allow MCP file transfers within this local directory (repeatable; requires full access)", func(value string) error {
 		transferRoots = append(transferRoots, value)
@@ -35,8 +44,8 @@ func runMCPServe(args []string) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: motty mcp-serve [--data-dir directory] [--host host ...] [--transfer-root directory ...]")
+	if flags.NArg() > 0 || *access == "" {
+		flags.Usage()
 		return 2
 	}
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -55,6 +64,11 @@ func runMCPServe(args []string) int {
 		Log:            os.Stderr,
 		TransferRoots:  transferRoots,
 		HostSelectors:  hosts,
+		AccessLimit:    *access,
+		AllowedTools:   allowedTools,
+		AllowSudo:      *allowSudo,
+		SudoNoPassword: *sudoNoPassword,
+		AllowShell:     *allowShell,
 	})
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)

@@ -73,6 +73,12 @@ type AgentOptions struct {
 	// HostSelectors optionally limits this process to specific authorized SSH
 	// hosts. Names and addresses resolve to stable catalog IDs at startup.
 	HostSelectors []string
+	// Limits belong to this stdio process, never to a client-supplied name.
+	AccessLimit    string
+	AllowedTools   []string
+	AllowSudo      bool
+	SudoNoPassword bool
+	AllowShell     bool
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
@@ -119,6 +125,9 @@ func (options AgentOptions) withDefaults() AgentOptions {
 // agent is not served unrecorded.
 func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options AgentOptions) error {
 	options = options.withDefaults()
+	if err := options.validateAccess(); err != nil {
+		return err
+	}
 	catalog, err := readAgentCatalog(options.StatePath)
 	if err != nil {
 		return err
@@ -149,7 +158,7 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	// modes nothing can approve a call, so policy requests remain refusals.
 	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
 	server, err := mcp.NewStdio(mcp.Config{
-		Tools:        backend.currentAccess().tools(),
+		Tools:        backend.currentAccess().catalog,
 		Dispatch:     backend.dispatch(agentGate, log),
 		ServerName:   "motty",
 		Version:      "1",
@@ -160,7 +169,7 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 		return err
 	}
 	backend.accessChanged = func(access *agentAccess) {
-		if err := server.SetTools(access.tools()); err != nil {
+		if err := server.SetTools(access.catalog); err != nil {
 			fmt.Fprintln(options.Log, "motty mcp-serve: cannot tell the client the tools changed:", err)
 		}
 	}
@@ -1146,7 +1155,10 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		access := b.currentAccess()
 		call := agentGate
 		call.Mode = access.mode
-		result := call.Run(withCallAccess(ctx, access), name, raw)
+		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
+		if slices.ContainsFunc(access.catalog, func(spec tools.Spec) bool { return spec.Name == name }) {
+			result = call.Run(withCallAccess(ctx, access), name, raw)
+		}
 		b.audit(ctx, log, name, raw, result)
 		return result
 	}
@@ -1180,7 +1192,7 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 		Cwd        string   `json:"cwd"`
 	}
 	_ = json.Unmarshal(raw, &call)
-	if call.JobID == "" && name == tools.NameTerminalStart {
+	if call.JobID == "" && (name == tools.NameTerminalStart || name == tools.NameTerminalShellOpen) {
 		var view struct {
 			JobID string `json:"job_id"`
 		}
@@ -1237,6 +1249,9 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	}
 	if call.JobID != "" && summary == "" {
 		summary = "job " + call.JobID
+	}
+	if name == tools.NameTerminalShellSend {
+		summary = "interactive shell input"
 	}
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}

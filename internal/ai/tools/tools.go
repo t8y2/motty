@@ -105,11 +105,14 @@ func DecodeRequestAgentMode(raw []byte) (RequestAgentModeArgs, error) {
 const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit, exec or set -e end the user's session, so run a script that needs them in bash -c '...'."
 
 const (
-	NameListSessions   = "list_sessions"
-	NameListHosts      = "list_hosts"
-	NameTerminalRead   = "terminal_read"
-	NameTerminalExec   = "terminal_exec"
-	NameToolOutputRead = "tool_output_read"
+	NameListSessions      = "list_sessions"
+	NameListHosts         = "list_hosts"
+	NameTerminalRead      = "terminal_read"
+	NameTerminalExec      = "terminal_exec"
+	NameTerminalSudoExec  = "terminal_sudo_exec"
+	NameTerminalShellOpen = "terminal_shell_open"
+	NameTerminalShellSend = "terminal_shell_send"
+	NameToolOutputRead    = "tool_output_read"
 	// NameTerminalSend writes input to the terminal without waiting for a
 	// prompt. A device console or an interactive program may have no prompt to
 	// wait for, and terminal_exec refuses to type into one.
@@ -329,6 +332,8 @@ func SelectedUpload() Spec { return selectedUploadSpec }
 // only after the separately confirmed full access, and local transfers only
 // when explicit transfer roots were granted.
 type HeadlessOptions struct {
+	// Opt-in, full-access tools for a dedicated stdio client.
+	Sudo, Shell bool
 	// Commands offers terminal_exec, terminal_start, terminal_poll,
 	// terminal_stop and terminal_exec_many.
 	Commands bool
@@ -395,6 +400,9 @@ func Headless(options HeadlessOptions) []Spec {
 		case NameSFTPRemove:
 			spec.Description = "Delete one remote file or empty directory on an authorized saved host over SFTP. Full access was enabled, so this does not request approval. Deletion cannot be undone."
 		}
+		if options.Shell && (spec.Name == NameTerminalPoll || spec.Name == NameTerminalStop) {
+			spec.Description += " Also accepts a terminal_shell_open job_id."
+		}
 		out = append(out, hostSchema(spec, options.WriteFiles && options.LocalFiles))
 	}
 	for _, spec := range hostFileSpecs {
@@ -404,6 +412,14 @@ func Headless(options HeadlessOptions) []Spec {
 		out = append(out, spec)
 	}
 	out = append(out, hostStatusSpecs...)
+	if options.Commands && options.WriteFiles {
+		if options.Sudo {
+			out = append(out, sudoSpec)
+		}
+		if options.Shell {
+			out = append(out, shellSpecs...)
+		}
+	}
 	if options.Hosts {
 		out = append(out, hostSpecs...)
 	}
@@ -432,6 +448,14 @@ func isRZSZ(name string) bool {
 
 // Lookup finds a tool by name.
 func Lookup(name string) (Spec, bool) {
+	if name == NameTerminalSudoExec {
+		return sudoSpec, true
+	}
+	for _, spec := range shellSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
 	for _, spec := range noteSpecs {
 		if spec.Name == name {
 			return spec, true
@@ -694,20 +718,26 @@ func DecodeTerminalSend(raw []byte) (TerminalSendArgs, error) {
 	if a.Session, err = session(w.Session); err != nil {
 		return a, err
 	}
-	if w.Data != nil {
-		if len(*w.Data) > MaxCommandBytes {
-			return a, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
-		}
-		if err := text("data", *w.Data, true); err != nil {
-			return a, err
-		}
-		a.Data = *w.Data
+	a.Data, a.Enter, err = terminalInput(w.Data, w.Enter)
+	return a, err
+}
+
+func terminalInput(data *string, enter *bool) (string, bool, error) {
+	var input string
+	if data != nil {
+		input = *data
 	}
-	a.Enter = w.Enter != nil && *w.Enter
-	if a.Data == "" && !a.Enter {
-		return a, errors.New("nothing to send: set data, enter, or both")
+	if len(input) > MaxCommandBytes {
+		return "", false, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
 	}
-	return a, nil
+	if err := text("data", input, true); err != nil {
+		return "", false, err
+	}
+	submit := enter != nil && *enter
+	if input == "" && !submit {
+		return "", false, errors.New("nothing to send: set data, enter, or both")
+	}
+	return input, submit, nil
 }
 
 // SendBytes is what a terminal_send call writes: Data exactly as given, then a

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -17,6 +18,8 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+	"motty/internal/vault"
 )
 
 var _ gate.FileReader = (*agentBackend)(nil)
@@ -211,6 +214,18 @@ func (b *agentBackend) ChecksumFile(ctx context.Context, args tools.FileChecksum
 }
 
 func (b *agentBackend) ExecCommand(ctx context.Context, args tools.HostExecArgs) (gate.CommandResult, error) {
+	return b.execCommand(ctx, args, false)
+}
+
+func (b *agentBackend) ExecSudoCommand(ctx context.Context, args tools.HostExecArgs) (gate.CommandResult, error) {
+	savedPasswordAllowed := b.options.AllowSudo && b.hostScope != nil
+	if !b.currentAccess().writes() || (!savedPasswordAllowed && !b.options.SudoNoPassword) {
+		return gate.CommandResult{}, errAgentNotOffered
+	}
+	return b.execCommand(ctx, args, true)
+}
+
+func (b *agentBackend) execCommand(ctx context.Context, args tools.HostExecArgs, sudo bool) (gate.CommandResult, error) {
 	started := time.Now()
 	result := gate.CommandResult{}
 	entry, err := b.acquire(ctx, args.Session)
@@ -225,7 +240,16 @@ func (b *agentBackend) ExecCommand(ctx context.Context, args tools.HostExecArgs)
 	if args.Cwd != "" {
 		command = agentCommandAt(args.Command, args.Cwd)
 	}
-	executed, err := entry.conn.Exec(limited, command, maxExecOutput)
+	conn := entry.connection()
+	if conn == nil {
+		return result, errAgentClosed
+	}
+	var executed sshconn.ExecResult
+	if sudo {
+		executed, err = b.execSudo(limited, entry.host, conn, command)
+	} else {
+		executed, err = conn.Exec(limited, command, maxExecOutput)
+	}
 	result.Output = strings.ToValidUTF8(string(executed.Output), "�")
 	result.Stdout = strings.ToValidUTF8(string(executed.Stdout), "�")
 	result.Stderr = strings.ToValidUTF8(string(executed.Stderr), "�")
@@ -237,6 +261,39 @@ func (b *agentBackend) ExecCommand(ctx context.Context, args tools.HostExecArgs)
 	}
 	result.TimedOut = errors.Is(err, context.DeadlineExceeded)
 	return result, fmt.Errorf("SSH command failed: %w", err)
+}
+
+func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Conn, command string) (sshconn.ExecResult, error) {
+	catalog := b.snapshot()
+	current, ok := catalog.hostByCatalogID(host.CatalogID)
+	if !ok || current.Address != host.Address || current.Port != host.Port || current.User != host.User || current.Credential != host.Credential || current.Auth != host.Auth {
+		return sshconn.ExecResult{}, errors.New("host changed; reconnect before using sudo")
+	}
+	// Only the target's login secret can answer sudo. Key-only and locked
+	// logins can still use a host configured for passwordless sudo.
+	var password string
+	if b.options.AllowSudo && !b.options.SudoNoPassword && host.Auth.usesPassword() {
+		if secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore); err == nil {
+			name := catalog.passwordSecret(host, sshconn.Endpoint{}, sshconn.EndpointTarget)
+			if value, found, err := secrets.Get(name); err == nil && found {
+				password = value
+			}
+		}
+	}
+	if !b.currentAccess().writes() || !(*b.permitted.Load())[host.CatalogID] {
+		return sshconn.ExecResult{}, errAgentLowered
+	}
+	result, err := conn.ExecSudo(ctx, command, password, maxExecOutput)
+	if password != "" {
+		// A misconfigured remote end can echo stdin, including in a startup error.
+		for _, stream := range []*[]byte{&result.Output, &result.Stdout, &result.Stderr} {
+			*stream = bytes.ReplaceAll(*stream, []byte(password), []byte("[redacted]"))
+		}
+		if err != nil && strings.Contains(err.Error(), password) {
+			err = errors.New("sudo failed; remote error suppressed")
+		}
+	}
+	return result, err
 }
 
 func agentCommandAt(command, cwd string) string {

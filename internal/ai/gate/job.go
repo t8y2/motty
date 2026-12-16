@@ -63,11 +63,43 @@ type jobView struct {
 	Interrupted  *bool  `json:"interrupt_sent,omitempty"`
 }
 
+type ShellJobs interface {
+	ShellOpen(context.Context, string) (JobStatus, error)
+	ShellSend(context.Context, string, []byte) error
+}
+
 func (g Gate) runJob(ctx context.Context, name string, raw []byte) Result {
 	if outputOwner(ctx) == "" {
 		return Result{Text: name + " needs an MCP client session that can read the job later; it is not available here", IsError: true}
 	}
 	switch name {
+	case tools.NameTerminalShellOpen, tools.NameTerminalShellSend:
+		shells, ok := g.Backend.(ShellJobs)
+		if !ok || g.Mode != ModeAllowAll || g.Target != nil {
+			return Result{Text: "interactive shells require full access on an enabled stdio server", IsError: true, Denied: true}
+		}
+		if name == tools.NameTerminalShellOpen {
+			session, err := tools.DecodeShellOpen(raw)
+			if err != nil {
+				return failure(err)
+			}
+			status, err := shells.ShellOpen(ctx, session)
+			if err != nil {
+				return failure(err)
+			}
+			return jobResult(status, status.Start, false)
+		}
+		id, input, err := tools.DecodeShellSend(raw)
+		if err != nil {
+			return failure(err)
+		}
+		if denied := g.ask(ctx, name, tools.Exec, "", "interactive shell input", risk.Classify(string(input))); denied != nil {
+			return *denied
+		}
+		if err := shells.ShellSend(ctx, id, input); err != nil {
+			return failure(err)
+		}
+		return Result{Text: "input queued; use terminal_poll to read output"}
 	case tools.NameTerminalStart:
 		args, err := tools.DecodeTerminalStart(raw)
 		if err != nil {
