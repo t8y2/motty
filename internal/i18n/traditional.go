@@ -2197,7 +2197,8 @@ var traditionalAISettings = AISettingsMessages{
 	MCPResetDone:             "權杖已重置",
 
 	MCPTransferDirectory:       "本機傳輸目錄",
-	MCPTransferDirectoryDesc:   "桌面 HTTP MCP 只能從此資料夾及其子資料夾上傳，也只能下載到這裡。",
+	MCPTransferDirectoryDesc:   "SFTP 只能從此目錄及其子目錄上傳檔案，也只能下載到這些位置。",
+	MCPTransferDirectoryUnset:  "尚未選擇目錄，代理無法使用 SFTP 上傳或下載檔案。",
 	MCPTransferDirectoryChoose: "選擇資料夾",
 }
 var traditionalTools = ToolsMessages{

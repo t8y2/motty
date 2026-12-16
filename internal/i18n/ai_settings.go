@@ -316,6 +316,7 @@ type AISettingsMessages struct {
 
 	MCPTransferDirectory       string
 	MCPTransferDirectoryDesc   string
+	MCPTransferDirectoryUnset  string
 	MCPTransferDirectoryChoose string
 
 	MCPModeAllowAll    string
