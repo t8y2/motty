@@ -51,6 +51,11 @@ func (store FileKeystore) Delete(_, _ string) error {
 	return nil
 }
 
+// LoadIfUnlocked is Load: a file has no locked state.
+func (store FileKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return store.Load(service, account)
+}
+
 // Sealer seals a key for the signed-in user of this computer and opens it again:
 // the system's data protection, which keeps the key out of reach of anyone who
 // only copies the file.
@@ -101,6 +106,11 @@ func (store SealedFileKeystore) Delete(_, _ string) error {
 	return nil
 }
 
+// LoadIfUnlocked is Load: a file has no locked state.
+func (store SealedFileKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return store.Load(service, account)
+}
+
 // FallbackKeystore is the system's store with key files behind it. The plain
 // File is written only where the system has no store at all; a refusal by a
 // store that exists is reported, never answered by putting the key somewhere
@@ -122,6 +132,22 @@ func (store FallbackKeystore) Load(service, account string) ([]byte, error) {
 	}
 	if store.Overflow != nil {
 		key, err := store.Overflow.Load(service, account)
+		if err == nil || !keyElsewhere(err) {
+			return key, err
+		}
+	}
+	return store.File.Load(service, account)
+}
+
+// LoadIfUnlocked is Load without asking a locked system store to unlock. A
+// locked system store is reported as such: the key is not moved to a file.
+func (store FallbackKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	key, err := store.System.LoadIfUnlocked(service, account)
+	if err == nil || !keyElsewhere(err) {
+		return key, err
+	}
+	if store.Overflow != nil {
+		key, err := store.Overflow.LoadIfUnlocked(service, account)
 		if err == nil || !keyElsewhere(err) {
 			return key, err
 		}

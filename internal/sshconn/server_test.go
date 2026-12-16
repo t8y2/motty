@@ -85,14 +85,19 @@ type testServer struct {
 	x11, refuseX11 bool
 	// agentForward accepts "auth-agent-req@openssh.com" on sessions and
 	// queries the forwarded agent through an "auth-agent@openssh.com"
-	// channel, the way a remote ssh-add would.
-	agentForward bool
-	lastConn     *ssh.ServerConn // the most recent connection, guarded by mu
+	// channel, the way a remote ssh-add would. When agentForwardOnce is also
+	// set, only the first request is accepted, matching OpenSSH sshd's
+	// once-per-connection guard.
+	agentForward             bool
+	agentForwardOnce         bool
+	agentForwardAcceptedOnce bool
+	lastConn                 *ssh.ServerConn // the most recent connection, guarded by mu
 
-	mu        sync.Mutex
-	passwords []string // every password the server was offered
-	active    int      // authenticated SSH connections currently open
-	group     sync.WaitGroup
+	mu              sync.Mutex
+	passwords       []string // every password the server was offered
+	active          int      // authenticated SSH connections currently open
+	sessionChannels int      // session channels accepted, for checks that none goes out
+	group           sync.WaitGroup
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -253,6 +258,9 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 							if err != nil {
 								continue
 							}
+							server.mu.Lock()
+							server.sessionChannels++
+							server.mu.Unlock()
 							server.group.Add(1)
 							go func() {
 								defer server.group.Done()
@@ -449,6 +457,12 @@ func (server *testServer) activeConnections() int {
 	return server.active
 }
 
+func (server *testServer) sessionsAccepted() int {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.sessionChannels
+}
+
 // harness wires a connection to a notification channel so tests wait on
 // status changes instead of sleeping.
 type harness struct {
@@ -464,7 +478,7 @@ func dial(t *testing.T, server *testServer, mutate func(*Config)) *harness {
 	config := Config{
 		Host: host, Port: port, User: "tester",
 		KnownHostsPath: filepath.Join(t.TempDir(), "motty", "known_hosts"),
-		IdentityFiles:  []string{}, // never read the developer's real keys
+		IdentityFiles:  []string{},
 		Notify: func() {
 			select {
 			case h.changes <- struct{}{}:
@@ -675,7 +689,13 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			shell.resizes = append(shell.resizes, [4]int{int(payload.Columns), int(payload.Rows), int(payload.Width), int(payload.Height)})
 			shell.mu.Unlock()
 		case "auth-agent-req@openssh.com":
-			if !server.agentForward {
+			server.mu.Lock()
+			allowed := server.agentForward && (!server.agentForwardOnce || !server.agentForwardAcceptedOnce)
+			if allowed && server.agentForwardOnce {
+				server.agentForwardAcceptedOnce = true
+			}
+			server.mu.Unlock()
+			if !allowed {
 				request.Reply(false, nil)
 				continue
 			}

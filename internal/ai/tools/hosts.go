@@ -19,7 +19,7 @@ const (
 
 // HostSelectorProtocols are the protocol names host_create and host_update
 // accept. "ssh" is the default; an empty string means the same.
-var HostSelectorProtocols = []string{"ssh", "telnet", "serial", "vnc", "rdp", "wsl", "adb"}
+var HostSelectorProtocols = []string{"ssh", "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb", "web"}
 
 // HostQueryArgs selects what to read from the saved catalog.
 type HostQueryArgs struct {
@@ -55,6 +55,9 @@ type HostEditArgs struct {
 	// ProxyProfileID names a saved outbound proxy profile the host is reached
 	// through. An empty string through a pointer goes back to the default route.
 	ProxyProfileID *string `json:"proxy_profile_id,omitempty"`
+	// TLS turns on TLS for a SPICE host, which then connects to the server's
+	// TLS port.
+	TLS *bool `json:"tls,omitempty"`
 
 	// Group operations.
 	Name    *string `json:"name,omitempty"`
@@ -77,11 +80,11 @@ var hostSpecs = []Spec{
 	},
 	{
 		Name:        NameHostEdit,
-		Description: "Change the saved host catalog. action create needs label and address (protocol defaults to ssh); update changes only the fields given for host_id; delete requires an exact host_id and never a wildcard. Host fields: protocol (ssh, telnet, serial, vnc, rdp, wsl, adb), label, address, port, user, group, tags, notes, credential_id (an existing saved credential, checked; its secret is never seen), jump_host_id (an existing SSH host to route through), proxy_profile_id (an existing saved outbound proxy profile; empty clears it). Group actions: group_create (name, optional parent), group_rename (name, new_name), group_move (name, parent), group_delete (name; only an empty group). create refuses a repeat of the same name in the same group; for a protocol other than SSH it also refuses the same address, port and protocol, while SSH profiles may share an address and port. A new host is not opened to agents. delete refuses a host that is the jump host of another, and a host this server is connected to. Returns the saved host id.",
+		Description: "Change the saved host catalog. action create needs label and address (protocol defaults to ssh); update changes only the fields given for host_id; delete requires an exact host_id and never a wildcard. Host fields: protocol (ssh, telnet, serial, vnc, rdp, spice, wsl, adb, web), label, address, port, user, group, tags, notes, credential_id (an existing saved credential, checked; its secret is never seen), jump_host_id (an existing SSH host to route through), proxy_profile_id (an existing saved outbound proxy profile; empty clears it), tls (a SPICE host connects to the server's TLS port; other protocols refuse it). Group actions: group_create (name, optional parent), group_rename (name, new_name), group_move (name, parent), group_delete (name; only an empty group). create refuses a repeat of the same name in the same group; for a protocol other than SSH it also refuses the same address, port and protocol, while SSH profiles may share an address and port. A new host is not opened to agents. delete refuses a host that is the jump host of another, and a host this server is connected to. Returns the saved host id.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"action":{"type":"string","enum":["create","update","delete","group_create","group_rename","group_move","group_delete"]},` +
 			`"host_id":{"type":"string","maxLength":256},` +
-			`"protocol":{"type":"string","enum":["ssh","telnet","serial","vnc","rdp","wsl","adb"]},` +
+			`"protocol":{"type":"string","enum":["ssh","telnet","serial","vnc","rdp","spice","wsl","adb","web"]},` +
 			`"label":{"type":"string","maxLength":256},` +
 			`"address":{"type":"string","maxLength":1024},` +
 			`"port":{"type":"integer","minimum":1,"maximum":65535},` +
@@ -92,6 +95,7 @@ var hostSpecs = []Spec{
 			`"credential_id":{"type":"string","maxLength":256},` +
 			`"jump_host_id":{"type":"string","maxLength":256},` +
 			`"proxy_profile_id":{"type":"string","maxLength":256},` +
+			`"tls":{"type":"boolean"},` +
 			`"name":{"type":"string","maxLength":1024},` +
 			`"new_name":{"type":"string","maxLength":1024},` +
 			`"parent":{"type":"string","maxLength":1024}` +
@@ -104,8 +108,8 @@ var hostSpecs = []Spec{
 // schema. A field outside the action's set is refused rather than ignored, so a
 // misspelled or misplaced argument cannot silently do nothing.
 var hostEditAllowed = map[string]string{
-	"create":       " protocol label address port user group tags notes credential_id jump_host_id proxy_profile_id ",
-	"update":       " host_id protocol label address port user group tags notes credential_id jump_host_id proxy_profile_id ",
+	"create":       " protocol label address port user group tags notes credential_id jump_host_id proxy_profile_id tls ",
+	"update":       " host_id protocol label address port user group tags notes credential_id jump_host_id proxy_profile_id tls ",
 	"delete":       " host_id ",
 	"group_create": " name parent ",
 	"group_rename": " name new_name ",

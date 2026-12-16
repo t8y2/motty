@@ -248,7 +248,7 @@ func sftpSizeExecutor(state *State, view *sftpView, local bool) Connection {
 		return nil
 	}
 	session, ok := state.sftpSession(view)
-	if !ok || session.host.System == sshconn.SystemUnknown || session.host.System == sshconn.SystemWindows || session.host.interactiveOnly() {
+	if !ok || session.host.System == sshconn.SystemUnknown || session.host.System == sshconn.SystemWindows || session.host.probesDisabled() {
 		return nil
 	}
 	return view.fileConnection(session)

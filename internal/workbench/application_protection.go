@@ -177,6 +177,9 @@ func (s *State) lockApplication() {
 func (s *State) sealProfile() {
 	p := s.appProtection
 	p.locked.Store(p.record.Version != 0 || p.openErr != nil)
+	if hub := s.ai.desktopMCPHub; hub != nil && s.appLocked() {
+		hub.disconnectHTTPClients()
+	}
 	p.generation++
 	p.supportChecked = false
 	p.systemAuto = false
@@ -199,6 +202,7 @@ func (s *State) sealProfile() {
 			child.SetConcealed(true)
 		}
 		w.syncMenuBar()
+		w.syncWindowTitle()
 		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}
@@ -225,6 +229,7 @@ func (s *State) resumeApplication(windows []*State) {
 		}
 		w.syncShortcutCapture()
 		w.syncMenuBar()
+		w.syncWindowTitle()
 		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}

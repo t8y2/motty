@@ -2,6 +2,12 @@ package i18n
 
 // AISettingsMessages are the texts of the assistant's settings section.
 type AISettingsMessages struct {
+	AIDefaultModelGroup    string
+	AIDefaultModelRow      string
+	AIDefaultModelDesc     string
+	AIDefaultModelNone     string
+	AIDefaultModelSearchPH string
+
 	Title       string
 	Description string
 	// StoreErrorFmt takes the reason the assistant's database could not be used.
@@ -203,6 +209,7 @@ type AISettingsMessages struct {
 	ModelProbeTip     string
 	ModelProbing      string
 	ModelProbeSkipped string
+	ProbeTimedOut     string
 	ModelProbeFailed  string
 	ModelTagReasoning string
 
@@ -229,6 +236,9 @@ type AISettingsMessages struct {
 	ModelReasoningTagOff      string
 
 	// Behaviour.
+	Instructions            string
+	InstructionsDesc        string
+	InstructionsPH          string
 	BehaviourTitle          string
 	AutoRun                 string
 	AutoRunDesc             string
@@ -303,6 +313,11 @@ type AISettingsMessages struct {
 	MCPZCodeHint       string
 	MCPClientLabel     string
 	MCPPreviewHint     string
+
+	MCPTransferDirectory       string
+	MCPTransferDirectoryDesc   string
+	MCPTransferDirectoryUnset  string
+	MCPTransferDirectoryChoose string
 
 	MCPModeAllowAll    string
 	MCPAllowAllTitle   string

@@ -721,11 +721,7 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.Label(label, bounds, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: tab.foreground})
 		}
 		var session *Session
-		if tab.fileSession != 0 {
-			if manager := state.sftpWindows[tab.fileSession]; manager != nil && !manager.closed {
-				session = &manager.session
-			}
-		} else if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
+		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
 			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
 		}
 		if tab.output != outputAlertNone && !tab.compact && !editing {

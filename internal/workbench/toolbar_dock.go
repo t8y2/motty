@@ -260,10 +260,10 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 }
 
 func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]barTool) []barTool {
-	var terminal [maxBarTools]barTool
+	terminal := &state.toolbarDock.terminalBuffer
 	var terminalTools []barTool
 	if session, active := state.toolbarRailSession(); session != nil {
-		terminalTools = state.activeTerminalTools(session, &terminal)
+		terminalTools = state.activeTerminalTools(session, terminal)
 		if !active {
 			// Focus rests on a pane with no terminal of its own. Keep the live
 			// pane's tools in their places, disabled: the rail belongs to the
@@ -273,10 +273,12 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 				return tool.id == hitToolbarLatency
 			})
 			for index := range terminalTools {
-				terminalTools[index].disabled = true
+				if terminalTools[index].id != hitNotesPanel {
+					terminalTools[index].disabled = true
+				}
 			}
 		}
-	} else if state.noteSidebarVisible() {
+	} else if state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) {
 		// Restored/disconnected sessions still need the action that closes the browser.
 		terminalTools = append(terminal[:0], barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: iconButtonActive})
 	}
@@ -328,11 +330,12 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			}
 		})
 	}
-	// The compact pane-tools menu is synthesized after catalog ordering and has
-	// no customizable entry of its own. Keep it with the terminal's default rail.
+	// The compact pane-tools menu and the single-pane broadcast pause are
+	// synthesized after catalog ordering and have no customizable entry of
+	// their own. Keep them with the terminal's default rail.
 	if zone == state.defaultToolbarDockZone(toolbarTerminal) {
 		for _, tool := range terminalTools {
-			if tool.id == hitWorkspacePaneTools {
+			if tool.id == hitWorkspacePaneTools || tool.id == hitBroadcastPause {
 				tools = append(tools, tool)
 			}
 		}

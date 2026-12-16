@@ -37,7 +37,7 @@ func (state *State) aiRunStatusText() (status, usage string) {
 	if ai.run != nil {
 		stats = &ai.run.stats
 	} else if ai.pendingRun != nil {
-		stats = ai.pendingRun
+		stats = &ai.pendingRun.stats
 	}
 	if stats == nil {
 		return "", ""
@@ -135,11 +135,12 @@ func (state *State) aiRecordFinishedRun(stats *aiRunStats) {
 }
 
 func (state *State) aiFinishPendingRun(phase aiRunPhase) {
-	stats := state.ai.pendingRun
-	if stats == nil {
+	pending := state.ai.pendingRun
+	if pending == nil {
 		return
 	}
 	state.ai.pendingRun = nil
+	stats := &pending.stats
 	stats.duration = max(state.now()-stats.startedAt, 0)
 	stats.phase = phase
 	state.aiRecordFinishedRun(stats)

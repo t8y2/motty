@@ -103,6 +103,12 @@ type settingsUI struct {
 	// the workspace content box, inside the slot's border. The wheel and the
 	// paint both clamp to it, so the end of the page is reachable either way.
 	pageView float32
+	// pageFocus is the keyboard focus the last paint saw; a change is a move
+	// the page brings into view (followSettingsFocus).
+	pageFocus gfx.ID
+	// revealing says the focus is still being brought into view: a control the
+	// scroll hid entirely is reached a row at a time, one paint each.
+	revealing bool
 
 	// pageMotion and navMotion are how the next target change is presented: a
 	// wheel notch eases over settingsWheelMotion, while a trackpad's precise
@@ -110,6 +116,9 @@ type settingsUI struct {
 	// The last wheel's motion stays in the view between frames, so the whole
 	// move keeps its curve; every programmatic move clears it.
 	pageMotion, navMotion gfx.Motion
+	// navFocusView is the list's height when the focused entry was last kept
+	// in view, so a window that got shorter under it can be told apart.
+	navFocusView float32
 	// pageShown and navShown are the offsets the last declaration laid out at:
 	// on the way to a target they are the animated values, and the search anchor
 	// is measured from the page's.
@@ -142,7 +151,17 @@ func (state *State) settingsSearching() bool {
 	}
 	query := strings.ToLower(strings.TrimSpace(raw))
 	if query == "" {
+		// Emptying the box puts the categories back as clearing it does: the
+		// list shows the category the results left the page on.
+		was := view.built
 		view.built, view.count, view.raw = false, 0, ""
+		if was {
+			view.selected = -1
+			view.jump, view.locate = "", ""
+			view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+			view.navScroll, view.navMotion = 0, gfx.Motion{}
+			state.revealSettingsCategory()
+		}
 		return false
 	}
 	view.raw, view.language, view.built, view.count = raw, state.language, true, 0
@@ -188,6 +207,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
+	row(settingsGeneral, m.SettingsTabHover, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
 	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
@@ -221,6 +241,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
+		if state.options.OpenContentWindow != nil {
+			mw := m.ModuleWindows
+			moduleAlias := "separate window pop out detach floating 独立窗口 弹出 分离 弹窗 視窗 彈出"
+			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
+			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
+				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
+			}
+		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")
@@ -249,6 +277,22 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
+
+	if state.options.SetGlobalToggleShortcut != nil {
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
+	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if primaryModifier == gfx.ModifierMeta {
+		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+	}
+	for _, help := range state.completionKeys() {
+		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+	}
+
+	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
@@ -257,7 +301,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.TerminalBottomRows, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
+	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.GutterRow, "")
+	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
@@ -267,6 +313,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	if platformPastesOnCtrlV() {
+		row(settingsTerminal, tools.CtrlVPasteRow, tools.CtrlVPasteDescription)
+	}
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.BellRow, tools.BellDescription)
@@ -298,7 +347,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
-	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
@@ -342,6 +390,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
+	monitorAutoAlias := "resource monitor auto open"
+	switch state.language {
+	case i18n.Chinese:
+		monitorAutoAlias = "资源监控 自动打开 随连接"
+	case i18n.TraditionalChinese:
+		monitorAutoAlias = "資源監控 自動開啟 隨連線"
+	}
+	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -369,9 +425,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
 	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
+	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
-	row(settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrderDescription)
-	row(settingsFiles, tools.FilesOpenMode, tools.FilesOpenModeDescription)
 	row(settingsFiles, tools.FilesDirectoryTree, "")
 	group(settingsFiles, tools.FilesCommonGroup, tools.FilesCommonGroup, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
@@ -386,10 +441,35 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
 	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
+	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
+
+	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
+	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
+	row(settingsAssistant, ai.ModelsTitle, "")
+	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
+	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
+	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
+	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
+	row(settingsAssistant, ai.SendKey, "")
+	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	row(settingsAssistant, ai.History, ai.HistoryDesc)
+	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
+
+	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
+	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.MCPEndpoint, "")
+	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	row(settingsMCP, ai.AgentConfig, "")
+	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
 	row(settingsSecurity, m.AppLock.ChangePassword, "")
@@ -419,42 +499,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		{tools.SyncScopeKnownHosts, tools.SyncScopeKnownHostsDescription},
 	} {
 		row(settingsBackup, entry.label, entry.description)
-	}
-
-	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
-	row(settingsAssistant, ai.ModelsTitle, "")
-	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
-	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
-	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
-	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
-	row(settingsAssistant, ai.SendKey, "")
-	row(settingsAssistant, ai.Redact, ai.RedactDesc)
-	row(settingsAssistant, ai.History, ai.HistoryDesc)
-	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
-
-	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
-	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
-	row(settingsMCP, ai.MCPEndpoint, "")
-	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentConfig, "")
-	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
-
-	if state.options.SetGlobalToggleShortcut != nil {
-		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
-	}
-	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
-	if primaryModifier == gfx.ModifierMeta {
-		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
-	}
-	for action := shortcutAction(1); action < shortcutActionCount; action++ {
-		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
-	}
-	for _, help := range state.completionKeys() {
-		row(settingsShortcuts, help.label, help.keys+" "+help.description)
 	}
 
 	about := m.About

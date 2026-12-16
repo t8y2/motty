@@ -96,7 +96,7 @@ func (state *State) runExportEncryptedHostCatalog(form *formDialog) string {
 	if err != nil {
 		return state.backupErrorText(err)
 	}
-	state.writeExportedHostCatalog(sealed, len(document.Hosts), encryptedHostCatalogName)
+	state.writeExportedHostCatalog(sealed, len(document.Hosts), state.hostCatalogExportFile(encryptedHostCatalogName))
 	return ""
 }
 
@@ -116,27 +116,48 @@ func (state *State) exportPlainHostCatalog() {
 		return
 	}
 	data = append(data, '\n')
-	state.writeExportedHostCatalog(data, len(document.Hosts), plainHostCatalogName)
+	state.writeExportedHostCatalog(data, len(document.Hosts), state.hostCatalogExportFile(plainHostCatalogName))
+}
+
+// hostExportFile is how an exported host file is saved: the picker's title, the
+// name it offers, and the extension and filter it accepts.
+type hostExportFile struct {
+	title         string
+	suggestedName string
+	extension     string
+	filterName    string
+	filterPattern string
+}
+
+// hostCatalogExportFile is the JSON catalog's way of saving, under name.
+func (state *State) hostCatalogExportFile(name string) hostExportFile {
+	return hostExportFile{
+		title:         state.messages.ExportHosts,
+		suggestedName: name,
+		extension:     "json",
+		filterName:    "Motty host catalog",
+		filterPattern: "*.json",
+	}
 }
 
 // writeExportedHostCatalog asks where to save an export and writes it there
-// privately; suggestedName is the file name offered.
-func (state *State) writeExportedHostCatalog(data []byte, count int, suggestedName string) {
+// privately.
+func (state *State) writeExportedHostCatalog(data []byte, count int, file hostExportFile) {
 	path, err := state.options.SaveFile(app.SaveFileOptions{
-		Title:            state.messages.ExportHosts,
-		SuggestedName:    suggestedName,
-		DefaultExtension: "json",
-		Filters:          []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
+		Title:            file.title,
+		SuggestedName:    file.suggestedName,
+		DefaultExtension: file.extension,
+		Filters:          []app.FileFilter{{Name: file.filterName, Pattern: file.filterPattern}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return
 	}
 	if err != nil {
-		state.showActionFailure(state.messages.ExportHosts, err, state.messages.ActionFeedback.FilePickerFailed)
+		state.showActionFailure(file.title, err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
 	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(state.messages.ExportHosts, err)
+		state.showFileSaveFailure(file.title, err)
 		return
 	}
 	state.status = fmt.Sprintf(state.messages.HostCatalogExportedFmt, count, path)
@@ -659,6 +680,9 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	if !host.applyTransport(entry.savedTransport) {
 		return Host{}, false
 	}
+	// An imported host shares no folder: a file from elsewhere must not hand
+	// a directory of this computer to its server. The user sets it here.
+	host.SharedFolder = ""
 	if entry.Label == "" || !validEndpoint(host.Protocol, entry.Address) || !validCatalogID(entry.ID) {
 		return Host{}, false
 	}

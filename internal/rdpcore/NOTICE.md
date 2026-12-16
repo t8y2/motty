@@ -18,7 +18,9 @@ serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
 files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
 and microphone input as a new `protocol/audin` package (PCM only) after the
-copy was taken; see `docs/remote-desktop.md`.
+copy was taken; see `docs/remote-desktop.md`. Drive redirection came back from
+upstream's `protocol/rdpdr` (the handshake and `disk.go`, without the printer,
+serial, parallel and smartcard devices), with the changes listed below.
 
 Changed:
 
@@ -133,3 +135,67 @@ Changed:
   every tile a server sent uncompressed was drawn upside down. Servers do that
   for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
   inside the session (issue #1932).
+* `protocol/rdpdr` (drive redirection, restored from upstream; each change is
+  marked "Motty" in the code):
+  * Paths are opened through an `os.Root`, which confines them, symlinks
+    included, to the shared directory when the file is opened. Upstream checked
+    them with `filepath.EvalSymlinks` first and opened them by name after, and
+    only lexically when the parent did not exist yet. An absolute symlink is
+    treated as leading out of the share.
+  * A directory marked for deletion is removed with `Remove`, and marking one
+    that holds anything answers `STATUS_DIRECTORY_NOT_EMPTY`. Upstream used
+    `RemoveAll`, so `rmdir` on a non-empty directory deleted everything in it
+    on the client.
+  * A missing file is `STATUS_NO_SUCH_FILE`, as FreeRDP answers. xrdp turns
+    upstream's `STATUS_OBJECT_NAME_NOT_FOUND` into EIO, so no file could be
+    created on the drive.
+  * A rename honours `ReplaceIfExists` (upstream replaced the target
+    regardless), takes a name that finds the file itself (a change of case on a
+    case-insensitive file system) for no collision, and closes every handle on
+    the file or under the directory around the rename, which Windows needs;
+    those handles follow it to the new name (upstream's kept the old one).
+  * The volume reports the shared directory's real size and free space
+    (upstream: a fixed 4 GiB with 2 GiB free) and the file system "NTFS"
+    (upstream: FAT32, whose 4 GiB file limit Windows then applies).
+  * FILETIME values of -1 and -2 (and any other negative one) leave a time
+    unchanged, and converting a late one no longer overflows.
+  * A read returns at most 16 MiB (upstream allocated the server's Length, up to
+    4 GiB); a read at the end is an empty success; every failure carries its
+    Length field; `FileAllocationInformation` is supported, and
+    `FileBasicInformation` sets the times.
+  * The drives are announced at Client ID Confirm when no User Logged On will
+    follow (an RDP 5.1 server) or the user is logged on already (the
+    handshake run again); upstream then announced an empty list. A Server
+    Announce starts the handshake over, so one run again answers once, and a
+    User Logged On before its capability response waits for it.
+  * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
+    displays), with the characters Windows refuses in a drive name replaced
+    by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
+    read is taken from the name's leading ASCII letters, digits, spaces, `_`,
+    `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
+    could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
+    Windows refuse the drive.
+  * A search pattern longer than a file name (255 characters) is refused;
+    I/O requests waiting for the worker are bounded in number as well as in
+    bytes; every completion carries the body its request's response has
+    (upstream sent none for a lock, an unknown request or device).
+  * A handle that lost its file (a reopen after a rename failed) still
+    deletes it on close.
+  * A file that is read-only on this computer opens read-only for
+    `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
+    request that asks for no write access (upstream's `FILE_OPEN` fell back
+    for any). Its read-only attribute can be set and cleared through
+    `FileBasicInformation` (the owner's write permission); it can be deleted
+    either way, as on Unix, when its directory can be written; otherwise, or
+    when it opened read-only for another reason (a read-only file system, a
+    file in use), the delete is refused when it is asked for. Drives are announced in order
+    of device ID.
+  * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
+    to exist; a missing parent directory is not created.
+  * Patterns match `[` and `\` literally and understand the DOS wildcards
+    `<`, `>` and `"` that Windows sends (upstream: `filepath.Match`, so `dir
+    *.txt` from cmd found nothing), and the root lists no `..`.
+  * I/O requests run on a goroutine of their own, from a copy of their bytes,
+    so a slow disk does not hold up the receive loop; files are closed when the
+    connection ends, and nothing is sent after `Close`, so a completion
+    finished late cannot reach the next connection.

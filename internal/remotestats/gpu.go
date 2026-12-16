@@ -40,6 +40,10 @@ type GPU struct {
 	PowerLimitWatts float64
 	FanPercent      float64
 	Processes       []GPUProcess
+	// ProcessesKnown records that the NVIDIA compute-process query answered,
+	// even when it listed none. Without it the card's process list is unknown,
+	// not empty: the query timed out, was killed or is not supported.
+	ProcessesKnown bool
 }
 
 // GPUProcess is one compute process an NVIDIA driver reports against a GPU.
@@ -59,6 +63,7 @@ type GPUProcess struct {
 const (
 	gpuNvidiaPrefix        = "gop-gpu-nvidia "
 	gpuNvidiaProcessPrefix = "gop-gpu-nvidia-proc "
+	gpuNvidiaProcessOK     = "gop-gpu-nvidia-proc-ok"
 	gpuRocmPrefix          = "gop-gpu-rocm "
 	gpuSysfsPrefix         = "gop-gpu-sysfs "
 	gpuDarwinPrefix        = "gop-gpu-darwin "
@@ -230,15 +235,16 @@ func nvidiaProcessName(value string) string {
 }
 
 // attachNvidiaProcesses moves each process row onto the GPU whose UUID matches.
-// Unmatched rows are dropped so untrusted output cannot invent a GPU.
-func attachNvidiaProcesses(gpus []GPU, processes []GPUProcess) []GPU {
-	if len(processes) == 0 {
-		return gpus
-	}
+// Unmatched rows are dropped so untrusted output cannot invent a GPU, and known
+// says whether the compute-process query answered at all.
+func attachNvidiaProcesses(gpus []GPU, processes []GPUProcess, known bool) []GPU {
 	matched := make(map[string][]GPUProcess, len(gpus))
 	for index := range gpus {
 		gpu := &gpus[index]
 		if gpu.UUID == "" {
+			continue
+		}
+		if len(processes) == 0 {
 			continue
 		}
 		for _, process := range processes {
@@ -248,8 +254,16 @@ func attachNvidiaProcesses(gpus []GPU, processes []GPUProcess) []GPU {
 		}
 	}
 	for index := range gpus {
-		processes := matched[gpus[index].UUID]
-		gpus[index].Processes = processes[:min(len(processes), MaxGPUProcesses)]
+		gpu := &gpus[index]
+		if gpu.Vendor == "NVIDIA" && gpu.UUID != "" {
+			gpu.ProcessesKnown = known
+		}
+		processes := matched[gpu.UUID]
+		if len(processes) == 0 {
+			gpu.Processes = nil
+			continue
+		}
+		gpu.Processes = processes[:min(len(processes), MaxGPUProcesses)]
 	}
 	return gpus
 }

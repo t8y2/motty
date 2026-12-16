@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -261,44 +262,52 @@ func (state *State) dropStates() []*State {
 	return states
 }
 
-// fileDropWindowAt is the server window under a screen point, other than the
-// drag's source. Only a window of its own can be found this way; a file tab is
-// found through the tab strip.
-func (state *State) fileDropWindowAt(at gfx.Point, exclude *sftpWindow) *sftpWindow {
-	for _, member := range state.dropStates() {
-		for _, w := range member.sftpWindows {
-			if w == nil || w == exclude || w.closed || w.window == nil || w.frame == nil {
-				continue
-			}
-			if w.visible != nil && !w.visible() {
-				continue
-			}
-			if frame, ok := w.frame(); ok && pointInRect(at.X, at.Y, frame) {
-				return w
-			}
-		}
-	}
-	return nil
+// sftpWorkspaceDropTarget is the SFTP workspace tab of another main window
+// under a screen point, and where in its visible folder a file drag would land.
+type sftpWorkspaceDropTarget struct {
+	window *sftpWindow
+	side   int
+	tabID  uint64
+	target string
+	row    int
 }
 
-// fileDragTabAt is the file tab under a screen point, other than the drag's
-// source: any main window of the process, including this one.
-func (state *State) fileDragTabAt(at gfx.Point, exclude *sftpWindow) (*State, uint32, bool) {
+// workspaceDropTargetAt finds another main window's SFTP workspace under a
+// screen point. Every visible pane and sub-tab in that workspace is a target;
+// the source window chooses which state owns the transfer.
+func (state *State) workspaceDropTargetAt(at gfx.Point, exclude *sftpWindow) (sftpWorkspaceDropTarget, bool) {
 	for _, member := range state.dropStates() {
-		if member.closed || member.frame == nil || (member.windowVisible != nil && !member.windowVisible()) {
+		if member == nil || member == state || member.closed || member.terminalOnly || member.activeSection != sectionSFTP {
+			continue
+		}
+		if member.windowVisible != nil && !member.windowVisible() {
+			continue
+		}
+		w := member.sftpWorkspace
+		if w == nil || w.closed || w == exclude || member.frame == nil {
 			continue
 		}
 		frame, ok := member.frame()
 		if !ok || !pointInRect(at.X, at.Y, frame) {
 			continue
 		}
-		if id, ok := member.fileTabAtWindowPoint(at.X-frame.X, at.Y-frame.Y); ok {
-			if w := member.sftpWindows[id]; w != nil && w != exclude {
-				return member, id, true
+		x, y := at.X-frame.X, at.Y-frame.Y
+		if tab, side, dir, valid := w.subtabDropTarget(x, y, 0); valid {
+			return sftpWorkspaceDropTarget{window: w, side: side, tabID: tab.id, target: dir, row: -1}, true
+		}
+		for side := range 2 {
+			target, row, valid := w.dropTargetSide(side, x, y)
+			if !valid {
+				continue
 			}
+			tab := w.visibleTabOn(side)
+			if tab == nil {
+				continue
+			}
+			return sftpWorkspaceDropTarget{window: w, side: side, target: target, row: row}, true
 		}
 	}
-	return nil, 0, false
+	return sftpWorkspaceDropTarget{}, false
 }
 
 // terminalPaneAtScreen is the live terminal under a screen point in any main
@@ -457,6 +466,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	for _, session := range payload.sessions {
 		old := session.ID
 		session.ID = state.nextSessionID
+		if session.tabShare != nil {
+			session.tabShare.id = session.ID
+		}
 		state.nextSessionID++
 		renamed[layoutcore.SessionID(old)] = layoutcore.SessionID(session.ID)
 		session.paneSlot = 0
@@ -492,6 +504,33 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			state.configureTerminal(moved)
 		}
 		added = append(added, session.ID)
+	}
+	// A multiplexer tab names the tab it was opened from by that window's
+	// number: it follows the move when that tab came along, and is forgotten
+	// otherwise, so it never names an unrelated tab here.
+	for _, id := range added {
+		moved, ok := state.sessionByIDPointer(id)
+		if !ok {
+			continue
+		}
+		// A check the window it left was making answers there, and finds no
+		// tab by the number it had: the tab here is not waiting for it.
+		wasChecking := moved.muxChecking
+		moved.muxChecking = false
+		if wasChecking && moved.muxName != "" && moved.conn != nil && moved.term != nil && moved.term.shell == nil && moved.term.opening == nil &&
+			!moved.term.ended && moved.conn.Status().Phase == sshconn.PhaseConnected {
+			// It was looking for its session before its shell opened: look
+			// again here, and open it.
+			moved.muxCheckOnOpen = true
+			state.openShell(moved)
+		}
+		if moved.muxSource != 0 {
+			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
+			moved.muxSource = 0
+			if came {
+				moved.muxSource = uint32(source)
+			}
+		}
 	}
 	index := len(state.workspaceTabs)
 	newPlace, hasNewPlace := -1, false

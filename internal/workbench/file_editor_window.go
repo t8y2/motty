@@ -422,13 +422,20 @@ func (m *fileWindowManager) config() app.Config {
 // window's Paint stays, because it also paints what the page only lays out (the
 // editor, the menus and the notices).
 func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
+	width, height := 1000, 760
+	var origin *gfx.Point
+	owner := m.pageOwner()
+	if owner != nil {
+		width, height, origin = owner.detachedWindowBounds(moduleDocuments, m.pendingOrigin)
+	}
 	base := app.Config{
 		Title:          m.messagesTitle(),
-		Icon:           AppIcon(),
-		Width:          1000,
-		Height:         760,
+		Icon:           m.ownerWindowIcon(),
+		Width:          width,
+		Height:         height,
 		MinWidth:       fileWindowMinWidth,
 		MinHeight:      fileWindowMinHeight,
+		Origin:         origin,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: m.windowControlsStyle,
@@ -441,7 +448,17 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		OnShortcut:     m.shortcut,
 		OnScroll:       m.scroll,
 		OnCloseRequest: m.requestClose,
-		OnClosed:       onClosed,
+		OnClosed: func() {
+			m.chipDrag.cancel()
+			if onClosed != nil {
+				onClosed()
+			}
+		},
+		OnFrameChange: func(frame gfx.Rect) {
+			if o := m.pageOwner(); o != nil {
+				o.rememberModuleWindowFrame(moduleDocuments, frame)
+			}
+		},
 	}
 	fallbackBorder := base.ClearColor
 	base.WindowBorderColor = func() app.Color {
@@ -452,6 +469,33 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 	}
 	config := desktop.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
 	config.Paint = base.Paint
+	pagePointer := config.OnPointer
+	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if d := m.activeDocument(); d != nil && d.owner != nil {
+			if res, handled := m.chipDrag.handlePointer(d.owner, event, hitDocumentDetachedChip, moduleDocuments,
+				d.name, d.source,
+				func(target *State, _ *components.DockEdge) {
+					d.owner.moveDocumentToTab(d)
+				}); handled {
+				return res
+			}
+		}
+		if pagePointer != nil {
+			return pagePointer(event)
+		}
+		return m.pointer(event)
+	}
+	pageKey := config.OnKey
+	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if !event.Release && event.Key == gfx.KeyEscape && m.chipDrag.pressed {
+			m.chipDrag.cancel()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if pageKey != nil {
+			return pageKey(event)
+		}
+		return m.key(event)
+	}
 	return config
 }
 
@@ -500,6 +544,20 @@ func (m *fileWindowManager) ownerTheme() gfx.Color {
 		}
 	}
 	return gfx.LightTheme().Background
+}
+
+func (m *fileWindowManager) ownerWindowIcon() app.WindowIcon {
+	for _, key := range m.order {
+		if d := m.documents[key]; d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	for _, d := range m.documents {
+		if d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	return AppIcon()
 }
 
 func (m *fileWindowManager) resetTabNavigation() {
@@ -645,7 +703,7 @@ func (m *fileWindowManager) declareTabsSection(width float32) {
 	}
 	theme := activeDocument.owner.Theme()
 	metrics := theme.Metrics
-	actionReserve := barTabHeight + barGap
+	actionReserve := float32(0)
 	available := max(width-24-actionReserve, 1)
 	tabWidth, contentWidth, overflow := documentTabLayout(available, len(m.order))
 	pitch := tabWidth + barGap
@@ -668,7 +726,6 @@ func (m *fileWindowManager) declareTabsSection(width float32) {
 			m.tabs.viewport.Children(func() {
 				m.declareDocumentTabRows(activeDocument, metrics, scroll)
 			})
-			declareDocumentActionButton(activeDocument.owner.pal, hitDocumentMoveToTab, icons.PanelsTopLeft, activeDocument.owner.messages.FileWindow.MoveToTab, barTabHeight, activeDocument.closePending() || m.closingAll)
 		})
 		if overflow {
 			m.tabs.scrollbar = ui.Slot().FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
@@ -765,14 +822,14 @@ func (d *fileDocument) hostColor() string {
 	if d.owner == nil || d.local {
 		return ""
 	}
-	if d.origin != nil {
-		return d.origin.session.host.Color
+	if d.originTab != nil {
+		return d.originTab.session.host.Color
 	}
 	if d.view == nil {
 		return ""
 	}
-	if d.view.detached != nil {
-		return d.view.detached.session.host.Color
+	if d.view.paneTab != nil {
+		return d.view.paneTab.session.host.Color
 	}
 	for index := range d.owner.sessions {
 		if d.owner.sessions[index].files == d.view {
@@ -898,6 +955,10 @@ func (m *fileWindowManager) pointer(event gfx.PointerEvent) gfx.EventResult {
 func (m *fileWindowManager) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Release {
 		return gfx.EventResult{}
+	}
+	if event.Key == gfx.KeyEscape && m.chipDrag.pressed {
+		m.chipDrag.cancel()
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if event.Target.Scope() == hitDocumentTabList || event.Target.Scope() == hitDocumentTabCloseList {
 		return m.tabKey(event)

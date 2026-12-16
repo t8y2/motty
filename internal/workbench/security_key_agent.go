@@ -230,7 +230,7 @@ func (agent *securityKeyAgent) keyMaterial(request sshconn.SecurityKeyRequest) (
 	if agent.state.secrets.vault == nil {
 		return nil, "", errors.New("the saved key needs an unlocked vault")
 	}
-	value, found, err := agent.state.secrets.vault.Get(request.Path)
+	value, found, err := agent.state.secrets.vault.GetIfKeyLoaded(request.Path)
 	if err != nil {
 		return nil, "", err
 	}

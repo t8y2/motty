@@ -210,6 +210,10 @@ func hostKeyAlgorithms(known, wanted []string) []string {
 
 // defaultHostKeys is the fallback order for an already-known host. The secure
 // algorithms precede the legacy ones after the trusted keys have had priority.
+// ssh-dss is left out: it is offered only when the host's algorithm list asks
+// for it, or when a saved DSA key is already on file (hostKeyAlgorithms keeps
+// that key type through its known-key fallback).
 func defaultHostKeys() []string {
-	return slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
+	keys := slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
+	return slices.DeleteFunc(keys, func(algo string) bool { return algo == ssh.InsecureKeyAlgoDSA })
 }

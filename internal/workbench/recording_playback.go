@@ -123,7 +123,15 @@ func (state *State) chooseRecording() {
 // file panel, is taken as a recording to play. The system only says which files
 // are dragged when they are dropped, so the hover accepts on the place alone;
 // the file's content then decides, and a file that is not a recording says so.
-func (state *State) recordingDropArea() bool { return state.modal == modalNone }
+func (state *State) recordingDropArea(x, y float32) bool {
+	if state.modal != modalNone || state.pointInContext(x, y) {
+		return false
+	}
+	if _, onPane := state.paneBoundsAt(x, y); onPane {
+		return false
+	}
+	return true
+}
 
 func readRecordingFile(path string) (*recordingFile, error) {
 	handle, err := os.Open(path)

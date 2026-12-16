@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/term"
 	"motty/internal/workbench/icons"
@@ -176,6 +177,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
+				!pinyin.Match(entry.Name, query) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.cells[2]), query) {
@@ -407,12 +409,13 @@ func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeD
 		if sameSnippetGroup(form.list[srcIdx].Group, destGroup) {
 			return
 		}
-		form.list[srcIdx].Group = destGroup
-		form.selected = srcIdx
-		state.snippetTreeExpandAncestors(destGroup)
-		form.resetSnippetPreview()
-		state.refreshSnippets()
-		state.save()
+		name := form.list[srcIdx].Name
+		if err := state.moveSnippetWithRetry(srcIdx, destGroup); err != nil {
+			state.reportSnippetSaveFailure(err)
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.Tools.StatusSnippetMovedFmt, name)
+		state.showActionInfo(state.messages.Tools.SnippetsTitle, state.status)
 		return
 	}
 	// Dropping a snippet before/after another snippet: adopt its group and reorder.
@@ -437,7 +440,9 @@ func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeD
 	state.snippetTreeExpandAncestors(entry.Group)
 	form.resetSnippetPreview()
 	state.refreshSnippets()
-	state.save()
+	if err := state.saveWithResult(); err != nil {
+		state.reportSnippetSaveFailure(err)
+	}
 }
 
 func (state *State) clickSnippetsPage(id gfx.ID) bool {
@@ -469,6 +474,9 @@ func (state *State) clickSnippetsPage(id gfx.ID) bool {
 	switch id {
 	case hitSnippetAdd:
 		state.startInlineSnippetDraft(form.selectedFolder)
+	case hitSnippetTransfer:
+		state.flushInlineSnippetSave()
+		form.transferMenu = true
 	case hitSnippetGroups:
 		state.openSnippetGroupsManager()
 	case hitSnippetSend:
@@ -583,14 +591,19 @@ func (state *State) declareSnippetsWorkspace() {
 	if len(form.list) == 0 && !form.inline.draft {
 		body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 		body.Children(func() {
+			var transferButton ui.Box
 			ui.Row().MinHeight(58).Gap(10).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 				ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 					ui.Text(m.SnippetsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
 					state.declareCatalogDescription(m.SnippetsPageDescription)
 				})
+				transferLabel := state.messages.ImportMenu
+				transferWidth := toolbarButtonWidth(ui.Canvas(), transferLabel, false)
+				transferButton = state.declareButtonSized(hitSnippetTransfer, transferLabel, iconDownload, false, false, true, toolbarFont, false).Size(transferWidth, toolbarHeight)
 				addWidth := toolbarButtonWidth(ui.Canvas(), m.SnippetAdd, true)
 				state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
 			})
+			state.declareSnippetTransferMenu(transferButton)
 			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, m.SnippetEmptySub, m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
 		})
 		body.Clip().DrawOver(view.draw)
@@ -654,12 +667,15 @@ func (state *State) declareSnippetsTree(width float32) {
 		expandLabel, expandIcon = m.SnippetTreeExpandAll, icons.ListTree
 	}
 	searching := form.treeSearching
+	var transferButton ui.Box
 	ui.Row().Height(28).MarginSides(8, 8, 0, 8).Gap(2).Items(ui.Center).Children(func() {
 		ui.Text(m.SnippetsTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(state.pal.text).Grow(1).Ellipsis().MarginSides(0, 4, 0, 4)
 		state.declareNoteToolbarButton(hitSnippetTreeSearchToggle, m.SnippetTreeSearch, icons.Search, false)
 		state.declareNoteToolbarButton(hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
 		state.declareNoteToolbarButton(hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
+		transferButton = state.declareNoteToolbarButton(hitSnippetTransfer, state.messages.ImportMenu, icons.Download, false)
 	})
+	state.declareSnippetTransferMenu(transferButton)
 	ui.Button(m.SnippetAdd).Icon(lucideIcons[iconPlus]).
 		FillWidth().Height(34).MarginSides(8, 8, 0, 8).Hit(hitSnippetAdd, m.SnippetAdd)
 	if form.treeSearchOpen {
@@ -1086,8 +1102,17 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
+	if state.activeSection == sectionSFTP && section != sectionSFTP {
+		state.leaveSFTPSection()
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
+	state.activeSectionEpoch++
+	if section == sectionKeys {
+		// Opening the page shows the keys the vault holds; a locked store asks
+		// to be unlocked now, never at start-up.
+		_ = state.loadVaultIdentities()
+	}
 	if returning {
 		state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
 		state.ensureContextSFTP()
@@ -1109,6 +1134,7 @@ func (state *State) leaveSnippetsSection() {
 	inline.groupPicker.Open = false
 	state.snippets.folderMenu.open = false
 	state.snippets.blankMenu.open = false
+	state.snippets.transferMenu = false
 	state.sectionBodies.snippets.treeRect = gfx.Rect{}
 	if inline.dirty {
 		state.flushInlineSnippetSave()

@@ -103,6 +103,10 @@ func (state *State) declareHostFieldsMenu(anchor ui.Box) {
 		item(m.HostFieldTags, &fields.hideTags)
 		item(m.HostFieldNotes, &fields.hideNotes)
 		item(m.HostFieldStatus, &fields.hideStatus)
+		menu.Separator()
+		if menu.Item(m.HostResetWidths).Clicked() {
+			ui.After(state.resetHostColumnWidths)
+		}
 	})
 }
 

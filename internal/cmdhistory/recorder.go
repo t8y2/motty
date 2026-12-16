@@ -285,55 +285,73 @@ func escapeLength(p []byte) int {
 // right-hand prompt seen at the first key (a shell's own suggestion), or the
 // alternate screen.
 func (r *Recorder) Line(screen Screen) (string, bool) {
-	line, _, ok := r.lineAt(screen, false)
+	line, _, _, ok := r.lineAt(screen, false)
 	return line, ok
 }
 
-// LineAllowingSuggestion is Line, except that a shell's own grey suggestion
+// LineAllowingSuggestion is Line, except that a shell's own inline suggestion
 // after the cursor does not hide the line. The completion list sits above or
 // below the line and does not collide with inline shell predictions.
 func (r *Recorder) LineAllowingSuggestion(screen Screen) (string, bool) {
-	line, _, ok := r.lineAt(screen, true)
+	line, _, _, ok := r.lineAt(screen, true)
 	return line, ok
+}
+
+// ShellSuggestion reports whether the shell is drawing an inline suggestion
+// after the cursor on the line being typed. A right-hand prompt captured when
+// the line began is not one.
+func (r *Recorder) ShellSuggestion(screen Screen) bool {
+	_, _, suggestion, ok := r.lineAt(screen, true)
+	return ok && suggestion
 }
 
 // LinePrompt is Line together with the text the line was typed after: the
 // prompt, joined across the rows it wraps onto and with its trailing blanks
 // dropped. Callers that must tell a shell's prompt from a program's are the
 // ones that need it; it reports false exactly when Line does.
-func (r *Recorder) LinePrompt(screen Screen) (line, prompt string, ok bool) {
-	return r.lineAt(screen, false)
+func (r *Recorder) LinePrompt(screen Screen) (string, string, bool) {
+	line, prompt, _, ok := r.lineAt(screen, false)
+	return line, prompt, ok
 }
 
-// LinePromptAllowingSuggestion is LinePrompt, except that a shell's own grey
+// LinePromptAllowingSuggestion is LinePrompt, except that a shell's own inline
 // suggestion after the cursor does not hide the line.
-func (r *Recorder) LinePromptAllowingSuggestion(screen Screen) (line, prompt string, ok bool) {
-	return r.lineAt(screen, true)
+func (r *Recorder) LinePromptAllowingSuggestion(screen Screen) (string, string, bool) {
+	line, prompt, _, ok := r.lineAt(screen, true)
+	return line, prompt, ok
 }
 
-// lineAt reads the current line and its prompt in one pass; see Line.
-func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText string, ok bool) {
+// lineAt reads the current line and its prompt in one pass; see Line. It also
+// reports whether the shell itself paints an inline suggestion after the
+// cursor.
+func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText string, suggestion, ok bool) {
 	if !r.armed || r.skip || r.multi || r.inPaste || screen.Alt() || screen.Scrolled() {
-		return "", "", false
+		return "", "", false, false
 	}
 	x, y := screen.Cursor()
 	first := y
 	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
 		first--
 	}
-	if first+r.promptRows != y || x < r.promptX || screen.Wrapped(y) {
-		return "", "", false
+	if first+r.promptRows != y || x < r.promptX {
+		return "", "", false, false
 	}
-	if allowSuggestion {
-		if strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right {
-			return "", "", false
-		}
-	} else if strings.TrimSpace(screen.Span(y, x, -1, false)) != r.rightShown {
-		return "", "", false
+	wrapped := screen.Wrapped(y)
+	untrimmed := strings.TrimSpace(screen.Span(y, x, -1, false))
+	if !allowSuggestion && (wrapped || untrimmed != r.rightShown) {
+		return "", "", false, false
 	}
+	customSuggestion := allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right)
+	// A color reported by the shell can also be used by syntax highlighting
+	// and by text the user accepted, so only trust it while the cursor is
+	// known to rest at the end of the typed line.
+	if customSuggestion && (!r.promptOwned || r.tainted || !screen.ShellSuggestion(y, x, r.right)) {
+		return "", "", false, false
+	}
+	suggestion = allowSuggestion && (customSuggestion || untrimmed != r.rightShown)
 	prompt := screen.Span(y, 0, r.promptX, true)
 	if strings.TrimSpace(prompt) == "" {
-		return "", "", false
+		return "", "", false, false
 	}
 	context := prompt
 	var full strings.Builder
@@ -349,11 +367,16 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 		context = screen.Span(first-1, 0, -1, true) + " " + context
 	}
 	if PasswordPrompt(context) {
-		return "", "", false
+		return "", "", false, false
 	}
 	line = screen.Span(y, r.promptX, x, false)
-	if strings.TrimSpace(line) == "" || line[0] == ' ' || line[0] == '\t' {
-		return "", "", false
+	// A custom suggestion color can also appear in syntax highlighting.
+	// Require the echoed keys to reach exactly to the cursor.
+	if customSuggestion && line != string(r.typed) {
+		return "", "", false, false
 	}
-	return line, full.String(), true
+	if strings.TrimSpace(line) == "" || line[0] == ' ' || line[0] == '\t' {
+		return "", "", false, false
+	}
+	return line, full.String(), suggestion, true
 }

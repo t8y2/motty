@@ -26,7 +26,7 @@ func (s *State) declareNoteSidebar() {
 	if s.sideDrawer.enabled && !s.terminalOnly {
 		return
 	}
-	if !s.noteSidebarVisible() {
+	if !s.noteSidebarVisible() || s.sidePanelDetached(sidePanelNotes) {
 		return
 	}
 	v := s.noteSidebarState()
@@ -119,7 +119,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 	if mode != noteSplit {
 		v.splitScroll.active = false
 	}
-	hasImages := len(noteImageURLs(n.body.String())) > 0
+	hasImages := len(n.noteImageRefs()) > 0
 	ui.Column().FillWidth().FillHeight().MarginSides(6, 6, 6, 6).Children(func() {
 		ui.Row().Height(28).Items(ui.Center).Children(func() {
 			p.title.Bind(&n.title)
@@ -201,7 +201,7 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 				s.noteSearchChanged(n)
 			}
 			ui.Switch(s.pageFlag(!n.sideAll), linked).Hit(hitNoteSideLinked, linked).Shrink(0)
-			if !s.sideDrawerHosting(drawerTabNotes) {
+			if !s.sideDrawerHosting(drawerTabNotes) && !s.sidePanelDetached(sidePanelNotes) {
 				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
 			}
 		})

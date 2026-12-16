@@ -129,6 +129,14 @@ func main() {
 	defer workbench.ShutdownSecurityKeyAgents()
 	var hotkeys *globalToggle
 	err := app.RunApplication(func(application *app.Application) error {
+		// The Dock tile appears with the first window; choose the icon before
+		// that so a saved color is shown from the start instead of the green
+		// packaged one.
+		if runtime.GOOS == "darwin" && !elevatedRun {
+			if iconErr := application.SetIcon(workbench.StartupIcon(stateDatabasePath())); iconErr != nil {
+				log.Printf("motty: restore Dock icon: %v", iconErr)
+			}
+		}
 		// A terminal prints icons from the Nerd Fonts private-use area, and no
 		// system font is known to draw them: user prompts and file tools would
 		// otherwise show boxes on a machine without a Nerd Font installed. The
@@ -535,16 +543,18 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			setGlobalToggle = hotkeys.Set
 		}
 	}
-	// A forwarded command line may come from a process with fewer rights.
+	// A forwarded command line may come from a process with fewer rights; the
+	// single-instance handoff refuses local launches from one when this copy has
+	// administrator rights. The elevated terminal copy opens no local windows.
 	var newLocalWindow func(workbench.LocalTerminalLaunch) error
-	if !elevatedRun && !app.Elevated() {
+	if !elevatedRun {
 		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
-	openContentWindow := application.OpenContentWindow
+	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
 	if hotkeys != nil {
-		openContentWindow = hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool {
+		openContentWindow = hotkeys.WrapOpenContentWindow(openContentWindow, func() bool {
 			return state != nil && state.ProfileLocked()
 		})
 	}
@@ -744,14 +754,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	// handlers keep the events it leaves; the workbench's Paint stays its own.
 	mainWindow, err = hotkeys.OpenWindow(application.OpenWindow, state.WindowConfig(config), &canvas, background)
 	if err == nil {
-		// A macOS bundle keeps its packaged icon when it opens. Restore the
-		// user's choice explicitly once its native window exists.
-		if runtime.GOOS == "darwin" {
-			if iconErr := mainWindow.SetIcon(state.WindowIcon()); iconErr != nil {
-				log.Printf("motty: restore Dock icon: %v", iconErr)
-			}
-		}
 		state.SyncMenuBar()
+		state.SetWindowTitleControl(mainWindowTitle(), mainWindow.SetTitle)
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)
@@ -793,6 +797,28 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		invalidator.Invalidate()
 	}
 	return err
+}
+
+// wrapContentWindowIcon gives standalone content windows the same desktop
+// identity and Windows icon resource as the main workbench window so taskbar
+// buttons follow the configured logo color.
+func wrapContentWindowIcon(
+	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
+	windowClass func() string,
+	resolveIcon func(app.WindowIcon) app.WindowIcon,
+) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+	if open == nil {
+		return nil
+	}
+	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
+		if config.Class == "" && windowClass != nil {
+			config.Class = windowClass()
+		}
+		if config.Icon.Size > 0 && len(config.Icon.RGBA) > 0 && resolveIcon != nil {
+			config.Icon = resolveIcon(config.Icon)
+		}
+		return open(config, canvas)
+	}
 }
 
 // updater replaces the program with a newer release, or is nil when there is

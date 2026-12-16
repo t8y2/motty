@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/keymap"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 // liveSession opens the selected host and takes its connection to the point
@@ -296,7 +297,7 @@ func TestTheProgramsAnswersGoBackToIt(t *testing.T) {
 	shell.say("\x1b[c\x1b[6n")
 	state.Wake()
 	got := shell.typed()
-	if !strings.HasPrefix(got, "\x1b[?62;22c\x1b[") || !strings.HasSuffix(got, "R") {
+	if !strings.HasPrefix(got, "\x1b[?62;4;22c\x1b[") || !strings.HasSuffix(got, "R") {
 		t.Fatalf("answers = %q", got)
 	}
 }

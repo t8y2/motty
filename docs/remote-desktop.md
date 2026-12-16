@@ -1,4 +1,4 @@
-# Remote desktops (VNC and RDP)
+# Remote desktops (VNC, RDP and SPICE)
 
 A remote-desktop host is a tab that shows a picture instead of a terminal. The
 protocol-independent part lives in `internal/desktop` and the workbench; a
@@ -6,7 +6,11 @@ protocol is a backend that implements `desktop.Session`. VNC is the first
 (`internal/rfb` + `internal/desktop/vnc`). RDP is the second
 (`internal/rdpcore` + `internal/desktop/rdp`); it needed `desktop.Options` to grow
 the account, the size and the certificate hook, and the workbench the protocol
-entry, the certificate question and the pin store.
+entry, the certificate question and the pin store. SPICE is the third
+(`internal/spice` + `internal/desktop/spice`): a pure-Go client for QEMU/KVM
+remote desktops with the QXL display channel, QUIC/LZ/GLZ/LZ4/JPEG decoding,
+scancode input, cursor shapes, a ticket-password prompt, explicit TLS, and
+clipboard/resize through the guest's spice-vdagent.
 
 ## Boundaries
 
@@ -314,7 +318,8 @@ commit `bfc357b`, licence kept): the library hard-codes `net.DialTimeout` (no SS
 tunnel or proxy) and `InsecureSkipVerify: true` with no hook to see the certificate
 (no pinning), starts 14 logon attempts for one wrong password (account lockout), and
 carries 20,000 lines for audio input, drive, printer, camera and USB redirection
-that Motty does not expose; the audio output channel was reimplemented
+that Motty does not expose (drive redirection was later restored, see Shared
+folder); the audio output channel was reimplemented
 (`internal/rdpcore/protocol/rdpsnd`). 37,000 lines remain in the tree (24,000 of code, the rest tests). It is
 a fork that does not track upstream; `NOTICE.md` lists every change. The cost of
 the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB). H.264
@@ -684,9 +689,27 @@ streams combined after decoding, which the platform decoders do not do, so its
 capability flag is not advertised and a server that sends it anyway paints
 nothing rather than a broken picture.
 
+### Shared folder
+
+An RDP host's **Local folder shared as a drive** names a directory on this
+computer; the remote system sees it as a drive, named after the directory, for
+as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
+`internal/rdpcore/protocol/rdpdr`). The server reads and writes it with the
+local user's rights, confined to the directory by an `os.Root`: a path or a
+symbolic link leading out of it is refused, absolute links included. Empty
+shares nothing, and a host that shares nothing keeps the channel as before
+(joined only for the audio endpoints, its PDUs ignored). The full drive name
+travels in the device announcement's `DeviceData` field as UTF-8, with the
+characters Windows refuses in a drive name replaced by `_`, so Windows shows a
+name outside ASCII too. The 8-byte `PreferredDosName` holds at most 7 ASCII
+characters, taken from the directory name's leading ASCII letters, digits,
+spaces, `_`, `-` and `.` (`motty` when there are none); servers that name the
+drive from it alone — xrdp, whose `~/thinclient_drives` shows the drive, and
+older Windows — show that shorter name.
+
 ### Limits
 
-Drive, printer, smartcard and USB redirection,
+Printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
@@ -773,6 +796,55 @@ Linux desktop pasting the file list the other way, reconnect after a
 network loss.
 The console session switch was not exercised either: it needs a Windows host with
 a console session, and xrdp ignores the field.
+
+
+## SPICE
+
+A SPICE host connects to the server's plaintext port (typically 5930 with QEMU)
+or, with **Use TLS** checked, directly to its TLS port. SPICE's TLS port starts a
+TLS handshake before any SPICE byte; the certificate is checked through the same
+pin store and certificate question as RDP (`spice:` entries in
+`rdp_certificates`), under the key type "SPICE certificate (X.509)". A plaintext
+connection refuses a TLS-only server with a clear "server requires TLS" error
+and never upgrades or falls back silently. The ticket password is asked through
+the ordinary password dialog and can be saved like VNC/RDP passwords; an empty
+ticket is sent first so servers without ticketing connect without a prompt.
+Servers that offer only SASL are reported as unsupported.
+
+The main, display, inputs and cursor channels are opened over the same
+`Dialer`, so direct connections, the global or host proxy and SSH tunnels all
+work. The backend supports:
+
+- QXL display drawing: solid/pattern brushes, copy/blend with clipping and
+  masks, opaque, blackness/whiteness/invers, Rop3, transparent, alpha blend,
+  ROP3/composite operations, text glyphs, strokes and copy-bits, over the
+  primary and created surfaces.
+- Image decoding: QUIC, LZ (RGB/PLT/RGBA), GLZ and zlib-linked GLZ, LZ4, JPEG,
+  JPEG alpha, raw indexed/RGB bitmaps and palettes, with the protocol's image
+  and palette caches bounded to 64 MiB / 65536 entries and 4096 palettes.
+- Pointer shapes (alpha, monochrome, 4/16/32-bit cursors), server and client
+  mouse modes, wheel, scancode keyboard input, and committed text for ASCII and
+  basic Latin characters. SPICE's inputs channel has no Unicode event: text
+  outside that scancode table returns `desktop/spice.ErrUnsupportedCharacter`
+  rather than being dropped or overwriting the remote clipboard.
+- Text clipboard and dynamic desktop resize through spice-vdagent, gated by the
+  host's clipboard switch and implemented with `desktop.ClipboardSharer` and
+  `desktop.Resizer`. Without the agent, resize and clipboard are unavailable.
+
+Not implemented in this version: audio, file transfer, multiple monitors, video
+streams (MJPEG/VP8/H.264), SASL/GSSAPI, channel migration, and the interpolation
+filters of scaled/composite drawing. The host form therefore offers no quality
+menu or encoding choices for SPICE, and the desktop toolbar shows encryption
+status honestly: plain SPICE displays as not encrypted, TLS or an SSH tunnel
+displays as TLS/encrypted.
+
+Tests: `internal/spice` has decoder, display drawing, protocol framing,
+acknowledgement, password/TLS/SASL and fuzz tests; `internal/desktop/spice` has
+an end-to-end fake SPICE server suite (link/auth, TLS certificate callback,
+NEED_SECURED, mini and full headers, display, input, clipboard, resize and
+cursor). A real QEMU/KVM SPICE server was not available in this environment;
+real-server rendering and platform keyboard behavior remain to be verified on a
+machine with QEMU or a SPICE display server.
 
 ## Follow-ups
 

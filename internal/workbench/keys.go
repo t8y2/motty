@@ -202,7 +202,17 @@ func keyMessagesIn(messages i18n.Messages) keyMessages {
 
 func (state *State) restoreIdentities(paths []string) {
 	clear(state.identities)
-	state.identities = append(state.identities[:0], decodeIdentities(paths, state.keyMessages(), state.secrets.vault)...)
+	// A start must not show an unlock prompt: read the vault only when its store
+	// is already unlocked. A locked store is read when the user asks for the
+	// keys it holds (see loadVaultIdentities).
+	var secrets passwordReader
+	if vaultFile := state.secrets.vault; vaultFile != nil && vaultFile.Len() > 0 && !vaultFile.NeedsConversion() {
+		if vaultFile.PrepareIfUnlocked() == nil {
+			secrets = vaultFile
+			state.secrets.identitiesLoaded = true
+		}
+	}
+	state.identities = append(state.identities[:0], decodeIdentities(paths, state.keyMessages(), secrets)...)
 	state.nextIdentityID = uint32(len(state.identities)) + 1
 	if len(state.identities) > 0 {
 		state.selectedIdentityID = state.identities[0].ID
@@ -214,6 +224,7 @@ func (state *State) clickKeys(id gfx.ID) {
 	if state.activeSection != sectionKeys || state.modal != modalNone {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	switch {
 	case id == hitKeysAdd:
 		state.keysMenu = true

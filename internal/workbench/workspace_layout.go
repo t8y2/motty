@@ -259,6 +259,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.syncMonitorTarget()
 	state.closeCompletionList()
 	if state.viewport.Width > 0 && state.viewport.Height > 0 {
+		state.reconcileWorkspacePanels(state.viewport, 0)
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}
@@ -337,6 +338,7 @@ func (state *State) syncActiveSession() {
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
 		state.activeSessionID = 0
+		state.syncDetachedModules()
 		state.syncTerminalFocus()
 		return
 	}
@@ -346,6 +348,7 @@ func (state *State) syncActiveSession() {
 	if previous != state.activeSessionID {
 		state.muxTerminalSwitched()
 	}
+	state.syncDetachedModules()
 	state.syncTerminalFocus()
 }
 
@@ -366,7 +369,7 @@ func (state *State) syncCachedWorkspacePane(workspaceID layoutcore.WorkspaceID, 
 // when the panel is up but has no list yet: after a restart that reconnected the
 // session, or after moving to a session that was connected without it.
 func (state *State) ensureContextSFTP() {
-	if !state.filesPanelShown() {
+	if !state.sidePanelDetached(sidePanelFiles) && !state.filesPanelShown() {
 		return
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {

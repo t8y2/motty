@@ -121,6 +121,7 @@ func (state *State) setPanelEdge(panel sidePanel, edge components.DockEdge) {
 		return
 	}
 	dock.edge, dock.set = edge, true
+	state.reconcileWorkspacePanels(state.viewport, panel)
 	state.panelDockChanged()
 }
 
@@ -294,6 +295,7 @@ func (state *State) setPanelExtent(panel sidePanel, extent float32, size gfx.Siz
 		changed = extent >= 0
 	}
 	if changed {
+		state.reconcileWorkspacePanels(size, panel)
 		state.refitDockedPanels()
 	}
 	return changed
@@ -719,7 +721,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		return level.solve(bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	}
-	if assistant && fits(sidePanelAssistant, size.Width >= aiDockAt) {
+	if assistant && !state.sidePanelDetached(sidePanelAssistant) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)
 		spec.Rank = 1
 		if spec.Edge != components.DockBottom {
@@ -728,7 +730,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		level.add(sidePanelAssistant, spec)
 	}
-	if hasContext && monitor && fits(sidePanelMonitor, size.Width >= contextDrawerAt) {
+	if hasContext && monitor && !state.sidePanelDetached(sidePanelMonitor) && fits(sidePanelMonitor, size.Width >= contextDrawerAt) {
 		spec := state.dockSpec(sidePanelMonitor, state.monitorPreferredWidth(context), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = layoutcore.MinMonitorWidth
@@ -736,10 +738,10 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 2
 		level.add(sidePanelMonitor, spec)
 	}
-	if hasContext && context.Open && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
+	if hasContext && context.Open && !state.sidePanelDetached(sidePanelFiles) && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
 		level.add(sidePanelFiles, state.dockSpec(sidePanelFiles, state.contextPanelExtent(bounds, context.Width), bounds))
 	}
-	if state.notesPanelOpenFor(workspace) {
+	if state.notesPanelOpenFor(workspace) && !state.sidePanelDetached(sidePanelNotes) {
 		spec := state.dockSpec(sidePanelNotes, state.notesPreferredWidth(workspace, bounds.Width), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = min(280, spec.Extent)

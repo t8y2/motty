@@ -1,0 +1,81 @@
+# lang: zh-CN
+# The settings header stays fixed above the scrolling groups. Tab from its
+# 恢复默认 to a row the scroll hid under it brings that row into view; focus on
+# the header itself or on the scroll leaves the page where it is; a wheel
+# during the reveal wins; a focused category the list scrolled away stays a
+# stop of the keyboard and is brought into view; leaving the settings tab and
+# coming back keeps the page where it was.
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_header_focus_e2e.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "连接"
+settle 600
+access focus "恢复默认"
+settle 200
+scroll 900 500 0 64
+settle 600
+key Tab
+settle 800
+expect state "10 s" focused reachable
+shot /tmp/settings-focus-choice.png
+scroll 900 500 0 64
+settle 600
+access focus "搜索设置"
+settle 200
+key Tab
+settle 600
+expect state "恢复默认" focused
+expect text "默认 SSH 端口"
+click "通用"
+settle 600
+access focus "恢复默认"
+settle 200
+scroll 900 500 0 320
+settle 600
+key Tab
+settle 1200
+expect state "显示标签编号" focused reachable
+access focus id:settings/viewport
+settle 1200
+expect state "显示标签编号" reachable
+click "连接"
+settle 600
+access focus "恢复默认"
+settle 200
+scroll 900 500 0 64
+settle 100
+key Tab
+scroll 900 500 0 24
+settle 800
+# The wheel goes on from what was shown (64), not from the reveal's target
+# (0): the field ends up 88px further down the page, not back near the top.
+expect text "SSH 存活探测"
+expect no-text "连接超时"
+resize 1280 520
+settle 600
+click "通用"
+settle 600
+access focus "通用"
+settle 200
+scroll 300 400 0 120
+settle 600
+expect state "外观" covered
+key Tab
+settle 800
+expect state "外观" focused reachable
+resize 1280 800
+settle 600
+click "终端"
+settle 600
+scroll 900 500 0 600
+settle 600
+shot /tmp/settings-before-leave.png
+click "本机"
+settle 600
+click id:settings-tab
+settle 800
+shot /tmp/settings-after-return.png
+layout

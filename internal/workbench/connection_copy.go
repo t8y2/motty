@@ -70,7 +70,7 @@ type secretClipboardState struct {
 // fabricate the local OS user.
 func (state *State) connectionCopyUsername(host Host) string {
 	switch {
-	case host.ID == localHostID || host.Protocol == protocolSerial || host.Protocol == protocolADB:
+	case host.ID == localHostID || host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb:
 		return ""
 	case host.isWSL():
 		return host.User
@@ -93,7 +93,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP:
+	case protocolVNC, protocolRDP, protocolSPICE:
 	default:
 		return "", false
 	}
@@ -139,10 +139,14 @@ func connectionProtocolName(host Host) string {
 		return "VNC"
 	case protocolRDP:
 		return "RDP"
+	case protocolSPICE:
+		return "SPICE"
 	case protocolWSL:
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolWeb:
+		return "Web"
 	default:
 		return "SSH"
 	}

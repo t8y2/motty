@@ -9,7 +9,7 @@ import (
 func (page *settingsPage) wordSeparatorsRow() {
 	label := page.state.messages.Tools.WordSeparatorsRow
 	slot := page.lineFor(hitSettingsWordSeparators, label, page.state.messages.Tools.WordSeparatorsDescription, 100, nil)
-	page.add(settingsControl{kind: controlWordSeparators, slot: slot})
+	page.add(settingsControl{kind: controlWordSeparators, slot: slot, id: hitSettingsWordSeparators})
 }
 
 func (state *State) paintWordSeparatorsInput(canvas *gfx.Canvas, bounds gfx.Rect) {

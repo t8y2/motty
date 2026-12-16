@@ -31,8 +31,8 @@ type snippet struct {
 	// choice does; Run then decides only the last line. Without it the lines go
 	// as one paste.
 	Lines bool
-	// Shortcut sends the snippet from the terminal; the zero chord is none. It is
-	// kept on this device only: the modifier that is free differs by platform.
+	// Shortcut sends the snippet from the terminal; the zero chord is none. It
+	// travels with the snippet, its primary modifier read per platform.
 	Shortcut keymap.Chord
 	// Icon is the glyph the page lists the snippet with; the zero value is the
 	// automatic command glyph every snippet had before icons could be chosen.
@@ -63,9 +63,12 @@ const (
 var snippetsHits = tree.Feature("snippets")
 
 var (
-	hitSnippetAdd    = tree.ID(snippetsHits, "snippet-add")
-	hitSnippetSend   = tree.ID(snippetsHits, "snippet-send")
-	hitSnippetRemove = tree.ID(snippetsHits, "snippet-remove")
+	hitSnippetAdd      = tree.ID(snippetsHits, "snippet-add")
+	hitSnippetTransfer = tree.ID(snippetsHits, "snippet-transfer")
+	hitSnippetImport   = tree.ID(snippetsHits, "snippet-import")
+	hitSnippetExport   = tree.ID(snippetsHits, "snippet-export")
+	hitSnippetSend     = tree.ID(snippetsHits, "snippet-send")
+	hitSnippetRemove   = tree.ID(snippetsHits, "snippet-remove")
 	// The delete confirmation's buttons.
 	hitSnippetDeleteDismiss = tree.ID(snippetsHits, "snippet-delete-dismiss")
 	hitSnippetDeleteClose   = tree.ID(snippetsHits, "snippet-delete-close")
@@ -169,6 +172,7 @@ type snippetsUI struct {
 	drawInlineFields    func(*ui.DrawContext)
 	folderMenu          snippetFolderMenu
 	blankMenu           snippetBlankMenu
+	transferMenu        bool
 
 	// Inline editor state on the Snippets page.
 	inline snippetInlineEditor

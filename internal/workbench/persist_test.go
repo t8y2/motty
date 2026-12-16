@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 // requirePrivateFile checks that a file is readable by its owner alone. Windows
@@ -39,7 +40,7 @@ func requirePrivateFile(t testing.TB, path string) {
 // freshOptions starts the way a first run does: no state file at all.
 func freshOptions(t testing.TB) Options {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	return Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		Dial:           func(sshconn.Config) Connection { return &fakeConn{} },

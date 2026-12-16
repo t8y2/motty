@@ -9,6 +9,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -23,7 +24,7 @@ func desktopSessionTools() []tools.Spec {
 	return []tools.Spec{
 		{
 			Name: mcpSessionReconnect, Kind: tools.Exec, Schema: json.RawMessage(schema),
-			Description: "Reconnect an authorized saved SSH session in its original desktop tab, without replaying tool calls. Pass session_id from list_sessions. A live or connecting session is left unchanged. Poll list_sessions for readiness; host key or authentication prompts still require the desktop.",
+			Description: "Reconnect a disconnected, authorized saved SSH session in its original desktop tab, without replaying tool calls. Pass session_id from list_sessions. A live or connecting session is left unchanged. Status ready means connected. Check terminal_ready in list_sessions before running a command. Reconnecting cannot clear a busy terminal. Host key or authentication prompts still require the desktop.",
 		},
 		{
 			Name: mcpSessionClose, Kind: tools.Exec, Schema: json.RawMessage(schema),
@@ -63,20 +64,42 @@ func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Se
 	return session, host, nil
 }
 
-func desktopSessionResult(handle, status string) gate.Result {
-	data, _ := json.Marshal(map[string]string{"session_id": handle, "status": status})
+// Report the same prompt check used by beginExec without changing the
+// connection's readiness or choosing another session on the caller's behalf.
+func desktopTerminalReady(t *terminal) string {
+	switch {
+	case t.exec != nil:
+		return gate.TerminalBusy
+	case !t.integrated || t.shellKind() == shellkind.Console:
+		return gate.TerminalUnconfirmed
+	case t.execPromptReady():
+		return gate.TerminalReady
+	default:
+		return gate.TerminalBusy
+	}
+}
+
+type desktopSessionStatus struct {
+	SessionID     string `json:"session_id"`
+	Status        string `json:"status"`
+	TerminalReady string `json:"terminal_ready,omitempty"`
+}
+
+func (s desktopSessionStatus) result(handle string) gate.Result {
+	s.SessionID = handle
+	data, _ := json.Marshal(s)
 	return gate.Result{Text: string(data), Structured: data}
 }
 
-func desktopReconnectStatus(session *Session) string {
+func desktopReconnectStatus(session *Session) desktopSessionStatus {
 	if aiSessionInfo(session).Ready {
-		return "ready"
+		return desktopSessionStatus{Status: "ready", TerminalReady: desktopTerminalReady(session.term)}
 	}
 	switch session.phase {
 	case sshconn.PhaseHostKeyPrompt, sshconn.PhaseKeyPassphrasePrompt, sshconn.PhasePasswordPrompt:
-		return "needs_attention"
+		return desktopSessionStatus{Status: "needs_attention"}
 	}
-	return "connecting"
+	return desktopSessionStatus{Status: "connecting"}
 }
 
 func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []byte) gate.Result {
@@ -99,7 +122,7 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	closing := name == mcpSessionClose
 	type planned struct {
 		target desktopSessionTarget
-		status string
+		reply  desktopSessionStatus
 	}
 	plan, err := aiCall(state, ctx, func() (planned, error) {
 		session, host, err := state.desktopSessionTarget(local, owner, closing)
@@ -107,15 +130,15 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 			return planned{}, err
 		}
 		if !closing && !state.canReconnect(session) {
-			return planned{status: desktopReconnectStatus(session)}, nil
+			return planned{reply: desktopReconnectStatus(session)}, nil
 		}
 		return planned{target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	if plan.status != "" {
-		return desktopSessionResult(handle, plan.status)
+	if plan.reply.Status != "" {
+		return plan.reply.result(handle)
 	}
 
 	summary := "Reconnect this SSH terminal in its original tab"
@@ -128,21 +151,21 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	}); denied != nil {
 		return *denied
 	}
-	status, err := aiCall(state, ctx, func() (string, error) {
+	status, err := aiCall(state, ctx, func() (desktopSessionStatus, error) {
 		session, host, err := state.desktopSessionTarget(local, owner, closing)
 		if err != nil {
-			return "", err
+			return desktopSessionStatus{}, err
 		}
 		if session.ID != plan.target.id || session.conn != plan.target.conn || !reflect.DeepEqual(host, plan.target.host) {
-			return "", errors.New("the terminal or saved host changed during this request; list sessions and try again")
+			return desktopSessionStatus{}, errors.New("the terminal or saved host changed during this request; list sessions and try again")
 		}
 		if closing {
 			state.closeSession(session.ID)
 			if _, exists := state.sessionByIDPointer(plan.target.id); exists {
-				return "", errors.New("the terminal was not closed")
+				return desktopSessionStatus{}, errors.New("the terminal was not closed")
 			}
 			state.invalidateWindow()
-			return "closed", nil
+			return desktopSessionStatus{Status: "closed"}, nil
 		}
 		if state.canReconnect(session) {
 			// Use the current saved profile and the same desktop path as the
@@ -156,5 +179,5 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	return desktopSessionResult(handle, status)
+	return status.result(handle)
 }

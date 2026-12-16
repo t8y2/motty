@@ -1,6 +1,10 @@
 package term
 
-import "unicode/utf8"
+import (
+	"slices"
+	"time"
+	"unicode/utf8"
+)
 
 // Limits that keep the memory a hostile or buggy stream can claim bounded.
 const (
@@ -109,6 +113,11 @@ type Modes struct {
 	// Win32Input is DECSET 9001: the program asked for Windows console key
 	// packets (Vk;Sc;Uc;Kd;Cs;Rc). It is only accepted on Windows.
 	Win32Input bool
+	// SixelDisplay is DECSDM (DECSET 80): a Sixel picture is pinned to the
+	// top left of the screen and leaves the cursor alone. Reset, the picture
+	// is drawn at the cursor, the screen scrolls for it, and the cursor ends
+	// on the row below it.
+	SixelDisplay bool
 }
 
 type pen struct {
@@ -242,9 +251,12 @@ type Terminal struct {
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string
+	shellSuggestionColor     Color // custom zsh-autosuggestions foreground reported by the owning shell
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
-	inputSawText             bool // printable non-space text was written at/after inputStart
+	inputSawText             bool   // printable non-space text was written at/after inputStart
+	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
+	editReset                bool   // the shell left bracketed paste mode for this prompt edit
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
 	// promptActive whether the cursor is still on that prompt; see
@@ -431,6 +443,7 @@ func (t *Terminal) ClearScreen() bool {
 		t.inputStartSet = false
 	}
 	t.promptStale = false
+	t.EndMultilineInput()
 	t.dropPromptRows()
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
@@ -937,6 +950,9 @@ func (t *Terminal) pushHistory(l *line) {
 	t.scrolled++
 	if t.histMax == 0 {
 		// Nothing is retained, so the line is dropped as it leaves the screen.
+		if t.images != nil {
+			t.images.dropLine(l.id)
+		}
 		t.noteDropped(l)
 		return
 	}
@@ -1071,10 +1087,15 @@ func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
 			if toHistory {
 				t.pushHistory(l)
 				t.shiftSavedHistory()
+			} else if t.images != nil {
+				t.images.dropLine(l.id)
 			}
 			copy(lines[top:bottom], lines[top+1:bottom+1])
 			lines[bottom] = t.recycle(l)
 		} else {
+			if t.images != nil {
+				t.images.dropLine(lines[top].id)
+			}
 			l := lines[bottom]
 			copy(lines[top+1:bottom+1], lines[top:bottom])
 			lines[top] = t.recycle(l)
@@ -1256,6 +1277,9 @@ func (t *Terminal) eraseRange(l *line, a, b int) {
 	}
 	if t.images != nil {
 		t.images.erase(l.id, a, b)
+		if row, ok := t.screenRow(l.id); ok && t.images.bound > 0 {
+			t.clearCellImages(row, a, b)
+		}
 	}
 	l.dropMarks(a, b)
 	l.fill(a, b, t.blankCell())
@@ -1409,9 +1433,24 @@ func (t *Terminal) Text() string {
 // breaks are preserved; trailing empty rows are omitted. Concealed cells are
 // exported as spaces rather than leaking their contents.
 func (t *Terminal) AppendRetainedText(dst []byte) []byte {
+	return t.appendRetainedText(dst, nil)
+}
+
+// AppendRetainedTextWithTimestamps appends the visible text retained by the
+// active terminal buffer, prefixing each timestamped logical line with the
+// local date and time it was written. Soft-wrapped rows stay joined.
+func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte) []byte {
+	return t.appendRetainedText(dst, time.Local)
+}
+
+func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) []byte {
 	start := len(dst)
+	var written int64
 	for index := 0; index < t.bufferLineCount(); index++ {
 		line := t.bufferLine(index)
+		if timestampZone != nil && !t.onAlt && t.lineHead(index) {
+			written = line.at
+		}
 		lineStart := len(dst)
 		mark := 0
 		for column, cell := range line.cells {
@@ -1438,6 +1477,15 @@ func (t *Terminal) AppendRetainedText(dst []byte) []byte {
 		}
 		for len(dst) > lineStart && dst[len(dst)-1] == ' ' {
 			dst = dst[:len(dst)-1]
+		}
+		// Wait for the first visible text of the logical line. A blank or
+		// entirely concealed line must not produce a timestamp on its own.
+		if written != 0 && len(dst) > lineStart {
+			const layout = time.DateTime + " "
+			var scratch [len(layout)]byte
+			prefix := time.Unix(written, 0).In(timestampZone).AppendFormat(scratch[:0], layout)
+			dst = slices.Insert(dst, lineStart, prefix...)
+			written = 0
 		}
 		if !line.wrapped {
 			dst = append(dst, '\n')

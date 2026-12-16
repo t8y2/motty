@@ -27,6 +27,9 @@ func (state *State) ensureRemoteMaps() {
 	if view.groupExpanded == nil {
 		view.groupExpanded = make(map[string]bool)
 	}
+	if view.resourceExpanded == nil {
+		view.resourceExpanded = make(map[string]bool)
+	}
 }
 
 func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
@@ -288,6 +291,12 @@ func (state *State) pruneStaleCheckedKeys() {
 func (state *State) toggleRemoteRowExpand(key string, kind remoteRowKind) {
 	state.ensureRemoteMaps()
 	view := &state.remote
+	if kind == remoteRowResourceGroup {
+		groupKey := state.resourceGroupKey(key)
+		view.resourceExpanded[groupKey] = !view.resourceExpanded[groupKey]
+		state.rebuildRemoteRows()
+		return
+	}
 	if kind == remoteRowComposeProject {
 		view.composeExpanded[key] = !view.composeExpanded[key]
 		state.rebuildRemoteRows()
@@ -512,10 +521,18 @@ func (state *State) confirmBatchRemoveResources() {
 		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
 		return
 	}
-	if state.remote.tab == remoteImages {
+	if state.remote.tab == remoteImages || state.remote.tab == remoteVolumes {
 		for _, resource := range targets {
 			if resource.InUse {
-				state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				if state.remote.tab == remoteVolumes {
+					state.remote.status, state.remote.failed = m.RemoteVolumeInUseRemove, true
+				} else {
+					state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				}
+				return
+			}
+			if resource.VolumeUsageError != nil {
+				state.remote.status, state.remote.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
 				return
 			}
 		}

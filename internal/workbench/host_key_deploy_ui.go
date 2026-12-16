@@ -107,7 +107,7 @@ func (state *State) rebuildHostKeyDeployRows() {
 		}
 	}
 	state.sortHostIndexes(v.hosts)
-	v.rows = state.appendHostTreeRows(v.rows[:0], v.hosts, nil, state.namedHostGroups() == 0, false, "", v.groupOpen, true)
+	v.rows = state.appendHostTreeRows(v.rows[:0], v.hosts, nil, state.namedHostGroups() == 0, false, "", v.groupOpen, true, false)
 }
 
 func (v *hostKeyDeployView) groupOpen(group hostGroup) bool {
@@ -177,7 +177,7 @@ func (state *State) hostKeyDeployLabel(i int) string {
 }
 
 func deployHostSupported(host Host) bool {
-	return host.isSSH() && !host.bootTerminal() && !host.tunnel && !host.interactiveOnly() &&
+	return host.isSSH() && !host.bootTerminal() && !host.tunnel && !host.probesDisabled() &&
 		host.CatalogID != "" && host.Address != "" && host.System != sshconn.SystemWindows
 }
 

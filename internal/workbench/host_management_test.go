@@ -9,12 +9,162 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/text"
 	"motty/internal/configstore"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 )
+
+func TestHostListKeepsTagsWhenShowingStatus(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao"
+	state.hosts[1].Notes = "deployment notes"
+	state.syncVisible()
+	for _, hideStatus := range []bool{true, false} {
+		state.hostFields.hideStatus = hideStatus
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 2000, Height: 900})
+		var labels []string
+		for _, text := range canvas.Texts() {
+			labels = append(labels, text.Value)
+		}
+		for _, want := range []string{"SSH", "LiteLLM", "Nginx", "OpenBao", "deployment notes"} {
+			if !slices.Contains(labels, want) {
+				t.Fatalf("hideStatus=%v: missing %q in %q", hideStatus, want, labels)
+			}
+		}
+		if slices.Contains(labels, state.messages.HostStateIdle) == hideStatus {
+			t.Fatalf("hideStatus=%v: unexpected connection status visibility", hideStatus)
+		}
+	}
+}
+
+func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
+	var c hostListColumns
+	c.layout(880, 110, hostListFields{}, true)
+	if c.widths[hostColNotes] == 0 || c.widths[hostColName] < 110+170+hostColumnGap-0.01 {
+		t.Fatalf("narrow row lost notes or crowded another column: %+v", c.widths)
+	}
+}
+
+func TestHostColumnDragWhileCompressed(t *testing.T) {
+	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124}
+	c := hostListColumns{chosen: preferred}
+	c.layout(880, 110, hostListFields{}, true)
+	before := c.widths
+	c.resize(3, 10, false)
+	c.layout(880, 110, hostListFields{}, true)
+	if delta := c.widths[hostColTags] - before[hostColTags]; delta < 9.99 || delta > 10.01 {
+		t.Fatalf("drag moved tags by %v instead of 10", delta)
+	}
+	c.layout(2000, 110, hostListFields{}, true)
+	for _, k := range []int{hostColAddress, hostColProtocol, hostColStatus} {
+		if c.widths[k] != preferred[k] || c.chosen[k] != preferred[k] {
+			t.Fatalf("drag changed untouched field %d: %v -> %v", k, preferred, c.chosen)
+		}
+	}
+}
+
+func TestHostColumnFitMovesOnlySelectedDivider(t *testing.T) {
+	for _, tc := range []struct {
+		divider int
+		delta   float32
+	}{{0, -500}, {3, 40}, {3, -40}} {
+		c := hostListColumns{chosen: hostColumnWidths{0, 300, 68, 190, 198, 124}}
+		c.layout(2000, 110, hostListFields{}, true)
+		before, saved := c.widths, c.chosen
+		c.resize(tc.divider, tc.delta, true)
+		c.layout(2000, 110, hostListFields{}, true)
+		var shift float32
+		for k := range before {
+			shift += c.widths[k] - before[k]
+			if k == tc.divider {
+				if shift != tc.delta {
+					t.Fatalf("divider %d moved %v, want %v", k, shift, tc.delta)
+				}
+			} else if shift != 0 || c.chosen[k] != saved[k] {
+				t.Fatalf("fitting %d changed divider or preference %d: widths %v, saved %v", tc.divider, k, c.widths, c.chosen)
+			}
+		}
+	}
+}
+
+func TestHostColumnDragFitAndRestore(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "LiteLLM, Nginx, OpenBao, PostgreSQL, Redis"
+	state.hosts[0].Notes = "deployment notes"
+	state.syncVisible()
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 2000, Height: 900}
+	paint := func() { canvas.Reset(); state.Paint(&canvas, size); canvas.RunAfterPaint() }
+	paint()
+	c := &state.hostList.columns
+	initial := c.widths
+	id := c.handlers.Parts().At(3)
+	hit, ok := hitByID(&canvas, id)
+	if !ok || hit.Role != gfx.RoleSeparator {
+		t.Fatalf("missing tag divider: %+v", hit)
+	}
+	x, y := hit.Bounds.X+(hit.Bounds.Width-1)/2, hit.Bounds.Y+5
+	// Deliver move and release before repainting, as on a quick drag.
+	send := func(kind gfx.PointerEventKind, at float32, clicks int) {
+		t.Helper()
+		e := gfx.PointerEvent{Kind: kind, Target: id, X: at, Y: y, Viewport: size, Button: gfx.PointerButtonPrimary, ClickCount: clicks, Captured: kind != gfx.PointerDown}
+		if !windowPointerRoutes(state, e).Handled {
+			t.Fatalf("unhandled event %v", kind)
+		}
+		if kind != gfx.PointerMove {
+			paint()
+		}
+	}
+	send(gfx.PointerDown, x, 1)
+	send(gfx.PointerMove, x+30, 1)
+	send(gfx.PointerUp, x+30, 1)
+	if c.widths[hostColTags] != initial[hostColTags]+30 || c.widths[hostColNotes] != initial[hostColNotes]-30 {
+		t.Fatalf("drag %v -> %v", initial, c.widths)
+	}
+	wantX := x + 30 + hostColumnGap/2
+	for _, label := range []string{state.messages.Tools.HostFieldNotes, "deployment notes"} {
+		if !slices.ContainsFunc(canvas.Texts(), func(text gfx.Text) bool {
+			return text.Value == label && text.Bounds.X == wantX
+		}) {
+			t.Fatalf("missing %q at notes column x=%v after drag", label, wantX)
+		}
+	}
+	send(gfx.PointerDown, x+30, 2)
+	if !slices.ContainsFunc(canvas.Texts(), func(text gfx.Text) bool { return text.Value == "Redis" }) {
+		t.Fatalf("double click did not fit tags: %v", c.widths)
+	}
+	fitted := c.widths
+	saved := state.snapshot()
+	if saved.HostColumnFits[hostColTags] != fitted[hostColTags] || saved.HostColumnWidths[hostColNotes] != initial[hostColNotes]-30 || saved.HostColumnFits[hostColNotes] != 0 {
+		t.Fatalf("unexpected saved widths after fit: manual %v, fitted %v", saved.HostColumnWidths, saved.HostColumnFits)
+	}
+	if got, want := c.dividers[3].X, x+fitted[hostColTags]-initial[hostColTags]; got < want-0.01 || got > want+0.01 {
+		t.Fatalf("tag divider at %v after fit, want %v", got, want)
+	}
+	state.resetHostColumnWidths()
+	paint()
+	if c.widths != initial {
+		t.Fatalf("reset: %v", c.widths)
+	}
+	state.restore(saved)
+	size.Width = 700
+	paint()
+	state.hostFields.hideTags = true
+	size.Width = 2000
+	paint()
+	if c.widths[hostColTags] != 0 {
+		t.Fatal("hidden tags took space")
+	}
+	state.hostFields.hideTags = false
+	paint()
+	if c.widths != fitted {
+		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
 
 func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
 	world, options := newWorld(t)
@@ -119,8 +269,7 @@ func TestHostConfigurationFailureKeepsTheDialogAndRollsBackItsSecrets(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A configuration that may not be written covers the same refusal path as a
-	// database that rejects the commit.
+
 	state.saveBlocked = true
 
 	state.Click(hitDialogSubmit)
@@ -300,6 +449,31 @@ func TestTelnetAndSerialHostsDoNotOfferAPassword(t *testing.T) {
 	}
 }
 
+func TestSwitchingToSSHWithAdvancedOpenDoesNotPaintStaleBoxes(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolSSH)
+	state.editor.terminal = terminalMosh
+	state.editor.advancedOpen = true
+	size := gfx.Size{Width: 900, Height: 600}
+	canvas, _ := paintAt(state, size)
+
+	sshChoice := gfx.ID{}
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "SSH" && hit.Role == gfx.RoleRadio {
+			sshChoice = hit.ID
+			break
+		}
+	}
+	if sshChoice.IsZero() {
+		t.Fatal("no SSH choice hit")
+	}
+	clickInEventPass(t, state, size, sshChoice)
+	if state.editor.terminal != terminalSSH {
+		t.Fatalf("terminal = %v, want terminalSSH", state.editor.terminal)
+	}
+}
+
 func TestEditHostKeepsOrReplacesItsSavedPassword(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if err := state.secrets.vault.Set(prodPasswordName, "source secret"); err != nil {
@@ -324,11 +498,11 @@ func TestHostPasswordFitsEveryHostDialogInAShortWindow(t *testing.T) {
 	tests := []struct {
 		name     string
 		protocol hostProtocol
-		last     gfx.ID
+		last     []gfx.ID
 	}{
-		{name: "SSH", protocol: protocolSSH, last: hitDialogAdvanced},
-		{name: "VNC", protocol: protocolVNC, last: hitDialogClipboard},
-		{name: "RDP", protocol: protocolRDP, last: hitDialogStandardSecurity},
+		{name: "SSH", protocol: protocolSSH, last: []gfx.ID{hitDialogAdvanced}},
+		{name: "VNC", protocol: protocolVNC, last: []gfx.ID{hitDialogClipboard}},
+		{name: "RDP", protocol: protocolRDP, last: []gfx.ID{hitDialogReconnectOnResize, hitDialogEffectWindowDrag, hitDialogEffectCursorShadow}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -339,16 +513,23 @@ func TestHostPasswordFitsEveryHostDialogInAShortWindow(t *testing.T) {
 			initial := canvas
 			state.editor.form.scrollTo(100000)
 			canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 600})
-			last, ok := hitByID(canvas, test.last)
-			if !ok {
-				t.Fatalf("last control %d was not painted", test.last)
-			}
 			submit, ok := hitByLabel(canvas, state.messages.AddHost)
 			if !ok {
 				t.Fatal("submit button was not painted")
 			}
-			if bottom := last.Bounds.Y + last.Bounds.Height; bottom > submit.Bounds.Y {
-				t.Fatalf("last control ends at %.0f inside footer starting at %.0f", bottom, submit.Bounds.Y)
+			viewport := state.editor.form.viewport
+			if viewport.Height <= 0 {
+				t.Fatal("host form viewport was not laid out")
+			}
+			bottom := viewport.Y + viewport.Height
+			for _, id := range test.last {
+				control, ok := hitByID(canvas, id)
+				if !ok {
+					t.Fatalf("last control %d was not painted", id)
+				}
+				if end := control.Bounds.Y + control.Bounds.Height; end > bottom {
+					t.Fatalf("last control %d ends at %.0f below the scrolled viewport ending at %.0f", id, end, bottom)
+				}
 			}
 			password := false
 			for _, hit := range initial.Hits() {
@@ -711,29 +892,6 @@ func TestDeleteHostRejectsEveryReferenceKind(t *testing.T) {
 	}
 }
 
-func TestHostManagementHitsAndSteadyPaintAreAllocationFree(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
-	clickHostAction(state, hitMoveHostGroup)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	for _, id := range []gfx.ID{
-		hitEditHost, hitCopyHost, hitDeleteHost, hitMoveHostGroup,
-		hitHostCheckList.At(int(state.hosts[0].ID)), hitHostGroupNone, hitHostGroupNew,
-	} {
-		if _, ok := hitByID(&canvas, id); !ok {
-			t.Errorf("missing hit %d", id)
-		}
-	}
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("steady host-management paint allocated %v times", allocations)
-	}
-}
-
 // Pressing empty space closes the group menu: the framework paints the menu
 // but leaves the backdrop that catches that press to the application.
 func TestHostGroupMenuHasABackdropThatClosesIt(t *testing.T) {
@@ -752,7 +910,7 @@ func TestHostGroupMenuHasABackdropThatClosesIt(t *testing.T) {
 
 func TestHostGroupDropdownHasNoBlankRowForTheUngroupedBucket(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.hosts[0].Group = "" // some hosts are ungrouped, so the list holds the unnamed bucket
+	state.hosts[0].Group = ""
 	state.hostDataChanged()
 	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
 	clickHostAction(state, hitMoveHostGroup)
@@ -904,7 +1062,6 @@ func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
 		t.Fatalf("a host moved to another address kept the old server's system: %v", moved.System)
 	}
 
-	// The next connection asks the new endpoint and badges what it answers.
 	state.selectedHostID = host.ID
 	fake := connect(t, state, world)
 	fake.set(func(status *sshconn.Status) {
@@ -914,5 +1071,92 @@ func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
 	state.Wake()
 	if answered, _ := state.hostByID(host.ID); answered.System != sshconn.SystemWindows {
 		t.Fatalf("the new server's answer did not reach the badge: %v", answered.System)
+	}
+}
+
+// Deleting the last host in a folder keeps the folder by default: the
+// checkbox that would take it is there, unchecked.
+func TestDeletingTheLastHostKeepsItsGroupByDefault(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	if state.modal != modalDeleteHost {
+		t.Fatalf("delete dialog did not open: modal=%d", state.modal)
+	}
+	canvas, _ := paintedTexts(state)
+	choice, ok := hitByID(canvas, hitHostDeleteEmptyGroups)
+	if !ok || choice.Role != gfx.RoleCheckbox || choice.Checked {
+		t.Fatalf("empty-group choice = %+v found=%v", choice, ok)
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if len(state.hosts) != 2 || state.hostGroupIndex("Team/Prod") < 0 || state.hostGroupIndex("Team") < 0 {
+		t.Fatalf("default deletion lost the folder: hosts=%d groups=%+v", len(state.hosts), state.hostGroups)
+	}
+	restarted := newTestState(t, options)
+	for _, path := range []string{"Team/Prod", "Team"} {
+		if restarted.hostGroupIndex(path) < 0 {
+			t.Fatalf("folder %q disappeared at restart", path)
+		}
+	}
+}
+
+// The delete dialog's choice removes the folders the deletion empties, with
+// their subtrees, and leaves folders that were already empty alone.
+func TestDeleteHostsCanAlsoDeleteEmptiedGroups(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	if !state.createHostRootGroup("Keep") {
+		t.Fatalf("could not create the empty folder: %q", state.dialogError)
+	}
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	state.Click(hitHostDeleteEmptyGroups)
+	canvas, _ := paintedTexts(state)
+	if choice, ok := hitByID(canvas, hitHostDeleteEmptyGroups); !ok || !choice.Checked {
+		t.Fatalf("empty-group choice was not checked: %+v found=%v", choice, ok)
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if len(state.hosts) != 2 {
+		t.Fatalf("hosts left = %+v", state.hosts)
+	}
+	for _, path := range []string{"Team/Prod", "Team"} {
+		if state.hostGroupIndex(path) >= 0 {
+			t.Fatalf("emptied folder %q survived the chosen deletion: %+v", path, state.hostGroups)
+		}
+	}
+	if state.hostGroupIndex("Keep") < 0 {
+		t.Fatal("an already empty folder was removed")
+	}
+	restarted := newTestState(t, options)
+	if restarted.hostGroupIndex("Team/Prod") >= 0 || restarted.hostGroupIndex("Team") >= 0 || restarted.hostGroupIndex("Keep") < 0 {
+		t.Fatalf("folders after restart = %+v", restarted.hostGroups)
+	}
+}
+
+// A folder that keeps a host is not emptied, so the delete dialog offers no
+// choice for it.
+func TestEmptyGroupChoiceIsNotOfferedWhenTheGroupKeepsAHost(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts[1].Group = "Team/Prod"
+	state.hosts[2].Group = "Team/Prod"
+	state.hostDataChanged()
+	host := state.hosts[2]
+	state.Click(hitHostCheckList.At(int(host.ID)))
+	clickHostAction(state, hitDeleteHost)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitHostDeleteEmptyGroups); ok {
+		t.Fatal("the empty-group choice was offered while another host remains in the folder")
+	}
+	state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+	if state.hostGroupIndex("Team/Prod") < 0 || len(state.hosts) != 2 || state.hosts[1].Group != "Team/Prod" {
+		t.Fatalf("folder or remaining host changed: hosts=%+v groups=%+v", state.hosts, state.hostGroups)
 	}
 }

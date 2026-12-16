@@ -122,6 +122,9 @@ type notesUI struct {
 	// splitters and the fields bound to the editors above.
 	page           notePageUI
 	images         []noteImage
+	assets         map[string]gfx.Bitmap
+	assetVersion   uint64
+	imagePath      string
 	imageSource    string
 	imageToken     uint64
 	followConflict string
@@ -491,7 +494,7 @@ func (s *State) selectNoteWithoutSave(id string) {
 	s.notes.view.codeActions.targets = nil
 	s.notes.view.codeActions.copied = gfx.ID{}
 	n := &s.notes
-	s.cancelNoteImages()
+	n.clearNoteImages()
 	n.selected = id
 	n.noteDraft = s.noteBuffer(id)
 	n.selection = noteEditorSelection{}
@@ -549,9 +552,20 @@ func (s *State) clickNotes(id gfx.ID) bool {
 			return true
 		}
 		v := s.noteSidebarState()
+		if s.sidePanelDetached(sidePanelNotes) {
+			s.closeDetachedSidePanel(sidePanelNotes)
+			v.open = false
+			v.stopCapture()
+			s.fitWorkspaceTerminals(s.deck.ActiveWorkspace())
+			s.save()
+			return true
+		}
 		v.open = !v.open
 		if v.open {
 			s.refreshNoteHosts()
+			if s.moduleDefaultDetached(moduleNotesPanel) {
+				s.detachSidePanelAt(sidePanelNotes, nil)
+			}
 		} else {
 			v.stopCapture()
 		}
@@ -563,7 +577,7 @@ func (s *State) clickNotes(id gfx.ID) bool {
 		return s.clickNoteSidebar(id)
 	}
 
-	if s.modal != modalNone || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
+	if s.modalBlocksPanel() || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
 		return false
 	}
 	if n.confirm != "" {

@@ -161,6 +161,9 @@ type importReadOnlyKeys struct{ source vault.Keystore }
 func (keys importReadOnlyKeys) Load(service, account string) ([]byte, error) {
 	return keys.source.Load(service, account)
 }
+func (keys importReadOnlyKeys) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return keys.source.LoadIfUnlocked(service, account)
+}
 func (importReadOnlyKeys) Store(string, string, []byte) error {
 	return errors.New("development import: source keys are read-only")
 }

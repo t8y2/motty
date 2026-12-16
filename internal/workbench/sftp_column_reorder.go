@@ -217,7 +217,9 @@ func (w *sftpWindow) ensureColumnDrag(side int) *sftpColumnHeaderDrag {
 		if !header.Valid() {
 			return
 		}
-		nudgeSFTPHeaderScrollX(w.folder(side == 0), header.Rect(), event.X)
+		if folder := w.sideFolder(side); folder != nil {
+			nudgeSFTPHeaderScrollX(folder, header.Rect(), event.X)
+		}
 	}
 	return drag
 }

@@ -16,11 +16,17 @@ func (s *State) notesVisible() bool {
 	if s.noteTarget != nil && s.noteTarget.windowView {
 		return true
 	}
-	return s.modal == modalNone && (s.activeSection == sectionNotes || s.activeSection == sectionTerminal && s.notesPanelOpen())
+	if s.noteSidebarBlocked() {
+		return !s.modalBlocksPanel() && s.activeSection == sectionNotes
+	}
+	return !s.modalBlocksPanel() && (s.activeSection == sectionNotes || s.activeSection == sectionTerminal && s.notesPanelOpen())
 }
 func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 	if s.noteSidebarVisible() {
 		return s.noteSidebarPointer(e)
+	}
+	if s.noteSidebarBlocked() && s.noteTarget == nil && s.activeSection != sectionNotes {
+		return gfx.EventResult{}
 	}
 	s.noteContent().view.pointer = gfx.Point{X: e.X, Y: e.Y}
 	s.noteContent().view.pointerValid = e.Kind != gfx.PointerExit

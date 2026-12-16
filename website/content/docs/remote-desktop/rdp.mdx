@@ -83,9 +83,20 @@ server needs to accept that many monitors in a running session; otherwise, and
 where the window cannot span monitors (a Wayland desktop, or macOS with
 "Displays have separate Spaces" on), fullscreen uses one monitor.
 
+## Shared folder
+
+The host's **Local folder shared as a drive** shares a directory on this
+computer with the remote system, which shows it as a drive named after the
+directory (Windows lists it under This PC; xrdp puts it in
+`~/thinclient_drives`). Windows shows the directory's full name, including
+non-ASCII characters. xrdp names the drive from the protocol's 8-byte name
+field and shows at most its first 7 ASCII characters. The remote side can read
+and write everything in it, with your rights, and nothing outside it. Leave it
+empty to share nothing.
+
 ## Not supported
 
-Drive, printer, smartcard and USB redirection, multiple monitors outside
+Printer, smartcard and USB redirection, multiple monitors outside
 fullscreen, dynamic
 resolution change from the client, RD Gateway, Kerberos or certificate logon (NTLM
 only), file transfer, and clipboard formats other than text.

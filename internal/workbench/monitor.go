@@ -67,7 +67,7 @@ func (state *State) syncMonitorTarget() {
 		state.closeRemoteProcessDetails()
 	}
 	state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
-	if state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
 		state.ensureMonitor(state.contextSession())
 	}
 	state.syncSideDrawerSession()
@@ -239,6 +239,9 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 // monitorDrawer reports whether the monitor is open but has no room beside the
 // panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
+	if state.sidePanelDetached(sidePanelMonitor) {
+		return false
+	}
 	workspace := state.deck.ActiveWorkspace()
 	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
@@ -284,8 +287,8 @@ func (state *State) ensureMonitor(session *Session) {
 	}
 	if v.panel.device {
 		if v.worker == nil && v.state < remoteStatsUnsupported {
-			v.worker = startDeviceMonitorWorker(session, state.notifyFor(session), vendor, v.panel.interval)
-			if v.worker == nil {
+			state.cancelRemoteStatsRetry(v)
+			if !state.startRemoteStatsWorker(session, v) {
 				v.state = remoteStatsUnsupported
 			}
 		}
@@ -294,11 +297,43 @@ func (state *State) ensureMonitor(session *Session) {
 	v.panel.noPerCore = system == sshconn.SystemDarwin
 	runner := commandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
-		v.worker = startMonitorWorker(runner, state.notifyFor(session), system, v.panel.interval)
+		state.cancelRemoteStatsRetry(v)
+		state.startRemoteStatsWorker(session, v)
 	}
 	if v.panel.worker == nil && v.state < remoteStatsUnsupported {
 		v.panel.worker = startMonitorDetails(runner, state.notifyFor(session), system, 5)
 	}
+}
+
+// openMonitor shows the monitor beside one workspace. Only the workspace on
+// screen has a dock plan to refit and the assistant to make room with; a
+// background workspace starts sampling when it is activated.
+func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
+	c, ok := state.deck.Context(workspaceID)
+	if !ok {
+		return
+	}
+	active := workspaceID == state.deck.ActiveWorkspace()
+	willDetach := active && (state.sidePanelDetached(sidePanelMonitor) || state.moduleDefaultDetached(moduleMonitorPanel))
+	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
+		state.setAIPanelOpen(false)
+	}
+	c.MonitorOpen = true
+	if state.monitorWidth > 0 && (c.MonitorWidth <= 0 || c.MonitorWidth == layoutcore.DefaultMonitorWidth) {
+		c.MonitorWidth = state.monitorWidth
+	}
+	_ = state.deck.SetContext(workspaceID, c)
+	if active {
+		state.ensureMonitor(state.contextSession())
+		state.monitorMenu = false
+		state.contextRect = gfx.Rect{}
+		if willDetach {
+			state.detachSidePanelAt(sidePanelMonitor, nil)
+		}
+		state.fitWorkspaceTerminals(workspaceID)
+		state.fitSFTP(state.viewport)
+	}
+	state.save()
 }
 
 func (state *State) showMonitor() {
@@ -306,26 +341,28 @@ func (state *State) showMonitor() {
 		state.openSideDrawer(drawerTabMonitor)
 		return
 	}
-	session := state.contextSession()
-	if session == nil {
+	if state.contextSession() == nil {
 		return
 	}
-	id := state.deck.ActiveWorkspace()
-	if state.aiPanelVisible() && !state.monitorAndAICanCoexist(id, state.viewport) {
-		state.setAIPanelOpen(false)
+	state.openMonitor(state.deck.ActiveWorkspace())
+}
+
+// autoOpenMonitor opens the monitor beside a workspace whose session just
+// connected when the Connection setting asks for it. Like showMonitor it makes
+// room, refits the workspace and saves; checking on connection keeps a panel the
+// user closes during the connection closed, until the session connects again.
+func (state *State) autoOpenMonitor(session *Session) {
+	if state.sideDrawer.enabled || !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected {
+		return
 	}
-	c, _ := state.deck.Context(id)
-	c.MonitorOpen = true
-	if state.monitorWidth > 0 && (c.MonitorWidth <= 0 || c.MonitorWidth == layoutcore.DefaultMonitorWidth) {
-		c.MonitorWidth = state.monitorWidth
+	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return
 	}
-	_ = state.deck.SetContext(id, c)
-	state.ensureMonitor(session)
-	state.monitorMenu = false
-	state.contextRect = gfx.Rect{}
-	state.fitWorkspaceTerminals(id)
-	state.fitSFTP(state.viewport)
-	state.save()
+	if c, ok := state.deck.Context(workspaceID); !ok || c.MonitorOpen {
+		return
+	}
+	state.openMonitor(workspaceID)
 }
 
 func (state *State) closeMonitor() {
@@ -333,6 +370,7 @@ func (state *State) closeMonitor() {
 		state.closeSideDrawer()
 		return
 	}
+	state.closeDetachedSidePanel(sidePanelMonitor)
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
@@ -369,6 +407,7 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.refreshReset = true
 		v.panel.paused = !v.panel.paused
 		if v.panel.paused {
+			state.cancelRemoteStatsRetry(v)
 			if v.worker != nil {
 				v.worker.Close()
 				v.worker = nil

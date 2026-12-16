@@ -10,7 +10,10 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DialFunc opens one stream to the configured destination.
@@ -406,6 +409,20 @@ func validateListenAddress(address string, allowNonLoopback bool) error {
 		return errors.New("listener must use a literal loopback address unless non-loopback listening is allowed")
 	}
 	return nil
+}
+
+// MaxDestinationHostBytes bounds a forward destination host as entered.
+const MaxDestinationHostBytes = 1024
+
+// ValidDestinationHost reports whether host can name a forward destination:
+// non-empty, within MaxDestinationHostBytes, valid UTF-8, and free of
+// whitespace and control characters. IPv4, IPv6 and host names are accepted
+// as written.
+func ValidDestinationHost(host string) bool {
+	if host == "" || len(host) > MaxDestinationHostBytes || !utf8.ValidString(host) {
+		return false
+	}
+	return !strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func validateDestination(address string) error {

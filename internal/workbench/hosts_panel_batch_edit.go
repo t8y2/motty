@@ -47,6 +47,7 @@ func batchEditFieldHeight(theme *base.Theme) float32 {
 // state lives on State like every form's, so a reopened dialog starts clean
 // instead of inheriting a popup or a value from an address the allocator reused.
 func (state *State) openHostsPanelBatchEdit(ids []uint32) {
+	_ = state.loadVaultIdentities()
 	m := state.messages
 	batch := &state.hostBatch
 	batch.credential, batch.identity = "", ""
@@ -276,9 +277,9 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 
 func incompatibleBatchHostField(host Host, form *formDialog) int {
 	switch {
-	case form.selectedFields[batchUser] && (host.Protocol == protocolTelnet || host.Protocol == protocolSerial):
+	case form.selectedFields[batchUser] && (host.Protocol == protocolTelnet || host.Protocol == protocolSerial || host.Protocol == protocolWeb || host.Protocol == protocolSPICE):
 		return batchUser
-	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL):
+	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL || host.Protocol == protocolWeb):
 		return batchPort
 	case form.selectedFields[batchCredential] && !(host.isSSH() && host.Auth.usesPassword() || host.Protocol.isDesktop()):
 		return batchCredential

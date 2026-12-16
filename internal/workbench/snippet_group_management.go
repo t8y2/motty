@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/configstore"
 	"motty/internal/workbench/icons"
 )
 
@@ -320,13 +322,22 @@ func (state *State) renameSnippetGroup(from, to, color string) bool {
 		state.refreshInlineGroupOptions(form.inline.loadedSnap.Group)
 		state.refreshInlineMeta(form.inline.loadedSnap)
 	}
-	state.save()
+	if err := state.saveWithResult(); err != nil {
+		state.showActionFailure(state.messages.Tools.SnippetsTitle, err, state.messages.ActionFeedback.ChangeSaveFailed)
+		return true
+	}
 	if from == to {
 		state.status = fmt.Sprintf(m.StatusGroupUpdatedFmt, to)
 	} else {
 		state.status = fmt.Sprintf(m.StatusGroupRenamedFmt, from, to)
 	}
 	return true
+}
+
+// reportSnippetSaveFailure tells the user on the Snippets page, which does not
+// display state.status, that a shared change did not reach the store.
+func (state *State) reportSnippetSaveFailure(err error) {
+	state.showActionFailure(state.messages.Tools.SnippetsTitle, err, state.messages.ActionFeedback.ChangeSaveFailed)
 }
 
 // deleteSnippetGroup clears the group from its snippets (and any descendants):
@@ -724,6 +735,39 @@ func (state *State) openSnippetMoveGroup(index int) {
 	state.modal = modalSnippetMoveGroup
 }
 
+// applySnippetMove puts one snippet in target and saves it.
+func (state *State) applySnippetMove(index int, target string) error {
+	form := &state.snippets
+	form.list[index].Group = target
+	form.selected = index
+	form.selectedFolder = target
+	state.snippetTreeExpandAncestors(target)
+	form.resetSnippetPreview()
+	state.refreshSnippets()
+	return state.saveWithResult()
+}
+
+// moveSnippetWithRetry saves a move; when another window changed the store
+// underneath it, the failed save has already reloaded the shared records, so
+// the move is applied again to the snippet with the same name.
+func (state *State) moveSnippetWithRetry(index int, target string) error {
+	name := state.snippets.list[index].Name
+	err := state.applySnippetMove(index, target)
+	if !errors.Is(err, configstore.ErrConflict) {
+		return err
+	}
+	for at := range state.snippets.list {
+		if state.snippets.list[at].Name != name {
+			continue
+		}
+		if state.snippets.list[at].Group == target {
+			return nil
+		}
+		return state.applySnippetMove(at, target)
+	}
+	return err
+}
+
 func (state *State) moveSnippetToGroup(index int, targetGroup string) bool {
 	form, m := &state.snippets, state.messages.Tools
 	if index < 0 || index >= len(form.list) {
@@ -734,14 +778,12 @@ func (state *State) moveSnippetToGroup(index int, targetGroup string) bool {
 		return false
 	}
 	name := form.list[index].Name
-	form.list[index].Group = target
-	form.selected = index
-	form.selectedFolder = target
-	state.snippetTreeExpandAncestors(target)
-	form.resetSnippetPreview()
-	state.refreshSnippets()
-	state.save()
+	if err := state.moveSnippetWithRetry(index, target); err != nil {
+		state.reportSnippetSaveFailure(err)
+		return false
+	}
 	state.status = fmt.Sprintf(m.StatusSnippetMovedFmt, name)
+	state.showActionInfo(state.messages.Tools.SnippetsTitle, state.status)
 	return true
 }
 

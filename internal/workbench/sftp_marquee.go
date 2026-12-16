@@ -10,6 +10,12 @@ import (
 // list's background before the press becomes a drag selection.
 const sftpMarqueeThreshold = 3
 
+// sftpMarqueeGutter is the strip kept clear around the window's rows and above
+// and below the panel's: a press there is on the list's background, so a list
+// whose rows fill it can still be drag selected. The docked panel's own padding
+// is the strip beside its rows, which its list spans.
+const sftpMarqueeGutter = float32(10)
+
 // sftpMarquee is a drag selection over a file list: a press on the list's
 // background that is dragged selects every row between the press and the
 // pointer, as a file manager's rubber band does. A press on a row is left to
@@ -21,8 +27,9 @@ type sftpMarquee struct {
 	active bool // the drag passed the threshold and owns the selection
 	local  bool // the detached window's pane the drag started in
 	folder *sftpFolder
-	// viewport is the list's visible rectangle in window coordinates: the box
-	// the drag paints is clipped to it.
+	// viewport is where the rows show in window coordinates: the list without
+	// the gutters around them. Rows are counted from its top, a pointer at an
+	// edge scrolls it, and the box the drag paints is clipped to the list.
 	viewport gfx.Rect
 	start    gfx.Point
 	at       gfx.Point
@@ -192,7 +199,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || session.files == nil {
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -210,10 +217,10 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 			return gfx.EventResult{}, false
 		}
 		s := &state.chrome.sftpPanel
-		if s.view != view || !s.listSlot.Valid() {
+		if s.view != view || !s.listSlot.Valid() || s.listRows.Width <= 0 {
 			return gfx.EventResult{}, false
 		}
-		marquee.begin(folder, view.local, s.listSlot.Rect(), gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
+		marquee.begin(folder, view.local, s.listRows, gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
 		marquee.armed = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
@@ -259,20 +266,24 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 			if event.Target != id {
 				continue
 			}
-			local := side == 0
-			folder := w.folder(local)
-			if w.view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
+			tab := w.visibleTabOn(side)
+			if tab == nil || !tab.ready() {
 				return gfx.EventResult{}, false
 			}
-			if (!local && w.view.busy) || (local && w.view.localBusy) {
+			local := tab.isLocal()
+			folder := tab.folder()
+			if tab.view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
+				return gfx.EventResult{}, false
+			}
+			if (!local && tab.view.busy) || (local && tab.view.localBusy) {
 				return gfx.EventResult{}, false
 			}
 			if !pointInRect(event.X, event.Y, w.ui.list[side]) {
 				return gfx.EventResult{}, false
 			}
 			w.cancelDrag()
-			w.activeLocal, w.view.local = local, local
-			marquee.begin(folder, local, w.ui.list[side], gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
+			w.setActiveSide(side)
+			marquee.begin(folder, local, w.ui.listRows[side], gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
 			marquee.armed = true
 			return handled, true
 		}
@@ -284,7 +295,7 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	switch event.Kind {
 	case gfx.PointerMove:
 		if marquee.settle(gfx.Point{X: event.X, Y: event.Y}) {
-			w.selectionChanged(marquee.local)
+			w.markSideSelectionChanged(w.activeSide)
 		}
 		return handled, true
 	case gfx.PointerUp:
@@ -296,7 +307,7 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		}
 		marquee.finish()
 		if changed {
-			w.selectionChanged(marquee.local)
+			w.markSideSelectionChanged(w.activeSide)
 		}
 		return handled, true
 	case gfx.PointerExit:

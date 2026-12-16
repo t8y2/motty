@@ -117,7 +117,7 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | --- | --- |
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
-| Linux（amd64、arm64） | `.deb`、`.tar.gz` |
+| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz` |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
@@ -283,6 +283,25 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
+
+端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
+`forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
+目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`
+列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5
+或 HTTP CONNECT 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
+立即生效，修改目标时会像界面编辑一样停止正在运行的转发；`mcp-serve` 仅在“全部允许”下
+提供，保存后由运行中的 Motty 重载时应用。
+
+窗口版 HTTP MCP 还提供 `forward_start` 和 `forward_stop` 启停已保存的转发。
+`forward_start` 会复用已连接会话或转发隧道，必要时在后台连接，返回状态可能是
+`waiting` 或 `starting`，可用 `forward_list` 查看是否变为 `running`。
+
+对已授权的桌面 SSH 会话，窗口版 HTTP MCP 还通过 `local_proxy_status`、
+`local_proxy_start`、`local_proxy_stop` 和 `local_proxy_test` 控制本地代理隧道。
+`local_proxy_status` 与 `local_proxy_test` 为只读；启动和停止遵循 HTTP 访问级别并要求
+会话已连接。`local_proxy_start` 将本机 127.0.0.1 上的 HTTP 代理暴露到服务器回环地址，
+返回远端端口、`server_proxy_url`、shell 配置命令和对应的恢复命令；`local_proxy_test`
+测试已连接隧道。可传入 `list_sessions` 的 `session`，省略则使用当前会话。
 
 ### 备份与同步
 

@@ -6,6 +6,7 @@ package i18n
 type DesktopMessages struct {
 	ProtocolVNC               string
 	ProtocolRDP               string
+	ProtocolSPICE             string
 	FieldSSHUser              string
 	FieldVNCUser              string
 	VNCUserHint               string
@@ -21,6 +22,8 @@ type DesktopMessages struct {
 	ErrRDPUser                string
 	CertNewFmt                string
 	CertChangedFmt            string
+	SpiceCertNewFmt           string
+	SpiceCertChangedFmt       string
 	StripTLS                  string
 	ViaSSH                    string
 	ViaSSHRouted              string
@@ -32,9 +35,12 @@ type DesktopMessages struct {
 	RemoteAudio               string
 	Microphone                string
 	AllMonitors               string
+	SharedFolder              string
+	SharedFolderPlaceholder   string
 	StandardSecurity          string
 	StandardSecurityNote      string
 	StandardFallback          string
+	SpiceTLS                  string
 	TLSOnly                   string
 	TLSOnlyNote               string
 	LegacyTLS                 string
@@ -73,6 +79,7 @@ type DesktopMessages struct {
 	EffectThemes              string
 	EffectCursorShadow        string
 	VNCPlaintext              string
+	SPICEPlaintext            string
 	TipCapture                string
 	TipRelease                string
 	AIControlling             string

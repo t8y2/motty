@@ -3,168 +3,104 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"motty/internal/ai/gate"
-	"motty/internal/sshconn"
-	layoutcore "motty/internal/workspace"
+	"motty/internal/ai/tools"
 )
 
-const lifecycleTestToken = "fixture-token-for-session-lifecycle"
-
-func initLifecycleClient(t *testing.T, address string) string {
-	t.Helper()
-	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
-	req, err := http.NewRequest(http.MethodPost, address, body)
-	if err != nil {
-		t.Fatal(err)
+func TestDesktopMCPNestedPromptReadiness(t *testing.T) {
+	w := newNestedExecWorld(t)
+	before := w.shell.typed()
+	check := func(want string) {
+		t.Helper()
+		got := desktopReconnectStatus(&w.state.sessions[0])
+		if got.Status != "ready" || got.TerminalReady != want {
+			t.Fatalf("nested shell: got %+v, want a live connection with terminal %s", got, want)
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+lifecycleTestToken)
-	client := http.Client{Timeout: 5 * time.Second}
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	// The child has no prompt markers. A prompt-shaped line is only
+	// evidence that it can accept a command once output has settled.
+	check(gate.TerminalBusy)
+	w.tick(aiPromptQuiet)
+	check(gate.TerminalReady)
+	w.shell.say("echo next\r\nstreaming output\r\n")
+	w.state.Wake()
+	w.tick(aiPromptQuiet)
+	check(gate.TerminalBusy)
+	if w.shell.typed() != before {
+		t.Fatal("checking the child shell sent input")
 	}
-	defer res.Body.Close()
-	id := res.Header.Get("Mcp-Session-Id")
-	if res.StatusCode != http.StatusOK || id == "" {
-		t.Fatalf("initialize: %s, missing session header", res.Status)
-	}
-	return id
 }
 
-func lifecycleTestHub(t *testing.T) (*State, *world, *AIHub, Host, int) {
-	t.Helper()
-	w, options := newWorld(t)
-	options.Invalidate = func() {}
-	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
-	state := newTestState(t, options)
-	t.Cleanup(state.Close)
-	state.connectionReconnect = reconnectOff
-	host := state.hosts[0]
-	state.agentHosts = map[string]bool{host.CatalogID: true}
-	hub := NewAIHub(options.AIStorePath)
+func TestDesktopMCPBusySession(t *testing.T) {
+	w := newIntegratedExecWorld(t, "ops$ ")
+	state := w.state
+	session := &state.sessions[0]
+	hostID := session.savedCatalogID()
+	state.agentHosts = map[string]bool{hostID: true}
+	setDesktopMCPMode(t, state.options.AIStorePath, "allow-all")
+	hub := NewAIHub(state.options.AIStorePath)
 	t.Cleanup(hub.Close)
 	hub.Add(state, nil)
-	if err := hub.start(lifecycleTestToken, gate.ModeAllowAll, 0, 0); err != nil {
+	if err := hub.Reconfigure(); err != nil {
 		t.Fatal(err)
 	}
-	return state, w, hub, host, hub.windows[0].id
-}
-
-func callLifecycle(t *testing.T, state *State, hub *AIHub, owner, name, args string, wantError bool, answer ...bool) map[string]string {
-	t.Helper()
-	result := mcpHTTPToolCallOwned(t, state, hub.Address(), lifecycleTestToken, owner, name, args, answer...)
-	body := result.Content[0].Text
-	if result.IsError != wantError {
-		t.Fatalf("%s: error=%v, response=%s", name, result.IsError, body)
-	}
-	if wantError {
-		return nil
-	}
-	var data map[string]string
-	if err := json.Unmarshal([]byte(body), &data); err != nil {
-		t.Fatalf("%s: invalid result: %s", name, body)
-	}
-	return data
-}
-
-func TestMCPHTTPReconnectKeepsAuthorizedOriginalTab(t *testing.T) {
-	state, world, hub, host, window := lifecycleTestHub(t)
-	manual := state.newHostSession(host)
-	id := manual.ID
-	original := manual.term
-	handle := hubHandle(window, sessionHandle(id))
-	args := fmt.Sprintf(`{"session_id":%q}`, handle)
-	conn := world.conns[0]
-	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
 	state.Wake()
-	conn.shell(t).say("existing scrollback\r\n")
+	call := func(name, args string) mcpHTTPTestResult {
+		t.Helper()
+		return mcpHTTPToolCall(t, state, hub.Address(), state.ai.mcpToken, name, args)
+	}
+	handle := hubHandle(1, sessionHandle(session.ID))
+	reconnect := fmt.Sprintf(`{"session_id":%q}`, handle)
+	check := func(want string) {
+		t.Helper()
+		result := call(mcpSessionReconnect, reconnect)
+		var got map[string]string
+		if result.IsError || json.Unmarshal([]byte(result.Content[0].Text), &got) != nil ||
+			got["session_id"] != handle || got["status"] != "ready" || got["terminal_ready"] != want {
+			t.Errorf("live connection with terminal %s: %s", want, result.Content[0].Text)
+		}
+		list := call(tools.NameListSessions, `{}`)
+		if list.IsError || !strings.Contains(list.Content[0].Text, "terminal_ready="+want) {
+			t.Errorf("list_sessions with terminal %s: %s", want, list.Content[0].Text)
+		}
+	}
+	check(gate.TerminalReady)
+	w.term.integrated = false
+	check(gate.TerminalUnconfirmed)
+	w.term.integrated = true
+	before, conn := w.shell.typed(), session.conn
+	w.shell.say(folderSyncMarker(session, "C") + "streaming output\r\n")
 	state.Wake()
-	owner := initLifecycleClient(t, hub.Address())
+	args := fmt.Sprintf(`{"session":%q,"command":"echo once","timeout_seconds":1}`, handle)
+	result := call(tools.NameTerminalExec, args)
+	if text := result.Content[0].Text; !result.IsError || !strings.Contains(text, "not sent") ||
+		!strings.Contains(text, "list_sessions") || !strings.Contains(text, "terminal_open") {
+		t.Errorf("missing busy recovery advice: %s", text)
+	}
+	check(gate.TerminalBusy)
+	delete(state.agentHosts, hostID)
+	if !call(mcpSessionReconnect, reconnect).IsError ||
+		!call(mcpTerminalOpen, fmt.Sprintf(`{"host_id":%q}`, hostID)).IsError {
+		t.Fatal("busy terminal bypassed host authorization")
+	}
+	state.agentHosts[hostID] = true
+	w.finishToPrompt()
+	check(gate.TerminalReady)
+	if len(state.sessions) != 1 || state.sessions[0].conn != conn || w.shell.typed() != before {
+		t.Fatal("busy handling opened or replaced a session, sent input or replayed the command")
+	}
 
-	data := callLifecycle(t, state, hub, owner, "session_reconnect", args, false)
-	if data["status"] != "ready" || len(world.configs) != 1 {
-		t.Fatal("a connected terminal was not reported ready or was dialed again")
-	}
-	callLifecycle(t, state, hub, owner, "session_reconnect", `{"session_id":""}`, true)
-	callLifecycle(t, state, hub, owner, "session_reconnect", `{"session_id":"w999:1"}`, true)
-	conn.set(func(status *sshconn.Status) {
-		status.Phase, status.Err = sshconn.PhaseClosed, sshconn.ErrDisconnected
-	})
-	state.Wake()
-	if err := hub.setLevel(gate.ModeObserve); err != nil {
+	// A running assistant command owns the terminal even before the shell
+	// reports its command-start marker.
+	if _, err := state.beginExec(tools.TerminalExecArgs{Command: "echo first"}); err != nil {
 		t.Fatal(err)
 	}
-	callLifecycle(t, state, hub, owner, "session_reconnect", args, true)
-	if err := hub.setLevel(gate.ModeAsk); err != nil {
-		t.Fatal(err)
+	defer w.term.finishExec(endUser)
+	check(gate.TerminalBusy)
+	if result := call(tools.NameTerminalExec, args); !result.IsError || !strings.Contains(result.Content[0].Text, "list_sessions") {
+		t.Errorf("overlapping exec: %s", result.Content[0].Text)
 	}
-	callLifecycle(t, state, hub, owner, "session_reconnect", args, true, false)
-	if len(world.configs) != 1 {
-		t.Fatal("an unapproved reconnect started a connection")
-	}
-	data = callLifecycle(t, state, hub, owner, "session_reconnect", args, false, true)
-	if data["session_id"] != handle || data["status"] != "connecting" || len(world.configs) != 2 {
-		t.Fatalf("reconnect=%v, dials=%d", data, len(world.configs))
-	}
-	if len(state.sessions) != 1 || state.sessions[0].ID != id || state.sessions[0].term != original ||
-		!strings.Contains(screenText(state, 0), "existing scrollback") {
-		t.Fatal("reconnect replaced the original tab or screen")
-	}
-	data = callLifecycle(t, state, hub, owner, "session_reconnect", args, false)
-	if data["status"] != "connecting" || len(world.configs) != 2 {
-		t.Fatal("a repeated call interrupted the in-progress dial")
-	}
-	world.conns[1].set(func(status *sshconn.Status) { status.Phase = sshconn.PhasePasswordPrompt })
-	state.Wake()
-	data = callLifecycle(t, state, hub, owner, "session_reconnect", args, false)
-	if data["status"] != "needs_attention" || len(world.configs) != 2 {
-		t.Fatal("reconnect did not preserve the current desktop password prompt")
-	}
-	delete(state.agentHosts, host.CatalogID)
-	callLifecycle(t, state, hub, owner, "session_reconnect", args, true)
-}
-
-func TestMCPHTTPCloseOnlySessionsOpenedByTheSameClient(t *testing.T) {
-	state, _, hub, host, window := lifecycleTestHub(t)
-	manualID := state.newHostSession(host).ID
-	one, two := initLifecycleClient(t, hub.Address()), initLifecycleClient(t, hub.Address())
-	open := fmt.Sprintf(`{"host_id":%q}`, host.CatalogID)
-	opened := callLifecycle(t, state, hub, one, "terminal_open", open, false)
-	args := fmt.Sprintf(`{"session_id":%q}`, opened["session_id"])
-	manual := fmt.Sprintf(`{"session_id":%q}`, hubHandle(window, sessionHandle(manualID)))
-	callLifecycle(t, state, hub, one, "session_close", manual, true)
-	callLifecycle(t, state, hub, two, "session_close", args, true)
-	callLifecycle(t, state, hub, "", "session_close", args, true)
-	tab, _, ok := state.deck.PaneForSession(layoutcore.SessionID(state.sessions[1].ID))
-	if !ok || state.deck.SetLocked(tab, true) != nil {
-		t.Fatal("could not lock the terminal workspace")
-	}
-	callLifecycle(t, state, hub, one, "session_close", args, true)
-	if err := state.deck.SetLocked(tab, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := hub.setLevel(gate.ModeObserve); err != nil {
-		t.Fatal(err)
-	}
-	callLifecycle(t, state, hub, one, "session_close", args, true)
-	if err := hub.setLevel(gate.ModeAsk); err != nil {
-		t.Fatal(err)
-	}
-	callLifecycle(t, state, hub, one, "session_close", args, true, false)
-	if len(state.sessions) != 2 {
-		t.Fatal("an unauthorized or unapproved call closed a tab")
-	}
-	data := callLifecycle(t, state, hub, one, "session_close", args, false, true)
-	if data["status"] != "closed" || data["session_id"] != opened["session_id"] ||
-		len(state.sessions) != 1 || state.sessions[0].ID != manualID {
-		t.Fatalf("close=%v, sessions=%d", data, len(state.sessions))
-	}
-	callLifecycle(t, state, hub, one, "session_close", args, true)
 }

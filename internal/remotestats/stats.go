@@ -83,13 +83,37 @@ func linuxShellCommand(script string) string {
 // figures appear almost immediately. It reads only Linux procfs and sums the
 // non-loopback interfaces. The loop ends when its output is closed. Process
 // rows are bounded by what MaxGPUs cards at MaxGPUProcesses each can carry.
-const command = `# motty-stats-v2
+// gpuQueryTimeoutSeconds bounds the NVIDIA status query and the ROCm fallback
+// in the sampler script; gpuProcessTimeoutSeconds bounds NVIDIA's compute
+// process query. After either deadline timeout waits gpuKillGraceSeconds for
+// the probe to exit before sending KILL, so a tool that ignores TERM cannot
+// hold the sample loop. The script is generated from these constants because
+// the worker's stall budget is worked out from the same numbers: a sample
+// waiting out a probe timeout is slow, not stuck.
+const (
+	gpuQueryTimeoutSeconds   = 3
+	gpuProcessTimeoutSeconds = 2
+	gpuKillGraceSeconds      = 1
+)
+
+var command = strings.NewReplacer(
+	"@GPU_QUERY_TIMEOUT@", strconv.Itoa(gpuQueryTimeoutSeconds),
+	"@GPU_PROCESS_TIMEOUT@", strconv.Itoa(gpuProcessTimeoutSeconds),
+	"@GPU_KILL_GRACE@", strconv.Itoa(gpuKillGraceSeconds),
+).Replace(commandTemplate)
+
+const commandTemplate = `# motty-stats-v2
 LC_ALL=C
 export LC_ALL
 gpu_timeout=
 gpu_proc_timeout=
-if command -v timeout >/dev/null 2>&1; then gpu_timeout='timeout 3'; fi
-if command -v timeout >/dev/null 2>&1; then gpu_proc_timeout='timeout 2'; fi
+if timeout -k @GPU_KILL_GRACE@ 1 true >/dev/null 2>&1; then
+	gpu_timeout='timeout -k @GPU_KILL_GRACE@ @GPU_QUERY_TIMEOUT@'
+	gpu_proc_timeout='timeout -k @GPU_KILL_GRACE@ @GPU_PROCESS_TIMEOUT@'
+elif command -v timeout >/dev/null 2>&1; then
+	gpu_timeout='timeout @GPU_QUERY_TIMEOUT@'
+	gpu_proc_timeout='timeout @GPU_PROCESS_TIMEOUT@'
+fi
 # gpu-probe-begin
 gpu_read() {
 	v=-
@@ -113,9 +137,13 @@ gpu_probe() {
 		$gpu_timeout nvidia-smi --query-gpu=index,gpu_uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed --format=csv,noheader,nounits 2>&1 | head -n 16 | while IFS= read -r row; do
 			printf 'gop-gpu-nvidia %s\n' "$row"
 		done
-		$gpu_proc_timeout nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>&1 | head -n 1024 | while IFS= read -r row; do
-			printf 'gop-gpu-nvidia-proc %s\n' "$row"
-		done
+		gpu_procs=$($gpu_proc_timeout nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>&1)
+		if [ $? -eq 0 ]; then
+			printf 'gop-gpu-nvidia-proc-ok\n'
+			printf '%s\n' "$gpu_procs" | head -n 1024 | while IFS= read -r row; do
+				if [ -n "$row" ]; then printf 'gop-gpu-nvidia-proc %s\n' "$row"; fi
+			done
+		fi
 	fi
 	# A Jetson's integrated GPU: its nvidia-smi names the GPU and reports every
 	# figure as N/A (older JetPack has no nvidia-smi at all), so its load,
@@ -250,15 +278,17 @@ sample() {
 		[ "$ma" -lt 0 ] && ma=0
 		[ "$ma" -gt "$mt" ] && ma=$mt
 	fi
-	[ -n "$ma" ] && [ -n "$mt" ] || return 1
+	case $mt in '' | *[!0-9]*) return 1 ;; esac
+	case $ma in '' | *[!0-9]*) return 1 ;; esac
 	read -r up _ </proc/uptime
+	case $up in '' | *[!0-9.]*) return 1 ;; esac
 	printf 'gop-net-primary %s\n' "${primary:--}"
 	printf 'gop-stats-v2 %s %s %s %s %s %s %s\n' "$busy" "$total" "$rx" "$tx" "$mt" "$ma" "$up" || exit 0
 }
 sample || exit 1
 sleep 0.25 2>/dev/null || sleep 1
 while :; do
-	sample || exit 1
+	sample || sleep 1
 	sleep 1
 done`
 

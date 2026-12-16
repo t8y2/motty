@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -854,4 +855,44 @@ func TestSideDrawerScriptsRightClickMenuPreservesEditAndDeleteWhenBottomBarHidde
 	if state.snippetMenu.open {
 		t.Fatal("drawer script context menu stayed open after switching drawer away from Scripts")
 	}
+}
+
+var statsReadings = []string{
+	"gop-stats-v2 375 1000 131072 65536 8388608 5242880 1.00\n",
+	"gop-stats-v2 750 2000 262144 131072 8388608 5242880 2.00\n",
+}
+
+func streamReadings(lines ...string) func(context.Context, string, int, func([]byte) bool) error {
+	return func(ctx context.Context, _ string, _ int, line func([]byte) bool) error {
+		for _, text := range lines {
+			if !line([]byte(text)) {
+				return nil
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func openGeneralSettings(state *State) {
+	state.activeSection = sectionSettings
+	state.settingsCategory = settingsGeneral
+}
+
+func searchSettings(t *testing.T, state *State, query string) *gfx.Canvas {
+	t.Helper()
+	state.Click(hitSettings)
+	typeInto(state, hitSettingsSearch, query)
+	canvas, _ := paintedTexts(state)
+	return canvas
+}
+
+func dialogRowHits(hits []gfx.Hit) []gfx.Hit {
+	var rows []gfx.Hit
+	for _, hit := range hits {
+		if hit.Role == gfx.RoleOption && !hit.Block {
+			rows = append(rows, hit)
+		}
+	}
+	return rows
 }

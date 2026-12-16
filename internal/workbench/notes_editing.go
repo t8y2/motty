@@ -28,8 +28,9 @@ type noteEditing struct {
 }
 
 type notePreviewLayout struct {
-	ready  bool
-	source string
+	assetVersion uint64
+	ready        bool
+	source       string
 	// width is the width the text is laid out in, after the content inset; the
 	// page measured it and paints at that width.
 	width, height float32

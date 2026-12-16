@@ -16,6 +16,7 @@ type HostGroupMessages struct {
 	InvalidName, Conflict, Missing                string
 	Move, Delete, Parent, TopLevel, Cycle         string
 	Pin, Unpin, MoveUp, MoveDown                  string
+	OpenAll                                       string
 	KeepParentFmt, KeepUngrouped                  string
 }
 
@@ -77,6 +78,7 @@ type Messages struct {
 	Dashboard      DashboardMessages
 	FileWindow     FileWindowMessages
 	SFTPWindow     SFTPWindowMessages
+	ModuleWindows  ModuleWindowsMessages
 	Transfers      TransferCenterMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
@@ -325,6 +327,8 @@ type Messages struct {
 	SettingsTabsWidthUniform                  string
 	SettingsTabDoubleClick                    string
 	SettingsTabDoubleClickNone                string
+	SettingsTabHover                          string
+	SettingsTabHoverOff                       string
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
@@ -428,12 +432,14 @@ type Messages struct {
 	SettingsConnectionReconnectForever        string
 	SettingsSSHDebugLog                       string
 	SettingsSSHDebugLogDescription            string
+	SettingsMonitorAutoOpen                   string
 	SettingsCloseOnEnd                        string
 	SettingsCloseOnEndKeep                    string
 	SettingsCloseOnEndClean                   string
 	SettingsCloseOnEndAlways                  string
 	SettingsShare                             string
 	SettingsShareDescription                  string
+	ConnTabSeparate                           string
 	ConnShareRefusedFmt                       string
 	PasswordSave                              string
 	KeyPassphraseSave                         string
@@ -506,6 +512,7 @@ type Messages struct {
 	MenuView                                  string
 	CopyHostAddress                           string
 	CopyAddressAndPort                        string
+	CopyWebAddress                            string
 	CopyConnectionName                        string
 	CopyConnectionInfoWithPassword            string
 	CopyPassword                              string
@@ -621,11 +628,17 @@ type Messages struct {
 	HostCatalog      HostCatalogMessages
 	ExportHosts      string
 	ImportCatalog    string
-	ImportMenu       string
-	Connect          string
-	ColumnName       string
-	HostsEmpty       string
-	HostsEmptySub    string
+	// ImportCatalogExcel and ExportHostsExcel are the spreadsheet's entries
+	// beside the catalog's own: the catalog file is the whole backup, the sheet
+	// is the connection list to read and fill in.
+	ImportCatalogExcel string
+	ExportHostsExcel   string
+	ImportMenu         string
+	Connect            string
+	OpenLink           string
+	ColumnName         string
+	HostsEmpty         string
+	HostsEmptySub      string
 
 	// OpenSSH config import.
 	SSHConfigImport             string
@@ -656,12 +669,15 @@ type Messages struct {
 	FieldLabelPlaceholder   string
 	FieldAddress            string
 	FieldAddressPlaceholder string
+	FieldWebURL             string
+	FieldWebURLPlaceholder  string
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
+	FieldPasswordDropHint   string
 	FieldPasswordCopyHint   string
 	FieldAuthentication     string
 	AuthAutomatic           string
@@ -737,6 +753,7 @@ type Messages struct {
 	IconArchive                          string
 	IconWrench                           string
 	ErrAddressRequired                   string
+	ErrWebURLInvalid                     string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
 	ErrAddressTaken                      string
@@ -761,6 +778,7 @@ type Messages struct {
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
 	DeleteHostRoutesFmt                  string
+	DeleteHostEmptyGroupsFmt             string
 	DeleteHostConfirm                    string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string
@@ -796,6 +814,26 @@ type Messages struct {
 	HostCatalogImportPasswordDescription string
 	HostCatalogImportUnlock              string
 
+	// The host spreadsheet: its columns, and what importing and exporting one
+	// says. The column names are the file's contract, so an import accepts them
+	// in every interface language.
+	HostCatalogExcel                      HostCatalogExcelMessages
+	HostCatalogExcelPickerTitle           string
+	HostCatalogExcelImportFailed          string
+	HostCatalogExcelExportFailedFmt       string
+	HostCatalogExcelNoHeader              string
+	HostCatalogExcelProblemFmt            string
+	HostCatalogExcelMoreProblemsFmt       string
+	HostCatalogExcelNoAddress             string
+	HostCatalogExcelBadProtocolFmt        string
+	HostCatalogExcelBadPortFmt            string
+	HostCatalogExcelBadRow                string
+	HostCatalogExcelSerialLine            string
+	HostCatalogExcelPasswordsFmt          string
+	HostCatalogExcelIncludePasswords      string
+	HostCatalogExcelPlaintextNote         string
+	HostCatalogExcelPasswordReadFailedFmt string
+
 	// Shown when the search box matches no saved host.
 	NoMatches    string
 	NoMatchesSub string
@@ -812,15 +850,16 @@ type Messages struct {
 
 	// Accessible names of the window-bar buttons and tabs. LabelTerminalFmt
 	// names a terminal and takes its address.
-	LabelGitHub          string
-	LabelThemeToLight    string
-	LabelThemeToDark     string
-	LabelNewTab          string
-	NewTabConnectTo      string
-	MenuCloseOtherTabs   string
-	MenuCloseTabsToRight string
-	MenuCloseTabsBelow   string
-	MenuDuplicateTab     string
+	LabelGitHub           string
+	LabelThemeToLight     string
+	LabelThemeToDark      string
+	LabelNewTab           string
+	NewTabConnectTo       string
+	NewTabQuickConnectFmt string
+	MenuCloseOtherTabs    string
+	MenuCloseTabsToRight  string
+	MenuCloseTabsBelow    string
+	MenuDuplicateTab      string
 	// The tab menu names its two copy choices by what they will do: both read
 	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
 	// login and asset pick. Duplicate Tab always dials a new connection; the
@@ -850,6 +889,7 @@ type Messages struct {
 
 	CloseLockedTabTitle           string
 	TabLockedHint                 string
+	TabSessionIDFmt               string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string
@@ -937,6 +977,9 @@ type Messages struct {
 	// doing nothing. The Fmt form takes the key that closes the tab.
 	SessionCommandEndedHint    string
 	SessionCommandEndedHintFmt string
+	// SessionContainerFmt names the container a container shell tab runs in,
+	// in the strip under its terminal.
+	SessionContainerFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.
@@ -958,6 +1001,9 @@ type Messages struct {
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
 	ConnProbeRefused string
+	// ConnProbesRefused explains a live refusal of the client's optional command
+	// probes: the host stops sending background probes but keeps file transfers.
+	ConnProbesRefused string
 
 	// Host key and password prompts.
 	HostKeyTitle                   string
@@ -1196,7 +1242,7 @@ type Messages struct {
 	ForwardStoppedError           string
 	ForwardWaiting                string
 	ForwardStarting               string
-	ForwardRunningFmt             string
+	ForwardRunning                string
 	ForwardRunningError           string
 	ForwardTrafficFmt             string
 	ForwardHostUnavailable        string
@@ -1363,6 +1409,8 @@ type Messages struct {
 	DashboardSudoDisable    string
 	DashboardSudoHint       string
 	SFTPOpen                string
+	SFTPExecute             string
+	SFTPExecuteTerminalBusy string
 	SFTPRename              string
 	SFTPMove                string
 	SFTPDelete              string
@@ -1384,16 +1432,19 @@ type Messages struct {
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
 	// up, and SFTPDedicatedCanceled says the user stopped it.
-	SFTPDedicatedConnecting    string
-	SFTPDedicatedFailedFmt     string
-	SFTPDedicatedCanceled      string
-	SFTPItemsFmt               string
-	SCPItemsFmt                string
-	SFTPDownloadedFmt          string
-	SFTPUploadTitle            string
-	SFTPUploadCanceled         string
-	SFTPUploadedFmt            string
-	SFTPCopiedFmt              string
+	SFTPDedicatedConnecting string
+	SFTPDedicatedFailedFmt  string
+	SFTPDedicatedCanceled   string
+	SFTPItemsFmt            string
+	SCPItemsFmt             string
+	SFTPDownloadedFmt       string
+	SFTPUploadTitle         string
+	SFTPUploadCanceled      string
+	SFTPUploadedFmt         string
+	SFTPCopiedFmt           string
+	// SFTPCopiedUnknownSizeFmt is the panel status for a direct folder copy
+	// whose byte count the server did not report.
+	SFTPCopiedUnknownSizeFmt   string
 	SFTPCopiedCountFmt         string
 	SFTPUploadDirectoryTitle   string
 	SFTPDownloadDirectoryTitle string
@@ -1421,6 +1472,7 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrPermissionDenied     string
+	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string
 	SFTPCreatingDirectoryFmt    string
 	SFTPDirectoryCreatedFmt     string
@@ -1442,6 +1494,10 @@ type Messages struct {
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string
 	SFTPErrMoveInside           string
+	SFTPErrCopyInside           string
+	SFTPErrCopySymlink          string
+	SFTPErrCopySpecialFile      string
+	SFTPCopyingCountFmt         string
 	SFTPMovingFmt               string
 	SFTPMovedFmt                string
 	SFTPMovingCountFmt          string
@@ -1557,6 +1613,7 @@ type Messages struct {
 	ConnStepShell              string
 	ConnDetailDialing          string
 	ConnDetailDialingViaFmt    string
+	ConnDetailWaitingForTab    string
 	ConnDetailJumpDialingFmt   string
 	ConnDetailJumpKeyFmt       string
 	ConnDetailJumpLoginFmt     string

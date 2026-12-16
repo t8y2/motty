@@ -819,6 +819,7 @@ func (r *sshReconciler) applyPull(pull sshHostPull) {
 	if !sameDestination(previous, updated) {
 		updated.System = sshconn.SystemUnknown
 		updated.ProbesAnswered = false
+		updated.ProbesRefused = false
 	}
 	updated.normalizeEndpoint()
 	updated.finish()

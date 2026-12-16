@@ -47,6 +47,7 @@ type toolbarDockDrag struct {
 	drop                       toolbarDockDrop
 }
 type toolbarDockUI struct {
+	shortcutHints           [shortcutActionCount]toolbarHint
 	hits                    [maxBarTools]toolbarDockHit
 	count                   int
 	topLeft, topRight       toolbarDockTopGroup
@@ -72,7 +73,45 @@ type toolbarDockUI struct {
 	bottomRight       ui.Box
 	bottomLeftBuffer  [maxBarTools]barTool
 	bottomRightBuffer [maxBarTools]barTool
+	sideTopBuffer     [maxBarTools]barTool
+	sideBottomBuffer  [maxBarTools]barTool
+	terminalBuffer    [maxBarTools]barTool
 	sideScratch       [2]toolbarDockSideScratch
+}
+
+// Only pair buttons with keys that run the same action. The broadcast button,
+// for example, opens a menu while its shortcuts immediately toggle a scope.
+var toolbarShortcuts = map[gfx.ID]shortcutAction{
+	hitHostsPanel:          shortcutHostsPanel,
+	hitAIToggle:            shortcutAssistant,
+	hitWindowLocalTerminal: shortcutLocalTerminal,
+	hitCommandPalette:      shortcutCommandPalette,
+	hitWindowSettings:      shortcutSettings,
+	hitTerminalSnippets:    shortcutSnippetPicker,
+	hitPaneSplitHorizontal: shortcutPaneSplitHorizontal,
+	hitPaneSplitVertical:   shortcutPaneSplitVertical,
+	hitPaneClose:           shortcutPaneClose,
+	hitSFTPOpen:            shortcutSFTP,
+}
+
+type toolbarHint struct {
+	label, keys, text string
+}
+
+// Cache the tooltip across paints until the binding or the localized label
+// changes. The files button's label also depends on the active session.
+func (state *State) toolbarShortcutHint(id gfx.ID, label string) string {
+	action := toolbarShortcuts[id]
+	if action == shortcutNone || !state.shortcuts.chords.Chord(action).Valid() {
+		return label
+	}
+	keys := state.shortcuts.labels[action]
+	hint := &state.toolbarDock.shortcutHints[action]
+	if hint.label != label || hint.keys != keys {
+		hint.label, hint.keys = label, keys
+		hint.text = label + " (" + keys + ")"
+	}
+	return hint.text
 }
 
 // toolbarDockSideScratch is what the workbench page's side container leaves for
@@ -300,7 +339,7 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 // eventual tool widths; ordinary pages only reserve globally available actions.
 func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float32 {
 	_, hasTerminal := state.terminalToolbarSession()
-	if !hasTerminal && state.noteSidebarVisible() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	if !hasTerminal && state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if includeTerminal && state.toolbarRailReservedOnSide(left) {
@@ -455,6 +494,14 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 			case localProxyConnecting, localProxyConnected, localProxyFailed:
 				return true
 			}
+		}
+	}
+	// The single-pane broadcast pause is synthesized after the catalog too: it
+	// is the only pause control when no pane bar exists, so its rail must stay
+	// reserved while the connection participates in a broadcast.
+	if !state.paneInSplit(session.ID) && state.broadcastParticipates(session.ID) {
+		if zone := state.defaultToolbarDockZone(toolbarTerminal); toolbarDockLeft(zone) == left {
+			return true
 		}
 	}
 	return false
@@ -682,9 +729,8 @@ func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
 		topZone, bottomZone = toolbarDockLeftTop, toolbarDockLeftBottom
 	}
 	bounds := state.toolbarDockSideBoundsFor(state.viewport, left)
-	var topBuffer, bottomBuffer [maxBarTools]barTool
-	top := state.toolbarDockTools(topZone, &topBuffer)
-	bottom := state.toolbarDockTools(bottomZone, &bottomBuffer)
+	top := state.toolbarDockTools(topZone, &dock.sideTopBuffer)
+	bottom := state.toolbarDockTools(bottomZone, &dock.sideBottomBuffer)
 	viewport := bounds.Inset(gfx.All(4))
 	bottomHeight := min(state.terminalRailContentExtent(bottom), viewport.Height/2)
 	if len(top) == 0 {
@@ -718,10 +764,9 @@ func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 			topZone, bottomZone = toolbarDockLeftTop, toolbarDockLeftBottom
 		}
 		side := toolbarDockSideAt(left)
-		var topBuffer, bottomBuffer [maxBarTools]barTool
-		top := state.toolbarDockTools(topZone, &topBuffer)
-		bottom := state.toolbarDockTools(bottomZone, &bottomBuffer)
 		dock := &state.toolbarDock
+		top := state.toolbarDockTools(topZone, &dock.sideTopBuffer)
+		bottom := state.toolbarDockTools(bottomZone, &dock.sideBottomBuffer)
 		dock.zones[toolbarDockZoneIndex(topZone)] = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height / 2}
 		dock.zones[toolbarDockZoneIndex(bottomZone)] = gfx.Rect{X: bounds.X, Y: bounds.Y + bounds.Height/2, Width: bounds.Width, Height: bounds.Height / 2}
 		// The rail is part of the window frame, like the bar above it and the

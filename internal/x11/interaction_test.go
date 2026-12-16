@@ -1,0 +1,272 @@
+package x11
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+func (c *testClient) createWindow(id uint32, x, y, w, h int, mask uint32) {
+	c.t.Helper()
+	var payload []byte
+	put32(&payload, id)
+	put32(&payload, rootWindowID)
+	put16(&payload, uint16(x))
+	put16(&payload, uint16(y))
+	put16(&payload, uint16(w))
+	put16(&payload, uint16(h))
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put32(&payload, 0)
+	if mask != 0 {
+		put32(&payload, cwEventMask)
+		put32(&payload, mask)
+	} else {
+		put32(&payload, 0)
+	}
+	c.send(opCreateWindow, 0, payload)
+}
+
+func (c *testClient) intern(name string) uint32 {
+	c.t.Helper()
+	var payload []byte
+	put16(&payload, uint16(len(name)))
+	put16(&payload, 0)
+	payload = append(payload, name...)
+	c.send(opInternAtom, 0, payload)
+	rep := c.reply()
+	return binary.LittleEndian.Uint32(rep[8:])
+}
+
+func (c *testClient) nextEvent(want byte) []byte {
+	c.t.Helper()
+	for {
+		ev := c.read(32)
+		if ev[0] == want {
+			return ev
+		}
+	}
+}
+
+func TestPointerAndKeyboardInjection(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	const mask = maskKeyPress | maskKeyRelease | maskButtonPress | maskButtonRelease |
+		maskPointerMotion | maskStructureNotify | maskFocusChange
+	c.createWindow(id, 5, 7, 200, 120, mask)
+	payload := []byte{}
+	put32(&payload, id)
+	c.send(opMapWindow, 0, payload)
+	c.nextEvent(evMapNotify)
+
+	server.SendFocus(id)
+	ev := c.nextEvent(evFocusIn)
+	if got := binary.LittleEndian.Uint32(ev[4:]); got != id {
+		t.Fatalf("focus window = %#x, want %#x", got, id)
+	}
+
+	// Move into the window, then press and release button 1 at (30, 40).
+	server.SendPointer(id, 10, 20, 0)
+	ev = c.nextEvent(evMotionNotify)
+	if x, y := int16(binary.LittleEndian.Uint16(ev[24:])), int16(binary.LittleEndian.Uint16(ev[26:])); x != 10 || y != 20 {
+		t.Fatalf("motion coords = %d,%d", x, y)
+	}
+	if rx, ry := int16(binary.LittleEndian.Uint16(ev[20:])), int16(binary.LittleEndian.Uint16(ev[22:])); rx != 15 || ry != 27 {
+		t.Fatalf("motion root coords = %d,%d", rx, ry)
+	}
+	server.SendPointer(id, 30, 40, 1)
+	ev = c.nextEvent(evMotionNotify)
+	if state := binary.LittleEndian.Uint16(ev[28:]); state != 0 {
+		t.Fatalf("motion before press state = %#x", state)
+	}
+	ev = c.nextEvent(evButtonPress)
+	if ev[1] != 1 || binary.LittleEndian.Uint16(ev[28:]) != 0 {
+		t.Fatalf("button press detail=%d state=%#x", ev[1], binary.LittleEndian.Uint16(ev[28:]))
+	}
+	if x, y := int16(binary.LittleEndian.Uint16(ev[24:])), int16(binary.LittleEndian.Uint16(ev[26:])); x != 30 || y != 40 {
+		t.Fatalf("press coords = %d,%d", x, y)
+	}
+	server.SendPointer(id, 30, 40, 0)
+	ev = c.nextEvent(evButtonRelease)
+	if ev[1] != 1 || binary.LittleEndian.Uint16(ev[28:]) != 1<<8 {
+		t.Fatalf("button release detail=%d state=%#x", ev[1], binary.LittleEndian.Uint16(ev[28:]))
+	}
+
+	// Keyboard: plain key, shifted key, and release state.
+	server.SendKey(id, 'a', true, false)
+	ev = c.nextEvent(evKeyPress)
+	if binary.LittleEndian.Uint16(ev[28:]) != 0 {
+		t.Fatalf("key press state = %#x", binary.LittleEndian.Uint16(ev[28:]))
+	}
+	code := ev[1]
+	server.SendKey(id, 'a', false, false)
+	ev = c.nextEvent(evKeyRelease)
+	if ev[1] != code || binary.LittleEndian.Uint16(ev[28:]) != 0 {
+		t.Fatalf("key release code=%d state=%#x", ev[1], binary.LittleEndian.Uint16(ev[28:]))
+	}
+	server.SendKey(id, ksShiftL, true, false)
+	ev = c.nextEvent(evKeyPress)
+	if binary.LittleEndian.Uint16(ev[28:]) != 0 {
+		t.Fatalf("shift press state = %#x", binary.LittleEndian.Uint16(ev[28:]))
+	}
+	server.SendKey(id, 'A', true, false)
+	ev = c.nextEvent(evKeyPress)
+	if binary.LittleEndian.Uint16(ev[28:]) != shiftMask {
+		t.Fatalf("shifted key state = %#x", binary.LittleEndian.Uint16(ev[28:]))
+	}
+	server.SendKey(id, 'A', false, false)
+	c.nextEvent(evKeyRelease)
+	server.SendKey(id, ksShiftL, false, false)
+	c.nextEvent(evKeyRelease)
+
+	// Wheel button pair at the pointer position.
+	server.SendWheel(id, 12, 14, 0, 1, 0)
+	ev = c.nextEvent(evButtonPress)
+	if ev[1] != 5 {
+		t.Fatalf("wheel press detail = %d", ev[1])
+	}
+	c.nextEvent(evButtonRelease)
+
+	// Focus moves between top-level windows.
+	id2 := c.base | 2
+	c.createWindow(id2, 0, 0, 50, 50, maskFocusChange|maskStructureNotify)
+	payload = nil
+	put32(&payload, id2)
+	c.send(opMapWindow, 0, payload)
+	c.nextEvent(evMapNotify)
+	server.SendFocus(id2)
+	ev = c.nextEvent(evFocusOut)
+	if binary.LittleEndian.Uint32(ev[4:]) != id {
+		t.Fatalf("focus out window = %#x", binary.LittleEndian.Uint32(ev[4:]))
+	}
+	ev = c.nextEvent(evFocusIn)
+	if binary.LittleEndian.Uint32(ev[4:]) != id2 {
+		t.Fatalf("focus in window = %#x", binary.LittleEndian.Uint32(ev[4:]))
+	}
+}
+
+func TestLocalClipboardServedToClient(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createWindow(id, 0, 0, 40, 30, 0)
+	clipboard := c.intern("CLIPBOARD")
+	utf8 := c.intern("UTF8_STRING")
+	prop := c.intern("MOTTY_TEST")
+	server.SetClipboard("hello, 世界")
+
+	// GetSelectionOwner reports a non-None owner.
+	var payload []byte
+	put32(&payload, clipboard)
+	c.send(opGetSelectionOwner, 0, payload)
+	if owner := binary.LittleEndian.Uint32(c.reply()[8:]); owner == 0 {
+		t.Fatal("local clipboard owner is None")
+	}
+
+	payload = nil
+	put32(&payload, id)
+	put32(&payload, clipboard)
+	put32(&payload, utf8)
+	put32(&payload, prop)
+	put32(&payload, 0)
+	c.send(opConvertSelection, 0, payload)
+	ev := c.nextEvent(evSelectionNotify)
+	if got := binary.LittleEndian.Uint32(ev[20:]); got != prop {
+		t.Fatalf("SelectionNotify property = %d, want %d", got, prop)
+	}
+	payload = nil
+	put32(&payload, id)
+	put32(&payload, prop)
+	put32(&payload, 0)
+	put32(&payload, 0)
+	put32(&payload, 1024)
+	c.send(opGetProperty, 0, payload)
+	rep := c.reply()
+	if rep[1] != 8 {
+		t.Fatalf("property format = %d", rep[1])
+	}
+	n := int(binary.LittleEndian.Uint32(rep[16:]))
+	if got := string(rep[32 : 32+n]); got != "hello, 世界" {
+		t.Fatalf("clipboard property = %q", got)
+	}
+}
+
+func TestSplitInputDeliveringRequest(t *testing.T) {
+	server := NewServer(Options{Width: 64, Height: 64})
+	clientSide, serverSide := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		_ = server.ServeConn(serverSide)
+		close(done)
+	}()
+	defer func() {
+		clientSide.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		server.Close()
+	}()
+
+	// A little-endian setup packet followed by an InternAtom request, sent
+	// through a pipe that only accepts small pieces at a time.
+	setup := []byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	name := "SPLIT_ATOM"
+	req := make([]byte, pad4(8+len(name)))
+	req[0] = opInternAtom
+	binary.LittleEndian.PutUint16(req[2:], uint16(len(req)/4))
+	binary.LittleEndian.PutUint16(req[4:], uint16(len(name)))
+	binary.LittleEndian.PutUint16(req[6:], 0)
+	copy(req[8:], name)
+	data := append(setup, req...)
+	go func() {
+		for len(data) > 0 {
+			n := min(2, len(data))
+			if _, err := clientSide.Write(data[:n]); err != nil {
+				return
+			}
+			data = data[n:]
+		}
+	}()
+
+	prefix := make([]byte, 8)
+	if _, err := io.ReadFull(clientSide, prefix); err != nil {
+		t.Fatal(err)
+	}
+	length := int(binary.LittleEndian.Uint16(prefix[6:])) * 4
+	if _, err := io.ReadFull(clientSide, make([]byte, length)); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 32)
+	if _, err := io.ReadFull(clientSide, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[0] != 1 || binary.LittleEndian.Uint32(reply[8:]) == 0 {
+		t.Fatalf("split request reply type=%d atom=%d", reply[0], binary.LittleEndian.Uint32(reply[8:]))
+	}
+}
+
+type memoryConn struct{ bytes.Reader }
+
+func (memoryConn) Write(p []byte) (int, error) { return len(p), nil }
+func (memoryConn) Close() error                { return nil }
+
+func FuzzConnectionInput(f *testing.F) {
+	setup := []byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	f.Add(append(append([]byte{}, setup...), 0, 0, 0, 1))
+	f.Add(append(append([]byte{}, setup...), opInternAtom, 0, 2, 0, 3, 0, 0, 0, 'a', 'b', 'c', 0))
+	f.Add(append(append([]byte{}, setup...), opCreateWindow, 0, 4, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 1))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1<<16 {
+			t.Skip()
+		}
+		server := NewServer(Options{Width: 32, Height: 32})
+		defer server.Close()
+		conn := struct {
+			*memoryConn
+		}{&memoryConn{*bytes.NewReader(data)}}
+		_ = server.ServeConn(conn)
+	})
+}

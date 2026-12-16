@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 )
 
 // connectPickerHits is the place of the controls this file paints.
@@ -77,11 +78,15 @@ func (state *State) rebuildConnectPicker() {
 	}
 	var previousGroup *hostGroup
 	state.eachConnectPickerCandidate(func(item connectPickerCandidate) {
+		entry := item.entry()
+		if item.group != nil {
+			entry.hostGroup = state.hostGroupLabel(*item.group)
+		}
 		if item.group != nil && item.group != previousGroup {
-			palette.addHeader(state.hostGroupLabel(*item.group), item.group.Count)
+			palette.addHeader(entry.hostGroup, item.group.Count)
 		}
 		previousGroup = item.group
-		palette.addCandidate(item)
+		palette.entries = append(palette.entries, entry)
 	})
 	palette.rawQuery = ""
 	palette.query = ""
@@ -93,12 +98,20 @@ func (state *State) rebuildConnectPicker() {
 // for local terminals and for hosts when the catalog has no named groups.
 type connectPickerCandidate struct {
 	label, detail string
+	hostHint      string
 	target        gfx.ID
 	group         *hostGroup
 	key           string
 	// searchOnly rows are indexed for the search but stay out of the
 	// unfiltered list until the Local Terminal row is expanded.
 	searchOnly bool
+}
+
+func (item connectPickerCandidate) entry() commandPaletteEntry {
+	return commandPaletteEntry{
+		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
+		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint,
+	}
 }
 
 // eachConnectPickerCandidate keeps both modes' labels, targets and default
@@ -115,7 +128,11 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 		}
 	}
 	addHost := func(host Host, group *hostGroup) {
-		add(connectPickerCandidate{label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)), group: group, key: host.CatalogID})
+		add(connectPickerCandidate{
+			label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
+			group: group, key: host.CatalogID,
+			hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
+		})
 	}
 	if state.namedHostGroups() == 0 {
 		for _, host := range state.hosts {
@@ -131,6 +148,18 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 			}
 		}
 	}
+}
+
+// matchesConnectWords reports whether every keyword of the picker's search is
+// in the row's text or spells its name in pinyin, so "bj" and "beijing" both
+// find 北京. Addresses and group names are searched as text only.
+func matchesConnectWords(search, label string, keywords []string) bool {
+	for _, keyword := range keywords {
+		if !strings.Contains(search, keyword) && !pinyin.Match(label, keyword) {
+			return false
+		}
+	}
+	return true
 }
 
 // shellsListed rebuilds an open picker when the WSL distributions have been
@@ -229,4 +258,103 @@ func (state *State) clickConnectPick(id gfx.ID) bool {
 		return false
 	}
 	return true
+}
+
+// appendConnectPickerQuickEntries appends quick-connect candidates to the end
+// of the connect picker list, reusing palette.fallback so the next refresh
+// drops them before filtering.
+func (state *State) appendConnectPickerQuickEntries(rawQuery string) {
+	palette := &state.commandPalette
+	entries := state.connectPickerQuickEntries(rawQuery)
+	if len(entries) == 0 {
+		return
+	}
+	palette.fallback = len(palette.entries)
+	palette.fallbackShown = true
+	for _, entry := range entries {
+		palette.entries = append(palette.entries, entry)
+		palette.visible = append(palette.visible, len(palette.entries)-1)
+	}
+}
+
+// connectPickerQuickEntries builds quick-connect candidates for the new-tab
+// connect picker:
+//   - returns nil when existing matches are shown and the query does not look
+//     like a network target (no ".", ":", "@", or explicit protocol);
+//   - returns a single entry when the query names an explicit protocol;
+//   - returns SSH, TELNET, RDP, and VNC entries for a bare address, promoting
+//     the matching protocol first when its default port is given explicitly.
+func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteEntry {
+	typed := strings.TrimSpace(rawQuery)
+	if typed == "" {
+		return nil
+	}
+	parsed, err := parseConnection(typed)
+	if err != nil {
+		return nil
+	}
+	if len(state.commandPalette.visible) > 0 && !looksLikeConnectionTarget(typed, parsed) {
+		return nil
+	}
+	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, redactLaunchText(typed))
+	if parsed.explicitProtocol {
+		conn := parsed
+		conn.quickConnect = true
+		detail := state.connectPickerQuickProtocolLabel(conn)
+		return []commandPaletteEntry{{
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
+		}}
+	}
+	protocols := connectPickerQuickProtocols(parsed)
+	entries := make([]commandPaletteEntry, 0, len(protocols))
+	for _, proto := range protocols {
+		conn := parsed
+		conn.protocol = proto
+		conn.explicitProtocol = true
+		conn.quickConnect = true
+		if !parsed.explicitPort {
+			conn.port = Host{Protocol: proto}.defaultPort()
+		}
+		detail := state.connectPickerQuickProtocolLabel(conn)
+		entries = append(entries, commandPaletteEntry{
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
+		})
+	}
+	return entries
+}
+
+// connectPickerQuickProtocols returns the protocol order for a bare address,
+// placing a protocol first when the query explicitly specifies its default port.
+func connectPickerQuickProtocols(parsed connection) []hostProtocol {
+	if parsed.explicitPort {
+		switch parsed.port {
+		case defaultTelnetPort:
+			return []hostProtocol{protocolTelnet, protocolSSH, protocolRDP, protocolVNC}
+		case defaultRDPPort:
+			return []hostProtocol{protocolRDP, protocolSSH, protocolTelnet, protocolVNC}
+		case defaultVNCPort:
+			return []hostProtocol{protocolVNC, protocolSSH, protocolTelnet, protocolRDP}
+		}
+	}
+	return []hostProtocol{protocolSSH, protocolTelnet, protocolRDP, protocolVNC}
+}
+
+// connectPickerQuickProtocolLabel returns the protocol label shown on the
+// right side of a quick-connect candidate row, using the same localized
+// protocol names as the host form.
+func (state *State) connectPickerQuickProtocolLabel(conn connection) string {
+	label := state.hostProtocolChoiceLabel(conn.protocol)
+	if conn.protocol == protocolSSH && conn.files {
+		label = "SFTP"
+	}
+	if conn.viaSSH {
+		return label + " + " + state.hostProtocolChoiceLabel(protocolSSH)
+	}
+	return label
 }

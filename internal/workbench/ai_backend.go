@@ -69,6 +69,9 @@ func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 				continue
 			}
 			info := b.state.aiSessionInfo(session)
+			if info.Ready && info.Desktop == "" {
+				info.TerminalReady = desktopTerminalReady(session.term)
+			}
 			info.Active = session.ID == b.state.activeSessionID
 			out = append(out, info)
 		}
@@ -89,12 +92,23 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 			return "", errNoShell
 		}
 		var text string
+		limit := min(args.Lines, maxScreenLines)
 		if args.Scope == tools.ScopeScrollback {
 			text = string(session.term.screen.AppendRetainedText(nil))
+			if limit <= 0 {
+				limit = tools.DefaultReadLines
+			}
 		} else {
 			text = session.term.screen.Text()
+			// A full-screen app like tmux places its status bar on the bottom
+			// row, so Screen.Text() spans all terminal rows. When the caller
+			// asked for the visible screen without an explicit line cap
+			// (Lines == 0), keep every visible row instead of truncating at 60.
+			if limit <= 0 {
+				limit = maxScreenLines
+			}
 		}
-		return lastLines(text, min(args.Lines, maxScreenLines)), nil
+		return lastLines(text, limit), nil
 	})
 }
 

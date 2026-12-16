@@ -54,6 +54,7 @@ var (
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
 	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
+	hitSettingsPinnedSFTPTab        = tree.ID(sftpHits, "settings-pinned-sftp-tab")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
 	hitSettingsPanelLeft            = tree.ID(sftpHits, "settings-panel-left")
 	hitSettingsPanelRight           = tree.ID(sftpHits, "settings-panel-right")
@@ -69,6 +70,7 @@ var (
 	hitSettingsDownloadAsk          = tree.ID(sftpHits, "settings-download-ask")
 	hitSettingsReceiveQuiet         = tree.ID(sftpHits, "settings-receive-quiet")
 	hitSettingsSZOverwrite          = tree.ID(sftpHits, "settings-sz-overwrite")
+	hitSettingsDropRZ               = tree.ID(sftpHits, "settings-drop-rz")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
 	hitSettingsPreviewPlus          = tree.ID(sftpHits, "settings-preview-plus")
@@ -433,8 +435,6 @@ var (
 	settingsParallelChoices         = [...]int{1, 2, 4}
 	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
 	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
-	settingsSFTPWindowOrderChoices  = [...]sftpWindowOrder{sftpLocalLeft, sftpRemoteLeft}
-	settingsSFTPOpenModeChoices     = [...]sftpOpenMode{sftpOpenWindow, sftpOpenTab}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
@@ -493,20 +493,6 @@ func (state *State) localDoubleClickLabel(action string) string {
 	}
 }
 
-func (state *State) settingsSFTPWindowOrderLabel(order sftpWindowOrder) string {
-	if order == sftpRemoteLeft {
-		return state.messages.Tools.FilesWindowRemoteLeft
-	}
-	return state.messages.Tools.FilesWindowLocalLeft
-}
-
-func (state *State) settingsSFTPOpenModeLabel(mode sftpOpenMode) string {
-	if mode == sftpOpenTab {
-		return state.messages.Tools.FilesOpenTab
-	}
-	return state.messages.Tools.FilesOpenWindow
-}
-
 func (state *State) paintFilesSettings(page *settingsPage) {
 	m := state.messages.Tools
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
@@ -521,12 +507,9 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(m.FilesWindowGroup, func() {
+			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
-			settingsChoiceRow(page, m.FilesWindowOrder, m.FilesWindowOrderDescription, &state.sftpWindowOrder, settingsSFTPWindowOrderChoices[:], state.settingsSFTPWindowOrderLabel,
-				func() { state.invalidateSFTPWindows(); state.save() }, nil)
-			settingsChoiceRow(page, m.FilesOpenMode, m.FilesOpenModeDescription, &state.sftpOpenMode, settingsSFTPOpenModeChoices[:], state.settingsSFTPOpenModeLabel,
-				func() { state.save() }, nil)
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 		})
 		page.group(m.FilesCommonGroup, func() {
@@ -570,6 +553,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
 			}
 			page.toggleRow(m.FilesSZOverwrite, m.FilesSZOverwriteDescription, state.szOverwrite, hitSettingsSZOverwrite)
+			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
@@ -601,13 +585,22 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsClearCompleted:
 		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
+	case hitSettingsPinnedSFTPTab:
+		state.sftpPinnedTab = !state.sftpPinnedTab
+		state.sftpPinnedTabDismissed = false
+		if !state.sftpPinnedTab {
+			// Turning the setting off hides the tab now, even while sub-tabs are
+			// open; a later entry from a session, host or palette reveals it again.
+			state.sftpPinnedTabRevealed = false
+		}
+		state.chrome.geometry.valid = false
+		state.leaveHiddenPinnedSFTPTab()
+		state.save()
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
 		state.save()
-		for _, window := range state.sftpWindows {
-			if window != nil && !window.closed {
-				window.setDirectoryTreeDefault(state.sftpDirectoryTree)
-			}
+		if w := state.sftpWorkspace; w != nil && !w.closed {
+			w.setDirectoryTreeDefault(state.sftpDirectoryTree)
 		}
 	case hitSettingsConfigureColumns:
 		state.openSFTPColumnSettings()
@@ -640,6 +633,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsSZOverwrite:
 		state.szOverwrite = !state.szOverwrite
 		state.save()
+	case hitSettingsDropRZ:
+		state.sftpDropRZOff = !state.sftpDropRZOff
+		state.save()
 	case hitSettingsReceiveQuiet:
 		state.terminalReceiveQuiet = !state.terminalReceiveQuiet
 		state.save()
@@ -670,9 +666,11 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 
 // applySFTPSettings gives every open file panel the current transfer settings.
 func (state *State) applySFTPSettings() {
-	for _, window := range state.sftpWindows {
-		if !window.closed && window.view.worker != nil {
-			state.configureSFTPWorker(window.view)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.view != nil && tab.view.worker != nil {
+				state.configureSFTPWorker(tab.view)
+			}
 		}
 	}
 	for index := range state.sessions {
@@ -771,7 +769,12 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
+	state.sftpPinnedTab = saved.SFTPPinnedTab
+	state.sftpPinnedTabRevealed = false
+	state.sftpPinnedTabDismissed = false
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
+	state.chrome.geometry.valid = false
+	state.leaveHiddenPinnedSFTPTab()
 	state.sftpRenameOnClick = saved.SFTPRenameOnClick
 	state.sftpShowHidden = !saved.SFTPHiddenOff
 	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
@@ -784,6 +787,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	// cleared (or never set) cannot leave terminal receives unasked.
 	state.terminalReceiveQuiet = saved.TerminalReceiveQuiet && state.sftpDownloadDirectory != ""
 	state.szOverwrite = saved.SZOverwrite
+	state.sftpDropRZOff = saved.SFTPDropRZOff
 	state.sftpDownloadByHostDate = saved.SFTPDownloadByHostDate
 	if saved.SFTPTransferFilter >= transferFilterAll && saved.SFTPTransferFilter < transferFilterCount {
 		state.transfers.filter = saved.SFTPTransferFilter
@@ -792,8 +796,6 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	if state.sftpDefaultSort < 0 || state.sftpDefaultSort >= len(sftpDefaultOrders) {
 		state.sftpDefaultSort = 0
 	}
-	state.sftpWindowOrder = sftpWindowOrderFromString(saved.SFTPWindowOrder)
-	state.sftpOpenMode = sftpOpenModeFromString(saved.SFTPOpenMode)
 	state.filePreviewMB = normalizeFilePreviewMB(saved.FilePreviewMB)
 	state.customEditorPath = strings.TrimSpace(saved.CustomEditorPath)
 	if !validCustomEditorPath(state.customEditorPath) {

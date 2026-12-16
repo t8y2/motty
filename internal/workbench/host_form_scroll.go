@@ -40,6 +40,7 @@ type hostFormScroll struct {
 	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	localStartField, remoteStartField                                dialogField
+	sharedFolderField                                                dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
@@ -115,6 +116,15 @@ type hostFormScroll struct {
 	// layoutProtocol is the protocol this frame's body was laid out for, before
 	// the page's choice writes the protocol a click chose.
 	layoutProtocol hostProtocol
+	// layoutAdvancedOpen is whether the advanced rows were laid out this frame,
+	// before a page control can change the open state.
+	layoutAdvancedOpen bool
+	// algoBootTerminal, algoAuthAutomatic and algoShowsOTPRows are the
+	// conditions the advanced rows were laid out under, captured before the
+	// connection choice can change the protocol or authentication mid-frame.
+	algoBootTerminal  bool
+	algoAuthAutomatic bool
+	algoShowsOTPRows  bool
 	// choiceIDs are the last painted option of each page Choice, kept so the
 	// form's tab ring can reach a choice while it lies outside the viewport.
 	choiceIDs hostFormChoiceIDs

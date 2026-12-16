@@ -72,7 +72,7 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	} else {
 		session, ok = state.sessionByIDPointer(state.activeSessionID)
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return nil
 	}
 	view := session.files
@@ -197,8 +197,9 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 		return false
 	}
 	if w := state.activeSFTPWindow(); w != nil {
-		return state.modal == modalNone && !state.transfers.open && w.view != nil &&
-			w.view.dialog == sftpDialogNone && w.view.editPath == ""
+		tab := w.activeSideTab()
+		return state.modal == modalNone && !state.transfers.open && tab != nil && tab.view != nil &&
+			tab.view.dialog == sftpDialogNone && tab.view.editPath == ""
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)
@@ -218,10 +219,10 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialogOpen() {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPFilter && local.Scope() != hitSFTPEntryList && !session.files.active().onListRow(local) {
+	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	active := session.files.active()
@@ -248,7 +249,7 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	if folder.filterInputEditor().String() != "" {
 		field = field.Action(lucideIcons[iconClose], messages.FilesFilterClear)
 		if field.ActionClicked() && onClear != nil {
-			ui.After(onClear)
+			state.after(onClear)
 		}
 	}
 	return field

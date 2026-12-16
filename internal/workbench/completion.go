@@ -1024,11 +1024,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // all named.
 //
 // A quick command is also offered when the line types its name rather than its
-// command (#2020), or a keyword from inside that name (#2156): the name is a
-// label, so accepting that row replaces the typed text with the command instead
-// of continuing it. A line that is a prefix of the command keeps the plain
-// continuation, which is the smaller change to the line and never rewrites what
-// the user typed.
+// command (#2020), a keyword from inside that name (#2156), or the name in
+// pinyin initials or syllables (#2913): the name is a label, so accepting that
+// row replaces the typed text with the command instead of continuing it. A line
+// that is a prefix of the command keeps the plain continuation, which is the
+// smaller change to the line and never rewrites what the user typed.
 //
 // A command that cannot be typed as one line still has a name row: accepting it
 // pastes the command onto the prompt as text, so the code appears and waits for
@@ -1054,45 +1054,57 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	}
 	// Name matches come after every command suffix: continuing what the user
 	// typed is the smaller change. A prefix of the name is the stronger name
-	// match, so every prefix is listed before any keyword found inside a name.
-	for _, keyword := range []bool{false, true} {
+	// match, then a keyword found inside a name, then the name read in pinyin.
+	for tier := 0; tier < 3; tier++ {
 		for index := range state.snippets.list {
 			entry := &state.snippets.list[index]
 			if snippetHintCandidate(line, entry.Command) {
 				continue
 			}
-			matched := snippetNamePrefixCandidate(line, *entry)
-			if keyword {
+			var matched bool
+			switch tier {
+			case 0:
+				matched = snippetNamePrefixCandidate(line, *entry)
+			case 1:
 				matched = snippetNameKeywordCandidate(line, *entry)
+			case 2:
+				matched = snippetNamePinyinCandidate(line, *entry)
 			}
 			if !matched {
 				continue
 			}
-			if snippetTypable(entry.Command) {
-				add(completion.Candidate{
-					Text:         entry.Command,
-					Insert:       entry.Command,
-					Desc:         entry.Name,
-					Kind:         completion.KindCommand,
-					ReplaceLine:  true,
-					Snippet:      true,
-					SnippetGroup: entry.Group,
-					SnippetIcon:  entry.Icon.saved(),
-				})
-				continue
-			}
-			add(completion.Candidate{
-				Text:         snippetPreview(entry.Command),
-				Desc:         entry.Name,
-				Kind:         completion.KindCommand,
-				Snippet:      true,
-				SnippetSend:  true,
-				SnippetIndex: index,
-				SnippetGroup: entry.Group,
-				SnippetIcon:  entry.Icon.saved(),
-			})
+			state.addSnippetNameCandidates(index, entry, add)
 		}
 	}
+}
+
+// addSnippetNameCandidates offers the row for a quick command the line named.
+// A command that can be typed on one line replaces the typed text with it; one
+// that cannot still has a row, which pastes the code or asks for its values.
+func (state *State) addSnippetNameCandidates(index int, entry *snippet, add func(completion.Candidate)) {
+	if snippetTypable(entry.Command) {
+		add(completion.Candidate{
+			Text:         entry.Command,
+			Insert:       entry.Command,
+			Desc:         entry.Name,
+			Kind:         completion.KindCommand,
+			ReplaceLine:  true,
+			Snippet:      true,
+			SnippetGroup: entry.Group,
+			SnippetIcon:  entry.Icon.saved(),
+		})
+		return
+	}
+	add(completion.Candidate{
+		Text:         snippetPreview(entry.Command),
+		Desc:         entry.Name,
+		Kind:         completion.KindCommand,
+		Snippet:      true,
+		SnippetSend:  true,
+		SnippetIndex: index,
+		SnippetGroup: entry.Group,
+		SnippetIcon:  entry.Icon.saved(),
+	})
 }
 
 // snippetPreview is the one-line command a send row shows: the first line of a
@@ -1255,6 +1267,12 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return handled, true
 	case gfx.KeyEnd:
+		if list.selected < 0 && state.acceptKeyIsRight() && state.shellSuggestionVisible(session) {
+			// End is the shipped accept key's alias on inline suggestions; when
+			// the shell draws one, it takes the key just as it does at a bare
+			// prompt instead of jumping to the last list row.
+			return gfx.EventResult{}, false
+		}
 		session.term.noteAcceptedKey(event)
 		list.selected = len(list.candidates) - 1
 		list.clamp()
@@ -1265,6 +1283,22 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptKeyIsRight reports whether accept-suggestion is still the shipped
+// Right binding, the one for which End is an inline-suggestion alias.
+func (state *State) acceptKeyIsRight() bool {
+	return state.shortcuts.chords.Chord(shortcutAcceptSuggestion) == (keymap.Chord{Key: gfx.KeyRight})
+}
+
+// shellSuggestionVisible reports whether the shell itself paints an inline
+// suggestion after the cursor. Such a suggestion is visible text the user can
+// accept with the shell's own keys until they choose a row of Motty's list.
+func (state *State) shellSuggestionVisible(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	return session.term.recorder.ShellSuggestion(cmdhistory.TermScreen{Term: session.term.screen})
 }
 
 // acceptListSuggestion takes the highlighted candidate when the user presses the
@@ -1294,6 +1328,14 @@ func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) b
 	}
 	list := &state.completion.list
 	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 && state.shellSuggestionVisible(session) {
+		// The automatic list opens beside a shell's own inline suggestion with
+		// no row highlighted. Until the user chooses a row, the accept key
+		// belongs to the suggestion already on screen: fish and
+		// zsh-autosuggestions take their suggestion with Right, and Motty's
+		// list must not silently type its first row instead.
 		return false
 	}
 	if list.selected < 0 || list.selected >= len(list.candidates) {

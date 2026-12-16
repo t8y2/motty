@@ -121,6 +121,9 @@ type Request struct {
 	// that route on it (OpenCode's x-opencode-session) receive it; empty means
 	// a one-off request.
 	SessionID string
+	// Title names the conversation as the user sees it. CLI backends whose
+	// provider-side sessions keep a title use it when creating a session.
+	Title string
 }
 
 // EventKind classifies a streamed Event.
@@ -135,6 +138,9 @@ const (
 	// EventThinking carries one finished ThinkingBlock to keep for replay; the
 	// readable text already went out as EventReasoning deltas.
 	EventThinking
+	// EventSession reports the provider-side session a CLI run created or
+	// resumed. SessionID carries it; it may arrive before the first output.
+	EventSession
 )
 
 // Usage is the token accounting reported by the provider, when it reports any.
@@ -165,6 +171,7 @@ func (u Usage) Add(o Usage) Usage {
 type Event struct {
 	Kind       EventKind
 	Text       string
+	SessionID  string
 	ToolCall   *ToolCall
 	Thinking   *ThinkingBlock
 	Usage      Usage

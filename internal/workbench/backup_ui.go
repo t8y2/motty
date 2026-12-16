@@ -722,6 +722,23 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		state.openVaultUnlock(nil, retry)
 		return nil, "", false
 	}
+	if quiet {
+		switch err := state.tryLoadVaultIdentities(); {
+		case errors.Is(err, vault.ErrKeystoreLocked):
+			// A background sync must not show an unlock prompt. It runs when
+			// the user unlocks the store for something else.
+			state.sync.waitingForVault = true
+			state.sync.err, state.sync.runText = "", ""
+			return nil, "", false
+		case err != nil && !errors.Is(err, vault.ErrUnavailable):
+			return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+		}
+		if !opened.KeyLoaded() {
+			return fail(state.sync.fieldsError(m))
+		}
+	} else if err := state.loadVaultIdentities(); err != nil {
+		return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+	}
 	var secret string
 	foundSecret := true // a service with no secret (the GitHub CLI login) has none to miss
 	var err error

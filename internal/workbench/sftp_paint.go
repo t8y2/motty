@@ -61,9 +61,13 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton ui.Box
+	// listRows is where the rows show: the List's room without the gutters it
+	// keeps clear, so a press in a gutter maps to the row on its line.
+	listRows gfx.Rect
 	// How the List's rows were declared this paint: the column widths, the
 	// visible width of a row and the horizontal scroll offset the header used.
 	rowWidth     float32
+	listTopPad   float32
 	scrollX      float32
 	columnArea   gfx.Rect
 	columnWidths sftpColumnMetrics
@@ -106,8 +110,10 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	pal := state.pal
 	local := view.local
 
-	headerBounds := s.header.Rect()
-	canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
+	if s.header.Valid() {
+		headerBounds := s.header.Rect()
+		canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
+	}
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
@@ -225,24 +231,27 @@ func (state *State) declareSFTPPanel() {
 		s.buttonCount++
 	}
 	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
-		// Keep the panel's title, docking and close buttons on their own row, with the
-		// folder actions below so they do not compete with the title for space.
-		s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Items(ui.Center)
-		s.header.Children(func() {
-			ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).Height(20).LineHeight(20).MarginSides(0, 8, 0, 0)
-			ui.Row().Gap(4).Shrink(0).Children(func() {
-				// The panel shows one side at a time; the manager shows both. A
-				// local panel has no server to browse, so it keeps the title row
-				// as it was, and a reconnecting session shows the control the
-				// way the terminal toolbar does: there, but waiting.
-				if session.hasServer() {
-					headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
-				}
-				if !state.sideDrawerHosting(drawerTabFiles) {
-					headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
-				}
+		// Keep the panel's title, docking and close buttons on their own row when
+		// docked in the main window. Detached windows hoist those controls into the
+		// single system titlebar so there is no stacked double header.
+		if !state.sidePanelDetached(sidePanelFiles) {
+			s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Items(ui.Center)
+			s.header.Children(func() {
+				ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).Height(20).LineHeight(20).MarginSides(0, 8, 0, 0)
+				ui.Row().Gap(4).Shrink(0).Children(func() {
+					// The panel shows one side at a time; the manager shows both. A
+					// local panel has no server to browse, so it keeps the title row
+					// as it was, and a reconnecting session shows the control the
+					// way the terminal toolbar does: there, but waiting.
+					if session.hasServer() {
+						headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
+					}
+					if !state.sideDrawerHosting(drawerTabFiles) {
+						headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+					}
+				})
 			})
-		})
+		}
 		ui.Row().FillWidth().Height(sftpButton).Shrink(0).Gap(gap).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
 			for _, tool := range headerTools {
 				headerIcon(tool.id, tool.icon, tool.hint, tool.disabled, tool.style)
@@ -335,6 +344,13 @@ func (state *State) declareSFTPPanel() {
 			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, ui.Canvas(), columnAreaWidth, 0)
 			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
 		}
+		rightPad, bottomPad := float32(0), float32(0)
+		if scrolls {
+			rightPad = catalogBarGutter
+		}
+		if overflowX {
+			bottomPad = catalogBarGutter
+		}
 		s.rowWidth = viewportRowWidth
 		maxScrollX := float32(0)
 		if overflowX {
@@ -360,22 +376,29 @@ func (state *State) declareSFTPPanel() {
 				})
 			})
 		}
+		s.listTopPad = sftpMarqueeGutter
+		if view.sidebarParentDirectory() != "" {
+			// Keep the same inset below the header; put it above the pinned
+			// row rather than between that row and the first file.
+			ui.Slot().Height(s.listTopPad).Shrink(0)
+			state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0)
+			s.listTopPad = 0
+		}
 		folder.prepareSFTPList()
 		folder.seedSFTPListChoice()
 		if folder.listPendingFirst >= 0 {
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
 		}
-		rightPad, bottomPad := float32(0), float32(0)
-		if scrolls {
-			rightPad = catalogBarGutter
-		}
-		if overflowX {
-			bottomPad = catalogBarGutter
-		}
+		// The List fills the panel edge to edge: the panel's padding beside the
+		// rows is the list's background too, so a drag can start anywhere beside
+		// them. The rows keep the same width and origin they had inside it.
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, rightPad, bottomPad, 0).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
+		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
+			MarginSides(0, -sftpPad, 0, -sftpPad).
+			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
+			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {
@@ -546,7 +569,6 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 	folder, local := view.active(), view.local
 	searching, rows := folder.searching(), folder.shownRows()
 	body := s.listSlot.Rect()
-	folder.listHeight = body.Height
 	viewportHeight := body.Height
 	if scroll := s.listSlot.ScrollState(); scroll != nil {
 		folder.listScroll = scroll
@@ -560,7 +582,14 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 			canvas.RequestFrame()
 		}
 	}
+	folder.listHeight = viewportHeight
 	folder.visibleRows = max(0, int(viewportHeight/sftpRowHeight))
+	s.listRows = gfx.Rect{
+		X:      body.X + sftpPad,
+		Y:      body.Y + s.listTopPad,
+		Width:  s.rowWidth,
+		Height: viewportHeight,
+	}
 
 	if !searching {
 		if header := s.listHeader.Rect(); header.Height > 0 {
@@ -605,16 +634,20 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 		canvas.LabelCenter(label, body, gfx.TextStyle{Size: metrics.FontSizeM, Color: pal.muted})
 	}
 
-	if view.dropping && !local {
+	if view.dropping {
 		// Where dropped files would go: the folder row they are over, or the folder.
 		target := body
 		if row := view.dropRow; row >= 0 && row < len(rows) {
 			target = gfx.Rect{
-				X: body.X, Y: body.Y + float32(row)*sftpRowHeight - folder.scrollOffset,
+				X: s.listRows.X, Y: s.listRows.Y + float32(row)*sftpRowHeight - folder.scrollOffset,
 				Width: s.rowWidth, Height: sftpRowHeight,
 			}
 		}
-		state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
+		if local {
+			state.paintSFTPDropOverlayWithIcon(canvas, target, state.messages.SFTPWindow.DropCopyHint, iconCopy)
+		} else {
+			state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
+		}
 	}
 	if view.marquee.folder == folder {
 		view.marquee.paintBand(canvas, body, pal.accent)
@@ -698,6 +731,35 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 		if column > 0 {
 			textBox.TextEnd()
 		}
+	})
+}
+
+// declareSFTPParentRow keeps navigation at the top without putting ".." into
+// the sorted, selectable file list or treating it as a transfer target.
+func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool) {
+	pal := state.pal
+	label := state.messages.SFTPUp
+	canvas := ui.Canvas()
+	selected := !disabled && noSelection && canvas.Focused() == hitSFTPParentRow
+	focusVisible := !disabled && canvas.FocusVisible() == hitSFTPParentRow
+	row := ui.Row().Width(width).Height(sftpRowHeight).Shrink(0).Items(ui.Center).
+		HitWith(hitSFTPParentRow, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled, Selected: selected})
+	ink := pal.text
+	var background gfx.Color
+	switch {
+	case disabled:
+		ink = pal.muted
+	case selected:
+		background = pal.accentSoft
+	case canvas.Hovered() == hitSFTPParentRow:
+		background = withAlpha(pal.surfaceHot, 0.7)
+	}
+	state.declareSFTPRowContents(row, background, focusVisible, func() {
+		folderIcon, _ := sftpFileIcon(sftpclient.Entry{Mode: os.ModeDir})
+		ui.Icon(*folderIcon).Color(gfx.Color{Alpha: 1})
+		ui.Row().MarginSides(0, 0, 0, 8).Items(ui.Center).Children(func() {
+			ui.Text("..").FontSize(metrics.FontSizeM).Color(ink)
+		})
 	})
 }
 
@@ -799,19 +861,21 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 			box = box.DropTarget(&drag.state, drag.accept, drag.drop)
 		}
 	}
-	if background.Alpha == 0 && !focused {
+	state.declareSFTPRowContents(box, background, focused, contents)
+}
+
+func (state *State) declareSFTPRowContents(box ui.Box, background gfx.Color, focusVisible bool, contents func()) {
+	if background.Alpha == 0 && !focusVisible {
 		// Most rows have nothing behind them: their parts go straight in the row.
-		box = box.PadX(8)
-		box.Children(contents)
+		box.PadX(8).Children(contents)
 		return
 	}
 	// A tinted or focused row is a rounded shape a pixel in from the top and
 	// bottom of the row, so the parts go in a box of that shape.
-	box = box.PadY(1)
-	box.Children(func() {
+	box.PadY(1).Children(func() {
 		inner := ui.Row().Fill().Items(ui.Center).PadX(8).Background(background).Radius(radius.control)
-		if focused {
-			inner.Border(1.5, pal.focus)
+		if focusVisible {
+			inner.Border(1.5, state.pal.focus)
 		}
 		inner.Children(contents)
 	})

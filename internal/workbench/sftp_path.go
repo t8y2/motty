@@ -66,11 +66,11 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			ok = session != nil
 		}
 	}
-	if !ok || session.files == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if !ok || session.files == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPPath && local != hitSFTPPathEdit && local != hitSFTPFilter &&
-		local.Scope() != hitSFTPEntryList && local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListRow(local) {
+		local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	if !state.filesPanelShown() || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
@@ -84,7 +84,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 }
 
 func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Target != hitSFTPPath || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if event.Target != hitSFTPPath || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -155,16 +155,16 @@ func (state *State) navigateSFTPPath(view *sftpView, destination string) {
 		}
 		destination = path.Clean(destination)
 	}
-	if view.detached != nil {
+	if view.detached != nil && view.paneTab != nil {
 		if view.local {
 			if !filepath.IsAbs(destination) {
 				destination = filepath.Join(folder.path, destination)
 			}
 		}
-		if !view.local && !view.detached.navigationBusy() {
+		if side, ok := view.detached.sideOfTab(view.paneTab); ok && !view.local && !view.detached.sideNavigationBusy(side) {
 			view.pathRequest = path.Clean(destination)
 		}
-		view.detached.navigate(view.local, destination)
+		view.detached.navigateTab(view.paneTab, destination)
 		return
 	}
 	if view.local {
@@ -172,16 +172,10 @@ func (state *State) navigateSFTPPath(view *sftpView, destination string) {
 			destination = filepath.Join(folder.path, destination)
 		}
 		destination = filepath.Clean(destination)
-		if view.detached != nil {
-			view.detached.pendingLocal = destination
-		}
 		if destination == folder.path {
 			folder.resetPathInput()
 		}
 		if err := state.navigateLocalDirectory(view, destination); err != nil {
-			if view.detached != nil {
-				view.detached.pendingLocal = ""
-			}
 			view.errorText = ""
 			state.showSFTPPathErrorAt(view, destination, err)
 			return

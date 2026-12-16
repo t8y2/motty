@@ -230,7 +230,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 			n.view.focus = gfx.ID{}
 		}
 		if field.Submitted() {
-			ui.After(func() { s.commitNoteInline() })
+			s.after(func() { s.commitNoteInline() })
 		}
 		return
 	}
@@ -440,12 +440,7 @@ func (s *State) chooseNoteTreeRow(n *notesUI, e noteTreeEntry, side bool) {
 		return
 	}
 	if side && n != &s.notes {
-		if n.imageCancel != nil {
-			n.imageCancel()
-		}
-		n.imageToken++
-		n.images = nil
-		n.imageSource = ""
+		n.clearNoteImages()
 		n.error = ""
 		n.view.codeActions.source = ""
 		n.view.codeActions.targets = nil
@@ -732,7 +727,7 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 // over the note.
 func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) {
 	p := &n.page
-	hasImages := len(noteImageURLs(n.body.String())) > 0
+	hasImages := len(n.noteImageRefs()) > 0
 	actionsWidth := float32(198)
 	if hasImages {
 		actionsWidth += 34
@@ -984,10 +979,22 @@ func (s *State) notePreviewLayout(canvas *gfx.Canvas, n *notesUI, width float32)
 	declared := width
 	width = max(1, width-12)
 	cache := &n.previewLayout
-	if !cache.ready || cache.source != source || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
-		n.doc.Parse(source)
-		height := n.rendered.Layout(canvas, noteMarkdownStyle(s), &n.doc, width)
-		*cache = notePreviewLayout{ready: true, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
+	if n.imagePath != "" && n.imagePath != s.noteLinkPath(n.selected) {
+		n.clearNoteImages()
+	}
+	if !cache.ready || cache.source != source || cache.assetVersion != n.assetVersion || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
+		if n.doc.Source() != source {
+			n.doc.Parse(source)
+		}
+		style := noteMarkdownStyle(s)
+		if n.imageSource == source && len(n.assets) > 0 {
+			style.Image = func(dest string) (gfx.Bitmap, bool) {
+				bitmap, ok := n.assets[dest]
+				return bitmap, ok
+			}
+		}
+		height := n.rendered.Layout(canvas, style, &n.doc, width)
+		*cache = notePreviewLayout{ready: true, assetVersion: n.assetVersion, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
 	}
 	images := float32(0)
 	if n.imageSource == source {
@@ -1022,7 +1029,7 @@ func (s *State) drawNotePreview(d *ui.DrawContext, n *notesUI) {
 // the text it shows, not the previous note's layout with the new note's text.
 func (s *State) notePreviewFresh(canvas *gfx.Canvas, n *notesUI) {
 	cache := &n.previewLayout
-	if !cache.ready || cache.source == n.body.String() {
+	if !cache.ready || cache.source == n.body.String() && cache.assetVersion == n.assetVersion {
 		return
 	}
 	s.notePreviewLayout(canvas, n, cache.declared)
