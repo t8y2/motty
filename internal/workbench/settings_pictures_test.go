@@ -64,7 +64,7 @@ func TestSettingsPictureRowsChooseByArrowKeys(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
-	size := gfx.Size{Width: 1400, Height: 3400}
+	size := gfx.Size{Width: 1400, Height: settingsTestPageHeight}
 	for _, row := range pictureRows(state) {
 		state.selectSettingsCategory(row.category)
 		var canvas gfx.Canvas
@@ -146,7 +146,7 @@ func TestSettingsPictureRowsKeys(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	first := hitSettingsPictureGutter.At(0)
 	if result := windowKeyRoutes(state, gfx.KeyEvent{Target: first, Key: gfx.KeyRight, Modifiers: gfx.ModifierShift}); result.Activate == hitSettingsPictureGutter.At(1) {
 		t.Fatal("Shift+Right chose the next card")
@@ -160,3 +160,7 @@ func TestSettingsPictureRowsKeys(t *testing.T) {
 		t.Fatalf("Home gave %+v, want the first card", result)
 	}
 }
+
+// settingsTestPageHeight is tall enough for the longest settings page with
+// every platform's rows: the Terminal page on Linux.
+const settingsTestPageHeight = 5000
