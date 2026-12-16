@@ -3874,6 +3874,12 @@ func (state *State) declareDialogs() {
 	case modalSudoSFTP:
 		state.declareSudoSFTPDialog()
 	case modalForm:
+		// A form opened from the container or process details stands over them:
+		// the tools below stay on show so the form is read against the thing it
+		// changes, rather than against the bare workbench.
+		if state.remote.containerDetails.open || state.remote.processDetails.open {
+			state.declareRemoteToolsOverDialog()
+		}
 		state.declareFormDialog()
 	case modalFontPicker:
 		state.declareFontPicker()

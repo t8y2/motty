@@ -1161,7 +1161,36 @@ type ToolsMessages struct {
 	RemoteContainerNetworkIO            string
 	RemoteContainerBlockIO              string
 	RemoteContainerPIDs                 string
+	RemoteContainerUsage                string
 	RemoteContainerUsageFailedFmt       string
+	// The network tab of the container details: where the container is attached,
+	// and the changes the engine makes to that.
+	RemoteContainerNetworksEmpty                  string
+	RemoteContainerNetworkAttachedFmt             string
+	RemoteContainerNetworkJoin                    string
+	RemoteContainerNetworkJoinTitle               string
+	RemoteContainerNetworkJoinDescription         string
+	RemoteContainerNetworkChoices                 string
+	RemoteContainerNetworkChoiceContainersFmt     string
+	RemoteContainerNetworkColIPv4                 string
+	RemoteContainerNetworkColGateway              string
+	RemoteContainerNetworkColMAC                  string
+	RemoteContainerNetworkColAliases              string
+	RemoteContainerNetworkLeave                   string
+	RemoteContainerNetworkLeaveDescriptionFmt     string
+	RemoteContainerNetworkReaddress               string
+	RemoteContainerNetworkReaddressDescriptionFmt string
+	RemoteContainerNetworkField                   string
+	RemoteContainerNetworkFieldPlaceholder        string
+	RemoteContainerNetworkIPField                 string
+	RemoteContainerNetworkOptionalIPField         string
+	RemoteContainerNetworkBadName                 string
+	RemoteContainerNetworkUnknownFmt              string
+	RemoteContainerNetworkBadIP                   string
+	RemoteContainerNetworkAddressTakenFmt         string
+	RemoteContainerNetworkAddressOutsideFmt       string
+	RemoteContainerNetworkAddressReserved         string
+	RemoteContainerNetworkAddressUnknownFmt       string
 
 	RemoteProcessCopyPID              string
 	RemoteProcessCopyUser             string

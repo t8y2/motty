@@ -24,12 +24,31 @@ func smallDialogFooterAdjust(theme gfx.Theme) float32 {
 	return max(height, 20) - max(height-4, 20)
 }
 
+// remoteSurfaceBehindForm reports whether a details window the tools own is open
+// under the form: the tools surface keeps those dialogs, so it is drawn as the
+// backdrop of a form opened from one of them.
+func (state *State) remoteSurfaceBehindForm() bool {
+	if state.remoteWindow != nil {
+		return false
+	}
+	details := &state.remote
+	return details.containerDetails.open || details.processDetails.open && !details.processDetails.fromMonitor
+}
+
+// declareRemoteToolsOverDialog draws the tools surface below the open form, so a
+// form that changes a container or a process is read against it.
+func (state *State) declareRemoteToolsOverDialog() {
+	if state.remoteSurfaceBehindForm() {
+		state.declareRemoteToolsModal()
+	}
+}
+
 // declareRemoteToolsModal declares the in-window remote tools surface as a
 // dialog of the workbench page: its tabs, search, refresh controls, tables,
 // status and actions are page elements, and its menus and details dialogs are
 // overlays of the same page.
 func (state *State) declareRemoteToolsModal() {
-	if state.modal != modalRemoteTools {
+	if state.modal != modalRemoteTools && !(state.modal == modalForm && state.remoteSurfaceBehindForm()) {
 		return
 	}
 	if _, ok := state.remoteSession(); !ok {
