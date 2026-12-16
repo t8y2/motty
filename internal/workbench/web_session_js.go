@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/termsize"
 	"motty/internal/websession"
@@ -25,6 +26,7 @@ import (
 func DialWeb(config sshconn.Config, url string) Connection {
 	conn := &webConn{
 		notify:           config.Notify,
+		url:              url,
 		status:           sshconn.Status{Phase: sshconn.PhaseConnecting, Endpoint: sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}},
 		shells:           map[uint32]*webShell{},
 		pendingShellExit: map[uint32]websession.ShellExitEvent{},
@@ -37,6 +39,7 @@ func DialWeb(config sshconn.Config, url string) Connection {
 
 type webConn struct {
 	notify func()
+	url    string
 
 	mu               sync.Mutex
 	status           sshconn.Status
@@ -80,6 +83,130 @@ func (conn *webConn) open(config sshconn.Config, url string) {
 			conn.fail(client.Err())
 		}
 	}()
+}
+
+func (conn *webConn) openShared(token string) {
+	client, err := websession.Connect(conn.url, 10*time.Second)
+	if err != nil {
+		conn.fail(err)
+		return
+	}
+	client.SetEventHandler(conn.handleEvent)
+	conn.mu.Lock()
+	if conn.closed {
+		conn.mu.Unlock()
+		_ = client.Close()
+		return
+	}
+	conn.client = client
+	conn.mu.Unlock()
+	if _, err := client.Call(context.Background(), "attach_share", websession.AttachShareArgs{Token: token}); err != nil {
+		_ = client.Close()
+		conn.fail(err)
+		return
+	}
+	go func() {
+		<-client.Done()
+		conn.mu.Lock()
+		if conn.client == client {
+			conn.client = nil
+		}
+		closed := conn.closed
+		conn.mu.Unlock()
+		if !closed {
+			conn.fail(client.Err())
+		}
+	}()
+}
+
+// Share lends the server-side SSH transport to another tab: the relay opens
+// the shared sshconn.Conn on a fresh session stream without a new handshake.
+func (conn *webConn) Share(notify func()) (Connection, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	raw, err := conn.call(ctx, "share", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result websession.ShareResult
+	if err := websession.DecodeResult(raw, &result); err != nil {
+		return nil, err
+	}
+	status := conn.Status()
+	child := &webConn{
+		notify:           notify,
+		url:              conn.url,
+		status:           sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting, Endpoint: status.Endpoint},
+		shells:           map[uint32]*webShell{},
+		pendingShellExit: map[uint32]websession.ShellExitEvent{},
+		listeners:        map[uint32]*webListener{},
+		pendingAccept:    map[uint32][]uint32{},
+	}
+	go child.openShared(result.Token)
+	return child, nil
+}
+
+func (conn *webConn) DebugTrace() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, err := conn.call(ctx, "debug_trace", nil)
+	if err != nil {
+		return nil
+	}
+	var result websession.DebugTraceResult
+	if websession.DecodeResult(raw, &result) != nil {
+		return nil
+	}
+	return result.Trace
+}
+
+func (conn *webConn) ProbeShellResult(ctx context.Context) (string, shellkind.Kind, error) {
+	raw, callErr := conn.call(ctx, "probe_shell", nil)
+	var result websession.ProbeShellResult
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &result)
+	}
+	return result.Path, result.Kind, callErr
+}
+
+func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
+	raw, err := conn.call(ctx, "probe_user_shell", websession.ProbeUserShellArgs{User: user})
+	if err != nil {
+		return ""
+	}
+	var result websession.ProbeUserShellResult
+	if websession.DecodeResult(raw, &result) != nil {
+		return ""
+	}
+	return result.Path
+}
+
+func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
+		ShellPath: shellPath, Token: token, Directory: directory,
+	})
+	if err != nil {
+		return "", err
+	}
+	var result websession.IntegrationLineResult
+	if err := websession.DecodeResult(raw, &result); err != nil {
+		return "", err
+	}
+	return result.Line, nil
+}
+
+func (conn *webConn) PtyShellIntegration(token, directory string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, err := conn.call(ctx, "pty_integration", websession.PtyIntegrationArgs{Token: token, Directory: directory})
+	if err != nil {
+		return "", false
+	}
+	var result websession.PtyIntegrationResult
+	if websession.DecodeResult(raw, &result) != nil {
+		return "", false
+	}
+	return result.Line, result.OK
 }
 
 func (conn *webConn) fail(err error) {
@@ -261,7 +388,7 @@ func (conn *webConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if err := websession.DecodeResult(raw, &result); err != nil {
 		return nil, err
 	}
-	shell := newWebShell(conn, result.ID)
+	shell := newWebShell(conn, result.ID, result.Kind)
 	client, err := conn.clientForCall()
 	if err != nil {
 		return nil, err
@@ -286,6 +413,7 @@ func (conn *webConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 type webShell struct {
 	conn *webConn
 	id   uint32
+	kind shellkind.Kind
 
 	mu        sync.Mutex
 	output    []byte
@@ -297,9 +425,11 @@ type webShell struct {
 	closeOnce sync.Once
 }
 
-func newWebShell(conn *webConn, id uint32) *webShell {
-	return &webShell{conn: conn, id: id, done: make(chan struct{})}
+func newWebShell(conn *webConn, id uint32, kind shellkind.Kind) *webShell {
+	return &webShell{conn: conn, id: id, kind: kind, done: make(chan struct{})}
 }
+
+func (shell *webShell) Kind() shellkind.Kind { return shell.kind }
 
 func (shell *webShell) receive(data []byte) {
 	shell.mu.Lock()

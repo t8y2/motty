@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 )
 
@@ -431,7 +432,8 @@ type OpenShellArgs struct {
 }
 
 type OpenShellResult struct {
-	ID uint32 `json:"id"`
+	ID   uint32         `json:"id"`
+	Kind shellkind.Kind `json:"kind,omitempty"`
 }
 
 type ShellResizeArgs struct {
@@ -590,6 +592,51 @@ type ListenerIDArgs struct {
 
 type PingResult struct {
 	Duration time.Duration `json:"duration"`
+}
+
+type ProbeShellResult struct {
+	Path string         `json:"path,omitempty"`
+	Kind shellkind.Kind `json:"kind,omitempty"`
+}
+
+type UploadIntegrationArgs struct {
+	ShellPath string `json:"shell_path"`
+	Token     string `json:"token"`
+	Directory string `json:"directory,omitempty"`
+}
+
+type IntegrationLineResult struct {
+	Line string `json:"line"`
+}
+
+type PtyIntegrationArgs struct {
+	Token     string `json:"token"`
+	Directory string `json:"directory,omitempty"`
+}
+
+type PtyIntegrationResult struct {
+	Line string `json:"line,omitempty"`
+	OK   bool   `json:"ok,omitempty"`
+}
+
+type ProbeUserShellArgs struct {
+	User string `json:"user"`
+}
+
+type ProbeUserShellResult struct {
+	Path string `json:"path,omitempty"`
+}
+
+type DebugTraceResult struct {
+	Trace []string `json:"trace,omitempty"`
+}
+
+type ShareResult struct {
+	Token string `json:"token"`
+}
+
+type AttachShareArgs struct {
+	Token string `json:"token"`
 }
 
 type StreamDoneEvent struct {

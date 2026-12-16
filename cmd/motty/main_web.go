@@ -151,17 +151,10 @@ func query() url.Values {
 	return values
 }
 
-// webDial opens a connection. By default the browser runs the SSH core itself
-// and routes its TCP streams through the relay; with ?core=server the relay
-// owns the SSH core (ADR 0042) and the page only adapts the session protocol.
+// webDial opens a connection. The relay owns the SSH core (ADR 0042) and the
+// page adapts the session protocol.
 func webDial(config sshconn.Config) workbench.Connection {
-	if query().Get("core") == "server" {
-		return workbench.DialWeb(config, webSessionURL())
-	}
-	config.TargetDialContext = func(_ context.Context, endpoint sshconn.Endpoint) (net.Conn, error) {
-		return dialRelay(endpoint.Host, endpoint.Port)
-	}
-	return workbench.NewConnection(sshconn.Dial(config))
+	return workbench.DialWeb(config, webSessionURL())
 }
 
 // webSessionURL is the relay's session endpoint beside /relay.

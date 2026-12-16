@@ -545,7 +545,7 @@ func (options Options) withDefaults() Options {
 		options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")
 	}
 	if options.Dial == nil {
-		options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+		options.Dial = defaultDial
 	}
 	if options.ADBDevices == nil {
 		client := adb.Client{}

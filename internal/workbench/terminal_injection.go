@@ -306,7 +306,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	if !ok {
 		return
 	}
-	if _, ok := shell.(*sshconn.Shell); !ok {
+	if _, ok := shell.(shellKinder); !ok {
 		return
 	}
 	// A network device's CLI, which the vendor's server names before the shell

@@ -4,6 +4,8 @@ package websession
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,39 @@ type Service struct {
 	// KnownHostsPath overrides the path in the browser request even when it is
 	// empty; it is where the relay keeps trusted host keys.
 	KnownHostsPath string
+
+	shareMu     sync.Mutex
+	shareOwners map[string]*serverSession
+}
+
+// addShare records a one-time token that lets another session attach to owner.
+func (service *Service) addShare(token string, owner *serverSession) {
+	service.shareMu.Lock()
+	if service.shareOwners == nil {
+		service.shareOwners = map[string]*serverSession{}
+	}
+	service.shareOwners[token] = owner
+	service.shareMu.Unlock()
+}
+
+// takeShare consumes a token, returning the session whose transport to share.
+func (service *Service) takeShare(token string) *serverSession {
+	service.shareMu.Lock()
+	owner := service.shareOwners[token]
+	delete(service.shareOwners, token)
+	service.shareMu.Unlock()
+	return owner
+}
+
+// dropShares removes every outstanding token owned by session.
+func (service *Service) dropShares(session *serverSession) {
+	service.shareMu.Lock()
+	for token, owner := range service.shareOwners {
+		if owner == session {
+			delete(service.shareOwners, token)
+		}
+	}
+	service.shareMu.Unlock()
 }
 
 // ServeHTTP upgrades the request and runs one session until the browser closes
@@ -203,6 +238,7 @@ func (session *serverSession) shutdown() {
 	for _, shell := range shells {
 		shell.shell.Close()
 	}
+	session.service.dropShares(session)
 	if session.conn != nil {
 		session.conn.Cancel()
 	}
@@ -406,6 +442,9 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 	if op == "connect" {
 		return session.connect(raw)
 	}
+	if op == "attach_share" {
+		return session.attachShare(raw)
+	}
 	if session.conn == nil {
 		return nil, nil, errors.New("websession: not connected")
 	}
@@ -446,6 +485,33 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 			return nil, nil, err
 		}
 		return PingResult{Duration: duration}, nil, nil
+	case "share":
+		return session.createShare()
+	case "probe_shell":
+		path, kind, err := session.conn.ProbeShellResult(session.ctx)
+		return ProbeShellResult{Path: path, Kind: kind}, nil, err
+	case "upload_integration":
+		var args UploadIntegrationArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, nil, err
+		}
+		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory)
+		return IntegrationLineResult{Line: line}, nil, err
+	case "pty_integration":
+		var args PtyIntegrationArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, nil, err
+		}
+		line, ok := session.conn.PtyShellIntegration(args.Token, args.Directory)
+		return PtyIntegrationResult{Line: line, OK: ok}, nil, nil
+	case "probe_user_shell":
+		var args ProbeUserShellArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, nil, err
+		}
+		return ProbeUserShellResult{Path: session.conn.ProbeUserShell(session.ctx, args.User)}, nil, nil
+	case "debug_trace":
+		return DebugTraceResult{Trace: session.conn.DebugTrace()}, nil, nil
 	}
 	if len(op) > 5 && op[:5] == "sftp_" {
 		return session.sftpOp(op, raw)
@@ -474,6 +540,51 @@ func (session *serverSession) connect(raw json.RawMessage) (any, func(), error) 
 	return struct{}{}, nil, nil
 }
 
+func (session *serverSession) createShare() (any, func(), error) {
+	if session.conn == nil {
+		return nil, nil, errors.New("websession: not connected")
+	}
+	raw := make([]byte, 18)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, nil, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	session.service.addShare(token, session)
+	return ShareResult{Token: token}, nil, nil
+}
+
+func (session *serverSession) attachShare(raw json.RawMessage) (any, func(), error) {
+	if session.conn != nil {
+		return nil, nil, errors.New("websession: already connected")
+	}
+	var args AttachShareArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, nil, err
+	}
+	owner := session.service.takeShare(args.Token)
+	if owner == nil {
+		return nil, nil, errors.New("websession: share is not available")
+	}
+	owner.mu.Lock()
+	if owner.closed || owner.conn == nil {
+		owner.mu.Unlock()
+		return nil, nil, sshconn.ErrNotShareable
+	}
+	shared, err := owner.conn.Share(session.notify)
+	owner.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	session.mu.Lock()
+	session.conn = shared
+	session.mu.Unlock()
+	after := func() {
+		go session.pumpStatus()
+		session.notify()
+	}
+	return struct{}{}, after, nil
+}
+
 func (session *serverSession) openShell(raw json.RawMessage) (any, func(), error) {
 	var args OpenShellArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -493,7 +604,7 @@ func (session *serverSession) openShell(raw json.RawMessage) (any, func(), error
 	after := func() {
 		go session.pumpShell(entry)
 	}
-	return OpenShellResult{ID: id}, after, nil
+	return OpenShellResult{ID: id, Kind: shell.Kind()}, after, nil
 }
 
 type serverShell struct {

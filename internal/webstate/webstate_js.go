@@ -86,7 +86,7 @@ func Install() {
 }
 
 func loadRecords(token string) ([]configstore.Record, error) {
-	result := fetch("GET", endpoint("/state", token), "application/json", nil)
+	result := fetchSync("GET", endpoint("/state", token), "application/json", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the saved configuration: %v", result.err))
 		return nil, result.err
@@ -113,7 +113,7 @@ func loadKnownHosts(token string) ([]string, error) {
 }
 
 func loadKnownHostsFile(token string) ([]byte, error) {
-	result := fetch("GET", endpoint("/known-hosts", token), "text/plain", nil)
+	result := fetchSync("GET", endpoint("/known-hosts", token), "text/plain", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading known hosts: %v", result.err))
 		return nil, result.err
@@ -137,7 +137,7 @@ func splitKnownHosts(data []byte) []string {
 // loadStoredFile reads one small file the relay keeps for the page: a missing
 // file is empty, not an error.
 func loadStoredFile(address, token string) ([]byte, error) {
-	result := fetch("GET", endpoint(address, token), "application/octet-stream", nil)
+	result := fetchSync("GET", endpoint(address, token), "application/octet-stream", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading %s: %v", address, result.err))
 		return nil, result.err
@@ -271,7 +271,7 @@ func loadVaultFile(filePath, token string) ([]byte, error) {
 	if address == "" {
 		return nil, nil
 	}
-	result := fetch("GET", endpoint(address, token), "application/octet-stream", nil)
+	result := fetchSync("GET", endpoint(address, token), "application/octet-stream", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the saved passwords: %v", result.err))
 		return nil, result.err
@@ -364,7 +364,7 @@ type historyBatch struct {
 }
 
 func loadHistory(token string) (map[string][]cmdhistory.Entry, error) {
-	result := fetch("GET", endpoint("/history", token), "application/json", nil)
+	result := fetchSync("GET", endpoint("/history", token), "application/json", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", result.err))
 		return nil, result.err
@@ -566,7 +566,7 @@ func callSessionLog(operation string, request any, token string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	result := fetch("POST", endpoint("/sessionlog/"+operation, token), "application/json", body)
+	result := fetchSync("POST", endpoint("/sessionlog/"+operation, token), "application/json", body)
 	if result.err != nil {
 		return nil, fmt.Errorf("sessionlog: %w", result.err)
 	}
@@ -628,7 +628,11 @@ func fetchSync(method, address, contentType string, body []byte) (result fetchRe
 		xhr.Call("setRequestHeader", "Content-Type", contentType)
 	}
 	xhr.Call("send", string(body))
-	return fetchResult{status: xhr.Get("status").Int(), body: []byte(xhr.Get("responseText").String())}
+	status := xhr.Get("status").Int()
+	if status == 0 {
+		return fetchResult{err: errors.New("request failed")}
+	}
+	return fetchResult{status: status, body: []byte(xhr.Get("responseText").String())}
 }
 
 type fetchResult struct {

@@ -760,3 +760,73 @@ func TestSessionProtocolRoundTrip(t *testing.T) {
 	client.send(OpStreamClose, ShellIDArgs{ID: listenResult.Listener})
 	client.send(OpStreamClose, ShellIDArgs{ID: accept.Stream})
 }
+
+func TestSessionShareKeepsTransportAfterOwnerLeaves(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/session"
+
+	owner := newTestClient(t, url)
+	owner.connect(t, sshServer.port)
+	raw, err := owner.call("share", nil)
+	if err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	var shared ShareResult
+	if err := json.Unmarshal(raw, &shared); err != nil || shared.Token == "" {
+		t.Fatalf("share result = %+v, %v", shared, err)
+	}
+	// A token is one-time: a second attach must fail.
+	extra := newTestClient(t, url)
+	if _, err := extra.call("attach_share", AttachShareArgs{Token: shared.Token}); err != nil {
+		t.Fatalf("first attach: %v", err)
+	}
+	third := newTestClient(t, url)
+	if _, err := third.call("attach_share", AttachShareArgs{Token: shared.Token}); err == nil {
+		t.Fatal("reused share token was accepted")
+	}
+
+	// The owner tab lets go; the borrowed tab keeps its shell on the shared
+	// transport, as sshconn.Share promises.
+	_ = owner.ws.Close()
+	connected := extra.nextEvent(t, EventStatus)
+	var status Status
+	if err := json.Unmarshal(connected.Data, &status); err != nil || status.Phase != sshconn.PhaseConnected {
+		t.Fatalf("shared status = %+v, %v", status, err)
+	}
+	raw, err = extra.call("open_shell", OpenShellArgs{Config: ShellConfig{Cols: 80, Rows: 24}})
+	if err != nil {
+		t.Fatalf("open shell on shared transport: %v", err)
+	}
+	var shell OpenShellResult
+	if err := json.Unmarshal(raw, &shell); err != nil {
+		t.Fatal(err)
+	}
+	shellData, _ := extra.stream(shell.ID)
+	if err := extra.framer.WriteData(shell.ID, []byte("still here\n")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case data := <-shellData:
+		if string(data) != "still here\n" {
+			t.Fatalf("shared shell echoed %q", data)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for shared shell output")
+	}
+	extra.send(OpStreamClose, ShellIDArgs{ID: shell.ID})
+
+	// Shell-integration probes and the exported trace are served, not rejected
+	// as unknown operations.
+	if _, err := extra.call("probe_shell", nil); err != nil && strings.Contains(err.Error(), "unknown operation") {
+		t.Fatalf("probe_shell: %v", err)
+	}
+	if _, err := extra.call("debug_trace", nil); err != nil {
+		t.Fatalf("debug_trace: %v", err)
+	}
+}
