@@ -3968,6 +3968,8 @@ func (state *State) declareDialogs() {
 		state.declareSidebarSettings()
 	case modalModuleWindows:
 		state.declareModuleWindowsDialog()
+	case modalSettingsManage:
+		state.declareSettingsManage()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:

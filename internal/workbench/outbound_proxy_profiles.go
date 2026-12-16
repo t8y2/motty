@@ -445,9 +445,19 @@ func (state *State) deleteProxyProfile(id string) {
 	state.save()
 }
 
+// paintProxyProfileSettings is the page's row for the profiles: how many there
+// are, and Manage, which lists them in a dialog. The profiles are the user's
+// data, which Restore defaults leaves alone.
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
 	m := state.messages.ProxyProfiles
-	page.group(m.Group, func() {
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles))+" · "+m.RowDescription, hitSettingsProxyProfilesManage)
+}
+
+// declareProxyProfileRows is the list the Manage dialog shows: each profile
+// with Edit and Delete, and the way to add one.
+func (state *State) declareProxyProfileRows(page *settingsPage) {
+	m := state.messages.ProxyProfiles
+	page.group("", func() {
 		for index, entry := range state.proxyProfiles {
 			uses := m.UsedByNone
 			if count := state.proxyProfileUses(entry.ID); count > 0 {
@@ -458,7 +468,7 @@ func (state *State) paintProxyProfileSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
-		page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
+		page.actionRow(m.Add, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
 			components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
 	})
 }

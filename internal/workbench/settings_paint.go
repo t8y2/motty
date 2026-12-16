@@ -866,37 +866,47 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 	}
 	messages := state.messages
 	page.groups(func() {
-		page.group("", func() {
-			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
-				func() { state.save() }, nil)
-			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
-				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
-			})
-			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
-				func() { state.save() }, nil)
-			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
-				func() { state.applyReconnectPolicy(); state.save() }, nil)
-			page.toggleRow(messages.SettingsSSHDebugLog, messages.SettingsSSHDebugLogDescription, state.sshDebugLogEnabled(), hitSettingsSSHDebugToggle)
-			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
-				func() { state.save() }, nil)
-			page.toggleRow(messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
-			settingsChoiceRow(page, messages.SettingsRestore, messages.SettingsRestoreDescription, &state.restoreConnect, settingsRestoreChoices[:], state.settingsRestoreLabel,
-				func() { state.save() }, nil)
-			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
-			state.paintStartupSettings(page)
-			state.paintSSHAgentRow(page)
-			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
-				func() { state.save() }, nil)
-			state.paintOutboundProxyRow(page)
-			state.paintSSHBrowserSetting(page)
+		page.group(messages.SettingsSecHostDefaults, func() {
 			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
 				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)
 			})
+			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
+				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
+			})
 		})
-		state.paintProxyProfileSettings(page)
-		state.paintSSHSyncSettings(page)
-		state.paintHostTagSettings(page)
+		page.group(messages.SettingsSecReliability, func() {
+			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
+				func() { state.save() }, nil)
+			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
+				func() { state.save() }, nil)
+			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
+				func() { state.applyReconnectPolicy(); state.save() }, nil)
+			page.toggleRow(messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
+			page.toggleRow(messages.SettingsSSHDebugLog, messages.SettingsSSHDebugLogDescription, state.sshDebugLogEnabled(), hitSettingsSSHDebugToggle)
+		})
+		page.group(messages.SettingsSecLifecycle, func() {
+			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
+				func() { state.save() }, nil)
+			settingsChoiceRow(page, messages.SettingsRestore, messages.SettingsRestoreDescription, &state.restoreConnect, settingsRestoreChoices[:], state.settingsRestoreLabel,
+				func() { state.save() }, nil)
+			state.paintStartupSettings(page)
+			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
+		})
+		page.group(messages.SettingsSecProxy, func() {
+			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
+				func() { state.save() }, nil)
+			state.paintOutboundProxyRow(page)
+			state.paintProxyProfileSettings(page)
+		})
+		page.group(messages.SettingsSecSSH, func() {
+			state.paintSSHAgentRow(page)
+			state.paintSSHBrowserSetting(page)
+			state.paintSSHSyncSettings(page)
+		})
+		page.group(state.messages.HostTags.Group, func() {
+			state.paintHostTagSettings(page)
+		})
 	})
 }
 

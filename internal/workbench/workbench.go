@@ -1186,6 +1186,9 @@ type State struct {
 	settingsScroll, settingsContent float32
 	// settingsCategory is the category of settings shown.
 	settingsCategory settingsCategory
+	// settingsManage is the dialog that lists a page's records, such as the
+	// proxy profiles.
+	settingsManage   settingsManageUI
 	settings         settingsUI
 	toolbars         toolbarPreferences
 	toolbarEditor    toolbarSettingsUI
@@ -2420,6 +2423,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalRuleManager:
 		state.clickRuleManager(id)
+		return
+	case modalSettingsManage:
+		state.clickSettingsManage(id)
 		return
 	case modalAutofillRule:
 		state.clickAutofillDialog(id)
@@ -4127,6 +4133,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.sidebarSettingsKey(event); result.Handled {
+		return result
+	}
+	if result := state.settingsManageKey(event); result.Handled {
 		return result
 	}
 	if result := state.moduleWindowsDialogKey(event); result.Handled {
