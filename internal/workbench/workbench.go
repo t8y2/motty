@@ -3244,9 +3244,20 @@ func (state *State) connectTyped() {
 		return
 	}
 	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+		parsed.quickConnect = false
+		if protocol, terminal, ok := state.hostSearchType.quickConnectTarget(); ok {
+			parsed.protocol = protocol
+			parsed.terminal = terminal
+			parsed.explicitProtocol = true
+			if !parsed.explicitPort {
+				parsed.port = Host{Protocol: protocol}.defaultPort()
+			}
+			parsed.quickConnect = true
+		}
 		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
 		return
 	}
+	parsed.quickConnect = true
 	state.connectParsed(parsed)
 }
 
@@ -3305,16 +3316,20 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
 		return
 	}
-	if parsed.protocol == protocolRDP && parsed.user == "" {
+	user, port := parsed.user, parsed.port
+	if parsed.quickConnect && user == "" {
+		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort)
+	}
+	if parsed.protocol == protocolRDP && user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
 		// name it: the server never asks for the Windows login itself.
 		state.showActionWarning(state.messages.Connect, state.messages.Desktop.ErrRDPUser)
 		return
 	}
 	adhoc := Host{
-		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
-		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
-		InteractiveOnly: parsed.interactiveOnly, FTPSecure: parsed.ftpSecure,
+		Label: parsed.host, Address: parsed.host, User: user, Port: port,
+		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
+		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
 	adhoc.applyNewHostDefaults()
 	adhoc.finish()
@@ -3323,6 +3338,34 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		adhoc.Label = parsed.label
 	}
 	state.openParsedHost(adhoc, parsed.files, newTab)
+}
+
+// quickConnectAccount is the account and port a temporary connection uses when
+// the typed target named no account: the saved quick-connect credential for
+// that address and protocol when there is one, otherwise the protocol's
+// default login.
+func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16) {
+	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
+		return user, savedPort
+	}
+	return state.quickConnectDefaultUser(protocol), port
+}
+
+// quickConnectDefaultUser is the account a temporary connection uses when the
+// typed target named none: the configured new-SSH-host username, or root for
+// SSH; Windows' built-in Administrator for RDP, which has no server-side login
+// prompt. Other protocols leave the account empty.
+func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
+	switch protocol {
+	case protocolSSH:
+		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
+			return username
+		}
+		return "root"
+	case protocolRDP:
+		return "administrator"
+	}
+	return ""
 }
 
 // openParsedHost opens the terminal a target asked for, or the file window when

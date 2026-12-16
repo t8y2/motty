@@ -299,6 +299,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, redactLaunchText(typed))
 	if parsed.explicitProtocol {
 		conn := parsed
+		conn.quickConnect = true
 		detail := state.connectPickerQuickProtocolLabel(conn)
 		return []commandPaletteEntry{{
 			label:          label,
@@ -313,6 +314,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		conn := parsed
 		conn.protocol = proto
 		conn.explicitProtocol = true
+		conn.quickConnect = true
 		if !parsed.explicitPort {
 			conn.port = Host{Protocol: proto}.defaultPort()
 		}

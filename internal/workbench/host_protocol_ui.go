@@ -140,6 +140,25 @@ func (kind hostConnectionType) terminal() hostTerminal {
 	return terminalSSH
 }
 
+// quickConnectTarget maps the host toolbar's selected type to the protocol and
+// terminal transport for a temporary connection typed beside it. Types that
+// cannot be reached from an address alone report false.
+func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal, bool) {
+	switch kind {
+	case connectionSSH, connectionMosh, connectionET:
+		return protocolSSH, kind.terminal(), true
+	case connectionTelnet:
+		return protocolTelnet, terminalSSH, true
+	case connectionVNC:
+		return protocolVNC, terminalSSH, true
+	case connectionRDP:
+		return protocolRDP, terminalSSH, true
+	case connectionSPICE:
+		return protocolSPICE, terminalSSH, true
+	}
+	return protocolSSH, terminalSSH, false
+}
+
 // connectionType is the form's current connection type.
 func (editor *hostEditor) connectionType() hostConnectionType {
 	if editor.protocol == protocolSSH {
