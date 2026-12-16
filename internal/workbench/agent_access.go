@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,7 +27,8 @@ import (
 // the local directories file transfers may use. A value is never changed once
 // published.
 type agentAccess struct {
-	mode gate.Mode
+	mode    gate.Mode
+	catalog []tools.Spec
 	// roots are the --transfer-root directories, then those allowed on the
 	// settings page that the command line does not already name.
 	roots []agentTransferRoot
@@ -36,20 +38,38 @@ type agentAccess struct {
 func (access *agentAccess) writes() bool { return access.mode == gate.ModeAllowAll }
 
 // offers is what decides the catalog the access offers.
-func (access *agentAccess) offers() tools.HeadlessOptions {
+func (access *agentAccess) offers(options AgentOptions) tools.HeadlessOptions {
 	return tools.HeadlessOptions{
 		Commands:   access.mode != gate.ModeObserve,
 		WriteFiles: access.writes(),
 		LocalFiles: len(access.roots) > 0,
-		Notes:      true,
+		Sudo:       access.writes() && (options.AllowSudo || options.SudoNoPassword),
+		Shell:      access.writes() && options.AllowShell,
+		Notes:      len(options.HostSelectors) == 0,
 		NoteWrites: access.writes(),
-		Hosts:      access.writes(),
-		Forwards:   access.writes(),
+		Hosts:      access.writes() && len(options.HostSelectors) == 0,
+		Forwards:   access.writes() && len(options.HostSelectors) == 0,
 	}
 }
 
-// tools is the catalog the access offers.
-func (access *agentAccess) tools() []tools.Spec { return tools.Headless(access.offers()) }
+func (options AgentOptions) validateAccess() error {
+	switch options.AccessLimit {
+	case "", "observe", "ask", "allow-all":
+	default:
+		return errors.New("--access must be observe, ask or allow-all")
+	}
+	if options.AllowSudo && options.SudoNoPassword {
+		return errors.New("choose only one of --allow-sudo and --sudo-nopasswd")
+	}
+	if (options.AllowSudo || options.SudoNoPassword) && len(options.HostSelectors) == 0 {
+		return errors.New("--allow-sudo and --sudo-nopasswd require an explicit --host")
+	}
+	return nil
+}
+
+func (access *agentAccess) allows(name string) bool {
+	return slices.ContainsFunc(access.catalog, func(spec tools.Spec) bool { return spec.Name == name })
+}
 
 // agentModeRank orders the levels from least to most allowed.
 func agentModeRank(mode gate.Mode) int {
@@ -65,7 +85,7 @@ func agentModeRank(mode gate.Mode) int {
 // agentInstructions do not depend on the level: a client reads them once, when
 // it connects, and the level can change afterwards.
 const agentInstructions = "Tools to work on the saved hosts the user opened to you in Motty. Call list_hosts or list_sessions to get a host id. " +
-	"A host connects when you first use it. Commands run without a terminal and keep no state between calls. " +
+	"A host connects when you first use it. Ordinary commands keep no state. If offered, terminal_shell_open starts a private persistent shell; use terminal_shell_send, terminal_poll and terminal_stop with its job_id. Never send passwords. terminal_sudo_exec runs a separate privileged command. " +
 	"What the tools may do follows the access level the user sets in Motty, and the tool list changes with it while this server runs. " +
 	"Nobody can approve anything here: under the read-only and command levels a call that would need approval is refused; " +
 	"under full access, commands, file changes and note edits run without approval, and a note edit also writes the Markdown file a linked note points to. " +
@@ -110,11 +130,26 @@ func (b *agentBackend) refreshAccess() error {
 	}
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
-	mode, _, err := b.auditLog.Setting(agentModeSetting)
+	modeKey, rootsKey := agentModeSetting, agentTransferRootsSetting
+	if name := b.options.httpClient; name != "" {
+		modeKey, rootsKey = "ai.mcp.mode", desktopTransferRootSetting
+		if expected := b.options.httpRecord; expected != "" {
+			record, _, err := b.auditLog.Setting(httpClientPrefix + name)
+			if err != nil {
+				return err
+			}
+			if record != expected {
+				b.transferCancel()
+				b.applyAccessLocked(&agentAccess{mode: gate.ModeObserve})
+				return errors.New("HTTP client authorization has changed")
+			}
+		}
+	}
+	mode, _, err := b.auditLog.Setting(modeKey)
 	if err != nil {
 		return err
 	}
-	saved, _, err := b.auditLog.Setting(agentTransferRootsSetting)
+	saved, _, err := b.auditLog.Setting(rootsKey)
 	if err != nil {
 		return err
 	}
@@ -122,10 +157,18 @@ func (b *agentBackend) refreshAccess() error {
 	// that is gone is reported once, and a path is checked again when used.
 	if b.savedRoots == nil || saved != *b.savedRoots {
 		b.savedRoots = &saved
-		b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
+		if b.options.httpClient == "" {
+			b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
+		} else {
+			b.savedRootsUsable, _ = validateTransferRoots([]string{saved})
+		}
+	}
+	level := mcpModeFromSetting(mode)
+	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
+		level = mcpModeFromSetting(limit)
 	}
 	b.applyAccessLocked(&agentAccess{
-		mode:  mcpModeFromSetting(mode),
+		mode:  level,
 		roots: mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
 	})
 	return nil
@@ -137,6 +180,16 @@ func (b *agentBackend) refreshAccess() error {
 // was removed is canceled too. The caller holds accessMu.
 func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	previous := b.currentAccess()
+	changed := previous.catalog == nil || previous.offers(b.options) != next.offers(b.options)
+	next.catalog = previous.catalog
+	if changed {
+		next.catalog = tools.Headless(next.offers(b.options))
+		if allowed := b.options.AllowedTools; len(allowed) > 0 {
+			next.catalog = slices.DeleteFunc(next.catalog, func(spec tools.Spec) bool {
+				return !slices.Contains(allowed, spec.Name)
+			})
+		}
+	}
 	b.access.Store(next)
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
 	b.mu.Lock()
@@ -154,7 +207,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 		task.mu.Unlock()
 	}
 	b.mu.Unlock()
-	if b.accessChanged != nil && previous.offers() != next.offers() {
+	if b.accessChanged != nil && changed {
 		b.accessChanged(next)
 	}
 }
@@ -207,6 +260,11 @@ func (b *agentBackend) watchAccess() (stop func()) {
 			for _, name := range changes.Names {
 				// ai.db, or its journal while a write is under way.
 				relevant = relevant || strings.HasPrefix(name, database)
+			}
+			if b.options.httpClient != "" && (changes.Resync || slices.ContainsFunc(changes.Names, func(name string) bool {
+				return strings.HasPrefix(name, filepath.Base(b.options.StatePath))
+			})) {
+				_ = b.RefreshPermissions(b.transferCtx)
 			}
 			if !relevant {
 				continue

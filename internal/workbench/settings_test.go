@@ -10,6 +10,8 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
 )
 
 // settingsChoiceIn finds a page Choice's segment by its label: the rows of the
@@ -902,4 +904,504 @@ func TestSettingsSearchResultsScrolledUpLeaveTheFieldItsPress(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 640}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+
+	want := []settingsCategory{settingsGeneral, settingsAppearance, settingsShortcuts,
+		settingsTerminal, settingsConnection, settingsFiles,
+		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsAbout}
+	var tops []float32
+	for _, category := range want {
+		hit, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(category)))
+		if !ok {
+			t.Fatalf("category %d has no entry", category)
+		}
+		if len(tops) > 0 && hit.Bounds.Y <= tops[len(tops)-1] {
+			t.Fatalf("category %d at %v is not below the one before it at %v", category, hit.Bounds.Y, tops[len(tops)-1])
+		}
+		tops = append(tops, hit.Bounds.Y)
+	}
+	// A group ends with a wider step than an entry's: the line between them.
+	step := settingsNavEntryHeight + settingsNavEntryGap
+	for index := 1; index < 10; index++ {
+		gap := tops[index] - tops[index-1]
+		parted := index == 3 || index == 6 || index == 8
+		if parted != (gap > step+1) {
+			t.Errorf("step before entry %d is %v; parted %v", index, gap, parted)
+		}
+		if top, _ := settingsNavEntryTop(want[index]); math.Abs(float64(top-(tops[index]-tops[0]))) > 0.5 {
+			t.Errorf("entry %d is laid out at %v, reveal reckons %v", index, tops[index]-tops[0], top)
+		}
+	}
+
+	// About is under the scrolled list, at the column's foot, and the list's
+	// scroll does not carry it.
+	about, _ := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+	list := state.settings.navRect
+	if about.Bounds.Y < list.Y+list.Height-0.5 || about.Bounds.Y+about.Bounds.Height > size.Height+0.5 {
+		t.Fatalf("About at %v is not under the list %v at the foot of %v", about.Bounds, list, size)
+	}
+	if about.Hint != "" {
+		t.Fatalf("About is tagged %q with no update out", about.Hint)
+	}
+	state.Click(hitSettingsCategoryList.At(int(settingsAbout)))
+	if state.settingsCategory != settingsAbout {
+		t.Fatalf("pressing About opened category %d", state.settingsCategory)
+	}
+}
+
+func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setIconColor(iconViolet)
+	state.Click(hitSettings)
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.About.NewVersion) {
+		t.Fatal("the new-version tag shows with no update out")
+	}
+	state.update.release.Version, state.update.available = "9.9.9", true
+	canvas, texts := paintedTexts(state)
+	if !contains(texts, state.messages.About.NewVersion) {
+		t.Fatalf("no new-version tag while an update is out: %q", texts)
+	}
+	about, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+	if about.Hint != state.messages.About.NewVersion {
+		t.Fatalf("About's hint = %q, want the tag", about.Hint)
+	}
+	icon := iconViolet.previewBitmap().ID
+	drawn := false
+	for _, image := range canvas.Images() {
+		if image.Bitmap.ID == icon && image.Bounds.Y >= about.Bounds.Y && image.Bounds.Y < about.Bounds.Y+about.Bounds.Height {
+			drawn = true
+		}
+	}
+	if !drawn {
+		t.Fatal("About does not show the icon in the chosen color")
+	}
+	// Skipping the version takes the tag away.
+	state.update.skipped = "9.9.9"
+	if _, texts = paintedTexts(state); contains(texts, state.messages.About.NewVersion) {
+		t.Fatal("the tag stays for a skipped version")
+	}
+}
+
+// settingsNavEntryWhole reports whether a category's entry is painted whole
+// inside the list: a hit the list has clipped is shorter than an entry.
+func settingsNavEntryWhole(t *testing.T, state *State, canvas *gfx.Canvas, category settingsCategory) {
+	t.Helper()
+	hit, ok := hitByID(canvas, hitSettingsCategoryList.At(int(category)))
+	if !ok || hit.Offscreen || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("category %d is not whole in the list: ok %v, offscreen %v, bounds %v, list %v", category, ok, hit.Offscreen, hit.Bounds, state.settings.navRect)
+	}
+}
+
+func TestSettingsNavRevealsAnEntryPastTheDividers(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 320}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if hit, _ := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsBackup))); !hit.Offscreen {
+		t.Fatalf("Backup %v is already in view; the window is too tall for the test", hit.Bounds)
+	}
+	state.selectSettingsCategory(settingsBackup)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavLeavingASearchRevealsTheCategoryItOpened(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 420}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.BackupExportRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settings.count != 1 {
+		t.Fatalf("the search found %d settings, want the one", state.settings.count)
+	}
+	// A single match leaves the results no room to scroll; opening it must
+	// still bring the category's entry into view.
+	state.openSettingsResult()
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settingsCategory != settingsBackup || state.settingsSearching() {
+		t.Fatalf("category %d, searching %v", state.settingsCategory, state.settingsSearching())
+	}
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavKeyboardFocusBringsTheEntryIntoView(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1000, Height: 320, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	driver := view.Driver()
+	id := hitSettingsCategoryList.At(int(settingsBackup))
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, id); ok {
+		t.Fatal("Backup is already in view; the window is too tall for the test")
+	}
+	search, _ := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsSearch)
+	if err := driver.Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	reached := false
+	for range 30 {
+		if err := driver.Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if view.Snapshot().Focused == id {
+			reached = true
+			break
+		}
+	}
+	if !reached {
+		t.Fatalf("Tab never reached Backup (last focus %v)", view.Snapshot().Focused)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+	list := state.settings.navRect
+	defer func() {
+		// The focus stays on the entry; the wheel still moves the list.
+		before := state.settings.navScroll
+		if err := driver.Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: -60, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if state.settings.navScroll >= before {
+			t.Fatalf("the wheel did not move the list off the focused entry: %v then %v", before, state.settings.navScroll)
+		}
+	}()
+	if !ok || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("focused Backup is not whole in the list: ok %v, offscreen %v, bounds %v, list %v", ok, hit.Offscreen, hit.Bounds, list)
+	}
+}
+
+func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
+	for _, query := range []string{"", "e"} {
+		height := float32(320)
+		if query != "" {
+			height = 340 // the results are taller rows; cut the third one
+		}
+		state := newTestState(t, testOptions(t))
+		state.setLanguage(i18n.English)
+		state.Click(hitSettings)
+		size := gfx.Size{Width: 1000, Height: height}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		if query != "" {
+			typeInto(state, hitSettingsSearch, query)
+			canvas.Reset()
+			state.Paint(&canvas, size)
+		}
+		about, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+		if !ok {
+			t.Fatalf("query %q: About has no entry", query)
+		}
+		list := state.settings.navRect
+		crossing := false
+		for _, hit := range canvas.Hits() {
+			inList := hit.ID.Scope() == hitSettingsCategoryList || hit.ID.Scope() == hitSettingsResultList
+			if !inList || hit.ID == about.ID || hit.Offscreen {
+				continue
+			}
+			b := hit.Bounds
+			if b.Y+b.Height > list.Y+list.Height+0.5 {
+				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+				crossing = true // a row the list's end cut short
+			}
+		}
+		if !crossing {
+			t.Fatalf("query %q: no row was cut at the list's end; the window is too tall for the test", query)
+		}
+		if about.Bounds.Y < list.Y+list.Height-0.5 {
+			t.Fatalf("query %q: About %v starts inside the list %v", query, about.Bounds, list)
+		}
+	}
+}
+
+func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
+	// In a real window wide enough for the column's full width, at either
+	// scale, the tag's words show beside About's name in every language.
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		for _, scale := range []float64{1, 2} {
+			for _, width := range []int{1100, 1280, 1600, 2400} {
+				state := newTestState(t, testOptions(t))
+				state.setLanguage(language)
+				state.update.release.Version, state.update.available = "9.9.9", true
+				state.Click(hitSettings)
+				var invalidator app.Invalidator
+				view, err := headless.Open(state.WindowConfig(app.Config{
+					Title: "Motty", Width: width, Height: 700, Tree: Tree(),
+					Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+					Invalidator: &invalidator,
+				}), nil, headless.Options{Scale: scale})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// What is drawn, after clipping: a tag pushed out of the entry
+				// would still be among the painted texts.
+				labels := view.Snapshot().Labels
+				view.Close()
+				name, tag := false, false
+				for _, label := range labels {
+					name = name || label.Value == state.messages.About.Title
+					tag = tag || label.Value == state.messages.About.NewVersion
+				}
+				if !name || !tag {
+					t.Errorf("%v, %dpx at %vx: About's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
+				}
+			}
+		}
+	}
+
+	// A column too narrow for the words shows a dot instead. Under the pointer
+	// it is About, whose hint names the tag in the window's tooltip, and a
+	// press on it opens About; About's name stays whole.
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.update.release.Version, state.update.available = "9.9.9", true
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 900, Height: 700, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	labels := func() []string {
+		var values []string
+		for _, label := range view.Snapshot().Labels {
+			values = append(values, label.Value)
+		}
+		return values
+	}
+	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.About.Title) {
+		t.Fatalf("the narrow column draws %q", words)
+	}
+	about, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsAbout)))
+	if !ok || about.Hint != state.messages.About.NewVersion {
+		t.Fatalf("About (found %v) has the hint %q", ok, about.Hint)
+	}
+	var dot app.Primitive
+	for _, fill := range view.Snapshot().Primitives {
+		if fill.Color == state.pal.success && math.Abs(float64(fill.Bounds.Width-8)) < 0.5 && math.Abs(float64(fill.Bounds.Height-8)) < 0.5 {
+			dot = fill
+		}
+	}
+	if dot.Bounds.Width == 0 {
+		t.Fatal("the narrow column draws no dot")
+	}
+	x, y := dot.Bounds.X+dot.Bounds.Width/2, dot.Bounds.Y+dot.Bounds.Height/2
+	if err := view.Driver().Move(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Wait(components.HoverTooltipDelay + 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(labels(), state.messages.About.NewVersion) {
+		t.Fatalf("resting on the dot shows no %q tooltip: %q", state.messages.About.NewVersion, labels())
+	}
+	if err := view.Driver().Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if state.settingsCategory != settingsAbout {
+		t.Fatalf("a press on the dot opened category %d", state.settingsCategory)
+	}
+}
+
+func TestSettingsSearchListsTheCategoriesInTheOrderTheListShowsThem(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	rank := map[settingsCategory]int{}
+	for _, entries := range settingsNavGroups {
+		for _, category := range entries {
+			rank[category] = len(rank)
+		}
+	}
+	rank[settingsAbout] = len(rank)
+	last := -1
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if rank[entry.category] < last {
+			t.Fatalf("%q of category %d is listed after a later category", entry.label, entry.category)
+		}
+		last = rank[entry.category]
+	})
+}
+
+func textsOf(canvas *gfx.Canvas) []string {
+	var texts []string
+	for _, text := range canvas.Texts() {
+		texts = append(texts, text.Value)
+	}
+	return texts
+}
+
+func TestSettingsNavEmptyingTheSearchRevealsTheCategoryItLeftOn(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 320}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.BackupExportRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	state.moveSettingsResult(1)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settingsCategory != settingsBackup {
+		t.Fatalf("previewing the match opened category %d", state.settingsCategory)
+	}
+	// Select all and delete: the box empties without its clear button.
+	box := &state.settings.search
+	box.ReplaceRange(text.Range{Start: 0, End: box.RuneCount()}, "")
+	for range 2 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if state.settingsSearching() || state.settings.locateSticky {
+		t.Fatalf("searching %v, ring kept %v after the box was emptied", state.settingsSearching(), state.settings.locateSticky)
+	}
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavRevealInAListShorterThanAnEntrySettles(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := &state.settings
+	view.navView = 20
+	view.navScroll = 5
+	if !state.revealSettingsNavEntry(0) || view.navScroll != 0 {
+		t.Fatalf("scroll %v; an entry taller than the list shows its top", view.navScroll)
+	}
+	if state.revealSettingsNavEntry(0) {
+		t.Fatal("revealing the same entry again moved the list")
+	}
+}
+
+// openSettingsNavSession opens settings in a headless window of the given
+// height, with the keyboard in the search box.
+func openSettingsNavSession(t *testing.T, height int) (*State, *headless.Session) {
+	t.Helper()
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1000, Height: height, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { view.Close() })
+	search, _ := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsSearch)
+	if err := view.Driver().Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	return state, view
+}
+
+func settingsNavTabTo(t *testing.T, view *headless.Session, id gfx.ID, modifiers gfx.Modifiers) {
+	t.Helper()
+	for range 30 {
+		if err := view.Driver().Key(gfx.KeyTab, modifiers); err != nil {
+			t.Fatal(err)
+		}
+		if view.Snapshot().Focused == id {
+			if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("Tab never reached %v (last focus %v)", id, view.Snapshot().Focused)
+}
+
+func settingsNavFocusedWhole(t *testing.T, state *State, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+	if !ok || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("focused entry is not whole in the list: ok %v, bounds %v, list %v", ok, hit.Bounds, state.settings.navRect)
+	}
+}
+
+func TestSettingsNavFocusComingBackFromAboutBringsTheEntryIntoView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 320)
+	backup, about := hitSettingsCategoryList.At(int(settingsBackup)), hitSettingsCategoryList.At(int(settingsAbout))
+	settingsNavTabTo(t, view, backup, 0)
+	settingsNavTabTo(t, view, about, 0)
+	list := state.settings.navRect
+	if err := view.Driver().Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: -2000, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if state.settings.navScroll != 0 {
+		t.Fatalf("the list did not scroll to its top: %v", state.settings.navScroll)
+	}
+	settingsNavTabTo(t, view, backup, gfx.ModifierShift)
+	settingsNavFocusedWhole(t, state, view, backup)
+}
+
+func TestSettingsNavShorterListKeepsTheFocusedEntryInView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 420)
+	backup := hitSettingsCategoryList.At(int(settingsBackup))
+	settingsNavTabTo(t, view, backup, 0)
+	settingsNavFocusedWhole(t, state, view, backup)
+	if err := view.Resize(1000, 320); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	settingsNavFocusedWhole(t, state, view, backup)
+}
+
+func TestSettingsNavShorterListKeepsAPressedEntryInView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 640)
+	backup := hitSettingsCategoryList.At(int(settingsBackup))
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, backup)
+	if !ok {
+		t.Fatal("Backup is not in view at 640")
+	}
+	if err := view.Driver().Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	// Shorter in two steps, the second leaving the list little room.
+	for _, height := range []int{420, 320} {
+		if err := view.Resize(1000, height); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if view.Snapshot().Focused != backup {
+		t.Fatalf("the press left the focus on %v", view.Snapshot().Focused)
+	}
+	settingsNavFocusedWhole(t, state, view, backup)
 }

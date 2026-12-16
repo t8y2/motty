@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,16 +12,15 @@ import (
 )
 
 func (conn *Conn) RunSudoCommand(ctx context.Context, command, password string, maxOutputBytes int) ([]byte, error) {
-	data, exceeded, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, false)
-	if exceeded {
-		return data, fmt.Errorf("%w: limit %d bytes", ErrCommandOutputTooLarge, maxOutputBytes)
+	result, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, false)
+	if result.Truncated {
+		return result.Output, fmt.Errorf("%w: limit %d bytes", ErrCommandOutputTooLarge, maxOutputBytes)
 	}
-	return data, err
+	return result.Output, err
 }
 
 func (conn *Conn) ExecSudo(ctx context.Context, command, password string, maxOutputBytes int) (ExecResult, error) {
-	data, exceeded, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, true)
-	result := ExecResult{Output: data, Truncated: exceeded}
+	result, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, true)
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.Signal() == "" {
 		result.ExitCode = exit.ExitStatus()
@@ -29,19 +29,19 @@ func (conn *Conn) ExecSudo(ctx context.Context, command, password string, maxOut
 	return result, err
 }
 
-func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, limit int, withStderr bool) ([]byte, bool, error) {
+func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, limit int, withStderr bool) (ExecResult, error) {
 	if limit <= 0 {
-		return nil, false, errors.New("sshconn: command output limit must be positive")
+		return ExecResult{}, errors.New("sshconn: command output limit must be positive")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return ExecResult{}, err
 	}
 	if conn.commandSessionsDisabled() {
-		return nil, false, ErrCommandRefused
+		return ExecResult{}, ErrCommandRefused
 	}
 	client, err := conn.SessionClient(ctx)
 	if err != nil {
-		return nil, false, err
+		return ExecResult{}, err
 	}
 	operationCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -51,13 +51,13 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	}
 	channel, err := OpenSudo(operationCtx, client, command, password)
 	if err != nil {
-		return nil, false, err
+		return ExecResult{}, err
 	}
 	defer channel.Close()
 	stop := context.AfterFunc(operationCtx, func() { _ = channel.Close() })
 	defer stop()
 	_ = channel.Stdin.Close()
-	output := commandOutput{limit: limit}
+	output := commandOutput{limit: limit, separate: withStderr}
 	stdoutDone := make(chan struct{})
 	stderrDone := make(chan struct{})
 	go func() {
@@ -66,7 +66,7 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	}()
 	go func() {
 		if withStderr {
-			_, _ = io.Copy(&output, channel.Stderr)
+			_, _ = io.Copy(commandErrorOutput{&output}, channel.Stderr)
 		} else {
 			_, _ = io.Copy(io.Discard, channel.Stderr)
 		}
@@ -75,14 +75,23 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	err = channel.Session.Wait()
 	<-stdoutDone
 	<-stderrDone
-	data, exceeded := output.result()
+	result := output.execResult()
 	if ctx.Err() != nil {
-		return nil, exceeded, ctx.Err()
+		return ExecResult{Truncated: result.Truncated}, ctx.Err()
 	}
 	if conn.ctx != nil && conn.ctx.Err() != nil {
-		return nil, exceeded, ErrCanceled
+		return ExecResult{Truncated: result.Truncated}, ErrCanceled
 	}
-	return data, exceeded, err
+	if withStderr && channel.sentPassword {
+		stdout := redactSudoEcho(result.Stdout, password)
+		stderr := redactSudoEcho(result.Stderr, password)
+		// Interleaved writes can split an echo in the combined transcript.
+		if !bytes.Equal(stdout, result.Stdout) || !bytes.Equal(stderr, result.Stderr) {
+			result.Stdout, result.Stderr = stdout, stderr
+			result.Output = bytes.Join([][]byte{stdout, stderr}, nil)
+		}
+	}
+	return result, err
 }
 
 // StreamSudoCommand runs one long-lived privileged command and calls line with

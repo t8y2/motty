@@ -96,14 +96,12 @@ func (state *State) closeAllSFTPTabs() {
 	if w == nil || w.closed {
 		return
 	}
-	w.closeConfirm = false
+	w.clearCloseConfirm()
 	state.sftpPinnedTabRevealed = false
 	state.sftpPinnedTabDismissed = true
-	w.closingTab = nil
-	w.allowClose = nil
-	w.cancelDrag()
-	w.closeHeaderMenu()
-	w.ui.menuOpen = false
+	w.fileProperties.close()
+	w.clearPendingSudoSFTP()
+	w.clearTransientUI()
 	for _, tab := range w.allTabs() {
 		w.removePaneTab(tab, false)
 	}
@@ -424,6 +422,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareConfirmations()
 	w.declarePlacesMenu()
 	w.declareSubtabOverflowPopovers()
+	w.declareSubtabContextMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)

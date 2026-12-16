@@ -155,6 +155,8 @@ var TraditionalMessages = Messages{
 		TabTitle: "檔案傳輸", EmptyTitle: "連線主機或開啟本機", EmptyDescription: "選擇已儲存的伺服器或本機目錄，開始雙欄檔案瀏覽與傳輸。", SelectHost: "選擇主機", OpenLocal: "開啟本機", LocalFiles: "本機檔案",
 		SearchHosts: "搜尋主機名稱、位址或分組", AllGroups: "全部", ConnectedGroup: "已連線", ConnectedReuse: "已連線 · 複用", NoMatchingHosts: "沒有符合的主機",
 		NewPaneTab: "新增主機或本機分頁", ClosePaneTab: "關閉分頁", PendingConnectTitle: "已記憶工作階段", PendingConnectHint: "點擊連線即可在本欄開啟此伺服器。", ConnectNow: "連線",
+		DuplicatePaneTab: "複製分頁", MovePaneTabLeft: "移至左側窗格", MovePaneTabRight: "移至右側窗格", OpenInTerminal: "在終端機中開啟", CloseBatchActiveDescriptionFmt: "關閉這 %d 個分頁會停止其中 %d 個分頁內尚未完成的傳輸、解壓縮和外部編輯同步。",
+		LockPaneTab: "鎖定分頁", UnlockPaneTab: "解鎖分頁", CloseOtherPaneTabs: "關閉其他分頁", ClosePaneTabsToRight: "關閉右側分頁", CloseLockedPaneTabTitle: "關閉已鎖定的分頁？", CloseLockedPaneTabDescriptionFmt: "「%s」已鎖定。關閉後，此分頁中的傳輸將停止，連線也會關閉。",
 		CopyToFmt: "複製到 %s", DirectAvailable: "伺服器直傳可用", RelayRoute: "記憶體中轉接力", DropTransferHint: "拖曳檔案到對側窗格或任意子分頁即可傳輸，進度統一在右上角「傳輸中心」檢視", Back: "返回",
 	},
 	FileWindow: FileWindowMessages{
@@ -1470,6 +1472,8 @@ var TraditionalMessages = Messages{
 	DashboardSudoDisable:        "停止使用 sudo 監控此主機",
 	DashboardSudoHint:           "僅為儀表盤中此主機的監控採集啟用 sudo 權限。",
 	SFTPOpen:                    "開啟",
+	SFTPExecute:                 "執行",
+	SFTPExecuteTerminalBusy:     "終端機正忙，請回到閒置的 Shell 提示符後再執行。",
 	SFTPRename:                  "重新命名",
 	SFTPMove:                    "移動到",
 	SFTPDelete:                  "刪除",
@@ -2480,6 +2484,8 @@ var traditionalTools = ToolsMessages{
 	PaddingRoomy:               "寬鬆",
 	LineHeightRow:              "終端機行高",
 	GutterRow:                  "行號欄",
+	OutputSaveTimeRow:          "儲存輸出時新增時間戳",
+	OutputSaveTimeDescription:  "僅當行號欄顯示時間時，才在儲存的每行開頭新增本機日期和時間。",
 	OutputLogTimeRow:           "輸出記錄時間戳",
 	OutputLogTimeDescription:   "開始將終端機輸出記錄到檔案時，在每行開頭新增本機日期和時間。",
 	OutputLogSeconds:           "秒",
@@ -4000,8 +4006,9 @@ var traditionalDesktop = DesktopMessages{
 	ErrNoDesktop:              "該連線沒有遠端桌面。",
 }
 var traditionalAbout = AboutMessages{
-	Title:   "關於",
-	Tagline: "SSH、SFTP、連接埠轉發、遠端桌面和 AI 助手，都在一個原生視窗裡。",
+	Title:      "關於",
+	NewVersion: "新版本",
+	Tagline:    "SSH、SFTP、連接埠轉發、遠端桌面和 AI 助手，都在一個原生視窗裡。",
 
 	InfoTitle:        "版本資訊",
 	Version:          "版本",

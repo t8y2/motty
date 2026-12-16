@@ -261,6 +261,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
@@ -358,6 +359,7 @@ var (
 	hitSFTPNewFile         = tree.ID(sftpHits, "sftp-new-file")
 	hitSFTPNewDirectory    = tree.ID(sftpHits, "sftp-new-directory")
 	hitSFTPOpenEntry       = tree.ID(sftpHits, "sftp-open-entry")
+	hitSFTPExecute         = tree.ID(sftpHits, "sftp-execute")
 	hitSFTPRename          = tree.ID(sftpHits, "sftp-rename")
 	hitSFTPMove            = tree.ID(sftpHits, "sftp-move")
 	hitSFTPDelete          = tree.ID(sftpHits, "sftp-delete")
@@ -1251,6 +1253,7 @@ type State struct {
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
 	wallClock          func() int64
+	outputSaveTime     bool
 	outputLogTimestamp outputLogTimeFormat
 	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
@@ -3033,6 +3036,9 @@ func (state *State) closeActivePaneOrTab() {
 	}
 	if state.activeSection == sectionSFTP {
 		if w := state.activeSFTPWindow(); w != nil {
+			if w.anyModalOpen() || w.subtabInlineActive() {
+				return
+			}
 			if tab := w.activeSideTab(); tab != nil {
 				if side, ok := w.sideOfTab(tab); ok {
 					w.requestClosePaneTab(side, tab.id)
@@ -3115,6 +3121,7 @@ func (state *State) reconnect(session *Session) {
 	if !session.redialable() {
 		return
 	}
+	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
 		state.reattachMux(session)
 		return
@@ -3513,6 +3520,13 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if event.Kind == gfx.PointerDown && state.tabInlineActive() && event.Target != hitTabInline {
 		if !state.commitTabInline() {
 			return gfx.EventResult{Handled: true, Focus: hitTabInline, Repaint: true}
+		}
+	}
+	if event.Kind == gfx.PointerDown && state.modal == modalNone && event.Target != hitSFTPSubtabInline {
+		if w := state.activeSFTPWindow(); w != nil && w.subtabInlineActive() && !w.anyModalOpen() {
+			if !w.commitSubtabInline() {
+				return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
+			}
 		}
 	}
 	if result := state.remoteLogResize(event); result.Handled {

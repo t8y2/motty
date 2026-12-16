@@ -5,6 +5,10 @@ package i18n
 type AboutMessages struct {
 	Title string // the settings category, and the page's title
 
+	// NewVersion tags the category in the settings list while a newer version
+	// is out and the user has not asked to skip it.
+	NewVersion string
+
 	Tagline string
 
 	// The facts of the build. BuildUnavailable stands in for the commit when

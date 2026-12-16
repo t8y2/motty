@@ -172,6 +172,7 @@ type savedState struct {
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
+	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
 	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
@@ -780,6 +781,7 @@ func (state *State) snapshot() savedState {
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
+		OutputSaveTime:             state.outputSaveTime,
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
 		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
@@ -1584,6 +1586,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
+	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
 	if state.outputLogTimestamp.layout() == "" {
 		state.outputLogTimestamp = outputLogTimeOff

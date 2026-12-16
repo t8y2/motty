@@ -602,14 +602,6 @@ func TestSettingsSearchFollowsTheChosenProvider(t *testing.T) {
 	}
 }
 
-func textsOf(canvas *gfx.Canvas) []string {
-	var texts []string
-	for _, text := range canvas.Texts() {
-		texts = append(texts, text.Value)
-	}
-	return texts
-}
-
 // restoredAssistantState is a window restored on a settings page with a saved
 // command-line provider whose data nothing has loaded yet, as at a launch.
 func restoredAssistantState(t *testing.T, category settingsCategory) *State {

@@ -165,7 +165,9 @@ Changed:
     `FileBasicInformation` sets the times.
   * The drives are announced at Client ID Confirm when no User Logged On will
     follow (an RDP 5.1 server) or the user is logged on already (the
-    handshake run again); upstream then announced an empty list.
+    handshake run again); upstream then announced an empty list. A Server
+    Announce starts the handshake over, so one run again answers once, and a
+    User Logged On before its capability response waits for it.
   * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
     displays), with the characters Windows refuses in a drive name replaced
     by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
@@ -179,6 +181,15 @@ Changed:
     (upstream sent none for a lock, an unknown request or device).
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
+  * A file that is read-only on this computer opens read-only for
+    `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
+    request that asks for no write access (upstream's `FILE_OPEN` fell back
+    for any). Its read-only attribute can be set and cleared through
+    `FileBasicInformation` (the owner's write permission); it can be deleted
+    either way, as on Unix, when its directory can be written; otherwise, or
+    when it opened read-only for another reason (a read-only file system, a
+    file in use), the delete is refused when it is asked for. Drives are announced in order
+    of device ID.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
     to exist; a missing parent directory is not created.
   * Patterns match `[` and `\` literally and understand the DOS wildcards

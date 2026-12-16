@@ -137,6 +137,9 @@ type settingsUI struct {
 	// The last wheel's motion stays in the view between frames, so the whole
 	// move keeps its curve; every programmatic move clears it.
 	pageMotion, navMotion gfx.Motion
+	// navFocusView is the list's height when the focused entry was last kept
+	// in view, so a window that got shorter under it can be told apart.
+	navFocusView float32
 	// pageShown and navShown are the offsets the last declaration laid out at:
 	// on the way to a target they are the animated values, and the search anchor
 	// is measured from the page's.
@@ -232,17 +235,21 @@ func (state *State) settingsSearching() bool {
 	raw := view.search.String()
 	query := strings.ToLower(strings.TrimSpace(raw))
 	if query == "" {
-		if view.built {
-			// The words were taken away: the choice and its preview go with
-			// them, as clearing the box does. A result opened with Enter left
-			// its timed ring, which stays.
+		// Emptying the box puts the categories back as clearing it does: the
+		// choice and its preview go with the words, and the list shows the
+		// category the results left the page on. A result opened with Enter
+		// left its timed ring, which stays.
+		was := view.built
+		view.built, view.count, view.raw = false, 0, ""
+		if was {
 			view.selected = -1
 			view.jump = ""
 			if view.locateSticky {
 				view.locate, view.locateSticky = "", false
 			}
+			view.navScroll, view.navMotion = 0, gfx.Motion{}
+			state.revealSettingsCategory()
 		}
-		view.built, view.count, view.raw = false, 0, ""
 		return false
 	}
 	shape := state.settingsIndexShape()
@@ -441,6 +448,27 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
+
+	if state.options.SetGlobalToggleShortcut != nil {
+		group(settingsShortcuts, m.ShortcutsGlobalGroup, m.ShortcutsGlobalGroup, "")
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
+	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if primaryModifier == gfx.ModifierMeta {
+		group(settingsShortcuts, m.ShortcutsDesktopGroup, m.ShortcutsDesktopGroup, "")
+		// The table under the switch shows what each key reaches the remote
+		// as; its rows are found through the switch, by these words.
+		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc,
+			"remote desktop rdp command cmd ctrl windows copy cut paste select all undo redo find save open new control 远程桌面 复制 剪切 粘贴 全选 撤销 重做 查找 保存 打开 新建 遠端桌面 複製 剪下 貼上 全選 還原 尋找 儲存 開啟 新增")
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+	}
+	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
+	for _, help := range state.completionKeys() {
+		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+	}
+
 	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
@@ -452,6 +480,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.GutterRow, "")
+	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorShapeRow, "")
@@ -604,45 +633,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 
-	group(settingsSecurity, m.AppLock.SettingsTitle, m.AppLock.SettingsTitle, "")
-	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
-	row(settingsSecurity, m.AppLock.ChangePassword, "")
-	rowSearch(settingsSecurity, m.AppLock.SystemTitle, m.AppLock.SystemDescription, "Windows Hello Touch ID fingerprint biometric 系统解锁 指纹")
-	group(settingsSecurity, m.SessionLogs.SettingsGroup, m.SessionLogs.SettingsGroup, "")
-	row(settingsSecurity, m.SessionLogs.SettingsCaptureRow, m.SessionLogs.SettingsCaptureDescription)
-	row(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.SettingsStorageDescription)
-	// The two clear buttons sit on the storage row: they are found by their
-	// words and open that row.
-	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
-	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
-	if state.secrets.vault != nil {
-		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
-	}
-
-	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
-	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
-	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
-	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
-	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
-	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
-	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, "")
-	for _, entry := range [...]struct{ label, description string }{
-		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
-		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
-		{tools.SyncScopeNotes, tools.SyncScopeNotesDescription},
-		{tools.SyncScopeSnippets, ""},
-		{tools.SyncScopeRoutes, ""},
-		{tools.SyncScopeForwards, ""},
-		{tools.SyncScopeWorkspaces, tools.SyncScopeWorkspacesDescription},
-		{tools.SyncScopeCredentials, tools.SyncScopeCredentialsDescription},
-		{tools.SyncScopeKeys, tools.SyncScopeKeysDescription},
-		{tools.SyncScopeAI, tools.SyncScopeAIDescription},
-		{tools.SyncScopeRules, tools.SyncScopeRulesDescription},
-		{tools.SyncScopeKnownHosts, tools.SyncScopeKnownHostsDescription},
-	} {
-		row(settingsBackup, entry.label, entry.description)
-	}
-
 	group(settingsAssistant, ai.AIDefaultModelGroup, ai.AIDefaultModelGroup, "")
 	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
 	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
@@ -721,24 +711,43 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// page's row, and the server's name finds it too.
 	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
 
-	if state.options.SetGlobalToggleShortcut != nil {
-		group(settingsShortcuts, m.ShortcutsGlobalGroup, m.ShortcutsGlobalGroup, "")
-		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	group(settingsSecurity, m.AppLock.SettingsTitle, m.AppLock.SettingsTitle, "")
+	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
+	row(settingsSecurity, m.AppLock.ChangePassword, "")
+	rowSearch(settingsSecurity, m.AppLock.SystemTitle, m.AppLock.SystemDescription, "Windows Hello Touch ID fingerprint biometric 系统解锁 指纹")
+	group(settingsSecurity, m.SessionLogs.SettingsGroup, m.SessionLogs.SettingsGroup, "")
+	row(settingsSecurity, m.SessionLogs.SettingsCaptureRow, m.SessionLogs.SettingsCaptureDescription)
+	row(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.SettingsStorageDescription)
+	// The two clear buttons sit on the storage row: they are found by their
+	// words and open that row.
+	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
+	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	if state.secrets.vault != nil {
+		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 	}
-	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
-	if primaryModifier == gfx.ModifierMeta {
-		group(settingsShortcuts, m.ShortcutsDesktopGroup, m.ShortcutsDesktopGroup, "")
-		// The table under the switch shows what each key reaches the remote
-		// as; its rows are found through the switch, by these words.
-		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc,
-			"remote desktop rdp command cmd ctrl windows copy cut paste select all undo redo find save open new control 远程桌面 复制 剪切 粘贴 全选 撤销 重做 查找 保存 打开 新建 遠端桌面 複製 剪下 貼上 全選 還原 尋找 儲存 開啟 新增")
-	}
-	for action := shortcutAction(1); action < shortcutActionCount; action++ {
-		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
-	}
-	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
-	for _, help := range state.completionKeys() {
-		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+
+	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
+	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
+	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
+	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
+	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, "")
+	for _, entry := range [...]struct{ label, description string }{
+		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
+		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
+		{tools.SyncScopeNotes, tools.SyncScopeNotesDescription},
+		{tools.SyncScopeSnippets, ""},
+		{tools.SyncScopeRoutes, ""},
+		{tools.SyncScopeForwards, ""},
+		{tools.SyncScopeWorkspaces, tools.SyncScopeWorkspacesDescription},
+		{tools.SyncScopeCredentials, tools.SyncScopeCredentialsDescription},
+		{tools.SyncScopeKeys, tools.SyncScopeKeysDescription},
+		{tools.SyncScopeAI, tools.SyncScopeAIDescription},
+		{tools.SyncScopeRules, tools.SyncScopeRulesDescription},
+		{tools.SyncScopeKnownHosts, tools.SyncScopeKnownHostsDescription},
+	} {
+		row(settingsBackup, entry.label, entry.description)
 	}
 
 	about := m.About

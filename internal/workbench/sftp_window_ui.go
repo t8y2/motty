@@ -153,14 +153,14 @@ func (w *sftpWindow) declareConfirmations() {
 	}
 	if w.closeConfirm {
 		dialog := ui.Dialog(ui.DialogSpec{
-			Title: m.SFTPWindow.CloseTitle, Description: w.closeDescription(), Width: 512,
+			Title: w.closeConfirmTitleText(), Description: w.closeDescription(), Width: 512,
 			Layer: dialogLayer + 1, Scope: dialogScope, CloseID: hitSFTPWindowCloseCancel,
 			InitialFocusID: hitSFTPWindowCloseCancel, NoClose: true,
 		})
 		dialog.Footer(func() {
 			w.owner.dialogActionFooter(
 				components.ButtonAction{ID: hitSFTPWindowCloseCancel, Label: m.Cancel, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSFTPWindowCloseConfirm, Label: m.SFTPWindow.CloseTransfers, Variant: components.ButtonDanger},
+				components.ButtonAction{ID: hitSFTPWindowCloseConfirm, Label: w.closeConfirmButtonText(), Variant: components.ButtonDanger},
 			)
 		})
 	}
@@ -958,6 +958,9 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				item.Disabled = tab.view.archiveBlocksAction(action, protected) || w.browse.pending != nil || tab.pendingLocal != "" || (local && tab.view.localBusy) || (!local && (!tab.connected() || tab.view.busy))
 				if action == hitSFTPEditExternal && !local {
 					item.Disabled = item.Disabled || !w.owner.externalEditReady()
+				}
+				if action == hitSFTPExecute && !local {
+					item.Disabled = item.Disabled || !w.owner.canExecuteRemoteSFTP(&tab.session, tab.view)
 				}
 				if action == hitSFTPSend || action == hitSFTPDownloadHere {
 					item.Disabled = item.Disabled || !w.canTransferFrom(w.activeSide)
