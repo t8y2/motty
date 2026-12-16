@@ -16,10 +16,10 @@ func canvasTextContains(canvas *gfx.Canvas, value string) bool {
 	return false
 }
 
-// A SPICE host reached over SSH shows the SSH login under its name, so the
-// privacy mode's user mask must cover it, as it does any other account. A
-// direct SPICE host shows only its protocol there, and keeps it visible like
-// RDP and VNC hosts that sign in to nothing.
+// A SPICE or VNC host reached over SSH shows the SSH login under its name, so
+// the privacy mode's user mask must cover it, as it does any other account. A
+// direct SPICE or VNC host shows only its protocol there, and keeps it visible
+// like RDP hosts that sign in to nothing.
 func TestHostPrivacyMasksSpiceTunnelLogin(t *testing.T) {
 	state := newTestState(t, Options{})
 	state.systemUser = "fallbackuser"
@@ -29,6 +29,7 @@ func TestHostPrivacyMasksSpiceTunnelLogin(t *testing.T) {
 	addStreamHost(state, Host{Label: "Demo RDP", Address: "198.51.100.10", User: "rdpuser", Protocol: protocolRDP})
 	addStreamHost(state, Host{Label: "Demo RDP bare", Address: "198.51.100.11", Protocol: protocolRDP})
 	addStreamHost(state, Host{Label: "Demo VNC", Address: "198.51.100.15", Port: 5900, Protocol: protocolVNC})
+	addStreamHost(state, Host{Label: "Demo VNC default login", Address: "198.51.100.16", Port: 5900, Protocol: protocolVNC, ViaSSH: true})
 	spice := state.messages.Desktop.ProtocolSPICE
 	protocols := []string{spice, state.messages.Desktop.ProtocolRDP, state.messages.Desktop.ProtocolVNC}
 	accounts := []string{"tunneluser", "fallbackuser", "rdpuser"}
