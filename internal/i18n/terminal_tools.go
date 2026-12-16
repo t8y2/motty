@@ -152,6 +152,17 @@ type ToolsMessages struct {
 	SnippetMoveDown           string
 	StatusSnippetRemovedFmt   string
 	SnippetAdd                string
+	SnippetImportMenu         string
+	SnippetExportMenu         string
+	SnippetImportPickerTitle  string
+	SnippetExportPickerTitle  string
+	SnippetImportTooLarge     string
+	SnippetImportEmpty        string
+	SnippetImportInvalid      string
+	SnippetImportAllSkipFmt   string
+	SnippetImportResultFmt    string
+	SnippetExportNothing      string
+	SnippetExportResultFmt    string
 	SnippetEdit               string
 	SnippetCopyContent        string
 	SnippetSend               string
