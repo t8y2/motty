@@ -3,12 +3,15 @@ package rdpdr
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -61,9 +64,15 @@ func (d *testDrive) do(t *testing.T, fileID, major, minor uint32, payload []byte
 // create opens path and returns the status and the file id.
 func (d *testDrive) create(t *testing.T, path string, disposition, options uint32) (uint32, uint32) {
 	t.Helper()
+	return d.createFor(t, 0x0012019F, path, disposition, options) // read and write
+}
+
+// createFor is create with the access the request asks for.
+func (d *testDrive) createFor(t *testing.T, access uint32, path string, disposition, options uint32) (uint32, uint32) {
+	t.Helper()
 	name := append(encodeUTF16LE(path), 0, 0)
 	payload := make([]byte, 32, 32+len(name))
-	binary.LittleEndian.PutUint32(payload[0:4], 0x0012019F) // read and write
+	binary.LittleEndian.PutUint32(payload[0:4], access)
 	binary.LittleEndian.PutUint32(payload[20:24], disposition)
 	binary.LittleEndian.PutUint32(payload[24:28], options)
 	binary.LittleEndian.PutUint32(payload[28:32], uint32(len(name)))
@@ -488,14 +497,20 @@ func TestNothingIsSentAfterClose(t *testing.T) {
 	}
 }
 
-// handshake runs the server's side up to Client ID Confirm, with the given
-// minor version, and returns the device count of the last list announced.
-func handshake(t *testing.T, minor uint16, loggedOnFirst bool) uint32 {
+// handshake runs the server's side of the handshake with the given minor
+// version: once, or a second time after User Logged On. It returns the device
+// count of the last list announced, and how many capability responses and
+// device lists the last handshake (and a User Logged On after it) brought.
+func handshake(t *testing.T, minor uint16, again, early bool) (devices uint32, caps, lists int) {
 	t.Helper()
 	var last []byte
 	h := NewHandler(func(pdu []byte) error {
-		if binary.LittleEndian.Uint16(pdu[2:4]) == PakIDDeviceListAnnounce {
+		switch binary.LittleEndian.Uint16(pdu[2:4]) {
+		case PakIDDeviceListAnnounce:
 			last = append([]byte(nil), pdu...)
+			lists++
+		case PakIDClientCoreCap:
+			caps++
 		}
 		return nil
 	}, slog.New(slog.DiscardHandler), "PC")
@@ -523,26 +538,82 @@ func handshake(t *testing.T, minor uint16, loggedOnFirst bool) uint32 {
 		binary.LittleEndian.PutUint16(confirm[6:8], minor)
 		h.ProcessPDU(confirm)
 	}
-	if loggedOnFirst {
+	loggedOn := header(PakIDUserLoggedOn, 4)
+	if early {
+		// Logged on already, and said again before the rerun handshake has
+		// its capabilities.
 		run()
-		h.ProcessPDU(header(PakIDUserLoggedOn, 4))
+		h.ProcessPDU(loggedOn)
+		caps, lists = 0, 0
+		announce := header(PakIDServerAnnounce, 12)
+		binary.LittleEndian.PutUint16(announce[4:6], 1)
+		binary.LittleEndian.PutUint16(announce[6:8], minor)
+		h.ProcessPDU(announce)
+		h.ProcessPDU(loggedOn)
+		if lists != 0 {
+			t.Errorf("a device list before the capability response")
+		}
+		run()
+	} else if again {
+		run()
+		h.ProcessPDU(loggedOn)
+		caps, lists = 0, 0
+		run()
+		// A server may say again that the user is logged on.
+		h.ProcessPDU(loggedOn)
+	} else {
+		run()
 	}
-	run()
 	if last == nil {
 		t.Fatal("no device list announced")
 	}
-	return binary.LittleEndian.Uint32(last[4:8])
+	return binary.LittleEndian.Uint32(last[4:8]), caps, lists
 }
 
 func TestTheDrivesAreAnnouncedWhenNoLogonWillCome(t *testing.T) {
-	if n := handshake(t, 13, false); n != 0 {
-		t.Errorf("a current server got %d devices before logon, want 0", n)
+	if n, caps, lists := handshake(t, 13, false, false); n != 0 || caps != 1 || lists != 1 {
+		t.Errorf("a current server before logon: %d devices, %d capability responses, %d lists; want 0, 1, 1", n, caps, lists)
 	}
-	if n := handshake(t, 0x0005, false); n != 1 {
-		t.Errorf("an RDP 5.1 server, which sends no User Logged On, got %d devices, want 1", n)
+	if n, caps, lists := handshake(t, 0x0005, false, false); n != 1 || caps != 1 || lists != 1 {
+		t.Errorf("an RDP 5.1 server, which sends no User Logged On: %d devices, %d capability responses, %d lists; want 1, 1, 1", n, caps, lists)
 	}
-	if n := handshake(t, 13, true); n != 1 {
-		t.Errorf("a handshake run again after logon announced %d devices, want 1", n)
+	if n, caps, lists := handshake(t, 13, true, false); n != 1 || caps != 1 || lists != 1 {
+		t.Errorf("a handshake run again after logon: %d devices, %d capability responses, %d lists; want 1, 1, 1", n, caps, lists)
+	}
+	if n, caps, lists := handshake(t, 13, false, true); n != 1 || caps != 1 || lists != 1 {
+		t.Errorf("a rerun handshake told of the logon early: %d devices, %d capability responses, %d lists; want 1, 1, 1", n, caps, lists)
+	}
+}
+
+// On a writable drive a file that is read-only here opens read-only for a
+// request that only reads it, whether the server asks to open it or to open
+// or create it; one that would write it is refused.
+func TestAReadOnlyFileOpensReadOnlyToBeRead(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Getuid() == 0 {
+		t.Skip("root opens a 0444 file read-write")
+	}
+	const readAccess = 0x00120089 // FILE_GENERIC_READ
+	root := t.TempDir()
+	file := filepath.Join(root, "ro.txt")
+	os.WriteFile(file, []byte("read me"), 0o444)
+	d := newTestDrive(t, root, false)
+	for _, disposition := range []uint32{FileOpen, FileOpenIf} {
+		status, id := d.createFor(t, readAccess, "\\ro.txt", disposition, 0)
+		if status != StatusSuccess {
+			t.Errorf("disposition %d: 0x%08X, want success", disposition, status)
+			continue
+		}
+		if status, data := d.read(t, id, 10, 0); status != StatusSuccess || string(data) != "read me" {
+			t.Errorf("disposition %d: read 0x%08X %q", disposition, status, data)
+		}
+		d.close(t, id)
+
+		if status, _ := d.createFor(t, 0x0012019F, "\\ro.txt", disposition, 0); status != StatusAccessDenied {
+			t.Errorf("disposition %d: opening it to write: 0x%08X, want STATUS_ACCESS_DENIED", disposition, status)
+		}
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the read-only file is gone: %v", err)
 	}
 }
 
@@ -584,5 +655,137 @@ func TestAHandleWithoutItsFileStillDeletes(t *testing.T) {
 	d.close(t, id)
 	if _, err := os.Stat(filepath.Join(root, "f")); !os.IsNotExist(err) {
 		t.Errorf("the file is still there: %v", err)
+	}
+}
+
+// The drives are announced in order of device ID, not of map iteration.
+func TestDrivesAreAnnouncedInOrderOfID(t *testing.T) {
+	var list []byte
+	h := NewHandler(func(pdu []byte) error {
+		if binary.LittleEndian.Uint16(pdu[2:4]) == PakIDDeviceListAnnounce {
+			list = append([]byte(nil), pdu...)
+		}
+		return nil
+	}, slog.New(slog.DiscardHandler), "PC")
+	defer h.Close()
+	for _, id := range []uint32{3, 1, 4, 2} {
+		h.AddDrive(id, fmt.Sprintf("d%d", id), t.TempDir(), false)
+	}
+	h.sendDeviceListFiltered(true)
+	off := 8
+	for want := uint32(1); want <= 4; want++ {
+		if got := binary.LittleEndian.Uint32(list[off+4 : off+8]); got != want {
+			t.Fatalf("device %d announced where %d belongs", got, want)
+		}
+		off += 20 + int(binary.LittleEndian.Uint32(list[off+16:off+20]))
+	}
+}
+
+// Explorer clears the read-only attribute of a file before it deletes it;
+// rm through xrdp does not, and deletes it anyway, as on Unix.
+func TestAReadOnlyFileCanBeDeleted(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "ro.txt")
+	os.WriteFile(file, []byte("x"), 0o444)
+	d := newTestDrive(t, root, false)
+	_, id := d.createFor(t, 0x00120089|0x00000100, "\\ro.txt", FileOpen, 0) // read, write attributes
+	basic := make([]byte, 36)
+	binary.LittleEndian.PutUint32(basic[32:36], FileAttrNormal)
+	if status := d.setInfo(t, id, FileBasicInformation, basic); status != StatusSuccess {
+		t.Fatalf("clearing read-only: 0x%08X", status)
+	}
+	if status := d.setInfo(t, id, FileDispositionInformation, []byte{1}); status != StatusSuccess {
+		t.Fatalf("marking it for deletion after: 0x%08X", status)
+	}
+	d.close(t, id)
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the file is still there: %v", err)
+	}
+
+	os.WriteFile(file, []byte("x"), 0o644)
+	_, id = d.create(t, "\\ro.txt", FileOpen, 0)
+	binary.LittleEndian.PutUint32(basic[32:36], FileAttrReadOnly)
+	if status := d.setInfo(t, id, FileBasicInformation, basic); status != StatusSuccess {
+		t.Fatalf("setting read-only: 0x%08X", status)
+	}
+	d.close(t, id)
+	if fi, _ := os.Stat(file); fi == nil || fi.Mode().Perm()&0222 != 0 {
+		t.Errorf("after setting read-only the mode is %v", fi.Mode())
+	}
+
+	os.WriteFile(file, []byte("x"), 0o444)
+	if status, id := d.createFor(t, 0x00010080, "\\ro.txt", FileOpen, FileDeleteOnClose); status != StatusSuccess {
+		t.Errorf("opening a read-only file to delete it: 0x%08X", status)
+	} else {
+		d.close(t, id)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the read-only file deleted on close is still there: %v", err)
+	}
+}
+
+// A file that opened read-only because its file system is read-only (or it
+// is in use elsewhere) cannot be deleted, so the delete is refused when it is
+// asked for rather than failing unseen at close.
+func TestAFileOnAReadOnlyFileSystemIsNotMarkedForDeletion(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "f"), []byte("x"), 0o644)
+	d := newTestDrive(t, root, false)
+	_, id := d.create(t, "\\f", FileOpen, 0)
+	d.dev.files[id].rwErr = &fs.PathError{Op: "open", Path: "f", Err: syscall.EROFS}
+	if status := d.setInfo(t, id, FileDispositionInformation, []byte{1}); status != StatusAccessDenied {
+		t.Errorf("marking it for deletion: 0x%08X, want STATUS_ACCESS_DENIED", status)
+	}
+	if !d.dev.deletable("f", nil) || !d.dev.deletable("f", fs.ErrPermission) || d.dev.deletable("f", syscall.EROFS) {
+		t.Error("deletable: only a refused permission (or none) leaves the directory to decide")
+	}
+}
+
+// A read-only file in a directory that cannot be written cannot be deleted;
+// the delete is refused when it is asked for, not lost at close.
+func TestAReadOnlyFileInAReadOnlyDirectoryIsNotDeleted(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs Unix permissions that apply to this user")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	os.Mkdir(dir, 0o755)
+	file := filepath.Join(dir, "ro.txt")
+	os.WriteFile(file, []byte("x"), 0o444)
+	os.Chmod(dir, 0o555)
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	d := newTestDrive(t, root, false)
+	if status, _ := d.createFor(t, 0x00010080, "\\dir\\ro.txt", FileOpen, FileDeleteOnClose); status == StatusSuccess {
+		t.Error("opening it to delete it on close succeeded")
+	}
+	_, id := d.createFor(t, 0x00120089, "\\dir\\ro.txt", FileOpen, 0)
+	if status := d.setInfo(t, id, FileDispositionInformation, []byte{1}); status == StatusSuccess {
+		t.Error("marking it for deletion succeeded")
+	}
+	d.close(t, id)
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file is gone: %v", err)
+	}
+}
+
+// A file made read-only while it is open still reads after a rename.
+func TestAFileMadeReadOnlyKeepsWorkingAfterARename(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Getuid() == 0 {
+		t.Skip("root opens a 0444 file read-write")
+	}
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "tmp"), []byte("data"), 0o644)
+	d := newTestDrive(t, root, false)
+	_, id := d.create(t, "\\tmp", FileOpen, 0)
+	basic := make([]byte, 36)
+	binary.LittleEndian.PutUint32(basic[32:36], FileAttrReadOnly)
+	if status := d.setInfo(t, id, FileBasicInformation, basic); status != StatusSuccess {
+		t.Fatalf("setting read-only: 0x%08X", status)
+	}
+	if status := d.setInfo(t, id, FileRenameInformation, renameBuffer("\\final", false)); status != StatusSuccess {
+		t.Fatalf("rename: 0x%08X", status)
+	}
+	if status, data := d.read(t, id, 10, 0); status != StatusSuccess || string(data) != "data" {
+		t.Errorf("reading after the rename: 0x%08X %q", status, data)
 	}
 }

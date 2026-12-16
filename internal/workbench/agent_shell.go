@@ -1,0 +1,105 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+
+	"golang.org/x/crypto/ssh"
+	"motty/internal/ai/gate"
+	"motty/internal/ai/tools"
+	"motty/internal/sshconn"
+)
+
+func (b *agentBackend) ShellOpen(ctx context.Context, session string) (gate.JobStatus, error) {
+	if !b.options.AllowShell || !b.currentAccess().writes() {
+		return gate.JobStatus{}, errAgentNotOffered
+	}
+	return b.startJob(ctx, tools.TerminalStartArgs{Session: session}, true)
+}
+
+func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) error {
+	if !b.options.AllowShell || !b.currentAccess().writes() {
+		return errAgentNotOffered
+	}
+	job, err := b.job(gate.OutputOwner(ctx), id)
+	if err != nil {
+		return err
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	select {
+	case <-job.done:
+		return gate.ErrNoJob
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	if job.shell == nil || job.state != gate.JobRunning || !b.currentAccess().writes() || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+		return gate.ErrNoJob
+	}
+	if !job.shell.Write(input) {
+		return errors.New("shell closed or its input queue is full")
+	}
+	return nil
+}
+
+func (j *agentJob) openShell(request, lifetime context.Context) error {
+	open, cancel := context.WithTimeout(request, agentDialLimit)
+	defer cancel()
+	stop := context.AfterFunc(lifetime, cancel)
+	defer stop()
+	wake := make(chan struct{}, 1)
+	shell, err := j.connect.OpenShellContext(open, sshconn.ShellConfig{
+		Cols: 120, Rows: 32, Erase: j.entry.host.Backspace.byte(),
+		Notify: func() {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := open.Err(); err != nil {
+		shell.Close()
+		return err
+	}
+	j.mu.Lock()
+	j.shell = shell
+	j.mu.Unlock()
+	go j.readShell(lifetime, shell, wake)
+	return nil
+}
+
+func (j *agentJob) readShell(ctx context.Context, shell *sshconn.Shell, wake <-chan struct{}) {
+	defer j.backend.jobGroup.Done()
+	defer j.cancel()
+	defer j.entry.release()
+	defer shell.Close()
+	var buf []byte
+	for {
+		select {
+		case <-ctx.Done():
+			j.finish(sshconn.ErrCanceled, -1)
+			return
+		case <-wake:
+		case <-shell.Done():
+		}
+		buf = shell.Drain(buf[:0])
+		jobOutput{j}.Write(buf)
+		select {
+		case <-shell.Done():
+			jobOutput{j}.Write(shell.Drain(buf[:0]))
+			err := shell.Err()
+			code := 0
+			var exit *ssh.ExitError
+			if errors.As(err, &exit) && exit.Signal() == "" {
+				err, code = nil, exit.ExitStatus()
+			}
+			j.finish(err, code)
+			return
+		default:
+		}
+	}
+}

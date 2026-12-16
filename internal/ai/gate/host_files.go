@@ -92,6 +92,10 @@ type CommandResult struct {
 	Output     string `json:"-"`
 }
 
+type SudoCommands interface {
+	ExecSudoCommand(context.Context, tools.HostExecArgs) (CommandResult, error)
+}
+
 type HostCommands interface {
 	ExecCommand(context.Context, tools.HostExecArgs) (CommandResult, error)
 }
@@ -144,10 +148,18 @@ func (g Gate) runHostTool(ctx context.Context, name string, raw []byte) (Result,
 		}
 		return structured(result, ""), true
 	}
-	if name == tools.NameTerminalExec {
+	if name == tools.NameTerminalExec || name == tools.NameTerminalSudoExec {
 		backend, ok := g.Backend.(HostCommands)
 		if !ok {
 			return Result{}, false
+		}
+		execute := backend.ExecCommand
+		if name == tools.NameTerminalSudoExec {
+			sudo, ok := g.Backend.(SudoCommands)
+			if !ok || g.Mode != ModeAllowAll || g.Target != nil {
+				return Result{Text: "sudo requires full access on an enabled stdio server", IsError: true, Denied: true}, true
+			}
+			execute = sudo.ExecSudoCommand
 		}
 		args, err := tools.DecodeHostExec(raw)
 		if err != nil {
@@ -163,7 +175,7 @@ func (g Gate) runHostTool(ctx context.Context, name string, raw []byte) (Result,
 		if denied := g.ask(ctx, name, tools.Exec, args.Session, summary, risk.Classify(summary)); denied != nil {
 			return *denied, true
 		}
-		result, runErr := backend.ExecCommand(ctx, args)
+		result, runErr := execute(ctx, args)
 		exitCode := 0
 		if result.ExitCode != nil {
 			exitCode = *result.ExitCode

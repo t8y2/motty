@@ -17,7 +17,12 @@ import (
 // to a file the user chooses.
 func (state *State) saveTerminalOutput(session *Session) {
 	m := state.messages.Tools
-	data := session.term.screen.AppendRetainedText(nil)
+	var data []byte
+	if state.outputSaveTime && state.terminalGutter.times() {
+		data = session.term.screen.AppendRetainedTextWithTimestamps(nil)
+	} else {
+		data = session.term.screen.AppendRetainedText(nil)
+	}
 	if len(data) == 0 {
 		state.showActionInfo(m.OutputSaveTitle, m.OutputEmpty)
 		return

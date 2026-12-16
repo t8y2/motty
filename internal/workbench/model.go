@@ -449,6 +449,10 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// pendingExecute holds a one-shot SFTP Execute command queued for a newly
+	// opened terminal session. It runs once on the first idle prompt and is
+	// cleared immediately so reconnects never replay it.
+	pendingExecute pendingSFTPExecute
 	// containerSudo starts containerCommand under sudo, with containerSudoPassword
 	// as the answer, when the tools' sudo switch authorized it. Both last only
 	// until the shell starts.

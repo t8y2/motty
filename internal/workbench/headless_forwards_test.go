@@ -158,12 +158,12 @@ func TestHeadlessCatalogOffersForwardsOnlyWithFullAccess(t *testing.T) {
 		return false
 	}
 	for _, mode := range []gate.Mode{gate.ModeObserve, gate.ModeAsk} {
-		specs := (&agentAccess{mode: mode}).tools()
+		specs := tools.Headless((&agentAccess{mode: mode}).offers(AgentOptions{}))
 		if has(specs, tools.NameForwardList) || has(specs, tools.NameForwardUpdate) || has(specs, tools.NameForwardCreate) || has(specs, tools.NameForwardRemove) {
 			t.Fatalf("mode %v offered port forward tools", mode)
 		}
 	}
-	full := (&agentAccess{mode: gate.ModeAllowAll}).tools()
+	full := tools.Headless((&agentAccess{mode: gate.ModeAllowAll}).offers(AgentOptions{}))
 	for _, name := range []string{tools.NameForwardList, tools.NameForwardUpdate, tools.NameForwardCreate, tools.NameForwardRemove} {
 		if !has(full, name) {
 			t.Fatalf("full access did not offer %s", name)

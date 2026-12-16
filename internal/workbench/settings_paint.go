@@ -78,9 +78,10 @@ type settingsControl struct {
 type settingsControlArea uint8
 
 const (
-	areaPage   settingsControlArea = iota // the scrolling column of groups
-	areaNav                               // the category column and the search results
-	areaHeader                            // the fixed title row
+	areaPage    settingsControlArea = iota // the scrolling column of groups
+	areaNav                                // the category column and the search results
+	areaHeader                             // the fixed title row
+	areaNavFoot                            // About, fixed under the category list
 )
 
 // settingsPage declares the settings page. The sections call group and the row
@@ -120,6 +121,8 @@ type settingsPage struct {
 	// title row above the scroll.
 	area               settingsControlArea
 	navArea, headerRow ui.Box
+	// navFoot is the fixed foot of the category column, which holds About.
+	navFoot ui.Box
 }
 
 // The room above the page's title and below its last group. The title row
@@ -260,6 +263,7 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	}
 	view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
 	view.navRect = page.navList.Rect()
+	state.followSettingsNavFocus(canvas)
 	// The layout clamps an area to its content. That correction belongs to the
 	// target, not to the animated value the paint laid out: writing the shaken
 	// value back would stop the motion part way. A clamp the user did not ask
@@ -446,7 +450,7 @@ func (state *State) paintSettingsControls(canvas *gfx.Canvas) {
 			if open {
 				canvas.Unclip()
 			}
-			if control.area == areaHeader {
+			if control.area == areaHeader || control.area == areaNavFoot {
 				canvas.Clip(page.areaRect(control.area))
 			} else {
 				// A scroll's clip: a control scrolled out of view stays a stop of
@@ -485,6 +489,8 @@ func (page *settingsPage) areaRect(area settingsControlArea) gfx.Rect {
 		return page.navList.Rect()
 	case areaHeader:
 		return page.headerRow.Rect()
+	case areaNavFoot:
+		return page.navFoot.Rect()
 	}
 	return page.scroll.Rect()
 }
@@ -859,6 +865,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		state.paintContainerShellSetting(page)
 	})
 	page.group(messages.SettingsSecOutputLog, func() {
+		page.toggleRow(messages.Tools.OutputSaveTimeRow, messages.Tools.OutputSaveTimeDescription, state.outputSaveTime, hitSettingsOutputSaveTime)
 		settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
 			func() { state.save() }, nil)
 	})

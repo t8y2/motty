@@ -1370,6 +1370,7 @@ func (state *State) Wake() {
 		state.advanceInjection(session, findNow)
 		state.advancePasteQueue(session, findNow)
 		state.runLoginCommand(session)
+		state.runPendingSFTPExecute(session)
 		state.runIdleKeepAlive(session, findNow)
 		// A session-local charset notice or auto-sized line-number gutter can
 		// change the available character grid. Resize after parsing output,

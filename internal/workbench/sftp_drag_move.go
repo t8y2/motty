@@ -430,7 +430,7 @@ func (state *State) focusTerminalAfterPathDrop(session *Session) {
 	if session == nil || session.term == nil {
 		return
 	}
-	if state.activeSessionID != session.ID {
+	if state.activeSessionID != session.ID || state.activeSection != sectionTerminal {
 		state.ActivatePane(session.ID)
 	}
 	session.term.pageIdentity(session.ID)

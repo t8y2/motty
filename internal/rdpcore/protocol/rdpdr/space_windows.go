@@ -24,3 +24,6 @@ func diskSpace(dir string) (total, free uint64, ok bool) {
 	}
 	return size, available, true
 }
+
+// canUnlink is left to the delete itself on Windows. Motty.
+func canUnlink(string, string) bool { return true }

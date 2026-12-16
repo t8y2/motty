@@ -155,6 +155,8 @@ var ChineseMessages = Messages{
 		TabTitle: "文件传输", EmptyTitle: "连接主机或打开本机", EmptyDescription: "选择已保存的服务器或本机目录，开始双栏文件浏览与传输。", SelectHost: "选择主机", OpenLocal: "打开本机", LocalFiles: "本机文件",
 		SearchHosts: "搜索主机名称、地址或分组", AllGroups: "全部", ConnectedGroup: "已连接", ConnectedReuse: "已连接 · 复用", NoMatchingHosts: "没有匹配的主机",
 		NewPaneTab: "新增主机或本机页签", ClosePaneTab: "关闭页签", PendingConnectTitle: "已记忆会话", PendingConnectHint: "点击连接即可在本栏打开该服务器。", ConnectNow: "连接",
+		DuplicatePaneTab: "复制页签", MovePaneTabLeft: "移到左侧窗格", MovePaneTabRight: "移到右侧窗格", OpenInTerminal: "在终端中打开", CloseBatchActiveDescriptionFmt: "关闭这 %d 个页签会停止其中 %d 个页签内尚未完成的传输、解压和外部编辑同步。",
+		LockPaneTab: "锁定页签", UnlockPaneTab: "解锁页签", CloseOtherPaneTabs: "关闭其他页签", ClosePaneTabsToRight: "关闭右侧页签", CloseLockedPaneTabTitle: "关闭已锁定的页签？", CloseLockedPaneTabDescriptionFmt: "「%s」已锁定。关闭后，此页签中的传输将停止，连接也会关闭。",
 		CopyToFmt: "复制到 %s", DirectAvailable: "服务器直传可用", RelayRoute: "内存中转接力", DropTransferHint: "拖放文件到对侧窗格或任意子页签即可传输，进度统一在右上角「传输中心」查看", Back: "返回",
 	},
 	FileWindow: FileWindowMessages{
@@ -1501,6 +1503,8 @@ var ChineseMessages = Messages{
 	DashboardSudoDisable:        "停止使用 sudo 监控此主机",
 	DashboardSudoHint:           "仅为仪表盘中此主机的监控采集启用 sudo 权限。",
 	SFTPOpen:                    "打开",
+	SFTPExecute:                 "执行",
+	SFTPExecuteTerminalBusy:     "终端正忙，请回到空闲的 Shell 提示符后再执行。",
 	SFTPRename:                  "重命名",
 	SFTPMove:                    "移动到",
 	SFTPDelete:                  "删除",
@@ -2511,6 +2515,8 @@ var chineseTools = ToolsMessages{
 	PaddingRoomy:               "宽松",
 	LineHeightRow:              "终端行高",
 	GutterRow:                  "行号栏",
+	OutputSaveTimeRow:          "保存输出时添加时间戳",
+	OutputSaveTimeDescription:  "仅当行号栏显示时间时，才在保存的每行开头添加本地日期和时间。",
 	OutputLogTimeRow:           "输出日志时间戳",
 	OutputLogTimeDescription:   "开始将终端输出记录到文件时，在每行开头添加本地日期和时间。",
 	OutputLogSeconds:           "秒",
@@ -4031,8 +4037,9 @@ var chineseDesktop = DesktopMessages{
 	ErrNoDesktop:              "该连接没有远程桌面。",
 }
 var chineseAbout = AboutMessages{
-	Title:   "关于",
-	Tagline: "SSH、SFTP、端口转发、远程桌面和 AI 助手，都在一个原生窗口里。",
+	Title:      "关于",
+	NewVersion: "新版本",
+	Tagline:    "SSH、SFTP、端口转发、远程桌面和 AI 助手，都在一个原生窗口里。",
 
 	InfoTitle:        "版本信息",
 	Version:          "版本",
