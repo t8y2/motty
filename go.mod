@@ -5,6 +5,7 @@ go 1.26.11
 require (
 	aead.dev/minisign v0.3.0
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/andybalholm/brotli v1.0.6
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
 	github.com/hajimehoshi/go-mp3 v0.3.4
@@ -24,7 +25,6 @@ require (
 
 require (
 	filippo.io/mldsa v1.0.0 // indirect
-	github.com/andybalholm/brotli v1.0.6 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.1 // indirect

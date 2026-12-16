@@ -7,6 +7,7 @@ GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o build/web/motty-full.wasm ./cmd
 # The module is tens of megabytes; the relay serves this copy to browsers that
 # accept gzip.
 gzip -9 -k -f build/web/motty-full.wasm
+go run ./tools/brotliwasm build/web/motty-full.wasm
 rm -f build/web/wasm_exec.js
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" build/web/wasm_exec.js
 cp web/full.html build/web/full.html

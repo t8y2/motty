@@ -478,9 +478,9 @@ func staticHandler(root string) http.HandlerFunc {
 	}
 }
 
-// serveWasm writes the module, choosing the gzip copy when both the client and
-// the build offer it. The ETag names the file actually sent, so a client that
-// switches encodings does not reuse the other copy.
+// serveWasm writes the module, choosing the Brotli or gzip copy when both the
+// client and the build offer it. The ETag names the file actually sent, so a
+// client that switches encodings does not reuse the other copy.
 func serveWasm(w http.ResponseWriter, r *http.Request, root string) {
 	relative := strings.TrimPrefix(r.URL.Path, "/")
 	if relative == "" || strings.Contains(relative, "..") {
@@ -489,7 +489,11 @@ func serveWasm(w http.ResponseWriter, r *http.Request, root string) {
 	}
 	plain := filepath.Join(root, filepath.FromSlash(relative))
 	chosen, encoding := plain, ""
-	if acceptsGzip(r) {
+	if acceptsEncoding(r, "br") {
+		if _, err := os.Stat(plain + ".br"); err == nil {
+			chosen, encoding = plain+".br", "br"
+		}
+	} else if acceptsEncoding(r, "gzip") {
 		if _, err := os.Stat(plain + ".gz"); err == nil {
 			chosen, encoding = plain+".gz", "gzip"
 		}
@@ -515,11 +519,18 @@ func serveWasm(w http.ResponseWriter, r *http.Request, root string) {
 	http.ServeContent(w, r, "motty-full.wasm", info.ModTime(), file)
 }
 
-func acceptsGzip(r *http.Request) bool {
+func acceptsEncoding(r *http.Request, name string) bool {
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		if strings.TrimSpace(strings.SplitN(part, ";", 2)[0]) == "gzip" {
-			return true
+		fields := strings.Split(part, ";")
+		if strings.TrimSpace(fields[0]) != name {
+			continue
 		}
+		for _, field := range fields[1:] {
+			if strings.TrimSpace(field) == "q=0" || strings.TrimSpace(field) == "q=0.0" {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
