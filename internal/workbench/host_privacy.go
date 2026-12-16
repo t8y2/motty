@@ -216,7 +216,9 @@ func (state *State) hostPrivacySubtitleIsUser(host Host) bool {
 	case protocolVNC, protocolRDP, protocolWSL:
 		return host.User != ""
 	case protocolSPICE:
-		return false
+		// A direct SPICE host's subtitle is its protocol; over SSH it is the
+		// SSH login (hostSubtitle).
+		return host.ViaSSH
 	default:
 		return true
 	}
