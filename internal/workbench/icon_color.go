@@ -148,7 +148,12 @@ func (color iconColor) recolor(pixels []byte, bgra bool) {
 }
 
 // WindowIcon is the chosen artwork for a new or running window.
-func (state *State) WindowIcon() app.WindowIcon { return state.iconColor.artwork().window }
+func (state *State) WindowIcon() app.WindowIcon {
+	if state == nil {
+		return AppIcon()
+	}
+	return state.iconColor.artwork().window
+}
 
 func (state *State) setIconColor(color iconColor) bool {
 	color = color.normalized()

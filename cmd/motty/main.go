@@ -544,9 +544,9 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
-	openContentWindow := application.OpenContentWindow
+	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
 	if hotkeys != nil {
-		openContentWindow = hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool {
+		openContentWindow = hotkeys.WrapOpenContentWindow(openContentWindow, func() bool {
 			return state != nil && state.ProfileLocked()
 		})
 	}
@@ -795,6 +795,28 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		invalidator.Invalidate()
 	}
 	return err
+}
+
+// wrapContentWindowIcon gives standalone content windows the same desktop
+// identity and Windows icon resource as the main workbench window so taskbar
+// buttons follow the configured logo color.
+func wrapContentWindowIcon(
+	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
+	windowClass func() string,
+	resolveIcon func(app.WindowIcon) app.WindowIcon,
+) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+	if open == nil {
+		return nil
+	}
+	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
+		if config.Class == "" && windowClass != nil {
+			config.Class = windowClass()
+		}
+		if config.Icon.Size > 0 && len(config.Icon.RGBA) > 0 && resolveIcon != nil {
+			config.Icon = resolveIcon(config.Icon)
+		}
+		return open(config, canvas)
+	}
 }
 
 // updater replaces the program with a newer release, or is nil when there is
