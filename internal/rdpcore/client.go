@@ -38,6 +38,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,7 @@ import (
 	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/pdu"
 	"motty/internal/rdpcore/protocol/pointer"
+	"motty/internal/rdpcore/protocol/rdpdr"
 	"motty/internal/rdpcore/protocol/rdpsnd"
 	"motty/internal/rdpcore/protocol/rdstls"
 	"motty/internal/rdpcore/protocol/rle"
@@ -212,6 +214,7 @@ type Client struct {
 	// AUDIO_PLAYBACK_DVC dynamic channel carry the same PDUs; Windows 11 uses
 	// the dynamic one.
 	soundHandler *rdpsnd.Handler
+	rdpdrHandler *rdpdr.Handler // nil unless drives are shared
 	soundDVC     *dvc.DynChannel
 
 	// Audio input (MS-RDPEAI) over the AUDIO_INPUT dynamic virtual channel.
@@ -1266,7 +1269,7 @@ func (c *Client) mcsConnect() error {
 	if c.opts.Clipboard {
 		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
 	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	if c.opts.Sound != nil || c.opts.AudioInput != nil || len(c.opts.Drives) > 0 {
 		// Windows creates the session's audio endpoints through the device
 		// redirection subsystem, and it sends no sound or audio input formats
 		// unless the rdpdr channel exists. No device is announced and the
@@ -1516,9 +1519,27 @@ func (c *Client) mcsConnect() error {
 		})
 	}
 
-	// The rdpdr channel is present for the audio endpoints, not for device
-	// redirection: its PDUs are read and ignored.
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	// Without shared drives the rdpdr channel is present for the audio
+	// endpoints only, and its PDUs are read and ignored. With drives it
+	// carries the device redirection handshake and the drives' I/O.
+	if len(c.opts.Drives) > 0 {
+		computerName, _ := os.Hostname()
+		if computerName == "" {
+			computerName = "motty"
+		}
+		rdpdrLog := c.log.With("component", "RDPDR")
+		c.rdpdrHandler = rdpdr.NewHandler(func(data []byte) error {
+			return c.sendChannelData("rdpdr", data)
+		}, rdpdrLog, computerName)
+		for i, d := range c.opts.Drives {
+			c.rdpdrHandler.AddDrive(uint32(i+1), d.Name, d.LocalPath, d.ReadOnly)
+		}
+		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
+			if c.rdpdrHandler != nil {
+				c.rdpdrHandler.ProcessPDU(data)
+			}
+		})
+	} else if c.opts.Sound != nil || c.opts.AudioInput != nil {
 		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
 			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
 		})
@@ -2991,6 +3012,10 @@ func (c *Client) resetForReconnect() {
 		c.soundHandler.Close()
 	}
 	c.soundHandler = nil
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
+	}
+	c.rdpdrHandler = nil
 	if h := c.audinHandler.Swap(nil); h != nil {
 		h.Close()
 	}
@@ -6551,6 +6576,9 @@ func (c *Client) releaseConnection() {
 	}
 	if c.soundHandler != nil {
 		c.soundHandler.Close()
+	}
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
 	}
 	if h := c.audinHandler.Load(); h != nil {
 		h.Close()

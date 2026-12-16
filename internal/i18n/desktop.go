@@ -35,6 +35,8 @@ type DesktopMessages struct {
 	RemoteAudio               string
 	Microphone                string
 	AllMonitors               string
+	SharedFolder              string
+	SharedFolderPlaceholder   string
 	StandardSecurity          string
 	StandardSecurityNote      string
 	StandardFallback          string

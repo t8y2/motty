@@ -786,6 +786,9 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
+		state.chooseSharedFolder()
+		return true
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
@@ -1156,6 +1159,7 @@ const (
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
 	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help ui.Box
+	sharedBrowse                                                            ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
@@ -1327,7 +1331,8 @@ const spiceRowsHeight = vncRowsHeight + (12 + 20)
 // NTLM tokens and Standard RDP Security.
 const rdpSwitchCount = 10
 
-const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
+// rdpRowsHeight is the RDP switches plus the shared folder row.
+const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20) + sharedFolderRowHeight
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
@@ -1362,6 +1367,9 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogStandardSecurityHelp, m.StandardSecurityNote, b.standardSecurityHelp.Rect())
+		if b.sharedBrowse.Valid() {
+			state.rememberHostControl(hitSharedFolderBrowse, b.sharedBrowse.Rect())
+		}
 	}
 }
 
@@ -1395,6 +1403,7 @@ func (state *State) declareHostVNCRows() {
 			_, b.h264Help = state.declareDialogCheckHelp(hitDialogH264, m.H264, !editor.noH264, 12, 0)
 			state.declareDialogCheck(hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
 			state.declareDialogCheck(hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
+			state.declareSharedFolderRow()
 			_, b.tlsOnlyHelp = state.declareDialogCheckHelp(hitDialogTLSOnly, m.TLSOnly, editor.tlsOnly, 12, 0)
 			_, b.rawNTLMHelp = state.declareDialogCheckHelp(hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)

@@ -147,6 +147,10 @@ type Options struct {
 	// recording stops or the connection ends. Nil asks the server for no
 	// microphone redirection.
 	AudioInput func(sampleRate uint32, channels uint16, framesPerPacket uint32) (io.ReadCloser, error)
+	// Drives shares local directories with the server as network drives over
+	// the "rdpdr" static channel (MS-RDPEFS). Motty: restored from upstream
+	// with the drive device only.
+	Drives []DriveRedirect
 
 	// Session
 	ConsoleSession bool // Connect to the console (admin) session
@@ -245,4 +249,11 @@ func (o *Options) Validate() error {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	return nil
+}
+
+// DriveRedirect configures a local directory to be shared as a network drive.
+type DriveRedirect struct {
+	Name      string // Drive name visible to the server (truncated to 8 chars)
+	LocalPath string // Local directory path to share
+	ReadOnly  bool   // If true, the server cannot modify files
 }

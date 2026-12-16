@@ -318,7 +318,8 @@ commit `bfc357b`, licence kept): the library hard-codes `net.DialTimeout` (no SS
 tunnel or proxy) and `InsecureSkipVerify: true` with no hook to see the certificate
 (no pinning), starts 14 logon attempts for one wrong password (account lockout), and
 carries 20,000 lines for audio input, drive, printer, camera and USB redirection
-that Motty does not expose; the audio output channel was reimplemented
+that Motty does not expose (drive redirection was later restored, see Shared
+folder); the audio output channel was reimplemented
 (`internal/rdpcore/protocol/rdpsnd`). 37,000 lines remain in the tree (24,000 of code, the rest tests). It is
 a fork that does not track upstream; `NOTICE.md` lists every change. The cost of
 the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB). H.264
@@ -688,9 +689,22 @@ streams combined after decoding, which the platform decoders do not do, so its
 capability flag is not advertised and a server that sends it anyway paints
 nothing rather than a broken picture.
 
+### Shared folder
+
+An RDP host's **Local folder shared as a drive** names a directory on this
+computer; the remote system sees it as a drive, named after the directory, for
+as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
+`internal/rdpcore/protocol/rdpdr`). The server reads and writes it with the
+local user's rights, confined to the directory by an `os.Root`: a path or a
+symbolic link leading out of it is refused, absolute links included. Empty
+shares nothing, and a host that shares nothing keeps the channel as before
+(joined only for the audio endpoints, its PDUs ignored). A directory name that
+is not plain ASCII is shown as `motty`, since the protocol carries ASCII names
+only. Tested against xrdp, whose `~/thinclient_drives` shows the drive.
+
 ### Limits
 
-Drive, printer, smartcard and USB redirection,
+Printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,

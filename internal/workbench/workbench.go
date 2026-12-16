@@ -1975,6 +1975,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 				return &state.editor.remoteStart
 			}
 		}
+		if hit == hitDialogSharedFolder && state.editor.protocol == protocolRDP {
+			return &state.editor.sharedFolder
+		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
