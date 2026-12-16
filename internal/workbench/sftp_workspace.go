@@ -596,10 +596,7 @@ func (state *State) openPinnedSFTPTabInMain() {
 	if !state.sftpManagersAvailable() {
 		return
 	}
-	if !state.sftpPinnedTab {
-		state.sftpPinnedTabRevealed = true
-		state.chrome.geometry.valid = false
-	}
+	state.revealPinnedSFTPTab()
 	w := state.ensureSFTPWorkspaceInitialized()
 	changed := state.activeSection != sectionSFTP
 	state.clearBroadcast()

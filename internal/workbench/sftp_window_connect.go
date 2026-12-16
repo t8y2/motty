@@ -13,10 +13,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
 		return
 	}
-	if !state.sftpPinnedTab {
-		state.sftpPinnedTabRevealed = true
-		state.chrome.geometry.valid = false
-	}
+	state.revealPinnedSFTPTab()
 	w := state.ensureSFTPWorkspaceInitialized()
 	state.clearBroadcast()
 	state.setActiveSection(sectionSFTP)

@@ -1692,28 +1692,47 @@ func (state *State) pinnedSFTPBadgeWidth(canvas *gfx.Canvas, count int) float32 
 	return max(badge+10, 18)
 }
 
+const pinnedSFTPCloseSize = float32(18)
+
+// pinnedSFTPBadgeWidth returns the width of the count badge, or of the close
+// button that takes its place on hover. The slot is reserved in the tab width
+// either way so hovering never shifts the tab bar.
+func (state *State) pinnedSFTPSlotWidth(canvas *gfx.Canvas, count int) float32 {
+	if count > 0 {
+		return max(state.pinnedSFTPBadgeWidth(canvas, count), pinnedSFTPCloseSize)
+	}
+	return pinnedSFTPCloseSize
+}
+
 func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
 	m := state.messages.SFTPWindow
 	const padX = float32(10)
 	width := padX*2 + 14 + 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
-	if count > 0 {
-		width += 6 + state.pinnedSFTPBadgeWidth(canvas, count)
-	}
+	width += 6 + state.pinnedSFTPSlotWidth(canvas, count)
 	if state.sftpWorkspaceDetached() {
 		width += 6 + 11
 	}
 	return width
 }
 
+// pinnedSFTPCloseHint is the close button's tooltip and accessible name.
+func (state *State) pinnedSFTPCloseHint(count int) string {
+	if count > 0 {
+		return state.messages.SFTPWindow.CloseAllAction
+	}
+	return state.messages.SFTPWindow.CloseTabAction
+}
+
 // declarePinnedSFTPTab declares the Chrome-style SFTP workspace tab next to the
-// Hosts button in both horizontal and vertical tab orientations. When default
-// visibility is off and sub-tabs are open, hovering replaces the count badge
-// with a close-all icon button. In horizontal tab mode a vertical divider
-// separates it from connection tabs.
+// Hosts button in both horizontal and vertical tab orientations. Hovering it
+// replaces the count badge with a close button; closing it closes all sub-tabs
+// after confirmation and hides the tab for this window. In horizontal tab mode
+// a vertical divider separates it from connection tabs.
 func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	pal, m := state.pal, state.messages.SFTPWindow
 	showDivider := state.tabOrientation != tabsVertical
 	count := state.pinnedSFTPCount()
+	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
 	width := state.pinnedSFTPWidth(ui.Canvas(), count)
 	if probe {
 		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
@@ -1726,6 +1745,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	active := state.activeSection == sectionSFTP && !detached
 	hovered := ui.Canvas().Hovered() == hitPinnedSFTP || ui.Canvas().Hovered() == hitPinnedSFTPClose
 	showClose := state.pinnedSFTPClosable() && hovered
+	closeHint := state.pinnedSFTPCloseHint(count)
 
 	if event, ok := ui.Canvas().PointerOn(hitPinnedSFTP); ok &&
 		event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
@@ -1742,9 +1762,10 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 				HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: true, Hint: m.Title}).Children(func() {
 				ui.Spacer()
 				if showClose {
-					closeW := state.pinnedSFTPBadgeWidth(ui.Canvas(), count)
-					bar.pinnedSFTPClose = ui.Slot().Size(closeW, 18).Shrink(0).
-						HitWith(hitPinnedSFTPClose, m.CloseAllAction, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: m.CloseAllAction})
+					bar.pinnedSFTPClose = ui.Slot().Size(slotW, 18).Shrink(0).
+						HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint})
+				} else {
+					ui.Slot().Size(slotW, 18).Shrink(0)
 				}
 			})
 		})
@@ -1758,24 +1779,23 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
 			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
-			if count > 0 {
-				if showClose {
-					closeW := state.pinnedSFTPBadgeWidth(ui.Canvas(), count)
-					var closeFill gfx.Color
-					closeColor := pal.muted
-					if ui.Canvas().Hovered() == hitPinnedSFTPClose {
-						closeFill = pal.line
-						closeColor = pal.text
-					}
-					ui.Row().Size(closeW, 18).Shrink(0).Center().Radius(radius.item).Background(closeFill).
-						HitWith(hitPinnedSFTPClose, m.CloseAllAction, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: m.CloseAllAction}).Children(func() {
-						ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(closeColor)
-					})
-				} else {
-					ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
-						ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
-					})
+			if showClose {
+				var closeFill gfx.Color
+				closeColor := fg
+				if ui.Canvas().Hovered() == hitPinnedSFTPClose {
+					closeFill = pal.line
+					closeColor = pal.text
 				}
+				ui.Row().Size(slotW, 18).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+					HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint}).Children(func() {
+					ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(closeColor)
+				})
+			} else if count > 0 {
+				ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
+					ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
+				})
+			} else {
+				ui.Slot().Size(slotW, 18).Shrink(0)
 			}
 			if detached {
 				ui.Icon(icons.ExternalLink).Size(11, 11).Color(pal.accent).Shrink(0)
@@ -1899,6 +1919,20 @@ func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
 				Color:  pal.muted,
 			})
 		}
+	} else if closeBox := state.chrome.bar.pinnedSFTPClose; closeBox.Valid() {
+		closeRect := snapRect(closeBox.Rect())
+		closeFg := pal.muted
+		if canvas.Hovered() == hitPinnedSFTPClose {
+			canvas.Rounded(closeRect, radius.item, pal.tabCloseHot)
+			closeFg = pal.text
+		}
+		const closeIconSide = float32(12)
+		canvas.DrawIcon(lucideIcons[iconClose], gfx.Rect{
+			X:      closeRect.X + (closeRect.Width-closeIconSide)/2,
+			Y:      closeRect.Y + (closeRect.Height-closeIconSide)/2,
+			Width:  closeIconSide,
+			Height: closeIconSide,
+		}, closeFg)
 	}
 }
 
