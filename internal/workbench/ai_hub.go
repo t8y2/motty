@@ -109,6 +109,7 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.mu.Lock()
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
+	state.ai.desktopMCPHub = hub
 	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
 	state.setMCPEndpoint(addr, token, startErr)
@@ -120,6 +121,9 @@ func (hub *AIHub) Remove(state *State) {
 	hub.mu.Lock()
 	for index, window := range hub.windows {
 		if window.state == state {
+			if state.ai.desktopMCPHub == hub {
+				state.ai.desktopMCPHub = nil
+			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
 			break
 		}
