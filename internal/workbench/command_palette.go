@@ -67,7 +67,8 @@ type commandPaletteEntry struct {
 	// newHost marks the fallback row a typed target added: choosing it opens the
 	// New Host form on that target instead of running a command.
 	newHost bool
-	// quickConnect 标记连接选择器动态追加的临时连接候选项，携带解析后的连接目标与协议。
+	// quickConnect marks a temporary connection candidate appended by the
+	// connect picker, carrying the parsed destination and protocol.
 	quickConnect *connection
 }
 
@@ -508,7 +509,8 @@ func (state *State) refreshCommandPalette() {
 			palette.visible = append(palette.visible, match.index)
 		}
 	}
-	// 连接选择器（默认视图）下，若输入是合法连接目标，按智能规则在末尾追加临时连接候选项。
+	// In the connect picker (default view), append quick-connect candidates
+	// after filtered matches when the query names a valid target.
 	if rawQuery != "" && palette.connect && !palette.workspaces {
 		state.appendConnectPickerQuickEntries(rawQuery)
 	}

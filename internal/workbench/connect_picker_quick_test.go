@@ -24,7 +24,7 @@ func TestConnectPickerQuickConnectBareAddressProtocolsAndPorts(t *testing.T) {
 
 	got := connectPickerVisibleEntries(state)
 	if len(got) != 4 {
-		t.Fatalf("裸 IP 候选项数量 = %d，期望 4", len(got))
+		t.Fatalf("bare IP candidate count = %d, want 4", len(got))
 	}
 	want := []struct {
 		detail   string
@@ -38,21 +38,21 @@ func TestConnectPickerQuickConnectBareAddressProtocolsAndPorts(t *testing.T) {
 	}
 	for i, w := range want {
 		if got[i].quickConnect == nil {
-			t.Fatalf("第 %d 项应为临时连接候选项", i)
+			t.Fatalf("entry %d should be a quick-connect candidate", i)
 		}
 		if got[i].detail != w.detail {
-			t.Fatalf("第 %d 项协议标签 = %q，期望 %q", i, got[i].detail, w.detail)
+			t.Fatalf("entry %d protocol label = %q, want %q", i, got[i].detail, w.detail)
 		}
 		if got[i].quickConnect.protocol != w.protocol || got[i].quickConnect.port != w.port {
-			t.Fatalf("第 %d 项连接目标 = (%v, %d)，期望 (%v, %d)",
+			t.Fatalf("entry %d target = (%v, %d), want (%v, %d)",
 				i, got[i].quickConnect.protocol, got[i].quickConnect.port, w.protocol, w.port)
 		}
 		if !got[i].quickConnect.explicitProtocol {
-			t.Fatalf("第 %d 项应标记 explicitProtocol=true，避免误连其他协议已保存主机", i)
+			t.Fatalf("entry %d should set explicitProtocol=true to avoid matching a saved host of another protocol", i)
 		}
 	}
 	if state.commandPalette.selected != 0 {
-		t.Fatalf("无已有匹配时默认选中索引 = %d，期望 0", state.commandPalette.selected)
+		t.Fatalf("default selected index with no saved matches = %d, want 0", state.commandPalette.selected)
 	}
 }
 
@@ -76,14 +76,14 @@ func TestConnectPickerQuickConnectDefaultPortPromotesProtocol(t *testing.T) {
 		setCommandPaletteQuery(state, tc.query)
 		got := connectPickerVisibleEntries(state)
 		if len(got) != len(tc.wantOrder) {
-			t.Fatalf("查询 %q 候选项数 = %d，期望 %d", tc.query, len(got), len(tc.wantOrder))
+			t.Fatalf("query %q candidate count = %d, want %d", tc.query, len(got), len(tc.wantOrder))
 		}
 		for i, wantDetail := range tc.wantOrder {
 			if got[i].detail != wantDetail {
-				t.Fatalf("查询 %q 第 %d 项协议 = %q，期望 %q", tc.query, i, got[i].detail, wantDetail)
+				t.Fatalf("query %q entry %d protocol = %q, want %q", tc.query, i, got[i].detail, wantDetail)
 			}
 			if got[i].quickConnect.port != tc.wantPort {
-				t.Fatalf("查询 %q 第 %d 项端口 = %d，期望 %d", tc.query, i, got[i].quickConnect.port, tc.wantPort)
+				t.Fatalf("query %q entry %d port = %d, want %d", tc.query, i, got[i].quickConnect.port, tc.wantPort)
 			}
 		}
 	}
@@ -111,14 +111,14 @@ func TestConnectPickerQuickConnectExplicitProtocolShowsSingleEntry(t *testing.T)
 		setCommandPaletteQuery(state, tc.query)
 		got := connectPickerVisibleEntries(state)
 		if len(got) != 1 {
-			t.Fatalf("显式协议 %q 候选项数 = %d，期望 1", tc.query, len(got))
+			t.Fatalf("explicit protocol %q candidate count = %d, want 1", tc.query, len(got))
 		}
 		entry := got[0]
 		if entry.quickConnect == nil || entry.detail != tc.wantDetail {
-			t.Fatalf("显式协议 %q 标签 = %q，期望 %q", tc.query, entry.detail, tc.wantDetail)
+			t.Fatalf("explicit protocol %q label = %q, want %q", tc.query, entry.detail, tc.wantDetail)
 		}
 		if entry.quickConnect.protocol != tc.wantProto || entry.quickConnect.port != tc.wantPort || entry.quickConnect.files != tc.wantFiles {
-			t.Fatalf("显式协议 %q 解析结果不符: %+v", tc.query, *entry.quickConnect)
+			t.Fatalf("explicit protocol %q parsed connection mismatch: %+v", tc.query, *entry.quickConnect)
 		}
 	}
 }
@@ -133,33 +133,35 @@ func TestConnectPickerQuickConnectSmartAppendAvoidsNoise(t *testing.T) {
 	state.hostGroups = nil
 	state.openConnectPicker()
 
-	// 普通搜索词命中已保存主机时，不追加临时连接项。
+	// Plain keywords matching a saved host should not append quick-connect rows.
 	setCommandPaletteQuery(state, "prod")
 	got := connectPickerVisibleEntries(state)
 	if len(got) != 1 || got[0].quickConnect != nil {
-		t.Fatalf("搜索普通词 prod 应仅返回已保存主机，实际返回 %d 项", len(got))
+		t.Fatalf("searching plain word prod should only return the saved host, got %d entries", len(got))
 	}
 
-	// 明显像地址且命中已保存主机时，已保存主机在前，4 条临时连接项追加在后。
+	// An address-like query matching a saved host keeps the saved host first
+	// and appends the 4 quick-connect rows below it.
 	setCommandPaletteQuery(state, "192.168.3.10")
 	got = connectPickerVisibleEntries(state)
 	if len(got) != 5 {
-		t.Fatalf("搜索 192.168.3.10 应返回 1 个已保存主机 + 4 个临时连接项，实际 %d 项", len(got))
+		t.Fatalf("searching 192.168.3.10 should return 1 saved host + 4 quick-connect entries, got %d", len(got))
 	}
 	if got[0].quickConnect != nil || got[0].target != hitConnectPickList.At(1) {
-		t.Fatalf("首项应为已保存主机，实际 %+v", got[0])
+		t.Fatalf("first entry should be the saved host, got %+v", got[0])
 	}
 	for i := 1; i < 5; i++ {
 		if got[i].quickConnect == nil {
-			t.Fatalf("第 %d 项应为临时连接候选项", i)
+			t.Fatalf("entry %d should be a quick-connect candidate", i)
 		}
 	}
 
-	// 单段主机名且无任何已有匹配时，自动展示 4 条临时连接项。
+	// A single-label hostname with no existing matches falls back to the 4
+	// quick-connect rows.
 	setCommandPaletteQuery(state, "nas")
 	got = connectPickerVisibleEntries(state)
 	if len(got) != 4 || got[0].quickConnect == nil {
-		t.Fatalf("无匹配单段主机名 nas 应返回 4 个临时连接项，实际 %d 项", len(got))
+		t.Fatalf("unmatched hostname nas should return 4 quick-connect entries, got %d", len(got))
 	}
 }
 
@@ -174,37 +176,37 @@ func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 	state.openConnectPicker()
 
 	setCommandPaletteQuery(state, "192.168.3.10")
-	// 列表顺序：[0]=已保存 SSH 主机, [1]=SSH 临时连接, [2]=TELNET 临时连接, [3]=RDP, [4]=VNC
+	// Order: [0]=saved SSH host, [1]=SSH quick connect, [2]=TELNET quick connect, [3]=RDP, [4]=VNC.
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	if state.commandPalette.selected != 2 {
-		t.Fatalf("按两次下键后选中索引 = %d，期望 2 (TELNET)", state.commandPalette.selected)
+		t.Fatalf("selected index after two Down keys = %d, want 2 (TELNET)", state.commandPalette.selected)
 	}
 	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
 
 	if state.modal != modalNone {
-		t.Fatalf("确认临时连接后应关闭选择器，当前 modal=%v", state.modal)
+		t.Fatalf("confirming quick connect should close the picker, got modal=%v", state.modal)
 	}
 	if len(state.sessions) != 1 {
-		t.Fatalf("应建立 1 个会话，实际 %d 个", len(state.sessions))
+		t.Fatalf("expected 1 session, got %d", len(state.sessions))
 	}
 	if state.sessions[0].host.Protocol != protocolTelnet || state.sessions[0].host.Port != defaultTelnetPort {
-		t.Fatalf("选中 TELNET 应建立 Telnet:23 临时会话，实际协议=%v 端口=%d",
+		t.Fatalf("selecting TELNET should open Telnet:23 session, got protocol=%v port=%d",
 			state.sessions[0].host.Protocol, state.sessions[0].host.Port)
 	}
 
-	// 验证未带用户名的裸地址选中 RDP 时弹出 ErrRDPUser 警告。
+	// Selecting RDP on a bare address without a username should show ErrRDPUser.
 	state.openConnectPicker()
 	setCommandPaletteQuery(state, "192.168.3.222")
-	// 列表顺序：[0]=SSH, [1]=TELNET, [2]=RDP, [3]=VNC
+	// Order: [0]=SSH, [1]=TELNET, [2]=RDP, [3]=VNC.
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
 	if state.status != state.messages.Desktop.ErrRDPUser {
-		t.Fatalf("裸地址选 RDP 应弹出 ErrRDPUser 提示，实际 status=%q", state.status)
+		t.Fatalf("selecting RDP without username should show ErrRDPUser, got status=%q", state.status)
 	}
 	if len(state.sessions) != 1 {
-		t.Fatalf("缺用户名选 RDP 不应创建新会话，实际会话数=%d", len(state.sessions))
+		t.Fatalf("selecting RDP without username should not open a session, got %d sessions", len(state.sessions))
 	}
 }
 
@@ -213,23 +215,23 @@ func TestConnectPickerQuickConnectRecentAndWorkspacesViews(t *testing.T) {
 	state := newTestState(t, options)
 	state.hosts = nil
 
-	// 最近连接视图下应同样支持临时连接候选项。
+	// Recent view should also offer quick-connect candidates.
 	state.recentConnectSort = true
 	state.openConnectPicker()
 	setCommandPaletteQuery(state, "192.168.3.222")
 	got := connectPickerVisibleEntries(state)
 	if len(got) != 4 || got[0].quickConnect == nil {
-		t.Fatalf("最近连接视图下应返回 4 条临时连接项，实际 %d 项", len(got))
+		t.Fatalf("recent view should return 4 quick-connect entries, got %d", len(got))
 	}
 
-	// 工作区视图下不应展示临时连接候选项。
+	// Workspaces view should not show quick-connect candidates.
 	state.commandPalette.workspaces = true
 	state.rebuildCommandPalette()
 	setCommandPaletteQuery(state, "192.168.3.222")
 	got = connectPickerVisibleEntries(state)
 	for _, entry := range got {
 		if entry.quickConnect != nil {
-			t.Fatalf("工作区视图下不应出现临时连接候选项")
+			t.Fatalf("workspaces view should not show quick-connect candidates")
 		}
 	}
 }

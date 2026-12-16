@@ -260,8 +260,9 @@ func (state *State) clickConnectPick(id gfx.ID) bool {
 	return true
 }
 
-// appendConnectPickerQuickEntries 在连接选择器列表末尾追加临时连接候选项，
-// 并复用 palette.fallback 标记，确保下次搜索刷新时自动清理。
+// appendConnectPickerQuickEntries appends quick-connect candidates to the end
+// of the connect picker list, reusing palette.fallback so the next refresh
+// drops them before filtering.
 func (state *State) appendConnectPickerQuickEntries(rawQuery string) {
 	palette := &state.commandPalette
 	entries := state.connectPickerQuickEntries(rawQuery)
@@ -276,11 +277,13 @@ func (state *State) appendConnectPickerQuickEntries(rawQuery string) {
 	}
 }
 
-// connectPickerQuickEntries 根据用户输入生成新标签页连接选择器的临时连接候选项：
-//   - 若列表已有匹配项且输入不像网络地址（不含 . / : / @ 且未指定协议），返回空切片保持列表清爽；
-//   - 若输入包含显式协议前缀，仅返回对应协议的 1 条候选项；
-//   - 若输入为裸地址，返回 SSH / TELNET / RDP / VNC 4 条候选项；若显式指定了某协议的默认端口，
-//     自动将该协议排在首位。
+// connectPickerQuickEntries builds quick-connect candidates for the new-tab
+// connect picker:
+//   - returns nil when existing matches are shown and the query does not look
+//     like a network target (no ".", ":", "@", or explicit protocol);
+//   - returns a single entry when the query names an explicit protocol;
+//   - returns SSH, TELNET, RDP, and VNC entries for a bare address, promoting
+//     the matching protocol first when its default port is given explicitly.
 func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteEntry {
 	typed := strings.TrimSpace(rawQuery)
 	if typed == "" {
@@ -320,8 +323,8 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 	return entries
 }
 
-// connectPickerQuickProtocols 返回裸地址临时连接的协议顺序。
-// 若用户显式输入了某个协议的默认端口，则将该协议置顶。
+// connectPickerQuickProtocols returns the protocol order for a bare address,
+// placing a protocol first when the query explicitly specifies its default port.
 func connectPickerQuickProtocols(parsed connection) []hostProtocol {
 	if parsed.explicitPort {
 		switch parsed.port {
@@ -336,7 +339,8 @@ func connectPickerQuickProtocols(parsed connection) []hostProtocol {
 	return []hostProtocol{protocolSSH, protocolTelnet, protocolRDP, protocolVNC}
 }
 
-// connectPickerQuickProtocolLabel 返回临时连接候选项右侧显示的协议标签。
+// connectPickerQuickProtocolLabel returns the protocol label shown on the
+// right side of a quick-connect candidate row.
 func connectPickerQuickProtocolLabel(conn connection) string {
 	switch conn.protocol {
 	case protocolTelnet:

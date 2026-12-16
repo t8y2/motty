@@ -346,8 +346,9 @@ func parseConnection(input string) (connection, error) {
 	return result, nil
 }
 
-// looksLikeConnectionTarget 判断输入文本是否明显像一个网络连接目标（包含显式协议、
-// 点号、冒号或 @ 符号），用于避免在已有匹配项时因普通搜索词（如 "bash"）弹出临时连接项。
+// looksLikeConnectionTarget reports whether rawQuery resembles a network
+// endpoint (an explicit protocol, dot, colon, or @), so plain search words
+// like "bash" do not append quick-connect rows while existing matches show.
 func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
 	return parsed.explicitProtocol || strings.ContainsAny(rawQuery, ".:@")
 }
