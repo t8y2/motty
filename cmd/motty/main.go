@@ -754,6 +754,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			}
 		}
 		state.SyncMenuBar()
+		state.SetWindowTitleControl(mainWindowTitle(), mainWindow.SetTitle)
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)

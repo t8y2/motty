@@ -751,6 +751,7 @@ type State struct {
 	foreign       tabDrag // another window's tab being dragged over this one
 	frame         func() (gfx.Rect, bool)
 	windowVisible func() bool
+	windowTitle   windowTitleControl
 	systemKeys    systemKeyCapture
 	winChrome     windowChrome
 	// desktopFocus is the picture of the remote desktop that asked in this
@@ -2200,6 +2201,7 @@ func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 
 // Click applies one stable hit action and plays the motion of the row's icon.
 func (state *State) Click(id gfx.ID) {
+	defer state.syncWindowTitle()
 	if state.appAccessBlocked() || state.modal == modalAppLock {
 		state.clickAppLock(id)
 		return
