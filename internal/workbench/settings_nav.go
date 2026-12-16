@@ -165,7 +165,10 @@ func (page *settingsPage) nav(width float32) {
 	state := page.state
 	view := &state.settings
 	pal, m := state.pal, state.messages
-	ui.Column().Width(width).FillHeight().Children(func() {
+	page.area = areaNav
+	defer func() { page.area = areaPage }()
+	page.navArea = ui.Column().Width(width).FillHeight()
+	page.navArea.Children(func() {
 		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
