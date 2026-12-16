@@ -47,6 +47,10 @@ var (
 	// ErrServerKeyRequired means RSA-AES was offered without a way to verify
 	// the server's identity. Credentials must not be sent to an unverified key.
 	ErrServerKeyRequired = errors.New("rfb: the server's RSA key must be verified")
+	// ErrServerKeyMissing means the caller required RSA-AES server key
+	// verification (for example because this endpoint already has a pinned key)
+	// and the server did not offer security type 5.
+	ErrServerKeyMissing = errors.New("rfb: the server did not offer RSA-AES key verification")
 	// ErrUnsupported means the server offers nothing this client can speak.
 	ErrUnsupported = errors.New("rfb: no supported security type")
 	// ErrProtocol means the server broke the protocol or exceeded a limit.
@@ -150,6 +154,11 @@ type Config struct {
 	// Nil rejects RSA-AES; a callback error ends the connection without falling
 	// back to a weaker security type. The user may take time to answer.
 	VerifyServerKey func(publicKeyDER []byte) error
+	// RequireServerKey refuses any handshake that does not authenticate the
+	// server with RSA-AES (security type 5) and VerifyServerKey, preventing
+	// downgrade from a pinned RSA-AES server to unauthenticated or unencrypted
+	// security types (RFB 3.3, None, VNC Authentication, or ARD).
+	RequireServerKey bool
 	// Exclusive asks the server to disconnect other clients. The default is a
 	// shared session, so connecting does not throw out whoever is already there.
 	Exclusive bool
@@ -270,6 +279,9 @@ func Connect(conn net.Conn, config Config) (*Client, error) {
 func (client *Client) Size() (width, height int) { return client.width, client.height }
 
 func (client *Client) handshake(config Config) error {
+	if config.RequireServerKey && config.VerifyServerKey == nil {
+		return ErrServerKeyRequired
+	}
 	var banner [12]byte
 	if _, err := io.ReadFull(client.r, banner[:]); err != nil {
 		return fmt.Errorf("rfb: reading the server's version: %w", err)
@@ -303,9 +315,13 @@ func (client *Client) handshake(config Config) error {
 		if err := binary.Read(client.r, binary.BigEndian, &value); err != nil {
 			return err
 		}
-		switch value {
-		case 0:
+		if value == 0 {
 			return client.failure()
+		}
+		if config.RequireServerKey {
+			return fmt.Errorf("%w: server offered RFB 3.3 security type %d", ErrServerKeyMissing, value)
+		}
+		switch value {
 		case 1, 2:
 			security = uint8(value)
 		default:
@@ -324,6 +340,9 @@ func (client *Client) handshake(config Config) error {
 			return err
 		}
 		security = chooseSecurity(types, config.Password != "" || config.AskPassword != nil, accountCredentials(config))
+		if config.RequireServerKey && security != 5 {
+			return fmt.Errorf("%w: the server offered %v", ErrServerKeyMissing, types)
+		}
 		if security == 0 {
 			return fmt.Errorf("%w: the server offers %v", ErrUnsupported, types)
 		}

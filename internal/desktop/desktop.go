@@ -663,6 +663,11 @@ type Options struct {
 	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
 	// before the client sends credentials. Nil does not trust an RSA-AES server.
 	VerifyServerKey func(address string, publicKeyDER []byte) error
+	// RequireServerKey refuses a VNC server that does not negotiate RSA-AES
+	// (security type 5) with VerifyServerKey. Callers set it when the endpoint
+	// already has a pinned server key so a downgrade to None, VNC
+	// Authentication, ARD or RFB 3.3 cannot bypass identity verification.
+	RequireServerKey bool
 }
 
 // Encoding is a VNC pixel encoding the user may ask the server to prefer.
