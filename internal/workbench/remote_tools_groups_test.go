@@ -270,10 +270,10 @@ func TestGroupMemberRowActsOnItsContainer(t *testing.T) {
 			}
 			state.closeRemoteContainerDetails()
 			state.clickRemoteRowAction(hitRemoteShell)
-			if !view.loading {
+			if !view.actionPending(remoteContainerPendingKey(container.ID)) {
 				t.Fatal("the shell action did not reach the member's container")
 			}
-			waitFor(t, state, func() bool { return !state.remote.loading })
+			waitFor(t, state, func() bool { return len(state.remote.pendingActions) == 0 && !state.remote.loading })
 			view.status, view.failed = "", false
 			state.clickRemoteRowAction(hitRemoteRemove)
 			if view.status == state.messages.Tools.RemoteNeedSelection {
@@ -415,7 +415,10 @@ func TestAContainerJoinsAndLeavesANetwork(t *testing.T) {
 		t.Fatal("joining a network did not reach the engine")
 	}
 	// The change reads the listing and the endpoints again before the next one.
-	waitFor(t, state, func() bool { return !state.remote.loading && !state.remote.stale })
+	waitFor(t, state, func() bool {
+		return !state.remote.loading && !state.remote.stale && len(state.remote.pendingActions) == 0 &&
+			!details.networksLoading && !details.networksFailed
+	})
 
 	state.askLeaveContainerNetwork("app_default")
 	state.submitForm()
@@ -476,7 +479,7 @@ func TestAStaticAddressIsCheckedBeforeItIsSent(t *testing.T) {
 	// The free address goes through, and the form gives way to the tools.
 	state.form.set(1, "172.18.0.9")
 	state.submitForm()
-	waitFor(t, state, func() bool { return !state.remote.loading })
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.pendingActions) == 0 })
 }
 
 // A form opened over the details dialog keeps the keyboard in its own scope:

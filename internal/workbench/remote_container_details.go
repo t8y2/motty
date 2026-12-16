@@ -1293,6 +1293,7 @@ const (
 func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container) {
 	m := state.messages.Tools
 	links := details.networks.Attached
+	changing := state.remote.actionPending(remoteContainerPendingKey(ct.ID))
 	notice, tone := "", gfx.Color{}
 	switch {
 	case details.networksLoading && !details.networksLoaded:
@@ -1316,7 +1317,7 @@ func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *
 				ui.Text(fmt.Sprintf(m.RemoteContainerNetworkAttachedFmt, len(links))).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
 			}
 			if ui.Button(m.RemoteContainerNetworkJoin).Icon(lucideIcons[iconPlus]).Outline().Small().Shrink(0).
-				Disabled(details.networksLoading || !details.networksLoaded).Clicked() {
+				Disabled(changing || details.networksLoading || !details.networksLoaded).Clicked() {
 				ui.After(func() { state.askJoinContainerNetwork() })
 			}
 			if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.networksLoading).Clicked() {
@@ -1396,14 +1397,14 @@ func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *
 				actions := ui.Row().Width(netColActions).Height(24).Items(ui.Center).Gap(8).Shrink(0)
 				actions.Children(func() {
 					readdress := ui.ButtonBase(m.RemoteContainerNetworkReaddress).Size(22, 22).Radius(5).Ghost().Shrink(0).
-						Tooltip(m.RemoteContainerNetworkReaddress)
+						Tooltip(m.RemoteContainerNetworkReaddress).Disabled(changing)
 					readdress.Children(func() { ui.Icon(lucideIcons[iconPencil]).Size(12, 12).Color(rp.faint).Shrink(0) })
 					if readdress.Clicked() {
 						network, current := link.Name, link.IPAddress
 						ui.After(func() { state.askReaddressContainerNetwork(network, current) })
 					}
 					leave := ui.ButtonBase(m.RemoteContainerNetworkLeave).Size(22, 22).Radius(5).Ghost().Shrink(0).
-						Tooltip(m.RemoteContainerNetworkLeave)
+						Tooltip(m.RemoteContainerNetworkLeave).Disabled(changing)
 					leave.Children(func() { ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(rp.faint).Shrink(0) })
 					if leave.Clicked() {
 						network := link.Name
@@ -1584,7 +1585,7 @@ func (state *State) staticAddressProblem(network, ip, containerID string) string
 func (state *State) runContainerNetworkAction(done string, action func(context.Context, remotetools.Runner) error) {
 	view := &state.remote
 	details := &view.containerDetails
-	if !details.open || view.stale || view.loading || view.collectedAt.IsZero() {
+	if !details.open || view.stale || view.collectedAt.IsZero() {
 		reason := state.messages.Tools.RemoteRefreshRequired
 		view.status, view.failed = reason, true
 		if details.open {
@@ -1597,11 +1598,15 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 	if !ok {
 		return
 	}
-	view.serial++
-	serial, sourceID := view.serial, session.ID
+	keys := []string{remoteContainerPendingKey(details.container.ID)}
+	token := state.beginRemoteAction(keys)
+	if token == 0 {
+		return
+	}
+	sourceID, dockerContext := session.ID, view.dockerContext
 	detailsSerial := details.serial
 	details.networksNotice = ""
-	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
+	view.failed, view.status = false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
@@ -1609,12 +1614,10 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 		err := action(ctx, runner)
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if view.serial != serial || view.session != sourceID {
+			state.endRemoteAction(keys, token)
+			if view.session != sourceID || view.dockerContext != dockerContext {
 				return
 			}
-			// The reading ends even when a dialog opened over the tools: leaving
-			// the list loading would refuse the next change until a refresh.
-			view.loading = false
 			if !state.remoteToolsVisible() {
 				return
 			}
@@ -1633,8 +1636,8 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 				details.networksStatus, details.networksNotice = "", done
 				state.loadRemoteContainerNetworks()
 			}
-			state.refreshRemoteTools()
-			view.note = done
+			state.requestRemoteRefresh(false)
+			state.setRemoteActionNote(done)
 		})
 	}()
 }
