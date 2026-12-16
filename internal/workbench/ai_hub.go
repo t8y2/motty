@@ -378,9 +378,18 @@ func (hub *AIHub) maybeStartNotesWatch() {
 	if statePath == "" {
 		return
 	}
+	// The wake callback only hands the news on: it runs on the watch's own
+	// goroutine and must not block. The loop drains the pending names and checks
+	// the store on its own goroutine.
+	wake := make(chan struct{}, 1)
 	// Do not hold the hub lock while opening the system watch: a change may
-	// call notesWake from another goroutine as soon as it is registered.
-	watch, err := app.WatchDirectory(filepath.Dir(statePath), hub.notesWake)
+	// call the wake function from another goroutine as soon as it is registered.
+	watch, err := app.WatchDirectory(filepath.Dir(statePath), func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	})
 	if err != nil {
 		return
 	}
@@ -392,12 +401,31 @@ func (hub *AIHub) maybeStartNotesWatch() {
 	}
 	hub.notesWatch = watch
 	hub.mu.Unlock()
+	go hub.watchExternalChanges(watch, wake)
 }
 
-// notesWake runs on the directory watch's goroutine. data_version changes only
-// for a commit by another connection, so the app's own writes do not reload
-// anything; a new value means another process (mcp-serve) wrote the library.
-func (hub *AIHub) notesWake() {
+// watchExternalChanges reloads the windows after another process (mcp-serve)
+// wrote the configuration store. The watch wakes once per burst and stays quiet
+// until its pending names are drained, so every wake is drained before the store
+// is read; without that, one earlier change would silence every later one.
+func (hub *AIHub) watchExternalChanges(watch *app.DirectoryWatch, wake <-chan struct{}) {
+	var names []string
+	for {
+		select {
+		case <-hub.lifetime.Done():
+			return
+		case <-wake:
+		}
+		changes := watch.Changes(names[:0])
+		names = changes.Names
+		hub.externalChange()
+	}
+}
+
+// externalChange runs on watchExternalChanges. data_version changes only for a
+// commit by another connection, so the app's own writes do not reload anything;
+// a new value means another process wrote the store.
+func (hub *AIHub) externalChange() {
 	hub.mu.Lock()
 	state := (*State)(nil)
 	if len(hub.windows) > 0 {
