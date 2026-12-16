@@ -164,3 +164,18 @@ func TestSettingsPictureRowsKeys(t *testing.T) {
 // settingsTestPageHeight is tall enough for the longest settings page with
 // every platform's rows: the Terminal page on Linux.
 const settingsTestPageHeight = 5000
+
+// In a window of ordinary height the chosen card of a row below the view is
+// still a stop of the keyboard, which brings it into view when Tab reaches it.
+func TestSettingsPictureCardBelowTheViewIsATabStop(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+	card, ok := hitByID(&canvas, hitSettingsPictureGutter.At(0))
+	if !ok || card.SkipTab {
+		t.Fatalf("the chosen gutter card below the view is no Tab stop: found %v, %+v", ok, card)
+	}
+}

@@ -75,15 +75,19 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 				card := ui.Column().Width(cardWidth).Shrink(0).PadSides(5, 5, 4, 5).Gap(3).Items(ui.Center).
 					Background(pal.surface).Radius(radius.control).Border(borderWidth, border).
 					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
-					Focus(ui.Look{}.Ring(2, pal.focus)).
-					HitWith(scope.At(index), words, gfx.HitOptions{
-						Role: gfx.RoleRadio, Value: words, Checked: chosen, Selected: chosen, SkipTab: !chosen, Cursor: gfx.PointerCursorHand,
-					})
+					Focus(ui.Look{}.Ring(2, pal.focus))
 				card.Children(func() {
 					picture(option)
 					ui.Text(words).FontSize(metrics.FontSizeS).Color(ink).LineHeight(16).Ellipsis().MaxWidth(cardWidth - 10)
 				})
-				if card.Clicked() {
+				// The hit is the page's, painted once it is laid out, so a card
+				// scrolled out of view stays a stop of the keyboard, as the page's
+				// other controls do.
+				id := scope.At(index)
+				page.hitOn(card, id, words, gfx.HitOptions{
+					Role: gfx.RoleRadio, Value: words, Checked: chosen, Selected: chosen, SkipTab: !chosen, Cursor: gfx.PointerCursorHand,
+				})
+				if canvas := page.canvas(); canvas != nil && canvas.Clicked(id) {
 					picked = index
 				}
 			}
@@ -324,7 +328,7 @@ func (state *State) picturePath(input bool) {
 		defer canvas.Unclip()
 		if input {
 			canvas.RoundedBorder(t.rect(5, 14, 56, 13), 3, 1, picturePathEdge, pictureLight)
-			t.text("/var/log/nginx", 8, 16, 9, pictureMono(6.5, picturePathInk))
+			t.text("/var/log", 8, 16, 9, pictureMono(6.5, picturePathInk))
 			return
 		}
 		t.rounded(5, 14, 56, 13, 3, pictureLight)
