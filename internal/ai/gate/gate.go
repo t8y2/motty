@@ -31,7 +31,10 @@ type SessionInfo struct {
 	Title     string
 	Address   string
 	Active    bool
-	Ready     bool // a shell is open and can take commands, or a desktop is on show
+	Ready     bool // a shell is open or a desktop is on show
+	// TerminalReady describes the prompt independently of the connection.
+	// A busy shell is still a valid target for reads and file operations.
+	TerminalReady string
 	// Desktop is the protocol of a remote desktop session ("VNC", "RDP"), empty
 	// for a terminal. A desktop has no shell: the desktop tools work it.
 	Desktop string
@@ -844,6 +847,8 @@ func formatSessions(sessions []SessionInfo, tabNumberRouting bool) string {
 		kind := ""
 		if s.Desktop != "" {
 			kind = " [" + s.Desktop + " remote desktop: use desktop_screenshot and desktop_act]"
+		} else if s.TerminalReady != "" {
+			kind = " [terminal_ready=" + s.TerminalReady + "]"
 		}
 		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, s.TabNumberMetadata(), selection, SessionHostMetadata(s))
 	}
