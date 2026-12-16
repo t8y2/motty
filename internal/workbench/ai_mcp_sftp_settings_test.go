@@ -6,7 +6,28 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-func TestMCPHostAccessPrecedesHTTPTransferDirectory(t *testing.T) {
+func TestMCPTransferDirectorySitsWithinHTTPSettings(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+
+	var tall gfx.Canvas
+	state.Paint(&tall, gfx.Size{Width: 900, Height: 2800})
+	token, tokenFound := hitByID(&tall, hitAISetMCPReset)
+	choose, chooseFound := hitByID(&tall, hitAISetMCPTransferChoose)
+	config, configFound := hitByID(&tall, hitAISetMCPCopy)
+	if !tokenFound || !chooseFound || !configFound {
+		t.Fatalf("expected token, transfer directory, and HTTP client configuration controls; found %t, %t, %t", tokenFound, chooseFound, configFound)
+	}
+	if choose.Bounds.Y <= token.Bounds.Y || choose.Bounds.Y >= config.Bounds.Y {
+		t.Fatalf("the local transfer directory must be between the HTTP token and client configuration (y: token=%v directory=%v config=%v)",
+			token.Bounds.Y, choose.Bounds.Y, config.Bounds.Y)
+	}
+}
+
+func TestMCPHostAccessRemainsReachableInNarrowSettings(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	t.Cleanup(state.Close)
@@ -15,30 +36,20 @@ func TestMCPHostAccessPrecedesHTTPTransferDirectory(t *testing.T) {
 	m := state.messages.AISettings
 	choices := []string{m.AgentHostsNone, m.AgentHostsFollow, m.AgentHostsAll}
 
-	var tall gfx.Canvas
-	state.Paint(&tall, gfx.Size{Width: 900, Height: 2800})
-	var choose gfx.Hit
-	for _, hit := range tall.Hits() {
-		if hit.ID == hitAISetMCPTransferChoose {
-			choose = hit
-			break
+	size := gfx.Size{Width: 760, Height: 760}
+	for offset := float32(0); offset <= 2400; offset += 200 {
+		state.settingsScroll = offset
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		visible := true
+		for _, label := range choices {
+			hit, ok := settingsChoiceInHits(canvas.Hits(), label, true)
+			visible = visible && ok && hit.Bounds.Y >= 0 && hit.Bounds.Y+hit.Bounds.Height <= size.Height &&
+				hit.Bounds.X >= 0 && hit.Bounds.X+hit.Bounds.Width <= size.Width
+		}
+		if visible {
+			return
 		}
 	}
-	if choose.ID != hitAISetMCPTransferChoose {
-		t.Fatal("the HTTP transfer directory has no directory picker")
-	}
-	for _, label := range choices {
-		hit, ok := settingsChoiceInHits(tall.Hits(), label, true)
-		if !ok || hit.Bounds.Y+hit.Bounds.Height > choose.Bounds.Y {
-			t.Fatalf("host access choice %q must be above the optional HTTP transfer directory", label)
-		}
-	}
-
-	var narrow gfx.Canvas
-	state.Paint(&narrow, gfx.Size{Width: 900, Height: 1600})
-	for _, label := range choices {
-		if _, ok := settingsChoiceInHits(narrow.Hits(), label, true); !ok {
-			t.Fatalf("the narrow MCP page clipped host access choice %q", label)
-		}
-	}
+	t.Fatal("scrolling the narrow settings page cannot reveal all three host access choices")
 }

@@ -2197,7 +2197,8 @@ var englishAISettings = AISettingsMessages{
 	MCPResetDone:             "Token reset",
 
 	MCPTransferDirectory:       "Local transfer folder",
-	MCPTransferDirectoryDesc:   "Desktop HTTP MCP can upload from and download to this folder and its subfolders only.",
+	MCPTransferDirectoryDesc:   "SFTP uploads can only read from this folder and its subfolders. Downloads can only be saved there.",
+	MCPTransferDirectoryUnset:  "Choose a folder to let agents upload and download files over SFTP.",
 	MCPTransferDirectoryChoose: "Choose folder",
 }
 var englishTools = ToolsMessages{
