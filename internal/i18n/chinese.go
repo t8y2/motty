@@ -4006,8 +4006,9 @@ var chineseDesktop = DesktopMessages{
 	ErrNoDesktop:              "该连接没有远程桌面。",
 }
 var chineseAbout = AboutMessages{
-	Title:   "关于",
-	Tagline: "SSH、SFTP、端口转发、远程桌面和 AI 助手，都在一个原生窗口里。",
+	Title:      "关于",
+	NewVersion: "新版本",
+	Tagline:    "SSH、SFTP、端口转发、远程桌面和 AI 助手，都在一个原生窗口里。",
 
 	InfoTitle:        "版本信息",
 	Version:          "版本",
