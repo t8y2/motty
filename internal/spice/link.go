@@ -286,14 +286,9 @@ func authenticate(conn net.Conn, reply *linkReply, password string) error {
 }
 
 // makeTicket encrypts the password as the SPICE ticket: RSA-OAEP (SHA-1) over
-// password plus its NUL terminator. With no password it sends an all-zero
-// ticket, which a server with ticketing disabled accepts and a ticketing
-// server rejects, so a password is only asked for when one is needed.
+// password plus its NUL terminator. The server decrypts the ticket even
+// when ticketing is disabled, so an empty password still encrypts one NUL.
 func makeTicket(pubKeyBytes []byte, password string) ([]byte, error) {
-	if password == "" {
-		ticket := make([]byte, ticketBytes)
-		return ticket, nil
-	}
 	if len(password) > spiceMaxPassLen {
 		return nil, fmt.Errorf("spice: password is longer than %d bytes", spiceMaxPassLen)
 	}

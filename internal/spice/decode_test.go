@@ -127,6 +127,41 @@ func TestDecodeGLZLiteralAndDictionary(t *testing.T) {
 	}
 }
 
+func TestDecodeGLZRGBAReferences(t *testing.T) {
+	// libspice-server 0.15.1, two runs of eight pixels with constant alpha.
+	// RGB matches encode lengths 6 and 5 directly. The alpha match encodes
+	// 12 as 10, with two literals on either side.
+	stream := glzHeader(lzImageTypeRGBA, true, 16, 1, 0, 0)
+	stream = append(stream,
+		1, 0x10, 0x20, 0x30, 0x10, 0x20, 0x30, 0xc0, 0, 0,
+		0, 0x11, 0x20, 0x30, 0xa0, 0, 0,
+		1, 0x11, 0x20, 0x30, 0x11, 0x20, 0x30,
+		1, 0x80, 0x80, 0xe0, 3, 0, 0, 1, 0x80, 0x80,
+	)
+	img, err := newGLZWindow().decode(stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0x80}, 8)
+	want = append(want, bytes.Repeat([]byte{0x11, 0x20, 0x30, 0x80}, 8)...)
+	if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+		t.Fatalf("got %x alpha=%v, want %x", img.Pix, img.HasAlpha, want)
+	}
+}
+
+func TestDecodeGLZRGBARejectsOversizedReferences(t *testing.T) {
+	// One literal leaves three pixels. A four-pixel match must fail in either pass.
+	for name, payload := range map[string][]byte{
+		"rgb":   {0, 1, 2, 3, 0x80, 0, 0},
+		"alpha": {0, 1, 2, 3, 0x60, 0, 0, 0, 0x80, 0x40, 0, 0},
+	} {
+		stream := append(glzHeader(lzImageTypeRGBA, true, 4, 1, 0, 0), payload...)
+		if _, err := newGLZWindow().decode(stream, nil); err == nil || err.Error() != "spice: GLZ reference overflows image" {
+			t.Errorf("%s overflow: got %v", name, err)
+		}
+	}
+}
+
 func TestDecodeRawBitmap(t *testing.T) {
 	// 2x1 top-down 8-bit indexed.
 	img, err := decodeRawBitmap(bitmapFormat8Bit, bitmapFlagTopDown, 2, 1, 2, []byte{0, 1}, []uint32{0x112233, 0x445566})
