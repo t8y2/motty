@@ -563,10 +563,6 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.terminalPad == padRoomy })
 	rove(settingsTerminal, m.Tools.CursorThicknessRow, m.Tools.CursorNormal, m.Tools.CursorThick,
 		func() bool { return state.terminalCursorThickness == cursorThick })
-	rove(settingsTerminal, m.Tools.GutterRow, m.Tools.GutterOff, m.Tools.GutterNumbers,
-		func() bool { return state.terminalGutter == gutterNumbers })
-	rove(settingsTerminal, m.Tools.IntenseRow, m.Tools.IntenseBoth, m.Tools.IntenseBright,
-		func() bool { return state.terminalIntense == intenseBright && state.termPal.intense == intenseBright })
 	rove(settingsTerminal, m.SettingsTerminalClipboard, state.settingsClipboardLabel(terminalClipboardBlock), state.settingsClipboardLabel(terminalClipboardAsk),
 		func() bool { return state.terminalClipboard == terminalClipboardAsk })
 	// Completion starts on its last choice, so move it off before roving on.

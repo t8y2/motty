@@ -854,7 +854,6 @@ const (
 	modalCredential
 	modalProxyProfile
 	modalPasteReview
-	modalIconColorPicker
 	modalThemeEditor
 	modalAgentHosts
 	modalHostKeyDeploy
