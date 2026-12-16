@@ -166,6 +166,13 @@ Changed:
   * The drives are announced at Client ID Confirm when no User Logged On will
     follow (an RDP 5.1 server) or the user is logged on already (the
     handshake run again); upstream then announced an empty list.
+  * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
+    displays), with the characters Windows refuses in a drive name replaced
+    by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
+    read is taken from the name's leading ASCII letters, digits, spaces, `_`,
+    `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
+    could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
+    Windows refuse the drive.
   * A search pattern longer than a file name (255 characters) is refused;
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has
