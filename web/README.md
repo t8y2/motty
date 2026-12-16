@@ -137,5 +137,7 @@ saved passwords and the shell are only as private as the transport.
   `workbench.Connection` adapter. It is not the default yet: persistence, AI and
   remote desktops still use the browser bridges, so the old path stays the
   product while the remaining stages move over.
-- **Size**: the current build is about 81 MB uncompressed (19 MB gzipped); trim
-  unused packages before shipping.
+- **Size**: the current build is about 91.3 MB uncompressed (21.4 MB gzipped).
+  The page build omits the desktop-only session-import parsers and their
+  archive/crypto dependencies, and the desktop Nerd Font lives outside the
+  modules the page links; the rest is the workbench UI and Viva.
