@@ -92,12 +92,17 @@ func (f *revocableDesktopSFTPFile) Write([]byte) (int, error) {
 type desktopSFTPStalledConnection struct {
 	Connection
 	started chan struct{}
+	resume  <-chan struct{}
 }
 
 func (c desktopSFTPStalledConnection) openDesktopSFTP(ctx context.Context) (sftpclient.Remote, error) {
 	close(c.started)
-	<-ctx.Done()
-	return nil, ctx.Err()
+	select {
+	case <-c.resume:
+		return c.Connection.OpenSFTP()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func waitDesktopSFTPStarted(t *testing.T, state *State, started <-chan struct{}) {
@@ -116,23 +121,24 @@ func waitDesktopSFTPStarted(t *testing.T, state *State, started <-chan struct{})
 	}
 }
 
-func waitDesktopSFTPCanceled(t *testing.T, hub *AIHub) {
+func waitDesktopSFTPState(t *testing.T, state *State, hub *AIHub, want string) {
 	t.Helper()
 	hub.mu.Lock()
 	task := hub.fileTasks[len(hub.fileTasks)-1]
 	hub.mu.Unlock()
 	for deadline := time.Now().Add(time.Second); ; {
+		state.Wake()
 		task.mu.Lock()
-		done, state := task.done, task.value.State
+		done, taskState := task.done, task.value.State
 		task.mu.Unlock()
 		if done {
-			if state != "canceled" {
-				t.Fatalf("revoked task state = %q", state)
+			if taskState != want {
+				t.Fatalf("task state = %q, want %q", taskState, want)
 			}
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("revoked task retained its slot")
+			t.Fatal("task retained its slot")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -157,7 +163,7 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		state.sessions[0].HostID = 1
 	}
 	state.hosts = append(state.hosts, state.sessions[0].host)
-	state.agentHosts = map[string]bool{"test-sftp-host": true}
+	state.agentHosts = map[string]bool{}
 	remote := &desktopSFTPTestRemote{workbenchSFTPRemote: &workbenchSFTPRemote{
 		cwd: "/", files: map[string][]byte{}, entries: map[string][]os.FileInfo{"/": {}},
 	}}
@@ -219,15 +225,11 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 	if r := call("sftp_upload", args(src, "/bundle.zip"), false); !r.IsError || !strings.Contains(strings.ToLower(r.Content[0].Text), "declined") {
 		t.Fatalf("Ask did not reject after approval: %+v", r)
 	}
-	wait := func(name, local, remote, want string, replace bool, answer ...bool) {
+	// Poll a queued transfer so tests can start several before waiting for them.
+	waitForTransfer := func(t *testing.T, result mcpHTTPTestResult, want string) {
 		t.Helper()
-		arguments := args(local, remote)
-		if replace {
-			arguments["existing"] = "replace"
-		}
-		result := call(name, arguments, answer...)
 		if result.IsError {
-			t.Fatalf("%s returned %s", name, result.Content[0].Text)
+			t.Fatal(result.Content[0].Text)
 		}
 		var task gate.Transfer
 		if err := json.Unmarshal([]byte(result.Content[0].Text), &task); err != nil || task.ID == "" {
@@ -244,7 +246,7 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 			switch task.State {
 			case "completed", "failed", "canceled":
 				if task.State != want {
-					t.Fatalf("%s: want %s, got %+v", name, want, task)
+					t.Fatalf("%s: want %s, got %+v", task.Direction, want, task)
 				}
 				return
 			}
@@ -252,10 +254,38 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		}
 		t.Fatalf("transfer did not settle: %+v", task)
 	}
+	wait := func(name, local, remote, want string, replace bool, answer ...bool) {
+		t.Helper()
+		arguments := args(local, remote)
+		if replace {
+			arguments["existing"] = "replace"
+		}
+		waitForTransfer(t, call(name, arguments, answer...), want)
+	}
 	wait("sftp_upload", src, "/bundle.zip", "completed", false, true)
 	clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
 	state.Click(hitAISetConfirmAction)
 	state.Wake()
+	s := &state.sessions[0]
+	for name, flag := range map[string]*bool{
+		"host interactive only":   &s.host.InteractiveOnly,
+		"host device console":     &s.host.DeviceConsole,
+		"dialed interactive only": &s.interactiveOnly,
+		"dialed device console":   &s.deviceConsole,
+	} {
+		*flag = true
+		r := call("sftp_download", args(dst, "/bundle.zip"))
+		*flag = false
+		if !r.IsError {
+			t.Fatalf("accepted SFTP with %s", name)
+		}
+	}
+	s.containerCommand = "docker exec -it web bash"
+	if r := call("sftp_download", args(dst, "/bundle.zip")); !r.IsError {
+		t.Fatal("accepted SFTP for a container shell")
+	}
+	s.containerCommand = ""
+	s.commandSeesHostFiles = false
 	if r := call("sftp_download", args(filepath.Join(root, "..", "outside.zip"), "/bundle.zip")); !r.IsError {
 		t.Fatal("accepted path outside transfer root")
 	}
@@ -316,7 +346,7 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 				clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeObserve)
 			}
 			state.Wake()
-			waitDesktopSFTPCanceled(t, hub)
+			waitDesktopSFTPState(t, state, hub, "canceled")
 			select {
 			case <-conn.shell(t).Done():
 				t.Fatal("revocation closed the SSH shell")
@@ -333,7 +363,8 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		})
 	}
 
-	t.Run("revoke host during upload write", func(t *testing.T) {
+	remote.failPromotion.Store(false)
+	t.Run("revoke directory during upload write", func(t *testing.T) {
 		blocked := revocableDesktopSFTPUploadRemote{
 			revocableDesktopSFTPRemote: &revocableDesktopSFTPRemote{
 				workbenchSFTPRemote: remote.workbenchSFTPRemote,
@@ -350,8 +381,9 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 			t.Fatal(r.Content[0].Text)
 		}
 		waitDesktopSFTPStarted(t, state, blocked.started)
-		state.applyAgentHostMode(agentHostModeNone)
-		waitDesktopSFTPCanceled(t, hub)
+		state.Click(hitAISetMCPTransferClear)
+		state.Wake()
+		waitDesktopSFTPState(t, state, hub, "canceled")
 		if _, err := blocked.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("revoked upload promoted its destination: %v", err)
 		}
@@ -361,7 +393,8 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		default:
 		}
 		oldStage := <-blocked.opened
-		state.applyAgentHostMode(agentHostModeAll)
+		state.Click(hitAISetMCPTransferChoose)
+		state.Wake()
 		retry := blocked
 		retry.stall = false
 		conn.mu.Lock()
@@ -378,7 +411,7 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		}
 	})
 
-	t.Run("revoke host during transfer", func(t *testing.T) {
+	t.Run("revoke directory during transfer", func(t *testing.T) {
 		blocked := &revocableDesktopSFTPRemote{workbenchSFTPRemote: remote.workbenchSFTPRemote,
 			started: make(chan struct{}), closed: make(chan struct{})}
 		t.Cleanup(func() { _ = blocked.Close() })
@@ -395,24 +428,98 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitDesktopSFTPStarted(t, state, blocked.started)
-		state.applyAgentHostMode(agentHostModeNone)
-		if state.agentHosts["test-sftp-host"] {
-			t.Fatal("host grant was not removed")
+		state.Click(hitAISetMCPTransferClear)
+		state.Wake()
+		if state.ai.settings.mcpTransferRoot != "" {
+			t.Fatal("transfer directory was not removed")
 		}
 		select {
 		case <-blocked.closed:
 		case <-time.After(time.Second):
 			t.Fatal("revocation left the active SFTP connection open")
 		}
-		waitDesktopSFTPCanceled(t, hub)
+		waitDesktopSFTPState(t, state, hub, "canceled")
 		if _, err := os.Stat(blockedDst); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("revoked download left a destination: %v", err)
 		}
+		state.Click(hitAISetMCPTransferChoose)
+		state.Wake()
 		if r := call("transfer_status", map[string]string{"transfer_id": value.ID}); !r.IsError {
 			t.Fatal("revoked task status is still visible")
 		}
 	})
 
+	conn.mu.Lock()
+	conn.sftp, conn.sftpErr = remote, nil
+	conn.mu.Unlock()
+	for _, name := range []string{"sftp_upload", "sftp_download"} {
+		t.Run(name+" after closing proactive host access", func(t *testing.T) {
+			state.applyAgentHostMode(agentHostModeAll)
+			resume := make(chan struct{})
+			stalled := desktopSFTPStalledConnection{Connection: conn, started: make(chan struct{}), resume: resume}
+			state.sessions[0].conn = stalled
+			defer func() { state.sessions[0].conn = conn }()
+			local, target := src, "/existing-session.zip"
+			if name == "sftp_download" {
+				local, target = filepath.Join(root, "existing-session.zip"), "/bundle.zip"
+			}
+			r := call(name, args(local, target))
+			if r.IsError {
+				t.Fatal(r.Content[0].Text)
+			}
+			var value gate.Transfer
+			if err := json.Unmarshal([]byte(r.Content[0].Text), &value); err != nil {
+				t.Fatal(err)
+			}
+			waitDesktopSFTPStarted(t, state, stalled.started)
+			state.applyAgentHostMode(agentHostModeNone)
+			if state.agentHosts["test-sftp-host"] {
+				t.Fatal("host grant was not removed")
+			}
+			close(resume)
+			waitDesktopSFTPState(t, state, hub, "completed")
+			if r := call("transfer_status", map[string]string{"transfer_id": value.ID}); r.IsError {
+				t.Fatal(r.Content[0].Text)
+			}
+		})
+	}
+
+	t.Run("remote path conflicts across ad hoc sessions", func(t *testing.T) {
+		state.startupReuse = false
+		resume := make(chan struct{})
+		// Open a fresh tab and hold its upload until the competing requests have arrived.
+		upload := func(address string) mcpHTTPTestResult {
+			t.Helper()
+			state.connectParsed(connection{target: target{host: address, port: 22}})
+			session := &state.sessions[len(state.sessions)-1]
+			c := session.conn.(*fakeConn)
+			c.sftp = &workbenchSFTPRemote{cwd: "/", files: map[string][]byte{}, entries: map[string][]os.FileInfo{"/": {}}}
+			c.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			c.shell(t).say("\x1b[0m")
+			state.Wake()
+			stalled := desktopSFTPStalledConnection{Connection: c, started: make(chan struct{}), resume: resume}
+			session.conn = stalled
+			a := args(src, "/shared.zip")
+			a["session"] = hubHandle(1, sessionHandle(session.ID))
+			r := call("sftp_upload", a)
+			if !r.IsError {
+				waitDesktopSFTPStarted(t, state, stalled.started)
+			}
+			return r
+		}
+		first := upload("one.example.com")
+		if r := upload("one.example.com"); !r.IsError || !strings.Contains(r.Content[0].Text, "overlapping path") {
+			t.Fatalf("same host: %s", r.Content[0].Text)
+		}
+		second := upload("two.example.com")
+		close(resume)
+		waitForTransfer(t, first, "completed")
+		waitForTransfer(t, second, "completed")
+	})
+
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
 	hub.mu.Lock()
 	previous := hub.fileScope
 	hub.mu.Unlock()
