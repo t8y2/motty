@@ -95,11 +95,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mosh
       - name: Test release build
         working-directory: motty
-        run: go test ./... -count=1 -timeout 15m
+        run: go test ./... -timeout 15m
       # The patched x/crypto is a module of its own, so ./... above skips it.
       - name: Test the patched x/crypto
         working-directory: motty/third_party/golang.org/x/crypto
-        run: go test ./ssh -count=1
+        run: go test ./ssh
 
   windows:
     name: Go tests (Windows)
@@ -122,19 +122,19 @@ jobs:
           cache-dependency-path: motty/go.sum
       - name: Test Windows desktop icon resources and owned shortcuts
         working-directory: motty
-        run: go test ./cmd/motty -run '^TestDesktop' -count=1 -timeout 2m
+        run: go test ./cmd/motty -run '^TestDesktop' -timeout 2m
       - name: Test remote tools platform handling
         working-directory: motty
-        run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools -count=1
+        run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools
       - name: Test the packages that read checked-out data
         working-directory: motty
-        run: go test ./internal/completion ./internal/sshconfig -count=1
+        run: go test ./internal/completion ./internal/sshconfig
       - name: Test the Windows Pi launcher resolution
         working-directory: motty
-        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)' -count=1
+        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)'
       - name: Test the Windows local terminal's ConPTY and portable update
         shell: bash
         working-directory: motty
         run: |
-          go test ./internal/localshell -run 'TestBundledConPTY' -count=1 -timeout 5m
-          go test ./internal/selfupdate -run 'TestSignedPortableUpgrade|TestPortableUpgradeRejects|TestWindowsPortable' -count=1 -timeout 5m
+          go test ./internal/localshell -run 'TestBundledConPTY' -timeout 5m
+          go test ./internal/selfupdate -run 'TestSignedPortableUpgrade|TestPortableUpgradeRejects|TestWindowsPortable' -timeout 5m
