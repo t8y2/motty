@@ -1091,6 +1091,15 @@ type ToolsMessages struct {
 	RemoteColSubnet                 string
 	RemoteColDriver                 string
 	RemoteColScope                  string
+	RemoteNetworkMembersFmt         string
+	RemoteNetworkMembersRunningFmt  string
+	RemoteGroupAllRunningFmt        string
+	RemoteGroupPartialRunningFmt    string
+	RemoteGroupStoppedFmt           string
+	RemoteNetworkExpandAll          string
+	RemoteNetworkCollapseAll        string
+	RemoteNetworkNoMembers          string
+	RemoteNetworkMemberUnlisted     string
 	RemoteEmptyImages               string
 	RemoteEmptyVolumes              string
 	RemoteEmptyNetworks             string
