@@ -984,7 +984,7 @@ var ChineseMessages = Messages{
 	RenameTabSubmit:                "重命名",
 	ErrTabNameRequired:             "请输入标签页名称。",
 	NewTabAllHosts:                 "全部主机",
-	NewTabPickerPlaceholder:        "搜索主机或本地 Shell…",
+	NewTabPickerPlaceholder:        "搜索主机、本地 Shell，或输入地址临时连接…",
 	NewTabPickerEmpty:              "没有匹配的主机或本地 Shell",
 	NewTabSortDefault:              "默认",
 	NewTabWorkspacePlaceholder:     "搜索工作区…",

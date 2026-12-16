@@ -984,7 +984,7 @@ var EnglishMessages = Messages{
 	RenameTabSubmit:                "Rename",
 	ErrTabNameRequired:             "Enter a name for the tab.",
 	NewTabAllHosts:                 "All hosts",
-	NewTabPickerPlaceholder:        "Search hosts or local shells…",
+	NewTabPickerPlaceholder:        "Search hosts, local shells, or type user@host…",
 	NewTabPickerEmpty:              "No matching hosts or local shells",
 	NewTabSortDefault:              "Default",
 	NewTabWorkspacePlaceholder:     "Search workspaces…",

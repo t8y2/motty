@@ -984,7 +984,7 @@ var TraditionalMessages = Messages{
 	RenameTabSubmit:                "重新命名",
 	ErrTabNameRequired:             "請輸入分頁名稱。",
 	NewTabAllHosts:                 "全部主機",
-	NewTabPickerPlaceholder:        "搜尋主機或本機 Shell…",
+	NewTabPickerPlaceholder:        "搜尋主機、本機 Shell，或輸入位址臨時連線…",
 	NewTabPickerEmpty:              "沒有符合的主機或本機 Shell",
 	NewTabSortDefault:              "預設",
 	NewTabWorkspacePlaceholder:     "搜尋工作區…",
