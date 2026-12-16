@@ -56,20 +56,28 @@ var (
 	// later Open would refuse to read. Nothing was written.
 	ErrTooLarge = errors.New("vault: the file would exceed its size limit")
 
-	// ErrKeystoreNotFound, ErrKeystoreUnavailable, ErrKeystoreDenied and
-	// ErrKeystoreFull are what a Keystore reports for a missing key, a system
-	// without a store, a refusal, and a store that has no room for another key.
+	// ErrKeystoreNotFound, ErrKeystoreUnavailable, ErrKeystoreDenied,
+	// ErrKeystoreFull and ErrKeystoreLocked are what a Keystore reports for a
+	// missing key, a system without a store, a refusal, a store that has no room
+	// for another key, and a locked store that LoadIfUnlocked will not ask to
+	// unlock.
 	ErrKeystoreNotFound    = errors.New("vault: the key is not in the secret store")
 	ErrKeystoreUnavailable = errors.New("vault: the system has no secret store")
 	ErrKeystoreDenied      = errors.New("vault: the secret store refused access")
 	ErrKeystoreFull        = errors.New("vault: the system's secret store is full")
+	ErrKeystoreLocked      = errors.New("vault: the secret store is locked")
 	ErrRollbackFailed      = errors.New("vault: could not restore the previous records")
 )
 
 // Keystore is a store for a small secret: what the data key lives in.
 type Keystore interface {
 	Store(service, account string, secret []byte) error
+	// Load returns the secret, asking the user to unlock the store when it is
+	// locked.
 	Load(service, account string) ([]byte, error)
+	// LoadIfUnlocked returns the secret only when the store can answer without
+	// asking the user to unlock it, and ErrKeystoreLocked when it is locked.
+	LoadIfUnlocked(service, account string) ([]byte, error)
 	Delete(service, account string) error
 }
 
@@ -233,18 +241,42 @@ func (vault *Vault) Len() int {
 	return count
 }
 
-// Prepare makes the vault usable: it takes the data key from the key store. It
-// returns ErrNeedsConversion for a file still kept by a master password,
-// ErrKeyLost when records exist but their key is gone, and ErrUnavailable when
-// there is no store. An empty vault with a store is ready: the key is made when
-// the first secret is saved.
+// Prepare makes the vault usable: it takes the data key from the key store,
+// asking the user to unlock a locked store. It returns ErrNeedsConversion for a
+// file still kept by a master password, ErrKeyLost when records exist but their
+// key is gone, and ErrUnavailable when there is no store. An empty vault with a
+// store is ready: the key is made when the first secret is saved.
 func (vault *Vault) Prepare() error {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
 	return vault.prepare(false)
 }
 
+// PrepareIfUnlocked is Prepare for work that must not show an unlock prompt: it
+// loads the data key only when the system store is already unlocked, and
+// returns ErrKeystoreLocked without asking when it is locked.
+func (vault *Vault) PrepareIfUnlocked() error {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.keys == nil {
+		return ErrUnavailable
+	}
+	return vault.prepareFrom(false, vault.keys.LoadIfUnlocked)
+}
+
+// KeyLoaded reports whether the data key is in memory, so reading a secret needs
+// no access to the store.
+func (vault *Vault) KeyLoaded() bool {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	return vault.key != nil
+}
+
 func (vault *Vault) prepare(create bool) error {
+	return vault.prepareFrom(create, vault.keys.Load)
+}
+
+func (vault *Vault) prepareFrom(create bool, load func(string, string) ([]byte, error)) error {
 	if vault.key != nil {
 		return nil
 	}
@@ -254,7 +286,7 @@ func (vault *Vault) prepare(create bool) error {
 	if vault.keys == nil {
 		return ErrUnavailable
 	}
-	key, err := vault.keys.Load(KeyService, KeyAccount)
+	key, err := load(KeyService, KeyAccount)
 	switch {
 	case err == nil && len(key) == keySize:
 		vault.key = key
@@ -263,7 +295,7 @@ func (vault *Vault) prepare(create bool) error {
 		return fmt.Errorf("%w: the stored key has the wrong size", ErrCorrupt)
 	case errors.Is(err, ErrKeystoreUnavailable):
 		return ErrUnavailable
-	case errors.Is(err, ErrKeystoreDenied):
+	case errors.Is(err, ErrKeystoreDenied), errors.Is(err, ErrKeystoreLocked):
 		return err
 	case !errors.Is(err, ErrKeystoreNotFound):
 		return err

@@ -294,7 +294,10 @@ func (state *State) vaultSecret(name string) (string, vaultResult) {
 	if vaultFile == nil || vaultFile.Len() == 0 {
 		return "", vaultMissing
 	}
-	value, found, err := vaultFile.Get(name)
+	if vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
+		return "", vaultLocked
+	}
+	value, found, err := vaultFile.GetIfKeyLoaded(name)
 	switch {
 	case errors.Is(err, vault.ErrNeedsConversion):
 		return "", vaultLocked

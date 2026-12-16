@@ -1093,6 +1093,11 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
+	if section == sectionKeys {
+		// Opening the page shows the keys the vault holds; a locked store asks
+		// to be unlocked now, never at start-up.
+		_ = state.loadVaultIdentities()
+	}
 	if returning {
 		state.refreshReturnedLocalFiles()
 	}

@@ -343,7 +343,7 @@ func (state *State) pruneTombstones() error {
 	if _, err := state.config.Prune(tombstoneKeep); err != nil {
 		return err
 	}
-	if state.secrets.vault == nil {
+	if state.secrets.vault == nil || !state.secrets.vault.KeyLoaded() {
 		return nil
 	}
 	cutoff := string(configstore.CutoffStamp(state.options.WallNow().Add(-tombstoneKeep)))

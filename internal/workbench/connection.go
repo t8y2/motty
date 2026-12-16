@@ -887,6 +887,15 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if state.appAccessBlocked() {
 		return
 	}
+	if !host.isLocal() && state.connectionNeedsVaultIdentities(host) {
+		if automatic {
+			// A restore or retry runs without the user asking for a key, so it
+			// may use only a store that is already unlocked.
+			_ = state.tryLoadVaultIdentities()
+		} else {
+			_ = state.loadVaultIdentities()
+		}
+	}
 	if workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
 		state.clearWorkspaceBroadcast(workspaceID)
 	}
@@ -1099,6 +1108,10 @@ func (session *Session) freezeDialedSSHPolicy(host Host) {
 // session's path. valid is false when the route is broken, and the config then
 // has no host to dial.
 func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Config, valid bool) {
+	// Reading stored keys needs the vault key. A store that is already unlocked
+	// answers here; a locked one waits for the user to open a key surface or
+	// start a connection, never for a background dial.
+	_ = state.tryLoadVaultIdentities()
 	config, route, valid := state.hostCatalog.sshConfigFor(host, session.host, state.connectionEnv(state.notifyFor(session)))
 	// A hardware security key signs through an agent. The window prepares one
 	// lazily, only when an identity turns out to be an sk-* key, and releases
@@ -1139,9 +1152,21 @@ func (state *State) connectionEnv(notify func()) connectEnv {
 	env.SSHDebugLog = state.writeSSHDebugLog
 	env.SSHDebugEnabled = state.sshDebugLogEnabled
 	if state.secrets.vault != nil {
-		env.Passwords = state.secrets.vault
+		env.Passwords = connectionSecrets{vault: state.secrets.vault}
 	}
 	return env
+}
+
+// connectionSecrets is the vault as a dial reads it: only a key already in
+// memory answers. The caller loads the key before a user-started connection
+// (see startConnectionWithSize) and tries without prompting for an automatic
+// one; a dial itself never opens an unlock prompt.
+type connectionSecrets struct {
+	vault *vault.Vault
+}
+
+func (secrets connectionSecrets) Get(name string) (string, bool, error) {
+	return secrets.vault.GetIfKeyLoaded(name)
 }
 
 // writeSSHDebugLog records one redacted connection trace line. The text comes

@@ -12,10 +12,12 @@ import (
 
 // memKeys is the system's secret store in memory, which a test can take away.
 type memKeys struct {
-	mu          sync.Mutex
-	items       map[[2]string][]byte
-	unavailable bool
-	loads       int
+	mu            sync.Mutex
+	items         map[[2]string][]byte
+	unavailable   bool
+	locked        bool
+	loads         int
+	unlockedLoads int
 }
 
 func (keys *memKeys) Store(service, account string, secret []byte) error {
@@ -35,6 +37,23 @@ func (keys *memKeys) Load(service, account string) ([]byte, error) {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
 	keys.loads++
+	return keys.load(service, account)
+}
+
+func (keys *memKeys) LoadIfUnlocked(service, account string) ([]byte, error) {
+	keys.mu.Lock()
+	defer keys.mu.Unlock()
+	keys.unlockedLoads++
+	if keys.unavailable {
+		return nil, vault.ErrKeystoreUnavailable
+	}
+	if keys.locked {
+		return nil, vault.ErrKeystoreLocked
+	}
+	return keys.load(service, account)
+}
+
+func (keys *memKeys) load(service, account string) ([]byte, error) {
 	if keys.unavailable {
 		return nil, vault.ErrKeystoreUnavailable
 	}
@@ -49,6 +68,12 @@ func (keys *memKeys) loadCount() int {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
 	return keys.loads
+}
+
+func (keys *memKeys) unlockedLoadCount() int {
+	keys.mu.Lock()
+	defer keys.mu.Unlock()
+	return keys.unlockedLoads
 }
 
 func (keys *memKeys) Delete(service, account string) error {

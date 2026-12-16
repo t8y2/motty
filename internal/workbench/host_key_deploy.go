@@ -173,6 +173,7 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 	if state.hostKeyDeploy.running || len(hostIDs) == 0 {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	deploy := &state.hostKeyDeploy
 	*deploy = hostKeyDeployment{}
 	var identity identityRecord

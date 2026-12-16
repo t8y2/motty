@@ -120,7 +120,7 @@ func (state *State) preparePassword(session *Session) {
 // system accounts remain ambiguous; legacy passwords are never candidates.
 func (state *State) singleSavedVNCAccount(owner string) (string, bool, error) {
 	vaultFile := state.secrets.vault
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
 		return "", false, nil
 	}
 	names, err := vaultFile.Names()
@@ -205,16 +205,16 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 		return
 	}
 	vaultFile := state.secrets.vault
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
 		return
 	}
 	if index := passwordQuestionIndex(state.passwordQuestions); index >= 0 && passwordName != "" {
-		if value, found, err := vaultFile.Get(passwordName); err == nil && found {
+		if value, found, err := vaultFile.GetIfKeyLoaded(passwordName); err == nil && found {
 			state.passwordFields[index].Insert(value)
 		}
 	}
 	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.hasSentOTP(session.endpoint, session.role) {
-		value, found, err := vaultFile.Get(state.otpSecretName(session))
+		value, found, err := vaultFile.GetIfKeyLoaded(state.otpSecretName(session))
 		if err != nil || !found {
 			return
 		}
@@ -368,7 +368,7 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 // updatePasswordCanSave 根据当前是手动输入还是已选共享凭证，更新保存复选框的可用状态。
 func (state *State) updatePasswordCanSave(session *Session) {
 	vaultFile := state.secrets.vault
-	canUseVault := vaultFile != nil && vaultFile.Prepare() == nil
+	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
 	if passwordIndex < 0 {
 		state.secrets.canSave = false

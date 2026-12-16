@@ -86,6 +86,11 @@ func (state *State) migrateSecretsToHosts(force bool) {
 		done()
 		return
 	}
+	// Reading the old names needs the vault's key. A locked store is migrated
+	// when the key is loaded on demand (see loadVaultIdentities).
+	if !vaultFile.KeyLoaded() {
+		return
+	}
 	names, err := vaultFile.Names()
 	if err != nil {
 		return

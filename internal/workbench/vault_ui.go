@@ -28,6 +28,9 @@ import (
 // secretsUI is the state of saving and using secrets.
 type secretsUI struct {
 	vault *vault.Vault
+	// identitiesLoaded is set once the stored keys and the key files named by
+	// saved passphrases have been read since the data key came into memory.
+	identitiesLoaded bool
 	// declined is set when the user dismissed the dialog that asks for the old
 	// master password, so the window does not ask again at every prompt until the
 	// next start; Settings can ask again.
@@ -243,7 +246,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		if name == "" || vaultFile == nil || vaultFile.Len() == 0 {
 			return autofillNone
 		}
-		saved, found, err := vaultFile.Get(name)
+		saved, found, err := vaultFile.GetIfKeyLoaded(name)
 		if err != nil || !found {
 			return autofillNone
 		}
@@ -278,7 +281,8 @@ func (state *State) autofill(session *Session) autofillResult {
 
 // canAutofill reports whether the question a connection is about to ask is one
 // the vault answers with no one's help, as a restore needs to know before it
-// decides to give up on the tab.
+// decides to give up on the tab. It reads only a key that is already in memory:
+// a locked store must not show an unlock prompt for a restore.
 func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	owner := state.secretOwner(session.host, status.Endpoint, status.EndpointRole)
 	vaultFile := state.secrets.vault
@@ -287,7 +291,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		if session.hasSentOTP(status.Endpoint, status.EndpointRole) {
 			return false
 		}
-		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
+		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
 	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
@@ -308,7 +312,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	default:
 		return false
 	}
-	_, found, err := vaultFile.Get(name)
+	_, found, err := vaultFile.GetIfKeyLoaded(name)
 	return err == nil && found
 }
 
@@ -334,7 +338,9 @@ func (state *State) forgetRefusedSecret(session *Session, name string) bool {
 func (state *State) offerToSave() {
 	state.secrets.save = false
 	vaultFile := state.secrets.vault
-	state.secrets.canSave = vaultFile != nil && vaultFile.Prepare() == nil
+	// A password prompt can open from a background reconnect; deciding whether
+	// the dialog can save must not ask the system store to unlock.
+	state.secrets.canSave = vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 }
 
 // stageSecret keeps what the user typed, if the box to save it is ticked, until the
@@ -456,12 +462,7 @@ func (state *State) submitVaultUnlock() {
 		return
 	}
 	state.secrets.declined = false
-	state.migrateSecretsToHosts(false)
-	state.reloadStoredIdentities() // keys that came by sync while it was locked
-	if state.sync.waitingForVault {
-		state.sync.waitingForVault = false
-		state.scheduleSync()
-	}
+	state.afterVaultKeyLoaded() // keys and names that arrived while it was locked
 	after := state.secrets.after
 	state.secrets.after = nil
 	state.closeModal()
@@ -549,6 +550,7 @@ func (state *State) clickVaultForget(id gfx.ID) {
 				return
 			}
 			state.status = state.messages.VaultCleared
+			state.secrets.identitiesLoaded = false
 			state.reloadStoredIdentities()
 		}
 		if returningHost {

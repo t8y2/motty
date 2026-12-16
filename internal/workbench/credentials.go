@@ -230,6 +230,7 @@ type credentialUI struct {
 }
 
 func (state *State) openCredentialDialog(id string) {
+	_ = state.loadVaultIdentities()
 	form := &state.credentialForm
 	*form = credentialUI{editing: id, auth: authPassword}
 	// The handles point at the form's own editors, which live as long as it does.
