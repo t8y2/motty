@@ -179,14 +179,36 @@ func (state *State) sortedResourceGroups() []remotetools.ResourceGroup {
 	}
 	column := order.Column
 	numeric := view.tab == remoteImages && (column == 2 || column == 3 || column == 4)
+	if view.tab == remoteNetworks && column == 2 {
+		numeric = true
+	}
 	// The same columns the table sorts by, read off the resource's own line:
 	// sizes and ages are numbers, usage is a flag.
-	value := func(resource remotetools.Resource) (string, float64, bool) {
+	value := func(group remotetools.ResourceGroup) (string, float64, bool) {
+		resource := group.Resource
 		resourceColumn := column
 		if view.tab == remoteNetworks {
 			if column == 2 {
-				// The usage cell is derived from the containers, not the listing.
-				return "", 0, false
+				// The usage cell is derived from the containers, not the listing:
+				// an unused network sorts below one whose containers stopped,
+				// below a partly running one, below one whose containers all run.
+				running := 0
+				for _, member := range group.Members {
+					if member.Container.Running() {
+						running++
+					}
+				}
+				row := remoteRow{memberCount: len(group.Members), runningCount: running, state: groupState(running, len(group.Members))}
+				rank := float64(0)
+				switch row.state {
+				case "stopped":
+					rank = 1
+				case "partial":
+					rank = 2
+				case "all":
+					rank = 3
+				}
+				return strings.ToLower(state.groupUsageLabel(&row)), rank, true
 			}
 			if column > 2 {
 				resourceColumn = column - 1
@@ -219,8 +241,8 @@ func (state *State) sortedResourceGroups() []remotetools.ResourceGroup {
 	}
 	sorted := append([]remotetools.ResourceGroup(nil), groups...)
 	slices.SortStableFunc(sorted, func(a, b remotetools.ResourceGroup) int {
-		aText, aNumber, aValid := value(a.Resource)
-		bText, bNumber, bValid := value(b.Resource)
+		aText, aNumber, aValid := value(a)
+		bText, bNumber, bValid := value(b)
 		if aValid != bValid {
 			if aValid {
 				return -1

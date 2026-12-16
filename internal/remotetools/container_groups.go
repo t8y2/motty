@@ -129,9 +129,6 @@ func networkMembersOf(report networkInspectReport) []Member {
 		members = append(members, member)
 	}
 	sortMembers(members)
-	if len(members) > maxGroupMembers {
-		members = members[:maxGroupMembers]
-	}
 	return members
 }
 
@@ -187,6 +184,9 @@ func BuildNetworkGroups(inventory NetworkInventory, containers []Container) []Re
 			members = append(members, member)
 		}
 		sortMembers(members)
+		if len(members) > maxGroupMembers {
+			members = members[:maxGroupMembers]
+		}
 		groups = append(groups, ResourceGroup{Resource: network, Members: members})
 	}
 	return groups
@@ -222,15 +222,17 @@ func BuildImageGroups(images []Resource, containers []Container) []ResourceGroup
 	return groups
 }
 
-// normalizeImageReference removes the digest and adds the tag `docker ps`
-// leaves out, so "nginx" and "nginx:latest" compare equal.
+// normalizeImageReference adds the tag `docker ps` leaves out, so "nginx" and
+// "nginx:latest" compare equal. A digest-pinned reference keeps its digest: two
+// digests of one repository are different images, and a container started by
+// digest names the digest it runs.
 func normalizeImageReference(reference string) string {
 	reference = strings.TrimSpace(reference)
-	if before, _, found := strings.Cut(reference, "@"); found {
-		reference = before
-	}
-	if reference == "" || reference == "<none>" {
+	if reference == "" || reference == "<none>" || reference == "<none>:<none>" {
 		return ""
+	}
+	if strings.Contains(reference, "@") {
+		return reference
 	}
 	slash := strings.LastIndex(reference, "/")
 	if colon := strings.LastIndex(reference, ":"); colon < 0 || colon < slash {

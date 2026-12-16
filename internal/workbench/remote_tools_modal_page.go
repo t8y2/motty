@@ -270,12 +270,16 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 // resource on the tab open or shut, shared by the networks and images tabs.
 func (state *State) declareRemoteGroupFoldButtons(expand, collapse gfx.ID, size float32, act func(gfx.ID)) {
 	m := state.messages.Tools
-	if ui.Button(m.RemoteNetworkExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(size, size).Shrink(0).
-		Tooltip(m.RemoteNetworkExpandAll).Hit(expand, m.RemoteNetworkExpandAll).Clicked() {
+	expandLabel, collapseLabel := m.RemoteNetworkExpandAll, m.RemoteNetworkCollapseAll
+	if state.remote.tab == remoteImages {
+		expandLabel, collapseLabel = m.RemoteImageExpandAll, m.RemoteImageCollapseAll
+	}
+	if ui.Button(expandLabel).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(size, size).Shrink(0).
+		Tooltip(expandLabel).Hit(expand, expandLabel).Clicked() {
 		ui.After(func() { act(expand) })
 	}
-	if ui.Button(m.RemoteNetworkCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(size, size).Shrink(0).
-		Tooltip(m.RemoteNetworkCollapseAll).Hit(collapse, m.RemoteNetworkCollapseAll).Clicked() {
+	if ui.Button(collapseLabel).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(size, size).Shrink(0).
+		Tooltip(collapseLabel).Hit(collapse, collapseLabel).Clicked() {
 		ui.After(func() { act(collapse) })
 	}
 }

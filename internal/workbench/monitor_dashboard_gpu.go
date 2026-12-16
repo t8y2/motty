@@ -224,10 +224,17 @@ func dashboardGPUProcesses(r *dashboardRow, g remotestats.GPU) ([]remotestats.GP
 	key := monitoring.GPUKey(g)
 	for _, sample := range r.snapshot.Sample.GPUs {
 		if monitoring.GPUKey(sample) == key {
-			return sample.Processes, sample.Vendor == "NVIDIA" && sample.UUID != ""
+			return sample.Processes, sample.ProcessesKnown
 		}
 	}
-	return nil, g.Vendor == "NVIDIA" && g.UUID != ""
+	return nil, g.ProcessesKnown
+}
+
+// dashboardGPUAllActive reports whether the GPU page paints one stacked frame
+// per card. A host whose card count dropped to one goes back to the single
+// card view even if the layout toggle was left on multi.
+func dashboardGPUAllActive(r *dashboardRow) bool {
+	return r.gpuAll && len(r.snapshot.GPUs) > 1
 }
 
 // dashboardGPUCardColumns is how many cards share one row: load, VRAM and the
@@ -353,13 +360,13 @@ func (s *State) declareDashboardGPUControls(p *monitoring.Panel, h Host, r *dash
 			// The layout toggle switches the page between the selected card's
 			// charts and one stacked frame per GPU.
 			icon, hint := iconRows2, s.messages.Dashboard.GPUAll
-			if r.gpuAll {
+			if dashboardGPUAllActive(r) {
 				icon, hint = iconColumns2, s.messages.Dashboard.GPUSingle
 			}
 			s.declareIconButton(hitDashboardGPULayoutList.At(int(h.ID)), icon, hint, false, iconButtonQuiet).
 				Absolute().Left(row.Width-dashboardGPUToggleWidth).Top(y+header).Size(dashboardGPUToggleWidth, 32)
 		}
-		if r.gpuAll {
+		if dashboardGPUAllActive(r) {
 			return
 		}
 		area := dashboardGPUCardWidth(r, row.Width)
@@ -536,7 +543,7 @@ func (s *State) paintDashboardGPUProcesses(c *gfx.Canvas, r *dashboardRow, g rem
 }
 
 func (s *State) paintDashboardGPUView(c *gfx.Canvas, r *dashboardRow, b gfx.Rect) {
-	if r.gpuAll && len(r.snapshot.GPUs) > 0 {
+	if dashboardGPUAllActive(r) {
 		s.paintDashboardGPUAll(c, r, b)
 		return
 	}

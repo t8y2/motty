@@ -29,6 +29,10 @@ var (
 	hitFormFieldCheck     = tree.Sub(formDialogHits, tree.Name("form-field-check"))
 	hitFormChoiceList     = tree.Sub(formDialogHits, tree.Name("form-choice"))
 	hitFormChoicesDismiss = tree.ID(formDialogHits, "form-choices-dismiss")
+	// formDialogScope is the form's own focus scope: while the form is trapped
+	// inside it, the controls of the tools and details dialogs beneath keep
+	// their scope and cannot be reached by a click or Tab.
+	formDialogScope = tree.ID(formDialogHits, "scope")
 )
 
 const maxFormFields = 8
@@ -338,10 +342,11 @@ func (state *State) declareFormDialog() {
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input. The
 	// form stands above a details window it was opened from, which is the layer
-	// the container and process details take.
+	// the container and process details take. Its own focus scope keeps clicks
+	// and Tab from reaching the dialogs or page controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer + 4,
-		Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
+		Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() { state.declareFormDialogBody() })
 	dialog.Footer(func() {

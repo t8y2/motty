@@ -81,6 +81,9 @@ type remoteContainerDetails struct {
 	networksLoading bool
 	networksFailed  bool
 	networksStatus  string
+	// networksNotice is the outcome of the last join, leave or readdress,
+	// shown in the tab after the reload once networksLoading ends.
+	networksNotice  string
 	networksRequest uint64
 	networksCancel  func()
 	networks        remotetools.ContainerNetworks
@@ -1296,6 +1299,8 @@ func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *
 		notice, tone = m.RemoteLoading, rp.muted
 	case details.networksFailed:
 		notice, tone = details.networksStatus, rp.red
+	case details.networksNotice != "" && !details.networksLoading:
+		notice, tone = details.networksNotice, rp.green
 	case details.networksLoaded && len(links) == 0:
 		notice, tone = m.RemoteContainerNetworksEmpty, rp.muted
 	}
@@ -1316,7 +1321,8 @@ func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *
 			}
 			if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.networksLoading).Clicked() {
 				ui.After(func() {
-					details.networksLoaded = false
+					details.networksLoaded, details.networksFailed = false, false
+					details.networksNotice = ""
 					state.loadRemoteContainerNetworks()
 				})
 			}
@@ -1526,7 +1532,16 @@ func (state *State) askReaddressContainerNetwork(network, current string) {
 					if err := remotetools.ContainerLeaveNetwork(ctx, runner, network, container.ID); err != nil {
 						return err
 					}
-					return remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, ip)
+					if err := remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, ip); err != nil {
+						// The leave already detached the container: put it back on
+						// its previous address rather than leaving it without the
+						// network the user only meant to renumber.
+						if restoreErr := remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, current); restoreErr != nil {
+							return fmt.Errorf("%w; restore failed: %v", err, restoreErr)
+						}
+						return err
+					}
+					return nil
 				})
 			return ""
 		},
@@ -1570,7 +1585,12 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 	view := &state.remote
 	details := &view.containerDetails
 	if !details.open || view.stale || view.loading || view.collectedAt.IsZero() {
-		view.status, view.failed = state.messages.Tools.RemoteRefreshRequired, true
+		reason := state.messages.Tools.RemoteRefreshRequired
+		view.status, view.failed = reason, true
+		if details.open {
+			details.networksLoaded, details.networksFailed = true, true
+			details.networksStatus, details.networksNotice = reason, ""
+		}
 		return
 	}
 	session, ok := state.remoteSession()
@@ -1580,6 +1600,7 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 	view.serial++
 	serial, sourceID := view.serial, session.ID
 	detailsSerial := details.serial
+	details.networksNotice = ""
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
@@ -1598,15 +1619,22 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 				return
 			}
 			if err != nil {
-				view.failed, view.status = true, state.remoteErrorText(err)
+				reason := state.remoteErrorText(err)
+				view.failed, view.status = true, reason
+				if details := &view.containerDetails; details.open && details.serial == detailsSerial {
+					details.networksLoaded, details.networksFailed = true, true
+					details.networksStatus, details.networksNotice = reason, ""
+				}
 				return
 			}
 			view.failed, view.status = false, done
 			if details := &view.containerDetails; details.open && details.serial == detailsSerial {
-				details.networksLoaded, details.networksStatus = false, ""
+				details.networksLoaded, details.networksFailed = false, false
+				details.networksStatus, details.networksNotice = "", done
 				state.loadRemoteContainerNetworks()
 			}
 			state.refreshRemoteTools()
+			view.note = done
 		})
 	}()
 }

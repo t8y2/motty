@@ -478,3 +478,174 @@ func TestAStaticAddressIsCheckedBeforeItIsSent(t *testing.T) {
 	state.submitForm()
 	waitFor(t, state, func() bool { return !state.remote.loading })
 }
+
+// A form opened over the details dialog keeps the keyboard in its own scope:
+// the details controls beneath it stay in the dialog scope, so a press or Tab
+// cannot reach them while the form is on top.
+func TestFormOverDetailsTrapsFocusInItsOwnScope(t *testing.T) {
+	state, _ := openGroupMemberDetails(t, remoteImages)
+	details := &state.remote.containerDetails
+	state.selectRemoteContainerDetailTab(hitRemoteContainerDetailsNetworks)
+	waitFor(t, state, func() bool { return details.networksLoaded })
+	state.askJoinContainerNetwork()
+	if state.modal != modalForm {
+		t.Fatalf("modal = %d, want the join form", state.modal)
+	}
+	canvas := paintGroupToolsPage(t, state)
+	if canvas.TrappedFocusScope() != formDialogScope {
+		t.Fatalf("trapped scope = %v, want the form's own scope %v", canvas.TrappedFocusScope(), formDialogScope)
+	}
+	var formHit, detailsHit bool
+	for _, hit := range canvas.Hits() {
+		switch hit.ID {
+		case hitFormSubmit:
+			formHit = true
+			if hit.Scope != formDialogScope {
+				t.Fatalf("form control is in scope %v, want %v", hit.Scope, formDialogScope)
+			}
+		case hitRemoteContainerDetailsClose:
+			detailsHit = true
+			if hit.Scope != dialogScope {
+				t.Fatalf("details close is in scope %v, want %v", hit.Scope, dialogScope)
+			}
+		}
+	}
+	if !formHit || !detailsHit {
+		t.Fatalf("missing hits: form=%v details=%v", formHit, detailsHit)
+	}
+	// Cancelling the form returns to the details dialog it came from.
+	state.Click(hitFormCancel)
+	if state.modal != modalRemoteTools || !state.remote.containerDetails.open {
+		t.Fatalf("after cancel modal=%d detailsOpen=%v", state.modal, state.remote.containerDetails.open)
+	}
+}
+
+// A network action reports its result in the details tab that started it: a
+// success survives the reload that follows, and a failure shows the reason there
+// rather than only in the tools status line behind the dialog.
+func TestNetworkActionFeedbackIsVisibleInContainerDetails(t *testing.T) {
+	state, fake := openGroupMemberDetails(t, remoteImages)
+	details := &state.remote.containerDetails
+	state.selectRemoteContainerDetailTab(hitRemoteContainerDetailsNetworks)
+	waitFor(t, state, func() bool { return details.networksLoaded })
+	m := state.messages.Tools
+
+	state.askJoinContainerNetwork()
+	state.form.set(0, "app_default")
+	state.submitForm()
+	done := fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteContainerNetworkJoin+" app_default")
+	waitFor(t, state, func() bool {
+		return !state.remote.loading && !details.networksLoading && details.networksLoaded && details.networksNotice == done
+	})
+	if canvas := paintGroupToolsPage(t, state); !groupToolsPageHasText(canvas, done) {
+		t.Fatalf("the join result is not painted in the details tab")
+	}
+
+	inner := fake.runCommand
+	fake.runCommand = func(ctx context.Context, command string, max int) ([]byte, error) {
+		if strings.Contains(command, "docker network connect") {
+			return []byte("Error response from daemon: network is busy"), errors.New("exit status 1")
+		}
+		return inner(ctx, command, max)
+	}
+	state.askJoinContainerNetwork()
+	state.form.set(0, "app_default")
+	state.submitForm()
+	waitFor(t, state, func() bool { return !state.remote.loading && details.networksFailed && details.networksLoaded })
+	if !strings.Contains(details.networksStatus, "network is busy") {
+		t.Fatalf("details status = %q, want the failure reason", details.networksStatus)
+	}
+	if details.networksNotice != "" {
+		t.Fatalf("a failed action kept the previous notice %q", details.networksNotice)
+	}
+	if canvas := paintGroupToolsPage(t, state); !groupToolsPageHasText(canvas, details.networksStatus) {
+		t.Fatalf("the failure %q is not painted in the details tab", details.networksStatus)
+	}
+}
+
+// Readdressing leaves and rejoins the network; when the join fails, the
+// container is put back on its previous address and the error is reported.
+func TestReaddressFailureRestoresThePreviousNetworkAddress(t *testing.T) {
+	state, fake := openGroupMemberDetails(t, remoteImages)
+	details := &state.remote.containerDetails
+	state.selectRemoteContainerDetailTab(hitRemoteContainerDetailsNetworks)
+	waitFor(t, state, func() bool { return details.networksLoaded })
+
+	var mu sync.Mutex
+	var commands []string
+	inner := fake.runCommand
+	fake.runCommand = func(ctx context.Context, command string, max int) ([]byte, error) {
+		mu.Lock()
+		commands = append(commands, command)
+		mu.Unlock()
+		switch {
+		case strings.Contains(command, "docker network connect --ip 172.18.0.9"):
+			return []byte("Error response from daemon: address already in use"), errors.New("exit status 1")
+		case strings.Contains(command, "docker network connect --ip 172.18.0.2"):
+			return nil, nil
+		case strings.Contains(command, "docker network disconnect app_default"):
+			return nil, nil
+		default:
+			return inner(ctx, command, max)
+		}
+	}
+	state.askReaddressContainerNetwork("app_default", "172.18.0.2")
+	state.form.set(0, "172.18.0.9")
+	state.submitForm()
+	waitFor(t, state, func() bool { return !state.remote.loading && details.networksFailed })
+	mu.Lock()
+	seen := append([]string(nil), commands...)
+	mu.Unlock()
+	restored := false
+	for _, command := range seen {
+		if strings.Contains(command, "docker network connect --ip 172.18.0.2 app_default") {
+			restored = true
+		}
+	}
+	if !restored {
+		t.Fatalf("the previous address was not restored: commands = %q", seen)
+	}
+	if !strings.Contains(details.networksStatus, "address already in use") {
+		t.Fatalf("details status = %q, want the join failure", details.networksStatus)
+	}
+}
+
+// The networks tab's Usage column sorts by the derived running summary and is
+// searchable like any other cell.
+func TestNetworkUsageSortsAndMatchesSearch(t *testing.T) {
+	state, _ := openGroupToolsTab(t, remoteNetworks)
+	state.remote.ordering[remoteNetworks] = components.TableSortState{
+		Column: 2, Direction: components.TableSortAscending,
+	}
+	state.rebuildRemoteRows()
+	if rows := state.remote.rows; len(rows) != 2 || rows[0].key != "bbbbbbbbbbbb" {
+		t.Fatalf("ascending usage did not put the unused network first: %+v", rows)
+	}
+	state.remote.ordering[remoteNetworks] = components.TableSortState{
+		Column: 2, Direction: components.TableSortDescending,
+	}
+	state.rebuildRemoteRows()
+	if rows := state.remote.rows; len(rows) != 2 || rows[0].key != "aaaaaaaaaaaa" {
+		t.Fatalf("descending usage did not put the used network first: %+v", rows)
+	}
+	state.remote.searches[remoteNetworks].queryEditor().Insert("unused")
+	state.rebuildRemoteRows()
+	if rows := state.remote.rows; len(rows) != 1 || rows[0].key != "bbbbbbbbbbbb" {
+		t.Fatalf("searching the usage column = %+v", rows)
+	}
+}
+
+// The dangling filter counts only the images it shows in the search total.
+func TestDanglingSearchCountsTheFilteredImages(t *testing.T) {
+	state, _ := openGroupToolsTab(t, remoteImages)
+	if len(state.remote.resourceGroups) != 2 {
+		t.Fatalf("resource groups = %+v", state.remote.resourceGroups)
+	}
+	state.remote.resourceGroups[0].Resource.Dangling = true
+	state.remote.imageFilter = imageFilterDangling
+	state.remote.searches[remoteImages].queryEditor().Insert("shop")
+	state.rebuildRemoteRows()
+	if state.remote.sourceTotal != 1 {
+		t.Fatalf("sourceTotal = %d, want only the dangling image", state.remote.sourceTotal)
+	}
+}

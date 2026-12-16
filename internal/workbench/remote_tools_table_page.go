@@ -380,10 +380,18 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		})
 		if isGroupRow {
 			chevron := lucideIcons[iconChevronRight]
-			expandTip := state.messages.Tools.RemoteComposeExpandAll
+			expandTip, collapseTip := state.messages.Tools.RemoteComposeExpandAll, state.messages.Tools.RemoteComposeCollapseAll
+			if record.kind == remoteRowResourceGroup {
+				switch state.remote.tab {
+				case remoteImages:
+					expandTip, collapseTip = state.messages.Tools.RemoteImageExpandAll, state.messages.Tools.RemoteImageCollapseAll
+				case remoteNetworks:
+					expandTip, collapseTip = state.messages.Tools.RemoteNetworkExpandAll, state.messages.Tools.RemoteNetworkCollapseAll
+				}
+			}
 			if record.expanded {
 				chevron = lucideIcons[iconChevronDown]
-				expandTip = state.messages.Tools.RemoteComposeCollapseAll
+				expandTip = collapseTip
 			}
 			// A network with nothing attached has nothing to fold open.
 			empty := record.kind == remoteRowResourceGroup && record.memberCount == 0

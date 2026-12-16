@@ -3286,6 +3286,8 @@ var traditionalTools = ToolsMessages{
 	RemoteGroupStoppedFmt:           "已停止 (0/%d)",
 	RemoteNetworkExpandAll:          "展開全部網路",
 	RemoteNetworkCollapseAll:        "摺疊全部網路",
+	RemoteImageExpandAll:            "展開全部映像",
+	RemoteImageCollapseAll:          "摺疊全部映像",
 	RemoteNetworkNoMembers:          "無關聯容器",
 	RemoteNetworkMemberUnlisted:     "未在容器列表中",
 	RemoteEmptyImages:               "沒有映像。",

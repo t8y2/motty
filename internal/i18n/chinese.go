@@ -3286,6 +3286,8 @@ var chineseTools = ToolsMessages{
 	RemoteGroupStoppedFmt:           "已停止 (0/%d)",
 	RemoteNetworkExpandAll:          "展开全部网络",
 	RemoteNetworkCollapseAll:        "折叠全部网络",
+	RemoteImageExpandAll:            "展开全部镜像",
+	RemoteImageCollapseAll:          "折叠全部镜像",
 	RemoteNetworkNoMembers:          "无关联容器",
 	RemoteNetworkMemberUnlisted:     "未在容器列表中",
 	RemoteEmptyImages:               "没有镜像。",

@@ -2,6 +2,7 @@ package remotetools
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -172,5 +173,70 @@ func TestReadNetworksSkipsTheInspectWhenThereAreNone(t *testing.T) {
 	inventory, err := ReadNetworks(context.Background(), runner)
 	if err != nil || len(inventory.Networks) != 0 || len(runner.commands) != 1 {
 		t.Fatalf("inventory = %+v, commands = %q, %v", inventory, runner.commands, err)
+	}
+}
+
+func TestBuildImageGroupsKeepsDigestPinnedImagesApart(t *testing.T) {
+	const firstDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	const secondDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	images, err := ParseResources(Images, []byte(
+		"sha256:aaaaaaaaaaaaaaaa|repo@"+firstDigest+"|10 MB|1 hour|0\n"+
+			"sha256:bbbbbbbbbbbbbbbb|repo@"+secondDigest+"|10 MB|1 hour|0\n"+
+			"sha256:cccccccccccccccc|repo:latest|10 MB|1 hour|0\n"), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers := []Container{
+		{ID: "aaa1", Name: "first", Image: "repo@" + firstDigest, State: "running"},
+		{ID: "bbb2", Name: "second", Image: "repo@" + secondDigest, State: "running"},
+		{ID: "ccc3", Name: "latest", Image: "repo", State: "running"},
+	}
+	groups := BuildImageGroups(images, containers)
+	if len(groups) != 3 {
+		t.Fatalf("groups = %+v", groups)
+	}
+	if len(groups[0].Members) != 1 || groups[0].Members[0].Container.Name != "first" {
+		t.Fatalf("first digest members = %+v", groups[0].Members)
+	}
+	if len(groups[1].Members) != 1 || groups[1].Members[0].Container.Name != "second" {
+		t.Fatalf("second digest members = %+v", groups[1].Members)
+	}
+	if len(groups[2].Members) != 1 || groups[2].Members[0].Container.Name != "latest" {
+		t.Fatalf("tagged image members = %+v", groups[2].Members)
+	}
+}
+
+// A network with more containers than one resource shows keeps every running
+// container before truncating members, even when its name sorts last.
+func TestNetworkGroupsKeepRunningMembersBeforeTruncating(t *testing.T) {
+	report := networkInspectReport{ID: appNetworkID, Name: "app_default", Containers: map[string]networkEndpoint{}}
+	containers := make([]Container, 0, maxGroupMembers+1)
+	for i := 0; i < maxGroupMembers; i++ {
+		id := fmt.Sprintf("%012d", i)
+		name := fmt.Sprintf("a%03d", i)
+		report.Containers[id] = networkEndpoint{Name: name}
+		containers = append(containers, Container{ID: id, Name: name, State: "exited"})
+	}
+	const runningID = "999999999999"
+	report.Containers[runningID] = networkEndpoint{Name: "zzz-running"}
+	containers = append(containers, Container{ID: runningID, Name: "zzz-running", State: "running"})
+
+	members := networkMembersOf(report)
+	if len(members) != maxGroupMembers+1 {
+		t.Fatalf("networkMembersOf kept %d members before the container join, want %d", len(members), maxGroupMembers+1)
+	}
+	networks, err := ParseResources(Networks, []byte(networkListing()), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := BuildNetworkGroups(NetworkInventory{
+		Networks:  networks,
+		Endpoints: map[string][]Member{"aaaaaaaaaaaa": members},
+	}, containers)
+	if len(groups) != 2 || len(groups[0].Members) != maxGroupMembers {
+		t.Fatalf("truncated groups = %d members %d", len(groups), len(groups[0].Members))
+	}
+	if groups[0].Members[0].Name != "zzz-running" {
+		t.Fatalf("the running container was dropped by truncation: first = %+v", groups[0].Members[0])
 	}
 }

@@ -3286,6 +3286,8 @@ var englishTools = ToolsMessages{
 	RemoteGroupStoppedFmt:           "Stopped (0/%d)",
 	RemoteNetworkExpandAll:          "Expand all networks",
 	RemoteNetworkCollapseAll:        "Collapse all networks",
+	RemoteImageExpandAll:            "Expand all images",
+	RemoteImageCollapseAll:          "Collapse all images",
 	RemoteNetworkNoMembers:          "No containers attached",
 	RemoteNetworkMemberUnlisted:     "Not in the container list",
 	RemoteEmptyImages:               "There are no images.",

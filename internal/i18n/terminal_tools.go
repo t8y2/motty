@@ -1098,6 +1098,8 @@ type ToolsMessages struct {
 	RemoteGroupStoppedFmt           string
 	RemoteNetworkExpandAll          string
 	RemoteNetworkCollapseAll        string
+	RemoteImageExpandAll            string
+	RemoteImageCollapseAll          string
 	RemoteNetworkNoMembers          string
 	RemoteNetworkMemberUnlisted     string
 	RemoteEmptyImages               string

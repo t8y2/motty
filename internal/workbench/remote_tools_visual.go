@@ -1419,12 +1419,12 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 				}
 			})
 			ui.Spacer()
-			if ui.Button(m.RemoteNetworkExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
-				Tooltip(m.RemoteNetworkExpandAll).Hit(hitRemoteGroupExpandAll, m.RemoteNetworkExpandAll).Clicked() {
+			if ui.Button(m.RemoteImageExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteImageExpandAll).Hit(hitRemoteGroupExpandAll, m.RemoteImageExpandAll).Clicked() {
 				ui.After(func() { w.act(hitRemoteGroupExpandAll) })
 			}
-			if ui.Button(m.RemoteNetworkCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
-				Tooltip(m.RemoteNetworkCollapseAll).Hit(hitRemoteGroupCollapseAll, m.RemoteNetworkCollapseAll).Clicked() {
+			if ui.Button(m.RemoteImageCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteImageCollapseAll).Hit(hitRemoteGroupCollapseAll, m.RemoteImageCollapseAll).Clicked() {
 				ui.After(func() { w.act(hitRemoteGroupCollapseAll) })
 			}
 			if ui.Button(m.RemotePull).Icon(lucideIcons[iconDownload]).Small().Shrink(0).

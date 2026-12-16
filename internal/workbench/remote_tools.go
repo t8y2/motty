@@ -1944,21 +1944,39 @@ func (state *State) rebuildRemoteRows() {
 	}
 	if view.tab.hasContainerGroups() {
 		groups := state.sortedResourceGroups()
-		view.sourceTotal = len(groups)
+		view.sourceTotal = 0
 		for _, group := range groups {
 			resource := group.Resource
 			if view.tab == remoteImages && view.imageFilter == imageFilterDangling && !resource.Dangling {
 				continue
 			}
-			row := remoteRow{
-				key:        resource.Key,
-				kind:       remoteRowResourceGroup,
-				selectable: true,
-				dangling:   resource.Dangling,
-				inUse:      resource.InUse,
-				cells:      resourceGroupRowCells(resource),
+			view.sourceTotal++
+			running := 0
+			for _, member := range group.Members {
+				if member.Container.Running() {
+					running++
+				}
 			}
-			if view.tab == remoteImages {
+			row := remoteRow{
+				key:          resource.Key,
+				kind:         remoteRowResourceGroup,
+				selectable:   true,
+				dangling:     resource.Dangling,
+				inUse:        resource.InUse,
+				state:        groupState(running, len(group.Members)),
+				memberCount:  len(group.Members),
+				runningCount: running,
+				cells:        resourceGroupRowCells(resource),
+			}
+			switch view.tab {
+			case remoteNetworks:
+				// The usage column sits between the subnet and the ID; the listing
+				// carries the other cells in order.
+				base := resourceGroupRowCells(resource)
+				row.cells = [remoteMaxColumns]string{
+					base[0], base[1], state.groupUsageLabel(&row), base[2], base[3], base[4],
+				}
+			case remoteImages:
 				// The usage cell the listing does not carry comes after the
 				// age. Its text is the badge's label, so search and assistive
 				// reading see the state.
@@ -1966,6 +1984,9 @@ func (state *State) rebuildRemoteRows() {
 					row.cells[4] = state.messages.Tools.RemoteColInUse
 				} else {
 					row.cells[4] = state.messages.Tools.RemoteUnused
+				}
+				if row.memberCount > 0 {
+					row.cells[4] = fmt.Sprintf("%s (%d)", row.cells[4], row.memberCount)
 				}
 			}
 			resourceMatches := query == "" || resourceRowMatchesQuery(row.cells, query)
@@ -1981,28 +2002,6 @@ func (state *State) rebuildRemoteRows() {
 			groupKey := state.resourceGroupKey(resource.Key)
 			row.expanded = len(group.Members) > 0 &&
 				(view.resourceExpanded[groupKey] || (query != "" && len(matchedMembers) > 0))
-			running := 0
-			for _, member := range group.Members {
-				if member.Container.Running() {
-					running++
-				}
-			}
-			row.state = groupState(running, len(group.Members))
-			row.memberCount = len(group.Members)
-			row.runningCount = running
-			switch view.tab {
-			case remoteNetworks:
-				// The usage column sits between the subnet and the ID; the listing
-				// carries the other cells in order.
-				base := resourceGroupRowCells(resource)
-				row.cells = [remoteMaxColumns]string{
-					base[0], base[1], state.groupUsageLabel(&row), base[2], base[3], base[4],
-				}
-			case remoteImages:
-				if row.memberCount > 0 {
-					row.cells[4] = fmt.Sprintf("%s (%d)", row.cells[4], row.memberCount)
-				}
-			}
 			view.rows = append(view.rows, row)
 			if !row.expanded {
 				continue

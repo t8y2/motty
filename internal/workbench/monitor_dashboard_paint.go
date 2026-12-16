@@ -187,7 +187,7 @@ func (s *State) declareDashboardEmpty() ui.Box {
 func dashboardHostHeight(r *dashboardRow, w float32) float32 {
 	header := dashboardHeadingHeight(w)
 	if r.page == 3 {
-		if r.gpuAll && len(r.snapshot.GPUs) > 0 {
+		if dashboardGPUAllActive(r) {
 			return header + dashboardGPUAllHeight(r, w) + 18
 		}
 		return header + dashboardGPUSummaryHeight(r, w) + dashboardGPUPlotHeight(w) + 54
