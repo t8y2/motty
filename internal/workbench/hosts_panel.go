@@ -55,6 +55,12 @@ const (
 	hostsPanelNameLine        = float32(20)
 	hostsPanelDetailLine      = float32(16)
 	hostsPanelRowPad          = float32(6)
+	// hostsPanelSidePad is the horizontal padding shared by the search box, the
+	// protocol filter, and flat (ungrouped) host rows so their left edges align.
+	hostsPanelSidePad = float32(8)
+	// hostsPanelGroupedHostLead is the leading offset after the tree's indent
+	// for grouped host rows (20 + 4 = 24), aligning the badge with folder icons.
+	hostsPanelGroupedHostLead = float32(4)
 	hostsPanelIndent          = float32(20)
 	hostsPanelBadge           = float32(16)
 	hostsPanelLight           = float32(10)
@@ -416,6 +422,17 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 	return fmt.Sprintf("%s@%s:%d", user, address, host.Port)
 }
 
+// hostsPanelHostLead returns the leading offset for a host row's content:
+// flat rows (Depth == 0) align with the search and protocol controls above,
+// while grouped rows (Depth > 0) keep a 4px offset after the tree indent so
+// their badges align with the group folder icons.
+func hostsPanelHostLead(entry hostTreeRow) float32 {
+	if entry.Depth == 0 {
+		return hostsPanelSidePad
+	}
+	return hostsPanelGroupedHostLead
+}
+
 // hostsPanelDeclareRow declares what is in row i after the Tree's chevron: a
 // group's name and count, or a host's badge, name and connection light. The
 // badge and the light are painted into their slots by the row's drawer.
@@ -446,11 +463,12 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	}
 	host := state.hosts[entry.HostIndex]
 	d := panel.drawer(state, i)
+	lead := hostsPanelHostLead(entry)
 	// The two lines take the heights the row was measured for, so the block sits
 	// centered in the row however the fonts measure their own glyphs: the name
 	// stays at the padding in both modes, the connection fills what is left.
 	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
-	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, 4).Draw(d.fn).Children(func() {
+	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn).Children(func() {
 		ui.Slot().Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
 		ui.Column().Grow(1).MinWidth(0).Children(func() {
 			ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
@@ -511,8 +529,9 @@ func (row *hostsPanelRowDrawer) paint(d *ui.DrawContext) {
 	// The badge and the light are both centered in the row, so a row that grows
 	// to show the connection keeps them on its middle line rather than on one of
 	// the two lines of text.
+	lead := hostsPanelHostLead(entry)
 	badge := gfx.Rect{
-		X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2,
+		X: room.X + lead, Y: room.Y + (room.Height-hostsPanelBadge)/2,
 		Width: hostsPanelBadge, Height: hostsPanelBadge,
 	}
 	state.paintHostCatalogIcon(d.Canvas, host, badge, pal.workspace)
@@ -584,7 +603,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
 				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
 			if panel.search.Text() != "" {
@@ -601,7 +620,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				ui.Canvas().RequestFocus(panel.tree.RowID(0))
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
 			}
