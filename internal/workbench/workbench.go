@@ -553,6 +553,7 @@ type State struct {
 	fileManagerRect   gfx.Rect
 	remoteWindows     []*remoteToolsWindow
 	remoteWindow      *remoteToolsWindow // set only on a native tool window's isolated presenter
+	x11               *x11Windows        // built-in X11 display server, created on first use
 	closed            bool
 	// saveBlocked is set when the state file came from a newer build: nothing is
 	// ever written over it. stateNotice is the dialog that tells the user why a
@@ -1523,6 +1524,9 @@ func (state *State) Close() {
 	state.closeRemoteToolsWindows()
 	state.closeDetachedModules()
 	state.closeFileWindows()
+	if state.x11 != nil {
+		state.x11.closeAll()
+	}
 	state.closeSFTPWindows()
 	if state.update.install.cancel != nil {
 		state.update.install.cancel()
@@ -1887,6 +1891,9 @@ func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
 	state.invalidateDetachedModules()
 	state.fileWindows.invalidate()
+	if state.x11 != nil {
+		state.x11.invalidate()
+	}
 }
 
 // systemLogin is the account name SSH uses for a host that names none.
