@@ -85,17 +85,21 @@ func linuxShellCommand(script string) string {
 // rows are bounded by what MaxGPUs cards at MaxGPUProcesses each can carry.
 // gpuQueryTimeoutSeconds bounds the NVIDIA status query and the ROCm fallback
 // in the sampler script; gpuProcessTimeoutSeconds bounds NVIDIA's compute
-// process query. The script is generated from these constants because the
-// worker's stall budget is worked out from the same numbers: a sample waiting
-// out a probe timeout is slow, not stuck.
+// process query. After either deadline timeout waits gpuKillGraceSeconds for
+// the probe to exit before sending KILL, so a tool that ignores TERM cannot
+// hold the sample loop. The script is generated from these constants because
+// the worker's stall budget is worked out from the same numbers: a sample
+// waiting out a probe timeout is slow, not stuck.
 const (
 	gpuQueryTimeoutSeconds   = 3
 	gpuProcessTimeoutSeconds = 2
+	gpuKillGraceSeconds      = 1
 )
 
 var command = strings.NewReplacer(
 	"@GPU_QUERY_TIMEOUT@", strconv.Itoa(gpuQueryTimeoutSeconds),
 	"@GPU_PROCESS_TIMEOUT@", strconv.Itoa(gpuProcessTimeoutSeconds),
+	"@GPU_KILL_GRACE@", strconv.Itoa(gpuKillGraceSeconds),
 ).Replace(commandTemplate)
 
 const commandTemplate = `# motty-stats-v2
@@ -103,8 +107,13 @@ LC_ALL=C
 export LC_ALL
 gpu_timeout=
 gpu_proc_timeout=
-if command -v timeout >/dev/null 2>&1; then gpu_timeout='timeout @GPU_QUERY_TIMEOUT@'; fi
-if command -v timeout >/dev/null 2>&1; then gpu_proc_timeout='timeout @GPU_PROCESS_TIMEOUT@'; fi
+if timeout -k @GPU_KILL_GRACE@ 1 true >/dev/null 2>&1; then
+	gpu_timeout='timeout -k @GPU_KILL_GRACE@ @GPU_QUERY_TIMEOUT@'
+	gpu_proc_timeout='timeout -k @GPU_KILL_GRACE@ @GPU_PROCESS_TIMEOUT@'
+elif command -v timeout >/dev/null 2>&1; then
+	gpu_timeout='timeout @GPU_QUERY_TIMEOUT@'
+	gpu_proc_timeout='timeout @GPU_PROCESS_TIMEOUT@'
+fi
 # gpu-probe-begin
 gpu_read() {
 	v=-
@@ -265,15 +274,17 @@ sample() {
 		[ "$ma" -lt 0 ] && ma=0
 		[ "$ma" -gt "$mt" ] && ma=$mt
 	fi
-	[ -n "$ma" ] && [ -n "$mt" ] || return 1
+	case $mt in '' | *[!0-9]*) return 1 ;; esac
+	case $ma in '' | *[!0-9]*) return 1 ;; esac
 	read -r up _ </proc/uptime
+	case $up in '' | *[!0-9.]*) return 1 ;; esac
 	printf 'gop-net-primary %s\n' "${primary:--}"
 	printf 'gop-stats-v2 %s %s %s %s %s %s %s\n' "$busy" "$total" "$rx" "$tx" "$mt" "$ma" "$up" || exit 0
 }
 sample || exit 1
 sleep 0.25 2>/dev/null || sleep 1
 while :; do
-	sample || exit 1
+	sample || sleep 1
 	sleep 1
 done`
 
