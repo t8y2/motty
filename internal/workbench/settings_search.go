@@ -228,6 +228,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
+		if state.options.OpenContentWindow != nil {
+			mw := m.ModuleWindows
+			moduleAlias := "separate window pop out detach floating 独立窗口 弹出 分离 弹窗 視窗 彈出"
+			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
+			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
+				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
+			}
+		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")

@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/document"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
@@ -38,10 +39,12 @@ type fileWindowManager struct {
 	tabStrip tabStrip
 	tabs     fileWindowTabUI
 	// page is the window's page, made on the first paint.
-	page       *ui.Page // UI thread only
-	closingAll bool     // UI thread only
-	closeQueue []string // UI thread only
-	closeDone  func()   // UI thread only
+	page          *ui.Page // UI thread only
+	closingAll    bool     // UI thread only
+	closeQueue    []string // UI thread only
+	closeDone     func()   // UI thread only
+	chipDrag      detachedChipDrag
+	pendingOrigin *gfx.Point
 }
 type fileDocumentEvent struct {
 	document                     *fileDocument
@@ -134,7 +137,7 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
-	if state.options.OpenContentWindow == nil {
+	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
 	}
 	var session *Session
@@ -306,7 +309,9 @@ func (state *State) pumpFileWindows() {
 		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
 		d.setText(event.decoded, event.err)
 		if !d.inMainTab && !m.hasTab(d) {
-			if err := m.present(d); err != nil {
+			if !state.moduleDefaultDetached(moduleDocuments) && !state.terminalOnly {
+				state.openDocumentInMainTab(d)
+			} else if err := m.present(d); err != nil {
 				state.fileOpenNotice(d.origin, state.messages.FileWindow.CannotOpen, err.Error(), components.ToastError)
 				m.forgetDocument(d)
 				continue

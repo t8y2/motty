@@ -17,6 +17,7 @@ var (
 	hitPanelDockLeft    = tree.ID(panelDockHits, "left")
 	hitPanelDockRight   = tree.ID(panelDockHits, "right")
 	hitPanelDockBottom  = tree.ID(panelDockHits, "bottom")
+	hitPanelDockPopOut  = tree.ID(panelDockHits, "pop-out")
 )
 
 // panelDockHandles are the identities of the panel headers.
@@ -36,7 +37,7 @@ type panelDockMenu struct {
 	at    gfx.Point
 }
 
-// panelDockDrag is a header being dragged toward an edge.
+// panelDockDrag is a header being dragged toward an edge or out of the window.
 type panelDockDrag struct {
 	pressed, active, cancelled bool
 	panel                      sidePanel
@@ -44,6 +45,9 @@ type panelDockDrag struct {
 	// edge is the edge the pointer is within reach of, and over whether it is.
 	edge components.DockEdge
 	over bool
+	// outside reports that a detachable panel header has left the main window.
+	outside bool
+	screen  gfx.Point
 }
 
 // panelOfDockHandle is the panel whose header the target is.
@@ -117,19 +121,46 @@ func (state *State) dockHandlePointer(event gfx.PointerEvent) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 		drag.active = true
+		mod, detachable := sidePanelDetachable(drag.panel)
+		detachable = detachable && state.options.OpenContentWindow != nil && !state.terminalOnly
+		outside := event.X < 0 || event.Y < 0 || event.X >= state.viewport.Width || event.Y >= state.viewport.Height
+		if detachable && outside {
+			drag.outside, drag.over = true, false
+			drag.screen = gfx.Point{X: event.ScreenX, Y: event.ScreenY}
+			state.followModuleDragPreview(mod.icon(), state.moduleLabel(mod), state.messages.ModuleWindows.DragOutHint, drag.screen)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		drag.outside = false
+		state.closeModuleDragPreview()
 		area := state.panelDockArea(drag.panel)
 		drag.edge, drag.over = components.DockDropAt(area, at, panelDockZone(area))
 		return gfx.EventResult{Handled: true, Repaint: true}
 	case gfx.PointerExit:
 		if drag.pressed {
+			if _, detachable := sidePanelDetachable(drag.panel); detachable && state.options.OpenContentWindow != nil && !state.terminalOnly {
+				return gfx.EventResult{}
+			}
+			state.closeModuleDragPreview()
 			*drag = panelDockDrag{cancelled: true}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	case gfx.PointerUp:
 		finished := *drag
 		*drag = panelDockDrag{}
+		state.closeModuleDragPreview()
 		if !finished.active || finished.cancelled {
 			return gfx.EventResult{}
+		}
+		_, detachable := sidePanelDetachable(finished.panel)
+		detachable = detachable && state.options.OpenContentWindow != nil && !state.terminalOnly
+		outside := event.X < 0 || event.Y < 0 || event.X >= state.viewport.Width || event.Y >= state.viewport.Height
+		if detachable && outside {
+			drop := gfx.Point{X: event.ScreenX, Y: event.ScreenY}
+			if drop.X == 0 && drop.Y == 0 {
+				drop = finished.screen
+			}
+			state.detachSidePanelAt(finished.panel, &drop)
+			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		area := state.panelDockArea(finished.panel)
 		if edge, ok := components.DockDropAt(area, at, panelDockZone(area)); ok {
@@ -146,6 +177,7 @@ func (state *State) cancelPanelDockDrag() bool {
 	if !drag.pressed {
 		return false
 	}
+	state.closeModuleDragPreview()
 	*drag = panelDockDrag{cancelled: true}
 	return true
 }
@@ -171,6 +203,10 @@ func (state *State) declarePanelDockDragOverlay() {
 func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 	drag := &state.panelDockDrag
 	if !drag.active {
+		return
+	}
+	if drag.outside {
+		state.drawTabDragEdge(d)
 		return
 	}
 	canvas, area := d.Canvas, state.panelDockArea(drag.panel)
@@ -227,6 +263,10 @@ func (state *State) declarePanelDockMenu() {
 	} {
 		rows.add(components.ContextMenuItem{ID: entry.id, Label: entry.label, Kind: components.ContextMenuRadio, Checked: edge == entry.edge})
 	}
+	if _, detachable := sidePanelDetachable(menu.panel); detachable && state.options.OpenContentWindow != nil && !state.terminalOnly {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitPanelDockPopOut, Label: state.messages.ModuleWindows.PopOut})
+	}
 	state.declareRowsMenu(&menu.open, menu.at, hitPanelDockDismiss, &rows, state.choosePanelDockMenu)
 }
 
@@ -240,5 +280,7 @@ func (state *State) choosePanelDockMenu(id gfx.ID) {
 		state.setPanelEdge(panel, components.DockRight)
 	case hitPanelDockBottom:
 		state.setPanelEdge(panel, components.DockBottom)
+	case hitPanelDockPopOut:
+		state.detachSidePanelAt(panel, nil)
 	}
 }

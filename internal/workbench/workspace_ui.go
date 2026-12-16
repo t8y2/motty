@@ -453,7 +453,7 @@ func (state *State) declareContextPanel() {
 	size := state.viewport
 	workspace := state.deck.ActiveWorkspace()
 	context, ok := state.deck.Context(workspace)
-	if !ok || !context.Open || state.monitorDrawer(size) || context.Kind != layoutcore.ContextSFTP {
+	if !ok || !context.Open || state.sidePanelDetached(sidePanelFiles) || state.monitorDrawer(size) || context.Kind != layoutcore.ContextSFTP {
 		return
 	}
 	session := state.contextSession()
@@ -634,7 +634,7 @@ func (state *State) contextPanelHit(id gfx.ID) bool {
 // contextPanelSession resolves the active session for an identity of the docked
 // files panel. The panel is painted only for the terminal section.
 func (state *State) contextPanelSession(id gfx.ID) (*Session, bool) {
-	if state.activeSection != sectionTerminal || !state.contextPanelHit(id) {
+	if (state.activeSection != sectionTerminal && !state.sidePanelDetached(sidePanelFiles)) || !state.contextPanelHit(id) {
 		return nil, false
 	}
 	return state.sessionByIDPointer(state.activeSessionID)
@@ -645,9 +645,11 @@ func (state *State) contextPanelSession(id gfx.ID) (*Session, bool) {
 func (state *State) paintEmptyContextPanelDetails(canvas *gfx.Canvas) {
 	s := &state.chrome.sftpEmpty
 	pal := state.pal
-	headerBounds := s.header.Rect()
-	canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
-	if s.session != nil {
+	if s.header.Valid() {
+		headerBounds := s.header.Rect()
+		canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
+	}
+	if s.session != nil && s.sessionTitle.Valid() {
 		titleBounds := s.sessionTitle.Rect()
 		canvas.Label(elide(canvas, s.session.Title, metrics.FontSizeS, gfx.WeightRegular, titleBounds.Width), titleBounds, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
 	}
@@ -666,17 +668,19 @@ func (state *State) declareEmptyContextSFTP() {
 	buttonWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
 
 	ui.Stack().Fill().Background(pal.workspace).Children(func() {
-		ui.Column().Fill().PadX(sftpPad).Children(func() {
-			s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Gap(8).Items(ui.Center)
-			s.header.Children(func() {
-				ui.Text(messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
-				s.closeButton = state.declareIconButton(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
+		if !state.sidePanelDetached(sidePanelFiles) {
+			ui.Column().Fill().PadX(sftpPad).Children(func() {
+				s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Gap(8).Items(ui.Center)
+				s.header.Children(func() {
+					ui.Text(messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
+					s.closeButton = state.declareIconButton(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
+				})
+				if session != nil {
+					// Whose files these would be: the session the panel follows.
+					s.sessionTitle = ui.Slot().Height(16).MarginSides(2, sftpHeaderButton+8, 0, 0)
+				}
 			})
-			if session != nil {
-				// Whose files these would be: the session the panel follows.
-				s.sessionTitle = ui.Slot().Height(16).MarginSides(2, sftpHeaderButton+8, 0, 0)
-			}
-		})
+		}
 		ui.Column().Fill().PadSides(0, sftpPad, 0, sftpPad).Children(func() {
 			if s.canConnect {
 				ui.Text(messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).TextCenter().MarginSides(middle-32, 0, 10, 0)

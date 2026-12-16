@@ -83,8 +83,13 @@ type tabDrag struct {
 	active  bool
 	// settings says the drag carries the settings page's tab, which only moves
 	// along this window's bar.
-	settings  bool
-	workspace layoutcore.WorkspaceID
+	settings bool
+	// pinnedSFTP says the drag carries the pinned SFTP workspace tab, which can
+	// be torn out into its own system window.
+	pinnedSFTP bool
+	// documentTab is the ID of a main-window document/note tab being dragged out.
+	documentTab uint32
+	workspace   layoutcore.WorkspaceID
 	// pane is the pane of workspace being pulled out of its split; zero when the
 	// drag carries a whole tab.
 	pane layoutcore.PaneID
@@ -123,6 +128,15 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 			event.Target == hitSettingsTab {
 			*drag = tabDrag{pressed: true, settings: true, title: state.messages.NavSettings, start: gfx.Point{X: event.X, Y: event.Y}}
+		} else if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
+			event.Target == hitPinnedSFTP && !state.terminalOnly && state.options.OpenContentWindow != nil && !state.sftpWorkspaceDetached() {
+			*drag = tabDrag{pressed: true, pinnedSFTP: true, title: state.messages.SFTPWindow.TabTitle, start: gfx.Point{X: event.X, Y: event.Y}}
+		} else if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
+			event.Target.Scope() == docTabList && !state.terminalOnly && state.options.OpenContentWindow != nil {
+			docID := uint32(item(event.Target))
+			if doc := state.documentTabByID(docID); doc != nil {
+				*drag = tabDrag{pressed: true, documentTab: docID, title: state.documentTabTitle(doc), start: gfx.Point{X: event.X, Y: event.Y}}
+			}
 		} else if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 			event.Target.Scope() == hitTabList {
 			id := layoutcore.WorkspaceID(item(event.Target))
@@ -240,6 +254,21 @@ func (state *State) trackTabDrag(drag *tabDrag, event gfx.PointerEvent) {
 		drag.drop = state.settingsTabDropAt(drag.at)
 		return
 	}
+	if drag.pinnedSFTP || drag.documentTab != 0 {
+		drag.outside = event.X < 0 || event.Y < 0 || event.X >= state.viewport.Width || event.Y >= state.viewport.Height
+		drag.peer, drag.drop = nil, tabDrop{}
+		drag.screen = gfx.Point{X: event.ScreenX, Y: event.ScreenY}
+		if drag.outside {
+			icon := moduleSFTPWorkspace.icon()
+			if drag.documentTab != 0 {
+				icon = moduleDocuments.icon()
+			}
+			state.followModuleDragPreview(icon, drag.title, state.messages.ModuleWindows.DragOutHint, drag.screen)
+		} else {
+			state.closeModuleDragPreview()
+		}
+		return
+	}
 	if drag.pane != 0 {
 		// A pane only ever lands among this window's tabs.
 		drag.outside, drag.peer = false, nil
@@ -318,6 +347,7 @@ func (state *State) closeTabPreview() {
 		state.tabPreview.handle.Close()
 		state.tabPreview.handle = nil
 	}
+	state.closeModuleDragPreview()
 }
 
 // trackTabDragEnd settles the drop at the point of the release.
@@ -326,6 +356,12 @@ func (state *State) trackTabDragEnd(drag *tabDrag, event gfx.PointerEvent) {
 	if drag.settings {
 		drag.outside, drag.peer = false, nil
 		drag.drop = state.settingsTabDropAt(drag.at)
+		return
+	}
+	if drag.pinnedSFTP || drag.documentTab != 0 {
+		drag.outside = event.X < 0 || event.Y < 0 || event.X >= state.viewport.Width || event.Y >= state.viewport.Height
+		drag.peer, drag.drop = nil, tabDrop{}
+		drag.screen = gfx.Point{X: event.ScreenX, Y: event.ScreenY}
 		return
 	}
 	if drag.pane != 0 {
@@ -552,6 +588,22 @@ func (state *State) dropTab(drag tabDrag) {
 	if drag.settings {
 		if drag.drop.kind == dropReorder && state.moveSettingsTab(drag.drop.slot) {
 			state.activateSettingsTab()
+		}
+		return
+	}
+	if drag.pinnedSFTP {
+		if drag.outside {
+			drop := drag.screen
+			state.detachSFTPWorkspaceAt(&drop)
+		}
+		return
+	}
+	if drag.documentTab != 0 {
+		if drag.outside {
+			if doc := state.documentTabByID(drag.documentTab); doc != nil {
+				drop := drag.screen
+				state.popOutDocumentTabAt(doc, &drop)
+			}
 		}
 		return
 	}
@@ -845,7 +897,7 @@ func (state *State) declareTabDragOverlays() {
 		}
 		// The native preview, where the platform draws one, is the picture under
 		// the pointer; the window then draws neither the tab nor the hint.
-		if tearOff && state.tabPreview.handle != nil {
+		if tearOff && (state.tabPreview.handle != nil || state.moduleWindows.dragPreview != nil) {
 			return
 		}
 		width := tabGhostWidth(canvas, drag.title)
@@ -894,6 +946,14 @@ func (state *State) drawTabDragDrop(d *ui.DrawContext) {
 func (state *State) drawTabDragGhost(d *ui.DrawContext) {
 	drag := state.tabDragEffective()
 	if drag == nil {
+		return
+	}
+	if drag.pinnedSFTP {
+		state.drawModuleDragGhost(d.Canvas, d.Rect, moduleSFTPWorkspace.icon(), drag.title, "")
+		return
+	}
+	if drag.documentTab != 0 {
+		state.drawModuleDragGhost(d.Canvas, d.Rect, moduleDocuments.icon(), drag.title, "")
 		return
 	}
 	state.drawTabGhost(d.Canvas, d.Rect, drag.title, drag.host, drag.hasHost, drag.color)
