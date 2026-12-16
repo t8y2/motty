@@ -493,6 +493,14 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 			}
 		}
 	}
+	// The single-pane broadcast pause is synthesized after the catalog too: it
+	// is the only pause control when no pane bar exists, so its rail must stay
+	// reserved while the connection participates in a broadcast.
+	if !state.paneInSplit(session.ID) && state.broadcastParticipates(session.ID) {
+		if zone := state.defaultToolbarDockZone(toolbarTerminal); toolbarDockLeft(zone) == left {
+			return true
+		}
+	}
 	return false
 }
 
