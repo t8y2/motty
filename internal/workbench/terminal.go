@@ -1735,6 +1735,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.pauseInitialization()
 	}
 	state.startInjection(session, shell)
+	state.probeShellRZ(session)
 	state.describe(session)
 	if len(earlyText) > 0 && state.acceptsStartupText(session) &&
 		!state.guardTerminalText(session, app.TextEvent{Kind: app.TextInsert, Text: string(earlyText)}) {

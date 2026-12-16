@@ -1,0 +1,43 @@
+# End to end: files dragged onto an SSH terminal are sent with the shell's own
+# rz as its current user into its current folder. The screen shows the typed rz
+# command and lrzsz reporting the sent file. Needs lrzsz (rz) on PATH.
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   HOME=$(mktemp -d) E2E_LOGIN_SHELL=/bin/bash E2E_ALLOW_EXEC=1 \
+#     E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.0 /tmp/e2esshd 2267 &
+#   rm -rf /tmp/motty-rz-drop-dest && printf 'dropped through rz\n' > /tmp/motty-rz-drop-src.txt
+#   MOTTY_HEAD=/tmp/motty-head python3 tools/headless_drive.py "$(mktemp -d)" \
+#       tools/e2e/terminal_drop_rz_e2e.txt
+# lang: zh-CN
+resize 1400 900
+settle 400
+click "搜索"
+type tester@127.0.0.1:2267
+settle 300
+click "连接"
+waitfor "信任此主机" 5000
+click "信任并保存"
+waitfor "需要密码" 5000
+type secret
+key enter
+waitfor "$" 10000
+settle 2500
+type rm -rf /tmp/motty-rz-drop-dest && mkdir -p /tmp/motty-rz-drop-dest && cd /tmp/motty-rz-drop-dest && printf 'ready\n'
+key enter
+waitfor "ready" 5000
+settle 1000
+dragover 400 300 /tmp/motty-rz-drop-src.txt
+settle 300
+shot /tmp/terminal-rz-drop-hover.png
+drop 400 300 /tmp/motty-rz-drop-src.txt
+waitfor "rz -b -p" 10000
+waitfor "已上传 1 项到 /tmp/motty-rz-drop-dest" 15000
+settle 500
+shot /tmp/terminal-rz-drop-notice.png
+type cat /tmp/motty-rz-drop-dest/motty-rz-drop-src.txt
+key enter
+waitfor "dropped through rz" 5000
+settle 400
+expect layout clean
+shot /tmp/terminal-rz-drop-done.png

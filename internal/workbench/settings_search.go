@@ -394,6 +394,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
 	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
+	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
