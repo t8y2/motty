@@ -1048,6 +1048,65 @@ func TestConnectionOutcomesBecomeTerminalLines(t *testing.T) {
 	}
 }
 
+// A connection that ends puts the wall-clock time in front of the summary line
+// only: the hint below it stays plain, and every new attempt gets its own time.
+func TestEndedNoticeStampsOnlyTheSummaryLine(t *testing.T) {
+	world, options := newWorld(t)
+	now := time.Date(2026, 12, 16, 15, 4, 5, 0, time.Local)
+	options.WallNow = func() time.Time { return now }
+	state := newTestState(t, options)
+
+	connection := connect(t, state, world)
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = errors.New("handshake timed out")
+	})
+	state.Wake()
+	session := &state.sessions[0]
+	screen := session.term.screen.Text()
+	summary := "[15:04:05] " + fmt.Sprintf(state.messages.ConnFailedFmt, "handshake timed out")
+	if !strings.Contains(screen, summary) {
+		t.Fatalf("screen %q does not contain %q", screen, summary)
+	}
+	if strings.Count(screen, "[15:04:05]") != 1 {
+		t.Fatalf("the time appears more than once in %q", screen)
+	}
+	for _, line := range strings.Split(screen, "\n") {
+		if strings.Contains(line, "Press Enter") && strings.Contains(line, "[15:04:05]") {
+			t.Fatalf("the hint line carries the time: %q", line)
+		}
+	}
+
+	now = now.Add(7 * time.Second)
+	state.reconnect(session)
+	if len(world.conns) != 2 {
+		t.Fatalf("reconnecting dialed %d connections, want 2", len(world.conns))
+	}
+	world.conns[1].set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = errors.New("connection reset")
+	})
+	state.Wake()
+	screen = session.term.screen.Text()
+	summaries := []string{
+		"[15:04:05] " + fmt.Sprintf(state.messages.ConnFailedFmt, "handshake timed out"),
+		"[15:04:12] " + fmt.Sprintf(state.messages.ConnFailedFmt, "connection reset"),
+	}
+	for _, want := range summaries {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("screen %q does not contain %q", screen, want)
+		}
+	}
+
+	now = now.Add(8 * time.Second)
+	state.reconnect(session)
+	world.conns[2].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseClosed })
+	state.Wake()
+	if screen := session.term.screen.Text(); !strings.Contains(screen, "[15:04:20] "+state.messages.ConnClosed) {
+		t.Fatalf("screen %q does not contain the stamped closed line", screen)
+	}
+}
+
 func TestOpeningTheSameHostAgainReusesItsWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
