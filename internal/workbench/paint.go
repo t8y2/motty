@@ -1506,21 +1506,31 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 // spell out what the host list deliberately masks. A local shell has no remote
 // connection to name, so it contributes nothing here.
 func (state *State) tabHoverDetail(session *Session) string {
-	address, tags, notes := "", "", ""
+	address, protocol, tags, notes := "", "", "", ""
 	if !state.hostPrivacy.enabled && session.HostID != localHostID {
+		// The protocol leads the connection the way the hosts panel's detail
+		// line spells it, so the tab and the host list read the same.
+		protocol = state.hostProtocolTagLabel(session.host)
 		address = session.Address
 		tags = strings.TrimSpace(session.host.Tags)
 		notes = session.host.notesTip
 	}
 	label := state.messages.FieldTags
-	if session.tabDetailValid && session.tabDetailAddress == address &&
+	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
 		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
 		return session.tabDetail
 	}
-	session.tabDetailAddress, session.tabDetailTags = address, tags
-	session.tabDetailNotes, session.tabDetailLabel = notes, label
+	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
+	session.tabDetailTags, session.tabDetailNotes = tags, notes
+	session.tabDetailLabel = label
 	session.tabDetailValid = true
 	var builder strings.Builder
+	if protocol != "" {
+		builder.WriteString(protocol)
+		if address != "" {
+			builder.WriteByte(' ')
+		}
+	}
 	if address != "" {
 		builder.WriteString(address)
 	}
