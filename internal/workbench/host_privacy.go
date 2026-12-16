@@ -213,10 +213,16 @@ func hostPrivacyMaskThenVisibleWidths(canvas *gfx.Canvas, hidden, visible string
 
 func (state *State) hostPrivacySubtitleIsUser(host Host) bool {
 	switch host.Protocol {
-	case protocolVNC, protocolRDP, protocolWSL:
+	case protocolVNC:
+		// A VNC host over SSH shows the SSH login even when no VNC user is set;
+		// a direct VNC host without a user shows its protocol (hostSubtitle).
+		return host.ViaSSH || host.User != ""
+	case protocolRDP, protocolWSL:
 		return host.User != ""
 	case protocolSPICE:
-		return false
+		// A direct SPICE host's subtitle is its protocol; over SSH it is the
+		// SSH login (hostSubtitle).
+		return host.ViaSSH
 	default:
 		return true
 	}
