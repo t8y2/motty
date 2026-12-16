@@ -344,11 +344,14 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // later file operations do not repeatedly pay a failing dial timeout or risk
 // repeated failed auth attempts.
 //
-// A connection confined to its interactive session refuses file transports
-// outright: opening SFTP or SCP would create another session channel on a
-// transport whose server permits only the interactive shell.
+// A connection the owner confined to its interactive session refuses file
+// transports outright: opening SFTP or SCP would create another session channel
+// on a transport whose server permits only the interactive shell. A gateway
+// whose banner only suggests a single-channel server still gets SFTP when the
+// user opens the file panel: the banner withholds background probes, but does
+// not prove the server refuses a file transport.
 func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
-	if conn.interactiveOnlySession() {
+	if conn.config.interactiveOnly() {
 		return nil, ErrInteractiveOnly
 	}
 	primary, err := conn.SessionClient(ctx)
@@ -447,7 +450,7 @@ func (conn *Conn) wantsDedicatedFileClient() bool {
 	if !conn.config.PrimaryShell && !conn.hasShell.Load() {
 		return false
 	}
-	if conn.config.interactiveOnly() || conn.interactiveOnlySession() || conn.commandSessionsDisabled() {
+	if conn.config.interactiveOnly() || conn.commandSessionsDisabled() {
 		return false
 	}
 	// A dedicated transport must reach the same endpoint as the interactive

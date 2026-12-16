@@ -414,20 +414,16 @@ type Config struct {
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
-// interactiveOnlySession reports whether this connection is confined to its
-// interactive session, either by configuration or because the server's banner
-// identifies a device CLI or single-channel bastion. Such a connection must
-// receive no auxiliary session request of any kind, file transports included.
-func (conn *Conn) interactiveOnlySession() bool {
-	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
-}
-
 // commandSessionsDisabled reports whether auxiliary command sessions (exec)
-// must be withheld on this connection: it is confined to its interactive
-// session, the host is known to refuse probes, or the server refused one on
-// this transport. File transports are governed only by interactiveOnlySession.
+// must be withheld on this connection: the owner confined it to its interactive
+// session, the server's banner identifies a device CLI or single-channel
+// bastion, the host is known to refuse probes, or the server refused one on
+// this transport. File transports are governed only by the owner's explicit
+// confinement (Config.interactiveOnly): a banner or a refused command probe
+// does not prove that SFTP is unavailable.
 func (conn *Conn) commandSessionsDisabled() bool {
-	return conn.interactiveOnlySession() || conn.config.ProbesRefused || conn.probeState().hasRefused()
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
+		conn.config.ProbesRefused || conn.probeState().hasRefused()
 }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.

@@ -134,6 +134,40 @@ func TestProbesRefusedHostKeepsFileTransport(t *testing.T) {
 	}
 }
 
+// A gateway whose identification string names a single-channel bastion gets no
+// background command sessions, but the file transport the user opens stays
+// available: a banner does not prove the server refuses SFTP, and the host's
+// interactive-only setting is off.
+func TestSingleChannelBannerKeepsFileTransport(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.shell = echoShell
+		server.version = "SSH-2.0-cloudlinker"
+		server.exec = func(string) (string, uint32) { return "kernel=Linux\n", 0 }
+	})
+	h := dial(t, server, func(config *Config) {
+		config.PrimaryShell = true
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+
+	watcher := openShell(t, h, 80, 24)
+	watcher.until("the shell greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	time.Sleep(50 * time.Millisecond)
+	if got := server.sessionsAccepted(); got != 1 {
+		t.Fatalf("accepted %d session channels, want only the interactive shell", got)
+	}
+	if _, err := h.conn.FileClient(context.Background()); err != nil {
+		t.Fatalf("FileClient error = %v, want the file transport kept", err)
+	}
+	if _, err := h.conn.RunCommand(context.Background(), "true", 64); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunCommand error = %v, want ErrCommandRefused", err)
+	}
+}
+
 // A server that ends the established connection around its own probe is the
 // one a retry must treat as interactive-only: extra session channels break it.
 func TestProbeEndingConnectionIsReported(t *testing.T) {
