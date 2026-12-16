@@ -221,9 +221,15 @@ func (page *settingsPage) aiFrame(height float32, label, description string, des
 // aiFrameFor is aiFrame whose words label the control with that identity (see
 // lineFor): pressing them flips the switch that control declares.
 func (page *settingsPage) aiFrameFor(labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
+	page.aiFrameAt(label, labelFor, height, label, description, descriptionColor, control)
+}
+
+// aiFrameAt is aiFrameFor whose row a search opens by anchor rather than by
+// its words, for a row named by something the user typed.
+func (page *settingsPage) aiFrameAt(anchor string, labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	pal := page.state.pal
 	row := page.rowOf(height).PadX(18).Gap(24)
-	page.matchAnchor(label, row, 0)
+	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
 		words := ui.Column().Grow(1).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
@@ -399,16 +405,24 @@ func (state *State) paintMCPSettings(page *settingsPage) {
 	page.groups(func() { state.paintAIMCP(page) })
 }
 
+// aiLoadSettingsOnce queues the first load of the assistant's stored choices,
+// for a page or a search that needs them before anything opened the assistant.
+// A queue that refused the work leaves the load to be asked for again.
+func (state *State) aiLoadSettingsOnce() {
+	cfg := &state.ai.cfg
+	if state.ai.storeTried || cfg.loadPosted {
+		return
+	}
+	cfg.loadPosted = state.aiPost(func(s *State) { s.aiSettingsOpened() })
+}
+
 // paintAISettingsHead queues the first load of the stored choices and shows why
 // the last change could not be stored.
 func (state *State) paintAISettingsHead(page *settingsPage) {
 	cfg := &state.ai.cfg
-	if !state.ai.storeTried && !cfg.loadPosted {
-		// A page restored at startup is painted before it was opened; load the
-		// choices off the paint path.
-		cfg.loadPosted = true
-		state.aiPost(func(s *State) { s.aiSettingsOpened() })
-	}
+	// A page restored at startup is painted before it was opened; load the
+	// choices off the paint path.
+	state.aiLoadSettingsOnce()
 
 	if cfg.notice != "" {
 		ui.Text(cfg.notice).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(20).MarginSides(-4, 4, 8, 4)
@@ -478,7 +492,9 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				})
 			})
 		}
-		page.rowOf(aiFooterRowHeight).PadX(18).Gap(12).Children(func() {
+		footer := page.rowOf(aiFooterRowHeight).PadX(18).Gap(12)
+		page.matchAnchor(m.ProviderAdd, footer, 0)
+		footer.Children(func() {
 			if len(providers) == 0 {
 				ui.Text(m.ProvidersEmpty).FontSize(metrics.FontSizeS).Color(pal.muted)
 			}
@@ -586,7 +602,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 		if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
 			probeLabel = m.ModelsProbeCancel
 		}
-		page.aiFrame(settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
+		page.aiFrameAt(settingsModelsAnchor, gfx.ID{}, settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
 			ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 				probeButton := page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
 				if probeLabel == m.ModelsProbeAll {
@@ -606,7 +622,9 @@ func (state *State) paintAIModels(page *settingsPage) {
 		if total == 0 {
 			page.aiText(aiModelRowHeight, m.ModelsEmpty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 		} else {
-			page.rowOf(46).PadX(18).Gap(10).Children(func() {
+			search := page.rowOf(46).PadX(18).Gap(10)
+			page.matchAnchor(m.ModelSearchPH, search, 0)
+			search.Children(func() {
 				state.declareAIModelSearchField()
 			})
 			if query := state.aiModelSearchQuery(); query != cfg.modelSearchLast {
@@ -671,8 +689,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 					}
 				})
 			}
-			if filterWidth+filterSortGap+sortLabelWidth+sortLabelGap+sortWidth <= availWidth {
-				page.rowOf(46).PadX(18).Gap(10).Children(func() {
+			state.ai.cfg.modelsStacked = filterWidth+filterSortGap+sortLabelWidth+sortLabelGap+sortWidth > availWidth
+			if !state.ai.cfg.modelsStacked {
+				row := page.rowOf(46).PadX(18).Gap(10)
+				page.matchAnchor(m.ModelSortLabel, row, 0)
+				row.Children(func() {
 					ui.Row().Grow(1).Gap(filterSortGap).Items(ui.Center).Children(func() {
 						declareFilter()
 						ui.Spacer()
@@ -680,8 +701,14 @@ func (state *State) paintAIModels(page *settingsPage) {
 					})
 				})
 			} else {
-				page.rowOf(46).PadX(18).Gap(10).Children(declareFilter)
-				page.rowOf(46).PadX(18).Gap(10).Children(declareSort)
+				// Stacked, each row is found by what it holds: the filter by its
+				// choices, the sort by its name.
+				filter := page.rowOf(46).PadX(18).Gap(10)
+				page.matchAnchor(settingsModelFilterAnchor, filter, 0)
+				filter.Children(declareFilter)
+				sort := page.rowOf(46).PadX(18).Gap(10)
+				page.matchAnchor(m.ModelSortLabel, sort, 0)
+				sort.Children(declareSort)
 			}
 		}
 		filteredModels := state.aiFilteredModels(provider.ID)
@@ -816,13 +843,17 @@ func (state *State) paintAIModels(page *settingsPage) {
 			if cfg.modelsExpanded {
 				label, glyph = m.ModelCollapse, iconChevronUp
 			}
-			page.rowOf(aiModelExpandRowHeight).PadX(18).Center().Children(func() {
+			expand := page.rowOf(aiModelExpandRowHeight).PadX(18).Center()
+			page.matchAnchor(label, expand, 0)
+			expand.Children(func() {
 				page.button(hitAISetModelsExpand, label, aiButtonOutline, false).Icon(lucideIcons[glyph])
 			})
 		}
 
 		// A model can be added by name, for providers that do not list theirs.
-		page.rowOf(aiAddRowHeight).PadX(18).Gap(10).Children(func() {
+		add := page.rowOf(aiAddRowHeight).PadX(18).Gap(10)
+		page.matchAnchor(m.ModelAdd, add, 0)
+		add.Children(func() {
 			state.declareAIModelField()
 			page.button(hitAISetModelAdd, m.ModelAdd, aiButtonOutline, false)
 		})

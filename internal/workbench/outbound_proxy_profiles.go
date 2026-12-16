@@ -448,6 +448,8 @@ func (state *State) deleteProxyProfile(id string) {
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
 	m := state.messages.ProxyProfiles
 	page.group(m.Group, func() {
+		// The profiles are the user's own names, not settings to find.
+		page.unanchored = true
 		for index, entry := range state.proxyProfiles {
 			uses := m.UsedByNone
 			if count := state.proxyProfileUses(entry.ID); count > 0 {
@@ -458,8 +460,13 @@ func (state *State) paintProxyProfileSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
+		page.unanchored = false
+		// The add row repeats the group's name; a search finds it by its
+		// button, as the group's top may be far above it.
+		page.anchorAs = m.Add
 		page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
 			components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
+		page.anchorAs = ""
 	})
 }
 

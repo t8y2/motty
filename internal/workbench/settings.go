@@ -508,6 +508,10 @@ func (state *State) openSettings() {
 	if reopen {
 		state.settingsScroll = 0
 		state.settings.navScroll = 0
+		// The search the tab was closed on goes with it: its words, the
+		// result chosen and the row it opened. The page opens at its top.
+		state.clearSettingsSearch()
+		state.settings.locateFollow = false
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
 		state.revealSettingsCategory()
@@ -565,6 +569,7 @@ func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	state.settingsScroll = min(max(before+step, 0), max(state.settingsContent-view.pageView, 0))
 	if state.settingsScroll != before {
 		view.pageMotion = motion
+		view.locateFollow = false // the reader moved the page off the preview
 	}
 	return gfx.EventResult{Handled: true, Repaint: state.settingsScroll != before}
 }
@@ -636,6 +641,7 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{Handled: true}, true
 	}
 	view.pageMotion = gfx.Motion{}
+	view.locateFollow = false // the reader moved the page off the preview
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
