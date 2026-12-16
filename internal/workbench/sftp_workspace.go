@@ -704,15 +704,18 @@ func (w *sftpWindow) newRemotePaneTab(side int, source Session, ownsConnection b
 	view.selected, view.lfolder.selected = -1, -1
 	tab.view = view
 	tab.session = Session{
-		ID:       source.ID,
-		HostID:   source.HostID,
-		Title:    source.Title,
-		Address:  source.Address,
-		host:     source.host,
-		conn:     source.conn,
-		endpoint: source.endpoint,
-		phase:    source.phase,
-		files:    view,
+		ID:           source.ID,
+		HostID:       source.HostID,
+		Title:        source.Title,
+		Address:      source.Address,
+		host:         source.host,
+		jumpPath:     source.jumpPath,
+		jumpPolicies: slices.Clone(source.jumpPolicies),
+		proxyRoute:   source.proxyRoute,
+		conn:         source.conn,
+		endpoint:     source.endpoint,
+		phase:        source.phase,
+		files:        view,
 	}
 	tab.directoryTree.enabled = state.sftpDirectoryTree
 	return tab
@@ -857,6 +860,9 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 			tab.session.phase = live.phase
 			tab.session.endpoint = live.endpoint
 			tab.session.host = live.host
+			tab.session.jumpPath = live.jumpPath
+			tab.session.jumpPolicies = slices.Clone(live.jumpPolicies)
+			tab.session.proxyRoute = live.proxyRoute
 			tab.session.Title = live.Title
 			tab.session.Address = live.Address
 			tab.view.transferServer, tab.view.transferAddress = live.Title, live.Address
@@ -1141,6 +1147,9 @@ func (tab *sftpPaneTab) syncBorrowedConnection() {
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
+		tab.session.jumpPath = source.jumpPath
+		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
+		tab.session.proxyRoute = source.proxyRoute
 		tab.session.sudoCommands, tab.session.sudoPassword = false, ""
 		tab.owner.clearPendingSudoSFTP()
 		tab.owner.invalidate()
@@ -1199,6 +1208,9 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.session.Title = source.Title
 		tab.session.Address = source.Address
 		tab.session.host = source.host
+		tab.session.jumpPath = source.jumpPath
+		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
+		tab.session.proxyRoute = source.proxyRoute
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
@@ -1558,6 +1570,12 @@ func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpcl
 			return
 		}
 		w.copyLocalEntriesBetweenTabs(dst, sourceDir, targetDir, entries)
+	}
+}
+
+func (w *sftpWindow) showWarningNotice(title, message string) {
+	if w != nil {
+		w.notices.show(title, message, components.ToastWarning)
 	}
 }
 

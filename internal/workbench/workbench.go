@@ -359,6 +359,7 @@ var (
 	hitSFTPNewFile         = tree.ID(sftpHits, "sftp-new-file")
 	hitSFTPNewDirectory    = tree.ID(sftpHits, "sftp-new-directory")
 	hitSFTPOpenEntry       = tree.ID(sftpHits, "sftp-open-entry")
+	hitSFTPExecute         = tree.ID(sftpHits, "sftp-execute")
 	hitSFTPRename          = tree.ID(sftpHits, "sftp-rename")
 	hitSFTPMove            = tree.ID(sftpHits, "sftp-move")
 	hitSFTPDelete          = tree.ID(sftpHits, "sftp-delete")
@@ -3118,6 +3119,7 @@ func (state *State) reconnect(session *Session) {
 	if !session.redialable() {
 		return
 	}
+	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
 		state.reattachMux(session)
 		return
