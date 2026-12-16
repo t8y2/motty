@@ -628,7 +628,7 @@ func (state *State) declareAIDrawer(size gfx.Size) {
 		state.declareAIPanelBody()
 		state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, gap, gfx.Point{X: bounds.X, Y: bounds.Y}, false)
 	}, nil) {
-		ui.After(state.closeAIPanel)
+		state.after(state.closeAIPanel)
 	}
 }
 
@@ -836,11 +836,11 @@ func (state *State) declareAIPanelBody() {
 	if canvas := ui.Canvas(); canvas != nil && !state.modalBlocksPanel() {
 		switch {
 		case canvas.Clicked(hitAIClose):
-			ui.After(state.closeAIPanel)
+			state.after(state.closeAIPanel)
 		case canvas.Clicked(hitAIHistory):
-			ui.After(state.toggleAIHistory)
+			state.after(state.toggleAIHistory)
 		case canvas.Clicked(hitAINew):
-			ui.After(state.newAIConversationFromPanel)
+			state.after(state.newAIConversationFromPanel)
 		}
 	}
 }

@@ -4971,7 +4971,7 @@ func (state *State) declarePasswordCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, func(id gfx.ID) {
+		rows.declare(state.after, menu, func(id gfx.ID) {
 			state.clickPassword(id)
 		})
 	})

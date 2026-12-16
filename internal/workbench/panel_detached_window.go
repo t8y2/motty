@@ -233,6 +233,8 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	state := w.owner
 	prevDetachedInput := state.moduleWindows.detachedInput
 	state.moduleWindows.detachedInput = true
+	prevOwner := state.moduleWindows.detachedOwner
+	state.moduleWindows.detachedOwner = w
 	prevSection := state.activeSection
 	prevEpoch := state.activeSectionEpoch
 	if terminal && prevSection != sectionTerminal {
@@ -240,6 +242,7 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	}
 	defer func() {
 		state.moduleWindows.detachedInput = prevDetachedInput
+		state.moduleWindows.detachedOwner = prevOwner
 		if terminal && state.activeSectionEpoch == prevEpoch {
 			state.activeSection = prevSection
 		}

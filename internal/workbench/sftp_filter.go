@@ -249,7 +249,7 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	if folder.filterInputEditor().String() != "" {
 		field = field.Action(lucideIcons[iconClose], messages.FilesFilterClear)
 		if field.ActionClicked() && onClear != nil {
-			ui.After(onClear)
+			state.after(onClear)
 		}
 	}
 	return field

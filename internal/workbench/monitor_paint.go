@@ -80,7 +80,7 @@ func (state *State) declareIndependentMonitor() {
 			})
 		}, nil)
 		if !open {
-			ui.After(func() { state.closeMonitor() })
+			state.after(func() { state.closeMonitor() })
 		}
 		return
 	}
@@ -290,7 +290,7 @@ func (state *State) declareMonitorMenu(anchor ui.Box) {
 			item := menu.Item(state.messages.Monitor.IntervalLabels[index]).Chosen(p.interval == seconds)
 			if item.Clicked() {
 				id := ids[index]
-				ui.After(func() {
+				state.after(func() {
 					state.click(id, true)
 					state.invalidateDetachedPanels()
 				})
@@ -318,7 +318,7 @@ func (state *State) declareMonitorProcessMenu(p *monitorView) {
 			item := menu.Item(label).Chosen(p.procSort == index)
 			if item.Clicked() {
 				id := ids[index]
-				ui.After(func() {
+				state.after(func() {
 					state.click(id, true)
 					state.invalidateDetachedPanels()
 				})

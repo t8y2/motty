@@ -385,7 +385,7 @@ func (d *fileDocument) declareSaveMenu() {
 	rows.add(components.ContextMenuItem{ID: hitDocumentCompare, Label: m.CompareSave, Icon: lucideIcons[iconColumns2]})
 	ui.Menu(d.ui.saveMenuTrigger, &d.ui.saveMenuOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(184, 184)
-		rows.declare(menu, func(id gfx.ID) { d.click(id) })
+		rows.declare(d.owner.after, menu, func(id gfx.ID) { d.click(id) })
 	})
 }
 

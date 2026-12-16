@@ -369,6 +369,16 @@ func (w sftpPlaceBrowser) openDirectoryPlaces(local bool) {
 	w.view.bookmarksOpen = true
 }
 
+// after defers a place choice after the click that delivered it, inside the
+// detached panel window's context when the menu was declared there.
+func (w sftpPlaceBrowser) after(fn func()) {
+	if w.owner != nil {
+		w.owner.after(fn)
+		return
+	}
+	ui.After(fn)
+}
+
 func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 	local := w.view.places.local
 	if id == hitSFTPBookmarkNew {
@@ -430,13 +440,13 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 		item := menu.Item(label).Icon(lucideIcons[glyph]).
 			Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected()))
 		if item.Clicked() {
-			ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkNew) })
+			w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkNew) })
 		}
 		if w.pairAvailable() {
 			profile := menu.Item(m.FavoriteProfileAdd).Icon(lucideIcons[iconSFTPProfiles]).
 				Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected()))
 			if profile.Clicked() {
-				ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkNewProfile) })
+				w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkNewProfile) })
 			}
 		}
 		menu.Separator()
@@ -461,7 +471,7 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 				w.owner.paintIconButton(canvas, hitSFTPBookmarkRemoveList.At(index), iconClose, bounds, w.owner.messages.Tools.BookmarkRemove, false, iconButtonQuiet, w.owner.pal.surface)
 			})
 			if row.Clicked() {
-				ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkItemList.At(index)) })
+				w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkItemList.At(index)) })
 			}
 		}
 		if len(favorites) == 0 {
@@ -536,7 +546,7 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 				id := sftpLocalPlaces.At(index)
 				row := menu.Item(label).Icon(lucideIcons[glyph]).Disabled(w.navigationBusy())
 				if row.Clicked() {
-					ui.After(func() { w.clickDirectoryPlace(id) })
+					w.after(func() { w.clickDirectoryPlace(id) })
 				}
 			}
 		}

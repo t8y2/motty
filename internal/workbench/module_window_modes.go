@@ -67,6 +67,11 @@ type moduleWindowsState struct {
 	// not freeze the independent window.
 	detachedInput bool
 
+	// detachedOwner is the detached panel window whose declaration or event is
+	// running on the UI thread. Deferred page actions capture it so they still
+	// run inside that window's context after the paint returns.
+	detachedOwner *detachedPanelWindow
+
 	// foreign tracks a detached module window's titlebar chip currently being
 	// dragged over this main window.
 	foreign     foreignModuleDrag
@@ -285,6 +290,25 @@ func (saved *savedModuleWindows) field(m detachableModule) *string {
 // rendering or dispatching events so main-window dialogs never freeze them.
 func (state *State) modalBlocksPanel() bool {
 	return state != nil && state.modal != modalNone && !state.moduleWindows.detachedInput
+}
+
+// after defers fn until after the paint that delivered the event. When the
+// declaration runs in a detached panel window, fn runs inside that window's
+// detached context, since a page outlives the declaration that scheduled it.
+func (state *State) after(fn func()) {
+	if fn == nil {
+		return
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil && w.owner == state {
+		ui.After(func() {
+			if w.closed || w.owner == nil || w.owner.closed {
+				return
+			}
+			w.withDetachedContext(w.panel != sidePanelAssistant, fn)
+		})
+		return
+	}
+	ui.After(fn)
 }
 
 const (

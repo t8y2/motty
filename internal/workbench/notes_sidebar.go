@@ -31,8 +31,14 @@ type noteSidebar struct {
 	widthDragging, splitDragging bool
 }
 
+// noteSidebarBlocked reports whether notes input belongs to the main window
+// while the notes sidebar is hosted in its own window.
+func (s *State) noteSidebarBlocked() bool {
+	return s.sidePanelDetached(sidePanelNotes) && !s.moduleWindows.detachedInput
+}
+
 func (s *State) noteSidebarVisible() bool {
-	if s.noteTarget != nil || s.modalBlocksPanel() {
+	if s.noteTarget != nil || s.modalBlocksPanel() || s.noteSidebarBlocked() {
 		return false
 	}
 	return s.activeSection == sectionTerminal && s.notesPanelOpen()

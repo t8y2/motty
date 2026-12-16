@@ -2320,7 +2320,13 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickLocalShellPickerSetup(id) || state.clickLocalShellPickerElevated(id) {
 		return
 	}
-	switch state.modal {
+	// A detached panel window's action belongs to its own window: the main
+	// window's modal must not capture the hits it dispatches.
+	modal := state.modal
+	if state.moduleWindows.detachedInput {
+		modal = modalNone
+	}
+	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
 		return
@@ -3809,6 +3815,7 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 }
 
 func (state *State) sftpPanelPointer(event gfx.PointerEvent) gfx.EventResult {
+	state.terminalMenu.pointer = gfx.Point{X: event.X, Y: event.Y}
 	if result, handled := state.sftpMarqueePointer(event); handled {
 		return result
 	}

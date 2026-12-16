@@ -1041,3 +1041,160 @@ func TestModuleWindowsReviewRegressions(t *testing.T) {
 		_ = host
 	})
 }
+
+func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		state.animationsOff = true
+		ws1, s1 := addConnectedTestSession(t, state, 601, "scope-host", "10.0.2.5")
+		state.setActiveSection(sectionTerminal)
+
+		// A detached notes sidebar must not claim the main window's pointer or
+		// wheel while the main window shows the terminal.
+		state.notes.list = append(state.notes.list, savedNote{ID: "scope-n1", Title: "Scope", Body: "body"})
+		state.clickNotes(hitNotesPanel)
+		if !state.detachSidePanelAt(sidePanelNotes, nil) {
+			t.Fatal("failed to detach notes sidebar")
+		}
+		notesWin := state.moduleWindows.panels[sidePanelNotes]
+		if notesWin == nil {
+			t.Fatal("detached notes window was not recorded")
+		}
+		var canvas gfx.Canvas
+		notesWin.paint(&canvas, gfx.Size{Width: 420, Height: 640})
+		sidebar := state.noteSidebarState()
+		sidebar.content.view.pointer = gfx.Point{X: 17, Y: 29}
+		sidebar.content.view.pointerValid = true
+		sidebar.content.sourceBounds = gfx.Rect{X: 0, Y: 0, Width: 400, Height: 600}
+		sidebar.bounds = gfx.Rect{X: 0, Y: 0, Width: 420, Height: 640}
+		state.notes.view.pointer = gfx.Point{X: 5, Y: 7}
+		state.notes.view.pointerValid = true
+		if state.noteSidebarVisible() {
+			t.Fatal("detached notes sidebar must not be visible in the main window")
+		}
+		state.notesPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 60, Y: 80})
+		if sidebar.content.view.pointer != (gfx.Point{X: 17, Y: 29}) || !sidebar.content.view.pointerValid {
+			t.Fatalf("main-window pointer moved the detached notes sidebar: pointer=%v valid=%v",
+				sidebar.content.view.pointer, sidebar.content.view.pointerValid)
+		}
+		if state.notes.view.pointer != (gfx.Point{X: 5, Y: 7}) || !state.notes.view.pointerValid {
+			t.Fatalf("main-window pointer moved the hidden notes library: pointer=%v valid=%v",
+				state.notes.view.pointer, state.notes.view.pointerValid)
+		}
+		if result := state.notesScroll(gfx.ScrollEvent{X: 60, Y: 80, DeltaY: 40}); result.Handled {
+			t.Fatal("main-window wheel was handled by the detached notes sidebar")
+		}
+		if result := notesWin.bodyPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 33, Y: 44}); !result.Repaint {
+			t.Fatal("detached notes window did not accept its own pointer move")
+		}
+		if sidebar.content.view.pointer != (gfx.Point{X: 33, Y: 44}) || !sidebar.content.view.pointerValid {
+			t.Fatalf("detached notes pointer = %v valid=%v, want (33,44) true",
+				sidebar.content.view.pointer, sidebar.content.view.pointerValid)
+		}
+		state.setActiveSection(sectionNotes)
+		if !state.notesVisible() {
+			t.Fatal("main notes library must stay interactive while the sidebar is detached")
+		}
+		state.setActiveSection(sectionTerminal)
+
+		// A detached monitor titlebar menu choice must still run as the detached
+		// window's action when the main window is on another section with a modal open.
+		s1.stats = &remoteStatsView{state: remoteStatsReady}
+		s1.stats.panel.count = 1
+		s1.stats.panel.interval = 2
+		s1.stats.panel.paused = true
+		state.openMonitor(ws1)
+		if !state.detachSidePanelAt(sidePanelMonitor, nil) {
+			t.Fatal("failed to detach monitor panel")
+		}
+		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		if monWin == nil {
+			t.Fatal("detached monitor window was not recorded")
+		}
+		width, height := monWin.module.defaultSize()
+		monView, err := headless.Open(monWin.config(width, height, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached monitor: %v", err)
+		}
+		defer monView.Close()
+		if err := monView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		monWin.click(hitMonitorInterval)
+		if err := monView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		state.setActiveSection(sectionHosts)
+		state.modal = modalNewHost
+		intervalRow, ok := snapshotMenuHit(monView, state.messages.Monitor.IntervalLabels[0])
+		if !ok || intervalRow.Disabled {
+			t.Fatal("monitor interval menu has no enabled 1 second row")
+		}
+		if err := monView.Click(intervalRow.Bounds.X+intervalRow.Bounds.Width/2, intervalRow.Bounds.Y+intervalRow.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if s1.stats.panel.interval != 1 {
+			t.Fatalf("monitor interval = %d, want 1 after choosing the detached titlebar menu", s1.stats.panel.interval)
+		}
+		if state.modal != modalNewHost {
+			t.Fatalf("monitor menu choice changed the main modal: got %v, want modalNewHost", state.modal)
+		}
+		if state.activeSection != sectionHosts {
+			t.Fatalf("monitor menu choice changed main section: got %v, want sectionHosts", state.activeSection)
+		}
+		state.modal = modalNone
+		state.setActiveSection(sectionTerminal)
+
+		// The detached files panel menu anchors at its own window's pointer and
+		// its rows run as the detached window's action while the main window is elsewhere.
+		s1.files = &sftpView{}
+		state.showFilesPanel(s1)
+		if !state.detachSidePanelAt(sidePanelFiles, nil) {
+			t.Fatal("failed to detach files panel")
+		}
+		filesWin := state.moduleWindows.panels[sidePanelFiles]
+		if filesWin == nil {
+			t.Fatal("detached files window was not recorded")
+		}
+		state.terminalMenu.pointer = gfx.Point{X: 1, Y: 2}
+		filesWin.bodyPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+			Target: hitSFTPListBackground, X: 123, Y: 234,
+		})
+		if !state.sftpMenu.open {
+			t.Fatal("secondary press in detached files panel did not open its menu")
+		}
+		if state.sftpMenu.at != (gfx.Point{X: 123, Y: 234}) {
+			t.Fatalf("detached files menu anchor = %v, want the pressed point (123,234)", state.sftpMenu.at)
+		}
+		filesWidth, filesHeight := filesWin.module.defaultSize()
+		filesView, err := headless.Open(filesWin.config(filesWidth, filesHeight, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached files: %v", err)
+		}
+		defer filesView.Close()
+		if err := filesView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		folderRow, ok := snapshotMenuHit(filesView, state.messages.SFTPNewDirectory)
+		if !ok || folderRow.Disabled {
+			t.Fatal("detached files menu has no enabled new folder row")
+		}
+		state.setActiveSection(sectionHosts)
+		state.modal = modalNewHost
+		if err := filesView.Click(folderRow.Bounds.X+folderRow.Bounds.Width/2, folderRow.Bounds.Y+folderRow.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if s1.files.dialog != sftpDialogCreateDirectory {
+			t.Fatalf("detached files menu action did not open the new folder dialog: dialog=%v", s1.files.dialog)
+		}
+		if state.modal != modalNewHost {
+			t.Fatalf("files menu choice changed the main modal: got %v, want modalNewHost", state.modal)
+		}
+		if state.activeSection != sectionHosts {
+			t.Fatalf("files menu choice changed main section: got %v, want sectionHosts", state.activeSection)
+		}
+		state.modal = modalNone
+		_ = host
+	})
+}
