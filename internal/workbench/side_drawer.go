@@ -439,10 +439,16 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 	state.sideDrawer.overflowOpen = false
 	state.sideDrawer.dockMenuOpen = false
 	if state.sideDrawer.enabled {
-		// Entering unified mode: carry the currently visible panel on the active
+		// Entering unified mode: close any detached standalone tool windows so
+		// their detached flags do not suppress headers or input inside the
+		// unified drawer, carry the currently visible panel on the active
 		// workspace into the unified drawer, clear superseded independent flags
 		// so later disabling unified mode does not resurrect stale panels, and
 		// deactivate any background tools that are no longer visible.
+		state.closeDetachedSidePanel(sidePanelMonitor)
+		state.closeDetachedSidePanel(sidePanelFiles)
+		state.closeDetachedSidePanel(sidePanelAssistant)
+		state.closeDetachedSidePanel(sidePanelNotes)
 		activeID := state.deck.ActiveWorkspace()
 		if activeID != 0 {
 			context, _ := state.deck.Context(activeID)
