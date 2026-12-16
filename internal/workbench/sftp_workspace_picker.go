@@ -310,11 +310,18 @@ func (w *sftpWindow) measureSubtabWidth(canvas *gfx.Canvas, tab *sftpPaneTab) fl
 	if tab == nil {
 		return 0
 	}
+	if w.subtabInlineEditing(tab.id) {
+		titleW := min(max(float32(math.Ceil(float64(canvas.TextWidthWeight(w.subtabInline.editor.String(), metrics.FontSizeS, gfx.WeightMedium))))+16, 88), 148)
+		return 5 + 18 + 6 + titleW + 6 + 2
+	}
 	titleW := min(float32(math.Ceil(float64(canvas.TextWidthWeight(tab.title(), metrics.FontSizeS, gfx.WeightMedium)))), 136)
-	// PadLeft(5) + badge(18+6) + title + light/gap + close(18) + PadRight(3) + border(2)
+	// PadLeft(5) + badge(18+6) + title + optional lock(16) + light/gap + close(18) + PadRight(3) + border(2)
 	extra := float32(4)
 	if !tab.isLocal() {
 		extra = 6 + 8 + 2
+	}
+	if tab.locked {
+		extra += 16
 	}
 	return 5 + 18 + 6 + titleW + extra + 18 + 3 + 2
 }
@@ -414,7 +421,13 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 				host := tab.subtabHost()
 				showLight, lKind, lColor := tab.subtabLight()
 				label := tab.title()
-				hint := tab.subtabHoverHint()
+				editing := w.subtabInlineEditing(tab.id)
+				tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
+				if !editing {
+					tabOptions.Hint = tab.subtabHoverHint()
+				} else {
+					tabOptions.SkipFocus = true
+				}
 
 				leftMargin := float32(barGap)
 				if firstPending {
@@ -422,16 +435,24 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 					firstPending = false
 				}
 
-				var badgeBox, lightBox ui.Box
+				var badgeBox, titleBox, lightBox ui.Box
 				draggingThis := w.subtabDrag.active && w.subtabDrag.side == side && tab.id == w.subtabDrag.tabID
 				rowBox := ui.Row().Height(25).Shrink(0).MarginSides(0, 0, 0, leftMargin).PadSides(0, 3, 0, 5).Items(ui.Center).Radius(radius.item).Background(fill).Border(1, edge).
-					HitWith(tabID, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: hint})
+					HitWith(tabID, label, tabOptions)
 				if draggingThis {
 					rowBox = rowBox.Opacity(0.25)
 				}
 				box := rowBox.Children(func() {
 					badgeBox = ui.Slot().Size(18, 18).MarginSides(0, 6, 0, 0).Shrink(0)
+					if editing {
+						editW := min(max(float32(math.Ceil(float64(ui.Canvas().TextWidthWeight(w.subtabInline.editor.String(), metrics.FontSizeS, gfx.WeightMedium))))+16, 88), 148)
+						titleBox = ui.Slot().Size(editW, 18).MarginSides(0, 3, 0, 0).Shrink(0)
+						return
+					}
 					ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(18).MaxWidth(136).Ellipsis()
+					if tab.locked {
+						ui.Icon(lucideIcons[iconLock]).Size(12, 12).Shrink(0).MarginSides(0, 0, 0, 4).Color(fg)
+					}
 					if showLight {
 						lightBox = ui.Slot().Size(8, 16).MarginSides(0, 2, 0, 6).Shrink(0)
 					} else {
@@ -457,7 +478,9 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 					tabID:      tab.id,
 					box:        box,
 					badge:      badgeBox,
+					title:      titleBox,
 					light:      lightBox,
+					editing:    editing,
 					background: fill,
 					host:       host,
 					showLight:  showLight,
@@ -523,7 +546,7 @@ func (w *sftpWindow) declareSubtabOverflowPopovers() {
 	state := w.owner
 	pal, m := state.pal, state.messages
 	hovered := ui.Canvas().Hovered()
-	blocked := w.anyModalOpen() || w.drag.active || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen()
+	blocked := w.anyModalOpen() || w.drag.active || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive()
 
 	for side := range 2 {
 		pane := &w.panes[side]
@@ -618,6 +641,9 @@ func (w *sftpWindow) declareSubtabOverflowPopovers() {
 									state.paintHostCatalogIcon(d.Canvas, host, d.Rect, rowFill)
 								})
 								ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(18).Ellipsis().Grow(1)
+								if tab.locked {
+									ui.Icon(lucideIcons[iconLock]).Size(12, 12).Shrink(0).MarginSides(0, 0, 0, 4).Color(fg)
+								}
 								if showLight {
 									ui.Slot().Size(8, 16).MarginSides(0, 2, 0, 6).Shrink(0).DrawOver(func(d *ui.DrawContext) {
 										paintLight(d.Canvas, d.Rect.X+d.Rect.Width/2, d.Rect.Y+d.Rect.Height/2, lKind, lColor, rowFill)
@@ -719,6 +745,12 @@ func (w *sftpWindow) paintPaneSubtabParts(canvas *gfx.Canvas) {
 					state.paintHostCatalogIcon(canvas, item.host, badge, item.background)
 				}
 			}
+			if item.editing && item.title.Valid() {
+				titleRect := item.title.Rect()
+				if titleRect.Width > 0 && titleRect.Height > 0 {
+					w.paintSubtabInlineField(canvas, titleRect)
+				}
+			}
 			if item.showLight && item.light.Valid() {
 				light := item.light.Rect()
 				if light.Width > 0 && light.Height > 0 {
@@ -766,6 +798,22 @@ func (w *sftpWindow) cancelSubtabDrag() bool {
 func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	handled := gfx.EventResult{Handled: true, Repaint: true}
 	if event.Kind == gfx.PointerDown {
+		if event.Button == gfx.PointerButtonMiddle {
+			if side, tab, ok := w.subtabTargetAt(event.Target, true); ok {
+				w.closeSubtabMenus()
+				w.closeSubtabContextMenu()
+				w.requestClosePaneTab(side, tab.id)
+				return handled, true
+			}
+			return gfx.EventResult{}, false
+		}
+		if event.Button == gfx.PointerButtonSecondary {
+			if side, tab, ok := w.subtabTargetAt(event.Target, true); ok {
+				w.openSubtabContextMenu(side, tab.id, gfx.Point{X: event.X, Y: event.Y})
+				return handled, true
+			}
+			return gfx.EventResult{}, false
+		}
 		if event.Button != gfx.PointerButtonPrimary || event.ClickCount < 1 {
 			return gfx.EventResult{}, false
 		}
@@ -779,6 +827,9 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 				return gfx.EventResult{}, false
 			}
 			tab := pane.tabs[idx]
+			if event.ClickCount == 2 {
+				return w.handleSubtabDoubleClick(side, tab), true
+			}
 			rect := gfx.Rect{X: event.X - 40, Y: event.Y - 12, Width: 110, Height: 25}
 			for _, item := range pane.subtabs {
 				if item.tabID == tab.id && item.box.Valid() {
@@ -801,6 +852,7 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 				rectY:     rect.Y,
 				rectH:     rect.Height,
 			}
+			handled.Focus = event.Target
 			return handled, true
 		}
 		return gfx.EventResult{}, false

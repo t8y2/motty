@@ -3036,6 +3036,9 @@ func (state *State) closeActivePaneOrTab() {
 	}
 	if state.activeSection == sectionSFTP {
 		if w := state.activeSFTPWindow(); w != nil {
+			if w.subtabInlineActive() {
+				return
+			}
 			if tab := w.activeSideTab(); tab != nil {
 				if side, ok := w.sideOfTab(tab); ok {
 					w.requestClosePaneTab(side, tab.id)
@@ -3517,6 +3520,13 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if event.Kind == gfx.PointerDown && state.tabInlineActive() && event.Target != hitTabInline {
 		if !state.commitTabInline() {
 			return gfx.EventResult{Handled: true, Focus: hitTabInline, Repaint: true}
+		}
+	}
+	if event.Kind == gfx.PointerDown && event.Target != hitSFTPSubtabInline {
+		if w := state.activeSFTPWindow(); w != nil && w.subtabInlineActive() {
+			if !w.commitSubtabInline() {
+				return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
+			}
 		}
 	}
 	if result := state.remoteLogResize(event); result.Handled {

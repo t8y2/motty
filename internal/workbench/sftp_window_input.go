@@ -335,7 +335,7 @@ func (w *sftpWindow) localListBlocked() bool {
 	if w == nil {
 		return true
 	}
-	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen()
+	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive()
 }
 
 func (w *sftpWindow) anyPlacesMenuOpen() bool {
@@ -520,8 +520,13 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.anyModalOpen() || w.anyPlacesMenuOpen() {
+	if w.anyModalOpen() || w.anyPlacesMenuOpen() || w.subtabContextMenu.open {
 		return gfx.EventResult{}
+	}
+	if event.Kind == gfx.PointerDown && w.subtabInlineActive() && event.Target != hitSFTPSubtabInline {
+		if !w.commitSubtabInline() {
+			return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
+		}
 	}
 	if event.Kind == gfx.PointerDown {
 		for side, id := range sftpWindowParentRow {
@@ -719,14 +724,12 @@ func (w *sftpWindow) click(id gfx.ID) {
 	}
 	if w.closeConfirm {
 		if id == hitSFTPWindowCloseCancel {
-			w.closeConfirm = false
-			w.closingTab = nil
-			w.allowClose = nil
+			w.clearCloseConfirm()
 			w.afterClosed = nil
 		}
 		if id == hitSFTPWindowCloseConfirm {
 			allow := w.allowClose
-			w.allowClose = nil
+			w.clearCloseConfirm()
 			if allow != nil {
 				allow()
 			}
@@ -757,6 +760,19 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.owner.keepAfterConflict(w.externalConflict)
 			w.externalConflict = 0
 		}
+		return
+	}
+	if w.subtabInlineActive() && id != hitSFTPSubtabInline && id != w.subtabHitFor(w.subtabInline.tabID) {
+		w.commitSubtabInline()
+	}
+	if id == hitSFTPSubtabMenuDismiss {
+		w.closeSubtabContextMenu()
+		return
+	}
+	if w.subtabContextMenu.open {
+		side, tabID := w.subtabContextMenu.side, w.subtabContextMenu.tabID
+		w.closeSubtabContextMenu()
+		w.chooseSubtabContextMenuFor(side, tabID, id)
 		return
 	}
 	if w.clickPaneWorkspaceControl(id) {
@@ -947,6 +963,10 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 			return &w.panes[side].picker.searchInput
 		}
 	}
+	if context.ID == hitSFTPSubtabInline && w.subtabInlineActive() {
+		w.subtabInline.input.Editor = &w.subtabInline.editor
+		return &w.subtabInline.input
+	}
 	if context.ID == hitSFTPInlineRename {
 		for _, tab := range w.allTabs() {
 			if tab.view != nil && tab.view.rename != nil {
@@ -1054,10 +1074,19 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 	}
+	if result, ok := w.subtabInlineKey(event); ok {
+		return result
+	}
+	if event.Target == hitSFTPSubtabInline {
+		return gfx.EventResult{}
+	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
-	// Escape cancels active sub-tab drag, closes open overflow popovers, or exits host picker.
+	// Escape cancels active sub-tab drag, closes open menus/popovers, or exits host picker.
 	if event.Key == gfx.KeyEscape && !event.Repeat {
 		if w.cancelSubtabDrag() {
+			return handled
+		}
+		if w.closeSubtabContextMenu() {
 			return handled
 		}
 		if w.closeSubtabMenus() {
@@ -1286,7 +1315,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
-	if event.Release || event.Target == hitSFTPInlineRename {
+	if event.Release || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline {
 		return gfx.EventResult{}
 	}
 	if event.Modifiers&^gfx.ModifierShift == 0 {
@@ -1391,7 +1420,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
-	if w.openBookmarkTab() != nil || w.headerMenuOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() {
+	if w.openBookmarkTab() != nil || w.headerMenuOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.subtabContextMenu.open {
 		return gfx.EventResult{}
 	}
 	for side := range 2 {
