@@ -840,8 +840,6 @@ const (
 	modalFileProperties
 	modalDashboard
 	modalDashboardAdd
-	modalToolbarSettings
-	modalSidebarSettings
 	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
@@ -2073,9 +2071,6 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalDashboardAdd {
 		state.dashboard.addHosts = nil
-	}
-	if state.modal == modalSidebarSettings {
-		state.sidebarEditor = sidebarSettingsUI{}
 	}
 	if state.modal == modalModuleWindows {
 		state.closeModuleWindowsDialog()

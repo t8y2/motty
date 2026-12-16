@@ -28,6 +28,10 @@ var hitTerminalOnlyToggle = tree.ID(shellHits, "terminal-only-toggle")
 // whether that changed anything. Turning it on closes the panels the mode has
 // no room for; they are view state, not preferences, and reopen on demand.
 func (state *State) setTerminalOnly(on bool) bool {
+	if on {
+		// The toolbars and the sidebar are not in this window: nor their editors.
+		state.closeSettingsSheet()
+	}
 	if state.terminalOnly == on {
 		return false
 	}

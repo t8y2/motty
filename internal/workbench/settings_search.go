@@ -133,8 +133,16 @@ type settingsUI struct {
 	// controls are the page's controls, recorded while it is declared and
 	// painted once it is laid out.
 	controls []settingsControl
-	actions  []components.ButtonAction
-	colors   []gfx.Color
+	// sheet is the editor that covers the page, if any, and sheetWidth the
+	// width its column was laid out at.
+	sheet      settingsSheet
+	sheetWidth float32
+	// sheetOpener is the control that had the focus as the sheet opened, and
+	// sheetFocus the focus the next paint gives: Back on the way in, the
+	// opener on the way out.
+	sheetOpener, sheetFocus gfx.ID
+	actions                 []components.ButtonAction
+	colors                  []gfx.Color
 
 	// declared is what the last declaration laid out: its scrolling column, the
 	// navigation list and the search anchor, read once the page has ended.
@@ -524,6 +532,8 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
+	// A result is a row of the page, which a sheet would cover.
+	state.closeSettingsSheet()
 	if state.settingsCategory != entry.category {
 		state.selectSettingsCategory(entry.category)
 		state.settingsScroll = previous

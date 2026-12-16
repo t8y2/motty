@@ -64,6 +64,7 @@ func (state *State) activateSettingsTab() bool {
 // closeSettingsTab takes the settings tab off the bar. When it was in front, the
 // tab before it takes over, the way a file tab hands over when it closes.
 func (state *State) closeSettingsTab() {
+	state.closeSettingsSheet()
 	if !state.settingsTab {
 		return
 	}

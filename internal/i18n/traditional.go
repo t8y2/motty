@@ -472,6 +472,7 @@ var TraditionalMessages = Messages{
 	SettingsInterfaceTerminalOnlyOn:           "切換到純本地終端",
 	SettingsInterfaceTerminalOnlyOff:          "切換到完整介面",
 	SettingsSidebarHint:                       "選擇左側邊欄要顯示的頁面。隱藏後仍可透過快速鍵和指令面板開啟。",
+	SettingsSheetBack:                         "返回",
 	SettingsSidebarShownFmt:                   "已顯示 %d / %d 項",
 	SettingsSidebarShowAll:                    "全部顯示",
 	VerticalTabGroupCountFmt:                  "%s（%d 個連線）",

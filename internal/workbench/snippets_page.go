@@ -1105,6 +1105,10 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSFTP && section != sectionSFTP {
 		state.leaveSFTPSection()
 	}
+	if section != sectionSettings {
+		// A sheet is part of the page it covers: leaving settings leaves it.
+		state.closeSettingsSheet()
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
 	state.activeSectionEpoch++
