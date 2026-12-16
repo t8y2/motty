@@ -424,7 +424,7 @@ func (m *fileWindowManager) config() app.Config {
 func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 	base := app.Config{
 		Title:          m.messagesTitle(),
-		Icon:           AppIcon(),
+		Icon:           m.ownerWindowIcon(),
 		Width:          1000,
 		Height:         760,
 		MinWidth:       fileWindowMinWidth,
@@ -500,6 +500,20 @@ func (m *fileWindowManager) ownerTheme() gfx.Color {
 		}
 	}
 	return gfx.LightTheme().Background
+}
+
+func (m *fileWindowManager) ownerWindowIcon() app.WindowIcon {
+	for _, key := range m.order {
+		if d := m.documents[key]; d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	for _, d := range m.documents {
+		if d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	return AppIcon()
 }
 
 func (m *fileWindowManager) resetTabNavigation() {
