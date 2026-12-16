@@ -416,9 +416,9 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, 
 	m := w.owner.messages.SFTPWindow
 	local := w.view.places.local
 	favorites := w.favorites(local)
-	label, glyph := m.FavoriteAdd+"…", uint8(iconStar)
+	label, glyph := m.FavoriteAdd, uint8(iconStar)
 	if w.directoryFavorite(local) {
-		label, glyph = m.FavoriteEdit+"…", iconStarSolid
+		label, glyph = m.FavoriteEdit, iconStarSolid
 	}
 	canvas, metrics := ui.Canvas(), w.owner.Theme().Metrics
 	// A description has the row less its padding, icon, gaps and remove button.
