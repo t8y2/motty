@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -80,6 +81,15 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	}
 	if conn.ctx != nil && conn.ctx.Err() != nil {
 		return ExecResult{Truncated: result.Truncated}, ErrCanceled
+	}
+	if withStderr && channel.sentPassword {
+		stdout := redactSudoEcho(result.Stdout, password)
+		stderr := redactSudoEcho(result.Stderr, password)
+		// Interleaved writes can split an echo in the combined transcript.
+		if !bytes.Equal(stdout, result.Stdout) || !bytes.Equal(stderr, result.Stderr) {
+			result.Stdout, result.Stderr = stdout, stderr
+			result.Output = bytes.Join([][]byte{stdout, stderr}, nil)
+		}
 	}
 	return result, err
 }

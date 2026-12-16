@@ -221,6 +221,8 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 每个客户端独立启动一个 `mcp-serve` 进程。共用一个进程的客户端共用同一份启动配置。
 `--access` 指定权限上限，可选 `observe`（只读）、`ask`（低风险命令）、`allow-all`（全部允许）。
 实际权限取此上限与 Motty 设置中较低的一级。重复传入 `--allow-tool` 可列出允许调用的工具。
+启动时，服务会逐项检查清单。工具名称有误、权限不足或缺少必要的传输目录时，服务会指出不可用的工具并退出。
+传输目录可以来自 Motty 设置或 `--transfer-root`。
 指定 `--host` 时，服务会隐藏全局主机管理、端口转发和笔记工具。
 
 只读客户端可以这样配置启动参数。
@@ -235,9 +237,11 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 ["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
 ```
 
-- 仅需免密提权时使用 `--sudo-nopasswd`。此模式在主机要求密码时停止。
-- `--allow-sudo` 需要明确指定 `--host`。`terminal_sudo_exec` 单次提权，直接传命令，省略 sudo 前缀。目标主机要求密码时，服务可使用其已保存的 SSH 登录密码。工具参数禁止传密码。请仅为信任的主机启用。
+- 两种 sudo 模式都要求用 `--host` 明确选择主机，每个进程只能选一种。`--sudo-nopasswd` 在主机要求密码时停止。
+- 仅为信任的主机开启 `--allow-sudo`，允许服务用目标主机已保存的 SSH 登录密码应答。密码库锁定或需要旧版主密码时，服务会提示你在 Motty 中解锁。调用 `terminal_sudo_exec` 时直接传命令，省略 sudo 前缀，切勿传入密码。
 - `--allow-shell` 提供持久 SSH 终端。调用 `terminal_shell_open` 取得 `job_id`，后续用 `terminal_shell_send` 发送 `data`，设置 `enter: true` 提交。用 `terminal_poll` 按 `next_offset` 读取，用 `terminal_stop` 结束。终端状态限于当前 MCP 会话。使用工具清单时请包含这四项。
+
+一次 `terminal_shell_send` 输入可能只是半条命令，也可能是对密码提示的应答。审计摘要仅记录任务编号、原始输入的字节数和是否追加回车。无法通过审计记录还原输入内容。
 
 工具清单控制 MCP 接口。命令和交互终端仍具备远端登录账号的系统权限。
 

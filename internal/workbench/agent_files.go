@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -19,7 +18,6 @@ import (
 	"motty/internal/ai/tools"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
-	"motty/internal/vault"
 )
 
 var _ gate.FileReader = (*agentBackend)(nil)
@@ -218,8 +216,7 @@ func (b *agentBackend) ExecCommand(ctx context.Context, args tools.HostExecArgs)
 }
 
 func (b *agentBackend) ExecSudoCommand(ctx context.Context, args tools.HostExecArgs) (gate.CommandResult, error) {
-	savedPasswordAllowed := b.options.AllowSudo && b.hostScope != nil
-	if !b.currentAccess().writes() || (!savedPasswordAllowed && !b.options.SudoNoPassword) {
+	if !b.currentAccess().writes() || b.hostScope == nil || (!b.options.AllowSudo && !b.options.SudoNoPassword) {
 		return gate.CommandResult{}, errAgentNotOffered
 	}
 	return b.execCommand(ctx, args, true)
@@ -269,31 +266,28 @@ func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Co
 	if !ok || current.Address != host.Address || current.Port != host.Port || current.User != host.User || current.Credential != host.Credential || current.Auth != host.Auth {
 		return sshconn.ExecResult{}, errors.New("host changed; reconnect before using sudo")
 	}
-	// Only the target's login secret can answer sudo. Key-only and locked
-	// logins can still use a host configured for passwordless sudo.
-	var password string
-	if b.options.AllowSudo && !b.options.SudoNoPassword && host.Auth.usesPassword() {
-		if secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore); err == nil {
-			name := catalog.passwordSecret(host, sshconn.Endpoint{}, sshconn.EndpointTarget)
-			if value, found, err := secrets.Get(name); err == nil && found {
-				password = value
-			}
-		}
-	}
 	if !b.currentAccess().writes() || !(*b.permitted.Load())[host.CatalogID] {
 		return sshconn.ExecResult{}, errAgentLowered
 	}
-	result, err := conn.ExecSudo(ctx, command, password, maxExecOutput)
-	if password != "" {
-		// A misconfigured remote end can echo stdin, including in a startup error.
-		for _, stream := range []*[]byte{&result.Output, &result.Stdout, &result.Stderr} {
-			*stream = bytes.ReplaceAll(*stream, []byte(password), []byte("[redacted]"))
+	var password string
+	if b.options.AllowSudo && host.Auth.usesPassword() {
+		secrets, err := b.openAgentVault()
+		if err != nil {
+			return sshconn.ExecResult{}, fmt.Errorf("cannot open the saved passwords for sudo: %w", err)
 		}
-		if err != nil && strings.Contains(err.Error(), password) {
-			err = errors.New("sudo failed; remote error suppressed")
+		if secrets != nil {
+			name := catalog.passwordSecret(host, sshconn.Endpoint{}, sshconn.EndpointTarget)
+			password, _, err = secrets.GetIfKeyLoaded(name)
+			if err != nil {
+				return sshconn.ExecResult{}, fmt.Errorf("cannot read the saved login password for sudo: %w", err)
+			}
+		}
+		// The user may revoke access while the keystore is being read.
+		if !b.currentAccess().writes() || !(*b.permitted.Load())[host.CatalogID] {
+			return sshconn.ExecResult{}, errAgentLowered
 		}
 	}
-	return result, err
+	return conn.ExecSudo(ctx, command, password, maxExecOutput)
 }
 
 func agentCommandAt(command, cwd string) string {

@@ -61,19 +61,14 @@ func (options AgentOptions) validateAccess() error {
 	if options.AllowSudo && options.SudoNoPassword {
 		return errors.New("choose only one of --allow-sudo and --sudo-nopasswd")
 	}
-	if options.AllowSudo && len(options.HostSelectors) == 0 {
-		return errors.New("--allow-sudo requires an explicit --host")
-	}
-	if len(options.AllowedTools) > 0 {
-		full := agentAccess{mode: gate.ModeAllowAll, roots: []agentTransferRoot{{}}}
-		available := tools.Headless(full.offers(options))
-		for _, name := range options.AllowedTools {
-			if !slices.ContainsFunc(available, func(spec tools.Spec) bool { return spec.Name == name }) {
-				return fmt.Errorf("--allow-tool %q is unknown or disabled by this configuration", name)
-			}
-		}
+	if (options.AllowSudo || options.SudoNoPassword) && len(options.HostSelectors) == 0 {
+		return errors.New("--allow-sudo and --sudo-nopasswd require an explicit --host")
 	}
 	return nil
+}
+
+func (access *agentAccess) allows(name string) bool {
+	return slices.ContainsFunc(access.catalog, func(spec tools.Spec) bool { return spec.Name == name })
 }
 
 // agentModeRank orders the levels from least to most allowed.

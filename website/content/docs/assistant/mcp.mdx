@@ -266,6 +266,8 @@ reconnect.
 Start one `mcp-serve` process for each client. Clients sharing a process share its launch policy.
 Set a ceiling with `--access observe`, `--access ask` or `--access allow-all`. Motty applies the lower
 of this ceiling and its current setting. Repeat `--allow-tool` to list the only tools this client may call.
+At startup, each listed tool must be available under the effective access level. Transfers use
+directories granted in Motty or through `--transfer-root`. The server names an unavailable tool and exits.
 A server scoped by `--host` hides global host management, forwards and notes.
 
 A read-only client can use these arguments.
@@ -280,13 +282,18 @@ An operations client can opt into either feature below under full access.
 ["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
 ```
 
-- Use `--sudo-nopasswd` for passwordless sudo only. A password prompt ends the call.
-- `--allow-sudo` requires an explicit `--host`. Pass a command without a sudo prefix to `terminal_sudo_exec`.
-  The service can answer a sudo prompt with the target's saved SSH login password. Enable this only for
-  trusted hosts. Keep credentials out of tool arguments.
+- Both sudo modes require an explicit `--host`. Choose one mode per process.
+  With `--sudo-nopasswd` a password prompt ends the call.
+- Enable `--allow-sudo` only for trusted hosts. Motty can answer sudo prompts with the target's saved
+  SSH login password. A locked store or legacy master password requires unlocking in Motty.
+  Pass the command to `terminal_sudo_exec` without a sudo prefix. Keep credentials out of tool arguments.
 - `--allow-shell` enables a persistent SSH terminal. Use the `job_id` from `terminal_shell_open` with
   `terminal_shell_send` (`data` and `enter: true` to submit), `terminal_poll` (continue from `next_offset`)
   and `terminal_stop`. Include all four tools in an explicit tool list. Shell state lasts within the MCP session.
+
+A `terminal_shell_send` call can contain a partial command or a response to a password prompt.
+Its audit summary records only the job ID, input byte count and whether Enter was appended.
+The audit log cannot replay the input.
 
 A tool list limits the MCP interfaces. Commands and shells retain the remote account's system privileges.
 

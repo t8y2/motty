@@ -151,6 +151,13 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err := backend.refreshAccess(); err != nil {
 		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
 	}
+	// Check the effective catalog after resolving the access ceiling and both
+	// saved and command-line transfer roots. Later settings changes stay live.
+	for _, name := range options.AllowedTools {
+		if !backend.currentAccess().allows(name) {
+			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
+		}
+	}
 	if len(backend.currentHosts()) == 0 {
 		fmt.Fprintln(options.Log, "motty mcp-serve: no host is open to agents; turn it on in the host's settings in Motty")
 	}
@@ -896,32 +903,39 @@ func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) er
 	return nil
 }
 
+var (
+	errAgentVaultLocked = errors.New("the saved passwords are locked; unlock them in Motty and try again")
+	errAgentVaultLegacy = errors.New("the saved passwords need the master password in Motty")
+)
+
+// Agent calls must never bring up a system unlock prompt.
+func (b *agentBackend) openAgentVault() (*vault.Vault, error) {
+	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
+	if err != nil || secrets.Len() == 0 {
+		return nil, err
+	}
+	switch err := secrets.PrepareIfUnlocked(); {
+	case err == nil:
+		return secrets, nil
+	case errors.Is(err, vault.ErrKeystoreLocked):
+		return nil, errAgentVaultLocked
+	case errors.Is(err, vault.ErrNeedsConversion):
+		return nil, errAgentVaultLegacy
+	default:
+		return nil, err
+	}
+}
+
 // dial connects to a host and answers every question the connection asks from
 // the vault. It never asks a person: an unknown host key, a password or
 // one-time code that is not saved, or a locked vault ends the attempt with a
 // message that says what to do in Motty.
 func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, error) {
-	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
-	if err != nil {
-		secrets = nil // no saved secrets this time; key and agent logins still work
+	secrets, err := b.openAgentVault()
+	if err == errAgentVaultLocked || err == errAgentVaultLegacy {
+		return nil, err
 	}
-	if secrets != nil && secrets.Len() == 0 {
-		secrets = nil
-	}
-	if secrets != nil {
-		// An agent dial never opens a system unlock prompt. A locked store or a
-		// vault still kept by a master password ends the attempt with a message
-		// that says what to do in Motty.
-		switch err := secrets.PrepareIfUnlocked(); {
-		case err == nil:
-		case errors.Is(err, vault.ErrKeystoreLocked):
-			return nil, errors.New("the saved passwords are locked; unlock them in Motty and try again")
-		case errors.Is(err, vault.ErrNeedsConversion):
-			return nil, errors.New("the saved passwords need the master password in Motty")
-		default:
-			secrets = nil // no saved secrets this time; key and agent logins still work
-		}
-	}
+	// Other vault failures still allow key and agent logins.
 	changed := make(chan struct{}, 1)
 	env := connectEnv{
 		KnownHostsPath: b.options.KnownHostsPath,
@@ -997,7 +1011,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if secrets == nil || secrets.Len() == 0 {
 			return "", nil // nothing saved: do not ask the system's store for a key
 		}
-		value, found, err := secrets.Get(name)
+		value, found, err := secrets.GetIfKeyLoaded(name)
 		switch {
 		case errors.Is(err, vault.ErrNeedsConversion):
 			return "", errors.New("the saved passwords are still locked by the master password of an earlier version, which an agent cannot enter; open Motty and enter it once")
@@ -1156,7 +1170,7 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		call := agentGate
 		call.Mode = access.mode
 		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
-		if slices.ContainsFunc(access.catalog, func(spec tools.Spec) bool { return spec.Name == name }) {
+		if access.allows(name) {
 			result = call.Run(withCallAccess(ctx, access), name, raw)
 		}
 		b.audit(ctx, log, name, raw, result)
@@ -1190,6 +1204,8 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 		TransferID string   `json:"transfer_id"`
 		JobID      string   `json:"job_id"`
 		Cwd        string   `json:"cwd"`
+		Data       string   `json:"data"`
+		Enter      bool     `json:"enter"`
 	}
 	_ = json.Unmarshal(raw, &call)
 	if call.JobID == "" && (name == tools.NameTerminalStart || name == tools.NameTerminalShellOpen) {
@@ -1251,7 +1267,8 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 		summary = "job " + call.JobID
 	}
 	if name == tools.NameTerminalShellSend {
-		summary = "interactive shell input"
+		// A PTY write can be a partial command or a response to a secret prompt.
+		summary = fmt.Sprintf("job %q: %d bytes, enter=%t", call.JobID, len(call.Data), call.Enter)
 	}
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}

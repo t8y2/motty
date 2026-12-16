@@ -29,7 +29,7 @@ func runMCPServe(args []string) int {
 	})
 	access := flags.String("access", "allow-all", "Client ceiling: observe, ask, or allow-all (still bounded by Motty settings)")
 	allowSudo := flags.Bool("allow-sudo", false, "Enable sudo with the saved login password on explicitly selected --host entries under full access")
-	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer sudo without sending a password under full access")
+	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer passwordless sudo on explicitly selected --host entries under full access")
 	allowShell := flags.Bool("allow-shell", false, "Enable persistent SSH shells under full access")
 	var allowedTools []string
 	flags.Func("allow-tool", "Restrict this client to the named MCP tools (repeatable)", func(name string) error {
