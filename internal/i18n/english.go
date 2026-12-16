@@ -2672,6 +2672,8 @@ var englishTools = ToolsMessages{
 	BroadcastScopeAll:         "All tabs",
 	BroadcastScopeTab:         "This tab",
 	BroadcastTip:              "Broadcast input",
+	BroadcastPause:            "Pause broadcast for this connection",
+	BroadcastResume:           "Resume broadcast for this connection",
 	BroadcastAllStart:         "Broadcast input to all connected terminals in all tabs",
 	StatusBroadcastAllOnFmt:   "Broadcast is on: input goes to %d connected terminals.",
 	StatusBroadcastOnFmt:      "Broadcast is on: input goes to %d connected terminals in this tab.",

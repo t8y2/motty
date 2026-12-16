@@ -328,11 +328,12 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			}
 		})
 	}
-	// The compact pane-tools menu is synthesized after catalog ordering and has
-	// no customizable entry of its own. Keep it with the terminal's default rail.
+	// The compact pane-tools menu and the single-pane broadcast pause are
+	// synthesized after catalog ordering and have no customizable entry of
+	// their own. Keep them with the terminal's default rail.
 	if zone == state.defaultToolbarDockZone(toolbarTerminal) {
 		for _, tool := range terminalTools {
-			if tool.id == hitWorkspacePaneTools {
+			if tool.id == hitWorkspacePaneTools || tool.id == hitBroadcastPause {
 				tools = append(tools, tool)
 			}
 		}
