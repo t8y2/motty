@@ -280,6 +280,12 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 			t.Fatalf("accepted SFTP with %s", name)
 		}
 	}
+	s.containerCommand = "docker exec -it web bash"
+	if r := call("sftp_download", args(dst, "/bundle.zip")); !r.IsError {
+		t.Fatal("accepted SFTP for a container shell")
+	}
+	s.containerCommand = ""
+	s.commandSeesHostFiles = false
 	if r := call("sftp_download", args(filepath.Join(root, "..", "outside.zip"), "/bundle.zip")); !r.IsError {
 		t.Fatal("accepted path outside transfer root")
 	}
