@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTerm(cols, rows int) *Terminal { return New(cols, rows, 100) }
@@ -351,6 +352,51 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 	terminal.Write([]byte("shown \x1b[8msecret\x1b[0m"))
 	if got, want := string(terminal.AppendRetainedText(nil)), "shown"; got != want {
 		t.Fatalf("concealed retained text = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
+	screen := New(5, 2, 20)
+	feed(screen, "old\r\n")
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).Unix()
+	screen.SetClock(func() int64 { return stamp })
+	feed(screen, "first")
+	stamp++ // The wrapped continuation arrives after midnight.
+	feed(screen, "界\r\n     ")
+	stamp++
+	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"))
+	want := "prefix:old\n2026-01-02 23:59:59 first界\n2026-01-03 00:00:00 下行\n\n2026-01-03 00:00:01 last"
+	if string(got) != want {
+		t.Fatalf("timestamped text = %q, want %q", got, want)
+	}
+	feed(screen, "\x1b[?1049h\x1b[Halt")
+	if got := screen.AppendRetainedTextWithTimestamps(nil); string(got) != "alt" {
+		t.Fatalf("alternate screen = %q", got)
+	}
+}
+
+func TestAppendRetainedTextAcrossDaylightSavingTransitions(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		start time.Time
+		want  string
+	}{
+		{time.Date(2025, 3, 9, 6, 59, 59, 0, time.UTC), "2025-03-09 01:59:59 before\n2025-03-09 03:00:00 after"},
+		{time.Date(2025, 11, 2, 5, 59, 59, 0, time.UTC), "2025-11-02 01:59:59 before\n2025-11-02 01:00:00 after"},
+	} {
+		screen := New(10, 2, 0)
+		stamp := test.start.Unix()
+		screen.SetClock(func() int64 { return stamp })
+		feed(screen, "before\r\n")
+		stamp++
+		feed(screen, "after")
+		if got := string(screen.appendRetainedText(nil, zone)); got != test.want {
+			t.Errorf("output at %v = %q, want %q", test.start, got, test.want)
+		}
 	}
 }
 
