@@ -193,6 +193,10 @@ var ChineseMessages = Messages{
 	PasteReview: PasteReviewMessages{
 		Title: "多行粘贴", SummaryFmt: "%d 行 · %d 个字符", EditorLabel: "粘贴内容预览",
 		HintFmt:             "“粘贴”按程序当前的方式整段发送；“逐行发送”为每行补一个回车，间隔 %d 毫秒。",
+		WaitForPrompt:       "逐行发送时等待 shell 返回提示符",
+		WaitHint:            "每行输入一条完整命令。“逐行发送”会在每行按下 Enter，即使命令失败也会继续。",
+		WaitUnavailable:     "当前终端未参与广播，且能通过命令状态上报确认同一个 shell 已空闲时，才可等待提示符。",
+		StopFmt:             "停止粘贴 · 已发送 %d/%d 行",
 		Interval:            "逐行粘贴间隔（毫秒）",
 		IntervalDescription: "选择“逐行发送”时，两行之间的等待时间。可设为 1 至 60000 毫秒，默认 250 毫秒。",
 		TooLargeFmt:         "文本过大，无法在这里编辑。预览只显示开头部分，发送的仍是全部 %d 行。",

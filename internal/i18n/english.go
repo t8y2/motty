@@ -193,6 +193,10 @@ var EnglishMessages = Messages{
 	PasteReview: PasteReviewMessages{
 		Title: "Multi-line paste", SummaryFmt: "%d lines · %d characters", EditorLabel: "Paste preview",
 		HintFmt:             "Paste sends the text as the program expects it. Send line by line submits every line with Enter, %d ms apart.",
+		WaitForPrompt:       "Wait for the shell prompt between lines",
+		WaitHint:            "Send line by line submits each line with Enter. Use one complete command per line. The next line runs even if the previous command failed.",
+		WaitUnavailable:     "Waiting requires broadcast to be off for this pane and command reports that identify the same idle shell.",
+		StopFmt:             "Stop paste · %d/%d sent",
 		Interval:            "Line-by-line paste interval (ms)",
 		IntervalDescription: "Delay between lines when you choose Send line by line. Enter 1–60000 ms (default 250).",
 		TooLargeFmt:         "This text is too large to edit here. The preview shows its beginning; all %d lines will still be sent.",

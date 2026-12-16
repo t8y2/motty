@@ -148,6 +148,7 @@ type terminalInjection struct {
 	// and parentProbe preserves the parent shell's probe in case re-injection fails.
 	subshell       subshellInjection
 	subshellActive bool
+	sharedToken    bool // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
 }
 
@@ -212,6 +213,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		lastOutput:     sub.lastOutput,
 		outputSeen:     true,
 		subshellActive: true,
+		sharedToken:    t.injection.sharedToken,
 		parentProbe:    parentProbe,
 	}
 	go func() {
@@ -523,7 +525,10 @@ func (state *State) beginInjection(session *Session) {
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
 	// for the pty's canonical input buffer.
-	t.shell.Write([]byte(injection.probe.line))
+	if t.shell.Write([]byte(injection.probe.line)) && injection.subshellActive {
+		// Even a late activation can leave two shells using the same token.
+		injection.sharedToken = true
+	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
