@@ -256,6 +256,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
+	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
@@ -309,7 +310,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
-	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
