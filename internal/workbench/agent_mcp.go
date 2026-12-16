@@ -73,6 +73,15 @@ type AgentOptions struct {
 	// HostSelectors optionally limits this process to specific authorized SSH
 	// hosts. Names and addresses resolve to stable catalog IDs at startup.
 	HostSelectors []string
+	// Limits belong to this stdio process, never to a client-supplied name.
+	AccessLimit    string
+	AllowedTools   []string
+	AllowSudo      bool
+	SudoNoPassword bool
+	AllowShell     bool
+	// Named HTTP clients follow the desktop mode and transfer root.
+	httpClient string
+	httpRecord string
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
@@ -119,6 +128,9 @@ func (options AgentOptions) withDefaults() AgentOptions {
 // agent is not served unrecorded.
 func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options AgentOptions) error {
 	options = options.withDefaults()
+	if err := options.validateAccess(); err != nil {
+		return err
+	}
 	catalog, err := readAgentCatalog(options.StatePath)
 	if err != nil {
 		return err
@@ -142,30 +154,46 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err := backend.refreshAccess(); err != nil {
 		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
 	}
+	if err := backend.validateTools(); err != nil {
+		return err
+	}
 	if len(backend.currentHosts()) == 0 {
 		fmt.Fprintln(options.Log, "motty mcp-serve: no host is open to agents; turn it on in the host's settings in Motty")
 	}
-	// Only the separately confirmed full-access mode skips approvals. In other
-	// modes nothing can approve a call, so policy requests remain refusals.
-	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
-	server, err := mcp.NewStdio(mcp.Config{
-		Tools:        backend.currentAccess().tools(),
-		Dispatch:     backend.dispatch(agentGate, log),
-		ServerName:   "motty",
-		Version:      "1",
-		CallTimeout:  mcpCallTimeout,
-		Instructions: agentInstructions,
-	})
+	server, err := mcp.NewStdio(backend.agentConfig())
 	if err != nil {
 		return err
 	}
 	backend.accessChanged = func(access *agentAccess) {
-		if err := server.SetTools(access.tools()); err != nil {
+		if err := server.SetTools(access.catalog); err != nil {
 			fmt.Fprintln(options.Log, "motty mcp-serve: cannot tell the client the tools changed:", err)
 		}
 	}
 	defer backend.watchAccess()()
 	return server.Serve(ctx, in, out)
+}
+
+func (backend *agentBackend) validateTools() error {
+	for _, name := range backend.options.AllowedTools {
+		if !backend.currentAccess().allows(name) {
+			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
+		}
+	}
+	return nil
+}
+
+func (backend *agentBackend) agentConfig() mcp.Config {
+	// Only the separately confirmed full-access mode skips approvals. In other
+	// modes nothing can approve a call, so policy requests remain refusals.
+	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
+	return mcp.Config{
+		Tools:        backend.currentAccess().catalog,
+		Dispatch:     backend.dispatch(agentGate, backend.auditLog),
+		ServerName:   "motty",
+		Version:      "1",
+		CallTimeout:  mcpCallTimeout,
+		Instructions: agentInstructions,
+	}
 }
 
 // parseTransferRoots decodes the saved list; anything unreadable is no roots.
@@ -887,32 +915,39 @@ func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) er
 	return nil
 }
 
+var (
+	errAgentVaultLocked = errors.New("the saved passwords are locked; unlock them in Motty and try again")
+	errAgentVaultLegacy = errors.New("the saved passwords need the master password in Motty")
+)
+
+// Agent calls must never bring up a system unlock prompt.
+func (b *agentBackend) openAgentVault() (*vault.Vault, error) {
+	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
+	if err != nil || secrets.Len() == 0 {
+		return nil, err
+	}
+	switch err := secrets.PrepareIfUnlocked(); {
+	case err == nil:
+		return secrets, nil
+	case errors.Is(err, vault.ErrKeystoreLocked):
+		return nil, errAgentVaultLocked
+	case errors.Is(err, vault.ErrNeedsConversion):
+		return nil, errAgentVaultLegacy
+	default:
+		return nil, err
+	}
+}
+
 // dial connects to a host and answers every question the connection asks from
 // the vault. It never asks a person: an unknown host key, a password or
 // one-time code that is not saved, or a locked vault ends the attempt with a
 // message that says what to do in Motty.
 func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, error) {
-	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
-	if err != nil {
-		secrets = nil // no saved secrets this time; key and agent logins still work
+	secrets, err := b.openAgentVault()
+	if err == errAgentVaultLocked || err == errAgentVaultLegacy {
+		return nil, err
 	}
-	if secrets != nil && secrets.Len() == 0 {
-		secrets = nil
-	}
-	if secrets != nil {
-		// An agent dial never opens a system unlock prompt. A locked store or a
-		// vault still kept by a master password ends the attempt with a message
-		// that says what to do in Motty.
-		switch err := secrets.PrepareIfUnlocked(); {
-		case err == nil:
-		case errors.Is(err, vault.ErrKeystoreLocked):
-			return nil, errors.New("the saved passwords are locked; unlock them in Motty and try again")
-		case errors.Is(err, vault.ErrNeedsConversion):
-			return nil, errors.New("the saved passwords need the master password in Motty")
-		default:
-			secrets = nil // no saved secrets this time; key and agent logins still work
-		}
-	}
+	// Other vault failures still allow key and agent logins.
 	changed := make(chan struct{}, 1)
 	env := connectEnv{
 		KnownHostsPath: b.options.KnownHostsPath,
@@ -988,7 +1023,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if secrets == nil || secrets.Len() == 0 {
 			return "", nil // nothing saved: do not ask the system's store for a key
 		}
-		value, found, err := secrets.Get(name)
+		value, found, err := secrets.GetIfKeyLoaded(name)
 		switch {
 		case errors.Is(err, vault.ErrNeedsConversion):
 			return "", errors.New("the saved passwords are still locked by the master password of an earlier version, which an agent cannot enter; open Motty and enter it once")
@@ -1146,7 +1181,10 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		access := b.currentAccess()
 		call := agentGate
 		call.Mode = access.mode
-		result := call.Run(withCallAccess(ctx, access), name, raw)
+		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
+		if access.allows(name) {
+			result = call.Run(withCallAccess(ctx, access), name, raw)
+		}
 		b.audit(ctx, log, name, raw, result)
 		return result
 	}
@@ -1178,9 +1216,11 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 		TransferID string   `json:"transfer_id"`
 		JobID      string   `json:"job_id"`
 		Cwd        string   `json:"cwd"`
+		Data       string   `json:"data"`
+		Enter      bool     `json:"enter"`
 	}
 	_ = json.Unmarshal(raw, &call)
-	if call.JobID == "" && name == tools.NameTerminalStart {
+	if call.JobID == "" && (name == tools.NameTerminalStart || name == tools.NameTerminalShellOpen) {
 		var view struct {
 			JobID string `json:"job_id"`
 		}
@@ -1238,6 +1278,10 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if call.JobID != "" && summary == "" {
 		summary = "job " + call.JobID
 	}
+	if name == tools.NameTerminalShellSend {
+		// A PTY write can be a partial command or a response to a secret prompt.
+		summary = fmt.Sprintf("job %q: %d bytes, enter=%t", call.JobID, len(call.Data), call.Enter)
+	}
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}
 		summary = noteAuditSummary(name, raw)
@@ -1249,6 +1293,9 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if isForward {
 		hostIDs, labels = nil, []string{"forwards"}
 		summary = forwardAuditSummary(name, raw)
+	}
+	if b.options.httpClient != "" {
+		summary = "[http " + b.options.httpClient + "] " + summary
 	}
 	_ = log.RecordAudit(store.AuditEntry{
 		HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),

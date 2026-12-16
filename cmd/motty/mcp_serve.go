@@ -22,9 +22,20 @@ import (
 func runMCPServe(args []string) int {
 	flags := flag.NewFlagSet("mcp-serve", flag.ContinueOnError)
 	dir := flags.String("data-dir", datadir.Current().Dir, "Motty configuration directory")
+	client := flags.String("http-client", "", "Issue or replace a desktop HTTP client token for the selected hosts and exit")
+	revoke := flags.String("revoke-http-client", "", "Revoke a named desktop HTTP client token and exit")
 	var hosts []string
 	flags.Func("host", "Limit this server to an authorized SSH host by ID, name, user@address:port, or address (repeatable)", func(value string) error {
 		hosts = append(hosts, value)
+		return nil
+	})
+	access := flags.String("access", "", "Access ceiling: observe, ask, or allow-all (default observe for HTTP clients, allow-all for stdio)")
+	allowSudo := flags.Bool("allow-sudo", false, "Enable sudo with the saved login password on explicitly selected --host entries under full access")
+	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer passwordless sudo on explicitly selected --host entries under full access")
+	allowShell := flags.Bool("allow-shell", false, "Enable persistent SSH shells under full access")
+	var allowedTools []string
+	flags.Func("allow-tool", "Restrict this client to the named MCP tools (repeatable)", func(name string) error {
+		allowedTools = append(allowedTools, name)
 		return nil
 	})
 	var transferRoots []string
@@ -35,9 +46,43 @@ func runMCPServe(args []string) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: motty mcp-serve [--data-dir directory] [--host host ...] [--transfer-root directory ...]")
+	invalid := flags.NArg() > 0 || (*client != "" && *revoke != "")
+	flags.Visit(func(f *flag.Flag) {
+		if (f.Name == "http-client" || f.Name == "revoke-http-client" || f.Name == "access") && f.Value.String() == "" {
+			invalid = true
+		}
+	})
+	if invalid {
+		flags.Usage()
 		return 2
+	}
+	options := workbench.AgentOptions{
+		KnownHostsPath: knownHostsPath(*dir),
+		AIDatabasePath: aiDatabasePath(*dir),
+		Keystore:       keystoreFor(*dir),
+		Log:            os.Stderr,
+		TransferRoots:  transferRoots,
+		HostSelectors:  hosts,
+		AccessLimit:    *access,
+		AllowedTools:   allowedTools,
+		AllowSudo:      *allowSudo,
+		SudoNoPassword: *sudoNoPassword,
+		AllowShell:     *allowShell,
+	}
+	if *client != "" || *revoke != "" {
+		name := *client
+		if *revoke != "" {
+			name = *revoke
+		}
+		token, err := workbench.ConfigureHTTPClient(options, name, *revoke != "")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)
+			return 1
+		}
+		if token != "" {
+			fmt.Fprintln(os.Stdout, token)
+		}
+		return 0
 	}
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -48,14 +93,7 @@ func runMCPServe(args []string) int {
 	// alive holding motty.exe open; watchParent ends it with the client. Where
 	// the pipe closes by itself, watchParent does nothing.
 	defer watchParent(cancel)()
-	err := workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, workbench.AgentOptions{
-		KnownHostsPath: knownHostsPath(*dir),
-		AIDatabasePath: aiDatabasePath(*dir),
-		Keystore:       keystoreFor(*dir),
-		Log:            os.Stderr,
-		TransferRoots:  transferRoots,
-		HostSelectors:  hosts,
-	})
+	err := workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, options)
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)
 		return 1
