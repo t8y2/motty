@@ -169,7 +169,8 @@ func storedIdentities(source storedKeySource, first uint32, messages keyMessages
 
 // reloadStoredIdentities makes the stored keys in the list those the vault holds:
 // at start, and after the vault received keys from another computer. What was
-// selected stays selected when it is still there.
+// selected stays selected when it is still there. It reads the vault only when
+// the data key is already in memory; loadVaultIdentities brings it in later.
 func (state *State) reloadStoredIdentities() {
 	selected := ""
 	if identity, ok := state.identityByID(state.selectedIdentityID); ok {
@@ -179,8 +180,8 @@ func (state *State) reloadStoredIdentities() {
 	for _, identity := range state.identities {
 		state.nextIdentityID = max(state.nextIdentityID, identity.ID+1)
 	}
-	if state.secrets.vault != nil {
-		stored := storedIdentities(state.secrets.vault, state.nextIdentityID, state.keyMessages())
+	if vaultFile := state.secrets.vault; vaultFile != nil && vaultFile.KeyLoaded() {
+		stored := storedIdentities(vaultFile, state.nextIdentityID, state.keyMessages())
 		state.identities = append(state.identities, stored...)
 		state.nextIdentityID += uint32(len(stored))
 	}

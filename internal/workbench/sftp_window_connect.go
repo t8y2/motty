@@ -56,6 +56,13 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	if !automatic {
 		state.cancelReconnect(s)
 	}
+	if state.connectionNeedsVaultIdentities(s.host) {
+		if automatic {
+			_ = state.tryLoadVaultIdentities()
+		} else {
+			_ = state.loadVaultIdentities()
+		}
+	}
 	if s.conn != nil {
 		s.conn.Cancel()
 		s.conn = nil

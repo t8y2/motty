@@ -619,6 +619,7 @@ func (state *State) testProxyProfile() {
 	if form.testRunning || form.kind == sshconn.ProxyCommand {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	profile, ok := state.proxyProfileFromForm()
 	if !ok {
 		return

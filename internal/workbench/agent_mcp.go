@@ -896,6 +896,23 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	if err != nil {
 		secrets = nil // no saved secrets this time; key and agent logins still work
 	}
+	if secrets != nil && secrets.Len() == 0 {
+		secrets = nil
+	}
+	if secrets != nil {
+		// An agent dial never opens a system unlock prompt. A locked store or a
+		// vault still kept by a master password ends the attempt with a message
+		// that says what to do in Motty.
+		switch err := secrets.PrepareIfUnlocked(); {
+		case err == nil:
+		case errors.Is(err, vault.ErrKeystoreLocked):
+			return nil, errors.New("the saved passwords are locked; unlock them in Motty and try again")
+		case errors.Is(err, vault.ErrNeedsConversion):
+			return nil, errors.New("the saved passwords need the master password in Motty")
+		default:
+			secrets = nil // no saved secrets this time; key and agent logins still work
+		}
+	}
 	changed := make(chan struct{}, 1)
 	env := connectEnv{
 		KnownHostsPath: b.options.KnownHostsPath,

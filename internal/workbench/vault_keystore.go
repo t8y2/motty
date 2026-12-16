@@ -31,6 +31,11 @@ func (store systemKeystore) Load(service, account string) ([]byte, error) {
 	return secret, keystoreError(err)
 }
 
+func (store systemKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	secret, err := app.LoadSecretIfUnlocked(store.service(service), account)
+	return secret, keystoreError(err)
+}
+
 func (store systemKeystore) Delete(service, account string) error {
 	return keystoreError(app.DeleteSecret(store.service(service), account))
 }
@@ -78,6 +83,8 @@ func keystoreError(err error) error {
 		return vault.ErrKeystoreDenied
 	case errors.Is(err, app.ErrSecretStoreFull):
 		return vault.ErrKeystoreFull
+	case errors.Is(err, app.ErrSecretStoreLocked):
+		return vault.ErrKeystoreLocked
 	}
 	return err
 }

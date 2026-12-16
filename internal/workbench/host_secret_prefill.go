@@ -61,8 +61,10 @@ func (state *State) loadSavedHostSecret(field hostField) {
 }
 
 // prefillHostSecrets fills the password of the host being edited and the
-// passphrase of its key, if the vault opens without being asked.
+// passphrase of its key. Opening the form is a user action, so a locked store
+// may be unlocked here, which also brings in the stored keys the form lists.
 func (state *State) prefillHostSecrets() {
+	_ = state.loadVaultIdentities()
 	state.loadSavedHostSecret(fieldPassword)
 	state.loadSavedHostSecret(fieldLoginPassword)
 	state.prefillKeyPassphrase()

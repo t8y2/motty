@@ -47,6 +47,7 @@ func batchEditFieldHeight(theme *base.Theme) float32 {
 // state lives on State like every form's, so a reopened dialog starts clean
 // instead of inheriting a popup or a value from an address the allocator reused.
 func (state *State) openHostsPanelBatchEdit(ids []uint32) {
+	_ = state.loadVaultIdentities()
 	m := state.messages
 	batch := &state.hostBatch
 	batch.credential, batch.identity = "", ""
