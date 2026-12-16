@@ -34,8 +34,9 @@ const shortcutSchemaVersion = 1
 // workspace metadata to restore tabs without reconnecting. Run-local numeric
 // IDs are not saved; stable host catalog IDs are.
 type savedState struct {
-	RecentConnectSort bool                 `json:"recent_connect_sort,omitempty"`
-	RecentConnections map[string]time.Time `json:"recent_connections,omitempty"`
+	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
+	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
+	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
@@ -712,6 +713,7 @@ func (state *State) snapshot() savedState {
 		RecentConnectSort:          state.recentConnectSort,
 		LocalShellsExpanded:        state.localShellsExpanded,
 		RecentConnections:          maps.Clone(state.recentConnections),
+		SFTPLastDirectories:        cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
@@ -1231,6 +1233,8 @@ func (state *State) configurationSaved(changes []savedFieldChange, shared, flush
 // restore applies a loaded state at start: its settings and catalog, then the
 // sessions and the layout it left open.
 func (state *State) restore(saved savedState) {
+	state.restoring = true
+	defer func() { state.restoring = false }()
 	state.restoreSettings(saved)
 	// A build that changed a default chord migrates the bindings still holding
 	// the old one, once. It runs here rather than in restoreSettings because only
@@ -1361,6 +1365,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
 	state.recentConnections = maps.Clone(saved.RecentConnections)
+	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort

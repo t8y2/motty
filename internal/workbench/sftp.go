@@ -400,7 +400,12 @@ func (state *State) openSFTP(session *Session) {
 			view.openFiles = session.conn.OpenSFTP
 			view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
 			session.files = view
-			state.listSFTP(view, state.adbSFTPStart(session, saved[1].path))
+			adbStart := state.adbSFTPStart(session, saved[1].path)
+			if adbStart == "" {
+				state.listSFTP(view, "")
+			} else {
+				state.listSFTP(view, adbStart)
+			}
 			return
 		}
 		if session.files.worker == nil {
@@ -452,21 +457,32 @@ func (state *State) openSFTP(session *Session) {
 	view.restorePath = saved[1].path
 	host := session.host
 	view.startupLocal = localStartupFolder(host)
+	if view.startupLocal == "" && saved[0].path == "" {
+		view.startupLocal = state.lastSFTPLocalDir(host, session.Address)
+	}
 	_, remoteStart := hostStartupFolders(host)
 	fallback := saved[1].path
+	startPath := remoteStart
+	useStartup := remoteStart != ""
+	if !useStartup && fallback == "" {
+		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
+			startPath = lastRemote
+			useStartup = true
+		}
+	}
 	if session.fileConnectionSeparate {
 		// This server already refused a channel on the terminal transport:
 		// opening the files the same way would fail the same way, so the panel
 		// connects for itself from the start.
 		path := fallback
-		if remoteStart != "" {
-			path = remoteStart
+		if useStartup {
+			path = startPath
 		}
-		state.startFileConnection(session, view, path, remoteStart != "", fallback)
+		state.startFileConnection(session, view, path, useStartup, fallback)
 		return
 	}
-	if remoteStart != "" {
-		state.listSFTPStartup(view, remoteStart, fallback)
+	if useStartup {
+		state.listSFTPStartup(view, startPath, fallback)
 	} else {
 		state.listSFTP(view, fallback)
 	}
@@ -1468,6 +1484,11 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		state.refreshSFTPFilterStatus(view, &view.sftpFolder)
 	}
 	state.syncTerminalDirectory(view)
+	if view.detached != nil && view.paneTab != nil {
+		state.rememberSFTPLastRemote(view.paneTab.session.host, view.paneTab.session.Address, remotePath)
+	} else if session, ok := state.sftpSession(view); ok && session.hasServer() {
+		state.rememberSFTPLastRemote(session.host, session.Address, remotePath)
+	}
 	if view.detached != nil {
 		view.detached.browseListingCommittedForView(view, remotePath)
 	}
