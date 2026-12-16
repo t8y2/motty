@@ -1,11 +1,13 @@
 package workbench
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -79,7 +81,8 @@ func (state *State) importSnippets() {
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title: title,
 		Filters: []app.FileFilter{
-			{Name: "Snippets (JSON)", Pattern: "*.json"},
+			{Name: m.SnippetJSONFilter, Pattern: "*.json"},
+			{Name: m.SnippetTextFilter, Pattern: "*.txt"},
 		},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
@@ -98,7 +101,7 @@ func (state *State) importSnippets() {
 		state.showActionWarning(title, m.SnippetImportTooLarge)
 		return
 	}
-	parsed, err := snippetimport.Parse(data)
+	parsed, err := parseSnippetImportFile(paths[0], data)
 	if err != nil {
 		state.showActionWarning(title, m.SnippetImportInvalid)
 		return
@@ -122,6 +125,24 @@ func (state *State) importSnippets() {
 	} else {
 		state.showActionInfo(title, result)
 	}
+}
+
+// parseSnippetImportFile chooses the reader by the file the user picked: a
+// .json file is an export and must parse as one; any other file whose content
+// looks like JSON is tried as an export first and otherwise read as commands
+// written one per line. The JSON filter says the format can be seen by
+// exporting, and the text filter says a line is one command.
+func parseSnippetImportFile(path string, data []byte) (snippetimport.Result, error) {
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		return snippetimport.Parse(data)
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		if parsed, err := snippetimport.Parse(data); err == nil {
+			return parsed, nil
+		}
+	}
+	return snippetimport.ParseText(data), nil
 }
 
 func readSnippetImportFile(path string) (data []byte, tooLarge bool, err error) {
@@ -264,7 +285,7 @@ func (state *State) exportSnippets() {
 	data = append(data, '\n')
 	path, err := state.options.SaveFile(app.SaveFileOptions{
 		Title: title, SuggestedName: "motty-snippets.json", DefaultExtension: "json",
-		Filters: []app.FileFilter{{Name: "Snippets (JSON)", Pattern: "*.json"}},
+		Filters: []app.FileFilter{{Name: m.SnippetJSONFilter, Pattern: "*.json"}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return

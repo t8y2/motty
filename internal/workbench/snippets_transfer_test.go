@@ -87,6 +87,56 @@ func TestImportSnippetsFromExchangeFile(t *testing.T) {
 	}
 }
 
+func TestImportSnippetsFromTextFile(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	path := filepath.Join(t.TempDir(), "commands.txt")
+	data := "uptime\r\n\ntail -f /var/log/app.log\nuptime\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var requested app.OpenFileOptions
+	state.options.OpenFiles = func(opts app.OpenFileOptions) ([]string, error) {
+		requested = opts
+		return []string{path}, nil
+	}
+	state.importSnippets()
+	if len(requested.Filters) != 2 ||
+		requested.Filters[0].Name != state.messages.Tools.SnippetJSONFilter || requested.Filters[0].Pattern != "*.json" ||
+		requested.Filters[1].Name != state.messages.Tools.SnippetTextFilter || requested.Filters[1].Pattern != "*.txt" {
+		t.Fatalf("picker filters = %+v", requested.Filters)
+	}
+	if len(state.snippets.list) != 2 {
+		t.Fatalf("snippets after text import = %d, want 2", len(state.snippets.list))
+	}
+	if first := state.snippets.list[0]; first.Name != "uptime" || first.Command != "uptime" || !first.Run {
+		t.Fatalf("first text snippet = %+v", first)
+	}
+	if second := state.snippets.list[1]; second.Name != "tail -f /var/log/app.log" || second.Command != "tail -f /var/log/app.log" {
+		t.Fatalf("second text snippet = %+v", second)
+	}
+	wantNotice := fmt.Sprintf(state.messages.Tools.SnippetImportResultFmt, 2, 1)
+	foundNotice := false
+	for _, notice := range state.fileNotices.items {
+		if notice.detail == wantNotice {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("text import showed no notice %q: %+v", wantNotice, state.fileNotices.items)
+	}
+	// A JSON export saved with a .txt name is still read as an export.
+	jsonPath := filepath.Join(t.TempDir(), "renamed.txt")
+	if err := os.WriteFile(jsonPath, []byte(`{"format":"motty-snippets","version":1,"snippets":[{"name":"List","command":"ls"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{jsonPath}, nil }
+	state.importSnippets()
+	if got := snippetIndexByName(state, "List"); got < 0 || state.snippets.list[got].Command != "ls" {
+		t.Fatalf("renamed JSON export was not imported: %+v", state.snippets.list)
+	}
+}
+
 func TestExportSnippetsRoundTrips(t *testing.T) {
 	_, options := newWorld(t)
 	chord := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'k'}
@@ -105,7 +155,8 @@ func TestExportSnippetsRoundTrips(t *testing.T) {
 		return path, nil
 	}
 	state.exportSnippets()
-	if saveOptions.SuggestedName != "motty-snippets.json" || saveOptions.DefaultExtension != "json" {
+	if saveOptions.SuggestedName != "motty-snippets.json" || saveOptions.DefaultExtension != "json" ||
+		len(saveOptions.Filters) != 1 || saveOptions.Filters[0].Name != state.messages.Tools.SnippetJSONFilter {
 		t.Fatalf("export picker = %+v", saveOptions)
 	}
 	exported, err := os.ReadFile(path)

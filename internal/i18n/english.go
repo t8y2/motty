@@ -2354,6 +2354,8 @@ var englishTools = ToolsMessages{
 	SnippetImportTooLarge:     "The file is too large to import snippets from",
 	SnippetImportEmpty:        "The file has no snippets to import",
 	SnippetImportInvalid:      "This file is not a recognized snippets file",
+	SnippetJSONFilter:         "Snippet JSON (export one first to see the format)",
+	SnippetTextFilter:         "Text (one command per line)",
 	SnippetImportAllSkipFmt:   "No snippets were imported; %d skipped",
 	SnippetImportResultFmt:    "Imported %d snippets; %d skipped",
 	SnippetExportNothing:      "There are no snippets to export",
