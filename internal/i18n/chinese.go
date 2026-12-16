@@ -2354,6 +2354,8 @@ var chineseTools = ToolsMessages{
 	SnippetImportTooLarge:     "文件太大，无法从中导入快捷命令",
 	SnippetImportEmpty:        "文件中没有可导入的快捷命令",
 	SnippetImportInvalid:      "无法识别这个快捷命令文件",
+	SnippetJSONFilter:         "快捷命令 JSON（可先导出查看格式）",
+	SnippetTextFilter:         "文本（每行一条命令）",
 	SnippetImportAllSkipFmt:   "没有导入快捷命令；跳过 %d 条",
 	SnippetImportResultFmt:    "已导入 %d 条快捷命令；跳过 %d 条",
 	SnippetExportNothing:      "没有可导出的快捷命令",

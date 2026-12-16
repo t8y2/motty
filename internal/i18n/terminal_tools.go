@@ -159,6 +159,8 @@ type ToolsMessages struct {
 	SnippetImportTooLarge     string
 	SnippetImportEmpty        string
 	SnippetImportInvalid      string
+	SnippetJSONFilter         string
+	SnippetTextFilter         string
 	SnippetImportAllSkipFmt   string
 	SnippetImportResultFmt    string
 	SnippetExportNothing      string

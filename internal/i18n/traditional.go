@@ -2354,6 +2354,8 @@ var traditionalTools = ToolsMessages{
 	SnippetImportTooLarge:     "檔案太大，無法從中匯入快速指令",
 	SnippetImportEmpty:        "檔案中沒有可匯入的快速指令",
 	SnippetImportInvalid:      "無法識別這個快速指令檔案",
+	SnippetJSONFilter:         "快速指令 JSON（可先匯出查看格式）",
+	SnippetTextFilter:         "文字（每行一條指令）",
 	SnippetImportAllSkipFmt:   "沒有匯入快速指令；跳過 %d 條",
 	SnippetImportResultFmt:    "已匯入 %d 條快速指令；跳過 %d 條",
 	SnippetExportNothing:      "沒有可匯出的快速指令",

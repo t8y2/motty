@@ -154,6 +154,20 @@ func TestParseRejectsOtherFilesAndNewerVersions(t *testing.T) {
 	}
 }
 
+func TestParseTextReadsOneCommandPerLine(t *testing.T) {
+	data := []byte("\xef\xbb\xbfuptime\r\n\n   \ntail -f app.log\necho done\n")
+	result := ParseText(data)
+	if result.Skipped != 0 || len(result.Entries) != 3 {
+		t.Fatalf("got %d entries, %d skipped", len(result.Entries), result.Skipped)
+	}
+	for index, want := range []string{"uptime", "tail -f app.log", "echo done"} {
+		entry := result.Entries[index]
+		if entry.Command != want || !entry.Run || entry.Lines || entry.Name != "" || entry.Group != "" {
+			t.Errorf("entry %d = %+v, want command %q", index, entry, want)
+		}
+	}
+}
+
 func TestChordTextRoundTrips(t *testing.T) {
 	for name, want := range map[string]keymap.Chord{
 		"f8":               {Key: gfx.KeyF8},

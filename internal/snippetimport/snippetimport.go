@@ -5,7 +5,8 @@
 // Two formats are understood: Motty's own snippets JSON (format
 // "motty-snippets") and the snippet export of Netcatty (kind
 // "netcatty.snippets", versions 1 to 3), plus a bare JSON array of snippet
-// objects using either set of field names.
+// objects using either set of field names. A plain text file can also be read
+// as commands written one per line.
 package snippetimport
 
 import (
@@ -202,6 +203,22 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		}
 	}
 	result.Entries = append(result.Entries, entry)
+}
+
+// ParseText reads commands written one per line: each non-blank line becomes
+// an entry that runs on Enter. Names are left to the caller, which derives
+// them from the command when the line does not carry one.
+func ParseText(data []byte) Result {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	var result Result
+	for _, raw := range bytes.Split(data, []byte("\n")) {
+		line := strings.TrimSuffix(string(raw), "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		result.Entries = append(result.Entries, Entry{Command: line, Run: true})
+	}
+	return result
 }
 
 func normalizeShortcut(text string) string {
