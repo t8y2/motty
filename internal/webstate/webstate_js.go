@@ -1,9 +1,10 @@
 //go:build js && wasm
 
-// Package webstate persists the browser workbench's configuration and known
-// hosts on the relay that serves the page. The page keeps its store in memory
-// (a browser has no SQLite driver); this package seeds that store when the
-// page opens and sends its records back after a change.
+// Package webstate connects the browser workbench to the relay that owns its
+// persisted data. The relay keeps the configuration database, known_hosts, the
+// vault files, the remote-desktop pin file and the command history; the page
+// loads a snapshot into memory for synchronous reads and commits every
+// mutation to the relay synchronously before reporting success.
 package webstate
 
 import (
@@ -13,7 +14,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"syscall/js"
 	"time"
 
@@ -27,25 +27,36 @@ import (
 	"motty/internal/vault"
 )
 
-// stateDocument is the body of GET and PUT /state: every record, tombstones
-// included, so a deletion reaches the relay too.
+// stateDocument is the body of GET /state: every record, tombstones included,
+// so deletions reach the page too.
 type stateDocument struct {
 	Records []configstore.Record `json:"records"`
 }
 
-// Install wires the browser store's seed and change hooks to the relay. The
-// workbench calls it before it opens its configuration.
+// stateCommitDocument is the answer of POST /state/commit.
+type stateCommitDocument struct {
+	Written int                  `json:"written"`
+	Records []configstore.Record `json:"records"`
+}
+
+// Install wires the browser stores to the relay. The workbench calls it before
+// it opens its configuration.
 func Install() {
 	token := js.Global().Get("mottyRelayToken").String()
 	configstore.SetWebSync(
 		func() ([]configstore.Record, error) { return loadRecords(token) },
-		func(store *configstore.Store) { queueConfig(store) },
+		func(change configstore.ChangeDocument) (int, []configstore.Record, error) {
+			return commitRecords(change, token)
+		},
 	)
 	sshconn.SetWebKnownHosts(
 		func() ([]string, error) { return loadKnownHosts(token) },
-		func(lines []string) {
-			queueKnownHosts(lines)
+		func(lines []string) error {
+			if err := saveKnownHosts(lines, token); err != nil {
+				return err
+			}
 			knownhosts.SetWebLines(lines)
+			return nil
 		},
 	)
 	// The known-hosts management page reads and rewrites the same document; a
@@ -53,36 +64,34 @@ func Install() {
 	knownhosts.SetWebFile(
 		func() ([]byte, error) { return loadKnownHostsFile(token) },
 		func(path string, data []byte) error {
-			lines := splitKnownHosts(data)
-			queueKnownHosts(lines)
-			sshconn.SetWebKnownHostLines(path, lines)
+			if err := saveKnownHostsData(data, token); err != nil {
+				return err
+			}
+			sshconn.SetWebKnownHostLines(path, splitKnownHosts(data))
 			return nil
 		},
 	)
 	vault.SetWebFiles(
 		func(path string) ([]byte, error) { return loadVaultFile(path, token) },
-		func(path string, data []byte) { queueVaultFile(path, data) },
+		func(path string, data []byte) error { return saveVaultFile(path, data, token) },
 	)
 	pins.SetWebFile(
 		func() ([]byte, error) { return loadStoredFile("/rdp-pins", token) },
-		queuePins,
+		func(data []byte) error { return saveStoredFile("/rdp-pins", data, token) },
 	)
 	history, err := loadHistory(token)
 	if err != nil {
 		history = nil
 	}
-	cmdhistory.SetWebHistory(history, queueHistoryRecord, queueHistoryRemove, queueHistoryForget, queueHistoryClear)
+	cmdhistory.SetWebHistory(history, func(op cmdhistory.WebOp, host, command string, used time.Time) error {
+		return applyHistory(op, host, command, used, token)
+	})
 	sessionlog.SetWebTransport(func(operation string, request any) ([]byte, error) {
 		return callSessionLog(operation, request, token)
 	})
 	store.SetWebTransport(func(request store.SQLRequest) (store.SQLResult, error) {
 		return callAISQL(request, token)
 	})
-	go configPusher(token)
-	go knownHostsPusher(token)
-	go vaultPusher(token)
-	go pinsPusher(token)
-	go historyPusher(token)
 }
 
 func loadRecords(token string) ([]configstore.Record, error) {
@@ -102,6 +111,31 @@ func loadRecords(token string) ([]configstore.Record, error) {
 		return nil, err
 	}
 	return document.Records, nil
+}
+
+func commitRecords(change configstore.ChangeDocument, token string) (int, []configstore.Record, error) {
+	body, err := json.Marshal(change)
+	if err != nil {
+		return 0, nil, err
+	}
+	result := fetchSync("POST", endpoint("/state/commit", token), "application/json", body)
+	if result.err != nil {
+		return 0, nil, fmt.Errorf("saving the configuration: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 409:
+		return 0, nil, configstore.ErrConflict
+	case 503:
+		return 0, nil, configstore.ErrBusy
+	default:
+		return 0, nil, fmt.Errorf("saving the configuration: HTTP %d", result.status)
+	}
+	var reply stateCommitDocument
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return 0, nil, fmt.Errorf("saving the configuration: %w", err)
+	}
+	return reply.Written, reply.Records, nil
 }
 
 func loadKnownHosts(token string) ([]string, error) {
@@ -124,6 +158,25 @@ func loadKnownHostsFile(token string) ([]byte, error) {
 		return nil, err
 	}
 	return result.body, nil
+}
+
+func saveKnownHosts(lines []string, token string) error {
+	body := strings.Join(lines, "\n")
+	if body != "" {
+		body += "\n"
+	}
+	return saveKnownHostsData([]byte(body), token)
+}
+
+func saveKnownHostsData(data []byte, token string) error {
+	result := fetchSync("PUT", endpoint("/known-hosts", token), "text/plain", data)
+	if result.err != nil {
+		return fmt.Errorf("saving known hosts: %w", result.err)
+	}
+	if result.status != 200 && result.status != 204 {
+		return fmt.Errorf("saving known hosts: HTTP %d", result.status)
+	}
+	return nil
 }
 
 func splitKnownHosts(data []byte) []string {
@@ -153,105 +206,15 @@ func loadStoredFile(address, token string) ([]byte, error) {
 	return result.body, nil
 }
 
-// pinsWake coalesces the trusted remote-desktop identities into one upload.
-var pinsWake = make(chan struct{}, 1)
-
-var (
-	pinsMu    sync.Mutex
-	pinsData  []byte
-	pinsDirty bool
-)
-
-func queuePins(data []byte) error {
-	pinsMu.Lock()
-	pinsData = append([]byte(nil), data...)
-	pinsDirty = true
-	pinsMu.Unlock()
-	select {
-	case pinsWake <- struct{}{}:
-	default:
+func saveStoredFile(address string, data []byte, token string) error {
+	result := fetchSync("PUT", endpoint(address, token), "application/octet-stream", data)
+	if result.err != nil {
+		return fmt.Errorf("saving %s: %w", address, result.err)
+	}
+	if result.status != 200 && result.status != 204 {
+		return fmt.Errorf("saving %s: HTTP %d", address, result.status)
 	}
 	return nil
-}
-
-func pinsPusher(token string) {
-	for range pinsWake {
-		time.Sleep(250 * time.Millisecond)
-		select {
-		case <-pinsWake:
-		default:
-		}
-		pinsMu.Lock()
-		if !pinsDirty {
-			pinsMu.Unlock()
-			continue
-		}
-		data := pinsData
-		pinsDirty = false
-		pinsMu.Unlock()
-		result := fetch("PUT", endpoint("/rdp-pins", token), "application/octet-stream", data)
-		if result.err != nil {
-			warn(fmt.Sprintf("saving the trusted server identities: %v", result.err))
-			continue
-		}
-		if result.status != 200 && result.status != 204 {
-			warn(fmt.Sprintf("saving the trusted server identities: HTTP %d", result.status))
-		}
-	}
-}
-
-// configWake coalesces the store's changes into one upload. The store commits
-// from the window's thread, so the hook only signals.
-var configWake = make(chan struct{}, 1)
-
-var (
-	configMu    sync.Mutex
-	configStore *configstore.Store
-)
-
-func queueConfig(store *configstore.Store) {
-	configMu.Lock()
-	configStore = store
-	configMu.Unlock()
-	select {
-	case configWake <- struct{}{}:
-	default:
-	}
-}
-
-func configPusher(token string) {
-	for range configWake {
-		// Let a burst of edits (dragging a window, typing in a form) become one
-		// write instead of one write per commit.
-		time.Sleep(250 * time.Millisecond)
-		select {
-		case <-configWake:
-		default:
-		}
-		configMu.Lock()
-		store := configStore
-		configMu.Unlock()
-		if store == nil {
-			continue
-		}
-		records, err := store.Records()
-		if err != nil {
-			warn(fmt.Sprintf("saving the configuration: %v", err))
-			continue
-		}
-		body, err := json.Marshal(stateDocument{Records: records})
-		if err != nil {
-			continue
-		}
-		result := fetch("PUT", endpoint("/state", token), "application/json", body)
-		if result.err != nil {
-			warn(fmt.Sprintf("saving the configuration: %v", result.err))
-			continue
-		}
-		if result.status != 200 && result.status != 204 {
-			warn(fmt.Sprintf("saving the configuration: HTTP %d", result.status))
-		}
-	}
 }
 
 // vaultEndpoint names the relay path that keeps one of the vault's files. The
@@ -285,66 +248,29 @@ func loadVaultFile(filePath, token string) ([]byte, error) {
 	return result.body, nil
 }
 
-// vaultPending coalesces the vault's writes. The vault writes under its own
-// lock, so the hook copies and signals instead of uploading in place.
-var vaultWake = make(chan struct{}, 1)
-
-var (
-	vaultMu      sync.Mutex
-	vaultWrites  = map[string][]byte{}
-	vaultDeletes = map[string]bool{}
-)
-
-func queueVaultFile(filePath string, data []byte) {
+func saveVaultFile(filePath string, data []byte, token string) error {
 	address := vaultEndpoint(filePath)
 	if address == "" {
-		return
+		return nil
 	}
-	vaultMu.Lock()
 	if data == nil {
-		delete(vaultWrites, address)
-		vaultDeletes[address] = true
-	} else {
-		delete(vaultDeletes, address)
-		vaultWrites[address] = append([]byte(nil), data...)
-	}
-	vaultMu.Unlock()
-	select {
-	case vaultWake <- struct{}{}:
-	default:
-	}
-}
-
-func vaultPusher(token string) {
-	for range vaultWake {
-		time.Sleep(250 * time.Millisecond)
-		select {
-		case <-vaultWake:
-		default:
+		result := fetchSync("DELETE", endpoint(address, token), "application/octet-stream", nil)
+		if result.err != nil {
+			return fmt.Errorf("forgetting a saved password: %w", result.err)
 		}
-		vaultMu.Lock()
-		writes := vaultWrites
-		deletes := vaultDeletes
-		vaultWrites = map[string][]byte{}
-		vaultDeletes = map[string]bool{}
-		vaultMu.Unlock()
-		for address := range deletes {
-			result := fetch("DELETE", endpoint(address, token), "application/octet-stream", nil)
-			if result.err != nil {
-				warn(fmt.Sprintf("forgetting a saved password: %v", result.err))
-			}
+		if result.status != 200 && result.status != 204 {
+			return fmt.Errorf("forgetting a saved password: HTTP %d", result.status)
 		}
-		for address, data := range writes {
-			result := fetch("PUT", endpoint(address, token), "application/octet-stream", data)
-			if result.err != nil {
-				warn(fmt.Sprintf("saving the passwords: %v", result.err))
-				continue
-			}
-			if result.status != 200 && result.status != 204 {
-				warn(fmt.Sprintf("saving the passwords: HTTP %d", result.status))
-			}
-		}
+		return nil
 	}
+	result := fetchSync("PUT", endpoint(address, token), "application/octet-stream", data)
+	if result.err != nil {
+		return fmt.Errorf("saving the passwords: %w", result.err)
+	}
+	if result.status != 200 && result.status != 204 {
+		return fmt.Errorf("saving the passwords: HTTP %d", result.status)
+	}
+	return nil
 }
 
 // historyDocument is the relay's snapshot of the command history: every host's
@@ -382,108 +308,42 @@ func loadHistory(token string) (map[string][]cmdhistory.Entry, error) {
 	return document.Hosts, nil
 }
 
-const (
-	historyRecordOp = iota
-	historyRemoveOp
-	historyForgetOp
-	historyClearOp
-)
-
-type historyOp struct {
-	kind    int
-	host    string
-	command string
-	used    time.Time
-}
-
-var (
-	historyOpsMu sync.Mutex
-	historyOps   []historyOp
-	historyWake  = make(chan struct{}, 1)
-)
-
-func queueHistory(op historyOp) {
-	historyOpsMu.Lock()
-	historyOps = append(historyOps, op)
-	historyOpsMu.Unlock()
-	select {
-	case historyWake <- struct{}{}:
+// applyHistory sends one mutation to the relay synchronously and reports
+// whether it is durable before the store changes its cache.
+func applyHistory(op cmdhistory.WebOp, host, command string, used time.Time, token string) error {
+	var result fetchResult
+	switch op {
+	case cmdhistory.WebRecord:
+		body, err := json.Marshal(historyBatch{Records: []historyRecord{{Host: host, Command: command, Used: used}}})
+		if err != nil {
+			return err
+		}
+		result = fetchSync("POST", endpoint("/history", token), "application/json", body)
+	case cmdhistory.WebRemove:
+		params := url.Values{}
+		if host != "" {
+			params.Set("host", host)
+		}
+		if command != "" {
+			params.Set("command", command)
+		}
+		result = fetchSync("DELETE", historyAddress(token, params), "application/json", nil)
+	case cmdhistory.WebForget:
+		params := url.Values{}
+		params.Set("host", host)
+		result = fetchSync("DELETE", historyAddress(token, params), "application/json", nil)
+	case cmdhistory.WebClear:
+		result = fetchSync("DELETE", endpoint("/history", token), "application/json", nil)
 	default:
+		return errors.New("history: unknown operation")
 	}
-}
-
-func queueHistoryRecord(host, command string, used time.Time) {
-	queueHistory(historyOp{kind: historyRecordOp, host: host, command: command, used: used})
-}
-
-func queueHistoryRemove(host, command string) {
-	queueHistory(historyOp{kind: historyRemoveOp, host: host, command: command})
-}
-
-func queueHistoryForget(host string) {
-	queueHistory(historyOp{kind: historyForgetOp, host: host})
-}
-
-func queueHistoryClear() {
-	queueHistory(historyOp{kind: historyClearOp})
-}
-
-// historyPusher sends the typed commands to the relay in order: consecutive
-// records become one batch, and a removal waits for the records before it.
-func historyPusher(token string) {
-	for range historyWake {
-		time.Sleep(200 * time.Millisecond)
-		select {
-		case <-historyWake:
-		default:
-		}
-		historyOpsMu.Lock()
-		ops := historyOps
-		historyOps = nil
-		historyOpsMu.Unlock()
-		var batch []historyRecord
-		flush := func() {
-			if len(batch) == 0 {
-				return
-			}
-			body, err := json.Marshal(historyBatch{Records: batch})
-			batch = nil
-			if err != nil {
-				return
-			}
-			result := fetch("POST", endpoint("/history", token), "application/json", body)
-			if result.err != nil {
-				warn(fmt.Sprintf("saving the command history: %v", result.err))
-				return
-			}
-			if result.status != 200 && result.status != 204 {
-				warn(fmt.Sprintf("saving the command history: HTTP %d", result.status))
-			}
-		}
-		for _, op := range ops {
-			if op.kind == historyRecordOp {
-				batch = append(batch, historyRecord{Host: op.host, Command: op.command, Used: op.used})
-				continue
-			}
-			flush()
-			params := url.Values{}
-			if op.host != "" {
-				params.Set("host", op.host)
-			}
-			if op.command != "" {
-				params.Set("command", op.command)
-			}
-			result := fetch("DELETE", historyAddress(token, params), "application/json", nil)
-			if result.err != nil {
-				warn(fmt.Sprintf("forgetting a command: %v", result.err))
-				continue
-			}
-			if result.status != 200 && result.status != 204 {
-				warn(fmt.Sprintf("forgetting a command: HTTP %d", result.status))
-			}
-		}
-		flush()
+	if result.err != nil {
+		return fmt.Errorf("saving the command history: %w", result.err)
 	}
+	if result.status != 200 && result.status != 204 {
+		return fmt.Errorf("saving the command history: HTTP %d", result.status)
+	}
+	return nil
 }
 
 // historyAddress is the relay's history endpoint with the token and the
@@ -499,50 +359,6 @@ func historyAddress(token string, params url.Values) string {
 		address += "?"
 	}
 	return address + params.Encode()
-}
-
-// knownHostsWake coalesces trust decisions (a host, then a jump host, then the
-// target) into one upload of the whole file.
-var knownHostsWake = make(chan struct{}, 1)
-
-var (
-	knownHostsMu    sync.Mutex
-	knownHostsLines []string
-)
-
-func queueKnownHosts(lines []string) {
-	knownHostsMu.Lock()
-	knownHostsLines = lines
-	knownHostsMu.Unlock()
-	select {
-	case knownHostsWake <- struct{}{}:
-	default:
-	}
-}
-
-func knownHostsPusher(token string) {
-	for range knownHostsWake {
-		time.Sleep(250 * time.Millisecond)
-		select {
-		case <-knownHostsWake:
-		default:
-		}
-		knownHostsMu.Lock()
-		lines := knownHostsLines
-		knownHostsMu.Unlock()
-		body := strings.Join(lines, "\n")
-		if body != "" {
-			body += "\n"
-		}
-		result := fetch("PUT", endpoint("/known-hosts", token), "text/plain", []byte(body))
-		if result.err != nil {
-			warn(fmt.Sprintf("saving known hosts: %v", result.err))
-			continue
-		}
-		if result.status != 200 && result.status != 204 {
-			warn(fmt.Sprintf("saving known hosts: HTTP %d", result.status))
-		}
-	}
 }
 
 // endpoint names a relay path on the page's own origin, carrying the token the
@@ -639,56 +455,4 @@ type fetchResult struct {
 	status int
 	body   []byte
 	err    error
-}
-
-// fetch performs one request and waits for it. It blocks its caller, not the
-// page: the promise settles on the browser's event loop while the caller waits.
-func fetch(method, address, contentType string, body []byte) fetchResult {
-	results := make(chan fetchResult, 1)
-	options := js.Global().Get("Object").New()
-	options.Set("method", method)
-	if body != nil {
-		headers := js.Global().Get("Object").New()
-		headers.Set("Content-Type", contentType)
-		options.Set("headers", headers)
-		options.Set("body", string(body))
-	}
-	var onResponse, onError js.Func
-	onError = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		message := "fetch failed"
-		if len(args) > 0 && args[0].Type() == js.TypeObject {
-			message = args[0].Get("message").String()
-		}
-		onResponse.Release()
-		onError.Release()
-		results <- fetchResult{err: errors.New(message)}
-		return nil
-	})
-	onResponse = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		response := args[0]
-		status := response.Get("status").Int()
-		var onBody js.Func
-		onBody = js.FuncOf(func(_ js.Value, values []js.Value) any {
-			onBody.Release()
-			onResponse.Release()
-			onError.Release()
-			text := ""
-			if len(values) > 0 {
-				text = values[0].String()
-			}
-			results <- fetchResult{status: status, body: []byte(text)}
-			return nil
-		})
-		response.Call("text").Call("then", onBody)
-		return nil
-	})
-	js.Global().Call("fetch", address, options).Call("then", onResponse).Call("catch", onError)
-	select {
-	case result := <-results:
-		return result
-	case <-time.After(10 * time.Second):
-		// The promise may still settle; leave its callbacks allocated rather than
-		// releasing them under a pending promise.
-		return fetchResult{err: errors.New("fetch timed out")}
-	}
 }

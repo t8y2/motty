@@ -31,15 +31,16 @@ type memoryStore struct {
 }
 
 // openMemoryStore, readOnlyMemory and readLocalMemory are set by the browser
-// build, which has no SQLite driver. They are nil elsewhere. memorySeed fills a
-// new store from wherever the browser persists it, and memoryChanged is told
-// after the store's records change; both are set by the browser build too.
+// build, which has no SQLite driver. They are nil elsewhere. memoryCommit sends
+// a shared-record change to the relay that owns the database and returns the
+// records after the commit; memorySeed loads the page's read-through cache from
+// that same database. Both are set by the browser build too.
 var (
 	openMemoryStore func(path string, format int) (*Store, error)
 	readOnlyMemory  func(path string, format int) ([]Entry, map[string][]byte, error)
 	readLocalMemory func(path string, format int, key string) ([]byte, error)
 	memorySeed      func() ([]Record, error)
-	memoryChanged   func(*Store)
+	memoryCommit    func(ChangeDocument) (written int, records []Record, err error)
 	// memoryLocalsChanged persists the device-local values; unlike the records,
 	// they belong to this browser and are never sent to the relay.
 	memoryLocalsChanged func(*Store)
@@ -135,6 +136,32 @@ func (m *memoryStore) recordsCopy() []Record {
 	return m.sortedRecordsLocked()
 }
 
+// replaceRecords installs the authoritative records the relay returned after a
+// commit, so the page's read-through cache carries the relay's stamps and
+// tombstones rather than the page's own guesses.
+func (m *memoryStore) replaceRecords(records []Record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := make(map[Key]Record, len(records))
+	for _, record := range records {
+		if record.Deleted {
+			record.Payload = nil
+		}
+		if record.Stamp.valid() {
+			m.clock.observe(record.Stamp)
+		}
+		next[Key{record.Kind, record.ID}] = Record{
+			Kind: record.Kind, ID: record.ID, Stamp: record.Stamp, Deleted: record.Deleted,
+			Payload: append([]byte(nil), record.Payload...),
+		}
+	}
+	m.records = next
+	m.version++
+}
+
+// commit applies the device-local part of change in memory. Shared records
+// never go through here in the browser build: Store.Commit sends them to the
+// relay first (see commitMemory).
 func (m *memoryStore) commit(change Change) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -326,4 +353,42 @@ func (m *memoryStore) observe(stamps ...Stamp) {
 			m.clock.observe(stamp)
 		}
 	}
+}
+
+// commitMemory commits a change on the browser's store. Shared records go to
+// the relay synchronously: the relay's SQLite database is the authority and
+// assigns the stamps; the page's memory holds only a read-through cache of
+// those records. Device-local values stay on this page.
+func (s *Store) commitMemory(change Change) (int, error) {
+	document, touched := RecordsOnly(change)
+	written := 0
+	if touched {
+		if memoryCommit == nil {
+			return 0, errors.New("config store: no relay is connected")
+		}
+		remoteWritten, records, err := memoryCommit(document)
+		if err != nil {
+			return 0, err
+		}
+		s.mem.replaceRecords(records)
+		written = remoteWritten
+	}
+	local := Change{
+		Writer:        change.Writer,
+		Local:         change.Local,
+		LocalPatch:    change.LocalPatch,
+		ExpectedLocal: change.ExpectedLocal,
+		MergeLocal:    change.MergeLocal,
+	}
+	if len(local.Local) > 0 || len(local.LocalPatch) > 0 || len(local.ExpectedLocal) > 0 {
+		if n, err := s.mem.commit(local); err != nil {
+			return written, err
+		} else {
+			written += n
+		}
+	}
+	if memoryLocalsChanged != nil && s.mem.takeLocalsDirty() {
+		memoryLocalsChanged(s)
+	}
+	return written, nil
 }

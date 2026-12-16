@@ -1150,7 +1150,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	go func() {
 		defer backend.closeAll()
-		messages, err := agent.Run(ctx, config, history, sent, func(event agent.Event) {
+		messages, err := state.aiRunAgent(ctx, config, history, sent, provider, run, func(event agent.Event) {
 			state.aiPost(func(s *State) { s.aiEvent(run, event) })
 		})
 		state.aiPost(func(s *State) { s.aiFinished(run, messages, err) })

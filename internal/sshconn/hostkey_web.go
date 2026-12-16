@@ -33,7 +33,7 @@ var webKnownHosts struct {
 	// rewrite the file before the first connection opens.
 	lines map[string][]string
 	load  func() ([]string, error)
-	save  func([]string)
+	save  func([]string) error
 }
 
 // SetWebKnownHostLines replaces the page's records for path with the lines the
@@ -57,8 +57,10 @@ func SetWebKnownHostLines(path string, lines []string) {
 }
 
 // SetWebKnownHosts installs where the browser's known-hosts records come from
-// and where they go. The page calls it before any connection is opened.
-func SetWebKnownHosts(load func() ([]string, error), save func([]string)) {
+// and where they go. save writes the relay's file synchronously and reports
+// whether the trust decision is durable. The page calls it before any
+// connection is opened.
+func SetWebKnownHosts(load func() ([]string, error), save func([]string) error) {
 	webKnownHosts.mu.Lock()
 	webKnownHosts.load, webKnownHosts.save = load, save
 	webKnownHosts.mu.Unlock()
@@ -101,14 +103,15 @@ func newHostKeys(path string) (*hostKeys, error) {
 	return keys, nil
 }
 
-// persist hands a copy of the records to the page's store.
-func (keys *hostKeys) persist(lines []string) {
+// persist writes the records to the relay before the trust decision counts.
+func (keys *hostKeys) persist(lines []string) error {
 	webKnownHosts.mu.Lock()
 	save := webKnownHosts.save
 	webKnownHosts.mu.Unlock()
 	if save != nil {
-		save(lines)
+		return save(lines)
 	}
+	return nil
 }
 
 func (keys *hostKeys) check(hostname string, key ssh.PublicKey) error {
@@ -144,16 +147,28 @@ func hostPatternMatches(patterns []string, host string) bool {
 // remember appends key as trusted for hostname.
 func (keys *hostKeys) remember(hostname string, key ssh.PublicKey) error {
 	keys.mu.Lock()
+	previous := slices.Clone(keys.lines)
 	keys.lines = append(keys.lines, knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key))
 	lines := slices.Clone(keys.lines)
 	keys.mu.Unlock()
-	keys.persist(lines)
+	if err := keys.persist(lines); err != nil {
+		keys.rollbackRemember(previous)
+		return err
+	}
 	return nil
+}
+
+// rollbackRemember restores the records when the relay refused to save them.
+func (keys *hostKeys) rollbackRemember(previous []string) {
+	keys.mu.Lock()
+	keys.lines = previous
+	keys.mu.Unlock()
 }
 
 // rememberReplacing replaces the plain records of key's type for hostname.
 func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) error {
 	keys.mu.Lock()
+	previous := slices.Clone(keys.lines)
 	host := knownhosts.Normalize(hostname)
 	kept := keys.lines[:0]
 	for _, line := range keys.lines {
@@ -165,7 +180,10 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 	keys.lines = append(kept, knownhosts.Line([]string{host}, key))
 	lines := slices.Clone(keys.lines)
 	keys.mu.Unlock()
-	keys.persist(lines)
+	if err := keys.persist(lines); err != nil {
+		keys.rollbackRemember(previous)
+		return err
+	}
 	return nil
 }
 

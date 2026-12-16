@@ -30,11 +30,25 @@ const (
 type aiSteers struct {
 	mu    sync.Mutex
 	texts []string
+	// notify, when set, is told about each interjection as it is added. The
+	// browser build uses it to forward the interjection to the relay-hosted
+	// agent, which keeps its own queue.
+	notify func(string)
 }
 
 func (steers *aiSteers) add(text string) {
 	steers.mu.Lock()
 	steers.texts = append(steers.texts, text)
+	notify := steers.notify
+	steers.mu.Unlock()
+	if notify != nil {
+		notify(text)
+	}
+}
+
+func (steers *aiSteers) setNotify(notify func(string)) {
+	steers.mu.Lock()
+	steers.notify = notify
 	steers.mu.Unlock()
 }
 

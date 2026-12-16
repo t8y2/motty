@@ -9,9 +9,10 @@ import (
 
 // SetWebFiles installs the browser's storage for the vault and its key file.
 // The page calls it before the workbench opens the vault: load seeds a file the
-// first time it is read, save is told after every write (with a nil value for a
-// removal). load may block its caller until the relay answers.
-func SetWebFiles(load func(path string) ([]byte, error), save func(path string, data []byte)) {
+// first time it is read, save writes the relay's file synchronously and reports
+// whether the write is durable (a nil value removes it). Both may block their
+// caller until the relay answers.
+func SetWebFiles(load func(path string) ([]byte, error), save func(path string, data []byte) error) {
 	webVaultFiles.mu.Lock()
 	webVaultFiles.load, webVaultFiles.save = load, save
 	webVaultFiles.mu.Unlock()
@@ -22,7 +23,7 @@ var webVaultFiles struct {
 	files  map[string][]byte
 	loaded map[string]bool
 	load   func(path string) ([]byte, error)
-	save   func(path string, data []byte)
+	save   func(path string, data []byte) error
 }
 
 // webData returns a file's bytes, reading it through the load hook once. The
@@ -78,20 +79,32 @@ func readFile(path string) ([]byte, error) {
 
 func removeFile(path string) error {
 	webVaultFiles.mu.Lock()
+	save := webVaultFiles.save
+	webVaultFiles.mu.Unlock()
+	if save != nil {
+		if err := save(path, nil); err != nil {
+			return err
+		}
+	}
+	webVaultFiles.mu.Lock()
 	delete(webVaultFiles.files, path)
 	if webVaultFiles.loaded == nil {
 		webVaultFiles.loaded = map[string]bool{}
 	}
 	webVaultFiles.loaded[path] = true
-	save := webVaultFiles.save
 	webVaultFiles.mu.Unlock()
-	if save != nil {
-		save(path, nil)
-	}
 	return nil
 }
 
 func writeFileAtomic(path string, data []byte) error {
+	webVaultFiles.mu.Lock()
+	save := webVaultFiles.save
+	webVaultFiles.mu.Unlock()
+	if save != nil {
+		if err := save(path, append([]byte(nil), data...)); err != nil {
+			return err
+		}
+	}
 	webVaultFiles.mu.Lock()
 	if webVaultFiles.files == nil {
 		webVaultFiles.files = map[string][]byte{}
@@ -101,10 +114,6 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	webVaultFiles.files[path] = append([]byte(nil), data...)
 	webVaultFiles.loaded[path] = true
-	save := webVaultFiles.save
 	webVaultFiles.mu.Unlock()
-	if save != nil {
-		save(path, append([]byte(nil), data...))
-	}
 	return nil
 }

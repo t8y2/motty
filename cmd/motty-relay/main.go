@@ -97,6 +97,7 @@ func main() {
 		aiSQL = newAISQLService(aiStore.Executor())
 	}
 	aiHTTP := newAIHTTPProxy()
+	aiRun := &aiRunServer{Upgrader: &upgrader}
 
 	sessionService := &websession.Service{
 		Upgrader:       &upgrader,
@@ -216,33 +217,65 @@ func main() {
 		if !authorize(w, r, tokenValue) {
 			return
 		}
-		switch r.Method {
-		case http.MethodGet:
-			records, err := state.Records()
-			if err != nil {
-				log.Printf("state: read: %v", err)
-				http.Error(w, "cannot read state", http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(stateDocument{Records: records})
-		case http.MethodPut, http.MethodPost:
-			body := http.MaxBytesReader(w, r.Body, 16<<20)
-			var document stateDocument
-			if err := json.NewDecoder(body).Decode(&document); err != nil {
-				http.Error(w, "bad state", http.StatusBadRequest)
-				return
-			}
-			if _, err := state.Merge(document.Records); err != nil {
-				log.Printf("state: merge: %v", err)
-				http.Error(w, "cannot save state", http.StatusInternalServerError)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.Header().Set("Allow", "GET, PUT")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		records, err := state.Records()
+		if err != nil {
+			log.Printf("state: read: %v", err)
+			http.Error(w, "cannot read state", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(stateDocument{Records: records})
+	})
+
+	// /state/commit applies one change from the browser workbench to the
+	// relay's SQLite database and answers with the records after the commit.
+	// The browser keeps only a read-through cache; every edit is durable here
+	// before the page is told it succeeded.
+	http.HandleFunc("/state/commit", func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r, tokenValue) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		body := http.MaxBytesReader(w, r.Body, 16<<20)
+		var document configstore.ChangeDocument
+		if err := json.NewDecoder(body).Decode(&document); err != nil {
+			http.Error(w, "bad state change", http.StatusBadRequest)
+			return
+		}
+		if err := document.ValidateBasic(); err != nil {
+			http.Error(w, "bad state change", http.StatusBadRequest)
+			return
+		}
+		written, err := state.Commit(document.Change())
+		if err != nil {
+			log.Printf("state: commit: %v", err)
+			switch {
+			case errors.Is(err, configstore.ErrConflict):
+				http.Error(w, "conflict", http.StatusConflict)
+			case errors.Is(err, configstore.ErrBusy):
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+			default:
+				http.Error(w, "cannot commit state", http.StatusInternalServerError)
+			}
+			return
+		}
+		records, err := state.Records()
+		if err != nil {
+			log.Printf("state: read after commit: %v", err)
+			http.Error(w, "cannot read state", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(stateCommitDocument{Written: written, Records: records})
 	})
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +326,14 @@ func main() {
 	// directly, so the relay performs them and streams the answer back.
 	http.HandleFunc("/ai/http", func(w http.ResponseWriter, r *http.Request) {
 		aiHTTP.serveOne(w, r, tokenValue)
+	})
+	// The assistant's agent loop and provider requests run here; tool calls
+	// and approvals are answered by the browser page over this socket.
+	http.HandleFunc("/ai/run", func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r, tokenValue) {
+			return
+		}
+		aiRun.ServeHTTP(w, r)
 	})
 
 	http.HandleFunc("/history", func(w http.ResponseWriter, r *http.Request) {
@@ -410,8 +451,14 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 	}
 }
 
-// stateDocument is the body of GET and PUT /state.
+// stateDocument is the body of GET /state.
 type stateDocument struct {
+	Records []configstore.Record `json:"records"`
+}
+
+// stateCommitDocument is the answer of POST /state/commit.
+type stateCommitDocument struct {
+	Written int                  `json:"written"`
 	Records []configstore.Record `json:"records"`
 }
 

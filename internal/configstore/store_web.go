@@ -60,20 +60,23 @@ func saveWebLocals(store *Store) {
 	storage.Call("setItem", webLocalsKey, string(encoded))
 }
 
-// A page has no SQLite driver, so configstore keeps its records in memory. The
-// stores are shared by path, as the SQLite stores are, so every window of the
-// page sees the same configuration.
+// A page has no SQLite driver, so configstore keeps a read-through cache of
+// the relay's records in memory. Every shared-record change is committed on the
+// relay before the call returns (see commitMemory); the stores are shared by
+// path, as the SQLite stores are, so every window of the page sees the same
+// configuration.
 var webStores struct {
 	mu     sync.Mutex
 	byPath map[string]*Store
 }
 
 // SetWebSync installs where a browser store's records come from and where its
-// changes go. The page calls it before the workbench opens the store. A nil
-// seed starts empty, and a nil changed keeps the store in memory only.
-func SetWebSync(seed func() ([]Record, error), changed func(*Store)) {
+// changes are committed. The page calls it before the workbench opens the
+// store. A nil seed starts empty. commit sends the shared-record part of a
+// change to the relay and returns the records after the commit.
+func SetWebSync(seed func() ([]Record, error), commit func(ChangeDocument) (int, []Record, error)) {
 	webStores.mu.Lock()
-	memorySeed, memoryChanged = seed, changed
+	memorySeed, memoryCommit = seed, commit
 	webStores.mu.Unlock()
 }
 
@@ -109,12 +112,10 @@ func init() {
 		if seed != nil {
 			// The first open of a page's store happens before the workbench
 			// reads anything, so this is where the saved configuration rejoins
-			// the new page. A relay that cannot be reached leaves an empty store
-			// rather than failing to start.
+			// the new page. A relay that cannot be reached leaves an empty
+			// cache rather than failing to start.
 			if records, err := seed(); err == nil {
-				if _, err := mem.merge(records); err != nil {
-					return nil, err
-				}
+				mem.replaceRecords(records)
 			}
 		}
 		webStores.mu.Lock()

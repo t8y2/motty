@@ -687,16 +687,7 @@ func validName(text string) bool {
 // record's stamp moves only when its content does.
 func (s *Store) Commit(change Change) (written int, err error) {
 	if s.mem != nil {
-		written, err = s.mem.commit(change)
-		if err == nil {
-			if written > 0 && memoryChanged != nil {
-				memoryChanged(s)
-			}
-			if memoryLocalsChanged != nil && s.mem.takeLocalsDirty() {
-				memoryLocalsChanged(s)
-			}
-		}
-		return written, err
+		return s.commitMemory(change)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -908,11 +899,7 @@ type MergeResult struct {
 // one is the same version.
 func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 	if s.mem != nil {
-		result, err = s.mem.merge(received)
-		if err == nil && len(result.Applied) > 0 && memoryChanged != nil {
-			memoryChanged(s)
-		}
-		return result, err
+		return s.mem.merge(received)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

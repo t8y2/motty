@@ -9,37 +9,50 @@ import (
 	"time"
 )
 
-// SetWebHistory installs the snapshot the relay sent at startup and the hooks
-// that send changes back. The page calls it before the workbench opens the
-// history.
-func SetWebHistory(entries map[string][]Entry, record func(host, command string, used time.Time), remove func(host, command string), forget func(host string), clear func()) {
+// WebOp names one history mutation the relay must apply before the page's
+// cache changes. A page never keeps a pending snapshot: every edit is sent to
+// the relay synchronously and the memory store mirrors what was committed.
+type WebOp int
+
+const (
+	WebRecord WebOp = iota
+	WebRemove
+	WebForget
+	WebClear
+)
+
+// SetWebHistory installs the relay snapshot the page starts from and the
+// synchronous writer every mutation goes through. The page calls it before
+// the workbench opens the history.
+func SetWebHistory(entries map[string][]Entry, apply func(op WebOp, host, command string, used time.Time) error) {
 	webHistory.mu.Lock()
 	webHistory.snapshot = entries
-	webHistory.record, webHistory.remove, webHistory.forget, webHistory.clear = record, remove, forget, clear
+	webHistory.apply = apply
 	webHistory.mu.Unlock()
 }
 
 // webHistory is the page's view of the relay's history: one snapshot and the
-// writers it sends changes through.
+// writer it commits through.
 var webHistory struct {
 	mu       sync.Mutex
 	byPath   map[string]*Store
 	snapshot map[string][]Entry
-	record   func(host, command string, used time.Time)
-	remove   func(host, command string)
-	forget   func(host string)
-	clear    func()
+	apply    func(op WebOp, host, command string, used time.Time) error
 }
 
-func webHistoryHooks() (record func(host, command string, used time.Time), remove func(host, command string), forget func(host string), clear func()) {
+func webHistoryApply(op WebOp, host, command string, used time.Time) error {
 	webHistory.mu.Lock()
-	defer webHistory.mu.Unlock()
-	return webHistory.record, webHistory.remove, webHistory.forget, webHistory.clear
+	apply := webHistory.apply
+	webHistory.mu.Unlock()
+	if apply == nil {
+		return nil
+	}
+	return apply(op, host, command, used)
 }
 
 // Store keeps a page's command history in memory: the relay's snapshot plus
-// everything typed since. A browser has no SQLite driver, so the reads the
-// completion uses are served from here and the writes go to the relay.
+// everything committed since. A browser has no SQLite driver, so reads are
+// served from this cache and every mutation goes to the relay first.
 type Store struct {
 	mu    sync.Mutex
 	hosts map[string]map[string]Entry
@@ -92,8 +105,12 @@ func (s *Store) recordBatch(batch []queuedRecord) error {
 			return errors.New("command history: host and command are required")
 		}
 	}
+	for _, item := range batch {
+		if err := webHistoryApply(WebRecord, item.host, item.command, item.used); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
-	touched := map[string]struct{}{}
 	for _, item := range batch {
 		commands := s.hosts[item.host]
 		if commands == nil {
@@ -105,17 +122,9 @@ func (s *Store) recordBatch(batch []queuedRecord) error {
 		entry.Count++
 		entry.Used = item.used
 		commands[item.command] = entry
-		touched[item.host] = struct{}{}
-	}
-	for host := range touched {
-		pruneHost(s.hosts[host])
+		pruneHost(commands)
 	}
 	s.mu.Unlock()
-	if record, _, _, _ := webHistoryHooks(); record != nil {
-		for _, item := range batch {
-			record(item.host, item.command, item.used)
-		}
-	}
 	return nil
 }
 
@@ -181,6 +190,9 @@ func (s *Store) List(host string) ([]Entry, error) {
 
 // Delete forgets a command on one host, or on every host when host is empty.
 func (s *Store) Delete(host, command string) error {
+	if err := webHistoryApply(WebRemove, host, command, time.Time{}); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if host == "" {
 		for _, commands := range s.hosts {
@@ -190,31 +202,28 @@ func (s *Store) Delete(host, command string) error {
 		delete(commands, command)
 	}
 	s.mu.Unlock()
-	if _, remove, _, _ := webHistoryHooks(); remove != nil {
-		remove(host, command)
-	}
 	return nil
 }
 
 // Clear forgets everything.
 func (s *Store) Clear() error {
+	if err := webHistoryApply(WebClear, "", "", time.Time{}); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.hosts = map[string]map[string]Entry{}
 	s.mu.Unlock()
-	if _, _, _, clear := webHistoryHooks(); clear != nil {
-		clear()
-	}
 	return nil
 }
 
 // ForgetHost forgets everything typed on one host.
 func (s *Store) ForgetHost(host string) error {
+	if err := webHistoryApply(WebForget, host, "", time.Time{}); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	delete(s.hosts, host)
 	s.mu.Unlock()
-	if _, _, forget, _ := webHistoryHooks(); forget != nil {
-		forget(host)
-	}
 	return nil
 }
 
