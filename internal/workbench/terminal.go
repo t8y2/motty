@@ -893,6 +893,22 @@ func (t *terminal) say(style, line string) {
 	t.write([]byte(style + line + sgrReset + "\r\n"))
 }
 
+// endSummaryTimeLayout is the wall-clock format in front of the summary line
+// that ends a session or connection.
+const endSummaryTimeLayout = "15:04:05"
+
+// sayEndSummary writes the single summary line of a terminal notice with the
+// time the attempt ended in front. The moment is recorded once, so the shell
+// and connection endings that race for this line show the same time.
+func (state *State) sayEndSummary(session *Session, style, line string) {
+	t := session.term
+	if t == nil {
+		return
+	}
+	stamp := state.markEnded(session).Local().Format(endSummaryTimeLayout)
+	t.say(style, "["+stamp+"] "+line)
+}
+
 // clearScreen empties the terminal: the scrollback and every row above the line
 // the cursor is on, which becomes the first row. The selection goes with the
 // rows it pointed at, and an open find rescans the rows that are left. For
@@ -2102,7 +2118,7 @@ func (state *State) shellEnded(session *Session) {
 		if shellExit > 0 {
 			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
-		t.say(sgrMuted, line)
+		state.sayEndSummary(session, sgrMuted, line)
 		t.say(sgrMuted, state.endedHint(session))
 	}
 	session.tone = toneBusy

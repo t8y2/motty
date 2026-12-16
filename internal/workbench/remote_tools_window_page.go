@@ -296,9 +296,12 @@ func (w *remoteToolsWindow) declareFormDialog() {
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
+	// The form stands above a container or process details dialog it was opened
+	// from, which takes dialogLayer + 2. Its own focus scope keeps clicks and
+	// Tab from reaching the details dialog or the window controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth,
-		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
+		Layer: dialogLayer + 4, Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
 		ui.Column().Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
