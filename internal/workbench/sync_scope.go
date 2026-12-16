@@ -82,7 +82,7 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 // excluded before any category is looked at.
 func secretSyncCategory(name string) (syncCategory, bool) {
 	switch {
-	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"):
+	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"), strings.HasPrefix(name, "quick-connect:"):
 		return syncCategoryHosts, true
 	case name == proxyPasswordSecret:
 		return syncCategorySettings, true

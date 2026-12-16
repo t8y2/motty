@@ -197,18 +197,182 @@ func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 			state.sessions[0].host.Protocol, state.sessions[0].host.Port)
 	}
 
-	// Selecting RDP on a bare address without a username should show ErrRDPUser.
+	// Selecting RDP on a bare address without a username opens a temporary
+	// session with the default Administrator account.
 	state.openConnectPicker()
 	setCommandPaletteQuery(state, "192.168.3.222")
 	// Order: [0]=SSH, [1]=Telnet, [2]=RDP, [3]=VNC.
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
-	if state.status != state.messages.Desktop.ErrRDPUser {
-		t.Fatalf("selecting RDP without username should show ErrRDPUser, got status=%q", state.status)
+	if len(state.sessions) != 2 {
+		t.Fatalf("selecting RDP without username should open a session, got %d sessions", len(state.sessions))
 	}
+	rdp := state.sessions[1].host
+	if rdp.Protocol != protocolRDP || rdp.Port != defaultRDPPort || rdp.User != "administrator" {
+		t.Fatalf("selecting RDP should open RDP:3389 as administrator, got protocol=%v port=%d user=%q",
+			rdp.Protocol, rdp.Port, rdp.User)
+	}
+}
+
+func TestQuickConnectDefaultsAccountsAndLeavesNoHost(t *testing.T) {
+	cases := []struct {
+		name           string
+		searchType     hostConnectionType
+		query          string
+		defaultSSHUser string
+		wantProtocol   hostProtocol
+		wantPort       uint16
+		wantUser       string
+		wantTerminal   hostTerminal
+	}{
+		{"bare address", connectionAll, "192.168.3.222", "", protocolSSH, defaultPort, "root", terminalSSH},
+		{"selected SSH", connectionSSH, "192.168.3.222", "", protocolSSH, defaultPort, "root", terminalSSH},
+		{"selected RDP", connectionRDP, "192.168.3.222", "", protocolRDP, defaultRDPPort, "administrator", terminalSSH},
+		{"selected VNC", connectionVNC, "192.168.3.222", "", protocolVNC, defaultVNCPort, "", terminalSSH},
+		{"selected Telnet", connectionTelnet, "192.168.3.222", "", protocolTelnet, defaultTelnetPort, "", terminalSSH},
+		{"selected SPICE", connectionSPICE, "192.168.3.222", "", protocolSPICE, defaultSPICEPort, "", terminalSSH},
+		{"selected Mosh", connectionMosh, "192.168.3.222", "", protocolSSH, defaultPort, "root", terminalMosh},
+		{"explicit account wins", connectionRDP, "alice@192.168.3.222", "", protocolRDP, defaultRDPPort, "alice", terminalSSH},
+		{"configured SSH account", connectionSSH, "192.168.3.222", "deploy", protocolSSH, defaultPort, "deploy", terminalSSH},
+		{"configured SSH account not used for RDP", connectionRDP, "192.168.3.222", "deploy", protocolRDP, defaultRDPPort, "administrator", terminalSSH},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, options := newWorld(t)
+			state := newTestState(t, options)
+			state.hosts = nil
+			state.hostSearchType = tc.searchType
+			state.defaultSSHUsername = tc.defaultSSHUser
+			typeSearch(state, tc.query)
+			state.Click(hitConnect)
+
+			if len(state.sessions) != 1 {
+				t.Fatalf("sessions = %d, want 1", len(state.sessions))
+			}
+			host := state.sessions[0].host
+			if host.Protocol != tc.wantProtocol || host.Port != tc.wantPort ||
+				host.User != tc.wantUser || host.Terminal != tc.wantTerminal {
+				t.Fatalf("temporary host = protocol %v port %d user %q terminal %v, want protocol %v port %d user %q terminal %v",
+					host.Protocol, host.Port, host.User, host.Terminal,
+					tc.wantProtocol, tc.wantPort, tc.wantUser, tc.wantTerminal)
+			}
+			if len(state.hosts) != 0 {
+				t.Fatalf("quick connect added a saved host: %+v", state.hosts)
+			}
+			if host.CatalogID == "" {
+				t.Fatal("temporary host has no stable catalog ID for saved credentials")
+			}
+		})
+	}
+}
+
+func TestQuickConnectReusingSavedPasswordKeepsHostKeyStable(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.hostSearchType = connectionRDP
+
+	typeSearch(state, "192.168.3.222")
+	for range 2 {
+		state.Click(hitConnect)
+	}
+	if len(state.sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(state.sessions))
+	}
+	first, second := state.sessions[0].host, state.sessions[1].host
+	if first.CatalogID != second.CatalogID {
+		t.Fatalf("repeat quick connect changed the credential key: %q != %q", first.CatalogID, second.CatalogID)
+	}
+	if len(state.hosts) != 0 {
+		t.Fatalf("quick connect added a saved host: %+v", state.hosts)
+	}
+}
+
+func TestQuickConnectSavesAndRecallsAccountWithPassword(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.hostSearchType = connectionRDP
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+
+	typeSearch(state, "alice@192.168.3.222")
+	state.Click(hitConnect)
 	if len(state.sessions) != 1 {
-		t.Fatalf("selecting RDP without username should not open a session, got %d sessions", len(state.sessions))
+		t.Fatalf("sessions = %d, want 1", len(state.sessions))
+	}
+	first := &state.sessions[0]
+	if !first.host.quickConnect || first.host.User != "alice" {
+		t.Fatalf("first quick connect host = %+v, want quickConnect alice", first.host)
+	}
+	name := state.passwordName(first)
+	state.secrets.canSave, state.secrets.save = true, true
+	state.stageSecret(first, name, "hunter2")
+	state.rememberSecret(first)
+	firstHost := first.host
+
+	if value, found, err := state.secrets.vault.Get(name); err != nil || !found || value != "hunter2" {
+		t.Fatalf("saved password = %q found=%v err=%v", value, found, err)
+	}
+	indexName := quickConnectCredentialName(protocolRDP, "192.168.3.222")
+	if value, found, err := state.secrets.vault.Get(indexName); err != nil || !found || value != encodeQuickConnectCredential("alice", defaultRDPPort) {
+		t.Fatalf("saved quick-connect account = %q found=%v err=%v", value, found, err)
+	}
+
+	state.connectParsedInNewTab(connection{
+		target:           target{host: "192.168.3.222", port: defaultRDPPort},
+		protocol:         protocolRDP,
+		explicitProtocol: true,
+		quickConnect:     true,
+	})
+	if len(state.sessions) != 2 {
+		t.Fatalf("sessions after recall = %d, want 2", len(state.sessions))
+	}
+	second := state.sessions[1].host
+	if second.User != "alice" || second.Port != defaultRDPPort {
+		t.Fatalf("recalled RDP host = user %q port %d, want alice:%d", second.User, second.Port, defaultRDPPort)
+	}
+	if second.CatalogID != firstHost.CatalogID {
+		t.Fatalf("recalled host key %q != saved key %q", second.CatalogID, firstHost.CatalogID)
+	}
+
+	// The remembered account belongs to its protocol.
+	state.connectParsedInNewTab(connection{
+		target:           target{host: "192.168.3.222", port: defaultPort},
+		protocol:         protocolSSH,
+		explicitProtocol: true,
+		quickConnect:     true,
+	})
+	if ssh := state.sessions[2].host; ssh.User != "root" {
+		t.Fatalf("SSH quick connect to the same address used user %q, want root", ssh.User)
+	}
+
+	// A query that names another port does not borrow the saved account.
+	state.connectParsedInNewTab(connection{
+		target:           target{host: "192.168.3.222", port: 13389, explicitPort: true},
+		protocol:         protocolRDP,
+		explicitProtocol: true,
+		quickConnect:     true,
+	})
+	if differentPort := state.sessions[3].host; differentPort.User != "administrator" || differentPort.Port != 13389 {
+		t.Fatalf("RDP quick connect on another port = user %q port %d, want administrator:13389",
+			differentPort.User, differentPort.Port)
+	}
+
+	// A remembered custom port is restored when the query leaves the port open.
+	if err := state.secrets.vault.Set(quickConnectCredentialName(protocolRDP, "10.0.0.9"), encodeQuickConnectCredential("bob", 13389)); err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsedInNewTab(connection{
+		target:           target{host: "10.0.0.9", port: defaultRDPPort},
+		protocol:         protocolRDP,
+		explicitProtocol: true,
+		quickConnect:     true,
+	})
+	if custom := state.sessions[4].host; custom.User != "bob" || custom.Port != 13389 {
+		t.Fatalf("RDP quick connect with remembered port = user %q port %d, want bob:13389", custom.User, custom.Port)
 	}
 }
 
