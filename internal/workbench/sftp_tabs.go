@@ -101,11 +101,7 @@ func (state *State) closeAllSFTPTabs() {
 	state.sftpPinnedTabDismissed = true
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
-	w.cancelSubtabInline()
-	w.closeSubtabContextMenu()
-	w.cancelDrag()
-	w.closeHeaderMenu()
-	w.ui.menuOpen = false
+	w.clearTransientUI()
 	for _, tab := range w.allTabs() {
 		w.removePaneTab(tab, false)
 	}

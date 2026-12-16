@@ -166,6 +166,7 @@ type sftpWorkspacePane struct {
 	subtabScroll         float32
 	subtabMaxScroll      float32
 	subtabEnsureActive   bool
+	subtabEnsureTabID    uint64
 	subtabOverflow       bool
 	subtabMenuOpen       bool
 	subtabMenuPinned     bool
@@ -1024,11 +1025,7 @@ func (w *sftpWindow) openPaneHostPicker(side int) {
 	if w == nil || side < 0 || side > 1 {
 		return
 	}
-	w.cancelDrag()
-	w.closeHeaderMenu()
-	w.closeSubtabContextMenu()
-	w.cancelSubtabInline()
-	w.ui.menuOpen = false
+	w.clearTransientUI()
 	w.activeSide = side
 	pane := &w.panes[side]
 	pane.mode = sftpPaneSelectHost
@@ -1058,6 +1055,7 @@ func (w *sftpWindow) requestClosePaneTab(side int, tabID uint64) {
 	}
 	if tab.hasWork() || tab.locked {
 		m := w.owner.messages
+		w.clearTransientUI()
 		w.panes[side].activeTabID = tab.id
 		w.panes[side].mode = sftpPaneTabs
 		w.activeSide = side
@@ -1076,9 +1074,6 @@ func (w *sftpWindow) requestClosePaneTab(side int, tabID uint64) {
 			w.clearCloseConfirm()
 			w.removePaneTab(tab, true)
 		}
-		w.cancelDrag()
-		w.cancelSubtabInline()
-		w.closeSubtabContextMenu()
 		w.invalidate()
 		return
 	}

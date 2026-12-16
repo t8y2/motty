@@ -343,8 +343,12 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 	// arrows need to appear while keeping the '+' button always pinned.
 	widths := make([]float32, len(pane.tabs))
 	totalW := float32(0)
-	activeStart, activeEnd := float32(0), float32(0)
-	hasActivePos := false
+	ensureID := pane.subtabEnsureTabID
+	if ensureID == 0 && activeTab != nil {
+		ensureID = activeTab.id
+	}
+	ensureStart, ensureEnd := float32(0), float32(0)
+	hasEnsurePos := false
 	for index, tab := range pane.tabs {
 		if tab == nil || tab.closed {
 			continue
@@ -356,8 +360,8 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 		tw := w.measureSubtabWidth(canvas, tab)
 		widths[index] = tw
 		totalW += tw
-		if activeTab != nil && tab.id == activeTab.id {
-			activeStart, activeEnd, hasActivePos = start, totalW, true
+		if ensureID != 0 && tab.id == ensureID {
+			ensureStart, ensureEnd, hasEnsurePos = start, totalW, true
 		}
 	}
 
@@ -370,19 +374,21 @@ func (w *sftpWindow) declarePaneSubtabStrip(side int, paneWidth float32) {
 	if overflow {
 		viewW = max(baseAvail-35, 40)
 		pane.subtabMaxScroll = max(totalW-viewW, 0)
-		if pane.subtabEnsureActive && hasActivePos {
-			if activeStart < pane.subtabScroll {
-				pane.subtabScroll = activeStart
-			} else if activeEnd > pane.subtabScroll+viewW {
-				pane.subtabScroll = activeEnd - viewW
+		if pane.subtabEnsureActive && hasEnsurePos {
+			if ensureStart < pane.subtabScroll {
+				pane.subtabScroll = ensureStart
+			} else if ensureEnd > pane.subtabScroll+viewW {
+				pane.subtabScroll = ensureEnd - viewW
 			}
 			pane.subtabEnsureActive = false
+			pane.subtabEnsureTabID = 0
 		}
 		pane.subtabScroll = min(max(pane.subtabScroll, 0), pane.subtabMaxScroll)
 	} else {
 		pane.subtabScroll = 0
 		pane.subtabMaxScroll = 0
 		pane.subtabEnsureActive = false
+		pane.subtabEnsureTabID = 0
 		pane.subtabMenuOpen = false
 		pane.subtabMenuPinned = false
 		pane.subtabOverflowAnchor = ui.Box{}
@@ -950,14 +956,23 @@ func (w *sftpWindow) subtabDragPointer(event gfx.PointerEvent) (gfx.EventResult,
 		if !drag.active {
 			w.closeSubtabMenus()
 			w.selectPaneTab(drag.side, drag.tabID)
+			if hit := w.subtabHitFor(drag.tabID); !hit.IsZero() {
+				handled.Focus = hit
+			}
 			return handled, true
 		}
 		if drag.crossSide >= 0 {
 			w.movePaneTabToSide(drag.side, drag.crossSide, drag.tabID)
+			if hit := w.subtabHitFor(drag.tabID); !hit.IsZero() {
+				handled.Focus = hit
+			}
 			return handled, true
 		}
 		if drag.moved && w.owner != nil {
 			w.owner.save()
+		}
+		if hit := w.subtabHitFor(drag.tabID); !hit.IsZero() {
+			handled.Focus = hit
 		}
 		return handled, true
 

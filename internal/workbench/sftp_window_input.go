@@ -1067,6 +1067,65 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Release {
 		return gfx.EventResult{}
 	}
+	handled := gfx.EventResult{Handled: true, Repaint: true}
+	// Modal confirmations and dialogs own keyboard input (including Escape)
+	// before any background inline rename, menu, or drag handler.
+	if w.closeConfirm {
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.click(hitSFTPWindowCloseCancel)
+			return handled
+		}
+		return gfx.EventResult{}
+	}
+	if w.externalConflict != 0 {
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.click(hitSFTPWindowExternalKeep)
+			return handled
+		}
+		return gfx.EventResult{}
+	}
+	if w.sudoSFTPOpen {
+		if event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
+			if _, composing := w.sudoSFTP.password.Composition(); !composing {
+				w.submitSudoSFTP()
+			}
+			return handled
+		}
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.cancelSudoSFTP()
+			return handled
+		}
+		return gfx.EventResult{}
+	}
+	if result, ok := w.filePropertiesKey(event); ok {
+		return result
+	}
+	if w.fileProperties.open {
+		return gfx.EventResult{}
+	}
+	if btab := w.openBookmarkTab(); btab != nil {
+		if result, ok := w.placeBrowserForTab(btab).bookmarkKey(event); ok {
+			return result
+		}
+		return gfx.EventResult{}
+	}
+	if dtab := w.openDialogTab(); dtab != nil {
+		if result, ok := w.owner.sftpOwnershipKey(dtab.view, event); ok {
+			return result
+		}
+		if result, ok := w.owner.sftpFolderPickerKey(dtab.view, event); ok {
+			return result
+		}
+		if event.Key == gfx.KeyEscape {
+			w.owner.closeSFTPDialog(dtab.view)
+			return handled
+		}
+		if event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (dtab.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
+			w.owner.submitSFTPDialog(dtab.view)
+			return handled
+		}
+		return gfx.EventResult{}
+	}
 	for _, tab := range w.allTabs() {
 		if tab.view != nil && tab.view.rename != nil {
 			if result := w.owner.sftpRenameKey(tab.view, event); result.Handled {
@@ -1080,10 +1139,12 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Target == hitSFTPSubtabInline {
 		return gfx.EventResult{}
 	}
-	handled := gfx.EventResult{Handled: true, Repaint: true}
 	// Escape cancels active sub-tab drag, closes open menus/popovers, or exits host picker.
 	if event.Key == gfx.KeyEscape && !event.Repeat {
-		if w.cancelSubtabDrag() {
+		if dragTabID := w.subtabDrag.tabID; w.cancelSubtabDrag() {
+			if hit := w.subtabHitFor(dragTabID); !hit.IsZero() {
+				handled.Focus = hit
+			}
 			return handled
 		}
 		if w.closeSubtabContextMenu() {
@@ -1114,44 +1175,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 	}
-	if w.sudoSFTPOpen && !w.closeConfirm {
-		if event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
-			if _, composing := w.sudoSFTP.password.Composition(); !composing {
-				w.submitSudoSFTP()
-			}
-			return handled
-		}
-		if event.Key == gfx.KeyEscape && !event.Repeat {
-			w.cancelSudoSFTP()
-			return handled
-		}
-		return gfx.EventResult{}
-	}
-	if result, ok := w.filePropertiesKey(event); ok {
-		return result
-	}
-	if btab := w.openBookmarkTab(); btab != nil && !w.closeConfirm {
-		if result, ok := w.placeBrowserForTab(btab).bookmarkKey(event); ok {
-			return result
-		}
-		return gfx.EventResult{}
-	}
-	if dtab := w.openDialogTab(); dtab != nil {
-		if result, ok := w.owner.sftpOwnershipKey(dtab.view, event); ok {
-			return result
-		}
-		if result, ok := w.owner.sftpFolderPickerKey(dtab.view, event); ok {
-			return result
-		}
-	}
 	if event.Key == gfx.KeyEscape {
-		if w.closeConfirm {
-			w.click(hitSFTPWindowCloseCancel)
-		} else if w.externalConflict != 0 {
-			w.click(hitSFTPWindowExternalKeep)
-		} else if dtab := w.openDialogTab(); dtab != nil {
-			w.owner.closeSFTPDialog(dtab.view)
-		} else if w.headerMenuOpen() {
+		if w.headerMenuOpen() {
 			w.closeHeaderMenu()
 		} else if result, ok := w.filterEscape(event); ok {
 			return result
@@ -1184,10 +1209,6 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 				}
 			}
 		}
-		return handled
-	}
-	if dtab := w.openDialogTab(); dtab != nil && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (dtab.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
-		w.owner.submitSFTPDialog(dtab.view)
 		return handled
 	}
 	if w.headerMenuOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.anyModalOpen() {

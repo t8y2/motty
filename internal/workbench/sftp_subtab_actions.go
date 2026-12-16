@@ -10,7 +10,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/sshconn"
-	layoutcore "motty/internal/workspace"
 )
 
 var (
@@ -65,8 +64,39 @@ func (w *sftpWindow) subtabInlineEditing(tabID uint64) bool {
 	return w.subtabInlineActive() && w.subtabInline.tabID == tabID
 }
 
+// clearTransientUI dismisses ephemeral sub-tab, menu, and drag state before
+// opening a confirmation dialog, host picker, or closing the workspace.
+func (w *sftpWindow) clearTransientUI() {
+	if w == nil {
+		return
+	}
+	w.cancelDrag()
+	w.cancelSubtabDrag()
+	w.cancelSubtabInline()
+	w.closeSubtabContextMenu()
+	w.closeSubtabMenus()
+	w.closeHeaderMenu()
+	w.ui.menuOpen = false
+}
+
+// leaveSFTPSection clears transient SFTP menus, drags, and inline rename state
+// when switching away from the SFTP section.
+func (state *State) leaveSFTPSection() {
+	w := state.sftpWorkspace
+	if w == nil || w.closed {
+		return
+	}
+	if w.subtabInlineActive() && !w.commitSubtabInline() {
+		w.cancelSubtabInline()
+	}
+	w.clearTransientUI()
+}
+
 func (w *sftpWindow) beginSubtabInline(side int, tabID uint64) bool {
-	if w == nil || w.closed || w.owner == nil || w.owner.modal != modalNone {
+	if w == nil || w.closed || w.owner == nil || w.owner.modal != modalNone || w.anyModalOpen() {
+		return false
+	}
+	if side < 0 || side > 1 || w.panes[side].mode != sftpPaneTabs {
 		return false
 	}
 	tab, foundSide := w.findTabByID(tabID)
@@ -77,7 +107,7 @@ func (w *sftpWindow) beginSubtabInline(side int, tabID uint64) bool {
 	w.cancelSubtabDrag()
 	w.closeSubtabMenus()
 	w.closeSubtabContextMenu()
-	w.selectPaneTab(side, tabID)
+	w.panes[side].subtabEnsureTabID = tabID
 	w.panes[side].subtabEnsureActive = true
 	w.subtabInline = sftpSubtabInline{tabID: tabID, focusPending: true}
 	w.subtabInline.editor.Insert(tab.title())
@@ -287,13 +317,13 @@ func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
 	} else {
 		if !src.ownsConnection && src.sourceSessionID != 0 {
 			if live, ok := state.sessionByIDPointer(src.sourceSessionID); ok &&
-				live.conn != nil && live.hasServer() && live.phase == sshconn.PhaseConnected {
+				live.conn != nil && live.hasServer() && live.conn.Status().Phase == sshconn.PhaseConnected {
 				dup = w.openRemoteTabFromSessionAt(side, live, dir, dir != "", false)
 			}
 		}
 		if dup == nil {
 			host := src.subtabHost()
-			if src.hostID != 0 {
+			if src.hostID != 0 && host.linkOrigin == 0 {
 				if saved, ok := state.hostByID(src.hostID); ok {
 					host = saved
 				}
@@ -407,10 +437,22 @@ func (w *sftpWindow) requestCloseSubtabBatch(side int, keepID uint64, rightOnly 
 		}
 	}
 	runClose := func() {
+		// Close non-active tabs first so intermediate removals do not wake a
+		// pendingConnect tab that is also scheduled to close in this batch.
+		var activeTarget *sftpPaneTab
+		activeID := w.panes[side].activeTabID
 		for _, tab := range targets {
-			if tab != nil && !tab.closed {
-				w.removePaneTab(tab, false)
+			if tab == nil || tab.closed || tab.locked {
+				continue
 			}
+			if tab.id == activeID {
+				activeTarget = tab
+				continue
+			}
+			w.removePaneTab(tab, false)
+		}
+		if activeTarget != nil && !activeTarget.closed && !activeTarget.locked {
+			w.removePaneTab(activeTarget, false)
 		}
 		if w.owner != nil {
 			w.owner.save()
@@ -422,6 +464,7 @@ func (w *sftpWindow) requestCloseSubtabBatch(side int, keepID uint64, rightOnly 
 		return
 	}
 	m := w.owner.messages
+	w.clearTransientUI()
 	w.closeConfirm = true
 	w.closeConfirmTitle = m.SFTPWindow.CloseTitle
 	w.closeConfirmDesc = fmt.Sprintf(m.SFTPWindow.CloseBatchActiveDescriptionFmt, len(targets), activeWork)
@@ -431,9 +474,6 @@ func (w *sftpWindow) requestCloseSubtabBatch(side int, keepID uint64, rightOnly 
 		w.clearCloseConfirm()
 		runClose()
 	}
-	w.cancelDrag()
-	w.cancelSubtabInline()
-	w.closeSubtabContextMenu()
 	w.invalidate()
 }
 
@@ -443,21 +483,21 @@ func (w *sftpWindow) openSubtabInTerminal(tab *sftpPaneTab) {
 	}
 	state := w.owner
 	if !tab.ownsConnection && tab.sourceSessionID != 0 {
-		if ws, _, ok := state.deck.PaneForSession(layoutcore.SessionID(tab.sourceSessionID)); ok {
-			state.activateWorkspace(ws)
+		if state.RevealSession(tab.sourceSessionID) {
 			return
 		}
 	}
 	if tab.hostID != 0 {
-		if live := state.connectedSessionForHostID(tab.hostID); live != nil {
-			if ws, _, ok := state.deck.PaneForSession(layoutcore.SessionID(live.ID)); ok {
-				state.activateWorkspace(ws)
+		if live := state.connectedSessionForHostID(tab.hostID, tab.session.host.linkOrigin); live != nil {
+			if state.RevealSession(live.ID) {
 				return
 			}
 		}
-		if host, ok := state.hostByID(tab.hostID); ok {
-			state.openHostSession(host)
-			return
+		if tab.session.host.linkOrigin == 0 {
+			if host, ok := state.hostByID(tab.hostID); ok {
+				state.openHostSession(host)
+				return
+			}
 		}
 	}
 	if tab.session.host.Address != "" {
@@ -467,6 +507,10 @@ func (w *sftpWindow) openSubtabInTerminal(tab *sftpPaneTab) {
 
 func (w *sftpWindow) declareSubtabContextMenu() {
 	if w == nil || !w.subtabContextMenu.open || w.owner == nil {
+		return
+	}
+	if w.owner.modal != modalNone || w.anyModalOpen() {
+		w.closeSubtabContextMenu()
 		return
 	}
 	side := w.subtabContextMenu.side
@@ -500,9 +544,12 @@ func (w *sftpWindow) declareSubtabContextMenu() {
 	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCopyPath, Label: m.SFTPWindow.CopyCurrentPath, Icon: icon(iconCopy), Disabled: dir == ""})
 	if !tab.isLocal() {
 		host := tab.subtabHost()
-		savedHost, hasSavedHost := state.hostByID(tab.hostID)
-		if hasSavedHost {
-			host = savedHost
+		savedHost, hasSavedHost := Host{}, false
+		if host.linkOrigin == 0 {
+			savedHost, hasSavedHost = state.hostByID(tab.hostID)
+			if hasSavedHost {
+				host = savedHost
+			}
 		}
 		rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuOpenTerminal, Label: m.SFTPWindow.OpenInTerminal, Icon: icon(iconTerminal), Disabled: !hasSavedHost && host.Address == ""})
 		rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCopyHost, Label: m.CopyHostAddress, Icon: icon(iconCopy), Disabled: connectionHostAddress(host) == ""})
@@ -553,7 +600,11 @@ func (w *sftpWindow) chooseSubtabContextMenuFor(side int, tabID uint64, id gfx.I
 	case hitSFTPSubtabMenuDuplicate:
 		w.duplicatePaneTab(side, tabID)
 	case hitSFTPSubtabMenuMoveOther:
-		w.movePaneTabToSide(side, 1-side, tabID)
+		if w.movePaneTabToSide(side, 1-side, tabID) {
+			if hit := w.subtabHitFor(tabID); !hit.IsZero() {
+				w.pendingFocus = hit
+			}
+		}
 	case hitSFTPSubtabMenuCopyPath:
 		if dir := tab.currentDirectory(); dir != "" {
 			state.copyConnectionText(dir)
@@ -563,30 +614,37 @@ func (w *sftpWindow) chooseSubtabContextMenuFor(side int, tabID uint64, id gfx.I
 	case hitSFTPSubtabMenuCopyHost:
 		if !tab.isLocal() {
 			host := tab.subtabHost()
-			if saved, ok := state.hostByID(tab.hostID); ok {
-				host = saved
+			if host.linkOrigin == 0 {
+				if saved, ok := state.hostByID(tab.hostID); ok {
+					host = saved
+				}
 			}
 			state.copyConnectionText(connectionHostAddress(host))
 		}
 	case hitSFTPSubtabMenuCopyName:
 		if !tab.isLocal() {
 			host := tab.subtabHost()
-			if saved, ok := state.hostByID(tab.hostID); ok {
-				host = saved
+			if host.linkOrigin == 0 {
+				if saved, ok := state.hostByID(tab.hostID); ok {
+					host = saved
+				}
 			}
 			state.copyConnectionText(host.Label)
 		}
 	case hitSFTPSubtabMenuEditHost:
-		if !tab.isLocal() && tab.hostID != 0 {
+		if !tab.isLocal() && tab.hostID != 0 && tab.session.host.linkOrigin == 0 {
 			if _, ok := state.hostByID(tab.hostID); ok {
 				state.openEditHostID(tab.hostID)
 			}
 		}
 	case hitSFTPSubtabMenuConnect:
 		if !tab.isLocal() {
+			wasPending := tab.pendingConnect
 			w.selectPaneTab(side, tabID)
-			if tab.pendingConnect {
-				w.connectPendingTab(tab, true)
+			if wasPending {
+				if tab.pendingConnect {
+					w.connectPendingTab(tab, true)
+				}
 			} else if tab.canReconnectOwned() {
 				tab.connect()
 			}

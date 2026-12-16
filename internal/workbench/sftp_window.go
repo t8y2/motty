@@ -186,11 +186,9 @@ func (w *sftpWindow) onClosed() {
 	w.closed = true
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
-	w.cancelSubtabInline()
-	w.closeSubtabContextMenu()
+	w.clearTransientUI()
 	w.browse.pending, w.browse.enabled = nil, false
 	w.deferredListings = [2]func(){}
-	w.cancelDrag()
 	for _, tab := range w.allTabs() {
 		tab.onClosed()
 	}
@@ -220,6 +218,7 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 			if tab == nil || tab.closed || !tab.hasWork() {
 				continue
 			}
+			w.clearTransientUI()
 			w.panes[side].activeTabID = tab.id
 			w.panes[side].mode = sftpPaneTabs
 			w.activeSide = side
@@ -235,7 +234,6 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 					allow()
 				}
 			}
-			w.cancelDrag()
 			state.setActiveSection(sectionSFTP)
 			w.invalidate()
 			return true

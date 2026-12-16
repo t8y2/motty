@@ -3036,7 +3036,7 @@ func (state *State) closeActivePaneOrTab() {
 	}
 	if state.activeSection == sectionSFTP {
 		if w := state.activeSFTPWindow(); w != nil {
-			if w.subtabInlineActive() {
+			if w.anyModalOpen() || w.subtabInlineActive() {
 				return
 			}
 			if tab := w.activeSideTab(); tab != nil {
@@ -3522,8 +3522,8 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 			return gfx.EventResult{Handled: true, Focus: hitTabInline, Repaint: true}
 		}
 	}
-	if event.Kind == gfx.PointerDown && event.Target != hitSFTPSubtabInline {
-		if w := state.activeSFTPWindow(); w != nil && w.subtabInlineActive() {
+	if event.Kind == gfx.PointerDown && state.modal == modalNone && event.Target != hitSFTPSubtabInline {
+		if w := state.activeSFTPWindow(); w != nil && w.subtabInlineActive() && !w.anyModalOpen() {
 			if !w.commitSubtabInline() {
 				return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
 			}
