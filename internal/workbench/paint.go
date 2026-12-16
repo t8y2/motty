@@ -82,6 +82,7 @@ const (
 	iconAlert
 	iconCircleCheck
 	iconRadio
+	iconRadioOff
 	iconKeyboard
 	iconStar
 	iconStarSolid
@@ -3681,6 +3682,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconAlert:               icons.CircleAlert,
 	iconCircleCheck:         icons.CircleCheck,
 	iconRadio:               icons.RadioTower,
+	iconRadioOff:            icons.RadioTowerOff,
 	iconKeyboard:            icons.Keyboard,
 	iconStar:                icons.Star,
 	iconStarSolid:           icons.StarSolid,

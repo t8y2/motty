@@ -2659,6 +2659,8 @@ var chineseTools = ToolsMessages{
 	BroadcastScopeAll:         "所有标签页",
 	BroadcastScopeTab:         "当前标签页",
 	BroadcastTip:              "广播输入",
+	BroadcastPause:            "暂停该连接的广播",
+	BroadcastResume:           "恢复该连接的广播",
 	BroadcastAllStart:         "开启广播输入：同时输入到所有标签页的已连接终端",
 	StatusBroadcastAllOnFmt:   "广播已开启：输入将发送到 %d 个已连接终端。",
 	StatusBroadcastOnFmt:      "广播已开启：输入将发送到当前标签页的 %d 个已连接终端。",

@@ -1337,6 +1337,9 @@ type State struct {
 	// broadcastPanes narrows broadcastAll to those panes, as session IDs; nil is
 	// every pane of the window.
 	broadcastPanes []uint32
+	// broadcastPaused are the panes whose broadcast is paused: they neither
+	// receive broadcast input nor send it to the other panes until resumed.
+	broadcastPaused map[uint32]struct{}
 	// broadcastRows is the picker's pane order: every pane's session, tab by
 	// tab. It is rebuilt while the picker is open and reused between paints.
 	broadcastRows []uint32
@@ -2750,6 +2753,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// it first, so closing the pane the user is not in leaves the keyboard
 		// where it was.
 		state.requestCloseSession(uint32(item(id)))
+	case id.Scope() == hitPaneBroadcastPauseList:
+		state.toggleBroadcastPause(uint32(item(id)))
 	case id.Scope() == hitEmptyPaneBarCloseList:
 		state.closeEmptyPane(layoutcore.PaneID(item(id)))
 	case id.Scope() == hitPaneActivateList:
@@ -2856,6 +2861,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {
 		if state.sessions[at].ID == id {

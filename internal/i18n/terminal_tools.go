@@ -508,6 +508,8 @@ type ToolsMessages struct {
 	BroadcastScopeAll         string
 	BroadcastScopeTab         string
 	BroadcastTip              string
+	BroadcastPause            string
+	BroadcastResume           string
 	BroadcastAllStart         string
 	StatusBroadcastAllOnFmt   string
 	StatusBroadcastOnFmt      string
