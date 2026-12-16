@@ -316,94 +316,117 @@ func (state *State) declareTerminalMenu() {
 	rows.chord(chord(shortcutCopy))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPaste, Label: messages.MenuPaste, Icon: icon(iconPaste), Disabled: !live})
 	rows.chord(state.terminalPasteChord())
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll)})
 	rows.chord(chord(shortcutSelectAll))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Disabled: session.term.screen.Modes().AltScreen})
 	rows.chord(chord(shortcutClearScreen))
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
-	logLabel := messages.MenuOutputLogFile
-	if session.term.outputLog.active {
-		logLabel = messages.MenuOutputLogStop
+
+	// Reuse the row renderer and action dispatch for submenu entries so their
+	// shortcuts, checkmarks, and availability work just as at the top level.
+	addGroup := func(label string, symbol uint8, build func(*menuRows)) {
+		rows.addSubmenu(components.ContextMenuItem{Label: label, Icon: icon(symbol)}, func(sub *ui.MenuItems) {
+			var child menuRows
+			build(&child)
+			child.declare(sub, state.chooseTerminalMenu)
+		})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
-	rows.add(components.ContextMenuItem{
-		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
-		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
+
+	rows.separate()
+	addGroup(messages.MenuTerminalSplit, iconColumns2, func(rows *menuRows) {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2)})
+		rows.chord(chord(shortcutPaneSplitHorizontal))
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
+		rows.chord(chord(shortcutPaneSplitVertical))
+		// The terminal-only window has no host management to pick another host from.
+		if !state.terminalOnly {
+			rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+				sub.RowHeight(contextMenuRow)
+				if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+					ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+				}
+				if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+					ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+				}
+			})
+		}
+		// A tab of one pane closes as a tab, which this menu does not offer: closing
+		// its only pane would look like the same thing under a narrower name.
+		if state.terminalMenuSplits(session) {
+			// The tab's own Rename names a one-terminal tab; in a split tab each
+			// terminal needs a name of its own for the assistant to be told apart.
+			rows.add(components.ContextMenuItem{ID: hitTerminalMenuRename, Label: messages.MenuRenameTerminal, Icon: icon(iconPencil)})
+			rows.add(components.ContextMenuItem{ID: hitTerminalMenuClosePane, Label: messages.PaneClose, Icon: icon(iconClose)})
+			rows.chord(chord(shortcutPaneClose))
+		}
 	})
-	// The gutter beside the columns is one window-wide choice, so its two halves
-	// are checkboxes that keep whatever the other half asks for.
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
-	if state.sessionSupportsEncoding(session) {
-		rows.addSubmenu(components.ContextMenuItem{
-			Label: state.encodingToolHint(session),
-			Icon:  icon(iconTerminalEncoding),
-		}, func(sub *ui.MenuItems) {
-			state.declareEncodingSubmenu(sub, session)
-		})
-	}
-	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2)})
-	rows.chord(chord(shortcutPaneSplitHorizontal))
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
-	rows.chord(chord(shortcutPaneSplitVertical))
-	// The terminal-only window has no host management to pick another host from.
-	if !state.terminalOnly {
-		rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
-			sub.RowHeight(contextMenuRow)
-			if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
-				ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
-			}
-			if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
-				ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
-			}
-		})
-	}
-	// A tab of one pane closes as a tab, which this menu does not offer: closing
-	// its only pane would look like the same thing under a narrower name.
-	if state.terminalMenuSplits(session) {
-		// The tab's own Rename names a one-terminal tab; in a split tab each
-		// terminal needs a name of its own for the assistant to be told apart.
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuRename, Label: messages.MenuRenameTerminal, Icon: icon(iconPencil)})
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuClosePane, Label: messages.PaneClose, Icon: icon(iconClose)})
-		rows.chord(chord(shortcutPaneClose))
-	}
-	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuFolder, Label: messages.ShortcutTerminalFolder, Icon: icon(iconFolderOpen), Disabled: !canOpenSessionFolder(session)})
-	rows.chord(chord(shortcutTerminalFolder))
 	// The terminal-only window has no files panel.
 	if !state.terminalOnly {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.canBrowseFiles())})
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
-	rows.chord(chord(shortcutHistory))
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSearch, Label: messages.Tools.MenuSearchSelection, Icon: icon(iconSearch), Disabled: !hasSelection})
-	if _, _, monitor := state.remoteStatsToggle(session); monitor {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuStats, Label: messages.MenuResourceMonitor, Icon: icon(iconGauge), Kind: components.ContextMenuCheckbox, Checked: session.stats != nil})
+	addGroup(messages.MenuTerminalDisplay, iconListTree, func(rows *menuRows) {
+		rows.add(components.ContextMenuItem{
+			ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
+			Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
+		})
+		// The gutter beside the columns is one window-wide choice, so its two halves
+		// are checkboxes that keep whatever the other half asks for.
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+		if state.sessionSupportsEncoding(session) {
+			rows.addSubmenu(components.ContextMenuItem{
+				Label: state.encodingToolHint(session),
+				Icon:  icon(iconTerminalEncoding),
+			}, func(sub *ui.MenuItems) {
+				state.declareEncodingSubmenu(sub, session)
+			})
+		}
+	})
+	_, _, monitor := state.remoteStatsToggle(session)
+	remoteTools := state.remoteToolsOffered(session)
+	if monitor || remoteTools {
+		addGroup(messages.MenuTerminalSessionTools, iconGauge, func(rows *menuRows) {
+			if monitor {
+				rows.add(components.ContextMenuItem{ID: hitTerminalMenuStats, Label: messages.MenuResourceMonitor, Icon: icon(iconGauge), Kind: components.ContextMenuCheckbox, Checked: session.stats != nil})
+			}
+			if remoteTools {
+				rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteContainersMenu, Icon: icon(iconDocker)})
+				rows.add(components.ContextMenuItem{ID: hitTerminalMenuProcesses, Label: messages.Tools.RemoteProcessesMenu, Icon: icon(iconProcess)})
+			}
+		})
 	}
-	if state.remoteToolsOffered(session) {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteContainersMenu, Icon: icon(iconDocker)})
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuProcesses, Label: messages.Tools.RemoteProcessesMenu, Icon: icon(iconProcess)})
-	}
-	reconnect, restart, disconnect := state.canReconnect(session), state.canReconnectLive(session), state.canDisconnect(session)
-	if reconnect || restart || disconnect {
+	addGroup(messages.MenuTerminalMore, iconEllipsis, func(rows *menuRows) {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
+		logLabel := messages.MenuOutputLogFile
+		if session.term.outputLog.active {
+			logLabel = messages.MenuOutputLogStop
+		}
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFolder, Label: messages.ShortcutTerminalFolder, Icon: icon(iconFolderOpen), Disabled: !canOpenSessionFolder(session)})
+		rows.chord(chord(shortcutTerminalFolder))
 		rows.separate()
-	}
-	if reconnect {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuReconnect, Label: messages.SessionReconnect, Icon: icon(iconRefresh)})
-	}
-	if restart {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuRestart, Label: messages.MenuReconnect, Icon: icon(iconRefresh)})
-	}
-	if disconnect {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
-	}
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
+		rows.chord(chord(shortcutHistory))
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuSearch, Label: messages.Tools.MenuSearchSelection, Icon: icon(iconSearch), Disabled: !hasSelection})
+		reconnect, restart, disconnect := state.canReconnect(session), state.canReconnectLive(session), state.canDisconnect(session)
+		if reconnect || restart || disconnect {
+			rows.separate()
+		}
+		if reconnect {
+			rows.add(components.ContextMenuItem{ID: hitTerminalMenuReconnect, Label: messages.SessionReconnect, Icon: icon(iconRefresh)})
+		}
+		if restart {
+			rows.add(components.ContextMenuItem{ID: hitTerminalMenuRestart, Label: messages.MenuReconnect, Icon: icon(iconRefresh)})
+		}
+		if disconnect {
+			rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+		}
+	})
 
 	state.declareRowsMenu(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
 }
