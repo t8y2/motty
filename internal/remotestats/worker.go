@@ -15,10 +15,10 @@ const (
 	readingTimeout      = 5 * time.Second
 	// linuxProbeBudget is the longest one Linux sample can spend in GPU probes:
 	// the script runs the NVIDIA query, its compute-process query and the ROCm
-	// fallback one after another, and a host under load can make each wait for
-	// its entire timeout. A sample that long is still a live command making
-	// progress, so the watchdog must allow for it on top of the interval.
-	linuxProbeBudget = time.Duration(2*gpuQueryTimeoutSeconds+gpuProcessTimeoutSeconds) * time.Second
+	// fallback one after another, and a host under load can make each wait out
+	// its timeout and kill grace. A sample that long is still a live command
+	// making progress, so the watchdog must allow for it on top of the interval.
+	linuxProbeBudget = time.Duration(2*(gpuQueryTimeoutSeconds+gpuKillGraceSeconds)+(gpuProcessTimeoutSeconds+gpuKillGraceSeconds)) * time.Second
 )
 
 // linuxWatchdog returns the first-reading and per-reading watchdog deadlines

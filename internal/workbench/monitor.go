@@ -279,8 +279,8 @@ func (state *State) ensureMonitor(session *Session) {
 	}
 	if v.panel.device {
 		if v.worker == nil && v.state < remoteStatsUnsupported {
-			v.worker = startDeviceMonitorWorker(session, state.notifyFor(session), vendor, v.panel.interval)
-			if v.worker == nil {
+			state.cancelRemoteStatsRetry(v)
+			if !state.startRemoteStatsWorker(session, v) {
 				v.state = remoteStatsUnsupported
 			}
 		}
@@ -289,7 +289,8 @@ func (state *State) ensureMonitor(session *Session) {
 	v.panel.noPerCore = system == sshconn.SystemDarwin
 	runner := commandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
-		v.worker = startMonitorWorker(runner, state.notifyFor(session), system, v.panel.interval)
+		state.cancelRemoteStatsRetry(v)
+		state.startRemoteStatsWorker(session, v)
 	}
 	if v.panel.worker == nil && v.state < remoteStatsUnsupported {
 		v.panel.worker = startMonitorDetails(runner, state.notifyFor(session), system, 5)
@@ -385,6 +386,7 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.refreshReset = true
 		v.panel.paused = !v.panel.paused
 		if v.panel.paused {
+			state.cancelRemoteStatsRetry(v)
 			if v.worker != nil {
 				v.worker.Close()
 				v.worker = nil
