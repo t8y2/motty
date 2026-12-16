@@ -305,6 +305,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
+		state.hostDetail.beginPaint()
 		bounds := gfx.Rect{Width: size.Width, Height: size.Height}
 		state.windowPage().Draw(canvas, bounds, state.declareShell)
 		state.paintDesktopDetails(canvas, session, bounds)
@@ -312,7 +313,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.transfers.recordHoverPointer(canvas)
 		// The transfer tooltip is replaced by its hover preview. Keep the hit's
 		// Hint for assistive technology, but never paint a second label over it.
-		if canvas.Hovered() != hitTransferCenter {
+		if canvas.Hovered() != hitTransferCenter && !state.hostDetail.suppressesTooltip() {
 			state.tooltip.Paint(canvas, state.Theme(), state.windowRect(), components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 		}
 		state.fileNotices.paintAt(canvas, state.Theme(), state.windowRect(), state.toastPlacement.position())
@@ -367,6 +368,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// scroll/focus state.
 	state.beginMenus()
 	state.beginHostsPaint()
+	state.hostDetail.beginPaint()
 	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
@@ -430,7 +432,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.transfers.recordHoverPointer(canvas)
 	// Last, so a tooltip is never covered by what it describes.
 	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil && !state.sftpWorkspace.ui.tooltip.Showing().IsZero()
-	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive {
+	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive && !state.hostDetail.suppressesTooltip() {
 		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	state.fileNotices.paintAt(canvas, state.Theme(), gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}, state.toastPlacement.position())
@@ -3400,7 +3402,7 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 	case hostTreeHost:
 		host := state.hosts[entry.HostIndex]
 		list := &state.hostList
-		if tip := state.hostNotesTooltip(host); tip != "" {
+		if tip := d.tip.tooltip(state, host); tip != "" {
 			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
 		}
 		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)

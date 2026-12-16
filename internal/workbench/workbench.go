@@ -748,6 +748,7 @@ type State struct {
 	hostSideRows      []hostSideRow
 	hostTreeRows      []hostTreeRow
 	hostList          hostCatalogList
+	hostDetail        hostDetailState
 	hostGridDrag      hostGridDrag
 	hostsScroll       float32
 	tabDrag           tabDrag
