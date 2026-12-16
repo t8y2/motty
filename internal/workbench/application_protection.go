@@ -199,6 +199,7 @@ func (s *State) sealProfile() {
 			child.SetConcealed(true)
 		}
 		w.syncMenuBar()
+		w.syncWindowTitle()
 		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}
@@ -225,6 +226,7 @@ func (s *State) resumeApplication(windows []*State) {
 		}
 		w.syncShortcutCapture()
 		w.syncMenuBar()
+		w.syncWindowTitle()
 		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}
