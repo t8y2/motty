@@ -1428,16 +1428,19 @@ type Messages struct {
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
 	// up, and SFTPDedicatedCanceled says the user stopped it.
-	SFTPDedicatedConnecting    string
-	SFTPDedicatedFailedFmt     string
-	SFTPDedicatedCanceled      string
-	SFTPItemsFmt               string
-	SCPItemsFmt                string
-	SFTPDownloadedFmt          string
-	SFTPUploadTitle            string
-	SFTPUploadCanceled         string
-	SFTPUploadedFmt            string
-	SFTPCopiedFmt              string
+	SFTPDedicatedConnecting string
+	SFTPDedicatedFailedFmt  string
+	SFTPDedicatedCanceled   string
+	SFTPItemsFmt            string
+	SCPItemsFmt             string
+	SFTPDownloadedFmt       string
+	SFTPUploadTitle         string
+	SFTPUploadCanceled      string
+	SFTPUploadedFmt         string
+	SFTPCopiedFmt           string
+	// SFTPCopiedUnknownSizeFmt is the panel status for a direct folder copy
+	// whose byte count the server did not report.
+	SFTPCopiedUnknownSizeFmt   string
 	SFTPCopiedCountFmt         string
 	SFTPUploadDirectoryTitle   string
 	SFTPDownloadDirectoryTitle string

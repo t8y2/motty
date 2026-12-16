@@ -242,6 +242,7 @@ type Result struct {
 	NamesOnly   bool
 	Operation   Operation
 	TransferID  uint64
+	Recursive   bool
 	Path        string
 	Entries     []Entry
 	LocalPath   string
@@ -1407,6 +1408,10 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
 	record.request.trustedModTime = time.Time{}
+	if record.request.operation == OperationDirectCopy && (record.conflict || policy != ExistingFail) {
+		worker.mu.Unlock()
+		return false
+	}
 	if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
 		// The bytes this attempt acknowledged are on the server and came from
 		// this source, so the continuation need not read them back — but only
@@ -1729,6 +1734,12 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			record.snapshot.Error = result.Err.Error()
 			record.snapshot.Retryable = true
 			record.conflict = errors.Is(result.Err, ErrDestinationExists)
+			if result.Operation == OperationDirectCopy && record.conflict {
+				// A direct copy has already run its one server-side attempt;
+				// the conflict is resolved by retrying the relayed copy that
+				// takes over, never by running the direct job again.
+				record.snapshot.Retryable = false
+			}
 			var conflict *ConflictError
 			if result.Operation == OperationUpload && errors.As(result.Err, &conflict) {
 				record.snapshot.UploadConflict = conflict.uploadDetails()
@@ -1866,7 +1877,7 @@ func (worker *Worker) execute(next request) Result {
 	result := Result{
 		ListID:     next.listID,
 		Background: next.background,
-		Operation:  next.operation, TransferID: next.id, Path: next.remote,
+		Operation:  next.operation, TransferID: next.id, Recursive: next.recursive, Path: next.remote,
 		LocalPath: next.local, Destination: next.destination, Mode: next.mode,
 		Owner: next.owner, Group: next.group,
 	}
