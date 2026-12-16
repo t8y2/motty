@@ -187,10 +187,12 @@ Changed:
     deletes it on close.
   * A file that is read-only on this computer opens read-only for
     `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
-    request that asks for no write access and no delete-on-close (upstream's
-    `FILE_OPEN` fell back for any); such a file is not deleted
-    (`STATUS_CANNOT_DELETE`), as on Windows. Drives are announced in order of
-    device ID.
+    request that asks for no write access (upstream's `FILE_OPEN` fell back
+    for any). Its read-only attribute can be set and cleared through
+    `FileBasicInformation` (the owner's write permission); it can be deleted
+    either way, as on Unix, when its directory can be written; otherwise, or
+    when it opened read-only for another reason (a read-only file system, a
+    file in use), the delete is refused when it is asked for. Drives are announced in order of device ID.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
     to exist; a missing parent directory is not created.
   * Patterns match `[` and `\` literally and understand the DOS wildcards

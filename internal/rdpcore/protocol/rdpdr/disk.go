@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -63,6 +64,9 @@ type openFile struct {
 	flag          int    // the flags f was opened with, to reopen it after a rename
 	isDir         bool
 	deleteOnClose bool
+	// rwErr is why the file opened read-only after read-write failed, nil
+	// otherwise. Motty.
+	rwErr error
 
 	// Directory enumeration state
 	dirEntries []fs.DirEntry
@@ -299,7 +303,7 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 	var f *os.File
 	var info uint8
 	var flag int
-	var err error
+	var err, rwErr error
 
 	if isDir {
 		info, err = d.createDirectory(localPath, createDisposition)
@@ -308,10 +312,18 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 			f, err = d.root.Open(localPath)
 		}
 	} else {
-		// A file that is read-only here may open read-only only for a
-		// request that will not write it or delete it. Motty.
-		mayFallBack := desiredAccess&writeAccess == 0 && !deleteOnClose
-		f, flag, info, err = d.createFile(localPath, createDisposition, mayFallBack)
+		// A file that cannot be opened read-write here (read-only, on a
+		// read-only mount, in use) opens read-only only for a request that
+		// will not write it. Motty.
+		mayFallBack := desiredAccess&writeAccess == 0
+		// A read-only file may still be deleted, as on Unix, where only its
+		// directory decides: xrdp's rm never clears the attribute first.
+		f, flag, info, err = d.createFile(localPath, createDisposition, mayFallBack, &rwErr)
+		if err == nil && deleteOnClose && !d.deletable(localPath, rwErr) {
+			f.Close()
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(rwErr), createOut[:])
+			return
+		}
 	}
 
 	if err != nil {
@@ -341,6 +353,7 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 		flag:          flag,
 		isDir:         isDir,
 		deleteOnClose: deleteOnClose,
+		rwErr:         rwErr,
 	}
 	d.mu.Unlock()
 
@@ -391,13 +404,18 @@ func (d *DiskDevice) createDirectory(path string, disposition uint32) (uint8, er
 
 // createFile handles file creation for IRP_MJ_CREATE. It returns the flags the
 // file was opened with.
-func (d *DiskDevice) createFile(path string, disposition uint32, mayFallBack bool) (*os.File, int, uint8, error) {
+//
+// rwErr, when not nil, receives why a read-only open was taken instead.
+func (d *DiskDevice) createFile(path string, disposition uint32, mayFallBack bool, rwErr *error) (*os.File, int, uint8, error) {
 	// open opens read-write, or read-only when that is refused and the
 	// request may have a read-only file.
 	open := func(flag int) (*os.File, int, error) {
 		f, err := d.root.OpenFile(path, os.O_RDWR|flag, 0)
-		if err == nil || !mayFallBack || !errors.Is(err, fs.ErrPermission) {
+		if err == nil || !mayFallBack {
 			return f, os.O_RDWR, err
+		}
+		if rwErr != nil {
+			*rwErr = err
 		}
 		f, err = d.root.OpenFile(path, os.O_RDONLY, 0)
 		return f, os.O_RDONLY, err
@@ -849,10 +867,8 @@ func (d *DiskDevice) handleSetInfo(h *Handler, req *IORequest) {
 		if len(setData) >= 1 {
 			deletePending = setData[0] != 0
 		}
-		if deletePending && !of.isDir && of.flag == os.O_RDONLY {
-			// Motty: the file opened read-only on a writable drive, so it
-			// is read-only here, and Windows does not delete such a file.
-			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusCannotDelete, empty[:])
+		if deletePending && !d.deletable(of.path, of.rwErr) {
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, osErrToNTStatus(of.rwErr), empty[:])
 			return
 		}
 		if deletePending && of.isDir {
@@ -914,11 +930,60 @@ func (d *DiskDevice) handleSetInfo(h *Handler, req *IORequest) {
 				}
 			}
 		}
+		if len(setData) >= 36 && !d.readOnly && !of.isDir {
+			// Motty: the read-only attribute is the owner's write
+			// permission, so Explorer can clear it before it deletes
+			// the file. 0 leaves the attributes as they are.
+			if attrs := binary.LittleEndian.Uint32(setData[32:36]); attrs != 0 {
+				// Like the times, an attribute that cannot be set (a
+				// file of another owner) does not fail the request.
+				if err := d.setReadOnly(of.path, attrs&FileAttrReadOnly != 0); err != nil {
+					d.log.LogAttrs(context.Background(), slog.LevelDebug, "set read-only failed",
+						slog.String("path", of.path), slog.Any("err", err))
+				}
+			}
+		}
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusSuccess, done[:])
 
 	default:
 		h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusNotSupported, empty[:])
 	}
+}
+
+// deletable reports whether the file name, which opened read-only because
+// read-write failed with rwErr, can be deleted: when it was only refused
+// permission to be written (or is a running executable), its directory
+// decides, as on Unix, so the directory must let this user remove it; a read-only file
+// system or a file in use elsewhere cannot lose it. A file that opened
+// read-write is left to the delete. Motty.
+func (d *DiskDevice) deletable(name string, rwErr error) bool {
+	if rwErr == nil {
+		return true
+	}
+	if !errors.Is(rwErr, fs.ErrPermission) && !errors.Is(rwErr, syscall.ETXTBSY) {
+		return false
+	}
+	// Only a check: the delete itself goes through the root.
+	return canUnlink(filepath.Join(d.dir, filepath.FromSlash(path.Dir(name))), filepath.Join(d.dir, filepath.FromSlash(name)))
+}
+
+// setReadOnly gives the file at path the read-only attribute, by taking away
+// its write permissions, or clears it, by giving its owner write permission.
+// Motty.
+func (d *DiskDevice) setReadOnly(path string, readOnly bool) error {
+	fi, err := d.root.Stat(path)
+	if err != nil {
+		return err
+	}
+	// The setuid, setgid and sticky bits stay.
+	mode := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	switch {
+	case readOnly && mode&0200 != 0:
+		return d.root.Chmod(path, mode&^0222)
+	case !readOnly && mode&0200 == 0:
+		return d.root.Chmod(path, mode|0200)
+	}
+	return nil
 }
 
 // rename moves an open file or directory to newPath. Motty: upstream ignored
@@ -967,8 +1032,15 @@ func (d *DiskDevice) rename(of *openFile, newPath string, replaceIfExists bool) 
 			m.path = newPath + strings.TrimPrefix(m.path, from)
 		}
 		// A handle whose file cannot be reopened keeps no file; later
-		// requests on it fail.
-		if f, err := d.root.OpenFile(m.path, m.flag, 0); err == nil {
+		// requests on it fail. One whose file was made read-only while it
+		// was open (FileBasicInformation) reopens read-only.
+		f, err := d.root.OpenFile(m.path, m.flag, 0)
+		if err != nil && m.flag != os.O_RDONLY {
+			if f, err = d.root.OpenFile(m.path, os.O_RDONLY, 0); err == nil {
+				m.flag = os.O_RDONLY
+			}
+		}
+		if err == nil {
 			m.f = f
 		}
 		m.dirEntries, m.dirStarted = nil, false
@@ -1324,6 +1396,8 @@ func osErrToNTStatus(err error) uint32 {
 		return StatusAccessDenied
 	case errors.Is(err, syscall.ENOTEMPTY):
 		return StatusDirectoryNotEmpty
+	case errors.Is(err, syscall.EROFS):
+		return StatusAccessDenied
 	case errors.Is(err, syscall.ENOSPC):
 		return StatusDiskFull
 	case strings.Contains(err.Error(), "path escapes from parent"):

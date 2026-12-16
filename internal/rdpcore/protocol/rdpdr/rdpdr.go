@@ -125,7 +125,6 @@ const (
 	StatusEndOfFile             uint32 = 0xC0000011
 	StatusUnsuccessful          uint32 = 0xC0000001
 	StatusTooManyOpenedFiles    uint32 = 0xC000011F
-	StatusCannotDelete          uint32 = 0xC0000121
 )
 
 // Create disposition values (MS-SMB2 2.2.13)
