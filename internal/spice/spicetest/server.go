@@ -70,8 +70,8 @@ const (
 
 // Config describes the server a test wants.
 type Config struct {
-	// Password, when non-empty, makes the server require a matching ticket.
-	// Empty accepts the zero ticket.
+	// Password is the expected ticket password. Even an empty password must
+	// arrive as an encrypted NUL-terminated string.
 	Password string
 	// RequireTLS makes the plaintext link reply with NEED_SECURED.
 	RequireTLS bool
@@ -481,11 +481,6 @@ func (s *Server) authenticate(conn net.Conn) error {
 		return err
 	}
 	var result [4]byte
-	if s.cfg.Password == "" {
-		binary.LittleEndian.PutUint32(result[:], linkOK)
-		_, err := conn.Write(result[:])
-		return err
-	}
 	plain, err := rsa.DecryptOAEP(sha1.New(), rand.Reader, s.key, ticket, nil)
 	if err != nil || string(plain) != s.cfg.Password+"\x00" {
 		binary.LittleEndian.PutUint32(result[:], linkPermission)

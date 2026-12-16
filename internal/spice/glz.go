@@ -123,7 +123,6 @@ func (w *glzWindow) decodeGLZPixels(typ uint32, width, height int, id uint64, in
 		}
 	}
 	ip := 0
-	op := 0
 	read := func() (byte, error) {
 		if ip >= len(in) {
 			return 0, errTruncated
@@ -132,24 +131,21 @@ func (w *glzWindow) decodeGLZPixels(typ uint32, width, height int, id uint64, in
 		ip++
 		return b, nil
 	}
-	lengthBias := uint32(0)
-	switch typ {
-	case lzImageTypeRGBA:
-		lengthBias = 2
-	case lzImageTypeRGB16:
-		lengthBias = 1
-	}
 	for pass := 0; pass < 2; pass++ {
 		alphaPass := typ == lzImageTypeRGBA && pass == 1
 		if pass == 1 && typ != lzImageTypeRGBA {
 			break
 		}
-		op = 0
-		passIP := ip
-		if pass == 1 {
-			passIP = ip
+		// RGBA starts with an ordinary RGB32 stream. Only its separate
+		// alpha stream encodes match lengths reduced by two.
+		var lengthBias uint32
+		switch {
+		case alphaPass:
+			lengthBias = 2
+		case typ == lzImageTypeRGB16:
+			lengthBias = 1
 		}
-		_ = passIP
+		op := 0
 		for op < total {
 			ctrl, err := read()
 			if err != nil {
