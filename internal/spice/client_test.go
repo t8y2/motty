@@ -40,6 +40,14 @@ func openFake(t *testing.T, cfg spicetest.Config, opts Options) (*Client, *spice
 	return client, server
 }
 
+func TestOpenEmptyTicketDoesNotPrompt(t *testing.T) {
+	openFake(t, spicetest.Config{AuthSelection: true, Cursor: true}, Options{
+		AskPassword: func() (string, error) {
+			return "", errors.New("unexpected password prompt for an empty ticket")
+		},
+	})
+}
+
 func TestOpenSASLOnlyFails(t *testing.T) {
 	server, err := spicetest.Start(spicetest.Config{SASLOnly: true})
 	if err != nil {
