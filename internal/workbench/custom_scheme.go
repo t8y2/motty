@@ -76,7 +76,7 @@ func (state *State) saveCustomScheme(s colorScheme) (string, error) {
 func (state *State) deleteCustomScheme(id string) error {
 	before := state.savedCustomSchemes()
 	selected := state.terminalSchemes
-	application := state.applicationTheme
+	application := state.applicationTheme.clone()
 	for i, s := range state.managedSchemes {
 		if s.id != id {
 			continue

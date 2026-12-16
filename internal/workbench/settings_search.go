@@ -457,6 +457,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
 	if state.appearanceMode == appearanceCustom {
 		themes := m.Themes
+		group(settingsAppearance, themes.CustomThemeSection, themes.CustomThemeSection, "")
+		rowSearch(settingsAppearance, themes.CustomMode, themes.CustomModeDescription, "custom dark light system theme mode")
+		rowSearch(settingsAppearance, themes.ThemeCode, themes.ThemeCodeDescription, "theme code template import download nord catppuccin")
 		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
 		for index := range applicationPrimaryColors {
 			row(settingsAppearance, applicationColors[index].label(themes), "")

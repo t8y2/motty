@@ -1,9 +1,10 @@
 package workbench
 
 import (
+	"maps"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"maps"
 	"motty/internal/i18n"
 )
 
@@ -32,7 +33,7 @@ const applicationPrimaryColors = 7
 
 func (state *State) resolveApplicationPalette(look appearance) *palette {
 	if state.appearanceMode == appearanceCustom {
-		return state.applicationTheme.palette()
+		return state.applicationTheme.paletteFor(look)
 	}
 	return look.palette()
 }
@@ -45,16 +46,20 @@ func applicationTextAgainst(background [3]uint8) gfx.Color {
 	return applicationRGB(black)
 }
 
-func (config applicationTheme) palette() *palette {
-	colors := maps.Clone(config.BaseColors)
+func (config applicationTheme) paletteFor(look appearance) *palette {
+	variant := config.variant(look)
+	pal := *look.palette()
+	pal.dark = config.colorAppearanceFor(look) == appearanceDark
+	if variant == nil {
+		return &pal
+	}
+	colors := maps.Clone(variant.BaseColors)
 	if colors == nil {
 		colors = make(map[string]string)
 	}
-	for key, value := range config.Colors {
+	for key, value := range variant.Colors {
 		colors[key] = value
 	}
-	pal := *config.baseAppearance().palette()
-	pal.dark = config.colorAppearance() == appearanceDark
 	apply := func(tokens []applicationColorToken) bool {
 		overridden := false
 		for _, token := range tokens {
@@ -70,8 +75,8 @@ func (config applicationTheme) palette() *palette {
 	}
 	// 修改基础界面颜色后重新派生标签/悬停色，仅手动高级设置可覆盖派生结果。
 	for _, token := range applicationColors[:applicationPrimaryColors] {
-		if _, ok := components.ParseColorHex(config.Colors[token.key], false); ok {
-			colors = config.Colors
+		if _, ok := components.ParseColorHex(variant.Colors[token.key], false); ok {
+			colors = variant.Colors
 			break
 		}
 	}

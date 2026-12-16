@@ -1,17 +1,25 @@
 package workbench
 
-// 自定义外观以当前终端配色为独立快照；已有手动覆盖项优先，不随终端后续变化。
-func (state *State) seedApplicationThemeFromTerminal() {
-	look := state.terminalSchemeAppearance()
+// 自定义外观的深/浅变体以对应终端配色为独立快照；已有手动覆盖或模板配置优先，不随终端后续变化。
+func (state *State) seedApplicationThemeVariant(look appearance) {
 	pal := *look.palette()
-	if scheme, ok := state.schemeByID(state.activeScheme()); ok {
+	if scheme, ok := state.schemeByID(state.terminalSchemes[look]); ok {
 		pal = paletteFromScheme(look.palette(), scheme)
 	}
-	theme := &state.applicationTheme
-	theme.Base = look.String()
-	theme.BaseColors = make(map[string]string, len(applicationColors))
+	variant := state.applicationTheme.ensureVariant(look)
+	variant.BaseColors = make(map[string]string, len(applicationColors))
 	for _, token := range applicationColors {
-		theme.BaseColors[token.key] = applicationColorHex(*token.color(&pal))
+		variant.BaseColors[token.key] = applicationColorHex(*token.color(&pal))
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
+}
+
+func (state *State) ensureActiveCustomVariantSeeded() {
+	if state.appearanceMode != appearanceCustom {
+		return
+	}
+	look := state.resolveCustomAppearance()
+	if !state.applicationTheme.hasVariantColors(look) {
+		state.seedApplicationThemeVariant(look)
+	}
 }

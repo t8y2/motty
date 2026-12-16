@@ -1,0 +1,922 @@
+[
+  {
+    "schemaVersion": 1,
+    "code": "linear-obsidian",
+    "name": {
+      "en": "Linear Obsidian",
+      "zh": "极曜曜黑 · Linear Obsidian"
+    },
+    "description": {
+      "en": "Linear & Raycast inspired deep obsidian chrome paired with crisp studio light.",
+      "zh": "Linear / Raycast 风格深邃曜黑界面，配套清爽 studio 浅色模式。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "popular", "minimal"],
+    "dark": {
+      "colors": {
+        "shell": "#0E0F12",
+        "workspace": "#131418",
+        "surface": "#1A1C22",
+        "text": "#ECEEF2",
+        "muted": "#8A909E",
+        "accent": "#5E6AD2",
+        "border": "#262932",
+        "hover": "#22252D",
+        "pressed": "#2A2E38",
+        "tab": "#15171C",
+        "tabHover": "#1D2028",
+        "tabActive": "#252834"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F0F1F5",
+        "workspace": "#F8F9FB",
+        "surface": "#FFFFFF",
+        "text": "#171923",
+        "muted": "#626878",
+        "accent": "#5E6AD2",
+        "border": "#E1E4EC",
+        "hover": "#EAECEF",
+        "pressed": "#DFE2EA",
+        "tab": "#E7E9F0",
+        "tabHover": "#EDF0F5",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "vercel-carbon",
+    "name": {
+      "en": "Vercel Carbon",
+      "zh": "碳素纯黑 · Vercel Carbon"
+    },
+    "description": {
+      "en": "High-contrast pure carbon black and razor-clean white with electric blue focus.",
+      "zh": "Vercel / Stripe 极客风纯黑碳素与极简纯白，搭配高对比电光蓝强调色。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "popular", "minimal"],
+    "dark": {
+      "colors": {
+        "shell": "#000000",
+        "workspace": "#0A0A0A",
+        "surface": "#141414",
+        "text": "#EDEDED",
+        "muted": "#888888",
+        "accent": "#0070F3",
+        "border": "#242424",
+        "hover": "#1C1C1C",
+        "pressed": "#262626",
+        "tab": "#0D0D0D",
+        "tabHover": "#171717",
+        "tabActive": "#222222"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F2F2F2",
+        "workspace": "#FAFAFA",
+        "surface": "#FFFFFF",
+        "text": "#111111",
+        "muted": "#666666",
+        "accent": "#0070F3",
+        "border": "#E5E5E5",
+        "hover": "#EFEFEF",
+        "pressed": "#E4E4E4",
+        "tab": "#EAEAEA",
+        "tabHover": "#F2F2F2",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "cursor-slate",
+    "name": {
+      "en": "Cursor Deep Slate",
+      "zh": "深空蓝灰 · Cursor Deep Slate"
+    },
+    "description": {
+      "en": "Cursor & Zed deep slate blue dark paired with cool daylight slate and sky accents.",
+      "zh": "Cursor / Zed / GitHub Dark 风格深空蓝灰，配套冷调浅蓝灰与晴空强调色。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "popular", "cool"],
+    "dark": {
+      "colors": {
+        "shell": "#11161F",
+        "workspace": "#151B26",
+        "surface": "#1C2433",
+        "text": "#E6EDF7",
+        "muted": "#8B9BB4",
+        "accent": "#38BDF8",
+        "border": "#273244",
+        "hover": "#232D3F",
+        "pressed": "#2C384E",
+        "tab": "#161D29",
+        "tabHover": "#1E2736",
+        "tabActive": "#263246"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#E8EEF5",
+        "workspace": "#F4F7FB",
+        "surface": "#FFFFFF",
+        "text": "#162032",
+        "muted": "#5A6B82",
+        "accent": "#0284C7",
+        "border": "#D6E0EC",
+        "hover": "#E6EEF7",
+        "pressed": "#D8E3F0",
+        "tab": "#E2EAF3",
+        "tabHover": "#ECF2F8",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "warm-espresso",
+    "name": {
+      "en": "Warm Espresso",
+      "zh": "暖炭咖啡 · Warm Espresso"
+    },
+    "description": {
+      "en": "Claude & Warp inspired warm charcoal espresso with terracotta accents and creamy light.",
+      "zh": "Claude / Warp 暖暗风，温润炭咖与陶土橙强调色，配套柔和奶白浅色模式。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "warm", "cozy"],
+    "dark": {
+      "colors": {
+        "shell": "#161412",
+        "workspace": "#1C1917",
+        "surface": "#25211E",
+        "text": "#F0EBE5",
+        "muted": "#9C9288",
+        "accent": "#D97757",
+        "border": "#332E2A",
+        "hover": "#2E2925",
+        "pressed": "#38322D",
+        "tab": "#1E1B18",
+        "tabHover": "#282420",
+        "tabActive": "#332D28"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EFEAE4",
+        "workspace": "#F8F5F0",
+        "surface": "#FFFDFB",
+        "text": "#28231E",
+        "muted": "#756C63",
+        "accent": "#C86442",
+        "border": "#E3DCD3",
+        "hover": "#ECE5DC",
+        "pressed": "#E0D7CC",
+        "tab": "#E9E2D9",
+        "tabHover": "#F1EBE3",
+        "tabActive": "#FFFDFB"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "arc-midnight",
+    "name": {
+      "en": "Arc Midnight Indigo",
+      "zh": "午夜靛紫 · Arc Midnight Indigo"
+    },
+    "description": {
+      "en": "Arc & Figma midnight indigo aurora paired with airy lavender mist daylight.",
+      "zh": "Arc / Figma 深紫极光风，深邃午夜靛紫搭配通透薰衣草雾浅色界面。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "cool", "vibrant"],
+    "dark": {
+      "colors": {
+        "shell": "#0F1020",
+        "workspace": "#14162A",
+        "surface": "#1C1F38",
+        "text": "#ECEEFF",
+        "muted": "#8F95BD",
+        "accent": "#8B7CF6",
+        "border": "#2A2F52",
+        "hover": "#242848",
+        "pressed": "#2E335A",
+        "tab": "#171930",
+        "tabHover": "#202342",
+        "tabActive": "#292E54"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#ECECFA",
+        "workspace": "#F5F5FC",
+        "surface": "#FFFFFF",
+        "text": "#1B1E3B",
+        "muted": "#61668C",
+        "accent": "#6D5CE7",
+        "border": "#DCDCF0",
+        "hover": "#E8E8F7",
+        "pressed": "#DCDCEE",
+        "tab": "#E4E4F5",
+        "tabHover": "#EEEEFA",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "forest-emerald",
+    "name": {
+      "en": "Forest Emerald",
+      "zh": "松林墨绿 · Forest Emerald"
+    },
+    "description": {
+      "en": "Supabase inspired deep emerald dark paired with fresh mint-tinted light surfaces.",
+      "zh": "Supabase / Everforest 墨绿风，沉静松林暗底配翡翠绿与清新薄荷浅色。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "nature", "eye-care"],
+    "dark": {
+      "colors": {
+        "shell": "#0C1210",
+        "workspace": "#111816",
+        "surface": "#18221F",
+        "text": "#E7F0EC",
+        "muted": "#859A92",
+        "accent": "#3ECF8E",
+        "border": "#24342F",
+        "hover": "#1F2D28",
+        "pressed": "#273933",
+        "tab": "#131C19",
+        "tabHover": "#1B2723",
+        "tabActive": "#22322D"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#E9F1ED",
+        "workspace": "#F4F9F6",
+        "surface": "#FFFFFF",
+        "text": "#13261E",
+        "muted": "#567065",
+        "accent": "#169B62",
+        "border": "#D4E4DC",
+        "hover": "#E5F0EA",
+        "pressed": "#D6E6DD",
+        "tab": "#E1ECE6",
+        "tabHover": "#ECF4F0",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "apple-paper",
+    "name": {
+      "en": "Apple Paper",
+      "zh": "果味纸白 · Apple Paper"
+    },
+    "description": {
+      "en": "macOS & Linear crisp paper light paired with balanced graphite dark.",
+      "zh": "macOS / Linear 护眼纸白浅色，配套克制均衡的石墨深色模式。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "eye-care", "minimal"],
+    "dark": {
+      "colors": {
+        "shell": "#18191D",
+        "workspace": "#1E2025",
+        "surface": "#262930",
+        "text": "#F1F3F7",
+        "muted": "#959BA8",
+        "accent": "#3B82F6",
+        "border": "#333742",
+        "hover": "#2D313A",
+        "pressed": "#373C47",
+        "tab": "#202228",
+        "tabHover": "#292C34",
+        "tabActive": "#343843"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F2F3F6",
+        "workspace": "#FAFAFB",
+        "surface": "#FFFFFF",
+        "text": "#18181B",
+        "muted": "#646974",
+        "accent": "#2563EB",
+        "border": "#E2E5EB",
+        "hover": "#ECEEF2",
+        "pressed": "#E1E4EC",
+        "tab": "#EAECEF",
+        "tabHover": "#E0E3E9",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "notion-ivory",
+    "name": {
+      "en": "Notion Warm Ivory",
+      "zh": "暖调象牙 · Notion Warm Ivory"
+    },
+    "description": {
+      "en": "Notion & Claude warm ivory paper light with a calm cocoa dark counterpart.",
+      "zh": "Notion / Claude 暖浅象牙白，护眼柔和，配套沉静可可棕深色界面。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "eye-care", "warm"],
+    "dark": {
+      "colors": {
+        "shell": "#191715",
+        "workspace": "#201D1A",
+        "surface": "#2A2622",
+        "text": "#F2EDE7",
+        "muted": "#A3998F",
+        "accent": "#D97757",
+        "border": "#3A342E",
+        "hover": "#322D28",
+        "pressed": "#3D3731",
+        "tab": "#221F1C",
+        "tabHover": "#2D2924",
+        "tabActive": "#39332D"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F3EFEA",
+        "workspace": "#FAF8F5",
+        "surface": "#FFFFFF",
+        "text": "#262320",
+        "muted": "#78716A",
+        "accent": "#C86442",
+        "border": "#E6E0D8",
+        "hover": "#EEE9E1",
+        "pressed": "#E4DDD3",
+        "tab": "#ECE7DF",
+        "tabHover": "#E4DDD4",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "frost-glacier",
+    "name": {
+      "en": "Frost Glacier",
+      "zh": "冰川雾蓝 · Frost Glacier"
+    },
+    "description": {
+      "en": "Stripe & Arc cool glacier-mist light paired with deep navy fjord dark.",
+      "zh": "Stripe / Arc 冷浅冰川雾蓝，通透利落，配套深海峡湾蓝深色界面。"
+    },
+    "author": "Motty",
+    "tags": ["modern", "eye-care", "cool"],
+    "dark": {
+      "colors": {
+        "shell": "#101726",
+        "workspace": "#151E30",
+        "surface": "#1D2840",
+        "text": "#EAF1FC",
+        "muted": "#8FA2C2",
+        "accent": "#60A5FA",
+        "border": "#2B3A59",
+        "hover": "#24324E",
+        "pressed": "#2E3F61",
+        "tab": "#172136",
+        "tabHover": "#202D47",
+        "tabActive": "#2B3B5C"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EAF0F8",
+        "workspace": "#F4F7FC",
+        "surface": "#FFFFFF",
+        "text": "#131C2E",
+        "muted": "#5C6B84",
+        "accent": "#3B5BDB",
+        "border": "#D8E2F0",
+        "hover": "#E4ECF7",
+        "pressed": "#D6E2F3",
+        "tab": "#E3EBF6",
+        "tabHover": "#D8E3F2",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "tycoon-gold",
+    "name": {
+      "en": "Tycoon Gold",
+      "zh": "尊享土豪金 · Tycoon Gold"
+    },
+    "description": {
+      "en": "Black-and-gold luxury dark paired with champagne ivory & burnished gold light.",
+      "zh": "黑金奢华尊贵抽象风，配套香槟象牙与鎏金浅色模式。"
+    },
+    "author": "Motty",
+    "tags": ["fun", "warm", "vibrant"],
+    "dark": {
+      "colors": {
+        "shell": "#161209",
+        "workspace": "#1D170B",
+        "surface": "#282010",
+        "text": "#FAF0D2",
+        "muted": "#B59B5E",
+        "accent": "#E6B84C",
+        "border": "#4A3A19",
+        "hover": "#352A14",
+        "pressed": "#453618",
+        "tab": "#211B0D",
+        "tabHover": "#2F2612",
+        "tabActive": "#3D3116"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F2E9D2",
+        "workspace": "#FBF6E9",
+        "surface": "#FFFDF7",
+        "text": "#2D230E",
+        "muted": "#7A6330",
+        "accent": "#B37F16",
+        "border": "#E3D4AE",
+        "hover": "#F3E8CC",
+        "pressed": "#E8D8B2",
+        "tab": "#ECE0C2",
+        "tabHover": "#F3E9CE",
+        "tabActive": "#FFFDF7"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "cyberpunk-2077",
+    "name": {
+      "en": "Cyberpunk Neon",
+      "zh": "赛博霓虹 · Cyberpunk Neon"
+    },
+    "description": {
+      "en": "Night City violet & neon magenta dark paired with electric pastel cyber daylight.",
+      "zh": "夜之城高能霓虹粉紫暗底，配套清爽赛博浅紫白天模式。"
+    },
+    "author": "Motty",
+    "tags": ["fun", "vibrant", "popular"],
+    "dark": {
+      "colors": {
+        "shell": "#10091C",
+        "workspace": "#160D26",
+        "surface": "#211338",
+        "text": "#F6ECFF",
+        "muted": "#A68AC8",
+        "accent": "#FF2A85",
+        "border": "#3A2161",
+        "hover": "#2C194A",
+        "pressed": "#39205E",
+        "tab": "#1A0F2E",
+        "tabHover": "#271642",
+        "tabActive": "#341D57"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EFE6FA",
+        "workspace": "#F8F3FF",
+        "surface": "#FFFFFF",
+        "text": "#261242",
+        "muted": "#6D4F94",
+        "accent": "#D91B6E",
+        "border": "#DFCFF5",
+        "hover": "#EFE4FC",
+        "pressed": "#E3D2F8",
+        "tab": "#E9DDF8",
+        "tabHover": "#F1E8FC",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "matrix-phosphor",
+    "name": {
+      "en": "Matrix Phosphor",
+      "zh": "黑客帝国 · Matrix Phosphor"
+    },
+    "description": {
+      "en": "Retro CRT phosphor green terminal glow paired with crisp sage-paper daylight.",
+      "zh": "CRT 荧光绿极客抽象风，配套高可读青绿纸白浅色界面。"
+    },
+    "author": "Motty",
+    "tags": ["fun", "retro", "nature"],
+    "dark": {
+      "colors": {
+        "shell": "#050A06",
+        "workspace": "#08110A",
+        "surface": "#0E1D11",
+        "text": "#7CFFA0",
+        "muted": "#3E8F55",
+        "accent": "#00E676",
+        "border": "#1B3D23",
+        "hover": "#142A19",
+        "pressed": "#1B3822",
+        "tab": "#0B160D",
+        "tabHover": "#122416",
+        "tabActive": "#19321E"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#E4F2E7",
+        "workspace": "#F1FAF3",
+        "surface": "#FFFFFF",
+        "text": "#0C3318",
+        "muted": "#3D6E4C",
+        "accent": "#0A9948",
+        "border": "#CBE4D1",
+        "hover": "#E2F2E6",
+        "pressed": "#D1E9D7",
+        "tab": "#DCEEE0",
+        "tabHover": "#E8F5EB",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "nord",
+    "name": {
+      "en": "Nord",
+      "zh": "北欧极光 · Nord"
+    },
+    "description": {
+      "en": "Arctic blue-gray surfaces paired with crisp frost accents.",
+      "zh": "冷静克制的极光蓝灰界面，搭配清透冰霜强调色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "cool", "popular"],
+    "dark": {
+      "colors": {
+        "shell": "#242933",
+        "workspace": "#2E3440",
+        "surface": "#3B4252",
+        "text": "#ECEFF4",
+        "muted": "#A5B1C2",
+        "accent": "#88C0D0",
+        "border": "#434C5E",
+        "hover": "#434C5E",
+        "pressed": "#4C566A",
+        "tab": "#2E3440",
+        "tabHover": "#3B4252",
+        "tabActive": "#434C5E"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#E5E9F0",
+        "workspace": "#ECEFF4",
+        "surface": "#F8FAFC",
+        "text": "#2E3440",
+        "muted": "#5E6B80",
+        "accent": "#5E81AC",
+        "border": "#D8DEE9",
+        "hover": "#E2E7F0",
+        "pressed": "#D2DAE6",
+        "tab": "#DCE2EC",
+        "tabHover": "#E5E9F0",
+        "tabActive": "#F8FAFC"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "catppuccin",
+    "name": {
+      "en": "Catppuccin",
+      "zh": "猫布奇诺 · Catppuccin"
+    },
+    "description": {
+      "en": "Soothing Mocha dark and creamy Latte light with soft lavender accents.",
+      "zh": "柔和的 Mocha 深色与温润 Latte 浅色，配以薰衣草紫强调色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "pastel", "popular"],
+    "dark": {
+      "colors": {
+        "shell": "#181825",
+        "workspace": "#1E1E2E",
+        "surface": "#313244",
+        "text": "#CDD6F4",
+        "muted": "#A6ADC8",
+        "accent": "#B4BEFE",
+        "border": "#45475A",
+        "hover": "#3B3D52",
+        "pressed": "#45475A",
+        "tab": "#232334",
+        "tabHover": "#313244",
+        "tabActive": "#45475A"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#E6E9EF",
+        "workspace": "#EFF1F5",
+        "surface": "#FAFBFD",
+        "text": "#4C4F69",
+        "muted": "#6C6F85",
+        "accent": "#7287FD",
+        "border": "#CCD0DA",
+        "hover": "#DCE0E8",
+        "pressed": "#CCD0DA",
+        "tab": "#DCE0E8",
+        "tabHover": "#E6E9EF",
+        "tabActive": "#FAFBFD"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "tokyo-night",
+    "name": {
+      "en": "Tokyo Night",
+      "zh": "东京夜色 · Tokyo Night"
+    },
+    "description": {
+      "en": "Deep neon-indigo night chrome paired with clean Tokyo Day daylight.",
+      "zh": "深邃靛蓝夜幕搭配清爽通透的 Tokyo Day 浅色界面。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "cool", "popular"],
+    "dark": {
+      "colors": {
+        "shell": "#16161E",
+        "workspace": "#1A1B26",
+        "surface": "#24283B",
+        "text": "#C0CAF5",
+        "muted": "#8B95C9",
+        "accent": "#7AA2F7",
+        "border": "#333952",
+        "hover": "#2F3549",
+        "pressed": "#3B4261",
+        "tab": "#1F2335",
+        "tabHover": "#292E42",
+        "tabActive": "#3B4261"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#D5D6DB",
+        "workspace": "#E1E2E7",
+        "surface": "#F2F3F7",
+        "text": "#343B58",
+        "muted": "#5E6585",
+        "accent": "#2E7DE9",
+        "border": "#C4C6D0",
+        "hover": "#D8DAE3",
+        "pressed": "#C8CBD6",
+        "tab": "#CCCDD6",
+        "tabHover": "#D8DAE3",
+        "tabActive": "#F2F3F7"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "rose-pine",
+    "name": {
+      "en": "Rosé Pine",
+      "zh": "玫瑰松 · Rosé Pine"
+    },
+    "description": {
+      "en": "Muted plum twilight and warm Dawn parchment with dusty rose highlights.",
+      "zh": "低饱和暮紫与温润 Dawn 纸白，点缀柔和玫瑰粉强调色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "warm", "cozy"],
+    "dark": {
+      "colors": {
+        "shell": "#191724",
+        "workspace": "#1F1D2E",
+        "surface": "#26233A",
+        "text": "#E0DEF4",
+        "muted": "#908CAA",
+        "accent": "#EBBCBA",
+        "border": "#403D52",
+        "hover": "#312E48",
+        "pressed": "#403D52",
+        "tab": "#232034",
+        "tabHover": "#2E2B44",
+        "tabActive": "#403D52"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#F2E9E1",
+        "workspace": "#FAF4ED",
+        "surface": "#FFFDF9",
+        "text": "#575279",
+        "muted": "#797593",
+        "accent": "#B4637A",
+        "border": "#DFDAD9",
+        "hover": "#F4EDE8",
+        "pressed": "#E8DFD7",
+        "tab": "#EBE2DA",
+        "tabHover": "#F4EDE8",
+        "tabActive": "#FFFDF9"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "gruvbox",
+    "name": {
+      "en": "Gruvbox",
+      "zh": "复古暖棕 · Gruvbox"
+    },
+    "description": {
+      "en": "Retro warm charcoal and parchment neutrals with amber gold accents.",
+      "zh": "经典复古暖炭黑与羊皮纸浅底，搭配琥珀金强调色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "warm", "retro"],
+    "dark": {
+      "colors": {
+        "shell": "#1D2021",
+        "workspace": "#282828",
+        "surface": "#32302F",
+        "text": "#EBDBB2",
+        "muted": "#BDAE93",
+        "accent": "#FABD2F",
+        "border": "#504945",
+        "hover": "#3C3836",
+        "pressed": "#504945",
+        "tab": "#282828",
+        "tabHover": "#3C3836",
+        "tabActive": "#504945"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EBDBB2",
+        "workspace": "#FBF1C7",
+        "surface": "#FFF9E2",
+        "text": "#3C3836",
+        "muted": "#665C54",
+        "accent": "#B57614",
+        "border": "#D5C4A1",
+        "hover": "#F2E5BC",
+        "pressed": "#E0CFA9",
+        "tab": "#E4D3AA",
+        "tabHover": "#F2E5BC",
+        "tabActive": "#FFF9E2"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "solarized",
+    "name": {
+      "en": "Solarized",
+      "zh": "经典护眼 · Solarized"
+    },
+    "description": {
+      "en": "Precision low-glare teal dark and warm sand light for long sessions.",
+      "zh": "专为长时间工作调校的低眩光深青与暖沙浅色配色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "retro", "eye-care"],
+    "dark": {
+      "colors": {
+        "shell": "#00212B",
+        "workspace": "#002B36",
+        "surface": "#073642",
+        "text": "#EEE8D5",
+        "muted": "#93A1A1",
+        "accent": "#2AA198",
+        "border": "#1B4B57",
+        "hover": "#0F4350",
+        "pressed": "#1B5361",
+        "tab": "#05303B",
+        "tabHover": "#0E414E",
+        "tabActive": "#1B5361"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EEE8D5",
+        "workspace": "#FDF6E3",
+        "surface": "#FFFCF2",
+        "text": "#073642",
+        "muted": "#586E75",
+        "accent": "#268BD2",
+        "border": "#DDD6C1",
+        "hover": "#F3ECD8",
+        "pressed": "#E6DEC8",
+        "tab": "#E5DEC9",
+        "tabHover": "#F1EAD6",
+        "tabActive": "#FFFCF2"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "everforest",
+    "name": {
+      "en": "Everforest",
+      "zh": "森系柔绿 · Everforest"
+    },
+    "description": {
+      "en": "Comfortable forest slate and warm cream surfaces with sage green accents.",
+      "zh": "柔和舒适的森林灰绿与暖米浅底，配以鼠尾草绿点缀。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "nature", "eye-care"],
+    "dark": {
+      "colors": {
+        "shell": "#232A2E",
+        "workspace": "#2D353B",
+        "surface": "#343F44",
+        "text": "#D3C6AA",
+        "muted": "#9DA9A0",
+        "accent": "#A7C080",
+        "border": "#475258",
+        "hover": "#3D484D",
+        "pressed": "#4B565C",
+        "tab": "#2B3339",
+        "tabHover": "#384349",
+        "tabActive": "#475258"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EFEBD4",
+        "workspace": "#FDF6E3",
+        "surface": "#FFFDF4",
+        "text": "#465158",
+        "muted": "#6E7B7F",
+        "accent": "#5A8F3D",
+        "border": "#DDD8BE",
+        "hover": "#F3EED9",
+        "pressed": "#E6E0C7",
+        "tab": "#E6E1C8",
+        "tabHover": "#F2EDD8",
+        "tabActive": "#FFFDF4"
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "code": "one",
+    "name": {
+      "en": "One",
+      "zh": "经典极简 · One"
+    },
+    "description": {
+      "en": "Balanced Atom One Dark and One Light neutrals with crisp sky blue focus.",
+      "zh": "经典均衡的 Atom One 深浅中性灰，搭配利落天蓝强调色。"
+    },
+    "author": "Motty",
+    "tags": ["classic", "minimal", "cool"],
+    "dark": {
+      "colors": {
+        "shell": "#21252B",
+        "workspace": "#282C34",
+        "surface": "#2F343F",
+        "text": "#DCE2EC",
+        "muted": "#9AA3B2",
+        "accent": "#61AFEF",
+        "border": "#3E4451",
+        "hover": "#353B47",
+        "pressed": "#424957",
+        "tab": "#252931",
+        "tabHover": "#313640",
+        "tabActive": "#3E4451"
+      }
+    },
+    "light": {
+      "colors": {
+        "shell": "#EAEAEC",
+        "workspace": "#FAFAFA",
+        "surface": "#FFFFFF",
+        "text": "#383A42",
+        "muted": "#696C77",
+        "accent": "#4078F2",
+        "border": "#D8D8DC",
+        "hover": "#EFEFF1",
+        "pressed": "#E2E2E6",
+        "tab": "#E2E2E6",
+        "tabHover": "#EFEFF1",
+        "tabActive": "#FFFFFF"
+      }
+    }
+  }
+]
