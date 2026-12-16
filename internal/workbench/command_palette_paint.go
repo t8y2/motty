@@ -93,6 +93,10 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 		title, placeholder, empty = m.LabelNewTab, m.NewTabPickerPlaceholder, m.NewTabPickerEmpty
 		if state.commandPalette.workspaces {
 			placeholder, empty = m.NewTabWorkspacePlaceholder, m.WorkspaceLibraryEmpty
+		} else if strings.ContainsAny(strings.TrimSpace(state.commandPalette.rawQuery), ".:@") {
+			if _, err := parseConnection(strings.TrimSpace(state.commandPalette.rawQuery)); err != nil {
+				empty = m.ActionFeedback.InvalidConnection
+			}
 		}
 	case state.commandPalette.snippets:
 		title, placeholder, empty = m.Tools.SnippetsTitle, m.Tools.SnippetPickerPlaceholder, m.Tools.SnippetPickerEmpty
@@ -310,13 +314,20 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	if entry.hostHint != "" && !state.hostPrivacy.enabled && !state.hostSort.enabled {
 		hint = entry.hostHint
 	}
-	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
+	accessibleName := entry.label
+	if entry.accessibleName != "" {
+		accessibleName = entry.accessibleName
+	}
+	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
 			if entry.checked {
 				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
+		}
+		if entry.quickConnect != nil {
+			ui.Icon(lucideIcons[iconArrowRight]).Size(14, 14).Color(color).Shrink(0)
 		}
 		if entry.hostGroup != "" && palette.query != "" {
 			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
