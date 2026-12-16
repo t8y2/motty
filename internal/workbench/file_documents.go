@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/document"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
@@ -38,10 +39,12 @@ type fileWindowManager struct {
 	tabStrip tabStrip
 	tabs     fileWindowTabUI
 	// page is the window's page, made on the first paint.
-	page       *ui.Page // UI thread only
-	closingAll bool     // UI thread only
-	closeQueue []string // UI thread only
-	closeDone  func()   // UI thread only
+	page          *ui.Page // UI thread only
+	closingAll    bool     // UI thread only
+	closeQueue    []string // UI thread only
+	closeDone     func()   // UI thread only
+	chipDrag      detachedChipDrag
+	pendingOrigin *gfx.Point
 }
 type fileDocumentEvent struct {
 	document                     *fileDocument
@@ -134,7 +137,7 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
-	if state.options.OpenContentWindow == nil {
+	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
 	}
 	var session *Session
@@ -306,7 +309,9 @@ func (state *State) pumpFileWindows() {
 		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
 		d.setText(event.decoded, event.err)
 		if !d.inMainTab && !m.hasTab(d) {
-			if err := m.present(d); err != nil {
+			if !state.moduleDefaultDetached(moduleDocuments) && !state.terminalOnly {
+				state.openDocumentInMainTab(d)
+			} else if err := m.present(d); err != nil {
 				state.fileOpenNotice(d.origin, state.messages.FileWindow.CannotOpen, err.Error(), components.ToastError)
 				m.forgetDocument(d)
 				continue
@@ -810,7 +815,7 @@ func (d *fileDocument) openComparisonWindow() error {
 func (d *fileDocument) comparisonConfig() app.Config {
 	base := app.Config{
 		Title: fmt.Sprintf(d.owner.messages.FileWindow.CompareWindowTitle, d.name),
-		Icon:  AppIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
+		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
 		Paint: d.paintComparison, TextInput: d.comparisonTextInput, OnPointer: d.comparisonPointer,
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
@@ -1207,7 +1212,7 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // Paint stays the document's, which paints the editor and its overlays after
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
-	base := app.Config{Title: d.name + " — " + d.source, Icon: AppIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
+	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
 	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config

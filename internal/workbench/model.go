@@ -139,6 +139,16 @@ type Host struct {
 	// that one connection and is cleared when it is used; it has no saved
 	// field, so it never reaches the state file.
 	linkPassword string
+	// quickConnect marks a temporary host made from a typed target. It is never
+	// saved with the host catalog; saving its password also remembers the
+	// account under the address and protocol.
+	quickConnect bool
+	// linkOrigin marks the link open that gave this host its one-time password.
+	// Copies made for a split keep it, another link open gets its own, and
+	// zero is an ordinary host. Transports are shared only within one origin,
+	// so a link neither borrows another connection nor lends its own after
+	// linkPassword is cleared. Runtime-only, never saved.
+	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string
@@ -359,12 +369,13 @@ type Session struct {
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
 	// block is rebuilt only when one of its inputs changes.
-	tabDetail        string
-	tabDetailAddress string
-	tabDetailTags    string
-	tabDetailNotes   string
-	tabDetailLabel   string
-	tabDetailValid   bool
+	tabDetail         string
+	tabDetailAddress  string
+	tabDetailProtocol string
+	tabDetailTags     string
+	tabDetailNotes    string
+	tabDetailLabel    string
+	tabDetailValid    bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string
@@ -624,6 +635,7 @@ type Session struct {
 
 	established        bool
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration

@@ -893,6 +893,22 @@ func (t *terminal) say(style, line string) {
 	t.write([]byte(style + line + sgrReset + "\r\n"))
 }
 
+// endSummaryTimeLayout is the wall-clock format in front of the summary line
+// that ends a session or connection.
+const endSummaryTimeLayout = "15:04:05"
+
+// sayEndSummary writes the single summary line of a terminal notice with the
+// time the attempt ended in front. The moment is recorded once, so the shell
+// and connection endings that race for this line show the same time.
+func (state *State) sayEndSummary(session *Session, style, line string) {
+	t := session.term
+	if t == nil {
+		return
+	}
+	stamp := state.markEnded(session).Local().Format(endSummaryTimeLayout)
+	t.say(style, "["+stamp+"] "+line)
+}
+
 // clearScreen empties the terminal: the scrollback and every row above the line
 // the cursor is on, which becomes the first row. The selection goes with the
 // rows it pointed at, and an open find rescans the rows that are left. For
@@ -2102,7 +2118,7 @@ func (state *State) shellEnded(session *Session) {
 		if shellExit > 0 {
 			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
-		t.say(sgrMuted, line)
+		state.sayEndSummary(session, sgrMuted, line)
 		t.say(sgrMuted, state.endedHint(session))
 	}
 	session.tone = toneBusy
@@ -3223,6 +3239,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalSidebarSettings {
 		return state.sidebarSettingsScroll(event)
 	}
+	if state.modal == modalModuleWindows {
+		return state.moduleWindowsDialogScroll(event)
+	}
 	if state.modal == modalSFTPColumns {
 		return state.sftpColumnSettingsScroll(event)
 	}
@@ -3337,7 +3356,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// A wheel over a control of the files panel belongs to the panel's list. The
 	// panel is part of the workbench page now, so the event already has window
 	// coordinates and the control's own identity.
-	if state.contextPanelOwns(event.Target) {
+	if !state.sidePanelDetached(sidePanelFiles) && state.contextPanelOwns(event.Target) {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && state.activeSection == sectionTerminal && state.modal == modalNone {
 			return state.scrollSFTP(session.files, event)
 		}
@@ -3347,15 +3366,23 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// apart by where the pointer is. That is a window position: once a pane
 	// shifts the event into its own coordinates, it would also match the part
 	// of the terminal that lies as far from the pane's edge as the panel is wide.
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
-		state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
-		return state.scrollSFTP(session.files, event)
+	if !state.sidePanelDetached(sidePanelFiles) {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
+			state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
+			return state.scrollSFTP(session.files, event)
+		}
 	}
 	// The session manager's tree takes its own scrollable wheels through the
 	// page; any wheel left over inside the panel (its header, search/filter
 	// bars, an unfilled list, a list at its end, or a modifier+wheel) stays in
 	// the panel instead of leaking to the desktop or terminal behind/beside it.
 	if state.hostsPanelVisible() && pointInRect(event.X, event.Y, state.hostsPanel.bounds) {
+		return gfx.EventResult{Handled: true}
+	}
+	// The notes panel's tree and preview take their wheels through the page;
+	// any wheel left over inside the panel stays there instead of leaking to
+	// the desktop or terminal beside it.
+	if state.noteSidebarVisible() && pointInRect(event.X, event.Y, state.noteSidebarState().bounds) {
 		return gfx.EventResult{Handled: true}
 	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {

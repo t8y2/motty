@@ -55,6 +55,7 @@ const (
 	iconLock
 	iconRefresh
 	iconArrowUp
+	iconArrowRight
 	iconFolderOpen
 	iconActivity
 	// iconGauge is the resource monitor's own glyph: the speedometer that says
@@ -81,6 +82,7 @@ const (
 	iconAlert
 	iconCircleCheck
 	iconRadio
+	iconRadioOff
 	iconKeyboard
 	iconStar
 	iconStarSolid
@@ -232,6 +234,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.toolbarDock.bottomViewports = [2]gfx.Rect{}
 	state.toolbarDock.sideViewports = [4]gfx.Rect{}
 	state.contextRect = gfx.Rect{}
+	state.monitorRect = gfx.Rect{}
 	state.hostsBounds, state.chrome.hostList = gfx.Rect{}, gfx.Rect{}
 	state.verticalTabs.bounds, state.verticalTabs.slot = gfx.Rect{}, ui.Box{}
 	// slotRect is not cleared: it is the navigation rail's list rectangle from
@@ -255,8 +258,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 			state.tabInline = tabInline{}
 		}
 	}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	if state.noteSidebarFocusBack && state.activeSection == sectionTerminal {
 		state.noteSidebarFocusBack = false
 		canvas.RequestFocus(state.activeTerminalFocusHit())
@@ -705,8 +710,10 @@ func (state *State) windowPage() *ui.Page {
 // example when a virtualized List measures off-screen rows at new heights).
 func (state *State) retryWindowPage() {
 	state.chrome.workspaceSlot, state.chrome.lockup = ui.Box{}, ui.Box{}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	state.beginMenus()
 }
 
@@ -1086,6 +1093,7 @@ func (state *State) declareShell() {
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
 	state.declarePanelDockDragOverlay()
+	state.declareForeignModuleDragOverlay()
 	state.declareTransferProgressCards()
 }
 
@@ -1506,21 +1514,31 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 // spell out what the host list deliberately masks. A local shell has no remote
 // connection to name, so it contributes nothing here.
 func (state *State) tabHoverDetail(session *Session) string {
-	address, tags, notes := "", "", ""
+	address, protocol, tags, notes := "", "", "", ""
 	if !state.hostPrivacy.enabled && session.HostID != localHostID {
+		// The protocol leads the connection the way the hosts panel's detail
+		// line spells it, so the tab and the host list read the same.
+		protocol = state.hostProtocolTagLabel(session.host)
 		address = session.Address
 		tags = strings.TrimSpace(session.host.Tags)
 		notes = session.host.notesTip
 	}
 	label := state.messages.FieldTags
-	if session.tabDetailValid && session.tabDetailAddress == address &&
+	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
 		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
 		return session.tabDetail
 	}
-	session.tabDetailAddress, session.tabDetailTags = address, tags
-	session.tabDetailNotes, session.tabDetailLabel = notes, label
+	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
+	session.tabDetailTags, session.tabDetailNotes = tags, notes
+	session.tabDetailLabel = label
 	session.tabDetailValid = true
 	var builder strings.Builder
+	if protocol != "" {
+		builder.WriteString(protocol)
+		if address != "" {
+			builder.WriteByte(' ')
+		}
+	}
 	if address != "" {
 		builder.WriteString(address)
 	}
@@ -1674,25 +1692,47 @@ func (state *State) pinnedSFTPBadgeWidth(canvas *gfx.Canvas, count int) float32 
 	return max(badge+10, 18)
 }
 
+const pinnedSFTPCloseSize = float32(18)
+
+// pinnedSFTPBadgeWidth returns the width of the count badge, or of the close
+// button that takes its place on hover. The slot is reserved in the tab width
+// either way so hovering never shifts the tab bar.
+func (state *State) pinnedSFTPSlotWidth(canvas *gfx.Canvas, count int) float32 {
+	if count > 0 {
+		return max(state.pinnedSFTPBadgeWidth(canvas, count), pinnedSFTPCloseSize)
+	}
+	return pinnedSFTPCloseSize
+}
+
 func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
 	m := state.messages.SFTPWindow
 	const padX = float32(10)
 	width := padX*2 + 14 + 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
-	if count > 0 {
-		width += 6 + state.pinnedSFTPBadgeWidth(canvas, count)
+	width += 6 + state.pinnedSFTPSlotWidth(canvas, count)
+	if state.sftpWorkspaceDetached() {
+		width += 6 + 11
 	}
 	return width
 }
 
+// pinnedSFTPCloseHint is the close button's tooltip and accessible name.
+func (state *State) pinnedSFTPCloseHint(count int) string {
+	if count > 0 {
+		return state.messages.SFTPWindow.CloseAllAction
+	}
+	return state.messages.SFTPWindow.CloseTabAction
+}
+
 // declarePinnedSFTPTab declares the Chrome-style SFTP workspace tab next to the
-// Hosts button in both horizontal and vertical tab orientations. When default
-// visibility is off and sub-tabs are open, hovering replaces the count badge
-// with a close-all icon button. In horizontal tab mode a vertical divider
-// separates it from connection tabs.
+// Hosts button in both horizontal and vertical tab orientations. Hovering it
+// replaces the count badge with a close button; closing it closes all sub-tabs
+// after confirmation and hides the tab for this window. In horizontal tab mode
+// a vertical divider separates it from connection tabs.
 func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	pal, m := state.pal, state.messages.SFTPWindow
 	showDivider := state.tabOrientation != tabsVertical
 	count := state.pinnedSFTPCount()
+	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
 	width := state.pinnedSFTPWidth(ui.Canvas(), count)
 	if probe {
 		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
@@ -1701,9 +1741,17 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		}
 		return
 	}
-	active := state.activeSection == sectionSFTP
+	detached := state.sftpWorkspaceDetached()
+	active := state.activeSection == sectionSFTP && !detached
 	hovered := ui.Canvas().Hovered() == hitPinnedSFTP || ui.Canvas().Hovered() == hitPinnedSFTPClose
 	showClose := state.pinnedSFTPClosable() && hovered
+	closeHint := state.pinnedSFTPCloseHint(count)
+
+	if event, ok := ui.Canvas().PointerOn(hitPinnedSFTP); ok &&
+		event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
+		!state.terminalOnly && state.options.OpenContentWindow != nil {
+		state.pinnedSFTPMenu = pinnedSFTPMenu{open: true, at: gfx.Point{X: event.X, Y: event.Y}}
+	}
 
 	if active {
 		topInset := max((windowBarHeight-barTabHeight)/2, 4)
@@ -1714,9 +1762,10 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 				HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: true, Hint: m.Title}).Children(func() {
 				ui.Spacer()
 				if showClose {
-					closeW := state.pinnedSFTPBadgeWidth(ui.Canvas(), count)
-					bar.pinnedSFTPClose = ui.Slot().Size(closeW, 18).Shrink(0).
-						HitWith(hitPinnedSFTPClose, m.CloseAllAction, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: m.CloseAllAction})
+					bar.pinnedSFTPClose = ui.Slot().Size(slotW, 18).Shrink(0).
+						HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint})
+				} else {
+					ui.Slot().Size(slotW, 18).Shrink(0)
 				}
 			})
 		})
@@ -1730,24 +1779,26 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
 			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
-			if count > 0 {
-				if showClose {
-					closeW := state.pinnedSFTPBadgeWidth(ui.Canvas(), count)
-					var closeFill gfx.Color
-					closeColor := pal.muted
-					if ui.Canvas().Hovered() == hitPinnedSFTPClose {
-						closeFill = pal.line
-						closeColor = pal.text
-					}
-					ui.Row().Size(closeW, 18).Shrink(0).Center().Radius(radius.item).Background(closeFill).
-						HitWith(hitPinnedSFTPClose, m.CloseAllAction, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: m.CloseAllAction}).Children(func() {
-						ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(closeColor)
-					})
-				} else {
-					ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
-						ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
-					})
+			if showClose {
+				var closeFill gfx.Color
+				closeColor := fg
+				if ui.Canvas().Hovered() == hitPinnedSFTPClose {
+					closeFill = pal.line
+					closeColor = pal.text
 				}
+				ui.Row().Size(slotW, 18).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+					HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint}).Children(func() {
+					ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(closeColor)
+				})
+			} else if count > 0 {
+				ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
+					ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
+				})
+			} else {
+				ui.Slot().Size(slotW, 18).Shrink(0)
+			}
+			if detached {
+				ui.Icon(icons.ExternalLink).Size(11, 11).Color(pal.accent).Shrink(0)
 			}
 		})
 	}
@@ -1868,6 +1919,20 @@ func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
 				Color:  pal.muted,
 			})
 		}
+	} else if closeBox := state.chrome.bar.pinnedSFTPClose; closeBox.Valid() {
+		closeRect := snapRect(closeBox.Rect())
+		closeFg := pal.muted
+		if canvas.Hovered() == hitPinnedSFTPClose {
+			canvas.Rounded(closeRect, radius.item, pal.tabCloseHot)
+			closeFg = pal.text
+		}
+		const closeIconSide = float32(12)
+		canvas.DrawIcon(lucideIcons[iconClose], gfx.Rect{
+			X:      closeRect.X + (closeRect.Width-closeIconSide)/2,
+			Y:      closeRect.Y + (closeRect.Height-closeIconSide)/2,
+			Width:  closeIconSide,
+			Height: closeIconSide,
+		}, closeFg)
 	}
 }
 
@@ -3637,6 +3702,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPanelsTopLeft:   icons.PanelsTopLeft,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
+	iconArrowRight:      icons.ArrowRight,
 	iconFolderOpen:      icons.FolderOpen,
 	iconFolderSolid:     icons.FolderSolid,
 	iconFolderSolidOpen: icons.FolderSolidOpen,
@@ -3669,6 +3735,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconAlert:               icons.CircleAlert,
 	iconCircleCheck:         icons.CircleCheck,
 	iconRadio:               icons.RadioTower,
+	iconRadioOff:            icons.RadioTowerOff,
 	iconKeyboard:            icons.Keyboard,
 	iconStar:                icons.Star,
 	iconStarSolid:           icons.StarSolid,
@@ -3874,6 +3941,12 @@ func (state *State) declareDialogs() {
 	case modalSudoSFTP:
 		state.declareSudoSFTPDialog()
 	case modalForm:
+		// A form opened from the container or process details stands over them:
+		// the tools below stay on show so the form is read against the thing it
+		// changes, rather than against the bare workbench.
+		if state.remote.containerDetails.open || state.remote.processDetails.open {
+			state.declareRemoteToolsOverDialog()
+		}
 		state.declareFormDialog()
 	case modalFontPicker:
 		state.declareFontPicker()
@@ -3893,6 +3966,8 @@ func (state *State) declareDialogs() {
 		state.declareSFTPColumnSettings()
 	case modalSidebarSettings:
 		state.declareSidebarSettings()
+	case modalModuleWindows:
+		state.declareModuleWindowsDialog()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:
@@ -4051,6 +4126,7 @@ func (state *State) declareHostFormBody(title string) {
 	// value at the end of the declaration; the form paints the protocol and the
 	// algorithm mode they were laid out for.
 	form.layoutProtocol = editor.protocol
+	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
 	form.loginPromptLayout = editor.loginPromptShown()
@@ -4931,7 +5007,7 @@ func (state *State) declarePasswordCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, func(id gfx.ID) {
+		rows.declare(state.after, menu, func(id gfx.ID) {
 			state.clickPassword(id)
 		})
 	})

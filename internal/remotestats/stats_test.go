@@ -2,6 +2,7 @@ package remotestats
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -335,9 +336,11 @@ func TestLinuxProbeThatIgnoresTermIsKilled(t *testing.T) {
 		"proc/meminfo": "MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
 		"proc/uptime":  "100 0\n",
 		"proc/net/dev": "",
+		// The probe ignores TERM and keeps running, so timeout has to wait out
+		// its kill grace and then KILL it before the sample can finish.
 		"nvidia-smi": `#!/bin/sh
 trap '' TERM
-kill -STOP $$
+while :; do sleep 0.1; done
 `,
 		"rocm-smi": "#!/bin/sh\nexit 1\n",
 	} {
@@ -367,11 +370,15 @@ kill -STOP $$
 	// The fake GPU tools shadow any installed ones; the system PATH is kept
 	// so the real timeout and text tools run.
 	process.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The monitor reads the command's stdout; the shell's own job message
+	// ("Killed") goes to stderr and is not part of the protocol.
+	var stdout, stderr bytes.Buffer
+	process.Stdout, process.Stderr = &stdout, &stderr
 	started := time.Now()
-	output, err := process.CombinedOutput()
-	if err != nil {
-		t.Fatalf("sampler exited with %v: %s", err, output)
+	if err := process.Run(); err != nil {
+		t.Fatalf("sampler exited with %v: %s", err, stderr.String())
 	}
+	output := stdout.Bytes()
 	if elapsed := time.Since(started); elapsed < 3*time.Second {
 		t.Fatalf("sampler returned after %v without waiting out the probe and kill grace", elapsed)
 	}

@@ -101,6 +101,26 @@ var referencePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]{0,255}$
 
 // Resources lists every object of the kind.
 func Resources(ctx context.Context, runner Runner, kind Kind) ([]Resource, error) {
+	list, attempt, err := listResources(ctx, runner, kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind == Images {
+		markImagesInUse(ctx, runner, list, attempt.pad > 0)
+	}
+	if kind == Volumes {
+		addVolumeUsers(ctx, runner, list)
+	}
+	if kind == Networks {
+		addNetworkSubnets(ctx, runner, list)
+	}
+	return list, nil
+}
+
+// listResources runs the listing command of the kind and parses it, reading
+// nothing else. The networks tab takes the same listing and reads the one
+// inspect that follows for both the subnets and the containers on each network.
+func listResources(ctx context.Context, runner Runner, kind Kind) ([]Resource, listingAttempt, error) {
 	var output []byte
 	var err error
 	var attempt listingAttempt
@@ -119,29 +139,20 @@ func Resources(ctx context.Context, runner Runner, kind Kind) ([]Resource, error
 	if err != nil {
 		text := strings.TrimSpace(string(output))
 		if missingContainerCLI(output) {
-			return nil, ErrNoContainerRuntime
+			return nil, attempt, ErrNoContainerRuntime
 		}
 		if text == "" {
-			return nil, err
+			return nil, attempt, err
 		}
 		line, _, _ := strings.Cut(text, "\n")
-		return nil, &Failure{Message: line, Err: err}
+		return nil, attempt, &Failure{Message: line, Err: err}
 	}
 	output = appendEmptyCells(output, attempt.pad)
 	list, err := ParseResources(kind, output, attempt.fields)
 	if err != nil {
-		return nil, err
+		return nil, attempt, err
 	}
-	if kind == Images {
-		markImagesInUse(ctx, runner, list, attempt.pad > 0)
-	}
-	if kind == Volumes {
-		addVolumeUsers(ctx, runner, list)
-	}
-	if kind == Networks {
-		addNetworkSubnets(ctx, runner, list)
-	}
-	return list, nil
+	return list, attempt, nil
 }
 
 // markImagesInUse sets InUse on each image. When the listing already carries
@@ -358,12 +369,14 @@ const networkShortIDLength = 12
 
 // networkInspectReport is the part of an inspected network this package reads.
 // Docker reports the subnets under IPAM.Config, Podman under Subnets, and JSON
-// matches field names without case, so one report reads both engines.
+// matches field names without case, so one report reads both engines. The
+// containers on the network come from the same document.
 type networkInspectReport struct {
-	ID      string          `json:"id"`
-	Name    string          `json:"name"`
-	IPAM    networkIPAM     `json:"ipam"`
-	Subnets []networkSubnet `json:"subnets"`
+	ID         string                     `json:"id"`
+	Name       string                     `json:"name"`
+	IPAM       networkIPAM                `json:"ipam"`
+	Subnets    []networkSubnet            `json:"subnets"`
+	Containers map[string]networkEndpoint `json:"containers"`
 }
 
 type networkIPAM struct {
@@ -396,18 +409,36 @@ func (report networkInspectReport) subnetText() string {
 // that fails or answers in a shape this package does not know leaves the cells
 // empty instead of failing the tab; rows keep their keys either way.
 func addNetworkSubnets(ctx context.Context, runner Runner, list []Resource) {
+	fillNetworkSubnets(list, inspectNetworks(ctx, runner, networkIDs(list)))
+}
+
+// networkIDs is what the inspect addresses: the keys the listing printed.
+func networkIDs(list []Resource) []string {
 	ids := make([]string, 0, len(list))
 	for _, resource := range list {
 		ids = append(ids, resource.Key)
 	}
+	return ids
+}
+
+// inspectNetworks reads every network's document in one command. An inspect
+// that fails or answers in an unknown shape returns nothing; both callers then
+// leave their cells empty rather than taking the tab down.
+func inspectNetworks(ctx context.Context, runner Runner, ids []string) []networkInspectReport {
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	output, _ := runner.RunCommand(ctx, "docker network inspect "+strings.Join(ids, " "), maxOutput)
 	var reports []networkInspectReport
 	if json.Unmarshal(output, &reports) != nil {
-		return
+		return nil
 	}
+	return reports
+}
+
+// fillNetworkSubnets puts each report's ranges in the row of the network it
+// belongs to, matching by name, full ID and the short ID a listing prints.
+func fillNetworkSubnets(list []Resource, reports []networkInspectReport) {
 	subnets := make(map[string]string, len(reports)*2)
 	for _, report := range reports {
 		text := report.subnetText()

@@ -13,9 +13,10 @@ var errBadTarget = errors.New("not a connection target")
 
 // target is a destination read from what the user typed.
 type target struct {
-	user string
-	host string
-	port uint16 // defaultPort when none was given
+	user         string
+	host         string
+	port         uint16 // defaultPort when none was given
+	explicitPort bool   // true when the input named a port explicitly
 }
 
 // parseTarget reads a connection target the way people write one:
@@ -141,6 +142,7 @@ func parseTargetFields(fields []string, urlForm bool, portDefault uint16) (targe
 			return target{}, "", errBadTarget
 		}
 		result.port = uint16(value)
+		result.explicitPort = true
 	}
 	if len(password) > 4096 {
 		return target{}, "", errBadTarget
@@ -236,6 +238,9 @@ func validHost(host string) bool {
 type connection struct {
 	target
 	protocol hostProtocol
+	// terminal carries an SSH target over mosh or Eternal Terminal when the
+	// host page's connection type selected one.
+	terminal hostTerminal
 	// password is a link's userinfo password. It answers that link's
 	// connection once and is never written to a saved host or a record.
 	password string
@@ -256,6 +261,11 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	// quickConnect marks a target started from the host search box or the
+	// new-tab picker. When it names no account, a temporary session uses the
+	// saved quick-connect account or the protocol's default login (see
+	// State.quickConnectAccount).
+	quickConnect bool
 }
 
 // targetNamesHost reports whether a typed target names this saved host: the same
@@ -339,8 +349,16 @@ func parseConnection(input string) (connection, error) {
 			return connection{}, errBadTarget
 		}
 		result.port = uint16(value)
+		result.explicitPort = true
 	}
 	return result, nil
+}
+
+// looksLikeConnectionTarget reports whether rawQuery resembles a network
+// endpoint (an explicit protocol, dot, colon, or @), so plain search words
+// like "bash" do not append quick-connect rows while existing matches show.
+func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
+	return parsed.explicitProtocol || strings.ContainsAny(rawQuery, ".:@")
 }
 
 // parseDesktopTarget reads the payload of a remote desktop link, whose scheme

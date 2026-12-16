@@ -449,6 +449,31 @@ func TestTelnetAndSerialHostsDoNotOfferAPassword(t *testing.T) {
 	}
 }
 
+func TestSwitchingToSSHWithAdvancedOpenDoesNotPaintStaleBoxes(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolSSH)
+	state.editor.terminal = terminalMosh
+	state.editor.advancedOpen = true
+	size := gfx.Size{Width: 900, Height: 600}
+	canvas, _ := paintAt(state, size)
+
+	sshChoice := gfx.ID{}
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "SSH" && hit.Role == gfx.RoleRadio {
+			sshChoice = hit.ID
+			break
+		}
+	}
+	if sshChoice.IsZero() {
+		t.Fatal("no SSH choice hit")
+	}
+	clickInEventPass(t, state, size, sshChoice)
+	if state.editor.terminal != terminalSSH {
+		t.Fatalf("terminal = %v, want terminalSSH", state.editor.terminal)
+	}
+}
+
 func TestEditHostKeepsOrReplacesItsSavedPassword(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if err := state.secrets.vault.Set(prodPasswordName, "source secret"); err != nil {
@@ -473,11 +498,11 @@ func TestHostPasswordFitsEveryHostDialogInAShortWindow(t *testing.T) {
 	tests := []struct {
 		name     string
 		protocol hostProtocol
-		last     gfx.ID
+		last     []gfx.ID
 	}{
-		{name: "SSH", protocol: protocolSSH, last: hitDialogAdvanced},
-		{name: "VNC", protocol: protocolVNC, last: hitDialogClipboard},
-		{name: "RDP", protocol: protocolRDP, last: hitDialogStandardSecurity},
+		{name: "SSH", protocol: protocolSSH, last: []gfx.ID{hitDialogAdvanced}},
+		{name: "VNC", protocol: protocolVNC, last: []gfx.ID{hitDialogClipboard}},
+		{name: "RDP", protocol: protocolRDP, last: []gfx.ID{hitDialogReconnectOnResize, hitDialogEffectWindowDrag, hitDialogEffectCursorShadow}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -488,16 +513,23 @@ func TestHostPasswordFitsEveryHostDialogInAShortWindow(t *testing.T) {
 			initial := canvas
 			state.editor.form.scrollTo(100000)
 			canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 600})
-			last, ok := hitByID(canvas, test.last)
-			if !ok {
-				t.Fatalf("last control %d was not painted", test.last)
-			}
 			submit, ok := hitByLabel(canvas, state.messages.AddHost)
 			if !ok {
 				t.Fatal("submit button was not painted")
 			}
-			if bottom := last.Bounds.Y + last.Bounds.Height; bottom > submit.Bounds.Y {
-				t.Fatalf("last control ends at %.0f inside footer starting at %.0f", bottom, submit.Bounds.Y)
+			viewport := state.editor.form.viewport
+			if viewport.Height <= 0 {
+				t.Fatal("host form viewport was not laid out")
+			}
+			bottom := viewport.Y + viewport.Height
+			for _, id := range test.last {
+				control, ok := hitByID(canvas, id)
+				if !ok {
+					t.Fatalf("last control %d was not painted", id)
+				}
+				if end := control.Bounds.Y + control.Bounds.Height; end > bottom {
+					t.Fatalf("last control %d ends at %.0f below the scrolled viewport ending at %.0f", id, end, bottom)
+				}
 			}
 			password := false
 			for _, hit := range initial.Hits() {

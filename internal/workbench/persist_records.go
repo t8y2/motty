@@ -1347,6 +1347,90 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 	return json.Marshal(values)
 }
 
+// mergeSFTPLastDir combines one host's remembered folders from two windows.
+// Remote and local writes are merged independently by their own timestamps, so
+// a window that navigated remote while another stayed local cannot overwrite a
+// newer folder on the other side.
+func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
+	prev = normalizeSFTPLastDir(prev)
+	cur = normalizeSFTPLastDir(cur)
+	merged := savedSFTPLastDir{}
+	switch {
+	case cur.Remote == "":
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = prev.Remote, prev.RemoteUpdated, prev.Endpoint
+	case prev.Remote == "":
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = cur.Remote, cur.RemoteUpdated, cur.Endpoint
+	case prev.RemoteUpdated.After(cur.RemoteUpdated):
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = prev.Remote, prev.RemoteUpdated, prev.Endpoint
+		if merged.Endpoint == "" {
+			merged.Endpoint = cur.Endpoint
+		}
+	default:
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = cur.Remote, cur.RemoteUpdated, cur.Endpoint
+		if merged.Endpoint == "" {
+			merged.Endpoint = prev.Endpoint
+		}
+	}
+	if merged.Endpoint == "" {
+		if cur.Endpoint != "" {
+			merged.Endpoint = cur.Endpoint
+		} else {
+			merged.Endpoint = prev.Endpoint
+		}
+	}
+	switch {
+	case cur.Local == "":
+		merged.Local, merged.LocalUpdated = prev.Local, prev.LocalUpdated
+	case prev.Local == "":
+		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
+	case prev.LocalUpdated.After(cur.LocalUpdated):
+		merged.Local, merged.LocalUpdated = prev.Local, prev.LocalUpdated
+	default:
+		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
+	}
+	merged.Updated = laterSFTPLastDirTime(merged.RemoteUpdated, merged.LocalUpdated)
+	return merged
+}
+
+func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
+	var previous struct {
+		SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories"`
+	}
+	if len(current) == 0 {
+		return next, nil
+	}
+	if err := json.Unmarshal(current, &previous); err != nil {
+		return nil, err
+	}
+	if len(previous.SFTPLastDirectories) == 0 {
+		return next, nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(next, &values); err != nil {
+		return nil, err
+	}
+	dirs := make(map[string]savedSFTPLastDir)
+	if raw := values["sftp_last_directories"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &dirs); err != nil {
+			return nil, err
+		}
+	}
+	if dirs == nil {
+		dirs = make(map[string]savedSFTPLastDir)
+	}
+	for key, prev := range previous.SFTPLastDirectories {
+		cur := dirs[key]
+		dirs[key] = mergeSFTPLastDir(prev, cur)
+	}
+	pruneSFTPLastDirectories(dirs)
+	raw, err := json.Marshal(dirs)
+	if err != nil {
+		return nil, err
+	}
+	values["sftp_last_directories"] = raw
+	return json.Marshal(values)
+}
+
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
@@ -1402,6 +1486,9 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 			change.MergeLocal = map[string]func([]byte, []byte) ([]byte, error){
 				localKey: func(current, next []byte) ([]byte, error) {
 					merged, err := mergeRecentConnectionTimes(desired, next)
+					if err == nil {
+						merged, err = mergeSFTPLastDirectories(current, merged)
+					}
 					if err == nil {
 						local.state = merged
 					}

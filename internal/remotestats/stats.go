@@ -137,9 +137,13 @@ gpu_probe() {
 		$gpu_timeout nvidia-smi --query-gpu=index,gpu_uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed --format=csv,noheader,nounits 2>&1 | head -n 16 | while IFS= read -r row; do
 			printf 'gop-gpu-nvidia %s\n' "$row"
 		done
-		$gpu_proc_timeout nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>&1 | head -n 1024 | while IFS= read -r row; do
-			printf 'gop-gpu-nvidia-proc %s\n' "$row"
-		done
+		gpu_procs=$($gpu_proc_timeout nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>&1)
+		if [ $? -eq 0 ]; then
+			printf 'gop-gpu-nvidia-proc-ok\n'
+			printf '%s\n' "$gpu_procs" | head -n 1024 | while IFS= read -r row; do
+				if [ -n "$row" ]; then printf 'gop-gpu-nvidia-proc %s\n' "$row"; fi
+			done
+		fi
 	fi
 	# A Jetson's integrated GPU: its nvidia-smi names the GPU and reports every
 	# figure as N/A (older JetPack has no nvidia-smi at all), so its load,

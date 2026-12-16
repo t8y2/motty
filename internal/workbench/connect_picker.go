@@ -259,3 +259,102 @@ func (state *State) clickConnectPick(id gfx.ID) bool {
 	}
 	return true
 }
+
+// appendConnectPickerQuickEntries appends quick-connect candidates to the end
+// of the connect picker list, reusing palette.fallback so the next refresh
+// drops them before filtering.
+func (state *State) appendConnectPickerQuickEntries(rawQuery string) {
+	palette := &state.commandPalette
+	entries := state.connectPickerQuickEntries(rawQuery)
+	if len(entries) == 0 {
+		return
+	}
+	palette.fallback = len(palette.entries)
+	palette.fallbackShown = true
+	for _, entry := range entries {
+		palette.entries = append(palette.entries, entry)
+		palette.visible = append(palette.visible, len(palette.entries)-1)
+	}
+}
+
+// connectPickerQuickEntries builds quick-connect candidates for the new-tab
+// connect picker:
+//   - returns nil when existing matches are shown and the query does not look
+//     like a network target (no ".", ":", "@", or explicit protocol);
+//   - returns a single entry when the query names an explicit protocol;
+//   - returns SSH, TELNET, RDP, and VNC entries for a bare address, promoting
+//     the matching protocol first when its default port is given explicitly.
+func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteEntry {
+	typed := strings.TrimSpace(rawQuery)
+	if typed == "" {
+		return nil
+	}
+	parsed, err := parseConnection(typed)
+	if err != nil {
+		return nil
+	}
+	if len(state.commandPalette.visible) > 0 && !looksLikeConnectionTarget(typed, parsed) {
+		return nil
+	}
+	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, redactLaunchText(typed))
+	if parsed.explicitProtocol {
+		conn := parsed
+		conn.quickConnect = true
+		detail := state.connectPickerQuickProtocolLabel(conn)
+		return []commandPaletteEntry{{
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
+		}}
+	}
+	protocols := connectPickerQuickProtocols(parsed)
+	entries := make([]commandPaletteEntry, 0, len(protocols))
+	for _, proto := range protocols {
+		conn := parsed
+		conn.protocol = proto
+		conn.explicitProtocol = true
+		conn.quickConnect = true
+		if !parsed.explicitPort {
+			conn.port = Host{Protocol: proto}.defaultPort()
+		}
+		detail := state.connectPickerQuickProtocolLabel(conn)
+		entries = append(entries, commandPaletteEntry{
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
+		})
+	}
+	return entries
+}
+
+// connectPickerQuickProtocols returns the protocol order for a bare address,
+// placing a protocol first when the query explicitly specifies its default port.
+func connectPickerQuickProtocols(parsed connection) []hostProtocol {
+	if parsed.explicitPort {
+		switch parsed.port {
+		case defaultTelnetPort:
+			return []hostProtocol{protocolTelnet, protocolSSH, protocolRDP, protocolVNC}
+		case defaultRDPPort:
+			return []hostProtocol{protocolRDP, protocolSSH, protocolTelnet, protocolVNC}
+		case defaultVNCPort:
+			return []hostProtocol{protocolVNC, protocolSSH, protocolTelnet, protocolRDP}
+		}
+	}
+	return []hostProtocol{protocolSSH, protocolTelnet, protocolRDP, protocolVNC}
+}
+
+// connectPickerQuickProtocolLabel returns the protocol label shown on the
+// right side of a quick-connect candidate row, using the same localized
+// protocol names as the host form.
+func (state *State) connectPickerQuickProtocolLabel(conn connection) string {
+	label := state.hostProtocolChoiceLabel(conn.protocol)
+	if conn.protocol == protocolSSH && conn.files {
+		label = "SFTP"
+	}
+	if conn.viaSSH {
+		return label + " + " + state.hostProtocolChoiceLabel(protocolSSH)
+	}
+	return label
+}

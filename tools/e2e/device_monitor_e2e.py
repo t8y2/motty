@@ -14,10 +14,11 @@ string so the host needs no setting:
     go build -tags vivahead -o /tmp/motty-head ./cmd/motty
     python3 tools/e2e/device_monitor_e2e.py 2311 /tmp/dc-monitor.log
 
-H3C S7506/Comware V5 uses the same script with:
+H3C S7506/Comware uses the same script with `comware7` for the V7 layout
+(current S7506E software) or `comware` for the V5 layout:
 
-    E2E_DEVICE_CLI=1 E2E_DEVICE_CLI_VENDOR=comware E2ESSHD_BANNER=SSH-2.0-H3C-Comware-7.1.064 /tmp/e2esshd 2311 > /tmp/dc-monitor.log 2>&1 &
-    python3 tools/e2e/device_monitor_e2e.py 2311 /tmp/dc-monitor.log comware
+    E2E_DEVICE_CLI=1 E2E_DEVICE_CLI_VENDOR=comware7 E2ESSHD_BANNER=SSH-2.0-H3C-Comware-7.1.064 /tmp/e2esshd 2311 > /tmp/dc-monitor.log 2>&1 &
+    python3 tools/e2e/device_monitor_e2e.py 2311 /tmp/dc-monitor.log comware7
 
 The first shot is the overview (CPU, memory, aggregate interface rates); the
 second is the interfaces page, one row per port.
@@ -32,8 +33,9 @@ import time
 port = sys.argv[1] if len(sys.argv) > 1 else "2311"
 log_path = sys.argv[2] if len(sys.argv) > 2 else "/tmp/dc-monitor.log"
 vendor = (sys.argv[3] if len(sys.argv) > 3 else "vrp").lower()
-prompt = "<H3C>" if vendor in ("comware", "h3c") else "<switch>"
-paging_command = "screen-length disable" if prompt == "<H3C>" else "screen-length 0 temporary"
+comware = vendor in ("comware", "comware7", "h3c", "h3c7")
+prompt = "<H3C>" if comware else "<switch>"
+paging_command = "screen-length disable" if comware else "screen-length 0 temporary"
 
 home = tempfile.mkdtemp()
 data = os.path.join(home, "motty-data")
@@ -98,7 +100,7 @@ run("""
     settle 400
     click "主机"
     settle 300
-    dblclick 700 159
+    dblclick 700 175
     settle 2500
 """)
 texts, _ = cmd("texts")
@@ -139,7 +141,7 @@ run("shot /tmp/motty-switch-network.png")
 with open(log_path) as f:
     log = f.read()
 sent = re.findall(r'device-cli command="(.*)"', log)
-memory_command = "display memory" if prompt == "<H3C>" else "display memory-usage"
+memory_command = "display memory" if comware else "display memory-usage"
 for command in (paging_command, "display cpu-usage", memory_command, "display interface"):
     check(f"the sampler ran {command} on the device", command in sent, sent)
 

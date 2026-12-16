@@ -548,9 +548,20 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	}
 	if id == hitNotesPanel {
 		v := s.noteSidebarState()
+		if s.sidePanelDetached(sidePanelNotes) {
+			s.closeDetachedSidePanel(sidePanelNotes)
+			v.open = false
+			v.stopCapture()
+			s.fitWorkspaceTerminals(s.deck.ActiveWorkspace())
+			s.save()
+			return true
+		}
 		v.open = !v.open
 		if v.open {
 			s.refreshNoteHosts()
+			if s.moduleDefaultDetached(moduleNotesPanel) {
+				s.detachSidePanelAt(sidePanelNotes, nil)
+			}
 		} else {
 			v.stopCapture()
 		}
@@ -562,7 +573,7 @@ func (s *State) clickNotes(id gfx.ID) bool {
 		return s.clickNoteSidebar(id)
 	}
 
-	if s.modal != modalNone || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
+	if s.modalBlocksPanel() || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
 		return false
 	}
 	if n.confirm != "" {

@@ -169,7 +169,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
 	tabReady, allReady := state.broadcastAvailable()
 	enabled := tabReady || allReady
-	if state.broadcasting(session.ID) {
+	if state.broadcastParticipates(session.ID) {
 		hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
 		enabled = true
 	}
@@ -188,6 +188,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		// as a standalone terminal's rail does; in a workspace the compaction
 		// only fills the pane-tools menu (#2921).
 		ordered = state.compactWorkspacePaneTools(ordered, session.ID, state.viewport.Width)
+	}
+	if !inSplit && state.broadcastParticipates(session.ID) {
+		glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
+		if state.broadcastPausedSession(session.ID) {
+			glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
+		}
+		ordered = append(ordered, barTool{id: hitBroadcastPause, icon: glyph, hint: hint, style: style})
 	}
 	// The latency readout is a status, not an action: it stays on the shared
 	// rail (the pane-tools menu never lists it) and is placed by the toolbar layout.
@@ -442,9 +449,16 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 		}
 		ui.Text(readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
 			MaxWidth(width * 0.42).Ellipsis().Shrink(0)
-		if state.broadcasting(session.ID) {
+		if state.broadcastParticipates(session.ID) {
 			// Typing goes to this pane too: the one mark an inactive bar carries.
-			ui.Icon(lucideIcons[iconRadio]).Size(14, 14).Color(pal.accent).MarginSides(0, 0, 0, 8)
+			// Pressing it pauses or resumes this connection without stopping the
+			// rest of the broadcast.
+			glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
+			if state.broadcastPausedSession(session.ID) {
+				glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
+			}
+			state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
+				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 		}
 		state.declareSessionMaximizeButton(session)
 		state.declarePaneBarClose(session)

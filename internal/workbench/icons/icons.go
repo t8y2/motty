@@ -2355,6 +2355,21 @@ var ArrowDown = gfx.Icon{
 	},
 }
 
+// arrow-right is a compiled vector icon.
+var ArrowRight = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(5.0, 12.0),
+		gfx.LineTo(19.0, 12.0),
+		gfx.MoveTo(12.0, 5.0),
+		gfx.LineTo(19.0, 12.0),
+		gfx.LineTo(12.0, 19.0),
+	},
+}
+
 // arrow-right-left is a compiled vector icon.
 var ArrowRightLeft = gfx.Icon{
 	ViewBox: 24.0,

@@ -237,7 +237,7 @@ func waitLocalProxySnapshot(ctx context.Context, manager *localProxyManager, tar
 	if done(snapshot) {
 		return snapshot, nil
 	}
-	ticker := time.NewTicker(localProxyMCPPollInterval)
+	ticker := time.NewTicker(localProxyMCPPollInterval) //appaudit:allow bounded wait for a local proxy start or test; stops when it settles or the request ends
 	defer ticker.Stop()
 	for {
 		select {

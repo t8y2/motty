@@ -51,6 +51,8 @@ var (
 	hitRemoteComposeViewConfig  = tree.ID(remoteToolsHits, "remote-compose-view-config")
 	hitRemoteComposeExpandAll   = tree.ID(remoteToolsHits, "remote-compose-expand-all")
 	hitRemoteComposeCollapseAll = tree.ID(remoteToolsHits, "remote-compose-collapse-all")
+	hitRemoteGroupExpandAll     = tree.ID(remoteToolsHits, "remote-group-expand-all")
+	hitRemoteGroupCollapseAll   = tree.ID(remoteToolsHits, "remote-group-collapse-all")
 	hitRemoteOpenPeerWindow     = tree.ID(remoteToolsHits, "remote-open-peer-window")
 	hitRemoteSelectAll          = tree.ID(remoteToolsHits, "remote-select-all")
 	hitRemoteClearSelection     = tree.ID(remoteToolsHits, "remote-clear-selection")
@@ -196,7 +198,20 @@ const (
 	remoteRowGroupHeader
 	remoteRowComposeProject
 	remoteRowComposeChild
+	// remoteRowResourceGroup is a network or image the tab can fold open, and
+	// remoteRowContainerChild one container that uses it.
+	remoteRowResourceGroup
+	remoteRowContainerChild
 )
+
+// groupRow reports whether the row heads a tree: it carries a chevron and the
+// group surface, and the rows under it follow it.
+func (kind remoteRowKind) groupRow() bool {
+	return kind == remoteRowGroupHeader || kind == remoteRowComposeProject || kind == remoteRowResourceGroup
+}
+
+// expandable reports whether activating the row folds it open or shut.
+func (kind remoteRowKind) expandable() bool { return kind.groupRow() }
 
 func (state *State) remoteTabLabel(tab remoteTab) string {
 	m := state.messages.Tools
@@ -230,6 +245,7 @@ type remoteTabCache struct {
 	prevUsageAt         time.Time
 	compose             []remotetools.ComposeProject
 	composeGroups       []remotetools.ComposeGroup
+	resourceGroups      []remotetools.ResourceGroup
 	resources           []remotetools.Resource
 	processesTruncated  bool
 	commandsTruncated   bool
@@ -250,7 +266,7 @@ func (state *State) applyRemoteTab() {
 	clear(view.checkedKeys)
 	view.rows = nil
 	view.resetScroll = true
-	view.procs, view.containers, view.compose, view.composeGroups, view.resources = nil, nil, nil, nil, nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = nil, nil, nil, nil, nil, nil
 	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
 	view.containerUsage, view.containerUsageError = nil, ""
 	view.netRate = nil
@@ -286,7 +302,7 @@ func (state *State) restoreRemoteTab(tab remoteTab) bool {
 	cache := &view.tabCache[tab]
 	view.loading = false
 	view.procs, view.hasContainerEngine = cache.procs, cache.hasContainerEngine
-	view.containers, view.compose, view.composeGroups, view.resources = cache.containers, cache.compose, cache.composeGroups, cache.resources
+	view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = cache.containers, cache.compose, cache.composeGroups, cache.resourceGroups, cache.resources
 	view.containerUsage, view.containerUsageError = cache.containerUsage, cache.containerUsageError
 	view.netRate, view.prevUsage, view.prevUsageAt = cache.netRate, cache.prevUsage, cache.prevUsageAt
 	view.processesTruncated, view.commandsTruncated = cache.processesTruncated, cache.commandsTruncated
@@ -304,7 +320,7 @@ func (state *State) storeRemoteTab(tab remoteTab) {
 		attempted: true, procs: view.procs, hasContainerEngine: view.hasContainerEngine,
 		containers: view.containers, containerUsage: view.containerUsage, containerUsageError: view.containerUsageError,
 		netRate: view.netRate, prevUsage: view.prevUsage, prevUsageAt: view.prevUsageAt,
-		compose: view.compose, composeGroups: view.composeGroups, resources: view.resources,
+		compose: view.compose, composeGroups: view.composeGroups, resourceGroups: view.resourceGroups, resources: view.resources,
 		processesTruncated: view.processesTruncated, commandsTruncated: view.commandsTruncated,
 		collectedAt: view.collectedAt, stale: view.stale, needsPrivilege: view.needsPrivilege,
 		failed: view.failed, status: view.status,
@@ -316,6 +332,13 @@ func (state *State) storeRemoteTab(tab remoteTab) {
 // lookup, or network listing + subnet inspect.
 func (tab remoteTab) bindsEngine() bool {
 	return tab == remoteContainers || tab == remoteCompose || tab == remoteVolumes || tab == remoteNetworks
+}
+
+// hasContainerGroups reports whether the tab folds each resource open into the
+// containers that use it: a network's endpoints or an image's containers. A
+// volume's users are a column of the volume's own line.
+func (tab remoteTab) hasContainerGroups() bool {
+	return tab == remoteNetworks || tab == remoteImages
 }
 
 // kind is the Docker object kind of an images, volumes or networks tab.
@@ -364,6 +387,10 @@ type remoteRow struct {
 	memberCount   int     // compose group total member count
 	runningCount  int     // compose group running member count
 	isLastChild   bool    // last child in a compose group (for tree branch drawing)
+	ipv4          string  // network member address, without the prefix length
+	ipv6          string  // network member IPv6 address when the engine reports one
+	mac           string  // network member link address
+	listed        bool    // the member is in the container listing too
 	orderNumber   float64
 	orderText     string
 	orderValid    bool
@@ -395,6 +422,8 @@ type remoteToolsView struct {
 	composeGroups          []remotetools.ComposeGroup
 	composeExpanded        map[string]bool
 	groupExpanded          map[string]bool
+	resourceGroups         []remotetools.ResourceGroup
+	resourceExpanded       map[string]bool
 	containerGroupMode     bool
 	containerFilter        remoteContainerFilter
 	imageFilter            remoteImageFilter
@@ -607,6 +636,14 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.setAllComposeExpanded(false)
 		return
 	}
+	if id == hitRemoteGroupExpandAll {
+		state.setAllResourceGroupsExpanded(true)
+		return
+	}
+	if id == hitRemoteGroupCollapseAll {
+		state.setAllResourceGroupsExpanded(false)
+		return
+	}
 	if id.Scope() == hitRemoteRowCheck {
 		if idx := item(id); idx >= 0 && idx < len(view.rows) {
 			row := view.rows[idx]
@@ -788,6 +825,12 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 			state.confirmBatchRemoveResources()
 			return
 		}
+		// A member row opened under a resource is a container, so its remove
+		// addresses that container rather than the resource it sits under.
+		if container, isChild := state.selectedGroupChildContainer(); isChild {
+			state.confirmRemoteRemoveContainer(container)
+			return
+		}
 		state.removeSelectedResource()
 	case id == hitRemoteRemove:
 		if allowBatch && state.checkedCount() > 0 {
@@ -807,7 +850,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 			return
 		}
 		state.followContainerLog(container)
-	case id == hitRemoteShell && (view.tab == remoteContainers || view.tab == remoteCompose):
+	case id == hitRemoteShell && (view.tab == remoteContainers || view.tab == remoteCompose || view.tab.hasContainerGroups()):
 		source, ok := state.remoteSession()
 		if !ok || commandSystem(source) == sshconn.SystemWindows {
 			view.status, view.failed = m.RemoteShellUnsupportedHost, true
@@ -819,7 +862,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 			return
 		}
 		state.openContainerShell(container)
-	case id == hitRemoteContainerDetails && (view.tab == remoteContainers || view.tab == remoteCompose):
+	case id == hitRemoteContainerDetails && (view.tab == remoteContainers || view.tab == remoteCompose || view.tab.hasContainerGroups()):
 		container, ok := state.selectedContainer()
 		if !ok {
 			view.status, view.failed = m.RemoteNeedSelection, true
@@ -1068,6 +1111,9 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 	if state.remote.tab == remoteCompose {
 		return state.selectedComposeChildContainer()
 	}
+	if state.remote.tab.hasContainerGroups() {
+		return state.selectedGroupChildContainer()
+	}
 	for _, container := range state.remote.containers {
 		if state.remote.selected == container.ID {
 			return container, true
@@ -1114,7 +1160,7 @@ func (state *State) selectDockerContext(name string) {
 	view.selected = ""
 	clear(view.checkedKeys)
 	view.rows = nil
-	view.procs, view.containers, view.compose, view.composeGroups, view.resources = nil, nil, nil, nil, nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = nil, nil, nil, nil, nil, nil
 	view.containerUsage, view.containerUsageError = nil, ""
 	view.netRate = nil
 	view.processesTruncated, view.commandsTruncated = false, false
@@ -1181,6 +1227,7 @@ func (state *State) refreshRemoteTools() {
 			containers      []remotetools.Container
 			compose         []remotetools.ComposeProject
 			composeGroups   []remotetools.ComposeGroup
+			resourceGroups  []remotetools.ResourceGroup
 			resources       []remotetools.Resource
 			usages          []remotetools.ContainerUsage
 			contexts        []remotetools.DockerContext
@@ -1212,7 +1259,56 @@ func (state *State) refreshRemoteTools() {
 				}()
 			}
 			if kind, isResource := tab.kind(); isResource {
-				resources, err = remotetools.Resources(ctx, runner, kind)
+				switch tab {
+				case remoteNetworks:
+					// The network listing, its one inspect and the container
+					// listing are independent; the members join them in memory.
+					var waiting sync.WaitGroup
+					var inventory remotetools.NetworkInventory
+					var networksErr, containersErr error
+					waiting.Add(2)
+					go func() {
+						defer waiting.Done()
+						inventory, networksErr = remotetools.ReadNetworks(ctx, runner)
+					}()
+					go func() {
+						defer waiting.Done()
+						containers, containersErr = remotetools.Containers(ctx, runner)
+					}()
+					waiting.Wait()
+					resources, err = inventory.Networks, networksErr
+					if err == nil && containersErr == nil {
+						resourceGroups = remotetools.BuildNetworkGroups(inventory, containers)
+					} else if err == nil {
+						// A container listing that failed still leaves the
+						// members, without the columns it would have filled.
+						resourceGroups = remotetools.BuildNetworkGroups(inventory, nil)
+					}
+				case remoteImages:
+					// The listing and the containers built from it are separate
+					// reads; the members join them in memory.
+					var waiting sync.WaitGroup
+					var containersErr error
+					waiting.Add(2)
+					go func() {
+						defer waiting.Done()
+						resources, err = remotetools.Resources(ctx, runner, kind)
+					}()
+					go func() {
+						defer waiting.Done()
+						containers, containersErr = remotetools.Containers(ctx, runner)
+					}()
+					waiting.Wait()
+					if err != nil {
+						break
+					}
+					if containersErr != nil {
+						containers = nil
+					}
+					resourceGroups = remotetools.BuildImageGroups(resources, containers)
+				default:
+					resources, err = remotetools.Resources(ctx, runner, kind)
+				}
 			} else if tab == remoteCompose {
 				var waiting sync.WaitGroup
 				var composeErr, containersErr error
@@ -1332,7 +1428,7 @@ func (state *State) refreshRemoteTools() {
 			if runtimeKnown {
 				view.runtime, view.runtimeKnown = runtime, true
 			}
-			view.containers, view.compose, view.composeGroups, view.resources = containers, compose, composeGroups, resources
+			view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = containers, compose, composeGroups, resourceGroups, resources
 			view.containerUsage, view.containerUsageError = nil, ""
 			view.netRate = nil
 			if tab == remoteContainers || tab == remoteCompose {
@@ -1572,9 +1668,8 @@ func (state *State) openContainerShell(container remotetools.Container) {
 		state.openContainerShellCustom(container, customCmd)
 		return
 	}
-	tab := state.remote.tab
 	preferred := mode.String()
-	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			if preferred == "" {
 				return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
@@ -1587,8 +1682,7 @@ func (state *State) openContainerShell(container remotetools.Container) {
 }
 
 func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
-	tab := state.remote.tab
-	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
 		},
@@ -1598,8 +1692,7 @@ func (state *State) openContainerShellWith(container remotetools.Container, shel
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
-	tab := state.remote.tab
-	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
 		},
@@ -1637,7 +1730,7 @@ func (state *State) askCustomContainerShell(container remotetools.Container) {
 // the user can read, scroll and stop it as they would any command.
 func (state *State) followContainerLog(container remotetools.Container) {
 	tab := state.remote.tab
-	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+	state.runContainerTerminalAction(tab, state.containerRowKey(container.ID),
 		func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			command, ok := remotetools.LogsCommand(runtime, container.ID)
 			if !ok {
@@ -1849,14 +1942,41 @@ func (state *State) rebuildRemoteRows() {
 		state.pruneHiddenCheckedKeys()
 		return
 	}
-	if _, isResource := view.tab.kind(); isResource {
-		for _, resource := range view.resources {
+	if view.tab.hasContainerGroups() {
+		groups := state.sortedResourceGroups()
+		view.sourceTotal = 0
+		for _, group := range groups {
+			resource := group.Resource
 			if view.tab == remoteImages && view.imageFilter == imageFilterDangling && !resource.Dangling {
 				continue
 			}
-			row := remoteRow{key: resource.Key, kind: remoteRowNormal, selectable: true, dangling: resource.Dangling, inUse: resource.InUse}
-			copy(row.cells[:], resource.Cells)
-			if view.tab == remoteImages {
+			view.sourceTotal++
+			running := 0
+			for _, member := range group.Members {
+				if member.Container.Running() {
+					running++
+				}
+			}
+			row := remoteRow{
+				key:          resource.Key,
+				kind:         remoteRowResourceGroup,
+				selectable:   true,
+				dangling:     resource.Dangling,
+				inUse:        resource.InUse,
+				state:        groupState(running, len(group.Members)),
+				memberCount:  len(group.Members),
+				runningCount: running,
+				cells:        resourceGroupRowCells(resource),
+			}
+			switch view.tab {
+			case remoteNetworks:
+				// The usage column sits between the subnet and the ID; the listing
+				// carries the other cells in order.
+				base := resourceGroupRowCells(resource)
+				row.cells = [remoteMaxColumns]string{
+					base[0], base[1], state.groupUsageLabel(&row), base[2], base[3], base[4],
+				}
+			case remoteImages:
 				// The usage cell the listing does not carry comes after the
 				// age. Its text is the badge's label, so search and assistive
 				// reading see the state.
@@ -1865,16 +1985,65 @@ func (state *State) rebuildRemoteRows() {
 				} else {
 					row.cells[4] = state.messages.Tools.RemoteUnused
 				}
-			} else if view.tab == remoteVolumes {
-				row.usageUnknown = resource.VolumeUsageError != nil
-				if !resource.InUse {
-					row.cells[3] = state.messages.Tools.RemoteUnused
-					if row.usageUnknown {
-						row.cells[3] = state.messages.Tools.RemoteVolumeUsageUnknown
-					}
-				} else if row.usageUnknown && row.cells[3] != "" {
-					row.cells[3] = fmt.Sprintf(state.messages.Tools.RemoteVolumeUsagePartialFmt, row.cells[3])
+				if row.memberCount > 0 {
+					row.cells[4] = fmt.Sprintf("%s (%d)", row.cells[4], row.memberCount)
 				}
+			}
+			resourceMatches := query == "" || resourceRowMatchesQuery(row.cells, query)
+			var matchedMembers []remotetools.Member
+			for _, member := range group.Members {
+				if query == "" || memberMatchesQuery(member, query) {
+					matchedMembers = append(matchedMembers, member)
+				}
+			}
+			if !resourceMatches && len(matchedMembers) == 0 {
+				continue
+			}
+			groupKey := state.resourceGroupKey(resource.Key)
+			row.expanded = len(group.Members) > 0 &&
+				(view.resourceExpanded[groupKey] || (query != "" && len(matchedMembers) > 0))
+			view.rows = append(view.rows, row)
+			if !row.expanded {
+				continue
+			}
+			members := group.Members
+			if query != "" && !resourceMatches {
+				members = matchedMembers
+			}
+			resourceName := ""
+			if len(resource.Cells) > 0 {
+				resourceName = resource.Cells[0]
+			}
+			for index, member := range members {
+				view.rows = append(view.rows, containerChildRow(
+					view.tab, resource.Key, resourceName, member, index == len(members)-1, state.messages.Tools,
+				))
+			}
+		}
+		state.finalizeRemoteSearchSummary()
+		state.pruneHiddenCheckedKeys()
+		return
+	}
+	if _, isResource := view.tab.kind(); isResource {
+		// The volumes tab lists its resources as they are: the volumes' users
+		// are the listing's own usage column, not rows folded open under them.
+		for _, resource := range view.resources {
+			row := remoteRow{
+				key:        resource.Key,
+				kind:       remoteRowNormal,
+				selectable: true,
+				dangling:   resource.Dangling,
+				inUse:      resource.InUse,
+				cells:      resourceGroupRowCells(resource),
+			}
+			row.usageUnknown = resource.VolumeUsageError != nil
+			if !resource.InUse {
+				row.cells[3] = state.messages.Tools.RemoteUnused
+				if row.usageUnknown {
+					row.cells[3] = state.messages.Tools.RemoteVolumeUsageUnknown
+				}
+			} else if row.usageUnknown && row.cells[3] != "" {
+				row.cells[3] = fmt.Sprintf(state.messages.Tools.RemoteVolumeUsagePartialFmt, row.cells[3])
 			}
 			view.rows = append(view.rows, row)
 		}
@@ -2097,21 +2266,41 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteDown, Label: m.RemoteDown, Variant: components.ButtonDanger})
 		}
-	} else if _, isResource := view.tab.kind(); isResource {
-		if view.tab == remoteImages {
+	} else if view.tab.hasContainerGroups() {
+		// A member row is a container and offers the container's actions; the
+		// resource row itself keeps the resource's own.
+		if child, isChild := state.selectedGroupChildContainer(); isChild {
+			add(components.ButtonAction{ID: hitRemoteContainerDetails, Label: m.RemoteContainerDetails, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || view.loading || !connected || commandSystem(source) == sshconn.SystemWindows})
+			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
+		} else if view.tab == remoteImages {
+			// An image row keeps the image's actions; its members have their own.
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonDefault})
 			_, selected := state.selectedResource()
 			add(components.ButtonAction{ID: hitRemoteImageHistory, Label: m.RemoteImageHistory, Variant: components.ButtonDefault, Disabled: !selected})
 			add(components.ButtonAction{ID: hitRemoteImageTag, Label: m.RemoteImageTag, Variant: components.ButtonDefault, Disabled: !selected})
 			add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonDefault, Disabled: !selected})
-		} else {
-			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonDefault})
-		}
-		removeDisabled := false
-		if view.tab == remoteImages || view.tab == remoteVolumes {
+			removeDisabled := false
 			if resource, ok := state.selectedResource(); ok {
 				removeDisabled = resource.InUse || resource.VolumeUsageError != nil
 			}
+			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger, Disabled: removeDisabled})
+		} else {
+			// A network row keeps the network's own actions.
+			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonDefault})
+			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
+		}
+	} else if _, isResource := view.tab.kind(); isResource {
+		// The volumes tab keeps the resource's own actions: which containers use a
+		// volume is a cell of its line, not rows folded open under it.
+		add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonDefault})
+		removeDisabled := false
+		if resource, ok := state.selectedResource(); ok {
+			removeDisabled = resource.InUse || resource.VolumeUsageError != nil
 		}
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger, Disabled: removeDisabled})
 	} else if view.tab == remoteContainers {
