@@ -449,6 +449,31 @@ func TestTelnetAndSerialHostsDoNotOfferAPassword(t *testing.T) {
 	}
 }
 
+func TestSwitchingToSSHWithAdvancedOpenDoesNotPaintStaleBoxes(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolSSH)
+	state.editor.terminal = terminalMosh
+	state.editor.advancedOpen = true
+	size := gfx.Size{Width: 900, Height: 600}
+	canvas, _ := paintAt(state, size)
+
+	sshChoice := gfx.ID{}
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "SSH" && hit.Role == gfx.RoleRadio {
+			sshChoice = hit.ID
+			break
+		}
+	}
+	if sshChoice.IsZero() {
+		t.Fatal("no SSH choice hit")
+	}
+	clickInEventPass(t, state, size, sshChoice)
+	if state.editor.terminal != terminalSSH {
+		t.Fatalf("terminal = %v, want terminalSSH", state.editor.terminal)
+	}
+}
+
 func TestEditHostKeepsOrReplacesItsSavedPassword(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if err := state.secrets.vault.Set(prodPasswordName, "source secret"); err != nil {
