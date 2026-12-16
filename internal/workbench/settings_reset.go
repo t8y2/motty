@@ -25,9 +25,9 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_hover_delay_ms", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -46,7 +46,7 @@ var (
 		fields: []string{
 			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"toast_position", "terminal_toolbar_position", "tab_orientation", "horizontal_tab_width",
+			"terminal_toolbar_position", "tab_orientation", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 		extra: func(saved, pristine *savedState) {

@@ -204,14 +204,22 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group := func(category settingsCategory, anchor, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
+	group(settingsGeneral, m.SettingsSecLanguage, m.SettingsSecLanguage, "")
+	group(settingsGeneral, m.SettingsSecTabBehavior, m.SettingsSecTabBehavior, "")
+	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
+	group(settingsGeneral, m.SettingsSecNotify, m.SettingsSecNotify, "")
+	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
+	if !state.terminalOnly {
+		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
+	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
-	row(settingsGeneral, m.SettingsTabHover, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
 	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsGeneral, m.SettingsToastPosition, "")
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
 	if state.options.StartAtLogin != nil {
@@ -251,6 +259,18 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+	// The Theme section shares its name with its first row, which the row's
+	// entry finds.
+	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
+	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
+	if state.appearanceMode == appearanceCustom {
+		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
+		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
+	}
+	if state.appearanceMode == appearanceCustom || state.terminalTransparent() {
+		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
@@ -265,11 +285,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
-	row(settingsAppearance, m.SettingsToastPosition, "")
 	if !state.terminalOnly {
 		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
 	row(settingsAppearance, m.SettingsTabOrientation, "")
+	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
 		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
