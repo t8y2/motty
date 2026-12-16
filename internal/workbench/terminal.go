@@ -3379,6 +3379,12 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.hostsPanelVisible() && pointInRect(event.X, event.Y, state.hostsPanel.bounds) {
 		return gfx.EventResult{Handled: true}
 	}
+	// The notes panel's tree and preview take their wheels through the page;
+	// any wheel left over inside the panel stays there instead of leaking to
+	// the desktop or terminal beside it.
+	if state.noteSidebarVisible() && pointInRect(event.X, event.Y, state.noteSidebarState().bounds) {
+		return gfx.EventResult{Handled: true}
+	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {
 		// The wheel scrolls the pane under the pointer and leaves the active
 		// pane where it is: activation is for a press. The bodies are part of the

@@ -41,7 +41,43 @@ func (s *State) noteSidebarVisible() bool {
 	if s.noteTarget != nil || s.modalBlocksPanel() || s.noteSidebarBlocked() {
 		return false
 	}
-	return s.activeSection == sectionTerminal && s.notesPanelOpen()
+	return s.activeSection == sectionTerminal && s.fullscreenDesktop() == nil && s.notesPanelOpen()
+}
+
+// noteSidebarOwnsFocus reports whether id is a control of the visible notes
+// sidebar that takes the keyboard for itself (its tree, preview text or source
+// editor). Like the session manager's tree rows they keep the keyboard after a
+// click over a remote desktop; buttons and the splitters hand it back.
+func (s *State) noteSidebarOwnsFocus(id gfx.ID) bool {
+	if id.IsZero() || !s.noteSidebarVisible() {
+		return false
+	}
+	switch id {
+	case hitNotePreviewText, hitNoteBody:
+		return true
+	}
+	if _, ok := id.In(hitNoteRows); ok {
+		return true
+	}
+	if _, ok := id.In(hitNoteFolderRows); ok {
+		return true
+	}
+	if _, ok := id.In(hitNoteDisclosures); ok {
+		return true
+	}
+	// The live tree names its rows and chevrons in its own bound scope, which
+	// is what the pointer and focus actually carry.
+	n := &s.noteSidebarState().content
+	rows := n.view.treeScratch.rows
+	for i := range rows {
+		if id == n.page.tree.RowID(i) {
+			return true
+		}
+		if rows[i].folder && id == n.page.tree.DisclosureID(i) {
+			return true
+		}
+	}
+	return false
 }
 func (s *State) noteSidebarState() *noteSidebar {
 	return s.noteSidebarFor(s.deck.ActiveWorkspace())

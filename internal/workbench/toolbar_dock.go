@@ -273,10 +273,12 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 				return tool.id == hitToolbarLatency
 			})
 			for index := range terminalTools {
-				terminalTools[index].disabled = true
+				if terminalTools[index].id != hitNotesPanel {
+					terminalTools[index].disabled = true
+				}
 			}
 		}
-	} else if state.noteSidebarVisible() {
+	} else if state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) {
 		// Restored/disconnected sessions still need the action that closes the browser.
 		terminalTools = append(terminal[:0], barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: iconButtonActive})
 	}
