@@ -18,6 +18,54 @@ import (
 	"motty/internal/sshconn"
 )
 
+func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := connect(t, state, world)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	conn.shell(t).say("\x1b[0m")
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+	host := state.sessions[0].host
+	if host.ID == 0 {
+		t.Fatal("connected terminal session has no saved host id")
+	}
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialsBefore := len(world.conns)
+	state.connectParsed(parsed)
+
+	if len(world.conns) != dialsBefore+1 {
+		t.Fatalf("sftp link with password dialed %d connections, want %d (must not borrow the terminal session)", len(world.conns), dialsBefore+1)
+	}
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	tab, _ := w.findOpenTabForHost(host.ID)
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	if !tab.ownsConnection || tab.session.host.linkPassword != "ticket" {
+		t.Fatalf("sftp tab ownsConnection=%v linkPassword=%q, want its own ticket connection", tab.ownsConnection, tab.session.host.linkPassword)
+	}
+
+	second, err := parseConnection("sftp://deploy:ticket2@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(second)
+	if len(world.conns) != dialsBefore+2 {
+		t.Fatalf("second sftp link dialed %d connections, want %d (must not reuse the previous tab's connection)", len(world.conns), dialsBefore+2)
+	}
+}
+
 func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 	options := freshOptions(t)
 	state := newTestState(t, options)

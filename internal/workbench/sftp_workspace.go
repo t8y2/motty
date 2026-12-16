@@ -771,7 +771,9 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	}
 	state := w.owner
 	// Reuse a live connected terminal session for the same host when available.
-	if host.ID != 0 {
+	// A link carrying its own one-time password must authenticate on its own
+	// connection instead of borrowing a session opened with other credentials.
+	if host.ID != 0 && host.linkPassword == "" {
 		if live := state.connectedSessionForHostID(host.ID); live != nil {
 			tab := w.openRemoteTabFromSession(side, live, persist)
 			if tab != nil && initialPath != "" && tab.initialPath != initialPath {

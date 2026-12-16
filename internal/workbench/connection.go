@@ -1215,6 +1215,9 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
 func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
+	if host.linkPassword != "" {
+		return nil, nil
+	}
 	address := state.sessionAddress(host)
 	if only == 0 {
 		only = session.splitFrom
