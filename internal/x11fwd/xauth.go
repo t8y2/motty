@@ -158,6 +158,10 @@ type Environ struct {
 	Hostname   string
 	GOOS       string
 	ReadFile   func(string) ([]byte, error)
+	// ExplicitDisplay says Display came from the process environment rather
+	// than from the platform's default guess. An explicit DISPLAY wins over
+	// the built-in display.
+	ExplicitDisplay bool
 }
 
 // Local describes the display forwarded to and the real authorization for it.
@@ -212,12 +216,13 @@ func CurrentEnviron() Environ {
 	home, _ := os.UserHomeDir()
 	hostname, _ := os.Hostname()
 	display := os.Getenv("DISPLAY")
+	explicit := display != ""
 	if display == "" {
 		display = DefaultDisplay(goos, filepath.Glob, fileExists)
 	}
 	return Environ{
 		Display: display, Xauthority: os.Getenv("XAUTHORITY"),
-		Home: home, Hostname: hostname, GOOS: goos,
+		Home: home, Hostname: hostname, GOOS: goos, ExplicitDisplay: explicit,
 	}
 }
 
