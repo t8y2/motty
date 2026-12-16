@@ -324,7 +324,6 @@ func (state *State) executeRemoteSFTP(session *Session, view *sftpView) {
 		}
 		if sawBusy {
 			view.status = state.messages.SFTPExecuteTerminalBusy
-			view.detached.showWarningNotice(state.messages.SFTPWindow.Title, state.messages.SFTPExecuteTerminalBusy)
 			return
 		}
 		hostCopy := view.paneTab.session.host
