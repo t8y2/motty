@@ -31,6 +31,9 @@ click "设置"
 settle 600
 click "终端"
 settle 700
+# The gutter cards sit below the fold of the page.
+scroll 900 500 0 1100
+settle 500
 click "时间"
 settle 400
 click "127.0.0.1:2271"

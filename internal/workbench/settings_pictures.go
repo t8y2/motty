@@ -16,7 +16,7 @@ import (
 const (
 	settingsPictureWidth  = float32(66)
 	settingsPictureHeight = float32(42)
-	settingsPictureCard   = float32(78)
+	settingsPictureCard   = float32(80) // the thumbnail, the padding and the border
 )
 
 var settingsPictureHits = tree.Feature("settings-pictures")
@@ -61,24 +61,31 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 		// Every card of the row is as wide as its longest name needs, so no
 		// name is cut and the cards line up.
 		for _, option := range choices {
-			cardWidth = max(cardWidth, page.canvas().TextWidth(name(option), metrics.FontSizeS)+14)
+			cardWidth = max(cardWidth, page.canvas().TextWidth(name(option), metrics.FontSizeS)+16)
 		}
 		picked := -1
 		ui.Flow().Gap(8).LineGap(8).FillWidth().Children(func() {
 			for index, option := range choices {
 				words := name(option)
 				chosen := *value == option
-				border, borderWidth, ink := pal.line, float32(1), pal.muted
+				// The border is the same width on every card, so choosing one moves
+				// none of them; the chosen card's ring is drawn over it.
+				border, ink := pal.line, pal.muted
 				if chosen {
-					border, borderWidth, ink = pal.text, 2, pal.text
+					border, ink = pal.text, pal.text
 				}
 				card := ui.Column().Width(cardWidth).Shrink(0).PadSides(5, 5, 4, 5).Gap(3).Items(ui.Center).
-					Background(pal.surface).Radius(radius.control).Border(borderWidth, border).
+					Background(pal.surface).Radius(radius.control).Border(1, border).
 					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 					Focus(ui.Look{}.Ring(2, pal.focus))
+				if chosen {
+					card.DrawOver(func(d *ui.DrawContext) {
+						d.Canvas.RoundedOutline(d.Rect, radius.control, 2, border)
+					})
+				}
 				card.Children(func() {
 					picture(option)
-					ui.Text(words).FontSize(metrics.FontSizeS).Color(ink).LineHeight(16).Ellipsis().MaxWidth(cardWidth - 10)
+					ui.Text(words).FontSize(metrics.FontSizeS).Color(ink).LineHeight(16).Ellipsis().MaxWidth(cardWidth - 12)
 				})
 				// The hit is the page's, painted once it is laid out, so a card
 				// scrolled out of view stays a stop of the keyboard, as the page's
