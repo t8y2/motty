@@ -591,6 +591,8 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	before := state.settingsScroll
 	scroll := before
+	// Home and End go to an end of the page; the other keys move by a step.
+	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
 		if state.EditorFor(event.Target) != nil {
@@ -613,9 +615,9 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		case gfx.KeyUp:
 			scroll -= settingsKeyStep
 		case gfx.KeyHome:
-			scroll = 0
+			scroll, relative = 0, false
 		case gfx.KeyEnd:
-			scroll = maxScroll
+			scroll, relative = maxScroll, false
 		}
 	default:
 		return gfx.EventResult{}, false
@@ -623,7 +625,9 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	// Only a key that scrolls the page ends a focus being brought into view:
 	// the page then goes on from where it is shown, not from the reveal's aim.
 	if state.settings.revealing {
-		scroll += view.pageShown - before
+		if relative {
+			scroll += view.pageShown - before
+		}
 		state.endSettingsReveal()
 		before = state.settingsScroll
 	}

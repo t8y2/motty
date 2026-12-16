@@ -196,7 +196,10 @@ func (state *State) declareSettingsWorkspace() {
 		ui.Row().Fill().Children(func() {
 			page.nav(navWidth)
 			ui.Column().Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
-			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
+			// The header and the scroll share one viewport region: a press on the
+			// fixed title row is the viewport's as much as the scrolling room is.
+			ui.Column().Grow(1).Basis(0).FillHeight().
+				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true}).Children(func() {
 				// The title and the page-wide actions stay put while the groups
 				// scroll beneath them, so a quick wheel to either end does not
 				// carry them away and back.
@@ -208,12 +211,11 @@ func (state *State) declareSettingsWorkspace() {
 						page.area = areaPage
 					})
 				})
-				// The page draws its own bar, and the press on the page's empty room
-				// is the viewport's: the arrows and Home/End page it from there.
+				// The page draws its own bar, while the press on the page's empty
+				// room is the viewport's: the arrows and Home/End page it from there.
 				page.scroll = ui.ScrollAt(view.pageShown).Grow(1).Basis(0).FillWidth().Items(ui.Center).
 					Scrollbars().ScrollbarSize(catalogBarGutter).
-					ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "").
-					HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+					ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "")
 				page.scroll.Children(func() {
 					ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(0, margin, settingsPageBottom, margin).Children(func() {
 						state.paintSettingsCategory(&page)
