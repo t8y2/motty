@@ -129,6 +129,14 @@ func main() {
 	defer workbench.ShutdownSecurityKeyAgents()
 	var hotkeys *globalToggle
 	err := app.RunApplication(func(application *app.Application) error {
+		// The Dock tile appears with the first window; choose the icon before
+		// that so a saved color is shown from the start instead of the green
+		// packaged one.
+		if runtime.GOOS == "darwin" && !elevatedRun {
+			if iconErr := application.SetIcon(workbench.StartupIcon(stateDatabasePath())); iconErr != nil {
+				log.Printf("motty: restore Dock icon: %v", iconErr)
+			}
+		}
 		// A terminal prints icons from the Nerd Fonts private-use area, and no
 		// system font is known to draw them: user prompts and file tools would
 		// otherwise show boxes on a machine without a Nerd Font installed. The
@@ -746,14 +754,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	// handlers keep the events it leaves; the workbench's Paint stays its own.
 	mainWindow, err = hotkeys.OpenWindow(application.OpenWindow, state.WindowConfig(config), &canvas, background)
 	if err == nil {
-		// A macOS bundle keeps its packaged icon when it opens. Restore the
-		// user's choice explicitly once its native window exists.
-		if runtime.GOOS == "darwin" {
-			if iconErr := mainWindow.SetIcon(state.WindowIcon()); iconErr != nil {
-				log.Printf("motty: restore Dock icon: %v", iconErr)
-			}
-		}
 		state.SyncMenuBar()
+		state.SetWindowTitleControl(mainWindowTitle(), mainWindow.SetTitle)
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)

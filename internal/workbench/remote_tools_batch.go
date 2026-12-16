@@ -27,6 +27,9 @@ func (state *State) ensureRemoteMaps() {
 	if view.groupExpanded == nil {
 		view.groupExpanded = make(map[string]bool)
 	}
+	if view.resourceExpanded == nil {
+		view.resourceExpanded = make(map[string]bool)
+	}
 }
 
 func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
@@ -288,6 +291,12 @@ func (state *State) pruneStaleCheckedKeys() {
 func (state *State) toggleRemoteRowExpand(key string, kind remoteRowKind) {
 	state.ensureRemoteMaps()
 	view := &state.remote
+	if kind == remoteRowResourceGroup {
+		groupKey := state.resourceGroupKey(key)
+		view.resourceExpanded[groupKey] = !view.resourceExpanded[groupKey]
+		state.rebuildRemoteRows()
+		return
+	}
 	if kind == remoteRowComposeProject {
 		view.composeExpanded[key] = !view.composeExpanded[key]
 		state.rebuildRemoteRows()

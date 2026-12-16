@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -20,9 +21,19 @@ var (
 	hitRemoteContainerDetailsClose       = tree.ID(remoteToolsHits, "remote-container-details-close")
 	hitRemoteContainerDetailsOverview    = tree.ID(remoteToolsHits, "remote-container-details-overview")
 	hitRemoteContainerDetailsProcesses   = tree.ID(remoteToolsHits, "remote-container-details-processes")
+	hitRemoteContainerDetailsNetworks    = tree.ID(remoteToolsHits, "remote-container-details-networks")
 	hitRemoteContainerDetailsEnvironment = tree.ID(remoteToolsHits, "remote-container-details-environment")
 	hitRemoteContainerDetailsText        = tree.ID(remoteToolsHits, "remote-container-details-text")
 	hitRemoteContainerDetailsScroll      = tree.ID(remoteToolsHits, "remote-container-details-scroll")
+	hitRemoteContainerNetworkJoin        = tree.ID(remoteToolsHits, "remote-container-network-join")
+	hitRemoteContainerNetworkRefresh     = tree.ID(remoteToolsHits, "remote-container-network-refresh")
+)
+
+// hitRemoteContainerNetworkLeave and hitRemoteContainerNetworkReaddress name one
+// row's own buttons: the network they act on is the row's.
+var (
+	hitRemoteContainerNetworkLeave     = tree.Sub(remoteToolsHits, tree.Name("remote-container-network-leave"))
+	hitRemoteContainerNetworkReaddress = tree.Sub(remoteToolsHits, tree.Name("remote-container-network-readdress"))
 )
 
 type remoteContainerDetails struct {
@@ -38,9 +49,15 @@ type remoteContainerDetails struct {
 	environmentCancel  func()
 	environment        []remotetools.ProcessEnvironmentVariable
 	// usage is the docker stats sample the listing held when the dialog
-	// opened, so the overview and the table show the same figures.
-	usage      remotetools.ContainerUsage
-	usageKnown bool
+	// opened, so the overview and the table show the same figures. A tab that
+	// samples no usage of its own leaves it to this container's own read.
+	usage        remotetools.ContainerUsage
+	usageKnown   bool
+	usageLoading bool
+	usageFailed  bool
+	usageStatus  string
+	usageRequest uint64
+	usageCancel  func()
 	// The inspect read fills the overview's configuration rows. It has its own
 	// request, because switching to another tab cancels it.
 	inspectLoaded  bool
@@ -58,9 +75,22 @@ type remoteContainerDetails struct {
 	processesRequest uint64
 	processesCancel  func()
 	processes        []remotetools.ContainerProcess
-	overviewList     ui.ListState
-	processesList    ui.ListState
-	text             remoteDetailText
+	// The network tab reads where the container is attached, which the listing's
+	// sample does not carry, and the networks it can still join.
+	networksLoaded  bool
+	networksLoading bool
+	networksFailed  bool
+	networksStatus  string
+	// networksNotice is the outcome of the last join, leave or readdress,
+	// shown in the tab after the reload once networksLoading ends.
+	networksNotice  string
+	networksRequest uint64
+	networksCancel  func()
+	networks        remotetools.ContainerNetworks
+	overviewList    ui.ListState
+	processesList   ui.ListState
+	networksList    ui.ListState
+	text            remoteDetailText
 }
 
 func (state *State) cancelRemoteContainerProcesses() {
@@ -93,6 +123,26 @@ func (state *State) cancelRemoteContainerEnvironment() {
 	}
 }
 
+func (state *State) cancelRemoteContainerUsage() {
+	details := &state.remote.containerDetails
+	details.usageRequest++
+	details.usageLoading = false
+	if details.usageCancel != nil {
+		details.usageCancel()
+		details.usageCancel = nil
+	}
+}
+
+func (state *State) cancelRemoteContainerNetworks() {
+	details := &state.remote.containerDetails
+	details.networksRequest++
+	details.networksLoading = false
+	if details.networksCancel != nil {
+		details.networksCancel()
+		details.networksCancel = nil
+	}
+}
+
 func (state *State) openRemoteContainerDetails(container remotetools.Container) {
 	state.openRemoteContainerDetailsOnTab(container, hitRemoteContainerDetailsOverview)
 }
@@ -102,8 +152,12 @@ func (state *State) openRemoteContainerDetailsOnTab(container remotetools.Contai
 	state.cancelRemoteContainerEnvironment()
 	state.cancelRemoteContainerInspect()
 	state.cancelRemoteContainerProcesses()
+	state.cancelRemoteContainerUsage()
+	state.cancelRemoteContainerNetworks()
 	state.remote.containerDetailsSerial++
-	if tab != hitRemoteContainerDetailsProcesses && tab != hitRemoteContainerDetailsEnvironment {
+	switch tab {
+	case hitRemoteContainerDetailsProcesses, hitRemoteContainerDetailsNetworks, hitRemoteContainerDetailsEnvironment:
+	default:
 		tab = hitRemoteContainerDetailsOverview
 	}
 	state.remote.containerDetails = remoteContainerDetails{
@@ -113,10 +167,16 @@ func (state *State) openRemoteContainerDetailsOnTab(container remotetools.Contai
 	if usage, ok := state.remote.containerUsage[container.ID]; ok {
 		state.remote.containerDetails.usage = usage
 		state.remote.containerDetails.usageKnown = true
+	} else {
+		// The tab that opened the dialog sampled no usage: images, volumes and
+		// networks list the containers that use them, not their figures.
+		state.loadRemoteContainerUsage()
 	}
 	switch tab {
 	case hitRemoteContainerDetailsProcesses:
 		state.loadRemoteContainerProcesses()
+	case hitRemoteContainerDetailsNetworks:
+		state.loadRemoteContainerNetworks()
 	case hitRemoteContainerDetailsEnvironment:
 		state.loadRemoteContainerEnvironment()
 	default:
@@ -128,6 +188,8 @@ func (state *State) closeRemoteContainerDetails() {
 	state.cancelRemoteContainerEnvironment()
 	state.cancelRemoteContainerInspect()
 	state.cancelRemoteContainerProcesses()
+	state.cancelRemoteContainerUsage()
+	state.cancelRemoteContainerNetworks()
 	state.remote.containerDetails = remoteContainerDetails{}
 }
 
@@ -217,7 +279,13 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 
 func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 	details := &state.remote.containerDetails
-	if !details.open || (tab != hitRemoteContainerDetailsOverview && tab != hitRemoteContainerDetailsProcesses && tab != hitRemoteContainerDetailsEnvironment) {
+	if !details.open {
+		return
+	}
+	switch tab {
+	case hitRemoteContainerDetailsOverview, hitRemoteContainerDetailsProcesses,
+		hitRemoteContainerDetailsNetworks, hitRemoteContainerDetailsEnvironment:
+	default:
 		return
 	}
 	if details.tab == tab {
@@ -227,6 +295,9 @@ func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 		case hitRemoteContainerDetailsProcesses:
 			details.processesLoaded = false
 			state.loadRemoteContainerProcesses()
+		case hitRemoteContainerDetailsNetworks:
+			details.networksLoaded = false
+			state.loadRemoteContainerNetworks()
 		default:
 			state.loadRemoteContainerInspect()
 		}
@@ -237,6 +308,8 @@ func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 		state.cancelRemoteContainerEnvironment()
 	case hitRemoteContainerDetailsProcesses:
 		state.cancelRemoteContainerProcesses()
+	case hitRemoteContainerDetailsNetworks:
+		state.cancelRemoteContainerNetworks()
 	default:
 		state.cancelRemoteContainerInspect()
 	}
@@ -247,9 +320,77 @@ func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 		state.loadRemoteContainerEnvironment()
 	case hitRemoteContainerDetailsProcesses:
 		state.loadRemoteContainerProcesses()
+	case hitRemoteContainerDetailsNetworks:
+		state.loadRemoteContainerNetworks()
 	default:
 		state.loadRemoteContainerInspect()
 	}
+}
+
+// loadRemoteContainerNetworks reads where the container is attached and what it
+// can join; the network tab is the one tab whose subject the listing never has.
+func (state *State) loadRemoteContainerNetworks() {
+	details := &state.remote.containerDetails
+	if !details.open || details.tab != hitRemoteContainerDetailsNetworks ||
+		details.networksLoading || details.networksLoaded && !details.networksFailed {
+		return
+	}
+	session, ok := state.remoteSession()
+	if !ok {
+		details.networksLoading = false
+		details.networksFailed = true
+		details.networksLoaded = true
+		details.networksStatus = state.messages.History.StatusNotConnected
+		return
+	}
+	if state.remote.stale {
+		details.networksLoading = false
+		details.networksFailed = true
+		details.networksLoaded = true
+		details.networksStatus = state.messages.Tools.RemoteRefreshRequired
+		return
+	}
+	sourceID := state.remote.session
+	container := details.container
+	serial := details.serial
+	details.networksRequest++
+	request := details.networksRequest
+	details.networksLoading, details.networksFailed = true, false
+	details.networksStatus = state.messages.Tools.RemoteLoading
+	runner := state.remoteCommandRunner(session)
+	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
+	details.networksCancel = cancel
+	go func() {
+		defer cancel()
+		networks, err := remotetools.ReadContainerNetworks(ctx, runner, container.ID)
+		state.postRemoteToolsUpdate(func(state *State) {
+			state.applyRemoteContainerNetworks(serial, request, sourceID, container, networks, err)
+		})
+	}()
+}
+
+func (state *State) applyRemoteContainerNetworks(
+	serial, request uint64,
+	sourceID uint32,
+	container remotetools.Container,
+	networks remotetools.ContainerNetworks,
+	err error,
+) {
+	details := &state.remote.containerDetails
+	if !details.open || details.serial != serial || state.remote.session != sourceID ||
+		details.networksRequest != request || details.container.ID != container.ID {
+		return
+	}
+	details.networksCancel = nil
+	details.networksLoading = false
+	details.networksLoaded = true
+	if err != nil {
+		details.networksFailed = true
+		details.networksStatus = state.remoteErrorText(err)
+		return
+	}
+	details.networksFailed, details.networksStatus = false, ""
+	details.networks = networks
 }
 
 func (state *State) loadRemoteContainerProcesses() {
@@ -440,6 +581,70 @@ func (state *State) applyRemoteContainerInspect(
 	details.text.clearSelection()
 }
 
+// loadRemoteContainerUsage samples this container's own usage when the tab that
+// opened the dialog sampled none: docker stats reads every running container,
+// which the image, volume and network tabs have no use for.
+func (state *State) loadRemoteContainerUsage() {
+	details := &state.remote.containerDetails
+	if !details.open || details.usageLoading || details.usageKnown {
+		return
+	}
+	session, ok := state.remoteSession()
+	if !ok || state.remote.stale {
+		return
+	}
+	sourceID := state.remote.session
+	container := details.container
+	serial := details.serial
+	details.usageRequest++
+	request := details.usageRequest
+	details.usageLoading, details.usageFailed = true, false
+	details.usageStatus = ""
+	runner := state.remoteCommandRunner(session)
+	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
+	details.usageCancel = cancel
+	go func() {
+		defer cancel()
+		usage, known, err := remotetools.ContainerUsageOf(ctx, runner, container.ID)
+		state.postRemoteToolsUpdate(func(state *State) {
+			state.applyRemoteContainerUsage(serial, request, sourceID, container, usage, known, err)
+		})
+	}()
+}
+
+func (state *State) applyRemoteContainerUsage(
+	serial, request uint64,
+	sourceID uint32,
+	container remotetools.Container,
+	usage remotetools.ContainerUsage,
+	known bool,
+	err error,
+) {
+	details := &state.remote.containerDetails
+	if !details.open || details.serial != serial || state.remote.session != sourceID ||
+		details.usageRequest != request || details.container.ID != container.ID {
+		return
+	}
+	details.usageCancel = nil
+	details.usageLoading = false
+	if err != nil {
+		details.usageFailed = true
+		details.usageStatus = state.remoteErrorText(err)
+		return
+	}
+	if !known {
+		// A stopped container reports no sample; the cards keep their dash.
+		return
+	}
+	details.usage, details.usageKnown = usage, true
+	details.usageFailed, details.usageStatus = false, ""
+	// The listing's own figures stay in step with the sample this dialog read.
+	if state.remote.containerUsage == nil {
+		state.remote.containerUsage = make(map[string]remotetools.ContainerUsage, 1)
+	}
+	state.remote.containerUsage[container.ID] = usage
+}
+
 func (state *State) clickRemoteContainerDetails(id gfx.ID) bool {
 	details := &state.remote.containerDetails
 	if !details.open {
@@ -455,9 +660,10 @@ func (state *State) clickRemoteContainerDetails(id gfx.ID) bool {
 }
 
 // remoteContainerDetailTabIDs are the dialog's tabs, in order.
-var remoteContainerDetailTabIDs = [3]gfx.ID{
+var remoteContainerDetailTabIDs = [4]gfx.ID{
 	hitRemoteContainerDetailsOverview,
 	hitRemoteContainerDetailsProcesses,
+	hitRemoteContainerDetailsNetworks,
 	hitRemoteContainerDetailsEnvironment,
 }
 
@@ -466,6 +672,8 @@ func (state *State) remoteContainerDetailTabLabel(tab gfx.ID) string {
 	switch tab {
 	case hitRemoteContainerDetailsProcesses:
 		return m.RemoteContainerProcesses
+	case hitRemoteContainerDetailsNetworks:
+		return m.RemoteContainerNetworks
 	case hitRemoteContainerDetailsEnvironment:
 		return m.RemoteProcessEnvironment
 	}
@@ -476,6 +684,8 @@ func (state *State) remoteContainerDetailTab() gfx.ID {
 	switch state.remote.containerDetails.tab {
 	case hitRemoteContainerDetailsProcesses:
 		return hitRemoteContainerDetailsProcesses
+	case hitRemoteContainerDetailsNetworks:
+		return hitRemoteContainerDetailsNetworks
 	case hitRemoteContainerDetailsEnvironment:
 		return hitRemoteContainerDetailsEnvironment
 	}
@@ -500,6 +710,10 @@ func (state *State) remoteContainerOverviewBody(container remotetools.Container)
 			[2]string{m.RemoteContainerBlockIO, details.usage.BlockIO},
 			[2]string{m.RemoteContainerPIDs, details.usage.PIDs},
 		)
+	} else if details.usageLoading {
+		facts = append(facts, [2]string{m.RemoteContainerUsage, m.RemoteLoading})
+	} else if details.usageFailed {
+		facts = append(facts, [2]string{m.RemoteContainerUsage, details.usageStatus})
 	}
 	var configuration [][2]string
 	switch {
@@ -676,7 +890,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 	ct := details.container
 	viewport := ui.PageBounds()
 	// Compact, well-proportioned dialog so the main window stays visible around it.
-	contentWidth := min(float32(760), max(viewport.Width-48, 380))
+	contentWidth := min(float32(860), max(viewport.Width-48, 380))
 	bodyHeight := min(float32(490), max(viewport.Height-150, 280))
 	shortID := ct.ID
 	if len(shortID) > 12 {
@@ -718,21 +932,21 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 				if ct.Running() {
 					if ui.Button(m.RemoteRestart).Outline().Small().Shrink(0).Clicked() {
 						ui.After(func() {
-							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
+							state.remote.selected = state.containerRowKey(ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteRestart)
 						})
 					}
 					if ui.Button(m.RemoteStop).Outline().Small().Shrink(0).Clicked() {
 						ui.After(func() {
-							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
+							state.remote.selected = state.containerRowKey(ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteStop)
 						})
 					}
 					if ui.Button(m.RemoteEnterShell).Small().Shrink(0).Disabled(!state.remoteShellSupported()).Clicked() {
 						ui.After(func() {
-							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
+							state.remote.selected = state.containerRowKey(ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteShell)
 						})
@@ -740,7 +954,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 				} else {
 					if ui.Button(m.RemoteStart).Small().Shrink(0).Clicked() {
 						ui.After(func() {
-							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
+							state.remote.selected = state.containerRowKey(ct.ID)
 							state.closeRemoteContainerDetails()
 							state.clickRemoteRowAction(hitRemoteStart)
 						})
@@ -760,6 +974,8 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 					countText := ""
 					if tabID == hitRemoteContainerDetailsProcesses && details.processesLoaded {
 						countText = fmt.Sprintf("%d", len(details.processes))
+					} else if tabID == hitRemoteContainerDetailsNetworks && details.networksLoaded {
+						countText = fmt.Sprintf("%d", len(details.networks.Attached))
 					} else if tabID == hitRemoteContainerDetailsEnvironment && details.environmentLoaded {
 						countText = fmt.Sprintf("%d", len(details.environment))
 					}
@@ -792,6 +1008,8 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 				state.declareContainerOverviewTab(rp, details, ct)
 			case hitRemoteContainerDetailsProcesses:
 				state.declareContainerProcessesTab(rp, details, ct, shortID)
+			case hitRemoteContainerDetailsNetworks:
+				state.declareContainerNetworksTab(rp, details, ct)
 			default:
 				state.declareContainerEnvironmentTab(rp, details, contentWidth-28)
 			}
@@ -807,14 +1025,32 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 	}
 }
 
+// hintRemotePillValue offers the whole address of a pill the row had to cut.
+// A pill that fits asks for no hint: the tooltip is only what the row hid.
+func hintRemotePillValue(canvas *gfx.Canvas, value string, style gfx.TextStyle, bounds gfx.Rect, dot bool) {
+	avail := bounds.Width - 14 // the pill's own side padding
+	if dot {
+		avail -= 11
+	}
+	if avail <= 0 || canvas.TextWidthStyle(value, style) <= avail {
+		return
+	}
+	canvas.HoverHint(0, bounds, value)
+}
+
 func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container) {
 	m := state.messages.Tools
 	cpuVal, memVal, netVal, pidsVal := "—", "—", "—", "—"
-	if details.usageKnown {
+	switch {
+	case details.usageKnown:
 		cpuVal = containerPercent(details.usage.CPUPercent)
 		memVal = details.usage.MemoryUsed + " / " + details.usage.MemoryLimit
 		netVal = details.usage.NetIO
 		pidsVal = details.usage.PIDs
+	case details.usageLoading:
+		// The sample is on its way: the cards say so rather than reading as a
+		// container with nothing to report.
+		cpuVal, memVal, netVal, pidsVal = "…", "…", "…", "…"
 	}
 	// 4 compact Monitor-style metric cards
 	ui.Row().Height(60).FillWidth().Shrink(0).Gap(8).Children(func() {
@@ -831,6 +1067,9 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 			paintRemoteMetricCard(d.Canvas, d.Rect, rp, m.RemoteContainerPIDs, pidsVal, "", gfx.Color{})
 		})
 	})
+	if details.usageFailed && details.usageStatus != "" {
+		ui.Text(details.usageStatus).FontSize(11).Color(rp.red).Shrink(0).Ellipsis()
+	}
 
 	// Structured rounded key-value details card
 	items := state.containerOverviewItems(ct)
@@ -840,7 +1079,10 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 				return
 			}
 			it := items[row.Index]
-			el := row.Element.Height(26).Shrink(0).FillWidth().Items(ui.Center).PadSides(0, 10, 0, 12).Gap(10)
+			// Long ids, mount paths and commands are trimmed to the value column;
+			// pointing at the row shows the whole of them.
+			el := row.Element.Height(26).Shrink(0).FillWidth().Items(ui.Center).PadSides(0, 10, 0, 12).Gap(10).
+				EllipsisTooltip(true)
 			if row.Selected() {
 				el = el.Background(rp.rowHover)
 			} else {
@@ -853,13 +1095,15 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 					canvas.Clip(rect)
 					switch it.kind {
 					case "port":
+						style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
 						paintRemotePill(canvas, rect.X, rect.Y+(rect.Height-20)/2, 20, it.value,
-							gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true},
-							rp.card, rp.border, gfx.Color{}, false, rect.Width)
+							style, rp.card, rp.border, gfx.Color{}, false, rect.Width)
+						hintRemotePillValue(canvas, it.value, style, rect, false)
 					case "network":
+						style := gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true}
 						paintRemotePill(canvas, rect.X, rect.Y+(rect.Height-20)/2, 20, it.value,
-							gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true},
-							rp.card, rp.border, rp.blue, true, rect.Width)
+							style, rp.card, rp.border, rp.blue, true, rect.Width)
+						hintRemotePillValue(canvas, it.value, style, rect, true)
 					case "mount":
 						x := rect.X
 						if it.extra != "" {
@@ -869,9 +1113,8 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 							x += pw + 8
 						}
 						avail := max(rect.X+rect.Width-x, 0)
-						style := gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true}
-						canvas.Label(canvas.FitLine(it.value, style.Size, style.Weight, avail),
-							gfx.Rect{X: x, Y: rect.Y, Width: avail, Height: rect.Height}, style)
+						canvas.LabelEllipsis(it.value, gfx.Rect{X: x, Y: rect.Y, Width: avail, Height: rect.Height},
+							gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true})
 					case "state":
 						fg := rp.muted
 						if it.value == "running" {
@@ -881,11 +1124,9 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 						}
 						canvas.Label(it.value, rect, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium, Color: fg, Mono: true})
 					case "mono":
-						style := gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true}
-						canvas.Label(canvas.FitLine(it.value, style.Size, style.Weight, rect.Width), rect, style)
+						canvas.LabelEllipsis(it.value, rect, gfx.TextStyle{Size: 11.5, Color: rp.text, Mono: true})
 					default:
-						style := gfx.TextStyle{Size: 12, Color: rp.text}
-						canvas.Label(canvas.FitLine(it.value, style.Size, style.Weight, rect.Width), rect, style)
+						canvas.LabelEllipsis(it.value, rect, gfx.TextStyle{Size: 12, Color: rp.text})
 					}
 					canvas.Unclip()
 				})
@@ -1029,6 +1270,373 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 			}
 		})
 	}
+}
+
+// The attached-networks table's columns: what driver, address, gateway, subnet,
+// link address and alias cells take, the actions strip's width, and the row's
+// horizontal insets. The header and the rows share them so the two line up.
+const (
+	netColDriver  = float32(58)
+	netColIPv4    = float32(94)
+	netColGateway = float32(94)
+	netColSubnet  = float32(108)
+	netColMAC     = float32(120)
+	netColActions = float32(52)
+	netRowPadL    = float32(10)
+	netRowPadR    = float32(6)
+	netRowGap     = float32(8)
+)
+
+// declareContainerNetworksTab shows where the container is attached and offers
+// what the engine does on a live container: joining a network, leaving one, and
+// a new address, which is a leave and a join.
+func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container) {
+	m := state.messages.Tools
+	links := details.networks.Attached
+	notice, tone := "", gfx.Color{}
+	switch {
+	case details.networksLoading && !details.networksLoaded:
+		notice, tone = m.RemoteLoading, rp.muted
+	case details.networksFailed:
+		notice, tone = details.networksStatus, rp.red
+	case details.networksNotice != "" && !details.networksLoading:
+		notice, tone = details.networksNotice, rp.green
+	case details.networksLoaded && len(links) == 0:
+		notice, tone = m.RemoteContainerNetworksEmpty, rp.muted
+	}
+	drivers := make(map[string]string, len(details.networks.Available))
+	for _, option := range details.networks.Available {
+		drivers[option.Name] = option.Driver
+	}
+	ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
+		ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 10, 0, 10).Items(ui.Center).Gap(8).Children(func() {
+			if notice != "" {
+				ui.Text(notice).FontSize(11.5).Color(tone).Ellipsis().Grow(1)
+			} else {
+				ui.Text(fmt.Sprintf(m.RemoteContainerNetworkAttachedFmt, len(links))).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
+			}
+			if ui.Button(m.RemoteContainerNetworkJoin).Icon(lucideIcons[iconPlus]).Outline().Small().Shrink(0).
+				Disabled(details.networksLoading || !details.networksLoaded).Clicked() {
+				ui.After(func() { state.askJoinContainerNetwork() })
+			}
+			if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.networksLoading).Clicked() {
+				ui.After(func() {
+					details.networksLoaded, details.networksFailed = false, false
+					details.networksNotice = ""
+					state.loadRemoteContainerNetworks()
+				})
+			}
+		})
+		ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
+		// The header names each column the rows print, with the same widths and
+		// gaps as the rows so every label sits over its values.
+		ui.Row().Height(26).FillWidth().Shrink(0).Items(ui.Center).
+			PadSides(0, netRowPadR, 0, netRowPadL).Gap(netRowGap).Children(func() {
+			labelStyle := func(label string) ui.Box {
+				return ui.Text(label).FontSize(10.5).Weight(gfx.WeightMedium).Color(rp.faint).Ellipsis()
+			}
+			labelStyle(m.RemoteColNetwork).Grow(1).MinWidth(110)
+			labelStyle(m.RemoteColDriver).Width(netColDriver).Shrink(0)
+			labelStyle(m.RemoteContainerNetworkColIPv4).Width(netColIPv4).Shrink(0)
+			labelStyle(m.RemoteContainerNetworkColGateway).Width(netColGateway).Shrink(0)
+			labelStyle(m.RemoteColSubnet).Width(netColSubnet).Shrink(0)
+			labelStyle(m.RemoteContainerNetworkColMAC).Width(netColMAC).Shrink(0)
+			labelStyle(m.RemoteContainerNetworkColAliases).Grow(1).MinWidth(70)
+			ui.Slot().Width(netColActions).Shrink(0)
+		})
+		ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
+		ui.List(&details.networksList, len(links), func(row ui.ListRow) {
+			if row.Index < 0 || row.Index >= len(links) {
+				return
+			}
+			link := links[row.Index]
+			el := row.Element.Height(34).Shrink(0).FillWidth().Items(ui.Center).
+				PadSides(0, netRowPadR, 0, netRowPadL).Gap(netRowGap)
+			if row.Selected() {
+				el = el.Background(rp.rowHover)
+			} else {
+				el = el.Hover(ui.Look{}.Background(rp.rowHover))
+			}
+			el.Children(func() {
+				// The flexible name and alias columns share the room the fixed
+				// columns leave, so the alias stays readable; a narrow window
+				// ellipsizes either and the tooltip carries the whole text.
+				ui.Text(link.Name).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Mono().
+					Ellipsis().Grow(1).MinWidth(110)
+				driver := drivers[link.Name]
+				if driver == "" {
+					driver = "—"
+				}
+				ui.Text(driver).Width(netColDriver).FontSize(11).Color(rp.muted).Ellipsis().Shrink(0)
+				address := link.IPAddress
+				if address == "" {
+					address = "—"
+				}
+				ui.Text(address).Width(netColIPv4).FontSize(11.5).Color(rp.text).Mono().Ellipsis().Shrink(0)
+				gateway := link.Gateway
+				if gateway == "" {
+					gateway = "—"
+				}
+				ui.Text(gateway).Width(netColGateway).FontSize(11).Color(rp.muted).Mono().Ellipsis().Shrink(0)
+				subnet := details.networks.Addressing[link.Name].Subnet
+				if subnet == "" {
+					subnet = "—"
+				}
+				ui.Text(subnet).Width(netColSubnet).FontSize(11).Color(rp.muted).Mono().Ellipsis().Shrink(0)
+				mac := link.MAC
+				if mac == "" {
+					mac = "—"
+				}
+				ui.Text(mac).Width(netColMAC).FontSize(11).Color(rp.faint).Mono().Ellipsis().Shrink(0)
+				aliases := strings.Join(link.Aliases, ", ")
+				if aliases == "" {
+					aliases = "—"
+				}
+				ui.Text(aliases).FontSize(11).Color(rp.muted).Ellipsis().Grow(1).MinWidth(70)
+				actions := ui.Row().Width(netColActions).Height(24).Items(ui.Center).Gap(8).Shrink(0)
+				actions.Children(func() {
+					readdress := ui.ButtonBase(m.RemoteContainerNetworkReaddress).Size(22, 22).Radius(5).Ghost().Shrink(0).
+						Tooltip(m.RemoteContainerNetworkReaddress)
+					readdress.Children(func() { ui.Icon(lucideIcons[iconPencil]).Size(12, 12).Color(rp.faint).Shrink(0) })
+					if readdress.Clicked() {
+						network, current := link.Name, link.IPAddress
+						ui.After(func() { state.askReaddressContainerNetwork(network, current) })
+					}
+					leave := ui.ButtonBase(m.RemoteContainerNetworkLeave).Size(22, 22).Radius(5).Ghost().Shrink(0).
+						Tooltip(m.RemoteContainerNetworkLeave)
+					leave.Children(func() { ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(rp.faint).Shrink(0) })
+					if leave.Clicked() {
+						network := link.Name
+						ui.After(func() { state.askLeaveContainerNetwork(network) })
+					}
+				})
+				if row.Index+1 < len(links) {
+					ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)
+				}
+			})
+		}).Grow(1).Shrink(1).FillWidth().Label(m.RemoteContainerNetworks)
+		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
+			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+		})
+	})
+}
+
+// askJoinContainerNetwork asks for the network and, optionally, the address the
+// container takes there. The engine assigns one from the network's subnet when
+// the field is left empty.
+func (state *State) askJoinContainerNetwork() {
+	details := &state.remote.containerDetails
+	if !details.open {
+		return
+	}
+	m := state.messages.Tools
+	names := make([]string, 0, len(details.networks.Available))
+	notes := make(map[string]string, len(details.networks.Available))
+	for _, option := range details.networks.Available {
+		names = append(names, option.Name)
+		addressing := details.networks.Addressing[option.Name]
+		parts := make([]string, 0, 3)
+		if driver := strings.TrimSpace(option.Driver); driver != "" {
+			parts = append(parts, driver)
+		}
+		if subnet := strings.TrimSpace(addressing.Subnet); subnet != "" {
+			parts = append(parts, subnet)
+		}
+		parts = append(parts, fmt.Sprintf(m.RemoteContainerNetworkChoiceContainersFmt, len(addressing.Used)))
+		notes[option.Name] = strings.Join(parts, " · ")
+	}
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
+	state.openForm(formDialog{
+		title: m.RemoteContainerNetworkJoinTitle, description: m.RemoteContainerNetworkJoinDescription,
+		submit: m.RemoteContainerNetworkJoin,
+		run: func(state *State, form *formDialog) string {
+			network := strings.TrimSpace(form.value(0))
+			ip := strings.TrimSpace(form.value(1))
+			if !remotetools.ValidName(network) {
+				return m.RemoteContainerNetworkBadName
+			}
+			if options := state.remote.containerDetails.networks.Available; len(options) > 0 {
+				known := false
+				for _, option := range options {
+					known = known || option.Name == network
+				}
+				if !known {
+					return fmt.Sprintf(m.RemoteContainerNetworkUnknownFmt, network)
+				}
+			}
+			if ip != "" && !remotetools.ValidStaticIP(ip) {
+				return m.RemoteContainerNetworkBadIP
+			}
+			container := state.remote.containerDetails.container
+			if ip != "" {
+				if problem := state.staticAddressProblem(network, ip, container.ID); problem != "" {
+					return problem
+				}
+			}
+			state.restoreRemoteToolsSurface()
+			state.runContainerNetworkAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteContainerNetworkJoin+" "+network),
+				func(ctx context.Context, runner remotetools.Runner) error {
+					return remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, ip)
+				})
+			return ""
+		},
+		cancel: back,
+	}, formField{label: m.RemoteContainerNetworkField, placeholder: m.RemoteContainerNetworkFieldPlaceholder, choices: names, choiceNotes: notes},
+		formField{label: m.RemoteContainerNetworkOptionalIPField})
+}
+
+// askLeaveContainerNetwork asks before taking the container off a network, which
+// costs it that network's connectivity at once.
+func (state *State) askLeaveContainerNetwork(network string) {
+	details := &state.remote.containerDetails
+	if !details.open || network == "" {
+		return
+	}
+	m := state.messages.Tools
+	container := details.container
+	state.confirmRemote(m.RemoteContainerNetworkLeave,
+		fmt.Sprintf(m.RemoteContainerNetworkLeaveDescriptionFmt, network), m.RemoteContainerNetworkLeave,
+		func(state *State) {
+			state.runContainerNetworkAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteContainerNetworkLeave+" "+network),
+				func(ctx context.Context, runner remotetools.Runner) error {
+					return remotetools.ContainerLeaveNetwork(ctx, runner, network, container.ID)
+				})
+		})
+}
+
+// askReaddressContainerNetwork asks for the address the container takes when it
+// rejoins the network: the engine has no command that moves one in place.
+func (state *State) askReaddressContainerNetwork(network, current string) {
+	details := &state.remote.containerDetails
+	if !details.open || network == "" {
+		return
+	}
+	m := state.messages.Tools
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
+	form := state.openForm(formDialog{
+		title:       m.RemoteContainerNetworkReaddress,
+		description: fmt.Sprintf(m.RemoteContainerNetworkReaddressDescriptionFmt, network),
+		submit:      m.RemoteContainerNetworkReaddress,
+		run: func(state *State, form *formDialog) string {
+			ip := strings.TrimSpace(form.value(0))
+			if !remotetools.ValidStaticIP(ip) {
+				return m.RemoteContainerNetworkBadIP
+			}
+			container := state.remote.containerDetails.container
+			if problem := state.staticAddressProblem(network, ip, container.ID); problem != "" {
+				return problem
+			}
+			state.restoreRemoteToolsSurface()
+			state.runContainerNetworkAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteContainerNetworkReaddress+" "+network+" → "+ip),
+				func(ctx context.Context, runner remotetools.Runner) error {
+					if err := remotetools.ContainerLeaveNetwork(ctx, runner, network, container.ID); err != nil {
+						return err
+					}
+					if err := remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, ip); err != nil {
+						// The leave already detached the container: put it back on
+						// its previous address rather than leaving it without the
+						// network the user only meant to renumber.
+						if restoreErr := remotetools.ContainerJoinNetwork(ctx, runner, network, container.ID, current); restoreErr != nil {
+							return fmt.Errorf("%w; restore failed: %v", err, restoreErr)
+						}
+						return err
+					}
+					return nil
+				})
+			return ""
+		},
+		cancel: back,
+	}, formField{label: m.RemoteContainerNetworkIPField})
+	if current != "" {
+		form.set(0, current)
+	}
+}
+
+// staticAddressProblem reports what stops ip being given to the container on
+// the network, or "" when the address is free.
+func (state *State) staticAddressProblem(network, ip, containerID string) string {
+	m := state.messages.Tools
+	addressing, ok := state.remote.containerDetails.networks.Addressing[network]
+	if !ok {
+		return fmt.Sprintf(m.RemoteContainerNetworkAddressUnknownFmt, network)
+	}
+	err := remotetools.CheckStaticAddress(addressing, ip, containerID)
+	var failure *remotetools.Failure
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, remotetools.ErrAddressTaken):
+		holder := ""
+		if errors.As(err, &failure) {
+			holder = failure.Message
+		}
+		return fmt.Sprintf(m.RemoteContainerNetworkAddressTakenFmt, ip, holder)
+	case errors.Is(err, remotetools.ErrAddressOutsideSubnet):
+		return fmt.Sprintf(m.RemoteContainerNetworkAddressOutsideFmt, ip, addressing.Subnet)
+	case errors.Is(err, remotetools.ErrAddressReserved):
+		return m.RemoteContainerNetworkAddressReserved
+	}
+	return state.remoteErrorText(err)
+}
+
+// runContainerNetworkAction changes where a container is attached, then reads
+// the endpoint list and the tab's listing again: both move with the change.
+func (state *State) runContainerNetworkAction(done string, action func(context.Context, remotetools.Runner) error) {
+	view := &state.remote
+	details := &view.containerDetails
+	if !details.open || view.stale || view.loading || view.collectedAt.IsZero() {
+		reason := state.messages.Tools.RemoteRefreshRequired
+		view.status, view.failed = reason, true
+		if details.open {
+			details.networksLoaded, details.networksFailed = true, true
+			details.networksStatus, details.networksNotice = reason, ""
+		}
+		return
+	}
+	session, ok := state.remoteSession()
+	if !ok {
+		return
+	}
+	view.serial++
+	serial, sourceID := view.serial, session.ID
+	detailsSerial := details.serial
+	details.networksNotice = ""
+	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
+	runner := state.remoteCommandRunner(session)
+	go func() {
+		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
+		defer cancel()
+		err := action(ctx, runner)
+		state.postRemoteToolsUpdate(func(state *State) {
+			view := &state.remote
+			if view.serial != serial || view.session != sourceID {
+				return
+			}
+			// The reading ends even when a dialog opened over the tools: leaving
+			// the list loading would refuse the next change until a refresh.
+			view.loading = false
+			if !state.remoteToolsVisible() {
+				return
+			}
+			if err != nil {
+				reason := state.remoteErrorText(err)
+				view.failed, view.status = true, reason
+				if details := &view.containerDetails; details.open && details.serial == detailsSerial {
+					details.networksLoaded, details.networksFailed = true, true
+					details.networksStatus, details.networksNotice = reason, ""
+				}
+				return
+			}
+			view.failed, view.status = false, done
+			if details := &view.containerDetails; details.open && details.serial == detailsSerial {
+				details.networksLoaded, details.networksFailed = false, false
+				details.networksStatus, details.networksNotice = "", done
+				state.loadRemoteContainerNetworks()
+			}
+			state.refreshRemoteTools()
+			view.note = done
+		})
+	}()
 }
 
 func (state *State) declareContainerEnvironmentTab(rp remoteVisualColors, details *remoteContainerDetails, width float32) {

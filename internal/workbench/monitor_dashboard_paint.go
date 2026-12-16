@@ -34,12 +34,20 @@ type dashboardRow struct {
 	graphs                                          [4]int
 	graphCount                                      int
 	infoOpen                                        bool
+	idKey                                           string
 	gpuKey, gpuPrepared                             string
 	gpuChoice                                       int
-	gpuX                                            []float32
-	gpuValues                                       [2][]float32
-	gpuCharts                                       [2]dashboardChart
-	gpuChartIDs                                     [2]gfx.ID
+	gpuAll                                          bool
+	gpuSeries                                       []dashboardGPUSeries
+}
+
+// dashboardGPUSeries is one GPU's chart data and the canvases that draw it, so
+// the multi-GPU page can show every card from the same snapshot.
+type dashboardGPUSeries struct {
+	x      []float32
+	values [2][]float32
+	charts [2]dashboardChart
+	ids    [2]gfx.ID
 }
 
 type dashboardChart struct {
@@ -65,12 +73,9 @@ func (s *State) dashboardRow(p *monitoring.Panel, id string, width int) *dashboa
 	key := p.ID + "/" + id
 	r := d.rows[key]
 	if r == nil {
-		r = &dashboardRow{}
+		r = &dashboardRow{idKey: key}
 		for i := range r.chartIDs {
 			r.chartIDs[i] = tree.ID(dashboardHits, fmt.Sprintf("chart-%s-%s-%d", p.ID, id, i))
-		}
-		for i := range r.gpuChartIDs {
-			r.gpuChartIDs[i] = tree.ID(dashboardHits, fmt.Sprintf("gpu-chart-%s-%s-%d", p.ID, id, i))
 		}
 		d.rows[key] = r
 	}
@@ -182,6 +187,9 @@ func (s *State) declareDashboardEmpty() ui.Box {
 func dashboardHostHeight(r *dashboardRow, w float32) float32 {
 	header := dashboardHeadingHeight(w)
 	if r.page == 3 {
+		if dashboardGPUAllActive(r) {
+			return header + dashboardGPUAllHeight(r, w) + 18
+		}
 		return header + dashboardGPUSummaryHeight(r, w) + dashboardGPUPlotHeight(w) + 54
 	}
 	if r.page == 1 {

@@ -2,6 +2,9 @@ package workbench
 
 import (
 	"fmt"
+	"os"
+
+	"motty/internal/sftpclient"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -38,6 +41,7 @@ var (
 	sftpWindowActions            = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("actions")), tree.Sub(sftpWindowRemote, tree.Name("actions"))}
 	sftpWindowMenuActions        = tree.Sub(sftpWindowHits, tree.Name("menu-actions"))
 	sftpWindowUp                 = [2]gfx.ID{tree.ID(sftpWindowLocal, "up"), tree.ID(sftpWindowRemote, "up")}
+	sftpWindowParentRow          = [2]gfx.ID{tree.ID(sftpWindowLocal, "parent-row"), tree.ID(sftpWindowRemote, "parent-row")}
 	sftpWindowRefresh            = [2]gfx.ID{tree.ID(sftpWindowLocal, "refresh"), tree.ID(sftpWindowRemote, "refresh")}
 	sftpWindowNewFile            = [2]gfx.ID{tree.ID(sftpWindowLocal, "new-file"), tree.ID(sftpWindowRemote, "new-file")}
 	sftpWindowNewFolder          = [2]gfx.ID{tree.ID(sftpWindowLocal, "new-folder"), tree.ID(sftpWindowRemote, "new-folder")}
@@ -87,6 +91,7 @@ type sftpWindowScratch struct {
 	header       ui.Box
 	address      ui.Box
 	addressWidth float32
+	listTopPad   float32
 	list         ui.Box
 	tree         ui.Box
 	treeSet      bool
@@ -500,7 +505,7 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	folder.visibleRows = max(1, int(viewportHeight/sftpRowHeight))
 	w.ui.listRows[side] = gfx.Rect{
 		X:      listBounds.X + sftpMarqueeGutter,
-		Y:      listBounds.Y + sftpMarqueeGutter,
+		Y:      listBounds.Y + s.listTopPad,
 		Width:  max(listBounds.Width-catalogBarGutter-2*sftpMarqueeGutter, 0),
 		Height: viewportHeight,
 	}
@@ -601,7 +606,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	}
 	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(28, 28), id: id}
+		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id: id}
 		s.buttonCount++
 	}
 	controlBg := w.owner.sftpPaneControlBg()
@@ -643,7 +648,6 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				}
 				icon(sftpWindowTreeToggle[side], iconDirectoryTree, treeHint, treeDisabled, treeStyle)
 				if bounds.Width >= sftpPaneNavigationWidth {
-					icon(sftpWindowUp[side], iconSFTPUp, m.SFTPUp, w.upDisabled(side), iconButtonQuiet)
 					icon(sftpWindowRefresh[side], iconRefresh, m.SFTPRefresh, w.refreshDisabled(side), iconButtonQuiet)
 				}
 				hiddenStyle := iconButtonQuiet
@@ -669,7 +673,8 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					folder.pathEditing = false
 					folder.resetPathInput()
 				}
-				addressWidth := max(bounds.Width-2*10-2*sftpButton-2*2, 80)
+				icon(sftpWindowUp[side], iconSFTPUp, m.SFTPUp, w.upDisabled(side), iconButtonQuiet)
+				addressWidth := max(bounds.Width-2*10-3*sftpButton-3*2, 80)
 				if s.addressWidth > 0 {
 					addressWidth = s.addressWidth
 				}
@@ -755,6 +760,12 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					Hit(sftpWindowTreeSplit[side], m.SFTPWindow.DirectoryTree)
 			}
 			ui.Column().Grow(1).Background(listBg).Children(func() {
+				s.listTopPad = sftpMarqueeGutter
+				if w.parentDirectory(side) != "" && !folder.searching() {
+					ui.Slot().Height(s.listTopPad).Shrink(0)
+					w.declareParentRow(side, viewportRowWidth)
+					s.listTopPad = 0
+				}
 				folder.prepareSFTPList()
 				folder.seedSFTPListChoice()
 				bottomPad := float32(0)
@@ -763,7 +774,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				}
 				s.list = ui.List(&folder.list, len(folder.rows), func(row ui.ListRow) {
 					w.declareListRow(row, side, tab, bounds.Width, contentRowWidth, columns)
-				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(sftpMarqueeGutter, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
+				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(s.listTopPad, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
 					folder.takeSFTPListChoice()
@@ -808,6 +819,33 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			w.ui.placesAnchor[side] = button.box
 		}
 	}
+}
+
+func (w *sftpWindow) declareParentRow(side int, width float32) {
+	id, label := sftpWindowParentRow[side], w.owner.messages.SFTPUp
+	pal, canvas := w.owner.pal, ui.Canvas()
+	disabled := w.upDisabled(side)
+	selected := !disabled && canvas.Focused() == id && w.sideSelection(side).count == 0
+	ink, background := pal.text, w.owner.sftpPaneListBg()
+	switch {
+	case disabled:
+		ink = pal.muted
+	case selected:
+		background = pal.accentSoft
+	case canvas.Hovered() == id:
+		background = pal.surfaceSoft
+	}
+	box := ui.Row().Width(width).Height(sftpRowHeight).Shrink(0).MarginSides(0, 0, 0, sftpMarqueeGutter).
+		Gap(8).PadX(8).Items(ui.Center).Background(background).Radius(cornerPx(4)).
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled, Selected: selected})
+	if !disabled && canvas.FocusVisible() == id {
+		box.Border(1, pal.focus)
+	}
+	box.Children(func() {
+		folderIcon, _ := sftpFileIcon(sftpclient.Entry{Mode: os.ModeDir})
+		ui.Icon(*folderIcon).Color(gfx.Color{Alpha: 1})
+		ui.Text("..").Color(ink)
+	})
 }
 
 func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, paneWidth, rowWidth float32, columns sftpColumnMetrics) {
@@ -948,6 +986,11 @@ func (w *sftpWindow) declareWindowMenu() {
 }
 
 func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
+	// The badge is on the tooltip layer, above the drop hint painted below, so
+	// the dragged file's name stays beside the pointer while a target is shown.
+	if !w.drag.outside && len(w.drag.entries) > 0 {
+		paintSFTPDragBadge(canvas, w.drag.at, w.drag.entries, w.pal)
+	}
 	if w.drag.target.kind == sftpDragNone && w.drag.active {
 		dstSide := 1 - w.drag.fromSide
 		if dstTab := w.visibleTabOn(dstSide); dstTab != nil && dstTab.ready() {
@@ -1004,9 +1047,6 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 		case sftpMoveTargetCrumb:
 			paintSFTPBreadcrumbDropHighlight(canvas, move.rect, w.pal)
 		}
-	}
-	if !w.drag.outside && len(w.drag.entries) > 0 {
-		paintSFTPDragBadge(canvas, w.drag.at, w.drag.entries, w.pal)
 	}
 }
 

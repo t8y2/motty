@@ -24,12 +24,31 @@ func smallDialogFooterAdjust(theme gfx.Theme) float32 {
 	return max(height, 20) - max(height-4, 20)
 }
 
+// remoteSurfaceBehindForm reports whether a details window the tools own is open
+// under the form: the tools surface keeps those dialogs, so it is drawn as the
+// backdrop of a form opened from one of them.
+func (state *State) remoteSurfaceBehindForm() bool {
+	if state.remoteWindow != nil {
+		return false
+	}
+	details := &state.remote
+	return details.containerDetails.open || details.processDetails.open && !details.processDetails.fromMonitor
+}
+
+// declareRemoteToolsOverDialog draws the tools surface below the open form, so a
+// form that changes a container or a process is read against it.
+func (state *State) declareRemoteToolsOverDialog() {
+	if state.remoteSurfaceBehindForm() {
+		state.declareRemoteToolsModal()
+	}
+}
+
 // declareRemoteToolsModal declares the in-window remote tools surface as a
 // dialog of the workbench page: its tabs, search, refresh controls, tables,
 // status and actions are page elements, and its menus and details dialogs are
 // overlays of the same page.
 func (state *State) declareRemoteToolsModal() {
-	if state.modal != modalRemoteTools {
+	if state.modal != modalRemoteTools && !(state.modal == modalForm && state.remoteSurfaceBehindForm()) {
 		return
 	}
 	if _, ok := state.remoteSession(); !ok {
@@ -226,6 +245,11 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 				ui.After(func() { act(hitRemoteComposeCollapseAll) })
 			}
 		})
+	case remoteNetworks:
+		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(6).MarginSides(4, 0, 2, 0).Children(func() {
+			ui.Spacer()
+			state.declareRemoteGroupFoldButtons(hitRemoteGroupExpandAll, hitRemoteGroupCollapseAll, 28, act)
+		})
 	case remoteImages:
 		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
 			labelFn := view.imageFilterLbl
@@ -237,7 +261,26 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 				state.rebuildRemoteRows()
 			}
 			ui.Spacer()
+			state.declareRemoteGroupFoldButtons(hitRemoteGroupExpandAll, hitRemoteGroupCollapseAll, 28, act)
 		})
+	}
+}
+
+// declareRemoteGroupFoldButtons declares the two buttons that fold every
+// resource on the tab open or shut, shared by the networks and images tabs.
+func (state *State) declareRemoteGroupFoldButtons(expand, collapse gfx.ID, size float32, act func(gfx.ID)) {
+	m := state.messages.Tools
+	expandLabel, collapseLabel := m.RemoteNetworkExpandAll, m.RemoteNetworkCollapseAll
+	if state.remote.tab == remoteImages {
+		expandLabel, collapseLabel = m.RemoteImageExpandAll, m.RemoteImageCollapseAll
+	}
+	if ui.Button(expandLabel).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(size, size).Shrink(0).
+		Tooltip(expandLabel).Hit(expand, expandLabel).Clicked() {
+		ui.After(func() { act(expand) })
+	}
+	if ui.Button(collapseLabel).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(size, size).Shrink(0).
+		Tooltip(collapseLabel).Hit(collapse, collapseLabel).Clicked() {
+		ui.After(func() { act(collapse) })
 	}
 }
 
@@ -368,8 +411,8 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated, m.RemoteColUsage}
 		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}, {}}
 		// The age takes the room a wide table leaves; the usage badge fills the
-		// remaining flexible column at the end.
-		created := max(width-360-145-100-84, 120)
+		// remaining flexible column at the end, with enough for its count.
+		created := max(width-360-145-100-120, 120)
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 360}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: created}, {Width: 0}}
 		return view.processColumns[:5], view.columns[:5]
 	case remoteVolumes:
@@ -378,10 +421,10 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 120}, {Width: 120}, {Width: 0}}
 		return view.processColumns[:4], view.columns[:4]
 	case remoteNetworks:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
-		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true, mono: true}, {muted: true}, {muted: true}}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 260}, {Width: 200}, {Width: 150}, {Width: 120}, {Width: 0}}
-		return view.processColumns[:5], view.columns[:5]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColUsage, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {}, {muted: true, mono: true}, {muted: true}, {muted: true}}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 210}, {Width: 160}, {Width: 176}, {Width: 140}, {Width: 100}, {Width: 0}}
+		return view.processColumns[:6], view.columns[:6]
 	default:
 		// Docker's CPU and memory figures sit beside the image, as they do in
 		// docker stats. The status line takes the room a wide window leaves:

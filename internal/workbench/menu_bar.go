@@ -115,6 +115,7 @@ func (state *State) runMenuAction(action shortcutAction) gfx.EventResult {
 	if state.closed || state.callbacksClosed.Load() || state.appAccessBlocked() {
 		return gfx.EventResult{}
 	}
+	defer state.syncWindowTitle()
 	result := state.executeShortcut(action)
 	// The menu writes the clipboard itself so a failure reaches the user as a
 	// notice; the field is cleared so the runtime does not write it again.
