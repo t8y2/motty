@@ -3234,7 +3234,7 @@ func (state *State) connectTyped() {
 		return
 	}
 	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
-		state.connectParsedInScope(parsed, state.matchesSearchScope)
+		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
 		return
 	}
 	state.connectParsed(parsed)
@@ -3248,10 +3248,16 @@ func (state *State) matchesSearchScope(host Host) bool {
 // host it spells out, or else a temporary one. A link's password rides on the
 // copy for this connection only.
 func (state *State) connectParsed(parsed connection) {
-	state.connectParsedInScope(parsed, nil)
+	state.connectParsedInScope(parsed, nil, false)
 }
 
-func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool) {
+// connectParsedInNewTab is connectParsed for the new-tab picker, where choosing
+// a target always opens a separate session even when reuse is enabled.
+func (state *State) connectParsedInNewTab(parsed connection) {
+	state.connectParsedInScope(parsed, nil, true)
+}
+
+func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool, newTab bool) {
 	hiddenMatch := false
 	open := func(host Host) bool {
 		if allowed != nil && !allowed(host) {
@@ -3264,7 +3270,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 			chosen.InteractiveOnly = true
 		}
 		state.selectedHostID = chosen.ID
-		state.openParsedHost(chosen, parsed.files)
+		state.openParsedHost(chosen, parsed.files, newTab)
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
@@ -3306,16 +3312,21 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	if parsed.label != "" {
 		adhoc.Label = parsed.label
 	}
-	state.openParsedHost(adhoc, parsed.files)
+	state.openParsedHost(adhoc, parsed.files, newTab)
 }
 
 // openParsedHost opens the terminal a target asked for, or the file window when
 // the request came from an Xftp or sftp link. The user's Files setting decides
 // how a window appears; when files are set to live in the session panel, the
-// link opens the session that owns one.
-func (state *State) openParsedHost(host Host, files bool) {
+// link opens the session that owns one. newTab always creates a separate
+// session instead of reusing one for the same host.
+func (state *State) openParsedHost(host Host, files, newTab bool) {
 	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
+		return
+	}
+	if newTab {
+		state.newHostSession(host)
 		return
 	}
 	state.openHostSession(host)

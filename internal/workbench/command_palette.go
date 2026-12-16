@@ -33,14 +33,15 @@ var (
 )
 
 type commandPaletteEntry struct {
-	label       string
-	primary     string // original-case primary name ranked ahead of prefixes, groups and commands
-	recency     string
-	recencyHint string
-	hostGroup   string // shown beside the name when a search hides the group headings
-	hostHint    string // tags and notes, with the login time in recent order
-	detail      string // shown after the label, muted (a host's address)
-	command     string // snippet command text searched alongside label and detail
+	label          string
+	accessibleName string // accessible name when the visible label alone is ambiguous
+	primary        string // original-case primary name ranked ahead of prefixes, groups and commands
+	recency        string
+	recencyHint    string
+	hostGroup      string // shown beside the name when a search hides the group headings
+	hostHint       string // tags and notes, with the login time in recent order
+	detail         string // shown after the label, muted (a host's address)
+	command        string // snippet command text searched alongside label and detail
 	// pinyin is the snippet name searched by its pinyin initials or syllables,
 	// as the connect picker searches host names; empty for every other row.
 	pinyin string
@@ -706,7 +707,7 @@ func (state *State) executeCommandPalette(visible int) {
 		conn := *entry.quickConnect
 		state.closeCommandPalette()
 		state.pendingWorkspace, state.pendingPane = 0, 0
-		state.connectParsed(conn)
+		state.connectParsedInNewTab(conn)
 		if state.modal == modalNone && state.terminalPage() && state.pendingFocus.IsZero() {
 			state.returnKeyboardToTerminal()
 		}

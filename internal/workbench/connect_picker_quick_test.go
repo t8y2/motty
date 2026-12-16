@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -32,7 +33,7 @@ func TestConnectPickerQuickConnectBareAddressProtocolsAndPorts(t *testing.T) {
 		port     uint16
 	}{
 		{"SSH", protocolSSH, defaultPort},
-		{"TELNET", protocolTelnet, defaultTelnetPort},
+		{"Telnet", protocolTelnet, defaultTelnetPort},
 		{"RDP", protocolRDP, defaultRDPPort},
 		{"VNC", protocolVNC, defaultVNCPort},
 	}
@@ -67,10 +68,10 @@ func TestConnectPickerQuickConnectDefaultPortPromotesProtocol(t *testing.T) {
 		wantOrder []string
 		wantPort  uint16
 	}{
-		{"192.168.3.222:3389", []string{"RDP", "SSH", "TELNET", "VNC"}, 3389},
-		{"192.168.3.222:5900", []string{"VNC", "SSH", "TELNET", "RDP"}, 5900},
-		{"192.168.3.222:23", []string{"TELNET", "SSH", "RDP", "VNC"}, 23},
-		{"192.168.3.222:2222", []string{"SSH", "TELNET", "RDP", "VNC"}, 2222},
+		{"192.168.3.222:3389", []string{"RDP", "SSH", "Telnet", "VNC"}, 3389},
+		{"192.168.3.222:5900", []string{"VNC", "SSH", "Telnet", "RDP"}, 5900},
+		{"192.168.3.222:23", []string{"Telnet", "SSH", "RDP", "VNC"}, 23},
+		{"192.168.3.222:2222", []string{"SSH", "Telnet", "RDP", "VNC"}, 2222},
 	}
 	for _, tc := range cases {
 		setCommandPaletteQuery(state, tc.query)
@@ -102,9 +103,10 @@ func TestConnectPickerQuickConnectExplicitProtocolShowsSingleEntry(t *testing.T)
 		wantPort   uint16
 		wantFiles  bool
 	}{
-		{"telnet 192.168.3.222", "TELNET", protocolTelnet, defaultTelnetPort, false},
+		{"telnet 192.168.3.222", "Telnet", protocolTelnet, defaultTelnetPort, false},
 		{"vnc://192.168.3.222", "VNC", protocolVNC, defaultVNCPort, false},
 		{"rdp://admin@192.168.3.222", "RDP", protocolRDP, defaultRDPPort, false},
+		{"rdp+ssh://admin@192.168.3.222", "RDP + SSH", protocolRDP, defaultRDPPort, false},
 		{"sftp://root@192.168.3.222:2222", "SFTP", protocolSSH, 2222, true},
 	}
 	for _, tc := range cases {
@@ -176,7 +178,7 @@ func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 	state.openConnectPicker()
 
 	setCommandPaletteQuery(state, "192.168.3.10")
-	// Order: [0]=saved SSH host, [1]=SSH quick connect, [2]=TELNET quick connect, [3]=RDP, [4]=VNC.
+	// Order: [0]=saved SSH host, [1]=SSH quick connect, [2]=Telnet quick connect, [3]=RDP, [4]=VNC.
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	if state.commandPalette.selected != 2 {
@@ -198,7 +200,7 @@ func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 	// Selecting RDP on a bare address without a username should show ErrRDPUser.
 	state.openConnectPicker()
 	setCommandPaletteQuery(state, "192.168.3.222")
-	// Order: [0]=SSH, [1]=TELNET, [2]=RDP, [3]=VNC.
+	// Order: [0]=SSH, [1]=Telnet, [2]=RDP, [3]=VNC.
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
 	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
@@ -207,6 +209,109 @@ func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 	}
 	if len(state.sessions) != 1 {
 		t.Fatalf("selecting RDP without username should not open a session, got %d sessions", len(state.sessions))
+	}
+}
+
+func TestConnectPickerQuickConnectRedactsSecretsAndNamesProtocols(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.openConnectPicker()
+
+	setCommandPaletteQuery(state, "ssh://alice:topsecret@192.168.3.10")
+	got := connectPickerVisibleEntries(state)
+	if len(got) != 1 || got[0].quickConnect == nil {
+		t.Fatalf("explicit protocol with password candidate count = %d, want 1", len(got))
+	}
+	for _, field := range []string{got[0].label, got[0].accessibleName} {
+		if strings.Contains(field, "topsecret") {
+			t.Fatalf("credential leaked in quick-connect text %q", field)
+		}
+		if !strings.Contains(field, "***") {
+			t.Fatalf("redacted marker missing from quick-connect text %q", field)
+		}
+	}
+	if !strings.Contains(got[0].accessibleName, "SSH") {
+		t.Fatalf("accessible name %q should name the protocol", got[0].accessibleName)
+	}
+
+	setCommandPaletteQuery(state, "ssh -pw topsecret alice@192.168.3.10")
+	got = connectPickerVisibleEntries(state)
+	if len(got) != 1 || strings.Contains(got[0].label, "topsecret") || strings.Contains(got[0].accessibleName, "topsecret") {
+		t.Fatalf("PuTTY password leaked in quick-connect entry: %+v", got)
+	}
+
+	// Bare-address rows share their visible label, so their accessible names
+	// must differ by protocol.
+	setCommandPaletteQuery(state, "192.168.3.222")
+	got = connectPickerVisibleEntries(state)
+	if len(got) != 4 {
+		t.Fatalf("bare address candidate count = %d, want 4", len(got))
+	}
+	seen := map[string]bool{}
+	for _, entry := range got {
+		if seen[entry.accessibleName] {
+			t.Fatalf("duplicate accessible name %q across protocols", entry.accessibleName)
+		}
+		seen[entry.accessibleName] = true
+		if !strings.Contains(entry.accessibleName, entry.detail) {
+			t.Fatalf("accessible name %q does not name protocol %q", entry.accessibleName, entry.detail)
+		}
+	}
+}
+
+func TestConnectPickerQuickConnectInvalidAddressShowsError(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.openConnectPicker()
+
+	for _, query := range []string{"user@", "host:99999", "ssh://"} {
+		setCommandPaletteQuery(state, query)
+		_, _, empty := state.commandPaletteTexts()
+		if empty != state.messages.ActionFeedback.InvalidConnection {
+			t.Fatalf("query %q empty text = %q, want invalid connection message", query, empty)
+		}
+	}
+	setCommandPaletteQuery(state, "192.168.3.222")
+	if _, _, empty := state.commandPaletteTexts(); empty != state.messages.NewTabPickerEmpty {
+		t.Fatalf("valid address empty text = %q, want picker empty message", empty)
+	}
+}
+
+func TestConnectPickerQuickConnectAlwaysOpensSeparateSessionWhenReusing(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = []Host{
+		{ID: 1, Label: "ssh-box", Address: "192.168.3.10", User: "root", Port: 22, Protocol: protocolSSH},
+	}
+	state.hosts[0].finish()
+	state.hostGroups = nil
+	state.startupReuse = true
+
+	openQuick := func(query string, downs int) {
+		t.Helper()
+		state.openConnectPicker()
+		setCommandPaletteQuery(state, query)
+		for i := 0; i < downs; i++ {
+			state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
+		}
+		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	}
+
+	// Two quick connects to the same bare address open two sessions.
+	openQuick("192.168.3.222", 0)
+	openQuick("192.168.3.222", 0)
+	if len(state.sessions) != 2 {
+		t.Fatalf("quick connect with reuse enabled opened %d sessions, want 2", len(state.sessions))
+	}
+
+	// The SSH quick-connect row below a saved host also opens a new session
+	// rather than activating the existing one.
+	openQuick("192.168.3.10", 1)
+	openQuick("192.168.3.10", 1)
+	if len(state.sessions) != 4 {
+		t.Fatalf("quick connect matching a saved host opened %d sessions total, want 4", len(state.sessions))
 	}
 }
 

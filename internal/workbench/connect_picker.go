@@ -296,13 +296,15 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 	if len(state.commandPalette.visible) > 0 && !looksLikeConnectionTarget(typed, parsed) {
 		return nil
 	}
-	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, typed)
+	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, redactLaunchText(typed))
 	if parsed.explicitProtocol {
 		conn := parsed
+		detail := state.connectPickerQuickProtocolLabel(conn)
 		return []commandPaletteEntry{{
-			label:        label,
-			detail:       connectPickerQuickProtocolLabel(conn),
-			quickConnect: &conn,
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
 		}}
 	}
 	protocols := connectPickerQuickProtocols(parsed)
@@ -314,10 +316,12 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		if !parsed.explicitPort {
 			conn.port = Host{Protocol: proto}.defaultPort()
 		}
+		detail := state.connectPickerQuickProtocolLabel(conn)
 		entries = append(entries, commandPaletteEntry{
-			label:        label,
-			detail:       connectPickerQuickProtocolLabel(conn),
-			quickConnect: &conn,
+			label:          label,
+			accessibleName: label + " · " + detail,
+			detail:         detail,
+			quickConnect:   &conn,
 		})
 	}
 	return entries
@@ -340,30 +344,15 @@ func connectPickerQuickProtocols(parsed connection) []hostProtocol {
 }
 
 // connectPickerQuickProtocolLabel returns the protocol label shown on the
-// right side of a quick-connect candidate row.
-func connectPickerQuickProtocolLabel(conn connection) string {
-	switch conn.protocol {
-	case protocolTelnet:
-		return "TELNET"
-	case protocolRDP:
-		if conn.viaSSH {
-			return "RDP + SSH"
-		}
-		return "RDP"
-	case protocolVNC:
-		if conn.viaSSH {
-			return "VNC + SSH"
-		}
-		return "VNC"
-	case protocolSPICE:
-		if conn.viaSSH {
-			return "SPICE + SSH"
-		}
-		return "SPICE"
-	default:
-		if conn.files {
-			return "SFTP"
-		}
-		return "SSH"
+// right side of a quick-connect candidate row, using the same localized
+// protocol names as the host form.
+func (state *State) connectPickerQuickProtocolLabel(conn connection) string {
+	label := state.hostProtocolChoiceLabel(conn.protocol)
+	if conn.protocol == protocolSSH && conn.files {
+		label = "SFTP"
 	}
+	if conn.viaSSH {
+		return label + " + " + state.hostProtocolChoiceLabel(protocolSSH)
+	}
+	return label
 }
