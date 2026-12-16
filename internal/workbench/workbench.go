@@ -3112,7 +3112,7 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	case hitDialogSubmit:
 		state.submitHostDialog()
 	case hitDialogVaultForget:
-		state.openVaultForgetFromHostDialog()
+		state.openVaultForgetFromDialog()
 	case hitDialogTest:
 		state.startHostTest()
 	case hitHostProxyConfigure:
