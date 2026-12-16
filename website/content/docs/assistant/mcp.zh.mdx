@@ -25,6 +25,28 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
   拿到 HTTP 令牌的人就拥有你为 HTTP 服务选择的访问级别。不要把它放进共享配置。
 </Callout>
 
+### 给 HTTP 客户端单独授权
+
+开启桌面 HTTP 服务后，在同一台电脑上为每个客户端签发一枚令牌。命令只在标准输出中显示一次令牌，随后退出。
+把令牌填入对应客户端的 Bearer 认证设置，地址使用 **设置 > MCP** 显示的 `/mcp` 地址。
+通过 `mcp-bridge` 接入时，把这枚令牌放在 `MOTTY_MCP_TOKEN` 中。
+
+```sh
+motty mcp-serve --http-client monitor --host staging \
+  --allow-tool list_hosts --allow-tool host_resources
+motty mcp-serve --http-client ops --host staging --access allow-all \
+  --allow-shell --sudo-nopasswd
+```
+
+- 每个客户端必须用 `--host` 选择已对代理开放的 SSH 主机。签发时，服务把名称解析为固定主机 ID。
+  客户端用 `list_hosts` 查询这些 ID，使用独立 SSH 连接。设置页的主令牌继续操作窗口中的会话。
+- 客户端默认只读，实际权限取 `--access` 与桌面 HTTP 级别中较低的一级。`ask` 仅自动放行低风险操作，需要窗口批准的调用会被拒绝。
+  文件传输使用桌面 HTTP 设置的本机目录。独立 stdio 服务有自己的级别和传输目录，两种入口可以同时使用。
+- 使用 `--allow-shell` 开启独立交互终端。`--sudo-nopasswd` 只允许免密提权。需要复用登录密码时，改用 `--allow-sudo`。
+  这些功能需要“全部允许”。调用方法见[按客户端限制权限](#按客户端限制权限)。
+- 同名重新签发会替换旧授权。运行 `motty mcp-serve --revoke-http-client ops` 可单独撤销运维客户端。
+  重置 HTTP 主令牌会同时撤销所有客户端令牌。锁定应用或关闭最后一个窗口会结束这些客户端的终端。
+
 ### 访问级别
 
 | 级别 | 客户端能做什么 |

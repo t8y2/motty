@@ -79,6 +79,9 @@ type AgentOptions struct {
 	AllowSudo      bool
 	SudoNoPassword bool
 	AllowShell     bool
+	// Named HTTP clients follow the desktop mode and transfer root.
+	httpClient string
+	httpRecord string
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
@@ -151,27 +154,13 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err := backend.refreshAccess(); err != nil {
 		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
 	}
-	// Check the effective catalog after resolving the access ceiling and both
-	// saved and command-line transfer roots. Later settings changes stay live.
-	for _, name := range options.AllowedTools {
-		if !backend.currentAccess().allows(name) {
-			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
-		}
+	if err := backend.validateTools(); err != nil {
+		return err
 	}
 	if len(backend.currentHosts()) == 0 {
 		fmt.Fprintln(options.Log, "motty mcp-serve: no host is open to agents; turn it on in the host's settings in Motty")
 	}
-	// Only the separately confirmed full-access mode skips approvals. In other
-	// modes nothing can approve a call, so policy requests remain refusals.
-	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
-	server, err := mcp.NewStdio(mcp.Config{
-		Tools:        backend.currentAccess().catalog,
-		Dispatch:     backend.dispatch(agentGate, log),
-		ServerName:   "motty",
-		Version:      "1",
-		CallTimeout:  mcpCallTimeout,
-		Instructions: agentInstructions,
-	})
+	server, err := mcp.NewStdio(backend.agentConfig())
 	if err != nil {
 		return err
 	}
@@ -182,6 +171,29 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	}
 	defer backend.watchAccess()()
 	return server.Serve(ctx, in, out)
+}
+
+func (backend *agentBackend) validateTools() error {
+	for _, name := range backend.options.AllowedTools {
+		if !backend.currentAccess().allows(name) {
+			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
+		}
+	}
+	return nil
+}
+
+func (backend *agentBackend) agentConfig() mcp.Config {
+	// Only the separately confirmed full-access mode skips approvals. In other
+	// modes nothing can approve a call, so policy requests remain refusals.
+	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
+	return mcp.Config{
+		Tools:        backend.currentAccess().catalog,
+		Dispatch:     backend.dispatch(agentGate, backend.auditLog),
+		ServerName:   "motty",
+		Version:      "1",
+		CallTimeout:  mcpCallTimeout,
+		Instructions: agentInstructions,
+	}
 }
 
 // parseTransferRoots decodes the saved list; anything unreadable is no roots.
@@ -1281,6 +1293,9 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if isForward {
 		hostIDs, labels = nil, []string{"forwards"}
 		summary = forwardAuditSummary(name, raw)
+	}
+	if b.options.httpClient != "" {
+		summary = "[http " + b.options.httpClient + "] " + summary
 	}
 	_ = log.RecordAudit(store.AuditEntry{
 		HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),

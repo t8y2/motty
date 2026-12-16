@@ -130,11 +130,26 @@ func (b *agentBackend) refreshAccess() error {
 	}
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
-	mode, _, err := b.auditLog.Setting(agentModeSetting)
+	modeKey, rootsKey := agentModeSetting, agentTransferRootsSetting
+	if name := b.options.httpClient; name != "" {
+		modeKey, rootsKey = "ai.mcp.mode", desktopTransferRootSetting
+		if expected := b.options.httpRecord; expected != "" {
+			record, _, err := b.auditLog.Setting(httpClientPrefix + name)
+			if err != nil {
+				return err
+			}
+			if record != expected {
+				b.transferCancel()
+				b.applyAccessLocked(&agentAccess{mode: gate.ModeObserve})
+				return errors.New("HTTP client authorization has changed")
+			}
+		}
+	}
+	mode, _, err := b.auditLog.Setting(modeKey)
 	if err != nil {
 		return err
 	}
-	saved, _, err := b.auditLog.Setting(agentTransferRootsSetting)
+	saved, _, err := b.auditLog.Setting(rootsKey)
 	if err != nil {
 		return err
 	}
@@ -142,7 +157,11 @@ func (b *agentBackend) refreshAccess() error {
 	// that is gone is reported once, and a path is checked again when used.
 	if b.savedRoots == nil || saved != *b.savedRoots {
 		b.savedRoots = &saved
-		b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
+		if b.options.httpClient == "" {
+			b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
+		} else {
+			b.savedRootsUsable, _ = validateTransferRoots([]string{saved})
+		}
 	}
 	level := mcpModeFromSetting(mode)
 	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
@@ -241,6 +260,11 @@ func (b *agentBackend) watchAccess() (stop func()) {
 			for _, name := range changes.Names {
 				// ai.db, or its journal while a write is under way.
 				relevant = relevant || strings.HasPrefix(name, database)
+			}
+			if b.options.httpClient != "" && (changes.Resync || slices.ContainsFunc(changes.Names, func(name string) bool {
+				return strings.HasPrefix(name, filepath.Base(b.options.StatePath))
+			})) {
+				_ = b.RefreshPermissions(b.transferCtx)
 			}
 			if !relevant {
 				continue

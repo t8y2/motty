@@ -32,6 +32,32 @@ uses the same authorized hosts and access settings as the current window.
   service. Keep it out of shared configuration.
 </Callout>
 
+### Separate HTTP client tokens
+
+Enable the desktop HTTP service, then run each command locally with the same Motty profile.
+Each command prints a new token once and exits. Use the address shown in **Settings > MCP**
+and set the client's bearer token to its own value. For `mcp-bridge` use `MOTTY_MCP_TOKEN`.
+
+```sh
+motty mcp-serve --http-client monitor --host staging \
+  --allow-tool list_hosts --allow-tool host_resources
+motty mcp-serve --http-client ops --host staging --access allow-all \
+  --allow-shell --sudo-nopasswd
+```
+
+- Each client requires `--host`. Motty resolves the selection to stable IDs of authorized SSH hosts.
+  Use `list_hosts` for these IDs. Named clients use private SSH connections. The main token in
+  Settings works with the window sessions.
+- Named clients default to read-only. The lower of `--access` and the HTTP level applies.
+  In `ask` mode calls that require an approval are refused. File transfers use the desktop HTTP
+  directory. Independent stdio clients can run concurrently with separate access and directories.
+- Under full access, `--allow-shell` enables private terminals. Choose `--sudo-nopasswd` for passwordless
+  sudo or `--allow-sudo` to let Motty answer the prompt with the saved login password.
+  See [Limit each client](#limit-each-client) for tool usage.
+- Reissuing a name replaces its token. Revoke one with `motty mcp-serve --revoke-http-client ops`.
+  Resetting the main HTTP token revokes all client tokens. Locking the app or closing the last
+  window ends their private shells.
+
 ### Access level
 
 | Level | What a client can do |
