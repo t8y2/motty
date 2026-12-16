@@ -103,6 +103,12 @@ type settingsUI struct {
 	// the workspace content box, inside the slot's border. The wheel and the
 	// paint both clamp to it, so the end of the page is reachable either way.
 	pageView float32
+	// pageFocus is the keyboard focus the last paint saw; a change is a move
+	// the page brings into view (followSettingsFocus).
+	pageFocus gfx.ID
+	// revealing says the focus is still being brought into view: a control the
+	// scroll hid entirely is reached a row at a time, one paint each.
+	revealing bool
 
 	// pageMotion and navMotion are how the next target change is presented: a
 	// wheel notch eases over settingsWheelMotion, while a trackpad's precise

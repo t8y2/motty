@@ -68,7 +68,20 @@ type settingsControl struct {
 	hit      gfx.HitOptions
 	// first and count name the control's swatches in the page's arena.
 	first, count int
+	// area is the part of the page the control lies in: its paint and its hit
+	// are clipped to that part, so a row scrolled under the fixed header takes
+	// no press from it.
+	area settingsControlArea
 }
+
+// settingsControlArea names which part of the page a control belongs to.
+type settingsControlArea uint8
+
+const (
+	areaPage   settingsControlArea = iota // the scrolling column of groups
+	areaNav                               // the category column and the search results
+	areaHeader                            // the fixed title row
+)
 
 // settingsPage declares the settings page. The sections call group and the row
 // methods inside it; every control they name is recorded in the state and painted
@@ -101,13 +114,21 @@ type settingsPage struct {
 	anchorShift float32
 	locateBox   ui.Box
 	located     bool
+
+	// area is where the controls being declared lie. navArea is the whole
+	// category column, title and search field included; headerRow is the fixed
+	// title row above the scroll.
+	area               settingsControlArea
+	navArea, headerRow ui.Box
 }
 
-// The room above the page's title and below its last group, which scroll with
-// the page.
+// The room above the page's title and below its last group. The title row
+// stands above the scroll; settingsHeaderHeight is that row with its margins:
+// the top room, the 34px title line and the 20px below it.
 const (
-	settingsPageTop    = float32(34)
-	settingsPageBottom = float32(28)
+	settingsPageTop      = float32(34)
+	settingsPageBottom   = float32(28)
+	settingsHeaderHeight = settingsPageTop + 34 + 20
 )
 
 // settingsWorkspacePart names the settings content's container in the workbench
@@ -139,8 +160,10 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 func (state *State) declareSettingsWorkspace() {
 	view := &state.settings
 	bounds := state.settingsWorkspaceBounds(ui.PageBounds())
-	view.pageView = bounds.Height
-	maxScroll := max(state.settingsContent-bounds.Height, 0)
+	// The header stands above the scroll, so the scroll has the rest: its own
+	// height, not the workspace's, bounds the page's offset.
+	view.pageView = max(bounds.Height-settingsHeaderHeight, 0)
+	maxScroll := max(state.settingsContent-view.pageView, 0)
 	if clamped := min(max(state.settingsScroll, 0), maxScroll); clamped != state.settingsScroll {
 		state.settingsScroll = clamped
 		view.pageMotion = gfx.Motion{} // a correction, not a wheel gesture
@@ -173,16 +196,28 @@ func (state *State) declareSettingsWorkspace() {
 		ui.Row().Fill().Children(func() {
 			page.nav(navWidth)
 			ui.Column().Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
-			// The page draws its own bar, and the press on the page's empty room
-			// is the viewport's: the arrows and Home/End page it from there.
-			page.scroll = ui.ScrollAt(view.pageShown).Grow(1).Basis(0).Items(ui.Center).
-				Scrollbars().ScrollbarSize(catalogBarGutter).
-				ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "").
-				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
-			page.scroll.Children(func() {
-				ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
-					page.header(title)
-					state.paintSettingsCategory(&page)
+			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
+				// The title and the page-wide actions stay put while the groups
+				// scroll beneath them, so a quick wheel to either end does not
+				// carry them away and back.
+				page.headerRow = ui.Row().FillWidth().Height(settingsHeaderHeight).Shrink(0).Justify(ui.Center)
+				page.headerRow.Children(func() {
+					ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, 0, margin).Children(func() {
+						page.area = areaHeader
+						page.header(title)
+						page.area = areaPage
+					})
+				})
+				// The page draws its own bar, and the press on the page's empty room
+				// is the viewport's: the arrows and Home/End page it from there.
+				page.scroll = ui.ScrollAt(view.pageShown).Grow(1).Basis(0).FillWidth().Items(ui.Center).
+					Scrollbars().ScrollbarSize(catalogBarGutter).
+					ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "").
+					HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+				page.scroll.Children(func() {
+					ui.Column().FillWidth().MaxWidth(settingsColumnMax).MarginSides(0, margin, settingsPageBottom, margin).Children(func() {
+						state.paintSettingsCategory(&page)
+					})
 				})
 			})
 		})
@@ -203,6 +238,11 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	view := &state.settings
 	page := &view.declared
 	state.settingsContent = page.scroll.Content()
+	state.followSettingsFocus(canvas, page)
+	// The scroll's own height, once laid out, is the room the page shows.
+	if room := page.scroll.Rect().Height; room > 0 {
+		view.pageView = room
+	}
 	view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
 	view.navRect = page.navList.Rect()
 	// The layout clamps an area to its content. That correction belongs to the
@@ -229,9 +269,12 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	if page.anchored {
 		// Asked to scroll to a setting: it is known where it is now that the page
 		// is laid out; one more paint shows the page there. The row sits at the
-		// offset the paint showed, so the anchor is measured from that value.
-		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + view.pageShown
-		state.settingsScroll = max(contentY-2*settingsPageTop-8-page.anchorShift, 0)
+		// offset the layout settled, which is clamped to this category's content:
+		// a jump from a deeper page of another category asked for more than this
+		// page has, and measuring from that would leave the row under the header.
+		scroll := page.scroll.ScrollState()
+		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + scroll.Offset
+		state.settingsScroll = min(max(contentY-settingsPageTop-8-page.anchorShift, 0), scroll.Max())
 		view.pageMotion = gfx.Motion{}
 		view.jumped = true
 	}
@@ -242,6 +285,117 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	// The ring is drawn over the settled page: a paint that is still on its way
 	// to the anchor would ring the row where it is about to leave.
 	state.paintSettingsLocate(canvas, page)
+}
+
+// followSettingsFocus brings the control the keyboard's focus moved to into
+// view, in the page's column or in the category list. Both scrolls own their
+// offsets (ScrollAt), so the framework's own reveal would be overwritten by the
+// next declaration, and the framework cannot place a Choice's segment it
+// scrolled away. A focus that has not moved is left where the reader scrolled,
+// and a wheel or a bar drag while one is being brought into view ends it. A
+// dialog, the colors drawer or an open dropdown keeps its focus to itself.
+func (state *State) followSettingsFocus(canvas *gfx.Canvas, page *settingsPage) {
+	view := &state.settings
+	focused := canvas.Focused()
+	if focused != view.pageFocus {
+		view.pageFocus = focused
+		// The keyboard's focus is brought into view, as the framework does; a
+		// control the pointer focused is where the pointer is already. The
+		// scroll areas themselves hold no control to show.
+		_, _, _, visible := canvas.Interaction()
+		view.revealing = visible && !focused.IsZero() && focused != hitSettingsViewport && focused != hitSettingsPageBar
+	}
+	if !view.revealing {
+		return
+	}
+	if state.modal != modalNone || state.schemeBrowserOpen || !canvas.TrappedFocusScope().IsZero() {
+		view.revealing = false
+		return
+	}
+	area, target, ok := state.settingsControlPlace(canvas, page, focused)
+	if !ok {
+		view.revealing = false
+		return
+	}
+	switch area {
+	case areaPage:
+		ok = settingsRevealIn(page.scroll, target, &state.settingsScroll)
+		view.pageMotion = gfx.Motion{}
+	case areaNav:
+		ok = settingsRevealIn(page.navList, target, &view.navScroll)
+		view.navMotion = gfx.Motion{}
+	default:
+		ok = false
+	}
+	if !ok {
+		// In view, at the end of the scroll, or not in either scroll.
+		view.revealing = false
+		return
+	}
+	canvas.RequestFrame()
+}
+
+// settingsRevealIn moves *target so that the control at rect, as this paint
+// laid it out in the scroll area, is inside the area's view, and reports
+// whether it moved it. rect is the whole control, the part the scroll hid
+// included, or a zero-size point on the edge the control went out by.
+func settingsRevealIn(area ui.Box, rect gfx.Rect, target *float32) bool {
+	if !area.Valid() {
+		return false
+	}
+	view := area.Rect()
+	scroll := area.ScrollState()
+	shown := scroll.Offset
+	const room = 8
+	next := shown
+	switch {
+	case rect.Height <= 0 && rect.Y <= view.Y:
+		next = shown - settingsRowHeight
+	case rect.Height <= 0 && rect.Y >= view.Y+view.Height:
+		next = shown + settingsRowHeight
+	case rect.Y < view.Y+room:
+		next = shown - (view.Y + room - rect.Y)
+	case rect.Y+rect.Height > view.Y+view.Height-room:
+		next = shown + min(rect.Y+rect.Height-(view.Y+view.Height-room), rect.Y-(view.Y+room))
+	}
+	next = min(max(next, 0), scroll.Max())
+	if next == shown {
+		return false
+	}
+	*target = next
+	return true
+}
+
+// settingsControlPlace is which scroll the focused control lies in and where
+// this paint laid it out. The page's own record keeps the whole control, the
+// part a scroll hid too, and the area it was declared in; a label shares its
+// switch's identity but is not the control, so it is skipped. A framework
+// control (a Choice's segment, a Select) is found by its hit, which a scroll
+// cuts to the part it leaves in view, inside one of the two scrolls.
+func (state *State) settingsControlPlace(canvas *gfx.Canvas, page *settingsPage, id gfx.ID) (settingsControlArea, gfx.Rect, bool) {
+	for index := range state.settings.controls {
+		if control := &state.settings.controls[index]; control.id == id && control.kind != controlLabel {
+			return control.area, control.slot.Rect(), true
+		}
+	}
+	rect, ok := canvas.HitBounds(id)
+	if !ok {
+		return 0, gfx.Rect{}, false
+	}
+	inside := func(area ui.Box) bool {
+		if !area.Valid() {
+			return false
+		}
+		view := area.Rect()
+		return rect.X >= view.X && rect.X < view.X+view.Width && rect.Y >= view.Y && rect.Y <= view.Y+view.Height
+	}
+	switch {
+	case inside(page.scroll):
+		return areaPage, rect, true
+	case inside(page.navList):
+		return areaNav, rect, true
+	}
+	return 0, gfx.Rect{}, false
 }
 
 // adoptSettingsBarDrag takes the offset a press on one of the page's bars gave
@@ -258,15 +412,34 @@ func (state *State) adoptSettingsBarDrag(canvas *gfx.Canvas, area ui.Box, target
 	}
 	*target = bar.Offset
 	*motion = gfx.Motion{}
+	state.settings.revealing = false
 	canvas.RequestFrame()
 }
 
 // paintSettingsControls paints the controls the page recorded into their slots,
 // in the order they were declared.
 func (state *State) paintSettingsControls(canvas *gfx.Canvas) {
+	page := &state.settings.declared
+	open, area := false, areaPage
 	for index := range state.settings.controls {
 		control := &state.settings.controls[index]
 		rect := control.slot.Rect()
+		// The layout has ended, and with it the scroll's own clip: these paints
+		// would otherwise reach over the fixed header, and a hit declared there
+		// after the header's buttons would take their press.
+		if !open || control.area != area {
+			if open {
+				canvas.Unclip()
+			}
+			if control.area == areaHeader {
+				canvas.Clip(page.areaRect(control.area))
+			} else {
+				// A scroll's clip: a control scrolled out of view stays a stop of
+				// the keyboard, which followSettingsFocus then brings into view.
+				canvas.ClipScroll(page.areaRect(control.area), 0)
+			}
+			open, area = true, control.area
+		}
 		switch control.kind {
 		case controlHit:
 			canvas.HitWithOptions(control.id, rect, control.label, control.hit)
@@ -283,6 +456,22 @@ func (state *State) paintSettingsControls(canvas *gfx.Canvas) {
 			state.paintLockup(canvas, rect)
 		}
 	}
+	if open {
+		canvas.Unclip()
+	}
+}
+
+// areaRect is the rectangle a control of the area may paint and be hit in.
+func (page *settingsPage) areaRect(area settingsControlArea) gfx.Rect {
+	switch area {
+	case areaNav:
+		// Every control recorded for the nav lies in its scrolling list; the
+		// search field above it paints and takes its own hit.
+		return page.navList.Rect()
+	case areaHeader:
+		return page.headerRow.Rect()
+	}
+	return page.scroll.Rect()
 }
 
 // header is the page's title and, for a category with a page-wide action, that
@@ -1015,6 +1204,7 @@ func (page *settingsPage) labels(control gfx.ID, words ui.Box, label string, dis
 // add records a control to be painted into its slot.
 func (page *settingsPage) add(control settingsControl) {
 	view := &page.state.settings
+	control.area = page.area
 	view.controls = append(view.controls, control)
 }
 
