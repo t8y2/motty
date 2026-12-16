@@ -771,8 +771,10 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	}
 	state := w.owner
 	// Reuse a live connected terminal session for the same host when available.
+	// A link carrying its own one-time password authenticates on its own
+	// connection instead of borrowing a session from another credential origin.
 	if host.ID != 0 {
-		if live := state.connectedSessionForHostID(host.ID); live != nil {
+		if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
 			tab := w.openRemoteTabFromSession(side, live, persist)
 			if tab != nil && initialPath != "" && tab.initialPath != initialPath {
 				tab.initialPath = initialPath
@@ -809,13 +811,13 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	return tab
 }
 
-func (state *State) connectedSessionForHostID(hostID uint32) *Session {
+func (state *State) connectedSessionForHostID(hostID uint32, origin uint64) *Session {
 	if hostID == 0 {
 		return nil
 	}
 	for i := range state.sessions {
 		s := &state.sessions[i]
-		if s.HostID == hostID && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
+		if s.HostID == hostID && s.host.linkOrigin == origin && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
 			return s
 		}
 	}
@@ -829,7 +831,7 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 	tab.pendingConnect = false
 	state := w.owner
 	if tab.hostID != 0 {
-		if live := state.connectedSessionForHostID(tab.hostID); live != nil {
+		if live := state.connectedSessionForHostID(tab.hostID, tab.session.host.linkOrigin); live != nil {
 			tab.ownsConnection = false
 			tab.sourceSessionID = live.ID
 			tab.sourceConn = live.conn
@@ -1849,7 +1851,15 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
-			if tab.sourceSessionID == source.ID || (source.HostID != 0 && tab.hostID == source.HostID) {
+			if tab.sourceSessionID == source.ID {
+				return tab, side
+			}
+			// A link's tab is matched only by its own session, never by host
+			// id, and an ordinary tab never matches a link's session.
+			if source.host.linkOrigin != 0 || tab.session.host.linkOrigin != 0 {
+				continue
+			}
+			if source.HostID != 0 && tab.hostID == source.HostID {
 				return tab, side
 			}
 		}
@@ -1857,7 +1867,7 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 	return nil, -1
 }
 
-func (w *sftpWindow) findOpenTabForHost(hostID uint32) (*sftpPaneTab, int) {
+func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPaneTab, int) {
 	if w == nil || hostID == 0 {
 		return nil, -1
 	}
@@ -1866,7 +1876,7 @@ func (w *sftpWindow) findOpenTabForHost(hostID uint32) (*sftpPaneTab, int) {
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
-			if tab.hostID == hostID {
+			if tab.hostID == hostID && tab.session.host.linkOrigin == origin {
 				return tab, side
 			}
 		}
@@ -1881,7 +1891,7 @@ func (state *State) sftpHostFilterMatch(host Host, query, groupFilter string) bo
 	switch groupFilter {
 	case sftpPickerGroupAll:
 	case sftpPickerGroupConn:
-		if state.connectedSessionForHostID(host.ID) == nil {
+		if state.connectedSessionForHostID(host.ID, host.linkOrigin) == nil {
 			return false
 		}
 	default:

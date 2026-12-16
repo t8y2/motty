@@ -152,6 +152,12 @@ type Host struct {
 	// saved with the host catalog; saving its password also remembers the
 	// account under the address and protocol.
 	quickConnect bool
+	// linkOrigin marks the link open that gave this host its one-time password.
+	// Copies made for a split keep it, another link open gets its own, and
+	// zero is an ordinary host. Transports are shared only within one origin,
+	// so a link neither borrows another connection nor lends its own after
+	// linkPassword is cleared. Runtime-only, never saved.
+	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string

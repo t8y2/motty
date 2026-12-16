@@ -93,3 +93,19 @@ type sudoLender struct{ *lender }
 func (*sudoLender) RunSudoCommand(context.Context, string, string, int) ([]byte, error) {
 	return nil, nil
 }
+
+func TestLinkOriginDoesNotOfferTabSharing(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := state.hosts[0]
+	if host.CatalogID == "" {
+		t.Fatal("sample host has no catalog id")
+	}
+	host.ShareTabs = true
+	if state.tabShareFor(&Session{host: host}, sshconn.Config{}) == nil {
+		t.Fatal("ordinary host should offer tab sharing")
+	}
+	host.linkOrigin = 7
+	if state.tabShareFor(&Session{host: host}, sshconn.Config{}) != nil {
+		t.Fatal("link-opened host must not offer tab sharing")
+	}
+}
