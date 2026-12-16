@@ -85,7 +85,7 @@ func (state *State) declareSFTPFolderPickerBody(view *sftpView) {
 				}
 			}
 			if index, ok := picker.list.Submitted(); ok {
-				ui.After(func() { state.enterSFTPFolderPicker(view, index) })
+				state.after(func() { state.enterSFTPFolderPicker(view, index) })
 			}
 		} else {
 			state.declareSFTPFolderPickerNotice(view)

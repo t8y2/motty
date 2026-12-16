@@ -1213,9 +1213,8 @@ func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 	if active {
 		label = w.ui.messages.SudoCommandsDisable
 	}
-	tip := strings.TrimSuffix(label, "…")
 	btn := ui.ButtonBase(label).Height(32).PadX(9).Gap(5).Radius(7).Ghost().Shrink(0).
-		Tooltip(tip).Hit(hitRemoteSudo, label)
+		Tooltip(label).Hit(hitRemoteSudo, label)
 	if active {
 		btn = btn.Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.amberBorder, rp.amberSoft)
@@ -1243,15 +1242,15 @@ func (state *State) remoteSearchPlaceholder(tab remoteTab) string {
 	if state.isRemoteChinese() {
 		switch tab {
 		case remoteContainers:
-			return "搜索容器名、镜像、端口、Compose 项目…"
+			return "搜索容器名、镜像、端口、Compose 项目"
 		case remoteCompose:
-			return "搜索 Compose 项目名、服务名、配置文件路径…"
+			return "搜索 Compose 项目名、服务名、配置文件路径"
 		case remoteImages:
-			return "搜索镜像仓库、标签、ID…"
+			return "搜索镜像仓库、标签、ID"
 		case remoteVolumes, remoteNetworks:
-			return "搜索名称、ID、网段或驱动…"
+			return "搜索名称、ID、网段或驱动"
 		case remoteProcesses:
-			return "搜索 PID、用户、命令行或所属容器…"
+			return "搜索 PID、用户、命令行或所属容器"
 		}
 	}
 	return m.RemoteSearchPlaceholder

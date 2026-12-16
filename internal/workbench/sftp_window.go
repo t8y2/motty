@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -46,6 +47,15 @@ type sftpWindow struct {
 	sudoSFTPOpen     bool
 	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
+	// Detached system window host state (sftp_detached_window.go).
+	detached         bool
+	detachedWindow   *app.ContentWindow
+	detachedPage     *ui.Page
+	detachedRoot     string
+	detachedSubLeft  string
+	detachedSubRight string
+	detachedSubText  string
+	chipDrag         detachedChipDrag
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this
@@ -60,18 +70,19 @@ type sftpForeignDrag struct {
 }
 
 // openSFTPWindow routes a terminal's "File transfer" action into the single
-// pinned top SFTP workspace tab, reusing the live terminal SSH connection.
+// pinned top SFTP workspace tab (or its standalone window if detached or
+// configured to open in a separate window), reusing the live SSH connection.
 func (state *State) openSFTPWindow(source *Session) {
 	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
-	if !state.sftpPinnedTab {
-		state.sftpPinnedTabRevealed = true
-		state.chrome.geometry.valid = false
-	}
+	state.revealPinnedSFTPTab()
 	w := state.ensureSFTPWorkspaceInitialized()
 	state.clearBroadcast()
-	state.setActiveSection(sectionSFTP)
+	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
+	if !useWindow {
+		state.setActiveSection(sectionSFTP)
+	}
 	if existing, side := w.findOpenTabForSession(source); existing != nil {
 		w.selectPaneTab(side, existing.id)
 		if existing.pendingConnect {
@@ -82,17 +93,19 @@ func (state *State) openSFTPWindow(source *Session) {
 		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
 			w.navigateTab(existing, directory)
 		}
-		state.save()
-		if state.options.Invalidate != nil {
-			state.options.Invalidate()
+		if useWindow {
+			state.detachSFTPWorkspaceAt(nil)
 		}
+		state.save()
+		w.invalidate()
 		return
 	}
 	side := w.targetSideForRemoteEntry()
 	w.openRemoteTabFromSession(side, source, true)
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
+	if useWindow {
+		state.detachSFTPWorkspaceAt(nil)
 	}
+	w.invalidate()
 }
 
 // wakeEmbedded pumps every open tab in the workspace (both foreground and
@@ -232,14 +245,24 @@ func (state *State) invalidateSFTPWindows() {
 }
 
 func (w *sftpWindow) invalidate() {
-	if w == nil || w.closedSignal.Load() || w.owner == nil || w.owner.options.Invalidate == nil {
+	if w == nil || w.closedSignal.Load() || w.owner == nil {
 		return
 	}
-	w.owner.options.Invalidate()
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Invalidate()
+	}
+	if w.owner.options.Invalidate != nil {
+		w.owner.options.Invalidate()
+	}
 }
 
 func (w *sftpWindow) reveal() {
 	if w == nil || w.closed || w.owner == nil {
+		return
+	}
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Show()
+		w.detachedWindow.Invalidate()
 		return
 	}
 	w.owner.openPinnedSFTPTab()

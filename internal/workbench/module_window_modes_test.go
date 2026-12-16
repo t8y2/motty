@@ -1,0 +1,1200 @@
+package workbench
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"motty/internal/remotestats"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
+)
+
+type fakeDragPreviewHandle struct {
+	moves  []gfx.Point
+	closed bool
+}
+
+func (p *fakeDragPreviewHandle) MoveTo(origin gfx.Point) {
+	p.moves = append(p.moves, origin)
+}
+
+func (p *fakeDragPreviewHandle) Close() {
+	p.closed = true
+}
+
+func newModuleWindowTestState(t *testing.T, application *app.Application) (*State, string, *[]*fakeDragPreviewHandle) {
+	t.Helper()
+	dir := testProfileDir(t)
+	statePath := filepath.Join(dir, "state.json")
+	previews := &[]*fakeDragPreviewHandle{}
+	state := newTestState(t, Options{
+		StatePath:         statePath,
+		KnownHostsPath:    filepath.Join(dir, "known_hosts"),
+		OpenContentWindow: application.OpenContentWindow,
+		Post:              func(fn func()) { application.Delivery().Post(fn) },
+		OpenDragPreview: func(size gfx.Size, origin gfx.Point, paint func(*gfx.Canvas, gfx.Size)) (DragPreview, error) {
+			var c gfx.Canvas
+			if paint != nil {
+				paint(&c, size)
+			}
+			handle := &fakeDragPreviewHandle{moves: []gfx.Point{origin}}
+			*previews = append(*previews, handle)
+			return handle, nil
+		},
+	})
+	state.viewport = gfx.Size{Width: 1400, Height: 900}
+	state.SetWindow(
+		func() (gfx.Rect, bool) { return gfx.Rect{X: 100, Y: 100, Width: 1400, Height: 900}, true },
+		func() bool { return true },
+	)
+	return state, statePath, previews
+}
+
+func addConnectedTestSession(t *testing.T, state *State, id uint32, title, address string) (layoutcore.WorkspaceID, *Session) {
+	t.Helper()
+	host := Host{
+		ID:      id,
+		Label:   title,
+		Address: address,
+		User:    "root",
+		Port:    22,
+	}
+	state.hosts = append(state.hosts, host)
+	session := Session{
+		ID:      id,
+		HostID:  id,
+		Title:   title,
+		Address: address,
+		host:    host,
+		phase:   sshconn.PhaseConnected,
+	}
+	state.sessions = append(state.sessions, session)
+	wsID, paneID, err := state.deck.Create(title)
+	if err != nil {
+		t.Fatalf("deck.Create: %v", err)
+	}
+	if err := state.deck.Bind(wsID, paneID, layoutcore.SessionID(id)); err != nil {
+		t.Fatalf("deck.Bind: %v", err)
+	}
+	state.deck.ActivateWorkspace(wsID)
+	state.deck.ActivatePane(wsID, paneID)
+	state.activeSessionID = id
+	state.activeSection = sectionTerminal
+	state.rebuildTabOptions()
+	state.syncActiveSession()
+	return wsID, &state.sessions[len(state.sessions)-1]
+}
+
+func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
+	dir := testProfileDir(t)
+	statePath := filepath.Join(dir, "state.json")
+	dummyOpen := func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
+	state := newTestState(t, Options{
+		StatePath:         statePath,
+		KnownHostsPath:    filepath.Join(dir, "known_hosts"),
+		OpenContentWindow: dummyOpen,
+	})
+
+	// Default: every module opens in the main window.
+	for m := detachableModule(0); m < detachableModuleCount; m++ {
+		if got := state.moduleWindowMode(m); got != moduleModeMain {
+			t.Fatalf("module %d default mode = %v, want moduleModeMain", m, got)
+		}
+		if state.moduleDefaultDetached(m) {
+			t.Fatalf("module %d default detached = true, want false", m)
+		}
+	}
+
+	// Configure several modules to open in separate windows and save a frame.
+	state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
+	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
+	state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
+	state.rememberModuleWindowFrame(moduleMonitorPanel, gfx.Rect{X: 320, Y: 180, Width: 480, Height: 760})
+	state.save()
+
+	// Reload into a fresh State from the same store.
+	reloaded := newTestState(t, Options{
+		StatePath:         statePath,
+		KnownHostsPath:    filepath.Join(dir, "known_hosts"),
+		OpenContentWindow: dummyOpen,
+	})
+
+	if !reloaded.moduleDefaultDetached(moduleSFTPWorkspace) {
+		t.Fatal("reloaded SFTP workspace should default to separate window")
+	}
+	if !reloaded.moduleDefaultDetached(moduleMonitorPanel) {
+		t.Fatal("reloaded Monitor panel should default to separate window")
+	}
+	if !reloaded.moduleDefaultDetached(moduleDocuments) {
+		t.Fatal("reloaded Documents should default to separate window")
+	}
+	if reloaded.moduleDefaultDetached(moduleNotesPanel) {
+		t.Fatal("reloaded Notes panel should stay main window")
+	}
+	w, h, origin := reloaded.detachedWindowBounds(moduleMonitorPanel, nil)
+	if w != 480 || h != 760 || origin == nil || origin.X != 320 || origin.Y != 180 {
+		t.Fatalf("restored monitor bounds = %dx%d@%v, want 480x760@(320,180)", w, h, origin)
+	}
+
+	// Verify settings search finds the single compact row plus all 6 module entries anchored to it.
+	foundGroup := false
+	foundRows := 0
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if entry.category == settingsGeneral && entry.label == state.messages.ModuleWindows.Group && strings.Contains(entry.search, "separate window") {
+			foundGroup = true
+		}
+		if entry.category == settingsGeneral && entry.anchor == state.messages.ModuleWindows.Group && entry.label != state.messages.ModuleWindows.Group {
+			foundRows++
+		}
+	})
+	if !foundGroup {
+		t.Fatal("settings search index missing ModuleWindows.Group")
+	}
+	if foundRows != int(detachableModuleCount) {
+		t.Fatalf("settings search index module rows = %d, want %d", foundRows, detachableModuleCount)
+	}
+
+	// Restore General defaults resets all 6 module modes back to main window.
+	state.openSettingsCategory(settingsGeneral)
+	state.restoreSettingsDefaults(settingsGeneral)
+	for m := detachableModule(0); m < detachableModuleCount; m++ {
+		if state.moduleWindowMode(m) != moduleModeMain {
+			t.Fatalf("after restore defaults, module %d mode = %v, want moduleModeMain", m, state.moduleWindowMode(m))
+		}
+	}
+}
+
+func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
+	dir := testProfileDir(t)
+	dummyOpen := func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
+	state := newTestState(t, Options{
+		StatePath:         filepath.Join(dir, "state.json"),
+		KnownHostsPath:    filepath.Join(dir, "known_hosts"),
+		OpenContentWindow: dummyOpen,
+	})
+	state.openSettingsCategory(settingsGeneral)
+
+	session, err := headless.Open(state.WindowConfig(app.Config{
+		Title:     "Motty Settings",
+		Width:     1280,
+		Height:    900,
+		Tree:      Tree(),
+		Paint:     state.Paint,
+		OnPointer: state.Pointer,
+		OnKey:     state.Key,
+		OnScroll:  state.Scroll,
+		OnResize:  state.Resize,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatalf("headless.Open: %v", err)
+	}
+	defer session.Close()
+
+	// Scroll to bring the compact Module window behavior row into view (single row, not 6 expanded rows).
+	state.settingsScroll = 420
+	session.Frame()
+	if err := session.Expect("text", state.messages.ModuleWindows.Group); err != nil {
+		t.Fatalf("settings page missing compact row %q: %v", state.messages.ModuleWindows.Group, err)
+	}
+	if err := session.Expect("text", state.messages.ModuleWindows.SummaryAllMain); err != nil {
+		t.Fatalf("settings page missing summary %q: %v", state.messages.ModuleWindows.SummaryAllMain, err)
+	}
+
+	// Open the modal dialog and verify all 6 detachable modules render inside it.
+	state.click(hitModuleWindowsSettingsOpen, true)
+	if state.modal != modalModuleWindows {
+		t.Fatalf("modal = %v, want modalModuleWindows", state.modal)
+	}
+	session.Frame()
+	for m := detachableModule(0); m < detachableModuleCount; m++ {
+		if err := session.Expect("text", state.moduleLabel(m)); err != nil {
+			t.Fatalf("module windows dialog missing module %q: %v", state.moduleLabel(m), err)
+		}
+	}
+
+	// Toggle a mode, click Reset all, and verify Escape closes the modal.
+	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
+	state.click(hitModuleWindowsResetAll, true)
+	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain {
+		t.Fatal("reset all button should return all modules to main window")
+	}
+	if res := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape}); !res.Handled || state.modal != modalNone {
+		t.Fatalf("Escape should close modalModuleWindows; handled=%v modal=%v", res.Handled, state.modal)
+	}
+}
+
+func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, previews := newModuleWindowTestState(t, application)
+		state.openPinnedSFTPTab()
+		if state.activeSection != sectionSFTP {
+			t.Fatalf("activeSection = %v, want sectionSFTP", state.activeSection)
+		}
+		if state.sftpWorkspaceDetached() {
+			t.Fatal("default mode should keep SFTP workspace inside main window")
+		}
+
+		// 1. Drag pinned SFTP tab outside main window -> shows ghost preview -> releases to pop out.
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: hitPinnedSFTP, X: 140, Y: 18, ScreenX: 240, ScreenY: 118,
+		})
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: -40, Y: -30, ScreenX: 60, ScreenY: 70,
+		})
+		if len(*previews) != 1 || (*previews)[0].closed {
+			t.Fatalf("expected active OpenDragPreview ghost when dragging pinned SFTP out; count=%d", len(*previews))
+		}
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: -40, Y: -30, ScreenX: 60, ScreenY: 70,
+		})
+		if !(*previews)[0].closed {
+			t.Fatal("drag preview should close on PointerUp")
+		}
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("releasing pinned SFTP outside main window should detach it")
+		}
+		if state.activeSection == sectionSFTP {
+			t.Fatal("main window should leave sectionSFTP once detached")
+		}
+		if state.activeSFTPWindow() != nil {
+			t.Fatal("activeSFTPWindow() must be nil while detached")
+		}
+
+		// 2. Paint the detached SFTP window and verify titlebar chip + dock button are present.
+		if len(host.windows) == 0 {
+			t.Fatal("expected a native ContentWindow to open for detached SFTP workspace")
+		}
+		win := host.windows[len(host.windows)-1]
+		var detachedCanvas gfx.Canvas
+		win.config.Paint(&detachedCanvas, gfx.Size{Width: 1160, Height: 740})
+		if _, ok := detachedCanvas.HitBounds(hitSFTPDetachedChip); !ok {
+			t.Fatal("detached SFTP window missing draggable titlebar chip hit")
+		}
+		if _, ok := detachedCanvas.HitBounds(hitSFTPDetachedDock); !ok {
+			t.Fatal("detached SFTP window missing titlebar dock-back button hit")
+		}
+
+		// 3. Drag the titlebar chip over the main window (frame 100..1500, 100..1000) -> highlights main window -> docks back.
+		win.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: hitSFTPDetachedChip, X: 40, Y: 18, ScreenX: 60, ScreenY: 70,
+		})
+		win.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: 200, Y: 120, ScreenX: 400, ScreenY: 130,
+		})
+		if !state.moduleWindows.foreign.active || state.moduleWindows.foreign.module != moduleSFTPWorkspace {
+			t.Fatal("main window should show foreignModuleDrag feedback while chip hovers over it")
+		}
+		win.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: 200, Y: 120, ScreenX: 400, ScreenY: 130,
+		})
+		if state.sftpWorkspaceDetached() {
+			t.Fatal("releasing chip over main window should dock SFTP workspace back")
+		}
+		if state.activeSection != sectionSFTP {
+			t.Fatalf("after docking back, activeSection = %v, want sectionSFTP", state.activeSection)
+		}
+		if state.moduleWindows.foreign.active {
+			t.Fatal("foreignModuleDrag feedback should clear after drop")
+		}
+
+		// 4. Configure default mode = separate window and click pinned tab -> opens directly as detached window.
+		state.setActiveSection(sectionHosts)
+		state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
+		state.openPinnedSFTPTab()
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("with moduleModeWindow default, openPinnedSFTPTab should open directly as detached window")
+		}
+
+		// 5. Click titlebar dock-back icon through real page click -> returns to main window tab once.
+		dockView, err := headless.Open(state.sftpWorkspace.detachedConfig(1160, 740, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached SFTP for dock click: %v", err)
+		}
+		dockView.Frame()
+		if err := dockView.ClickLabel(state.messages.ModuleWindows.DockBack); err != nil {
+			dockView.Close()
+			t.Fatalf("click dock-back on detached SFTP: %v", err)
+		}
+		dockView.Close()
+		if state.sftpWorkspaceDetached() || state.activeSection != sectionSFTP {
+			t.Fatal("clicking titlebar dock-back icon should dock SFTP workspace into main window")
+		}
+	})
+}
+
+func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, previews := newModuleWindowTestState(t, application)
+		ws1, s1 := addConnectedTestSession(t, state, 101, "prod-web-01", "10.0.0.1")
+		ws2, s2 := addConnectedTestSession(t, state, 102, "prod-db-02", "10.0.0.2")
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		if state.activeSessionID != s1.ID {
+			t.Fatalf("activeSessionID = %d, want %d", state.activeSessionID, s1.ID)
+		}
+
+		// Open all 4 detachable side panels in main window.
+		state.showFilesPanel(s1)
+		state.openMonitor(ws1)
+		state.clickNotes(hitNotesPanel)
+		state.setAIPanelOpen(true)
+
+		// Verify dragging Monitor header out of main window opens ghost preview and detaches it.
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: panelDockHandles[sidePanelMonitor], X: 1200, Y: 60, ScreenX: 1300, ScreenY: 160,
+		})
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: 1480, Y: 60, ScreenX: 1580, ScreenY: 160,
+		})
+		if len(*previews) == 0 || (*previews)[len(*previews)-1].closed {
+			t.Fatal("expected ghost preview when dragging Monitor header outside main window")
+		}
+		// PointerExit must NOT cancel a detachable panel drag.
+		state.dockHandlePointer(gfx.PointerEvent{Kind: gfx.PointerExit})
+		if !state.panelDockDrag.pressed {
+			t.Fatal("PointerExit should not cancel a detachable panel drag")
+		}
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: 1480, Y: 60, ScreenX: 1580, ScreenY: 160,
+		})
+		if !state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("Monitor panel should detach after releasing outside main window")
+		}
+
+		// Verify detached Monitor frees main window dock space.
+		plan := state.workspaceDockPlan(ws1, state.viewport)
+		if plan.docked(sidePanelMonitor) {
+			t.Fatal("detached Monitor panel must not occupy main window dock space")
+		}
+
+		// Verify detached Monitor follows active terminal switching (prod-web-01 -> prod-db-02).
+		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		if got := monWin.subtitle(); got != "prod-web-01" {
+			t.Fatalf("detached monitor subtitle = %q, want prod-web-01", got)
+		}
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		if state.activeSessionID != s2.ID {
+			t.Fatalf("activeSessionID = %d, want %d", state.activeSessionID, s2.ID)
+		}
+		if got := monWin.subtitle(); got != "prod-db-02" {
+			t.Fatalf("detached monitor subtitle after tab switch = %q, want prod-db-02", got)
+		}
+
+		// Paint all 4 panels detached to verify zero panics, single unified titlebar (no duplicate inner close/header),
+		// and valid titlebar controls.
+		forbiddenInnerClose := map[sidePanel]gfx.ID{
+			sidePanelFiles:     hitSFTPClose,
+			sidePanelMonitor:   hitMonitorClose,
+			sidePanelNotes:     hitNoteSideClose,
+			sidePanelAssistant: hitAIClose,
+		}
+		for _, panel := range []sidePanel{sidePanelFiles, sidePanelMonitor, sidePanelNotes, sidePanelAssistant} {
+			if !state.sidePanelDetached(panel) {
+				if !state.detachSidePanelAt(panel, nil) {
+					t.Fatalf("failed to detach sidePanel %d", panel)
+				}
+			}
+			w := state.moduleWindows.panels[panel]
+			var c gfx.Canvas
+			w.paint(&c, gfx.Size{Width: 460, Height: 720})
+			if _, ok := c.HitBounds(detachedPanelChipIDs[panel]); !ok {
+				t.Fatalf("detached panel %d missing chip hit", panel)
+			}
+			if _, ok := c.HitBounds(detachedPanelDockIDs[panel]); !ok {
+				t.Fatalf("detached panel %d missing dock-back button hit", panel)
+			}
+			if _, dup := c.HitBounds(forbiddenInnerClose[panel]); dup {
+				t.Fatalf("detached panel %d still rendered duplicate inner close button %v", panel, forbiddenInnerClose[panel])
+			}
+		}
+		// Verify detached AI window page scope is recognized by inAIPanel and detached Notes does not hijack sectionNotes.
+		if aiWin := state.moduleWindows.panels[sidePanelAssistant]; aiWin == nil || !state.inAIPanel(tree.ID(tree.Sub(tree.Feature(aiWin.root), tree.Name(aiPanelPart)), "probe")) {
+			t.Fatal("inAIPanel must recognize page-scoped hits inside detached assistant window")
+		}
+		state.setActiveSection(sectionNotes)
+		if state.noteSidebarVisible() {
+			t.Fatal("detached notes panel must not hijack main window sectionNotes")
+		}
+		state.setActiveSection(sectionTerminal)
+		// Verify detached monitor actions still work even when main window switches away from sectionTerminal.
+		state.setActiveSection(sectionHosts)
+		monSession := state.contextSession()
+		if monSession != nil && monSession.stats != nil {
+			wasPaused := monSession.stats.panel.paused
+			state.moduleWindows.panels[sidePanelMonitor].click(hitMonitorPause)
+			if monSession.stats.panel.paused == wasPaused {
+				t.Fatal("clicking pause in detached monitor should work even when main window is on sectionHosts")
+			}
+			if state.activeSection != sectionHosts {
+				t.Fatalf("activeSection = %v, want sectionHosts preserved", state.activeSection)
+			}
+		}
+		state.setActiveSection(sectionTerminal)
+
+		// Drag Monitor chip back to the LEFT edge of the main window (frame X=100..1500, Y=100..1000).
+		monNative := host.windows[0]
+		monNative.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: detachedPanelChipIDs[sidePanelMonitor], X: 40, Y: 18, ScreenX: 1580, ScreenY: 160,
+		})
+		monNative.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: -1200, Y: 300, ScreenX: 130, ScreenY: 450,
+		})
+		if !state.moduleWindows.foreign.active || !state.moduleWindows.foreign.hasEdge || state.moduleWindows.foreign.edge != components.DockLeft {
+			t.Fatalf("expected DockLeft drop preview, got active=%v hasEdge=%v edge=%v",
+				state.moduleWindows.foreign.active, state.moduleWindows.foreign.hasEdge, state.moduleWindows.foreign.edge)
+		}
+		monNative.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: -1200, Y: 300, ScreenX: 130, ScreenY: 450,
+		})
+		if state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("Monitor should be docked back into main window after chip drop")
+		}
+		if state.panelEdge(sidePanelMonitor) != components.DockLeft {
+			t.Fatalf("Monitor dock edge = %v, want DockLeft", state.panelEdge(sidePanelMonitor))
+		}
+		if !state.monitorShown(state.deck.ActiveWorkspace()) {
+			t.Fatal("Monitor should stay open in active workspace after docking back")
+		}
+
+		// Click dock-back icon on Files, Notes, Assistant through real headless page clicks to verify single-click dock-back.
+		for _, panel := range []sidePanel{sidePanelFiles, sidePanelNotes, sidePanelAssistant} {
+			w := state.moduleWindows.panels[panel]
+			pView, err := headless.Open(w.config(460, 720, nil), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatalf("headless.Open panel %d for dock click: %v", panel, err)
+			}
+			pView.Frame()
+			if err := pView.ClickLabel(state.messages.ModuleWindows.DockBack); err != nil {
+				pView.Close()
+				t.Fatalf("click dock-back on panel %d: %v", panel, err)
+			}
+			pView.Close()
+			if state.sidePanelDetached(panel) {
+				t.Fatalf("panel %d should be docked back after clicking titlebar dock button", panel)
+			}
+		}
+
+		// Default separate window mode opens panels directly as detached windows.
+		state.closeMonitor()
+		state.setAIPanelOpen(false)
+		state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
+		state.setModuleWindowMode(moduleAssistantPanel, moduleModeWindow)
+		state.openMonitor(state.deck.ActiveWorkspace())
+		state.setAIPanelOpen(true)
+		if !state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("Monitor should open directly in separate window when configured")
+		}
+		if !state.sidePanelDetached(sidePanelAssistant) {
+			t.Fatal("AI assistant should open directly in separate window when configured")
+		}
+
+		// Closing a detached panel via OS close button closes the panel rather than forcing dock-back.
+		var monitorNative *remoteNativeWindow
+		for i := len(host.windows) - 1; i >= 0; i-- {
+			if !host.windows[i].done && host.windows[i].config.Title == state.moduleLabel(moduleMonitorPanel) {
+				monitorNative = host.windows[i]
+				break
+			}
+		}
+		if monitorNative == nil {
+			t.Fatal("could not locate detached monitor native window")
+		}
+		monitorNative.Close()
+		if state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("closing OS window should clear detached state")
+		}
+		if state.monitorShown(state.deck.ActiveWorkspace()) {
+			t.Fatal("closing detached monitor OS window should close monitor panel")
+		}
+	})
+}
+
+func TestDocumentAndNoteEditorDefaultMainTabDragOutAndChipDockBack(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, previews := newModuleWindowTestState(t, application)
+
+		// Add a note and open it with default mode (main window tab).
+		note := savedNote{ID: "n1", Title: "Runbook", Body: "# Steps\nCheck disk"}
+		state.notes.list = append(state.notes.list, note)
+		state.openNoteWindow("n1")
+		doc := state.fileWindows.documents["note:n1"]
+		if doc == nil || !doc.inMainTab || state.activeSection != sectionDocument {
+			t.Fatalf("default mode should open note in main window tab; doc=%v inMainTab=%v section=%v",
+				doc != nil, doc != nil && doc.inMainTab, state.activeSection)
+		}
+		if state.fileWindows.window != nil {
+			t.Fatal("default mode should not open standalone file editor window")
+		}
+
+		// Drag the main window document tab outside main window -> pops out with ghost preview.
+		tabHit := documentTabID(doc.tabID)
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: tabHit, X: 260, Y: 18, ScreenX: 360, ScreenY: 118,
+		})
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: -30, Y: 20, ScreenX: 70, ScreenY: 120,
+		})
+		if len(*previews) == 0 || (*previews)[len(*previews)-1].closed {
+			t.Fatal("expected ghost preview when dragging document tab outside main window")
+		}
+		state.tabDragPointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: -30, Y: 20, ScreenX: 70, ScreenY: 120,
+		})
+		if doc.inMainTab || state.fileWindows.window == nil {
+			t.Fatal("releasing document tab outside main window should pop it into standalone window")
+		}
+
+		// Paint the detached note window and verify titlebar chip + dock-back button.
+		docWin := host.windows[len(host.windows)-1]
+		var c gfx.Canvas
+		docWin.config.Paint(&c, gfx.Size{Width: 980, Height: 720})
+		if _, ok := c.HitBounds(hitDocumentDetachedChip); !ok {
+			t.Fatal("detached document window missing titlebar chip hit")
+		}
+		if _, ok := c.HitBounds(hitDocumentTitlebarDock); !ok {
+			t.Fatal("detached document window missing titlebar dock-back hit")
+		}
+		if _, dup := c.HitBounds(hitDocumentMoveToTab); dup {
+			t.Fatal("detached document window should not render duplicate inner move-to-tab button")
+		}
+
+		// Drag titlebar chip back onto main window -> docks back into main window tab.
+		docWin.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: hitDocumentDetachedChip, X: 40, Y: 18, ScreenX: 70, ScreenY: 120,
+		})
+		docWin.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: 300, Y: 40, ScreenX: 400, ScreenY: 140,
+		})
+		if !state.moduleWindows.foreign.active || state.moduleWindows.foreign.module != moduleDocuments {
+			t.Fatal("main window should highlight drop strip when dragging document chip over it")
+		}
+		docWin.config.OnPointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: 300, Y: 40, ScreenX: 400, ScreenY: 140,
+		})
+		if !doc.inMainTab || state.activeSection != sectionDocument {
+			t.Fatal("dropping document chip on main window should dock document back to main tab")
+		}
+
+		// Switch default mode to Separate window and open a local file -> opens directly in standalone window.
+		tmpFile := filepath.Join(t.TempDir(), "hello.txt")
+		if err := os.WriteFile(tmpFile, []byte("hello motty"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
+		_, s1 := addConnectedTestSession(t, state, 201, "local", "127.0.0.1")
+		s1.files = &sftpView{local: true, localOnly: true}
+		state.openFileWindow(s1.files, tmpFile, true)
+		host.until(t, func() bool {
+			state.pumpFileWindows()
+			return state.fileWindows.window != nil && len(state.fileWindows.order) == 1
+		})
+		opened := state.fileWindows.activeDocument()
+		if opened == nil || opened.inMainTab {
+			t.Fatal("with moduleModeWindow default, opened file should appear in standalone window")
+		}
+	})
+}
+
+func TestModuleWindowsEdgeCasesAndLifecycle(t *testing.T) {
+	// 1. Headless fallback when OpenContentWindow == nil.
+	t.Run("FallbackWithoutContentWindow", func(t *testing.T) {
+		dir := testProfileDir(t)
+		state := newTestState(t, Options{
+			StatePath:      filepath.Join(dir, "state.json"),
+			KnownHostsPath: filepath.Join(dir, "known_hosts"),
+		})
+		state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
+		if state.moduleDefaultDetached(moduleSFTPWorkspace) {
+			t.Fatal("moduleDefaultDetached must be false when OpenContentWindow is nil")
+		}
+		state.openPinnedSFTPTab()
+		if state.sftpWorkspaceDetached() || state.activeSection != sectionSFTP {
+			t.Fatal("SFTP workspace should fall back to main-window tab when OpenContentWindow is nil")
+		}
+	})
+
+	// 2. Escape cancel, non-detachable panel, drop outside main window, context menus, close cascade.
+	t.Run("CancelMenusAndCascadeClose", func(t *testing.T) {
+		withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+			state, _, previews := newModuleWindowTestState(t, application)
+			ws1, s1 := addConnectedTestSession(t, state, 301, "edge-host", "10.0.0.9")
+
+			// Non-detachable panel (sidePanelHosts) cancels on PointerExit and never detaches.
+			state.hostsPanel.open = true
+			state.dockHandlePointer(gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+				Target: panelDockHandles[sidePanelHosts], X: 100, Y: 60, ScreenX: 200, ScreenY: 160,
+			})
+			state.dockHandlePointer(gfx.PointerEvent{
+				Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+				X: -20, Y: 60, ScreenX: 80, ScreenY: 160,
+			})
+			state.dockHandlePointer(gfx.PointerEvent{Kind: gfx.PointerExit})
+			if state.panelDockDrag.pressed {
+				t.Fatal("non-detachable sidePanelHosts should cancel on PointerExit")
+			}
+
+			// Escape cancels an active panel drag-out and closes the ghost preview.
+			state.openMonitor(ws1)
+			state.dockHandlePointer(gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+				Target: panelDockHandles[sidePanelMonitor], X: 1200, Y: 60, ScreenX: 1300, ScreenY: 160,
+			})
+			state.dockHandlePointer(gfx.PointerEvent{
+				Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+				X: 1520, Y: 60, ScreenX: 1620, ScreenY: 160,
+			})
+			if !state.cancelPanelDockDrag() {
+				t.Fatal("expected cancelPanelDockDrag to report active cancellation")
+			}
+			if len(*previews) == 0 || !(*previews)[len(*previews)-1].closed {
+				t.Fatal("cancelPanelDockDrag must close active ghost preview")
+			}
+
+			// Right-click panel dock menu -> hitPanelDockPopOut detaches the panel.
+			state.panelDockMenu = panelDockMenu{open: true, panel: sidePanelMonitor}
+			state.choosePanelDockMenu(hitPanelDockPopOut)
+			if !state.sidePanelDetached(sidePanelMonitor) {
+				t.Fatal("choosePanelDockMenu(hitPanelDockPopOut) should detach monitor panel")
+			}
+
+			// Dragging detached chip and releasing OUTSIDE main window keeps window detached.
+			monNative := host.windows[len(host.windows)-1]
+			monNative.config.OnPointer(gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+				Target: detachedPanelChipIDs[sidePanelMonitor], X: 40, Y: 18, ScreenX: 1600, ScreenY: 200,
+			})
+			monNative.config.OnPointer(gfx.PointerEvent{
+				Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+				X: 100, Y: 100, ScreenX: 1700, ScreenY: 300,
+			})
+			if state.moduleWindows.foreign.active {
+				t.Fatal("main window must not highlight while chip is outside main window bounds")
+			}
+			monNative.config.OnPointer(gfx.PointerEvent{
+				Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+				X: 100, Y: 100, ScreenX: 1700, ScreenY: 300,
+			})
+			if !state.sidePanelDetached(sidePanelMonitor) {
+				t.Fatal("releasing chip outside main window must keep monitor detached")
+			}
+
+			// Escape during chip drag cancels cleanly and clears main-window highlight.
+			monNative.config.OnPointer(gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+				Target: detachedPanelChipIDs[sidePanelMonitor], X: 40, Y: 18, ScreenX: 1600, ScreenY: 200,
+			})
+			monNative.config.OnPointer(gfx.PointerEvent{
+				Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+				X: -1200, Y: 200, ScreenX: 200, ScreenY: 300,
+			})
+			if !state.moduleWindows.foreign.active {
+				t.Fatal("expected foreignModuleDrag active while hovering main window")
+			}
+			monNative.config.OnKey(gfx.KeyEvent{Key: gfx.KeyEscape})
+			if state.moduleWindows.foreign.active {
+				t.Fatal("Escape during chip drag must clear foreignModuleDrag")
+			}
+
+			// Detach SFTP workspace and Files/Notes/AI panels, then verify State.Close closes all of them.
+			state.detachSFTPWorkspaceAt(nil)
+			state.showFilesPanel(s1)
+			state.detachSidePanelAt(sidePanelFiles, nil)
+			state.detachSidePanelAt(sidePanelNotes, nil)
+			state.detachSidePanelAt(sidePanelAssistant, nil)
+			if !state.sftpWorkspaceDetached() || !state.sidePanelDetached(sidePanelFiles) ||
+				!state.sidePanelDetached(sidePanelNotes) || !state.sidePanelDetached(sidePanelAssistant) {
+				t.Fatal("expected SFTP workspace and all 4 side panels detached before close cascade test")
+			}
+			state.Close()
+			for _, w := range host.windows {
+				if !w.done {
+					t.Fatalf("detached window %q remained open after State.Close()", w.config.Title)
+				}
+			}
+		})
+	})
+}
+
+func TestDetachedModuleWindowsHeadlessLayoutAndVisualAudit(t *testing.T) {
+	visualDir := os.Getenv("MOTTY_MODULE_VISUAL_DIR")
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		state.animationsOff = true
+		ws1, s1 := addConnectedTestSession(t, state, 401, "prod-api-01", "192.168.10.21")
+		state.notes.list = append(state.notes.list, savedNote{
+			ID: "ops-1", Title: "Deploy Checklist", Body: "# Release\n1. Backup DB\n2. Rollout canary",
+		})
+		state.showFilesPanel(s1)
+		state.openMonitor(ws1)
+		// Populate live monitor stats so the visual audit inspects the single titlebar
+		// with hoisted interval & pause controls directly above the monitor tabs.
+		if s1.stats == nil {
+			s1.stats = &remoteStatsView{}
+		}
+		s1.stats.state = remoteStatsReady
+		s1.stats.panel.count = 1
+		s1.stats.panel.interval = 2
+		s1.stats.panel.sample = remotestats.Sample{
+			CPUPercent:            4.5,
+			MemoryUsedBytes:       1181116006,
+			MemoryTotalBytes:      1932735283,
+			ReceiveBytesPerSecond: 16998,
+			SendBytesPerSecond:    491008,
+			UptimeSeconds:         1290000,
+			Cores: []remotestats.Core{
+				{ID: "0", Percent: 4.0},
+				{ID: "1", Percent: 5.0},
+			},
+		}
+		state.formatMonitor(s1.stats)
+		state.clickNotes(hitNotesPanel)
+		state.setAIPanelOpen(true)
+
+		// 1. Verify Settings -> General -> single compact Module window behavior row + modal dialog via headless.Session.
+		state.setAIPanelOpen(false)
+		state.openSettingsCategory(settingsGeneral)
+		mainView, err := headless.Open(state.WindowConfig(app.Config{
+			Title:     "Motty Settings",
+			Width:     1280,
+			Height:    900,
+			Tree:      Tree(),
+			Paint:     state.Paint,
+			OnPointer: state.Pointer,
+			OnKey:     state.Key,
+			OnScroll:  state.Scroll,
+			OnResize:  state.Resize,
+		}), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open main: %v", err)
+		}
+		defer mainView.Close()
+		state.settingsScroll = 480
+		mainView.Frame()
+		if err := mainView.Expect("text", state.messages.ModuleWindows.Group); err != nil {
+			t.Fatalf("settings missing compact module row: %v", err)
+		}
+		if visualDir != "" {
+			_ = os.MkdirAll(visualDir, 0o755)
+			if err := mainView.Screenshot(filepath.Join(visualDir, "01-settings-module-windows.png")); err != nil {
+				t.Logf("settings screenshot skipped: %v", err)
+			}
+		}
+		// Open the Module window behavior modal dialog and capture screenshot.
+		state.click(hitModuleWindowsSettingsOpen, true)
+		mainView.Frame()
+		if err := mainView.Expect("text", state.messages.ModuleWindows.SFTPWorkspace); err != nil {
+			t.Fatalf("module windows dialog missing SFTP workspace: %v", err)
+		}
+		if visualDir != "" {
+			if err := mainView.Screenshot(filepath.Join(visualDir, "01b-settings-module-dialog.png")); err != nil {
+				t.Logf("settings modal screenshot skipped: %v", err)
+			}
+		}
+		state.closeModal()
+		state.setAIPanelOpen(true)
+
+		// 2. Open detached SFTP Workspace and verify layout via headless.Session.
+		state.setActiveSection(sectionTerminal)
+		if !state.detachSFTPWorkspaceAt(nil) {
+			t.Fatal("failed to detach SFTP workspace")
+		}
+		sftpCfg := state.sftpWorkspace.detachedConfig(1160, 740, nil)
+		sftpView, err := headless.Open(sftpCfg, nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached SFTP: %v", err)
+		}
+		defer sftpView.Close()
+		sftpView.Frame()
+		if err := sftpView.Expect("text", state.messages.SFTPWindow.Title); err != nil {
+			t.Fatalf("detached SFTP window missing title: %v", err)
+		}
+		if visualDir != "" {
+			if err := sftpView.Screenshot(filepath.Join(visualDir, "02-detached-sftp-workspace.png")); err != nil {
+				t.Logf("sftp screenshot skipped: %v", err)
+			}
+		}
+		// Clicking Dock-Back through the real desktop.Configure headless session must not recurse and must dock cleanly.
+		if err := sftpView.ClickLabel(state.messages.ModuleWindows.DockBack); err != nil {
+			t.Fatalf("headless click dock-back on detached SFTP failed: %v", err)
+		}
+		if state.sftpWorkspaceDetached() || state.activeSection != sectionSFTP {
+			t.Fatal("headless click on detached SFTP dock-back button should dock back into main window")
+		}
+
+		// 3. Open detached Monitor, Notes, Files, and AI panels and verify via headless.Session.
+		panelShots := map[sidePanel]string{
+			sidePanelMonitor:   "03-detached-monitor.png",
+			sidePanelNotes:     "04-detached-notes.png",
+			sidePanelFiles:     "05-detached-files.png",
+			sidePanelAssistant: "06-detached-ai-assistant.png",
+		}
+		for _, panel := range []sidePanel{sidePanelMonitor, sidePanelNotes, sidePanelFiles, sidePanelAssistant} {
+			if !state.detachSidePanelAt(panel, nil) {
+				t.Fatalf("failed to detach panel %d", panel)
+			}
+			w := state.moduleWindows.panels[panel]
+			width, height := w.module.defaultSize()
+			pView, err := headless.Open(w.config(width, height, nil), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatalf("headless.Open detached panel %d: %v", panel, err)
+			}
+			pView.Frame()
+			if err := pView.Expect("text", state.moduleLabel(w.module)); err != nil {
+				pView.Close()
+				t.Fatalf("detached panel %d missing title %q: %v", panel, state.moduleLabel(w.module), err)
+			}
+			if visualDir != "" {
+				if err := pView.Screenshot(filepath.Join(visualDir, panelShots[panel])); err != nil {
+					t.Logf("panel %d screenshot skipped: %v", panel, err)
+				}
+			}
+			pView.Close()
+		}
+		_ = host
+	})
+}
+
+func TestModuleWindowsReviewRegressions(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		ws1, s1 := addConnectedTestSession(t, state, 501, "rev-host", "10.0.1.5")
+		s1.stats = &remoteStatsView{state: remoteStatsReady}
+		s1.stats.panel.count = 1
+		s1.stats.panel.interval = 2
+		state.openMonitor(ws1)
+		state.showFilesPanel(s1)
+		state.clickNotes(hitNotesPanel)
+		state.setAIPanelOpen(true)
+
+		for _, panel := range []sidePanel{sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelAssistant} {
+			if !state.detachSidePanelAt(panel, nil) {
+				t.Fatalf("failed to detach panel %d", panel)
+			}
+		}
+
+		// B-2: Main-window modal must NOT freeze detached panels and detached Notes pointer must NOT write main s.notes.view.pointer.
+		state.modal = modalNewHost
+		state.notes.view.pointer = gfx.Point{X: 11, Y: 22}
+		state.notes.view.pointerValid = false
+		notesWin := state.moduleWindows.panels[sidePanelNotes]
+		notesWin.bodyPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 250, Y: 320})
+		if state.notes.view.pointer.X != 11 || state.notes.view.pointer.Y != 22 || state.notes.view.pointerValid {
+			t.Fatalf("detached notes pointer polluted main notes state: pointer=%v valid=%v", state.notes.view.pointer, state.notes.view.pointerValid)
+		}
+		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		wasPaused := s1.stats.panel.paused
+		monWin.click(hitMonitorPause)
+		if s1.stats.panel.paused == wasPaused {
+			t.Fatal("main-window modal must not block detached monitor click")
+		}
+		state.modal = modalNone
+
+		// B-3 & AI scratch isolation: Painting detached Monitor/Files/AI must not hijack main-window scroll,
+		// and painting the main window must not wipe detached AI panel geometry.
+		var c gfx.Canvas
+		monWin.paint(&c, gfx.Size{Width: 460, Height: 740})
+		if _, handled := state.scrollMonitor(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 60}); handled {
+			t.Fatal("main-window scrollMonitor must ignore detached monitorRect")
+		}
+		aiWin := state.moduleWindows.panels[sidePanelAssistant]
+		c.Reset()
+		aiWin.paint(&c, gfx.Size{Width: 480, Height: 760})
+		aiRectBefore := state.ai.panel.rect
+		if aiRectBefore.Width <= 0 || aiRectBefore.Height <= 0 {
+			t.Fatalf("detached AI paint should record non-empty panel.rect, got %+v", aiRectBefore)
+		}
+		c.Reset()
+		state.Paint(&c, gfx.Size{Width: 1400, Height: 900})
+		if state.ai.panel.rect != aiRectBefore {
+			t.Fatalf("main-window Paint cleared detached AI panel.rect: got %+v, want %+v", state.ai.panel.rect, aiRectBefore)
+		}
+		if _, handled := state.aiPanelScroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 40}); handled {
+			t.Fatal("main-window aiPanelScroll must ignore detached assistant window")
+		}
+
+		// B-4: Direct d.click(hitDocumentTitlebarDock) must be a no-op (single dispatch owned by declareDetachedTitlebar).
+		state.notes.list = append(state.notes.list, savedNote{ID: "rev-n1", Title: "Note", Body: "body"})
+		state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
+		state.openNoteWindow("rev-n1")
+		doc := state.fileWindows.documents["note:rev-n1"]
+		if doc == nil || doc.inMainTab {
+			t.Fatal("expected standalone document before B-4 guard check")
+		}
+		doc.click(hitDocumentTitlebarDock)
+		if doc.inMainTab {
+			t.Fatal("d.click(hitDocumentTitlebarDock) should not double-dispatch dock-back")
+		}
+
+		// B-5: withDetachedContext preserves explicit setActiveSection(sectionTerminal) and restores on panic.
+		state.setActiveSection(sectionHosts)
+		monWin.withDetachedContext(true, func() {
+			state.setActiveSection(sectionTerminal)
+		})
+		if state.activeSection != sectionTerminal {
+			t.Fatalf("explicit setActiveSection(sectionTerminal) was rolled back: got %v", state.activeSection)
+		}
+		state.setActiveSection(sectionHosts)
+		func() {
+			defer func() { _ = recover() }()
+			monWin.withDetachedContext(true, func() {
+				panic("simulated handler panic")
+			})
+		}()
+		if state.activeSection != sectionHosts || state.moduleWindows.detachedInput {
+			t.Fatalf("panic inside withDetachedContext leaked state: section=%v detachedInput=%v",
+				state.activeSection, state.moduleWindows.detachedInput)
+		}
+
+		// Frame validation & off-screen clamping.
+		if _, ok := validateModuleFrame(moduleMonitorPanel, gfx.Rect{X: float32(math.NaN()), Y: 0, Width: 500, Height: 600}); ok {
+			t.Fatal("validateModuleFrame must reject NaN coordinates")
+		}
+		if _, ok := validateModuleFrame(moduleMonitorPanel, gfx.Rect{X: 0, Y: 0, Width: 100, Height: 600}); ok {
+			t.Fatal("validateModuleFrame must reject widths below minSize")
+		}
+		if _, ok := validateModuleFrame(moduleMonitorPanel, gfx.Rect{X: 0, Y: 0, Width: 99999, Height: 600}); ok {
+			t.Fatal("validateModuleFrame must reject absurdly large dimensions")
+		}
+		state.rememberModuleWindowFrame(moduleMonitorPanel, gfx.Rect{X: 12000, Y: 12000, Width: 500, Height: 700})
+		_, _, origin := state.detachedWindowBounds(moduleMonitorPanel, nil)
+		if origin == nil || origin.X > 1000 || origin.Y > 1000 {
+			t.Fatalf("far off-screen saved origin should clamp near main window, got %+v", origin)
+		}
+
+		// Dragging panel header outside main window then returning INSIDE before release must NOT detach.
+		state.dockSidePanelToMain(sidePanelMonitor, nil)
+		state.setActiveSection(sectionTerminal)
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: panelDockHandles[sidePanelMonitor], X: 1200, Y: 60, ScreenX: 1300, ScreenY: 160,
+		})
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: 1520, Y: 60, ScreenX: 1620, ScreenY: 160,
+		})
+		state.dockHandlePointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: 1200, Y: 60, ScreenX: 1300, ScreenY: 160,
+		})
+		if state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("releasing panel drag back inside main window must not detach")
+		}
+
+		// findDockTargetWindow ignores hidden owner and non-owning Group members.
+		other, _, _ := newModuleWindowTestState(t, application)
+		other.SetWindow(
+			func() (gfx.Rect, bool) { return gfx.Rect{X: 2000, Y: 100, Width: 1400, Height: 900}, true },
+			func() bool { return true },
+		)
+		group := &Group{members: []*State{state, other}}
+		state.options.Group = group
+		other.options.Group = group
+		if got := findDockTargetWindow(state, gfx.Point{X: 2400, Y: 300}); got != nil {
+			t.Fatal("findDockTargetWindow must not target a non-owning Group window")
+		}
+		state.SetWindow(
+			func() (gfx.Rect, bool) { return gfx.Rect{X: 100, Y: 100, Width: 1400, Height: 900}, true },
+			func() bool { return false },
+		)
+		if got := findDockTargetWindow(state, gfx.Point{X: 400, Y: 300}); got != nil {
+			t.Fatal("findDockTargetWindow must ignore hidden/minimized owner window")
+		}
+
+		// requestDetachedClose re-entrancy must not overwrite pending allowClose.
+		state.detachSFTPWorkspaceAt(nil)
+		sftpWin := state.sftpWorkspace
+		sftpWin.closeConfirm = true
+		firstAllowCalled := false
+		sftpWin.allowClose = func() { firstAllowCalled = true }
+		sftpWin.requestDetachedClose(func() {})
+		sftpWin.allowClose()
+		if !firstAllowCalled {
+			t.Fatal("re-entrant requestDetachedClose must not clobber existing allowClose")
+		}
+		_ = host
+	})
+}
+
+func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		state.animationsOff = true
+		ws1, s1 := addConnectedTestSession(t, state, 601, "scope-host", "10.0.2.5")
+		state.setActiveSection(sectionTerminal)
+
+		// A detached notes sidebar must not claim the main window's pointer or
+		// wheel while the main window shows the terminal.
+		state.notes.list = append(state.notes.list, savedNote{ID: "scope-n1", Title: "Scope", Body: "body"})
+		state.clickNotes(hitNotesPanel)
+		if !state.detachSidePanelAt(sidePanelNotes, nil) {
+			t.Fatal("failed to detach notes sidebar")
+		}
+		notesWin := state.moduleWindows.panels[sidePanelNotes]
+		if notesWin == nil {
+			t.Fatal("detached notes window was not recorded")
+		}
+		var canvas gfx.Canvas
+		notesWin.paint(&canvas, gfx.Size{Width: 420, Height: 640})
+		sidebar := state.noteSidebarState()
+		sidebar.content.view.pointer = gfx.Point{X: 17, Y: 29}
+		sidebar.content.view.pointerValid = true
+		sidebar.content.sourceBounds = gfx.Rect{X: 0, Y: 0, Width: 400, Height: 600}
+		sidebar.bounds = gfx.Rect{X: 0, Y: 0, Width: 420, Height: 640}
+		state.notes.view.pointer = gfx.Point{X: 5, Y: 7}
+		state.notes.view.pointerValid = true
+		if state.noteSidebarVisible() {
+			t.Fatal("detached notes sidebar must not be visible in the main window")
+		}
+		state.notesPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 60, Y: 80})
+		if sidebar.content.view.pointer != (gfx.Point{X: 17, Y: 29}) || !sidebar.content.view.pointerValid {
+			t.Fatalf("main-window pointer moved the detached notes sidebar: pointer=%v valid=%v",
+				sidebar.content.view.pointer, sidebar.content.view.pointerValid)
+		}
+		if state.notes.view.pointer != (gfx.Point{X: 5, Y: 7}) || !state.notes.view.pointerValid {
+			t.Fatalf("main-window pointer moved the hidden notes library: pointer=%v valid=%v",
+				state.notes.view.pointer, state.notes.view.pointerValid)
+		}
+		if result := state.notesScroll(gfx.ScrollEvent{X: 60, Y: 80, DeltaY: 40}); result.Handled {
+			t.Fatal("main-window wheel was handled by the detached notes sidebar")
+		}
+		if result := notesWin.bodyPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 33, Y: 44}); !result.Repaint {
+			t.Fatal("detached notes window did not accept its own pointer move")
+		}
+		if sidebar.content.view.pointer != (gfx.Point{X: 33, Y: 44}) || !sidebar.content.view.pointerValid {
+			t.Fatalf("detached notes pointer = %v valid=%v, want (33,44) true",
+				sidebar.content.view.pointer, sidebar.content.view.pointerValid)
+		}
+		state.setActiveSection(sectionNotes)
+		if !state.notesVisible() {
+			t.Fatal("main notes library must stay interactive while the sidebar is detached")
+		}
+		state.setActiveSection(sectionTerminal)
+
+		// A detached monitor titlebar menu choice must still run as the detached
+		// window's action when the main window is on another section with a modal open.
+		s1.stats = &remoteStatsView{state: remoteStatsReady}
+		s1.stats.panel.count = 1
+		s1.stats.panel.interval = 2
+		s1.stats.panel.paused = true
+		state.openMonitor(ws1)
+		if !state.detachSidePanelAt(sidePanelMonitor, nil) {
+			t.Fatal("failed to detach monitor panel")
+		}
+		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		if monWin == nil {
+			t.Fatal("detached monitor window was not recorded")
+		}
+		width, height := monWin.module.defaultSize()
+		monView, err := headless.Open(monWin.config(width, height, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached monitor: %v", err)
+		}
+		defer monView.Close()
+		if err := monView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		monWin.click(hitMonitorInterval)
+		if err := monView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		state.setActiveSection(sectionHosts)
+		state.modal = modalNewHost
+		intervalRow, ok := snapshotMenuHit(monView, state.messages.Monitor.IntervalLabels[0])
+		if !ok || intervalRow.Disabled {
+			t.Fatal("monitor interval menu has no enabled 1 second row")
+		}
+		if err := monView.Click(intervalRow.Bounds.X+intervalRow.Bounds.Width/2, intervalRow.Bounds.Y+intervalRow.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if s1.stats.panel.interval != 1 {
+			t.Fatalf("monitor interval = %d, want 1 after choosing the detached titlebar menu", s1.stats.panel.interval)
+		}
+		if state.modal != modalNewHost {
+			t.Fatalf("monitor menu choice changed the main modal: got %v, want modalNewHost", state.modal)
+		}
+		if state.activeSection != sectionHosts {
+			t.Fatalf("monitor menu choice changed main section: got %v, want sectionHosts", state.activeSection)
+		}
+		state.modal = modalNone
+		state.setActiveSection(sectionTerminal)
+
+		// The detached files panel menu anchors at its own window's pointer and
+		// its rows run as the detached window's action while the main window is elsewhere.
+		s1.files = &sftpView{}
+		state.showFilesPanel(s1)
+		if !state.detachSidePanelAt(sidePanelFiles, nil) {
+			t.Fatal("failed to detach files panel")
+		}
+		filesWin := state.moduleWindows.panels[sidePanelFiles]
+		if filesWin == nil {
+			t.Fatal("detached files window was not recorded")
+		}
+		state.terminalMenu.pointer = gfx.Point{X: 1, Y: 2}
+		filesWin.bodyPointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+			Target: hitSFTPListBackground, X: 123, Y: 234,
+		})
+		if !state.sftpMenu.open {
+			t.Fatal("secondary press in detached files panel did not open its menu")
+		}
+		if state.sftpMenu.at != (gfx.Point{X: 123, Y: 234}) {
+			t.Fatalf("detached files menu anchor = %v, want the pressed point (123,234)", state.sftpMenu.at)
+		}
+		filesWidth, filesHeight := filesWin.module.defaultSize()
+		filesView, err := headless.Open(filesWin.config(filesWidth, filesHeight, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached files: %v", err)
+		}
+		defer filesView.Close()
+		if err := filesView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		folderRow, ok := snapshotMenuHit(filesView, state.messages.SFTPNewDirectory)
+		if !ok || folderRow.Disabled {
+			t.Fatal("detached files menu has no enabled new folder row")
+		}
+		state.setActiveSection(sectionHosts)
+		state.modal = modalNewHost
+		if err := filesView.Click(folderRow.Bounds.X+folderRow.Bounds.Width/2, folderRow.Bounds.Y+folderRow.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if s1.files.dialog != sftpDialogCreateDirectory {
+			t.Fatalf("detached files menu action did not open the new folder dialog: dialog=%v", s1.files.dialog)
+		}
+		if state.modal != modalNewHost {
+			t.Fatalf("files menu choice changed the main modal: got %v, want modalNewHost", state.modal)
+		}
+		if state.activeSection != sectionHosts {
+			t.Fatalf("files menu choice changed main section: got %v, want sectionHosts", state.activeSection)
+		}
+		state.modal = modalNone
+		_ = host
+	})
+}

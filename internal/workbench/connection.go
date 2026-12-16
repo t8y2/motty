@@ -842,6 +842,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1229,7 +1230,7 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		// The saved host may have been edited since this transport was opened.
 		// Compare its dialed account/address, not the next connection's settings.
 		if other.ID == session.ID || other.conn == nil || other.host.CatalogID != host.CatalogID || other.Address != address ||
-			!session.sameSSHPolicy(other) {
+			other.host.linkOrigin != host.linkOrigin || !session.sameSSHPolicy(other) {
 			continue
 		}
 		lender, ok := other.conn.(sharer)
@@ -1321,6 +1322,7 @@ func (state *State) Wake() {
 	defer state.syncDesktopSleep()
 	defer state.flushTerminalDirectories()
 	defer state.syncLocalProxySessions()
+	defer state.syncDetachedModules()
 	state.adoptHistoryClear()
 	state.adoptCompletion()
 	state.pumpNoteLinks()
@@ -2073,6 +2075,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalModuleWindows {
+		state.closeModuleWindowsDialog()
 	}
 	if state.modal == modalSFTPColumns {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}

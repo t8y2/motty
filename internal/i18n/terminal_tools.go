@@ -152,6 +152,19 @@ type ToolsMessages struct {
 	SnippetMoveDown           string
 	StatusSnippetRemovedFmt   string
 	SnippetAdd                string
+	SnippetImportMenu         string
+	SnippetExportMenu         string
+	SnippetImportPickerTitle  string
+	SnippetExportPickerTitle  string
+	SnippetImportTooLarge     string
+	SnippetImportEmpty        string
+	SnippetImportInvalid      string
+	SnippetJSONFilter         string
+	SnippetTextFilter         string
+	SnippetImportAllSkipFmt   string
+	SnippetImportResultFmt    string
+	SnippetExportNothing      string
+	SnippetExportResultFmt    string
 	SnippetEdit               string
 	SnippetCopyContent        string
 	SnippetSend               string
@@ -508,6 +521,8 @@ type ToolsMessages struct {
 	BroadcastScopeAll         string
 	BroadcastScopeTab         string
 	BroadcastTip              string
+	BroadcastPause            string
+	BroadcastResume           string
 	BroadcastAllStart         string
 	StatusBroadcastAllOnFmt   string
 	StatusBroadcastOnFmt      string

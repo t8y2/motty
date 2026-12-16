@@ -683,7 +683,7 @@ func (state *State) proxyProfileChoiceLabel(id string) string {
 	case "":
 		return m.Manual
 	case proxyProfileAddChoice:
-		return m.Add + "…"
+		return m.Add
 	}
 	profile, ok := state.proxyProfileByID(id)
 	if !ok {

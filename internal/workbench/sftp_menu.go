@@ -36,6 +36,7 @@ var (
 	hitSFTPMenuCutFiles     = tree.ID(sftpMenuHits, "sftp-menu-cut-files")
 	hitSFTPMenuPasteFiles   = tree.ID(sftpMenuHits, "sftp-menu-paste-files")
 	hitSFTPMenuGoToLink     = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
+	hitSFTPMenuRefresh      = tree.ID(sftpMenuHits, "sftp-menu-refresh")
 )
 
 // sftpMenuAction is the button of the bar that a menu row stands for.
@@ -81,6 +82,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPCutFiles, true
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
+	case hitSFTPMenuRefresh:
+		return hitSFTPRefresh, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
@@ -113,7 +116,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || session.files == nil || session.files.editPath != "" {
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil || session.files.editPath != "" {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -150,7 +153,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 
 // sftpMenuView is the panel an open menu acts on, if it is still there to act on.
 func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
-	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modal != modalNone || state.sftpMenu.session != state.activeSessionID {
+	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.sftpMenu.session != state.activeSessionID {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)
@@ -303,6 +306,8 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		// its total size.
 		rows.add(components.ContextMenuItem{ID: hitSFTPProperties, Label: messages.SFTPWindow.PropertiesTitle, Icon: icon(iconInfo)})
 	}
+	rows.separate()
+	rows.add(components.ContextMenuItem{ID: hitSFTPMenuRefresh, Label: messages.SFTPRefresh, Icon: icon(iconRefresh), Disabled: busy})
 	if sudoSFTPAvailable(session, view) {
 		label := messages.SFTPSudoEnable
 		if view.sudo {

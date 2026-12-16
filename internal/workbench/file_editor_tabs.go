@@ -143,6 +143,39 @@ func (d *fileDocument) endTabDrags() {
 	d.markdown.scrollHovered = false
 }
 
+// openDocumentInMainTab hosts a newly loaded document or note directly in a
+// main-window tab when moduleDocuments defaults to main-window hosting.
+func (state *State) openDocumentInMainTab(d *fileDocument) {
+	if d == nil || d.closed || d.owner != state {
+		return
+	}
+	d.inMainTab = true
+	if state.fileWindows.pending == d.cacheKey {
+		state.fileWindows.pending = ""
+	}
+	if d.tabID == 0 {
+		state.nextDocumentTabID++
+		d.tabID = state.nextDocumentTabID
+	}
+	if state.documentTabIndex(d.tabID) < 0 {
+		state.documentTabs = append(state.documentTabs, d)
+	}
+	state.activeDocumentTab = d.tabID
+	state.setActiveSection(sectionDocument)
+	state.rebuildFileTabOptions()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
+// popOutDocumentTabAt moves a document tab into the standalone editor window,
+// placing a newly opened window at drop if supplied.
+func (state *State) popOutDocumentTabAt(d *fileDocument, drop *gfx.Point) {
+	state.fileWindows.pendingOrigin = drop
+	defer func() { state.fileWindows.pendingOrigin = nil }()
+	state.popOutDocumentTab(d)
+}
+
 // moveDocumentToTab moves only the active document out of the standalone file
 // editor popup and hosts it as a new tab in the main workbench window,
 // preserving all unsaved edits, undo history, selections, and note drafts.

@@ -661,6 +661,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if !state.terminalOnly {
 				state.paintToolbarSettingsRows(page)
 				state.paintSidebarSettingsRow(page)
+				state.paintModuleWindowsSettingsRow(page)
 			}
 		})
 		state.paintDiagnosticsSetting(page)

@@ -324,7 +324,7 @@ func (s *State) declareNoteTagPopup(n *notesUI) {
 			field := ui.TextField(&p.picker, s.noteText("Search or add", "搜索或添加"), s.noteText("Search or add", "搜索或添加"), ui.WithID(hitNotePicker)).
 				Height(30).Grow(1)
 			if field.Submitted() && hasNew {
-				ui.After(func() { s.click(hitNoteTagSubmit, true) })
+				s.after(func() { s.click(hitNoteTagSubmit, true) })
 			}
 			add := ui.Button(s.noteText("Add", "新增")).Outline().Height(30).Shrink(0).Hit(hitNoteTagSubmit, s.noteText("Add", "新增"))
 			if !hasNew {

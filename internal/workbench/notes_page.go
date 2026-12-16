@@ -230,7 +230,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 			n.view.focus = gfx.ID{}
 		}
 		if field.Submitted() {
-			ui.After(func() { s.commitNoteInline() })
+			s.after(func() { s.commitNoteInline() })
 		}
 		return
 	}

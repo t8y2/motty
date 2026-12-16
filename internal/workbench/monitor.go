@@ -66,7 +66,7 @@ func (state *State) syncMonitorTarget() {
 	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
 		state.closeRemoteProcessDetails()
 	}
-	if state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
 		state.ensureMonitor(state.contextSession())
 	}
 }
@@ -234,6 +234,9 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 // monitorDrawer reports whether the monitor is open but has no room beside the
 // panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
+	if state.sidePanelDetached(sidePanelMonitor) {
+		return false
+	}
 	workspace := state.deck.ActiveWorkspace()
 	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
@@ -306,7 +309,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		return
 	}
 	active := workspaceID == state.deck.ActiveWorkspace()
-	if active && state.aiPanelVisible() && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
+	willDetach := active && (state.sidePanelDetached(sidePanelMonitor) || state.moduleDefaultDetached(moduleMonitorPanel))
+	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
 	c.MonitorOpen = true
@@ -318,6 +322,9 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.ensureMonitor(state.contextSession())
 		state.monitorMenu = false
 		state.contextRect = gfx.Rect{}
+		if willDetach {
+			state.detachSidePanelAt(sidePanelMonitor, nil)
+		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
 	}
@@ -350,6 +357,7 @@ func (state *State) autoOpenMonitor(session *Session) {
 }
 
 func (state *State) closeMonitor() {
+	state.closeDetachedSidePanel(sidePanelMonitor)
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false

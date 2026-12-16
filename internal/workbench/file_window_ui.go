@@ -52,6 +52,8 @@ var (
 	hitDocumentDiffScrollX   = tree.ID(documentHits, "diff-scroll-h")
 	hitDocumentDiffViewport  = tree.ID(documentHits, "diff-viewport")
 	hitDocumentMoveToTab     = tree.ID(documentHits, "move-to-tab")
+	hitDocumentTitlebarDock  = tree.ID(documentHits, "titlebar-dock")
+	hitDocumentDetachedChip  = tree.ID(documentHits, "detached-chip")
 	hitDocumentPopOut        = tree.ID(documentHits, "pop-out")
 )
 
@@ -162,7 +164,17 @@ func (d *fileDocument) declareEditWindow() {
 	bounds := ui.PageBounds()
 	shared := d.owner.fileWindows.painting
 	ui.Column().Fill().Children(func() {
-		declareWindowTitlebar(d.owner.pal, d.name, d.source)
+		declareDetachedTitlebar(d.owner.pal, detachedTitlebarSpec{
+			icon:         lucideIcons[iconFilePen],
+			title:        d.name,
+			subtitle:     d.source,
+			chipID:       hitDocumentDetachedChip,
+			chipHint:     d.owner.messages.ModuleWindows.DragChipHint,
+			dockID:       hitDocumentTitlebarDock,
+			dockHint:     d.owner.messages.ModuleWindows.DockBack,
+			dockDisabled: d.closePending() || d.owner.fileWindows.closingAll,
+			onDock:       func() { d.owner.moveDocumentToTab(d) },
+		})
 		d.declareEditBody(bounds, shared)
 	})
 	d.declareSaveMenu()
@@ -373,7 +385,7 @@ func (d *fileDocument) declareSaveMenu() {
 	rows.add(components.ContextMenuItem{ID: hitDocumentCompare, Label: m.CompareSave, Icon: lucideIcons[iconColumns2]})
 	ui.Menu(d.ui.saveMenuTrigger, &d.ui.saveMenuOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(184, 184)
-		rows.declare(menu, func(id gfx.ID) { d.click(id) })
+		rows.declare(d.owner.after, menu, func(id gfx.ID) { d.click(id) })
 	})
 }
 
@@ -632,6 +644,10 @@ func (d *fileDocument) declareConfirmation() {
 }
 func (d *fileDocument) click(id gfx.ID) {
 	if d.owner.clickNoteExit(id) {
+		return
+	}
+	// Dock-back from the custom titlebar is handled once by declareDetachedTitlebar's btn.Clicked().
+	if id == hitDocumentTitlebarDock {
 		return
 	}
 	if id == hitDocumentMoveToTab {

@@ -207,6 +207,7 @@ type savedState struct {
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
+	ModuleWindows         *savedModuleWindows `json:"module_windows,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
@@ -1005,6 +1006,7 @@ func (state *State) snapshot() savedState {
 	saved.HostsPanelWidth = state.hostsPanel.width
 	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
+	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.CustomHostTags = state.customHostTags
@@ -1217,11 +1219,6 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
-	if hub := state.ai.desktopMCPHub; hub != nil && slices.ContainsFunc(changes, func(change savedFieldChange) bool {
-		return change.name == "hosts" || change.name == "agent_hosts" || change.name == "agent_host_mode"
-	}) {
-		hub.revokeDesktopSFTPHostGrants(state)
-	}
 	if shared && flushSync {
 		state.scheduleSync()
 	}
@@ -1431,6 +1428,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
 	state.restorePanelDocks(saved.PanelDocks)
+	state.restoreModuleWindows(saved.ModuleWindows)
 	state.mux.open = saved.MuxPanelOpen
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
@@ -1711,9 +1709,6 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	if toolbarChanged {
 		state.refitToolbarDock()
-	}
-	if hub := state.ai.desktopMCPHub; hub != nil {
-		hub.revokeDesktopSFTPHostGrants(state)
 	}
 	// The cell follows the font and the line-spacing choice together; the next paint
 	// measures it, and refits open terminals when a synced setting changed it.
