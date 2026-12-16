@@ -32,7 +32,10 @@ type noteSidebar struct {
 }
 
 func (s *State) noteSidebarVisible() bool {
-	return s.noteTarget == nil && s.modal == modalNone && s.activeSection == sectionTerminal && s.notesPanelOpen()
+	if s.noteTarget != nil || s.modalBlocksPanel() {
+		return false
+	}
+	return s.activeSection == sectionTerminal && s.notesPanelOpen()
 }
 func (s *State) noteSidebarState() *noteSidebar {
 	return s.noteSidebarFor(s.deck.ActiveWorkspace())

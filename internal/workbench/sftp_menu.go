@@ -113,7 +113,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || session.files == nil || session.files.editPath != "" {
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil || session.files.editPath != "" {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -150,7 +150,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 
 // sftpMenuView is the panel an open menu acts on, if it is still there to act on.
 func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
-	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modal != modalNone || state.sftpMenu.session != state.activeSessionID {
+	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.sftpMenu.session != state.activeSessionID {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)

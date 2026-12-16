@@ -534,7 +534,7 @@ const (
 // routing go through the page rather than a page of the panel's own.
 func (state *State) declareAIPanel() {
 	panel := &state.ai.panel
-	if !state.aiPanelVisible() || panel.declared {
+	if !state.aiPanelVisible() || state.sidePanelDetached(sidePanelAssistant) || panel.declared {
 		return
 	}
 	panel.declared = true
@@ -775,24 +775,40 @@ func (state *State) declareAIPanelBody() {
 		panel.historyChrome = state.paintAIHistoryChrome
 	}
 
-	panel.body = aiBody{}
+	detached := state.sidePanelDetached(sidePanelAssistant)
+	if !detached {
+		panel.body = aiBody{}
+	} else {
+		// Preserve newChat / history boxes declared inside the unified detached titlebar.
+		newChat, history := panel.body.newChat, panel.body.history
+		panel.body = aiBody{newChat: newChat, history: history}
+	}
 	ui.Column().Fill().DrawOver(panel.overDraw).Children(func() {
-		// The title row: the name, a new conversation, the history, and the way out.
-		ui.Row().Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
-			ui.Icon(lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
-			ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
-			panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
-			panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
-			panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
-		})
+		// The title row: shown only when docked in the main window. Detached AI
+		// windows hoist the title and New/History controls into the single window titlebar.
+		if !detached {
+			ui.Row().Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
+				ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
+				panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
+				panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
+				panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
+			})
+		}
 		// The way to get a model; once there is one, the message box names it.
 		if s.showSetup {
-			ui.Row().Height(56).MarginSides(0, aiPad, 8, aiPad).PadX(12).Gap(12).Items(ui.Center).Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
+			topMargin := float32(0)
+			if detached {
+				topMargin = 8
+			}
+			ui.Row().Height(56).MarginSides(topMargin, aiPad, 8, aiPad).PadX(12).Gap(12).Items(ui.Center).Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
 				ui.Paragraph(s.setupSummary, 3).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).Grow(1)
 				ui.Button(s.setupLabel).Small().Hit(hitAISetup, s.setupLabel).Size(s.setupWidth, 30)
 			})
 		}
-		ui.Divider().Background(pal.line)
+		if !detached || s.showSetup {
+			ui.Divider().Background(pal.line)
+		}
 		// With nothing to show, the list's room is the page's own empty state;
 		// the history and the conversation are page Lists, so their rows, their
 		// wheel and their keys belong to the page.
@@ -817,7 +833,7 @@ func (state *State) declareAIPanelBody() {
 	// reads their click while it declares them, so an event-pass paint delivers
 	// it there rather than through the window's central dispatcher. The action
 	// runs after the paint, as the central dispatcher did.
-	if canvas := ui.Canvas(); canvas != nil && state.modal == modalNone {
+	if canvas := ui.Canvas(); canvas != nil && !state.modalBlocksPanel() {
 		switch {
 		case canvas.Clicked(hitAIClose):
 			ui.After(state.closeAIPanel)

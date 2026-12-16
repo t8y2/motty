@@ -397,7 +397,7 @@ func sftpHistoryButton(event gfx.PointerEvent) (int, bool) {
 
 func (state *State) sftpHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	delta, chord := sftpHistoryChord(event)
-	if !chord || state.activeSection != sectionTerminal || state.modal != modalNone || state.transfers.open || !state.filesPanelShown() {
+	if !chord || state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.transfers.open || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	target := event.Target
@@ -422,7 +422,7 @@ func (state *State) sftpHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // the row alone as well.
 func (state *State) sftpHistoryPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	delta, ok := sftpHistoryButton(event)
-	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || state.transfers.open ||
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.transfers.open ||
 		!state.filesPanelShown() || !state.contextPanelHit(event.Target) {
 		return gfx.EventResult{}, false
 	}

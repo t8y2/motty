@@ -110,8 +110,10 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	pal := state.pal
 	local := view.local
 
-	headerBounds := s.header.Rect()
-	canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
+	if s.header.Valid() {
+		headerBounds := s.header.Rect()
+		canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
+	}
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
@@ -229,22 +231,25 @@ func (state *State) declareSFTPPanel() {
 		s.buttonCount++
 	}
 	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
-		// Keep the panel's title, docking and close buttons on their own row, with the
-		// folder actions below so they do not compete with the title for space.
-		s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Items(ui.Center)
-		s.header.Children(func() {
-			ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).Height(20).LineHeight(20).MarginSides(0, 8, 0, 0)
-			ui.Row().Gap(4).Shrink(0).Children(func() {
-				// The panel shows one side at a time; the manager shows both. A
-				// local panel has no server to browse, so it keeps the title row
-				// as it was, and a reconnecting session shows the control the
-				// way the terminal toolbar does: there, but waiting.
-				if session.hasServer() {
-					headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
-				}
-				headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+		// Keep the panel's title, docking and close buttons on their own row when
+		// docked in the main window. Detached windows hoist those controls into the
+		// single system titlebar so there is no stacked double header.
+		if !state.sidePanelDetached(sidePanelFiles) {
+			s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Items(ui.Center)
+			s.header.Children(func() {
+				ui.Text(title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).Height(20).LineHeight(20).MarginSides(0, 8, 0, 0)
+				ui.Row().Gap(4).Shrink(0).Children(func() {
+					// The panel shows one side at a time; the manager shows both. A
+					// local panel has no server to browse, so it keeps the title row
+					// as it was, and a reconnecting session shows the control the
+					// way the terminal toolbar does: there, but waiting.
+					if session.hasServer() {
+						headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
+					}
+					headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+				})
 			})
-		})
+		}
 		ui.Row().FillWidth().Height(sftpButton).Shrink(0).Gap(gap).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
 			for _, tool := range headerTools {
 				headerIcon(tool.id, tool.icon, tool.hint, tool.disabled, tool.style)

@@ -735,6 +735,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	switch id {
 	case hitSidebarSettingsOpen:
 		state.openSidebarSettings()
+	case hitModuleWindowsSettingsOpen:
+		state.openModuleWindowsSettings()
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)

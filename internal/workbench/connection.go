@@ -842,6 +842,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1321,6 +1322,7 @@ func (state *State) Wake() {
 	defer state.syncDesktopSleep()
 	defer state.flushTerminalDirectories()
 	defer state.syncLocalProxySessions()
+	defer state.syncDetachedModules()
 	state.adoptHistoryClear()
 	state.adoptCompletion()
 	state.pumpNoteLinks()
@@ -2073,6 +2075,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalModuleWindows {
+		state.closeModuleWindowsDialog()
 	}
 	if state.modal == modalSFTPColumns {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}

@@ -16,7 +16,7 @@ func (s *State) notesVisible() bool {
 	if s.noteTarget != nil && s.noteTarget.windowView {
 		return true
 	}
-	return s.modal == modalNone && (s.activeSection == sectionNotes || s.activeSection == sectionTerminal && s.notesPanelOpen())
+	return !s.modalBlocksPanel() && (s.activeSection == sectionNotes || s.activeSection == sectionTerminal && s.notesPanelOpen())
 }
 func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 	if s.noteSidebarVisible() {

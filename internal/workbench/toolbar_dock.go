@@ -260,10 +260,10 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 }
 
 func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]barTool) []barTool {
-	var terminal [maxBarTools]barTool
+	terminal := &state.toolbarDock.terminalBuffer
 	var terminalTools []barTool
 	if session, active := state.toolbarRailSession(); session != nil {
-		terminalTools = state.activeTerminalTools(session, &terminal)
+		terminalTools = state.activeTerminalTools(session, terminal)
 		if !active {
 			// Focus rests on a pane with no terminal of its own. Keep the live
 			// pane's tools in their places, disabled: the rail belongs to the

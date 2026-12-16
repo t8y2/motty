@@ -703,7 +703,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// Shift-only binding still types into the box, and every other field keeps
 	// Alt/Shift chords for text.
 	if chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 && state.shortcutTextInput(event.Target) {
-		if !(action == shortcutAssistant && chord.Modifiers&gfx.ModifierAlt != 0 && inAIPanel(event.Target)) {
+		if !(action == shortcutAssistant && chord.Modifiers&gfx.ModifierAlt != 0 && state.inAIPanel(event.Target)) {
 			return gfx.EventResult{}
 		}
 	}

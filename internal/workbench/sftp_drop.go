@@ -98,7 +98,7 @@ func (state *State) pointInContext(x, y float32) bool {
 
 // dropPanel returns the visible file panel when its current side can take files.
 func (state *State) dropPanel(x, y float32) *sftpView {
-	if state.modal != modalNone || !state.pointInContext(x, y) {
+	if state.modalBlocksPanel() || !state.pointInContext(x, y) {
 		return nil
 	}
 	session := state.contextSession()
@@ -309,7 +309,7 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 
 // paneAt is the session under a window point, with the pane it fills.
 func (state *State) paneAt(x, y float32) (*Session, gfx.Rect, bool) {
-	if state.activeSection != sectionTerminal || state.modal != modalNone || state.pointInContext(x, y) {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.pointInContext(x, y) {
 		return nil, gfx.Rect{}, false
 	}
 	state.refreshWorkspaceViews()
@@ -573,7 +573,7 @@ func (state *State) forgetTerminalUploads(view *sftpView) {
 // terminalTakesPaths reports whether the point is on the terminal of a live
 // shell on this computer, which can be handed paths to type.
 func (state *State) terminalTakesPaths(x, y float32) bool {
-	if state.activeSection != sectionTerminal || state.modal != modalNone || state.pointInContext(x, y) {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.pointInContext(x, y) {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)

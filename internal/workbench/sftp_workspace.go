@@ -570,9 +570,29 @@ func (state *State) ensureSFTPWorkspaceInitialized() *sftpWindow {
 	return w
 }
 
-// openPinnedSFTPTab switches to the pinned top SFTP tab, initializing the
-// first-open layout if needed and activating any restored active remote tab.
+// openPinnedSFTPTab activates the SFTP workspace, routing to its detached
+// window if already popped out or configured to open in a separate window.
 func (state *State) openPinnedSFTPTab() {
+	if !state.sftpManagersAvailable() {
+		return
+	}
+	if state.sftpWorkspaceDetached() {
+		state.sftpWorkspace.detachedWindow.Show()
+		state.sftpWorkspace.detachedWindow.Invalidate()
+		return
+	}
+	if state.moduleDefaultDetached(moduleSFTPWorkspace) {
+		if state.detachSFTPWorkspaceAt(nil) {
+			return
+		}
+	}
+	state.openPinnedSFTPTabInMain()
+}
+
+// openPinnedSFTPTabInMain switches to the pinned top SFTP tab inside the main
+// window, initializing the first-open layout if needed and activating any
+// restored active remote tab.
+func (state *State) openPinnedSFTPTabInMain() {
 	if !state.sftpManagersAvailable() {
 		return
 	}

@@ -113,7 +113,7 @@ func (state *State) leaveHiddenPinnedSFTPTab() {
 }
 
 func (state *State) activeSFTPWindow() *sftpWindow {
-	if state.activeSection != sectionSFTP {
+	if state.activeSection != sectionSFTP || state.sftpWorkspaceDetached() {
 		return nil
 	}
 	if state.sftpWorkspace == nil || state.sftpWorkspace.closed {
@@ -359,7 +359,7 @@ func sftpTabPaneRects(bounds gfx.Rect, showStatus bool) (body, status gfx.Rect) 
 }
 
 func (state *State) declareSFTPTab() {
-	if state.activeSection != sectionSFTP {
+	if state.activeSection != sectionSFTP || state.sftpWorkspaceDetached() {
 		return
 	}
 	w := state.ensureSFTPWorkspaceInitialized()
@@ -368,6 +368,13 @@ func (state *State) declareSFTPTab() {
 		return
 	}
 	state.fileManagerRect = bounds
+	state.declareSFTPWorkspaceIn(w, bounds)
+}
+
+func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
+	if w == nil || bounds.Width <= 0 || bounds.Height <= 0 {
+		return
+	}
 	w.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.bounds = bounds
 	w.ui.body = gfx.Rect{}
