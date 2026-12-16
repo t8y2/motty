@@ -141,6 +141,7 @@ type savedState struct {
 	DesktopCommandCtrlOff     bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
+	TerminalCtrlVPasteOff     bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
 	TabTitleMode              tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle          bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency       bool         `json:"terminal_show_latency,omitempty"`
@@ -752,6 +753,7 @@ func (state *State) snapshot() savedState {
 		DesktopCommandCtrlOff:      state.desktopCommandCtrlOff,
 		TerminalWordSeparators:     state.terminalWordSeparators,
 		TerminalRightClickPaste:    state.terminalRightClickPaste,
+		TerminalCtrlVPasteOff:      state.terminalCtrlVPasteOff,
 		TabTitleMode:               state.tabTitleMode,
 		TerminalShowLatency:        state.terminalShowLatency,
 		TerminalToolbarPosition:    state.terminalToolbarPosition.String(),
@@ -1527,6 +1529,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
+	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {

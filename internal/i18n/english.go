@@ -2471,6 +2471,8 @@ var englishTools = ToolsMessages{
 	WordSeparatorsPlaceholder:  "Default",
 	RightClickPasteRow:         "Right-click to paste",
 	RightClickPasteDescription: "Right-click copies selected text, or pastes when nothing is selected. With Copy on select, it pastes the selection at once. Shift+right-click opens the menu.",
+	CtrlVPasteRow:              "Paste on Ctrl+V",
+	CtrlVPasteDescription:      "When off, Ctrl+V goes to the foreground program (such as vim's blockwise visual mode); paste with Ctrl+Shift+V.",
 	InputClickRow:              "Click to move the input cursor",
 	InputClickDescription:      "A click on the command line in the terminal moves the cursor there. Needs Motty's shell integration; does nothing in full-screen programs or while a command runs. Dragging still selects.",
 	LinkPlainClickRow:          "Open links with a plain click",

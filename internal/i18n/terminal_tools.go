@@ -303,6 +303,8 @@ type ToolsMessages struct {
 	WordSeparatorsPlaceholder  string
 	RightClickPasteRow         string
 	RightClickPasteDescription string
+	CtrlVPasteRow              string
+	CtrlVPasteDescription      string
 	InputClickRow              string
 	InputClickDescription      string
 	LinkPlainClickRow          string

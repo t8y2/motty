@@ -2471,6 +2471,8 @@ var traditionalTools = ToolsMessages{
 	WordSeparatorsPlaceholder:  "預設",
 	RightClickPasteRow:         "右鍵貼上",
 	RightClickPasteDescription: "選取文字時右鍵複製，未選取時右鍵貼上；開啟「選取即複製」後選取時右鍵直接貼上。按住 Shift 右鍵開啟選單。",
+	CtrlVPasteRow:              "Ctrl+V 貼上",
+	CtrlVPasteDescription:      "關閉後將 Ctrl+V 傳送給終端機程式（如 vim 的區塊選取），貼上改用 Ctrl+Shift+V。",
 	InputClickRow:              "單擊移動輸入游標",
 	InputClickDescription:      "在終端機的命令列上單擊，游標會移到點選處。需要 Motty 的 Shell 整合；全螢幕程式和指令執行期間不生效。拖曳仍然是選擇。",
 	LinkPlainClickRow:          "單擊直接開啟連結",
