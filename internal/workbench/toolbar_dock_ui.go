@@ -339,7 +339,7 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 // eventual tool widths; ordinary pages only reserve globally available actions.
 func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float32 {
 	_, hasTerminal := state.terminalToolbarSession()
-	if !hasTerminal && state.noteSidebarVisible() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	if !hasTerminal && state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if includeTerminal && state.toolbarRailReservedOnSide(left) {
