@@ -21,10 +21,14 @@ const backupSuffix = ".motty-backup"
 // disturbing anything the edits do not name: comments, blank lines, indentation,
 // directives this package does not know and the order of blocks all stay.
 type Config struct {
-	root   string
-	docs   map[string]*doc
-	order  []string
-	result Result
+	root string
+	// includeDir is the directory of the path Load was given, before resolving
+	// symlinks: relative Include paths resolve there, so a ~/.ssh/config
+	// symlinked into a dotfiles tree still finds config.d beside the link.
+	includeDir string
+	docs       map[string]*doc
+	order      []string
+	result     Result
 	// stale is set by an edit: the hosts are worked out again when next asked
 	// for, not after each of many edits.
 	stale bool
@@ -38,7 +42,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("resolve SSH config: %w", err)
 	}
 	root := canonicalPath(absolute)
-	config := &Config{root: root, docs: make(map[string]*doc)}
+	config := &Config{root: root, includeDir: filepath.Dir(absolute), docs: make(map[string]*doc)}
 	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
 		config.docs[root] = newDoc(root, nil, false, 0o600)
 		config.order = append(config.order, root)
@@ -53,6 +57,7 @@ func Load(path string) (*Config, error) {
 // the hosts. Files the edits did not reach are read from disk once.
 func (c *Config) evaluate() error {
 	p := newParser(c.docs, &c.order)
+	p.includeDir = c.includeDir
 	result, err := p.run(c.root)
 	if err != nil {
 		return err

@@ -86,6 +86,12 @@ type directive struct {
 
 type parser struct {
 	home string
+	// includeDir is the directory relative Include paths resolve in: the
+	// directory of the root configuration path as given, before symlinks are
+	// resolved. OpenSSH looks for relative includes in ~/.ssh of a user config,
+	// so a ~/.ssh/config symlinked into a dotfiles tree still finds config.d
+	// beside the link, and nested includes resolve from the same place.
+	includeDir string
 	// docs holds every file read, by canonical path, in the order they were met.
 	// A caller that edits them re-evaluates over the same documents.
 	docs        map[string]*doc
@@ -107,14 +113,16 @@ type warningKey struct {
 }
 
 // ParseFile parses the explicitly selected OpenSSH client configuration file.
-// Includes are resolved relative to the including file, except paths beginning
-// with ~, which are expanded from the current user's home directory.
+// Includes are resolved relative to the directory of the selected path, before
+// symbolic links there are resolved, except paths beginning with ~, which are
+// expanded from the current user's home directory.
 func ParseFile(path string) (Result, error) {
 	absolute, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve SSH config: %w", err)
 	}
 	p := newParser(make(map[string]*doc), new([]string))
+	p.includeDir = filepath.Dir(absolute)
 	return p.run(absolute)
 }
 
@@ -135,6 +143,9 @@ func newParser(docs map[string]*doc, order *[]string) *parser {
 
 // run reads the configuration graph from path and evaluates every alias in it.
 func (p *parser) run(path string) (Result, error) {
+	if p.includeDir == "" {
+		p.includeDir = filepath.Dir(path)
+	}
 	if err := p.readFile(path, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
 	}
@@ -260,7 +271,7 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 			continue
 		}
 		if !filepath.IsAbs(expanded) {
-			expanded = filepath.Join(filepath.Dir(source), expanded)
+			expanded = filepath.Join(p.includeDir, expanded)
 		}
 		matches, err := filepath.Glob(filepath.Clean(expanded))
 		if err != nil {
