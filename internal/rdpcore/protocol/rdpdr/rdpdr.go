@@ -570,8 +570,12 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 		}
 		var dosName [8]byte
 		name := dev.Name()
-		// PreferredDosName: max 7 ASCII chars + null, replace non-ASCII with '_'
-		for i := 0; i < 7 && i < len(name); i++ {
+		// PreferredDosName: up to 8 ASCII chars, non-ASCII replaced with
+		// '_'. Motty: an 8-character name fills the field with no null, as
+		// FreeRDP sends it. MS-RDPEFS 2.2.1.3 asks for a null (7 characters
+		// at most), but xrdp reads all 8 bytes and names the drive by this
+		// field alone, so upstream's 7 cut "workNote" to "workNot".
+		for i := 0; i < len(dosName) && i < len(name); i++ {
 			c := name[i]
 			if c > 0x7F {
 				c = '_'

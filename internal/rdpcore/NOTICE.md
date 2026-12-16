@@ -170,6 +170,9 @@ Changed:
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has
     (upstream sent none for a lock, an unknown request or device).
+  * A drive name of 8 characters is announced whole, with no null in
+    PreferredDosName, as FreeRDP sends it; xrdp names the drive by that field
+    alone, so upstream's 7 characters cut "workNote" to "workNot".
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file

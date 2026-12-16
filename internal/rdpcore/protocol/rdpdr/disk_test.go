@@ -586,3 +586,25 @@ func TestAHandleWithoutItsFileStillDeletes(t *testing.T) {
 		t.Errorf("the file is still there: %v", err)
 	}
 }
+
+// xrdp names the drive by PreferredDosName alone, reading all 8 bytes.
+func TestAnEightCharacterNameIsAnnouncedWhole(t *testing.T) {
+	var list []byte
+	h := NewHandler(func(pdu []byte) error {
+		if binary.LittleEndian.Uint16(pdu[2:4]) == PakIDDeviceListAnnounce {
+			list = append([]byte(nil), pdu...)
+		}
+		return nil
+	}, slog.New(slog.DiscardHandler), "PC")
+	defer h.Close()
+	h.AddDrive(1, "workNote", t.TempDir(), false)
+	h.AddDrive(2, "ProjectsArchive", t.TempDir(), false)
+	h.sendDeviceListFiltered(true)
+	if got := string(list[16:24]); got != "workNote" {
+		t.Errorf("first drive's DOS name %q, want workNote", got)
+	}
+	second := 24 + 4 + int(binary.LittleEndian.Uint32(list[24:28]))
+	if got := string(list[second+8 : second+16]); got != "Projects" {
+		t.Errorf("second drive's DOS name %q, want its first 8 characters", got)
+	}
+}
