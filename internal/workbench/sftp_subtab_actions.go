@@ -545,9 +545,9 @@ func (w *sftpWindow) declareSubtabContextMenu() {
 
 	// Group 1: tab management
 	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuRename, Label: m.MenuRenameTab, Icon: icon(iconPencil)})
-	lockLabel := m.MenuLockTab
+	lockLabel := m.SFTPWindow.LockPaneTab
 	if tab.locked {
-		lockLabel = m.MenuUnlockTab
+		lockLabel = m.SFTPWindow.UnlockPaneTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
 	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuDuplicate, Label: m.SFTPWindow.DuplicatePaneTab, Icon: icon(iconCopy)})
@@ -585,9 +585,9 @@ func (w *sftpWindow) declareSubtabContextMenu() {
 	rows.separate()
 	otherTargets := w.subtabBatchCloseTargets(side, tab.id, false)
 	rightTargets := w.subtabBatchCloseTargets(side, tab.id, true)
-	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuClose, Label: m.LabelCloseTab, Icon: icon(iconClose)})
-	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCloseOthers, Label: m.MenuCloseOtherTabs, Icon: icon(iconCloseOthers), Disabled: len(otherTargets) == 0})
-	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCloseRight, Label: m.MenuCloseTabsToRight, Icon: icon(iconCloseRight), Disabled: len(rightTargets) == 0})
+	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuClose, Label: m.SFTPWindow.ClosePaneTab, Icon: icon(iconClose)})
+	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCloseOthers, Label: m.SFTPWindow.CloseOtherPaneTabs, Icon: icon(iconCloseOthers), Disabled: len(otherTargets) == 0})
+	rows.add(components.ContextMenuItem{ID: hitSFTPSubtabMenuCloseRight, Label: m.SFTPWindow.ClosePaneTabsToRight, Icon: icon(iconCloseRight), Disabled: len(rightTargets) == 0})
 
 	tabID := tab.id
 	state.declareRowsMenu(&w.subtabContextMenu.open, w.subtabContextMenu.at, hitSFTPSubtabMenuDismiss, &rows, func(id gfx.ID) {

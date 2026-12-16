@@ -1066,9 +1066,9 @@ func (w *sftpWindow) requestClosePaneTab(side int, tabID uint64) {
 			w.closeConfirmDesc = m.SFTPWindow.CloseTabDescription
 			w.closeConfirmAction = m.SFTPWindow.CloseTransfers
 		} else {
-			w.closeConfirmTitle = m.CloseLockedTabTitle
-			w.closeConfirmDesc = fmt.Sprintf(m.CloseLockedTabDescriptionFmt, tab.title())
-			w.closeConfirmAction = m.CloseTabsConfirm
+			w.closeConfirmTitle = m.SFTPWindow.CloseLockedPaneTabTitle
+			w.closeConfirmDesc = fmt.Sprintf(m.SFTPWindow.CloseLockedPaneTabDescriptionFmt, tab.title())
+			w.closeConfirmAction = m.SFTPWindow.ClosePaneTab
 		}
 		w.allowClose = func() {
 			w.clearCloseConfirm()

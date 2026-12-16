@@ -215,8 +215,8 @@ func TestSFTPSubtabMiddleClickLockAndBatchClose(t *testing.T) {
 	if !w.closeConfirm || len(w.panes[0].tabs) != 4 {
 		t.Fatalf("middle-clicking locked tab did not prompt: confirm=%v tabs=%d", w.closeConfirm, len(w.panes[0].tabs))
 	}
-	if w.closeConfirmTitleText() != state.messages.CloseLockedTabTitle {
-		t.Fatalf("locked confirm title = %q, want %q", w.closeConfirmTitleText(), state.messages.CloseLockedTabTitle)
+	if w.closeConfirmTitleText() != state.messages.SFTPWindow.CloseLockedPaneTabTitle {
+		t.Fatalf("locked confirm title = %q, want %q", w.closeConfirmTitleText(), state.messages.SFTPWindow.CloseLockedPaneTabTitle)
 	}
 	w.click(hitSFTPWindowCloseCancel)
 	if w.closeConfirm || len(w.panes[0].tabs) != 4 {
@@ -743,6 +743,79 @@ func TestSFTPSubtabReviewRegressions(t *testing.T) {
 		}
 		if f2Res := state.Key(gfx.KeyEvent{Key: gfx.KeyF2, Target: secRes.Focus}); !f2Res.Handled || !w.subtabInlineEditing(localA.id) {
 			t.Fatalf("F2 after secondary-button cancel renamed wrong tab: res=%+v editing=%d want=%d", f2Res, w.subtabInline.tabID, localA.id)
+		}
+	})
+}
+
+func TestSFTPDetachedWorkspaceClearsTransientUI(t *testing.T) {
+	t.Run("dock clears inline rename and context menu", func(t *testing.T) {
+		state, _, w, localTab, _, _, _ := openSFTPWorkspaceFixture(t)
+		w.detached = true
+		if !w.beginSubtabInline(0, localTab.id) {
+			t.Fatal("beginSubtabInline failed")
+		}
+		if !w.subtabInlineActive() || !w.localListBlocked() {
+			t.Fatalf("expected active inline rename to block list: active=%v blocked=%v", w.subtabInlineActive(), w.localListBlocked())
+		}
+		state.dockSFTPWorkspaceToMain(false)
+		if w.subtabInlineActive() || w.localListBlocked() {
+			t.Fatalf("docking left inline rename active: active=%v blocked=%v", w.subtabInlineActive(), w.localListBlocked())
+		}
+
+		w.detached = true
+		w.openSubtabContextMenu(0, localTab.id, gfx.Point{X: 120, Y: 60})
+		if !w.subtabContextMenu.open {
+			t.Fatal("openSubtabContextMenu did not open menu")
+		}
+		state.dockSFTPWorkspaceToMain(false)
+		if w.subtabContextMenu.open {
+			t.Fatal("docking left sub-tab context menu open")
+		}
+	})
+
+	t.Run("detached close request clears transient UI before confirmation", func(t *testing.T) {
+		_, _, w, localA, _, _, localDir := openSFTPWorkspaceFixture(t)
+		localB := w.openLocalTab(0, localDir, false)
+		localB.view.extracting = true
+		w.detached = true
+		if !w.beginSubtabInline(0, localA.id) {
+			t.Fatal("beginSubtabInline failed")
+		}
+		w.closeConfirmTitle = "stale title"
+		w.closeConfirmDesc = "stale description"
+		w.closeConfirmAction = "stale action"
+
+		allowCalled := false
+		w.requestDetachedClose(func() { allowCalled = true })
+		if !w.closeConfirm || allowCalled {
+			t.Fatalf("close request did not wait for confirmation: confirm=%v allow=%v", w.closeConfirm, allowCalled)
+		}
+		if w.subtabInlineActive() {
+			t.Fatal("detached close confirmation left inline rename active")
+		}
+		if w.closeConfirmTitle != "" || w.closeConfirmDesc != "" || w.closeConfirmAction != "" {
+			t.Fatalf("detached close confirmation kept stale copy: title=%q desc=%q action=%q",
+				w.closeConfirmTitle, w.closeConfirmDesc, w.closeConfirmAction)
+		}
+
+		w.click(hitSFTPWindowCloseCancel)
+		if w.closeConfirm || w.subtabInlineActive() || w.localListBlocked() {
+			t.Fatalf("canceling detached close left transient UI behind: confirm=%v inline=%v blocked=%v",
+				w.closeConfirm, w.subtabInlineActive(), w.localListBlocked())
+		}
+	})
+
+	t.Run("host window close clears transient UI", func(t *testing.T) {
+		_, _, w, localTab, _, _, _ := openSFTPWorkspaceFixture(t)
+		w.detached = true
+		if !w.beginSubtabInline(0, localTab.id) {
+			t.Fatal("beginSubtabInline failed")
+		}
+		w.subtabContextMenu = sftpSubtabContextMenu{open: true, side: 0, tabID: localTab.id, at: gfx.Point{X: 120, Y: 60}}
+		w.onDetachedClosed()
+		if w.detached || w.subtabInlineActive() || w.subtabContextMenu.open {
+			t.Fatalf("onDetachedClosed left transient state: detached=%v inline=%v menu=%v",
+				w.detached, w.subtabInlineActive(), w.subtabContextMenu.open)
 		}
 	})
 }
