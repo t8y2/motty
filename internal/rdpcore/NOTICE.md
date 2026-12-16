@@ -170,7 +170,7 @@ Changed:
     User Logged On before its capability response waits for it.
   * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
     displays), with the characters Windows refuses in a drive name replaced
-    by `_`; the 8-character `PreferredDosName` that xrdp and older Windows
+    by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
     read is taken from the name's leading ASCII letters, digits, spaces, `_`,
     `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
     could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
@@ -179,10 +179,6 @@ Changed:
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has
     (upstream sent none for a lock, an unknown request or device).
-  * `PreferredDosName` holds up to 8 characters, with no null when it is
-    full, as FreeRDP sends it: xrdp names the drive by that field alone and
-    reads all 8 bytes, so 7 cut "workNote" to "workNot". A cut name ends in no
-    space or dot.
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
   * A file that is read-only on this computer opens read-only for
@@ -192,7 +188,8 @@ Changed:
     `FileBasicInformation` (the owner's write permission); it can be deleted
     either way, as on Unix, when its directory can be written; otherwise, or
     when it opened read-only for another reason (a read-only file system, a
-    file in use), the delete is refused when it is asked for. Drives are announced in order of device ID.
+    file in use), the delete is refused when it is asked for. Drives are announced in order
+    of device ID.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
     to exist; a missing parent directory is not created.
   * Patterns match `[` and `\` literally and understand the DOS wildcards

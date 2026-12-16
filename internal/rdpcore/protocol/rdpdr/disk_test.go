@@ -3,6 +3,7 @@ package rdpdr
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -657,8 +658,8 @@ func TestAHandleWithoutItsFileStillDeletes(t *testing.T) {
 	}
 }
 
-// xrdp names the drive by PreferredDosName alone, reading all 8 bytes.
-func TestAnEightCharacterNameIsAnnouncedWhole(t *testing.T) {
+// The drives are announced in order of device ID, not of map iteration.
+func TestDrivesAreAnnouncedInOrderOfID(t *testing.T) {
 	var list []byte
 	h := NewHandler(func(pdu []byte) error {
 		if binary.LittleEndian.Uint16(pdu[2:4]) == PakIDDeviceListAnnounce {
@@ -667,15 +668,16 @@ func TestAnEightCharacterNameIsAnnouncedWhole(t *testing.T) {
 		return nil
 	}, slog.New(slog.DiscardHandler), "PC")
 	defer h.Close()
-	h.AddDrive(1, "workNote", t.TempDir(), false)
-	h.AddDrive(2, "ProjectsArchive", t.TempDir(), false)
-	h.sendDeviceListFiltered(true)
-	if got := string(list[16:24]); got != "workNote" {
-		t.Errorf("first drive's DOS name %q, want workNote", got)
+	for _, id := range []uint32{3, 1, 4, 2} {
+		h.AddDrive(id, fmt.Sprintf("d%d", id), t.TempDir(), false)
 	}
-	second := 24 + 4 + int(binary.LittleEndian.Uint32(list[24:28]))
-	if got := string(list[second+8 : second+16]); got != "Projects" {
-		t.Errorf("second drive's DOS name %q, want its first 8 characters", got)
+	h.sendDeviceListFiltered(true)
+	off := 8
+	for want := uint32(1); want <= 4; want++ {
+		if got := binary.LittleEndian.Uint32(list[off+4 : off+8]); got != want {
+			t.Fatalf("device %d announced where %d belongs", got, want)
+		}
+		off += 20 + int(binary.LittleEndian.Uint32(list[off+16:off+20]))
 	}
 }
 

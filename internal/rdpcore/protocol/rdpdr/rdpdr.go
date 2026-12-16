@@ -629,7 +629,7 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 }
 
 // preferredDosName is a drive's 8-byte PreferredDosName (MS-RDPEFS 2.2.1.3):
-// up to 8 ASCII characters, with a NUL after fewer. Windows takes the full drive
+// up to 7 ASCII characters followed by a NUL. Windows takes the full drive
 // name from DeviceData instead; a server that names the drive from this field
 // alone (xrdp, or Windows without Drive capability version 2) shows it. The
 // name is the drive's leading ASCII letters, digits, spaces, '_', '-' and '.',
@@ -647,18 +647,9 @@ func preferredDosName(name string) [8]byte {
 		}
 		dosName[n] = byte(r)
 		n++
-		if n == len(dosName) {
-			// An 8-character name fills the field with no NUL, as FreeRDP
-			// sends it. MS-RDPEFS 2.2.1.3 asks for a NUL (7 characters at
-			// most), but xrdp reads all 8 bytes and names the drive by
-			// this field alone, so 7 cut "workNote" to "workNot".
+		if n == 7 {
 			break
 		}
-	}
-	// A cut name ends in no space or dot, which Windows drops from a name.
-	for n > 0 && (dosName[n-1] == ' ' || dosName[n-1] == '.') {
-		n--
-		dosName[n] = 0
 	}
 	if n == 0 {
 		copy(dosName[:], "motty")

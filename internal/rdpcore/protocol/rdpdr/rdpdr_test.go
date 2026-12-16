@@ -383,8 +383,7 @@ func driveAnnounce(t *testing.T, name string) (dosName, deviceData string) {
 
 func TestALongDriveNameIsAnnouncedInFull(t *testing.T) {
 	// Windows shows the whole DeviceData name; servers that name the drive
-	// from PreferredDosName (xrdp, older Windows) get the 8-character prefix,
-	// without the space it ends in.
+	// from PreferredDosName (xrdp, older Windows) get the 7-character prefix.
 	dosName, deviceData := driveAnnounce(t, "My Long Folder")
 	if want := "My Long"; dosName != want {
 		t.Errorf("PreferredDosName = %q, want %q", dosName, want)
