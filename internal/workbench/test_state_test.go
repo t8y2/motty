@@ -65,6 +65,9 @@ func newTestState(t testing.TB, options Options) *State {
 	if options.FontWeights == nil {
 		options.FontWeights = func(string) []int { return nil }
 	}
+	if options.MonoFaceWeights == nil {
+		options.MonoFaceWeights = func(gfx.MonoFace) []int { return nil }
+	}
 	if options.SetTerminalFontWeights == nil {
 		// The terminal's weights reach the same process-wide engine.
 		options.SetTerminalFontWeights = func(int, int) bool { return true }
