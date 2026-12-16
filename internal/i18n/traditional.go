@@ -155,6 +155,8 @@ var TraditionalMessages = Messages{
 		TabTitle: "檔案傳輸", EmptyTitle: "連線主機或開啟本機", EmptyDescription: "選擇已儲存的伺服器或本機目錄，開始雙欄檔案瀏覽與傳輸。", SelectHost: "選擇主機", OpenLocal: "開啟本機", LocalFiles: "本機檔案",
 		SearchHosts: "搜尋主機名稱、位址或分組", AllGroups: "全部", ConnectedGroup: "已連線", ConnectedReuse: "已連線 · 複用", NoMatchingHosts: "沒有符合的主機",
 		NewPaneTab: "新增主機或本機分頁", ClosePaneTab: "關閉分頁", PendingConnectTitle: "已記憶工作階段", PendingConnectHint: "點擊連線即可在本欄開啟此伺服器。", ConnectNow: "連線",
+		DuplicatePaneTab: "複製分頁", MovePaneTabLeft: "移至左側窗格", MovePaneTabRight: "移至右側窗格", OpenInTerminal: "在終端機中開啟", CloseBatchActiveDescriptionFmt: "關閉這 %d 個分頁會停止其中 %d 個分頁內尚未完成的傳輸、解壓縮和外部編輯同步。",
+		LockPaneTab: "鎖定分頁", UnlockPaneTab: "解鎖分頁", CloseOtherPaneTabs: "關閉其他分頁", ClosePaneTabsToRight: "關閉右側分頁", CloseLockedPaneTabTitle: "關閉已鎖定的分頁？", CloseLockedPaneTabDescriptionFmt: "「%s」已鎖定。關閉後，此分頁中的傳輸將停止，連線也會關閉。",
 		CopyToFmt: "複製到 %s", DirectAvailable: "伺服器直傳可用", RelayRoute: "記憶體中轉接力", DropTransferHint: "拖曳檔案到對側窗格或任意子分頁即可傳輸，進度統一在右上角「傳輸中心」檢視", Back: "返回",
 	},
 	FileWindow: FileWindowMessages{

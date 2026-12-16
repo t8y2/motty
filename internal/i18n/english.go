@@ -155,6 +155,8 @@ var EnglishMessages = Messages{
 		TabTitle: "File transfer", EmptyTitle: "Connect to host or open local", EmptyDescription: "Choose a saved server or local folder to browse and transfer files.", SelectHost: "Select host", OpenLocal: "Open local", LocalFiles: "Local files",
 		SearchHosts: "Search host name, address, or group", AllGroups: "All", ConnectedGroup: "Connected", ConnectedReuse: "Connected · reuse", NoMatchingHosts: "No matching hosts",
 		NewPaneTab: "Add host or local tab", ClosePaneTab: "Close tab", PendingConnectTitle: "Saved session", PendingConnectHint: "Click Connect to open this saved server in this pane.", ConnectNow: "Connect",
+		DuplicatePaneTab: "Duplicate tab", MovePaneTabLeft: "Move to left pane", MovePaneTabRight: "Move to right pane", OpenInTerminal: "Open in terminal", CloseBatchActiveDescriptionFmt: "Closing %d tabs will stop unfinished transfers, archive extraction and external editor synchronization in %d of them.",
+		LockPaneTab: "Lock Tab", UnlockPaneTab: "Unlock Tab", CloseOtherPaneTabs: "Close Other Tabs", ClosePaneTabsToRight: "Close Tabs to the Right", CloseLockedPaneTabTitle: "Close locked tab?", CloseLockedPaneTabDescriptionFmt: "“%s” is locked. Closing it stops its transfers and closes its connection.",
 		CopyToFmt: "Copy to %s", DirectAvailable: "Direct server transfer", RelayRoute: "Memory relay", DropTransferHint: "Drag files to the other pane or any tab to transfer; view progress in Transfers", Back: "Back",
 	},
 	FileWindow: FileWindowMessages{
