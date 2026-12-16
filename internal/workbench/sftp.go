@@ -2038,9 +2038,8 @@ func (state *State) uploadSFTP(view *sftpView) {
 }
 
 func (state *State) uploadSFTPDirectory(view *sftpView) {
-	if state.options.PickFiles != nil {
-		// A page's file dialog picks files; it cannot hand over a folder tree.
-		view.errorText = state.messages.SFTPUploadDirectoryInBrowser
+	if state.options.PickDirectoryFiles != nil {
+		state.pickSFTPUploadDirectory(view)
 		return
 	}
 	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})

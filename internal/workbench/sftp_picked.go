@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -224,4 +225,81 @@ func (state *State) finishPickedSFTPDownload(view *sftpView, sink *app.FileSink,
 		return
 	}
 	settle(sink.Close(settle))
+}
+
+// pickSFTPUploadDirectory asks the page's directory input for a folder and
+// queues every file in it under the folder's own name.
+func (state *State) pickSFTPUploadDirectory(view *sftpView) {
+	messages := state.messages
+	err := state.options.PickDirectoryFiles(app.OpenDirectoryOptions{Title: messages.SFTPUploadDirectoryTitle}, func(files []app.FileRef, err error) {
+		state.aiPost(func(state *State) {
+			state.queuePickedPageUploadTree(view, files, err)
+		})
+	})
+	if state.handleSFTPPickerError(view, err, messages.SFTPUploadCanceled) {
+		return
+	}
+}
+
+// queuePickedPageUploadTree queues the files of a folder the page picked. Each
+// file carries its relative path, starting with the folder's name, so the
+// remote tree mirrors the chosen folder; the worker creates the folders.
+func (state *State) queuePickedPageUploadTree(view *sftpView, files []app.FileRef, err error) {
+	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
+		return
+	}
+	if len(files) == 0 {
+		view.status = state.messages.SFTPUploadCanceled
+		return
+	}
+	var firstError string
+	var batch []uint64
+	for _, file := range files {
+		if file.IsDir() {
+			continue
+		}
+		relative := strings.ReplaceAll(file.RelPath(), "\\", "/")
+		if relative == "" {
+			relative = file.Name()
+		}
+		segments := strings.Split(relative, "/")
+		encoded := make([]string, 0, len(segments))
+		nameError := ""
+		for _, segment := range segments {
+			if segment == "" || segment == "." || segment == ".." {
+				nameError = state.messages.SFTPErrRenameInvalid
+				break
+			}
+			name, err := view.remoteFilename(segment)
+			if err != nil {
+				nameError = state.sftpNameEncodingError(view, segment)
+				break
+			}
+			encoded = append(encoded, name)
+		}
+		if nameError != "" {
+			if firstError == "" {
+				firstError = nameError
+			}
+			continue
+		}
+		remotePath := path.Join(append([]string{view.path}, encoded...)...)
+		picked := &pickedFile{file: file}
+		id, queued := view.worker.QueueUploadContentTree(file.Name(), remotePath, file.Size(), time.Now(), picked.open, sftpclient.ExistingFail)
+		if !queued {
+			if firstError == "" {
+				firstError = state.messages.SFTPUnavailable
+			}
+			continue
+		}
+		batch = append(batch, id)
+	}
+	if len(batch) > 0 {
+		view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, files[0].Name())
+		state.transfers.host = nil
+		state.openTransferCenterForQueued()
+		state.refreshSFTPTransfers(view)
+	}
+	view.recordUploadBatch(batch)
+	view.errorText = firstError
 }

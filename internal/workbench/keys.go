@@ -503,20 +503,24 @@ func (state *State) chooseCertificate() {
 		return
 	}
 	m := state.messages
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.KeyCertificateTitle, ShowHiddenFiles: true})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.KeyCertificateTitle, err, m.ActionFeedback.FilePickerFailed)
-		return
-	}
-	certificate, err := sshconn.ReadCertificate(paths[0], certificatePublicKey(identity))
-	if err != nil {
-		state.showActionFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
-		return
-	}
-	state.keepCertificate(identity, sshconn.CertificateLine(certificate))
+	state.pickFileContent(app.OpenFileOptions{Title: m.KeyCertificateTitle, ShowHiddenFiles: true}, func(_ string, data []byte, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
+			return
+		case err != nil:
+			state.showActionFailure(m.KeyCertificateTitle, err, m.ActionFeedback.FilePickerFailed)
+			return
+		}
+		certificate, err := sshconn.CertificateFor(data, certificatePublicKey(identity))
+		if err != nil {
+			state.showActionFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
+			return
+		}
+		state.keepCertificate(identity, sshconn.CertificateLine(certificate))
+	})
 }
 
 // certificatePublicKey is the public half the certificate of a stored key must
@@ -1046,20 +1050,19 @@ func (state *State) exportSelectedKey() {
 		state.showFileReadFailure(m.KeyExportTitle, err, m.KeyExportReadFailed)
 		return
 	}
+	payload := append([]byte(nil), data...)
 	defer clear(data)
-	path, err := state.options.SaveFile(app.SaveFileOptions{Title: m.KeyExportTitle, SuggestedName: keyExportName(identity.Name)})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.KeyExportTitle, err, m.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(m.KeyExportTitle, err)
-		return
-	}
-	state.status = fmt.Sprintf(m.KeyExportedFmt, identity.Name)
+	state.saveFileContent(app.SaveFileOptions{Title: m.KeyExportTitle, SuggestedName: keyExportName(identity.Name)}, payload, func(name string, err error) {
+		clear(payload)
+		if err != nil {
+			state.showFileSaveFailure(m.KeyExportTitle, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(m.KeyExportedFmt, identity.Name)
+	})
 }
 
 // identityKeyData reads the private key a record names: from the vault for a

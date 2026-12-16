@@ -54,6 +54,8 @@ type aiAttachment struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachmentRef is what a sent message remembers of an attachment.
@@ -79,6 +81,8 @@ type aiLoaded struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachPaths starts reading the files at paths so they can be attached. The
@@ -233,7 +237,7 @@ func (state *State) aiAttached(loaded []aiLoaded) {
 			if !item.upload {
 				text += aiAttachmentContextBytes(item.file)
 			}
-			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info})
+			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info, picked: item.picked})
 		}
 	}
 	if len(problems) > 0 {

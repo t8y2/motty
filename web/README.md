@@ -111,21 +111,24 @@ saved passwords and the shell are only as private as the transport.
   decide how the provider is reached; the provider's per-provider proxy field
   applies to the desktop build. Saved API keys stay in the relay's vault.
 - Remote files: the SFTP pane browses, renames, deletes and edits the
-  server's files as it does on the desktop. Upload and download use the
-  browser's own file and save dialogs, through the transfer engine (staged
-  partials, conflicts, progress, pause and cancel). A page has no local file
-  list, so the local pane is absent; a folder cannot be uploaded from or saved
-  to a browser dialog, and the pane says so.
+  server's files as it does on the desktop. Upload, folder upload and download
+  use the browser's own file, directory and save dialogs, through the transfer
+  engine (staged partials, conflicts, progress, pause and cancel); uploading a
+  folder recreates its relative tree on the server. A page has no local file
+  list, so the local pane is absent; downloading a folder has no browser
+  save dialog that preserves a tree, and the pane says so.
 - Local shells.
 
 ## What is missing
 
-- **Folder transfers in the browser**: a page's dialogs pick files, not folder
-  trees, so uploading or saving a whole folder needs a different design (a
-  browser directory handle or a server-side archive).
-- **Other file pickers**: the SFTP panes use the browser's dialogs, but host,
-  key, note and backup import/export and AI attachments still call the
-  desktop's synchronous picker, which a browser cannot answer.
+- **Folder downloads in the browser**: a page's save dialog writes one file,
+  so saving a whole remote folder needs a different design (a directory handle
+  or a server-side archive); uploading a folder works through the directory
+  dialog.
+- **Desktop-only local-file features** are hidden in the page: linked Markdown
+  notes, OpenSSH config sync, the terminal output log, terminal packet-transfer
+  tools (ZMODEM, XMODEM/YMODEM, trzsz), background pictures, the custom external
+  editor, and importing another client's session files.
 - **Remote-forward destinations on your own machine**: the browser has no
   local network, so that side of a remote forward is the relay's.
 - **Server-side core**: today the page runs `internal/sshconn` itself and the

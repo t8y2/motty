@@ -93,3 +93,24 @@ func TestDownloadToRefusesAFolder(t *testing.T) {
 		t.Fatal("sink was not told the transfer failed")
 	}
 }
+
+// TestUploadContentTreeCreatesTheFolders keeps a browser folder upload
+// mirroring the picked folder: the parent folders are created before the file
+// is written, and a second file in the same folder finds it in place.
+func TestUploadContentTreeCreatesTheFolders(t *testing.T) {
+	worker, root := newProtocolWorker(t)
+	for _, relative := range []string{"docs/notes/readme.txt", "docs/notes/plan.txt"} {
+		content := []byte(relative)
+		id, queued := worker.QueueUploadContentTree(filepath.Base(relative), relative, int64(len(content)), time.Unix(1_700_000_000, 0), func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(content)), nil
+		}, ExistingFail)
+		result := queueResult(t, id, queued, worker)
+		if result.Err != nil || result.Files != 1 || result.Bytes != int64(len(content)) {
+			t.Fatalf("upload %s: %+v", relative, result)
+		}
+		written, err := os.ReadFile(filepath.Join(root, relative))
+		if err != nil || !bytes.Equal(written, content) {
+			t.Fatalf("remote file %s = %q, %v", relative, written, err)
+		}
+	}
+}

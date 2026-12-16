@@ -143,24 +143,21 @@ func (state *State) hostCatalogExportFile(name string) hostExportFile {
 // writeExportedHostCatalog asks where to save an export and writes it there
 // privately.
 func (state *State) writeExportedHostCatalog(data []byte, count int, file hostExportFile) {
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            file.title,
 		SuggestedName:    file.suggestedName,
 		DefaultExtension: file.extension,
 		Filters:          []app.FileFilter{{Name: file.filterName, Pattern: file.filterPattern}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(file.title, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.HostCatalogExportedFmt, count, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(file.title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(file.title, err)
-		return
-	}
-	state.status = fmt.Sprintf(state.messages.HostCatalogExportedFmt, count, path)
 }
 
 func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) (hostCatalogDocument, error) {

@@ -1096,7 +1096,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 				if backend.uploads == nil {
 					backend.uploads = make(map[string]aiUploadFile)
 				}
-				backend.uploads[strconv.Itoa(index+1)] = aiUploadFile{path: attachment.path, name: attachment.file.Name, size: attachment.size, modified: attachment.modified, info: attachment.info}
+				backend.uploads[strconv.Itoa(index+1)] = aiUploadFile{path: attachment.path, name: attachment.file.Name, size: attachment.size, modified: attachment.modified, info: attachment.info, picked: attachment.picked}
 			}
 		}
 		if len(backend.uploads) > 0 {

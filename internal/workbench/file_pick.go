@@ -130,3 +130,76 @@ func (state *State) pickFileContentLimited(options app.OpenFileOptions, limit in
 	}
 	done(filepath.Base(paths[0]), data, int64(len(data)) > limit, nil)
 }
+
+// saveFileContent asks where to save data and writes it there. done runs on
+// the window thread with the destination name (the path on the desktop, the
+// chosen file name in a page) or "" when the dialog was canceled, and any
+// write error. A page's save dialog answers through a Promise, so a caller
+// must not assume done has run when this returns.
+func (state *State) saveFileContent(options app.SaveFileOptions, data []byte, done func(name string, err error)) {
+	if state.options.SaveTo != nil {
+		err := state.options.SaveTo(options, func(sink *app.FileSink, err error) {
+			state.aiPost(func(*State) {
+				if errors.Is(err, app.ErrCanceled) {
+					done("", nil)
+					return
+				}
+				if err != nil || sink == nil {
+					if err == nil {
+						err = errors.New("the save dialog gave no file")
+					}
+					done("", err)
+					return
+				}
+				state.writeFileSink(sink, data, done)
+			})
+		})
+		if err != nil {
+			state.aiPost(func(*State) { done("", err) })
+		}
+		return
+	}
+	path, err := state.options.SaveFile(options)
+	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
+		done("", nil)
+		return
+	}
+	if err != nil {
+		done("", err)
+		return
+	}
+	if err := writePrivateAtomic(path, data); err != nil {
+		done("", err)
+		return
+	}
+	done(path, nil)
+}
+
+// writeFileSink writes data into a page's file sink and commits it.
+func (state *State) writeFileSink(sink *app.FileSink, data []byte, done func(name string, err error)) {
+	fail := func(err error) {
+		_ = sink.Abort(func(error) {})
+		done("", err)
+	}
+	if err := sink.Write(data, func(writeErr error) {
+		state.aiPost(func(*State) {
+			if writeErr != nil {
+				fail(writeErr)
+				return
+			}
+			if err := sink.Close(func(closeErr error) {
+				state.aiPost(func(*State) {
+					if closeErr != nil {
+						done("", closeErr)
+						return
+					}
+					done(sink.Name(), nil)
+				})
+			}); err != nil {
+				fail(err)
+			}
+		})
+	}); err != nil {
+		fail(err)
+	}
+}

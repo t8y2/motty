@@ -2751,16 +2751,22 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, &state.importMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(200, 200)
-		for _, source := range [...]struct {
+		sources := []struct {
 			id    gfx.ID
 			label string
 		}{
-			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
 			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
-		} {
+		}
+		if !browserPlatform() {
+			sources = append([]struct {
+				id    gfx.ID
+				label string
+			}{{hitImportSessions, m.Tools.ImportSessions}}, sources...)
+		}
+		for _, source := range sources {
 			if menu.Item(source.label).Clicked() {
 				ui.After(func() { state.click(source.id, true) })
 			}

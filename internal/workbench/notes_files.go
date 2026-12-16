@@ -204,14 +204,9 @@ func (s *State) exportNotes(all bool) {
 		s.notes.error = err.Error()
 		return
 	}
-	path, err := s.options.SaveFile(app.SaveFileOptions{Title: s.noteText("Export notes", "导出笔记"), SuggestedName: name})
-	if errors.Is(err, app.ErrCanceled) {
-		return
-	}
-	if err == nil && path != "" {
-		err = os.WriteFile(path, data, 0600)
-	}
-	if err != nil {
-		s.notes.error = err.Error()
-	}
+	s.saveFileContent(app.SaveFileOptions{Title: s.noteText("Export notes", "导出笔记"), SuggestedName: name}, data, func(_ string, err error) {
+		if err != nil {
+			s.notes.error = err.Error()
+		}
+	})
 }

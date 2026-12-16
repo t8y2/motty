@@ -409,6 +409,11 @@ type Options struct {
 	// asynchronously and hands back the sink to write. done runs once with the
 	// sink or the refusal. Nil uses SaveFile.
 	SaveTo func(app.SaveFileOptions, func(*app.FileSink, error)) error
+	// PickDirectoryFiles chooses one folder and streams every regular file in
+	// it, each carrying its relative path. A browser grants only the chosen
+	// files, so folder uploads use this instead of a directory path. Nil keeps
+	// the desktop's OpenDirectories path.
+	PickDirectoryFiles func(app.OpenDirectoryOptions, func([]app.FileRef, error)) error
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()

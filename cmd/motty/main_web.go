@@ -66,8 +66,9 @@ func main() {
 		PostAfter:      postAfterPage,
 		// A browser answers its file dialogs with a Promise, so uploads and
 		// downloads use the asynchronous pickers.
-		PickFiles: app.OpenFilesAsync,
-		SaveTo:    app.SaveFileAsync,
+		PickFiles:          app.OpenFilesAsync,
+		SaveTo:             app.SaveFileAsync,
+		PickDirectoryFiles: app.OpenDirectoryFilesAsync,
 	})
 	var nativeInput app.TextInput
 	resolveInput := func(context app.TextInputContext) *app.TextInput {

@@ -334,6 +334,7 @@ type request struct {
 	recursive      bool
 	policy         ExistingPolicy
 	isolatedUpload bool
+	contentParents bool
 	// limit is how many bytes a document read may return; the caller sizes it
 	// from the preview setting.
 	limit int
@@ -672,6 +673,20 @@ func (worker *Worker) QueueUploadContent(name, remotePath string, size int64, mo
 // the page owns (a browser's save dialog), instead of a local path. Only a
 // single file is supported: a folder has no counterpart in a browser save
 // dialog. sinkDone runs once when the transfer ends, with its error.
+// QueueUploadContentTree queues one file of a folder tree whose bytes come
+// from open. The folder parts of remotePath are created before the upload, so
+// a page can send a picked folder's files without paths of its own.
+func (worker *Worker) QueueUploadContentTree(name, remotePath string, size int64, modTime time.Time, open func() (io.ReadCloser, error), policy ExistingPolicy) (uint64, bool) {
+	if name == "" || remotePath == "" || size < 0 || open == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationUpload, remote: remotePath, policy: policy,
+		contentOpen: open, contentInfo: contentInfo{name: name, size: size, modTime: modTime},
+		contentIdentity: name, contentParents: true,
+	})
+}
+
 func (worker *Worker) QueueDownloadTo(remotePath string, sink io.Writer, sinkDone func(error)) (uint64, bool) {
 	if remotePath == "" || sink == nil {
 		return 0, false
@@ -2414,6 +2429,11 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		advanced, ok := client.(transferRemote)
 		if !ok {
 			return 0, 0, 0, fmt.Errorf("sftp: safe upload is not supported by the remote")
+		}
+		if next.contentParents {
+			if err := createDirectories(advanced, path.Dir(next.remote)); err != nil {
+				return 0, 0, 0, err
+			}
 		}
 		info := next.contentInfo
 		worker.setTotals(next.id, 1, info.Size())
