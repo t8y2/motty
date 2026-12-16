@@ -186,6 +186,9 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category >= settingsCategoryCount {
 		return false
 	}
+	if category != state.settingsCategory {
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && category == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}

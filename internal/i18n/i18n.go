@@ -569,6 +569,14 @@ type Messages struct {
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
 	ShortcutsGlobalGroup                 string
+	ShortcutsGroupCommon                 string
+	ShortcutsGroupEdit                   string
+	ShortcutsGroupTabs                   string
+	ShortcutsGroupPanes                  string
+	ShortcutsGroupTerminal               string
+	ShortcutsGroupFiles                  string
+	ShortcutsFilter                      string
+	ShortcutsFilterNone                  string
 	ShortcutGlobalToggle                 string
 	ShortcutGlobalToggleDescription      string
 	ShortcutsGlobalCaptureDescription    string

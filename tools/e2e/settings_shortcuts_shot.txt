@@ -1,0 +1,27 @@
+# lang: zh-CN
+# Keyboard shortcuts are listed in groups by what they act on, with a filter
+# above them that narrows this page alone. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_shortcuts_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "键盘快捷键"
+settle 600
+shot /tmp/settings-shortcuts-top.png
+scroll 900 500 0 700
+settle 600
+shot /tmp/settings-shortcuts-groups.png
+click "键盘快捷键"
+settle 400
+scroll 900 500 0 400
+settle 500
+click id:settings/shortcut-filter
+settle 300
+type 分屏
+settle 600
+shot /tmp/settings-shortcuts-filter.png
+key escape
+settle 400
+layout
