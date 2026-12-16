@@ -68,7 +68,8 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	config := rfb.Config{
 		Username: opts.Username, Password: opts.Password,
 		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
-		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
+		RequireServerKey: opts.RequireServerKey,
+		PixelFormat:      pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
 	}
 	// Keep the system account the server accepts: macOS Screen Sharing shows its
 	// own login window after authenticating it, and the workbench types this

@@ -575,6 +575,99 @@ func TestRealVNCBannerDowngradePreservesLegacyAuthentication(t *testing.T) {
 	}
 }
 
+func TestRequireServerKeyRejectsSecurityDowngrades(t *testing.T) {
+	acceptKey := func([]byte) error { return nil }
+	for _, tc := range []struct {
+		name   string
+		banner string
+		offer  []byte
+		rfb33  int
+	}{
+		{"RFB 3.8 None", "RFB 003.008\n", []byte{1, 1}, 0},
+		{"RFB 3.8 VNCAuth", "RFB 003.008\n", []byte{1, 2}, 0},
+		{"RFB 3.8 None and VNCAuth", "RFB 003.008\n", []byte{2, 1, 2}, 0},
+		{"RFB 3.8 ARD", "RFB 003.008\n", []byte{1, 30}, 0},
+		{"RFB 3.3 None", "RFB 003.003\n", nil, 1},
+		{"RFB 3.3 VNCAuth", "RFB 003.003\n", nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverDone := make(chan error, 1)
+			config := Config{
+				Username:         "alice",
+				Password:         "secret",
+				RequireServerKey: true,
+				VerifyServerKey:  acceptKey,
+				AskPassword: func() (string, error) {
+					t.Error("password requested during security downgrade")
+					return "", errors.New("unexpected password prompt")
+				},
+				AskCredentials: func() (string, string, error) {
+					t.Error("credentials requested during security downgrade")
+					return "", "", errors.New("unexpected credentials prompt")
+				},
+			}
+			_, err := connect(t, config, func(s *server) {
+				s.write([]byte(tc.banner))
+				s.read(12)
+				if tc.rfb33 != 0 {
+					s.write(u32(tc.rfb33))
+				} else {
+					s.write(tc.offer)
+				}
+				var extra [1]byte
+				if n, rerr := s.conn.Read(extra[:]); n != 0 || rerr == nil {
+					serverDone <- fmt.Errorf("client wrote %d byte(s) after downgrade offer", n)
+					return
+				}
+				serverDone <- nil
+			})
+			if !errors.Is(err, ErrServerKeyMissing) {
+				t.Fatalf("error = %v, want ErrServerKeyMissing", err)
+			}
+			if serr := <-serverDone; serr != nil {
+				t.Fatal(serr)
+			}
+		})
+	}
+
+	t.Run("missing callback fails closed", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+		_, err := Connect(clientConn, Config{RequireServerKey: true})
+		if !errors.Is(err, ErrServerKeyRequired) {
+			t.Fatalf("error = %v, want ErrServerKeyRequired", err)
+		}
+	})
+
+	t.Run("verified RA2 still succeeds", func(t *testing.T) {
+		verified := false
+		client, err := connect(t, Config{
+			RequireServerKey: true,
+			VerifyServerKey: func([]byte) error {
+				verified = true
+				return nil
+			},
+			AskCredentials: func() (string, string, error) { return "alice", "secret", nil },
+		}, func(s *server) {
+			secured, err := ra2Peer(t, s.conn, ra2PeerOptions{subtype: ra2UserPass})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			s.conn = secured
+			if _, _, err := readPeerCredentials(secured); err != nil {
+				t.Error(err)
+				return
+			}
+			finishRA2Peer(s)
+		})
+		if err != nil || !verified || !client.Encrypted || client.Security != 5 {
+			t.Fatalf("client=%+v verified=%v err=%v", client, verified, err)
+		}
+	})
+}
+
 func TestRA2CredentialsByteLimitsAndCallbacks(t *testing.T) {
 	for _, test := range []struct {
 		name, user, password string

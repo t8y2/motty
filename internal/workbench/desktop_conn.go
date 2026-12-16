@@ -84,8 +84,9 @@ type desktopRequest struct {
 	LockKeys desktop.LockKeys
 	// Verify decides on the certificate an RDP server presents; see
 	// desktop.Options.VerifyCertificate.
-	Verify          func(address string, der []byte) error
-	VerifyServerKey func(address string, publicKeyDER []byte) error
+	Verify           func(address string, der []byte) error
+	VerifyServerKey  func(address string, publicKeyDER []byte) error
+	RequireServerKey bool
 }
 
 // desktopKeepAliveConfig translates the configured idle duration into
@@ -172,6 +173,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	}
 	options.Encoding = host.PreferredEncoding
 	options.AskCredentials = request.AskCredentials
+	options.RequireServerKey = request.RequireServerKey
 	if request.VerifyServerKey != nil {
 		typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 		options.VerifyServerKey = func(_ string, publicKeyDER []byte) error {
@@ -453,13 +455,58 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 	}
 }
 
+func (conn *desktopConn) hasTrustedIdentity(endpoint pins.Endpoint) bool {
+	prefix := endpoint.String() + "\x00"
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for name, trusted := range conn.trusted {
+		if trusted && strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // run connects, asking again when the password was refused, and then waits for
 // the session to end.
 func (conn *desktopConn) run() {
 	var session desktop.Session
 	var err error
+	var missingKey *sshconn.HostKeyInfo
 	for {
-		session, err = conn.open(conn.ctx, conn.request)
+		req := conn.request
+		var pinned string
+		var vncEndpoint pins.Endpoint
+		if req.Host.Protocol == protocolVNC {
+			vncEndpoint = pins.Endpoint{
+				Protocol: pins.VNC,
+				Address:  net.JoinHostPort(req.Host.Address, strconv.Itoa(int(req.Host.Port))),
+			}
+			if conn.certs != nil {
+				var lookupErr error
+				pinned, lookupErr = conn.certs.Lookup(vncEndpoint)
+				if lookupErr != nil {
+					err = fmt.Errorf("reading the trusted server identities: %w", lookupErr)
+					break
+				}
+			}
+			if pinned != "" || conn.hasTrustedIdentity(vncEndpoint) {
+				req.RequireServerKey = true
+			}
+		}
+		session, err = conn.open(conn.ctx, req)
+		if pinned != "" && errors.Is(err, rfb.ErrServerKeyMissing) {
+			info := sshconn.HostKeyInfo{
+				Address:     vncEndpoint.Address,
+				Type:        vncServerKeyType,
+				Fingerprint: "none (RSA-AES not offered)",
+				Known:       []string{pinned},
+				File:        conn.identityFile,
+			}
+			missingKey = &info
+			err = fmt.Errorf("%w for %s: %w", sshconn.ErrHostKeyChanged, vncEndpoint.Address, err)
+			break
+		}
 		if !isDesktopAuthFailure(err) || conn.ctx.Err() != nil {
 			break
 		}
@@ -477,6 +524,9 @@ func (conn *desktopConn) run() {
 	case err != nil:
 		if isDesktopAuthFailure(err) || errors.Is(err, rfb.ErrAuthRequired) || errors.Is(err, rdp.ErrAuthRequired) {
 			err = fmt.Errorf("%w: %v", sshconn.ErrAuthFailed, err)
+		}
+		if missingKey != nil {
+			conn.status.HostKey = *missingKey
 		}
 		conn.status.Phase, conn.status.Err = sshconn.PhaseFailed, err
 		conn.publish()

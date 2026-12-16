@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"motty/internal/desktop"
+	"motty/internal/rfb"
 )
 
 // rsaIdentityPeer stops before encrypted authentication. It lets the session
@@ -133,6 +134,51 @@ func TestRSACancelDuringIdentityQuestionClosesTheConnection(t *testing.T) {
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled handshake: %v", err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequireServerKeyRefusesDowngradeBeforePasswordPrompt(t *testing.T) {
+	client, peer := net.Pipe()
+	t.Cleanup(func() { client.Close(); peer.Close() })
+	finished := make(chan error, 1)
+	go func() {
+		defer peer.Close()
+		peer.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := peer.Write([]byte("RFB 003.008\n")); err != nil {
+			finished <- err
+			return
+		}
+		banner := make([]byte, 12)
+		if _, err := io.ReadFull(peer, banner); err != nil {
+			finished <- err
+			return
+		}
+		// Offer only legacy VNCAuth (2), omitting RSA-AES (5).
+		if _, err := peer.Write([]byte{1, 2}); err != nil {
+			finished <- err
+			return
+		}
+		var extra [1]byte
+		if n, err := peer.Read(extra[:]); n != 0 || err == nil {
+			finished <- errors.New("client accepted downgraded security type")
+			return
+		}
+		finished <- nil
+	}()
+	dial := func(context.Context, string, string) (net.Conn, error) { return client, nil }
+	session, err := Open(context.Background(), dial, "pi.example.com:5900", desktop.Options{
+		RequireServerKey: true,
+		VerifyServerKey:  func(string, []byte) error { return nil },
+		AskPassword: func() (string, error) {
+			t.Error("password requested despite missing RSA-AES server key")
+			return "", errors.New("unexpected password prompt")
+		},
+	})
+	if session != nil || !errors.Is(err, rfb.ErrServerKeyMissing) {
+		t.Fatalf("downgraded handshake: session=%v err=%v, want ErrServerKeyMissing", session, err)
 	}
 	if err := <-finished; err != nil {
 		t.Fatal(err)
