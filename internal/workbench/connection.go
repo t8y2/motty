@@ -590,6 +590,10 @@ type Options struct {
 	// the main and the bold text of the interface. Nil uses the platform's list,
 	// and an empty list where the platform cannot report a family's weights.
 	FontWeights func(family string) []int
+	// MonoFaceWeights lists the weights the primary font of a fixed-pitch face
+	// is installed with, the built-in terminal faces included. Nil uses the
+	// platform's list, and an empty list where the platform cannot report them.
+	MonoFaceWeights func(face gfx.MonoFace) []int
 	// SetInterfaceFont names the family the window's text is drawn in, or ""
 	// for the platform's own interface font, and the weights its main and bold
 	// text are drawn at (0 for the platform's own); it reports whether the
@@ -761,6 +765,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.FontWeights == nil {
 		options.FontWeights = app.FontWeights
+	}
+	if options.MonoFaceWeights == nil {
+		options.MonoFaceWeights = app.MonoFaceWeights
 	}
 	if options.SetInterfaceFont == nil {
 		options.SetInterfaceFont = app.SetInterfaceFont
