@@ -227,7 +227,9 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		if state.clearTerminalDrop() {
 			repaint = true
 		}
-		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) || state.recordingDropArea(event.X, event.Y), Repaint: repaint}
+		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) ||
+			state.interactiveOnlyTerminalAt(event.X, event.Y) != nil ||
+			state.recordingDropArea(event.X, event.Y), Repaint: repaint}
 	}
 	repaint := state.clearDrop()
 	if view := state.dropPanel(event.X, event.Y); view != nil {
@@ -280,6 +282,10 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: state.uploadToTerminalFolder(upload, event.Paths), Repaint: true}
 	}
+	if session := state.interactiveOnlyTerminalAt(event.X, event.Y); session != nil {
+		state.fileOpenNotice(nil, session.Title, state.messages.SFTPErrInteractiveOnly, components.ToastError)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if state.terminalTakesPaths(event.X, event.Y) {
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		session.term.send([]byte(quotedPaths(event.Paths, session.wslDistro()) + " "))
@@ -307,25 +313,51 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 	}
 }
 
-// paneAt is the session under a window point, with the pane it fills.
-func (state *State) paneAt(x, y float32) (*Session, gfx.Rect, bool) {
+// paneBoundsAt is the pane under a window point and where it sits, whether or
+// not its session still exists.
+func (state *State) paneBoundsAt(x, y float32) (gfx.Rect, bool) {
+	_, bounds, ok := state.paneBoundsIndexAt(x, y)
+	return bounds, ok
+}
+
+// paneBoundsIndexAt is the pane index under a window point and where it sits.
+func (state *State) paneBoundsIndexAt(x, y float32) (int, gfx.Rect, bool) {
 	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.pointInContext(x, y) {
-		return nil, gfx.Rect{}, false
+		return 0, gfx.Rect{}, false
 	}
 	state.refreshWorkspaceViews()
 	frame := state.workspacePixelBounds(state.viewport)
 	for index := range state.panes {
 		bounds := pixelBounds(frame, state.panes[index].Bounds)
-		if !pointInRect(x, y, bounds) {
-			continue
+		if pointInRect(x, y, bounds) {
+			return index, bounds, true
 		}
-		session, ok := state.sessionByIDPointer(state.panes[index].SessionID)
-		if !ok {
-			return nil, gfx.Rect{}, false
-		}
-		return session, bounds, true
 	}
-	return nil, gfx.Rect{}, false
+	return 0, gfx.Rect{}, false
+}
+
+// paneAt is the session under a window point, with the pane it fills.
+func (state *State) paneAt(x, y float32) (*Session, gfx.Rect, bool) {
+	index, bounds, ok := state.paneBoundsIndexAt(x, y)
+	if !ok {
+		return nil, gfx.Rect{}, false
+	}
+	session, ok := state.sessionByIDPointer(state.panes[index].SessionID)
+	if !ok {
+		return nil, gfx.Rect{}, false
+	}
+	return session, bounds, true
+}
+
+// interactiveOnlyTerminalAt is the remote terminal under a window point whose
+// host is confined to its interactive session, so files dropped on it cannot be
+// uploaded over SFTP.
+func (state *State) interactiveOnlyTerminalAt(x, y float32) *Session {
+	session, _, ok := state.terminalPaneAt(x, y)
+	if !ok || session.isLocal() || !session.host.interactiveOnly() {
+		return nil
+	}
+	return session
 }
 
 // terminalPaneAt is the terminal under a window point, with the pane it fills.
@@ -344,7 +376,7 @@ func (state *State) terminalPaneAt(x, y float32) (*Session, gfx.Rect, bool) {
 // upload reaches, so it is left out.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	session, bounds, ok := state.terminalPaneAt(x, y)
-	if !ok || session.isLocal() || !session.canBrowseFiles() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
+	if !ok || session.isLocal() || !session.canBrowseFiles() || session.host.interactiveOnly() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
 		return terminalDrop{}, false
 	}
 	directory := ""
