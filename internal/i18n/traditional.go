@@ -1469,6 +1469,7 @@ var TraditionalMessages = Messages{
 	SFTPUploadCanceled:          "已在傳輸前取消上傳",
 	SFTPUploadedFmt:             "已上傳 %s 到 %s",
 	SFTPCopiedFmt:               "已複製 %s 到 %s",
+	SFTPCopiedUnknownSizeFmt:    "已複製到 %s",
 	SFTPCopiedCountFmt:          "已複製 %d 項到 %s",
 	SFTPUploadDirectoryTitle:    "選擇要上傳的資料夾",
 	SFTPDownloadDirectoryTitle:  "選擇下載目錄",

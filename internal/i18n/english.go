@@ -1469,6 +1469,7 @@ var EnglishMessages = Messages{
 	SFTPUploadCanceled:          "Upload canceled before transfer",
 	SFTPUploadedFmt:             "Uploaded %s to %s",
 	SFTPCopiedFmt:               "Copied %s to %s",
+	SFTPCopiedUnknownSizeFmt:    "Copied to %s",
 	SFTPCopiedCountFmt:          "Copied %d items to %s",
 	SFTPUploadDirectoryTitle:    "Choose folders to upload",
 	SFTPDownloadDirectoryTitle:  "Choose download folder",

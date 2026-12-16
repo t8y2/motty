@@ -3499,9 +3499,13 @@ func (state *State) pumpSFTP(session *Session) {
 						view.recordTransferTargetDir(dir)
 						noteBatchDir(dir)
 					}
-				} else if result.Operation == sftpclient.OperationRemoteCopy {
+				} else if result.Operation == sftpclient.OperationRemoteCopy || result.Operation == sftpclient.OperationDirectCopy {
 					view.refreshAfterTransfers = true
-					view.refreshStatus = fmt.Sprintf(state.messages.SFTPCopiedFmt, formatBytes(result.Bytes), result.Path)
+					if result.Operation == sftpclient.OperationDirectCopy && result.Recursive && result.Bytes == 0 {
+						view.refreshStatus = fmt.Sprintf(state.messages.SFTPCopiedUnknownSizeFmt, result.Path)
+					} else {
+						view.refreshStatus = fmt.Sprintf(state.messages.SFTPCopiedFmt, formatBytes(result.Bytes), result.Path)
+					}
 					view.status = view.refreshStatus
 					if result.Path != "" {
 						dir := view.transferDir(result.Path)

@@ -710,11 +710,17 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing
 	}
+	unknownDirectFolderSize := snapshot.Operation == sftpclient.OperationDirectCopy &&
+		snapshot.Recursive && snapshot.BytesTotal == 0 && snapshot.BytesDone == 0
 	total := "—"
-	if snapshot.BytesTotal > 0 || snapshot.State == sftpclient.TransferCompleted {
+	if !unknownDirectFolderSize && (snapshot.BytesTotal > 0 || snapshot.State == sftpclient.TransferCompleted) {
 		total = formatBytes(snapshot.BytesTotal)
 	}
-	entry.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(snapshot.BytesDone), total)
+	doneText := formatBytes(snapshot.BytesDone)
+	if unknownDirectFolderSize {
+		doneText = "—"
+	}
+	entry.amount = fmt.Sprintf(m.ProgressFmt, doneText, total)
 	entry.size = total
 	if snapshot.State == sftpclient.TransferCompleted && snapshot.Skipped.Files > 0 {
 		entry.status = state.uploadSkipStatus(snapshot.FilesDone, snapshot.Skipped)
