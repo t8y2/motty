@@ -13,10 +13,47 @@ const maxSFTPLastDirectories = 500
 // savedSFTPLastDir records the last remote and local SFTP folders visited for a
 // host on this computer. It is device-local and never synced across devices.
 type savedSFTPLastDir struct {
-	Remote   string    `json:"remote,omitempty"`
-	Local    string    `json:"local,omitempty"`
-	Endpoint string    `json:"endpoint,omitempty"`
-	Updated  time.Time `json:"updated,omitempty"`
+	Remote        string    `json:"remote,omitempty"`
+	Local         string    `json:"local,omitempty"`
+	Endpoint      string    `json:"endpoint,omitempty"`
+	Updated       time.Time `json:"updated,omitempty"`
+	RemoteUpdated time.Time `json:"remote_updated,omitempty"`
+	LocalUpdated  time.Time `json:"local_updated,omitempty"`
+}
+
+func laterSFTPLastDirTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// normalizeSFTPLastDir fills the per-side timestamps for entries written before
+// they existed and keeps the combined Updated timestamp current for eviction.
+func normalizeSFTPLastDir(entry savedSFTPLastDir) savedSFTPLastDir {
+	entry.Remote = strings.TrimSpace(entry.Remote)
+	entry.Endpoint = strings.TrimSpace(entry.Endpoint)
+	if entry.Local != "" {
+		if validLocalDirectory(entry.Local) {
+			entry.Local = filepath.Clean(entry.Local)
+		} else {
+			entry.Local = ""
+		}
+	}
+	if entry.Remote != "" && entry.RemoteUpdated.IsZero() {
+		entry.RemoteUpdated = entry.Updated
+	}
+	if entry.Local != "" && entry.LocalUpdated.IsZero() {
+		entry.LocalUpdated = entry.Updated
+	}
+	if entry.Remote == "" {
+		entry.RemoteUpdated = time.Time{}
+	}
+	if entry.Local == "" {
+		entry.LocalUpdated = time.Time{}
+	}
+	entry.Updated = laterSFTPLastDirTime(entry.Updated, laterSFTPLastDirTime(entry.RemoteUpdated, entry.LocalUpdated))
+	return entry
 }
 
 func sftpLastDirKey(host Host, address string) string {
@@ -39,15 +76,7 @@ func cleanSFTPLastDirectories(saved map[string]savedSFTPLastDir) map[string]save
 		if key == "" {
 			continue
 		}
-		entry.Remote = strings.TrimSpace(entry.Remote)
-		entry.Endpoint = strings.TrimSpace(entry.Endpoint)
-		if entry.Local != "" {
-			if validLocalDirectory(entry.Local) {
-				entry.Local = filepath.Clean(entry.Local)
-			} else {
-				entry.Local = ""
-			}
-		}
+		entry = normalizeSFTPLastDir(entry)
 		if entry.Remote == "" && entry.Local == "" {
 			continue
 		}
@@ -87,6 +116,9 @@ func pruneSFTPLastDirectories(dirs map[string]savedSFTPLastDir) {
 }
 
 func (state *State) rememberSFTPLastRemote(host Host, address, remotePath string) {
+	if state.restoring {
+		return
+	}
 	key := sftpLastDirKey(host, address)
 	remotePath = strings.TrimSpace(remotePath)
 	address = strings.TrimSpace(address)
@@ -96,19 +128,25 @@ func (state *State) rememberSFTPLastRemote(host Host, address, remotePath string
 	if state.sftpLastDirs == nil {
 		state.sftpLastDirs = make(map[string]savedSFTPLastDir)
 	}
-	entry := state.sftpLastDirs[key]
-	if entry.Remote == remotePath && entry.Endpoint == address {
+	existing, exists := state.sftpLastDirs[key]
+	next := normalizeSFTPLastDir(existing)
+	next.Remote = remotePath
+	next.Endpoint = address
+	now := state.wallNow().UTC()
+	next.RemoteUpdated = now
+	next.Updated = laterSFTPLastDirTime(next.RemoteUpdated, next.LocalUpdated)
+	if exists && next == existing {
 		return
 	}
-	entry.Remote = remotePath
-	entry.Endpoint = address
-	entry.Updated = state.wallNow().UTC()
-	state.sftpLastDirs[key] = entry
+	state.sftpLastDirs[key] = next
 	pruneSFTPLastDirectories(state.sftpLastDirs)
 	state.save()
 }
 
 func (state *State) rememberSFTPLastLocal(host Host, address, localPath string) {
+	if state.restoring {
+		return
+	}
 	key := sftpLastDirKey(host, address)
 	if key == "" || !validLocalDirectory(localPath) {
 		return
@@ -117,16 +155,20 @@ func (state *State) rememberSFTPLastLocal(host Host, address, localPath string) 
 	if state.sftpLastDirs == nil {
 		state.sftpLastDirs = make(map[string]savedSFTPLastDir)
 	}
-	entry := state.sftpLastDirs[key]
-	if entry.Local == localPath {
+	address = strings.TrimSpace(address)
+	existing, exists := state.sftpLastDirs[key]
+	next := normalizeSFTPLastDir(existing)
+	next.Local = localPath
+	if next.Endpoint == "" {
+		next.Endpoint = address
+	}
+	now := state.wallNow().UTC()
+	next.LocalUpdated = now
+	next.Updated = laterSFTPLastDirTime(next.RemoteUpdated, next.LocalUpdated)
+	if exists && next == existing {
 		return
 	}
-	entry.Local = localPath
-	if entry.Endpoint == "" {
-		entry.Endpoint = strings.TrimSpace(address)
-	}
-	entry.Updated = state.wallNow().UTC()
-	state.sftpLastDirs[key] = entry
+	state.sftpLastDirs[key] = next
 	pruneSFTPLastDirectories(state.sftpLastDirs)
 	state.save()
 }

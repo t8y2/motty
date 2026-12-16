@@ -926,7 +926,11 @@ type State struct {
 	localShellsExpanded bool
 	recentConnections   map[string]time.Time
 	sftpLastDirs        map[string]savedSFTPLastDir
-	localShell          string // executable on this computer; empty uses the platform default
+	// restoring is set while restore applies a loaded profile. Listings it
+	// starts (a restored workspace may open a local folder immediately) must
+	// not record last directories or save a half-restored state.
+	restoring  bool
+	localShell string // executable on this computer; empty uses the platform default
 	// localStartupCommands is the line each local shell types once it starts, by
 	// the choice path it was started with (an executable or a WSL distribution).
 	// It is this computer's own: another computer runs other shells, and the

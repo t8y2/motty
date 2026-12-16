@@ -402,11 +402,7 @@ func (state *State) openSFTP(session *Session) {
 			session.files = view
 			adbStart := state.adbSFTPStart(session, saved[1].path)
 			if adbStart == "" {
-				if lastRemote := state.lastSFTPRemoteDir(session.host, session.Address); lastRemote != "" {
-					state.listSFTPStartup(view, lastRemote, "")
-				} else {
-					state.listSFTP(view, "")
-				}
+				state.listSFTP(view, "")
 			} else {
 				state.listSFTP(view, adbStart)
 			}
