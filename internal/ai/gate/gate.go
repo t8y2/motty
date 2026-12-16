@@ -493,7 +493,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		// answer to a prompt the assistant cannot see. It is judged as a
 		// command and never below medium risk: with no prompt to wait for, the
 		// terminal cannot report what the bytes did.
-		assessment := risk.Classify(sendText(args.Data))
+		assessment := assessTerminalSend(args.Data)
 		if assessment.Level < risk.Medium {
 			// The bare keys carry no command to judge; the question is why the
 			// key is being sent, so the low-risk reason does not apply.
@@ -808,16 +808,130 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // rawInputReason says why a tool that types into the terminal always asks.
 const rawInputReason = "sends raw input instead of a command line"
 
-// sendText is raw input with its control keys read as the keys they are, so a
-// bare Enter or Ctrl-C is not judged as a malformed command and a carried line
-// break still separates the commands around it.
-func sendText(data string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
+// assessTerminalSend classifies raw PTY input without losing command boundaries
+// or letting terminal line-editing keys and ANSI escape sequences disguise a
+// command. Bare control keys such as Ctrl-C, Enter, or arrow keys reduce to
+// whitespace so they stay at the medium floor rather than looking like malformed
+// shell syntax, while multi-line input and line-editing sequences such as
+// Backspace/DEL, Ctrl-U, Ctrl-W, or bracketed paste are judged at the highest
+// risk of either the control-separated lines or the edited line text.
+func assessTerminalSend(data string) risk.Assessment {
+	split := sendSplitLines(data)
+	assessment := risk.Classify(split)
+	if applied := sendAppliedLines(data); applied != split {
+		other := risk.Classify(applied)
+		if other.Level > assessment.Level || (other.Level == assessment.Level && assessment.Safer == "" && other.Safer != "") {
+			assessment = other
 		}
-		return r
-	}, data)
+	}
+	return assessment
+}
+
+// sendSplitLines keeps tabs and printable text, turns CRLF, CR, LF, ANSI
+// CSI/SS3 sequences, and other control bytes into line breaks so every command
+// separated by Enter or a line-interrupting control key is classified on its own.
+func sendSplitLines(data string) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch {
+		case c == '\r':
+			b.WriteByte('\n')
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+		case c == '\n' || c == '\t':
+			b.WriteByte(c)
+			i++
+		case c == 0x1b:
+			b.WriteByte('\n')
+			i = skipTerminalEscape(data, i)
+		case c < 0x20 || c == 0x7f:
+			b.WriteByte('\n')
+			i++
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
+}
+
+// sendAppliedLines simulates common terminal line-editing keys (BS/DEL, Ctrl-U,
+// Ctrl-W) and drops ANSI CSI/SS3 sequences and other non-whitespace controls so
+// edits within a command word (such as "rmx\x7f -rf /" or "r\x07m -rf /") are
+// classified as the resulting command line.
+func sendAppliedLines(data string) string {
+	out := make([]rune, 0, len(data))
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch {
+		case c == '\r':
+			out = append(out, '\n')
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+		case c == '\n' || c == '\t':
+			out = append(out, rune(c))
+			i++
+		case c == 0x08 || c == 0x7f:
+			if len(out) > 0 && out[len(out)-1] != '\n' {
+				out = out[:len(out)-1]
+			}
+			i++
+		case c == 0x15: // Ctrl-U: kill line
+			for len(out) > 0 && out[len(out)-1] != '\n' {
+				out = out[:len(out)-1]
+			}
+			i++
+		case c == 0x17: // Ctrl-W: kill previous word
+			for len(out) > 0 && (out[len(out)-1] == ' ' || out[len(out)-1] == '\t') {
+				out = out[:len(out)-1]
+			}
+			for len(out) > 0 && out[len(out)-1] != ' ' && out[len(out)-1] != '\t' && out[len(out)-1] != '\n' {
+				out = out[:len(out)-1]
+			}
+			i++
+		case c == 0x1b:
+			i = skipTerminalEscape(data, i)
+		case c < 0x20:
+			i++
+		default:
+			r, size := utf8.DecodeRuneInString(data[i:])
+			out = append(out, r)
+			i += size
+		}
+	}
+	return string(out)
+}
+
+// skipTerminalEscape advances past an ANSI CSI (\x1b[...final) or SS3 (\x1bO.)
+// sequence starting at i, or just the ESC byte for a plain Escape press.
+func skipTerminalEscape(data string, i int) int {
+	if i+1 >= len(data) {
+		return i + 1
+	}
+	switch data[i+1] {
+	case '[':
+		j := i + 2
+		for j < len(data) && data[j] >= 0x20 && data[j] <= 0x3f {
+			j++
+		}
+		if j < len(data) && data[j] >= 0x40 && data[j] <= 0x7e {
+			return j + 1
+		}
+		return j
+	case 'O':
+		if i+2 < len(data) && data[i+2] >= 0x40 && data[i+2] <= 0x7e {
+			return i + 3
+		}
+	}
+	return i + 1
 }
 
 func formatSessions(sessions []SessionInfo, tabNumberRouting bool) string {

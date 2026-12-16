@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -22,6 +25,35 @@ const (
 	codeTransport     = -32000
 )
 
+var errBridgeRedirect = errors.New("redirects are not allowed")
+
+// validateBridgeEndpoint restricts the bridge to a local loopback HTTP(S)
+// endpoint without embedded userinfo, matching Listen's loopback-only invariant
+// so MOTTY_MCP_TOKEN is never sent off-host.
+func validateBridgeEndpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("mcp: invalid bridge endpoint: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("mcp: refusing bridge endpoint with unsupported scheme %q", u.Scheme)
+	}
+	if u.User != nil {
+		return errors.New("mcp: refusing bridge endpoint with user credentials")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("mcp: bridge endpoint is missing a host")
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("mcp: refusing non-loopback bridge endpoint host %q", host)
+		}
+	}
+	return nil
+}
+
 // Bridge connects a stdio MCP client to the HTTP server: each newline-delimited
 // JSON-RPC line from in is POSTed to endpoint with the bearer token, and each
 // response body is written to out as one compact line (nothing for 202).
@@ -32,9 +64,17 @@ const (
 // are serialised. It returns nil on EOF after pending replies are written, or
 // ctx's error if ctx ends first.
 func Bridge(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string, client *http.Client) error {
-	if client == nil {
-		client = http.DefaultClient
+	if err := validateBridgeEndpoint(endpoint); err != nil {
+		return err
 	}
+	var bridgeClient http.Client
+	if client != nil {
+		bridgeClient = *client
+	}
+	bridgeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errBridgeRedirect
+	}
+	client = &bridgeClient
 	var (
 		mu      sync.Mutex
 		wg      sync.WaitGroup

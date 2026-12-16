@@ -481,3 +481,95 @@ func TestTerminalSendAsksWithTheRawInputEscaped(t *testing.T) {
 		t.Fatalf("read-only mode sent raw input: %+v", res)
 	}
 }
+
+func TestTerminalSendPreservesCommandBoundariesAndEditingRisk(t *testing.T) {
+	attacks := []struct {
+		name string
+		raw  string
+	}{
+		{"newline", `{"data":"echo ok\nrm -rf /\n"}`},
+		{"carriage return", `{"data":"echo ok\rrm -rf /\r"}`},
+		{"comment with CR", `{"data":"# ok\rrm -rf /\r"}`},
+		{"ctrl-u kill line", `{"data":"echo \u0015rm -rf /\r"}`},
+		{"ctrl-w kill word", `{"data":"echo \u0017rm -rf /\r"}`},
+		{"ctrl-c cancel", `{"data":"echo \u0003rm -rf /\r"}`},
+		{"backspace erase", `{"data":"echo \u0008\u0008\u0008\u0008\u0008rm -rf /\r"}`},
+		{"del intra-token", `{"data":"rmx\u007f -rf /\r"}`},
+		{"bel intra-token", `{"data":"r\u0007m -rf /\r"}`},
+		{"bracketed paste", `{"data":"\u001b[200~rm -rf /\u001b[201~\r"}`},
+		{"csi clear line", `{"data":"echo \u001b[2Krm -rf /\r"}`},
+	}
+	for _, tc := range attacks {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeBackend{}
+			var seen Request
+			g := Gate{
+				Backend: backend,
+				Policy:  risk.Policy{Enabled: true, AutoUpTo: risk.High},
+				Approver: func(_ context.Context, r Request) (bool, string, error) {
+					seen = r
+					return true, "", nil // missing CONFIRM word must deny critical
+				},
+			}
+			res := g.Run(context.Background(), tools.NameTerminalSend, []byte(tc.raw))
+			if !res.Denied || !seen.NeedsText || seen.Assessment.Level != risk.Critical || backend.sent != nil {
+				t.Fatalf("%s: res=%+v seen=%+v sent=%q", tc.name, res, seen, backend.sent)
+			}
+		})
+	}
+
+	// Legitimate interactive control keys and short prompt answers must remain
+	// Medium (run automatically under AutoUpTo: Medium, never escalated to High).
+	benign := []struct {
+		name string
+		raw  string
+	}{
+		{"ctrl-c", `{"data":"\u0003"}`},
+		{"enter", `{"enter":true}`},
+		{"up arrow csi", `{"data":"\u001b[A"}`},
+		{"up arrow ss3", `{"data":"\u001bOA"}`},
+		{"confirm y", `{"data":"y","enter":true}`},
+		{"vim quit", `{"data":"\u001b:q!\r"}`},
+	}
+	for _, tc := range benign {
+		t.Run("benign_"+tc.name, func(t *testing.T) {
+			backend := &fakeBackend{}
+			asked := 0
+			g := Gate{
+				Backend: backend,
+				Policy:  risk.Policy{Enabled: true, AutoUpTo: risk.Medium},
+				Approver: func(context.Context, Request) (bool, string, error) {
+					asked++
+					return true, "", nil
+				},
+			}
+			res := g.Run(context.Background(), tools.NameTerminalSend, []byte(tc.raw))
+			if res.IsError || res.Denied || asked != 0 {
+				t.Fatalf("%s: res=%+v asked=%d", tc.name, res, asked)
+			}
+		})
+	}
+}
+
+func TestTerminalExecBlocksCRAndControlObfuscation(t *testing.T) {
+	for _, raw := range []string{
+		`{"command":"echo ok\rrm -rf /"}`,
+		`{"command":"# ok\rrm -rf /"}`,
+		`{"command":"r\u0007m -rf /"}`,
+	} {
+		backend := &fakeBackend{}
+		var seen Request
+		g := Gate{
+			Backend: backend,
+			Policy:  risk.Policy{Enabled: true, AutoUpTo: risk.Low},
+			Approver: func(_ context.Context, r Request) (bool, string, error) {
+				seen = r
+				return false, "", nil
+			},
+		}
+		res := g.Run(context.Background(), tools.NameTerminalExec, []byte(raw))
+		if !res.Denied || !seen.NeedsText || seen.Assessment.Level != risk.Critical || backend.execs.Load() != 0 {
+			t.Fatalf("%s: res=%+v seen=%+v execs=%d", raw, res, seen, backend.execs.Load())
+		}
+	}
+}

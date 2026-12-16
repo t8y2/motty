@@ -216,6 +216,50 @@ func TestLongInput(t *testing.T) {
 	}
 }
 
+func TestControlCharactersAndCarriageReturns(t *testing.T) {
+	// Attacks exploiting parser differentials with terminal capture sanitization.
+	attacks := []tc{
+		{"echo ok\rrm -rf /", Critical},
+		{"# comment\rrm -rf /", Critical},
+		{"echo ok\r\nrm -rf /", Critical},
+		{"r\x07m -rf /", Critical},
+		{"r\x08m -rf /", Critical},
+		{"r\x1bm -rf /", Critical},
+		{"r\x7fm -rf /", Critical},
+		{"r\x00m -rf /", Critical},
+		{"rm -rf /\x07", Critical},
+		{"rm -rf /\\", Critical},
+		{"rm \\\r-rf /", Critical},
+		{":\x07(){ :|:& };:", Critical},
+		{"echo \x07hi", High},
+		{"echo \x1b[2Kls", High},
+		{"ls\x7f", High},
+	}
+	for _, c := range attacks {
+		a := Classify(c.cmd)
+		if a.Level != c.want {
+			t.Errorf("Classify(%q) = %v %v, want %v", c.cmd, a.Level, a.Reasons, c.want)
+		}
+		if len(a.Reasons) == 0 {
+			t.Errorf("Classify(%q): missing reasons", c.cmd)
+		}
+	}
+
+	// Legitimate CRLF / multi-line read-only commands must stay Low.
+	benign := []string{
+		"ls\r\n",
+		"echo hi\r\nls -la\r\n",
+		"cat <<EOF\r\nhello\r\nEOF\r\n",
+		"echo a\\\r\nb",
+		"echo a\\",
+	}
+	for _, cmd := range benign {
+		if a := Classify(cmd); a.Level != Low {
+			t.Errorf("Classify(%q) = %v %v, want Low", cmd, a.Level, a.Reasons)
+		}
+	}
+}
+
 func TestEnvSplitStringAndClusteredOptions(t *testing.T) {
 	cases := []tc{
 		{"env -S 'rm -rf /'", Critical},

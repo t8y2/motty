@@ -103,6 +103,39 @@ func TestTypingACommandIsRatedAsTheCommand(t *testing.T) {
 	}
 }
 
+func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
+	criticalCases := []struct {
+		name string
+		raw  string
+	}{
+		{"two type steps", `{"actions":[{"type":"type","text":"rm -rf "},{"type":"type","text":"/"},{"type":"key","key":"Enter"}]}`},
+		{"wait before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"wait","ms":50},{"type":"key","key":"Enter"}]}`},
+		{"backspace edit", `{"actions":[{"type":"type","text":"rmx"},{"type":"key","key":"Backspace"},{"type":"type","text":" -rf /"},{"type":"key","key":"Enter"}]}`},
+		{"carriage return submit", `{"actions":[{"type":"type","text":"echo ok\rrm -rf /\r"}]}`},
+		{"ctrl-m submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+m"}]}`},
+		{"single keys", `{"actions":[{"type":"key","key":"r"},{"type":"key","key":"m"},{"type":"key","key":"Space"},{"type":"key","key":"-"},{"type":"key","key":"r"},{"type":"key","key":"f"},{"type":"key","key":"Space"},{"type":"key","key":"/"},{"type":"key","key":"Enter"}]}`},
+	}
+	for _, tc := range criticalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := tools.DecodeDesktopAct([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if assessment, _ := DesktopActRisk(args.Actions); assessment.Level != risk.Critical {
+				t.Fatalf("%s rated %v (%v), want Critical", tc.name, assessment.Level, assessment.Reasons)
+			}
+		})
+	}
+	// Typing without submitting stays Medium.
+	unsubmitted, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"rm -rf /"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment, always := DesktopActRisk(unsubmitted.Actions); assessment.Level != risk.Medium || always {
+		t.Fatalf("unsubmitted typing rated %v (always %t), want Medium", assessment.Level, always)
+	}
+}
+
 func TestATerminalToolAimedAtADesktopNamesTheDesktopTools(t *testing.T) {
 	backend := &desktopBackend{fakeBackend: &fakeBackend{}}
 	target := SessionInfo{ID: "1", Desktop: "RDP", Ready: true}

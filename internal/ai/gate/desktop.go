@@ -175,26 +175,65 @@ func DesktopActRisk(actions []tools.DesktopAction) (risk.Assessment, bool) {
 		}
 		assessment.Reasons = append(assessment.Reasons, reasons...)
 	}
-	for index, action := range actions {
+	rateCommand := func(command string) {
+		command = strings.TrimRight(command, "\r\n")
+		if strings.TrimSpace(command) == "" {
+			return
+		}
+		if rated := risk.Classify(command); rated.Level >= risk.High {
+			raise(rated.Level, rated.Reasons...)
+			if rated.Safer != "" && assessment.Safer == "" {
+				assessment.Safer = rated.Safer
+			}
+		}
+	}
+	var pending []rune
+	flushPending := func() {
+		if len(pending) == 0 {
+			return
+		}
+		rateCommand(string(pending))
+		pending = pending[:0]
+	}
+	for _, action := range actions {
 		switch action.Kind {
+		case tools.DesktopClick, tools.DesktopDrag:
+			// Focus may have moved to another control before anything was submitted.
+			pending = pending[:0]
 		case tools.DesktopKeyPress:
 			if reason := tools.DesktopKeyRisk(action.Key); reason != "" {
 				raise(risk.High, reason)
 				always = true
 			}
-		case tools.DesktopType:
-			command, entered := action.Text, strings.HasSuffix(action.Text, "\n")
-			if next := index + 1; next < len(actions) && actions[next].Kind == tools.DesktopKeyPress && actions[next].Key == (tools.DesktopKey{Name: "Enter"}) {
-				entered = true
-			}
-			if !entered && !strings.Contains(command, "\n") {
-				continue
-			}
-			if rated := risk.Classify(strings.TrimRight(command, "\n")); rated.Level >= risk.High {
-				raise(rated.Level, rated.Reasons...)
-				if rated.Safer != "" && assessment.Safer == "" {
-					assessment.Safer = rated.Safer
+			key := action.Key
+			switch {
+			case key == (tools.DesktopKey{Name: "Enter"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'm'}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'j'}):
+				flushPending()
+			case key == (tools.DesktopKey{Name: "Backspace"}):
+				if len(pending) > 0 {
+					pending = pending[:len(pending)-1]
 				}
+			case key == (tools.DesktopKey{Name: "Tab"}):
+				pending = append(pending, '\t')
+			case key.Name == "" && (key.Mods == 0 || key.Mods == tools.DesktopShift):
+				pending = append(pending, key.Rune)
+			default:
+				// Navigation keys or other chords edit or cancel the pending line.
+				pending = pending[:0]
+			}
+		case tools.DesktopType:
+			normalized := strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n")
+			if idx := strings.LastIndexByte(normalized, '\n'); idx >= 0 {
+				submitted := string(pending) + normalized[:idx]
+				pending = pending[:0]
+				rateCommand(submitted)
+				if tail := normalized[idx+1:]; tail != "" {
+					pending = append(pending, []rune(tail)...)
+				}
+			} else {
+				pending = append(pending, []rune(normalized)...)
 			}
 		}
 	}
