@@ -87,7 +87,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (int, bool) {
 		for _, ids := range [][2]gfx.ID{
 			sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore,
 			sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden,
-			sftpWindowRefresh, sftpWindowUp, sftpWindowNewFile, sftpWindowNewFolder,
+			sftpWindowRefresh, sftpWindowUp, sftpWindowParentRow, sftpWindowNewFile, sftpWindowNewFolder,
 			sftpWindowTreeBar, sftpWindowTreeSplit, sftpPaneSudoMode, sftpPanePlacesList, sftpPanePlacesStar,
 			sftpPaneTransferBtn, sftpPaneSubtabAdd, sftpPaneSubtabOverflow, sftpPaneSubtabMenuCard, sftpPaneSelectHostBtn, sftpPaneOpenLocalBtn,
 			sftpPanePickerBack, sftpPanePickerLocal, sftpPanePickerSearch,
@@ -204,7 +204,6 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryBack[side], Label: tools.FilesBack, Shortcut: "Alt+Left", Disabled: !ready || !canBack})
 	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryForward[side], Label: tools.FilesForward, Shortcut: "Alt+Right", Disabled: !ready || !canForward})
 	if paneWidth < sftpPaneNavigationWidth {
-		rows.add(components.ContextMenuItem{ID: sftpWindowUp[side], Label: m.SFTPUp, Icon: lucideIcons[iconSFTPUp], Disabled: w.upDisabled(side)})
 		rows.add(components.ContextMenuItem{ID: sftpWindowRefresh[side], Label: m.SFTPRefresh, Icon: lucideIcons[iconRefresh], Disabled: w.refreshDisabled(side)})
 	}
 	if len(folder.history.recent) > 0 {
@@ -251,18 +250,7 @@ const (
 )
 
 func (w *sftpWindow) upDisabled(side int) bool {
-	tab := w.visibleTabOn(side)
-	if tab == nil || !tab.ready() {
-		return true
-	}
-	folder := tab.folder()
-	if folder == nil || folder.path == "" || w.browse.pending != nil {
-		return true
-	}
-	if tab.isLocal() {
-		return tab.pendingLocal != "" || tab.view.localBusy
-	}
-	return tab.view.busy || !tab.connected()
+	return w.browse.pending != nil || w.sideBusy(side) || w.parentDirectory(side) == ""
 }
 
 func (w *sftpWindow) refreshDisabled(side int) bool {

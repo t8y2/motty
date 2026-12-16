@@ -523,6 +523,28 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if w.anyModalOpen() || w.anyPlacesMenuOpen() {
 		return gfx.EventResult{}
 	}
+	if event.Kind == gfx.PointerDown {
+		for side, id := range sftpWindowParentRow {
+			if event.Target != id {
+				continue
+			}
+			if event.Button != gfx.PointerButtonPrimary || w.upDisabled(side) ||
+				w.localListBlocked() || w.sideFolder(side).searching() {
+				return handled
+			}
+			w.cancelDrag()
+			if event.DoubleClick() {
+				w.navigateParent(side)
+				handled.Focus = sftpWindowList[side]
+			} else if event.Modifiers == 0 {
+				w.setActiveSide(side)
+				w.sideFolder(side).clearSelection()
+				w.markSideSelectionChanged(side)
+				handled.Focus = id
+			}
+			return handled
+		}
+	}
 	if result, ok := w.subtabDragPointer(event); ok {
 		return result
 	}
@@ -814,7 +836,6 @@ func (w *sftpWindow) click(id gfx.ID) {
 		if tab == nil || !tab.ready() {
 			continue
 		}
-		local := tab.isLocal()
 		folder := tab.folder()
 		if index, ok := id.In(sftpWindowBreadcrumbs[side]); ok {
 			if index >= 0 && index < len(folder.crumbs) {
@@ -827,11 +848,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.refreshSide(side)
 			return
 		case sftpWindowUp[side]:
-			parent := path.Dir(folder.path)
-			if local {
-				parent = filepath.Dir(folder.path)
-			}
-			w.navigateTab(tab, parent)
+			w.navigateParent(side)
 			return
 		case sftpWindowNewFile[side]:
 			if w.browse.pending != nil || w.sideBusy(side) {
@@ -1053,10 +1070,19 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 	}
-	if !event.Repeat && event.Key == gfx.KeyEnter && event.Modifiers == 0 && !w.localListBlocked() {
-		if side, index, ok := w.rowTarget(event.Target); ok && w.sideReady(side) {
-			w.openEntry(side, index)
-			return handled
+	if !event.Repeat && event.Modifiers == 0 && !w.localListBlocked() {
+		for side, id := range sftpWindowParentRow {
+			if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && event.Target == id && !w.upDisabled(side) && !w.sideFolder(side).searching() {
+				w.navigateParent(side)
+				handled.Focus = sftpWindowList[side]
+				return handled
+			}
+		}
+		if event.Key == gfx.KeyEnter {
+			if side, index, ok := w.rowTarget(event.Target); ok && w.sideReady(side) {
+				w.openEntry(side, index)
+				return handled
+			}
 		}
 	}
 	if w.sudoSFTPOpen && !w.closeConfirm {
@@ -1222,11 +1248,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	case gfx.KeyBackspace:
-		parent := path.Dir(folder.path)
-		if local {
-			parent = filepath.Dir(folder.path)
-		}
-		w.navigateTab(tab, parent)
+		w.navigateParent(side)
 		return handled
 	case gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyPageUp, gfx.KeyPageDown:
 		if len(folder.rows) == 0 {
