@@ -244,7 +244,7 @@ func chordLabel(chord keymap.Chord) string {
 // the whole range it covers, so one row explains all nine keys.
 func labelFor(action shortcutAction, chord keymap.Chord) string {
 	if action == shortcutTabNumber && chord.Valid() && tabNumberChord(chord) {
-		return strings.TrimSuffix(chord.Label(), string(chord.Char)) + "1…9"
+		return strings.TrimSuffix(chord.Label(), string(chord.Char)) + "1-9"
 	}
 	return chordLabel(chord)
 }

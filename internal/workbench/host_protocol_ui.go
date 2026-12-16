@@ -621,7 +621,7 @@ func (state *State) declareHostBaudSelect(parent ui.Box, rowHeight float32) {
 					return tools.FieldCustomBaudRate
 				}
 				return choice
-			}).Label(tools.FieldBaudRates).Placeholder("…")
+			}).Label(tools.FieldBaudRates).Placeholder("—")
 			if form.baudBox.Changed() {
 				if form.baudChoice == customSerialBaud {
 					line := editor.port.String()
@@ -662,7 +662,7 @@ func (state *State) declareHostPortsSelect(parent ui.Box, rowHeight float32) {
 	parent.Children(func() {
 		ui.FormField(&form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
 			form.portsBox = ui.Select(&form.portChoice, form.portChoices, editor.portLabel).
-				Label(label).Placeholder("…").Small()
+				Label(label).Placeholder("—").Small()
 			if form.portsBox.Changed() {
 				editor.address = text.Editor{}
 				editor.address.Insert(form.portChoice)
@@ -698,7 +698,7 @@ func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32
 		}
 	}
 	label := state.messages.Tools.ADBDevices
-	placeholder := "…"
+	placeholder := "—"
 	if editor.adbScanning {
 		placeholder = state.messages.Tools.ADBDetecting
 	}
