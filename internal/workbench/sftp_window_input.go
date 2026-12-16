@@ -1070,17 +1070,19 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 	}
-	if !event.Repeat && event.Key == gfx.KeyEnter && event.Modifiers == 0 && !w.localListBlocked() {
+	if !event.Repeat && event.Modifiers == 0 && !w.localListBlocked() {
 		for side, id := range sftpWindowParentRow {
-			if event.Target == id && !w.upDisabled(side) && !w.sideFolder(side).searching() {
+			if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && event.Target == id && !w.upDisabled(side) && !w.sideFolder(side).searching() {
 				w.navigateParent(side)
 				handled.Focus = sftpWindowList[side]
 				return handled
 			}
 		}
-		if side, index, ok := w.rowTarget(event.Target); ok && w.sideReady(side) {
-			w.openEntry(side, index)
-			return handled
+		if event.Key == gfx.KeyEnter {
+			if side, index, ok := w.rowTarget(event.Target); ok && w.sideReady(side) {
+				w.openEntry(side, index)
+				return handled
+			}
 		}
 	}
 	if w.sudoSFTPOpen && !w.closeConfirm {

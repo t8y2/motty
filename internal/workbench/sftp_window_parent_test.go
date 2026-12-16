@@ -88,3 +88,29 @@ func TestSFTPWorkspaceParentRowUsesPaneNavigation(t *testing.T) {
 		t.Fatal("root has no parent row")
 	}
 }
+
+func TestSFTPWorkspaceParentRowSpaceNavigatesUp(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	list := w.ui.listRows[sideIndex(false)]
+	var parent gfx.Hit
+	found := false
+	for _, h := range view.Snapshot().Hits {
+		if !h.Block && h.ID != sftpWindowUp[sideIndex(false)] && h.Label == state.messages.SFTPUp &&
+			h.Bounds.X == list.X && h.Bounds.Y < list.Y {
+			parent = h
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("remote parent row is missing")
+	}
+	if err := view.Click(parent.Bounds.X+12, parent.Bounds.Y+parent.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Keys("Space"); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return !w.testRemoteView().busy && w.folder(false).path == "/home" })
+}
