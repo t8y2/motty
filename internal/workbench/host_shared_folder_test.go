@@ -80,3 +80,16 @@ func TestAnImportedHostSharesNoFolder(t *testing.T) {
 		t.Errorf("the imported host shares %q", host.SharedFolder)
 	}
 }
+
+func TestADriveNameWindowsWouldRefuseIsMotty(t *testing.T) {
+	for _, name := range []string{"a:b", "what?", "star*", `quote"d`, "a<b", "a>b", "pi|pe", `back\slash`, "dot.", "space "} {
+		if got := driveName(filepath.Join("/base", name)); got != "motty" {
+			t.Errorf("driveName(%q) = %q, want motty", name, got)
+		}
+	}
+	for _, name := range []string{"Projects", "work Note", "v1.2", "a_b-c"} {
+		if got := driveName(filepath.Join("/base", name)); got != name {
+			t.Errorf("driveName(%q) = %q, want it kept", name, got)
+		}
+	}
+}

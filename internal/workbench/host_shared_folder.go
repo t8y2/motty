@@ -86,10 +86,15 @@ func driveName(dir string) string {
 	if name == "" || name == "." || name == string(filepath.Separator) || strings.HasSuffix(name, ":\\") {
 		return "motty"
 	}
+	// A Windows server takes the name for a share: printable ASCII without
+	// the characters Windows forbids in names, and no trailing dot or space.
 	for _, r := range name {
-		if r < 0x20 || r > 0x7E {
+		if r < 0x20 || r > 0x7E || strings.ContainsRune(`:*?"<>|\/`, r) {
 			return "motty"
 		}
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return "motty"
 	}
 	return name
 }

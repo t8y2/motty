@@ -165,7 +165,9 @@ Changed:
     `FileBasicInformation` sets the times.
   * The drives are announced at Client ID Confirm when no User Logged On will
     follow (an RDP 5.1 server) or the user is logged on already (the
-    handshake run again); upstream then announced an empty list.
+    handshake run again); upstream then announced an empty list. A Server
+    Announce starts the handshake over, so one run again answers once, and a
+    User Logged On before its capability response waits for it.
   * A search pattern longer than a file name (255 characters) is refused;
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has
@@ -175,6 +177,12 @@ Changed:
     alone, so upstream's 7 characters cut "workNote" to "workNot".
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
+  * A file that is read-only on this computer opens read-only for
+    `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
+    request that asks for no write access and no delete-on-close (upstream's
+    `FILE_OPEN` fell back for any); such a file is not deleted
+    (`STATUS_CANNOT_DELETE`), as on Windows. Drives are announced in order of
+    device ID.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
     to exist; a missing parent directory is not created.
   * Patterns match `[` and `\` literally and understand the DOS wildcards

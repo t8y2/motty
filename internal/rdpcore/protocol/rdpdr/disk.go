@@ -167,6 +167,11 @@ func (d *DiskDevice) Close() {
 	}
 }
 
+// writeAccess is the access (MS-SMB2 2.2.13.1.1) that needs a file
+// writable: FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA, GENERIC_ALL and
+// GENERIC_WRITE. Motty.
+const writeAccess uint32 = 0x00000002 | 0x00000004 | 0x00000010 | 0x10000000 | 0x40000000
+
 // maxNameLength is the longest file name a search pattern may be (MS-FSCC:
 // 255 characters). Motty.
 const maxNameLength = 255
@@ -303,7 +308,10 @@ func (d *DiskDevice) handleCreate(h *Handler, req *IORequest) {
 			f, err = d.root.Open(localPath)
 		}
 	} else {
-		f, flag, info, err = d.createFile(localPath, createDisposition)
+		// A file that is read-only here may open read-only only for a
+		// request that will not write it or delete it. Motty.
+		mayFallBack := desiredAccess&writeAccess == 0 && !deleteOnClose
+		f, flag, info, err = d.createFile(localPath, createDisposition, mayFallBack)
 	}
 
 	if err != nil {
@@ -383,12 +391,13 @@ func (d *DiskDevice) createDirectory(path string, disposition uint32) (uint8, er
 
 // createFile handles file creation for IRP_MJ_CREATE. It returns the flags the
 // file was opened with.
-func (d *DiskDevice) createFile(path string, disposition uint32) (*os.File, int, uint8, error) {
-	// open opens read-write, or read-only when that is refused.
+func (d *DiskDevice) createFile(path string, disposition uint32, mayFallBack bool) (*os.File, int, uint8, error) {
+	// open opens read-write, or read-only when that is refused and the
+	// request may have a read-only file.
 	open := func(flag int) (*os.File, int, error) {
 		f, err := d.root.OpenFile(path, os.O_RDWR|flag, 0)
-		if err == nil {
-			return f, os.O_RDWR, nil
+		if err == nil || !mayFallBack || !errors.Is(err, fs.ErrPermission) {
+			return f, os.O_RDWR, err
 		}
 		f, err = d.root.OpenFile(path, os.O_RDONLY, 0)
 		return f, os.O_RDONLY, err
@@ -419,11 +428,13 @@ func (d *DiskDevice) createFile(path string, disposition uint32) (*os.File, int,
 		}
 		_, err := d.root.Stat(path)
 		if err == nil {
-			f, err := d.root.OpenFile(path, os.O_RDWR, 0)
+			// A file that is read-only here opens read-only, as with
+			// FILE_OPEN, rather than refusing the open.
+			f, flag, err := open(0)
 			if err != nil {
 				return nil, 0, 0, err
 			}
-			return f, os.O_RDWR, FileOpened, nil
+			return f, flag, FileOpened, nil
 		}
 		f, err := d.root.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
 		if err != nil {
@@ -837,6 +848,12 @@ func (d *DiskDevice) handleSetInfo(h *Handler, req *IORequest) {
 		deletePending := true // an empty SetBuffer means "mark for deletion"
 		if len(setData) >= 1 {
 			deletePending = setData[0] != 0
+		}
+		if deletePending && !of.isDir && of.flag == os.O_RDONLY {
+			// Motty: the file opened read-only on a writable drive, so it
+			// is read-only here, and Windows does not delete such a file.
+			h.sendIOCompletion(req.DeviceID, req.CompletionID, StatusCannotDelete, empty[:])
+			return
 		}
 		if deletePending && of.isDir {
 			// Motty: a directory with anything in it cannot be deleted
