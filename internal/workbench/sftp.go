@@ -3480,7 +3480,7 @@ func (state *State) pumpSFTP(session *Session) {
 						view.recordTransferTargetDir(dir)
 						noteBatchDir(dir)
 					}
-				} else if result.Operation == sftpclient.OperationRemoteCopy {
+				} else if result.Operation == sftpclient.OperationRemoteCopy || result.Operation == sftpclient.OperationDirectCopy {
 					view.refreshAfterTransfers = true
 					view.refreshStatus = fmt.Sprintf(state.messages.SFTPCopiedFmt, formatBytes(result.Bytes), result.Path)
 					view.status = view.refreshStatus

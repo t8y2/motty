@@ -97,14 +97,21 @@ func (state *State) directKnownHosts(host string, port int) string {
 	return strings.Join(records, "\n") + "\n"
 }
 
-// queueDirectCopies copies entries straight between the two servers, so no
-// file bytes travel over this computer. It reports whether the batch was
-// queued; a false means a step this computer cannot arrange for is missing
-// (no agent-capable connection, no trusted key, a local or non-SSH view) and
-// the caller should use the streamed copy instead.
+// queueDirectCopies copies entries straight between the two servers (or
+// locally on the same server via cp), so no file bytes travel over this
+// computer. It reports whether the batch was queued; a false means a step this
+// computer cannot arrange for is missing (no agent-capable connection, no
+// trusted key, a local or non-SSH view) and the caller should use the streamed
+// copy instead.
 func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) bool {
-	if dest == nil || dest.worker == nil || dest.busy || source.open == nil || source.view == nil ||
+	if dest == nil || dest.worker == nil || dest.busy || source.open == nil ||
 		sourceDir == "" || targetDir == "" || len(entries) == 0 {
+		return false
+	}
+	if sameRemoteCopyServer(state, source, dest) {
+		return state.queueSameServerCopies(dest, source, sourceDir, targetDir, entries)
+	}
+	if source.view == nil {
 		return false
 	}
 	runner, _, ok := state.directCopier(source.view)
@@ -173,6 +180,189 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 	state.openTransferCenterForQueued()
 	state.refreshSFTPTransfers(dest)
 	return true
+}
+
+func sameRemoteCopyServer(state *State, source remoteCopySource, dest *sftpView) bool {
+	if dest == nil || dest.local {
+		return false
+	}
+	destSession, destLive := state.sftpSession(dest)
+	if !destLive || destSession.host.Protocol != protocolSSH || destSession.host.System == sshconn.SystemWindows {
+		return false
+	}
+	if source.view != nil {
+		if source.view.local {
+			return false
+		}
+		if source.view == dest {
+			return true
+		}
+		if source.view.paneTab != nil && dest.paneTab != nil && sameRemoteServerTab(source.view.paneTab, dest.paneTab) {
+			return true
+		}
+		srcSession, srcLive := state.sftpSession(source.view)
+		if !srcLive || srcSession.host.Protocol != protocolSSH {
+			return false
+		}
+		if srcSession.conn != nil && destSession.conn != nil && srcSession.conn == destSession.conn {
+			return true
+		}
+		if srcSession.HostID != 0 && srcSession.HostID == destSession.HostID {
+			return true
+		}
+		if srcSession.host.CatalogID != "" && srcSession.host.CatalogID == destSession.host.CatalogID {
+			return true
+		}
+		if sameEndpoint(srcSession.host, destSession.host) {
+			return true
+		}
+		return srcSession.Address != "" && srcSession.Address == destSession.Address && srcSession.host.ViaSSH == destSession.host.ViaSSH
+	}
+	return source.address != "" && destSession.Address != "" && source.address == destSession.Address
+}
+
+// queueSameServerCopies runs a native POSIX cp directly on the remote server
+// when copying between two directories on the same SSH host, avoiding SFTP
+// download-and-reupload relay and avoiding ssh-agent self-dialing.
+func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) bool {
+	if !path.IsAbs(sourceDir) || !path.IsAbs(targetDir) {
+		return false
+	}
+	destSession, ok := state.sftpSession(dest)
+	if !ok || destSession == nil {
+		return false
+	}
+	conn := dest.fileConnection(destSession)
+	if conn == nil {
+		return false
+	}
+	cleanTarget := path.Clean(targetDir)
+	sources := make([]string, 0, len(entries))
+	recursive := false
+	var knownBytes int64
+	for _, entry := range entries {
+		if entry.LinkBroken || !safeSFTPName(entry.Name) {
+			return false // let the streamed path report the broken item itself
+		}
+		srcPath := path.Join(sourceDir, entry.Name)
+		cleanSrc := path.Clean(srcPath)
+		if entry.IsDir() && (cleanTarget == cleanSrc || strings.HasPrefix(cleanTarget, cleanSrc+"/")) {
+			return false
+		}
+		sources = append(sources, srcPath)
+		if entry.IsDir() {
+			recursive = true
+		} else if entry.Size > 0 {
+			knownBytes += entry.Size
+		}
+	}
+	sourceRoot := sources[0]
+	if len(sources) != 1 {
+		sourceRoot = sourceDir
+	}
+	plan := sameServerCopyPlan{
+		exec:       conn.Exec,
+		sources:    sources,
+		recursive:  recursive,
+		knownBytes: knownBytes,
+	}
+	id, ok := dest.worker.QueueDirectCopy(sftpclient.DirectCopyRequest{
+		SourceRoot: sourceRoot, Sources: sources, Destination: targetDir, Recursive: recursive,
+		Job: sftpclient.DirectJob{Run: func(ctx context.Context, report func(sftpclient.DirectProgress)) error {
+			return plan.run(ctx, targetDir, report)
+		}},
+	})
+	if !ok {
+		return false
+	}
+	if dest.remoteCopies == nil {
+		dest.remoteCopies = make(map[uint64]remoteCopyOrigin)
+	}
+	dest.remoteCopies[id] = remoteCopyOrigin{server: source.server, address: source.address, source: source.view}
+	if source.view != nil {
+		source.view.outgoingCopies = append(source.view.outgoingCopies, remoteCopyLink{state: state, dest: dest, id: id})
+	}
+	if state.directCopies == nil {
+		state.directCopies = make(map[directCopyKey]func())
+	}
+	state.directCopies[directCopyKey{dest, id}] = func() {
+		state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+	}
+	dest.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)
+	dest.errorText = ""
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+	state.refreshSFTPTransfers(dest)
+	return true
+}
+
+type sameServerCopyPlan struct {
+	exec       func(context.Context, string, int) (sshconn.ExecResult, error)
+	sources    []string
+	recursive  bool
+	knownBytes int64
+}
+
+func (plan sameServerCopyPlan) run(ctx context.Context, targetDir string, report func(sftpclient.DirectProgress)) error {
+	if !path.IsAbs(targetDir) {
+		return fmt.Errorf("%w: the destination path is not absolute", sftpclient.ErrDirectUnsupported)
+	}
+	script := buildSameServerCopyScript(targetDir, plan.sources)
+	result, err := plan.exec(ctx, "sh -c "+shellQuote(script), 4096)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	stdout := string(result.Stdout)
+	if strings.Contains(stdout, "motty-direct-exists") {
+		return fmt.Errorf("direct copy: %w: the destination already holds one of these names", sftpclient.ErrDestinationExists)
+	}
+	if result.ExitCode != 0 {
+		detail := strings.TrimSpace(string(result.Stderr))
+		if detail == "" {
+			detail = strings.TrimSpace(stdout)
+		}
+		if detail != "" {
+			return fmt.Errorf("direct copy: %s (exit %d)", detail, result.ExitCode)
+		}
+		return fmt.Errorf("direct copy: command exited with status %d", result.ExitCode)
+	}
+	progress := sftpclient.DirectProgress{
+		FilesDone:  len(plan.sources),
+		FilesTotal: len(plan.sources),
+	}
+	if !plan.recursive && plan.knownBytes > 0 {
+		progress.BytesDone = plan.knownBytes
+		progress.BytesTotal = plan.knownBytes
+	}
+	report(progress)
+	return nil
+}
+
+func buildSameServerCopyScript(targetDir string, sources []string) string {
+	var b strings.Builder
+	b.WriteString("set -u\n")
+	b.WriteString("export LC_ALL=C\n")
+	b.WriteString("cd -- ")
+	b.WriteString(shellQuote(targetDir))
+	b.WriteString(" || exit 1\n")
+	b.WriteString("committed=0\n")
+	b.WriteString("count=0\n")
+	b.WriteString("set --")
+	for _, src := range sources {
+		b.WriteString(" ")
+		b.WriteString(shellQuote(src))
+	}
+	b.WriteString("\n")
+	b.WriteString(`cleanup() { if [ "$committed" -eq 0 ]; then i=0; for src in "$@"; do [ "$i" -lt "$count" ] || break; name=${src##*/}; rm -rf -- "./$name"; i=$((i + 1)); done; fi; }` + "\n")
+	b.WriteString(`trap 'cleanup "$@"' EXIT` + "\n")
+	b.WriteString(`trap 'cleanup "$@"; exit 143' INT TERM HUP` + "\n")
+	b.WriteString(`for src in "$@"; do if [ ! -e "$src" ] && [ ! -L "$src" ]; then echo motty-direct-missing; exit 1; fi; name=${src##*/}; if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; exit 1; fi; done` + "\n")
+	b.WriteString(`for src in "$@"; do name=${src##*/}; count=$((count + 1)); cp -pPR -- "$src" "./$name" || exit 1; done` + "\n")
+	b.WriteString("committed=1\n")
+	return b.String()
 }
 
 // settleDirectCopy ends one server-run copy's bookkeeping. A copy that failed
