@@ -235,6 +235,9 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 			t.Fatalf("hit %d is a server tool, shown for this computer", id)
 		}
 	}
+	if parent, ok := hitByID(&canvas, contextID(hitSFTPParentRow)); !ok || parent.Disabled {
+		t.Fatal("a local folder below its volume root should offer the parent row")
+	}
 
 	// A plain press selects a row; the panel then offers to type its path.
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1, Target: contextID(hitSFTPEntryList.At(1))})
@@ -264,6 +267,10 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	state.Click(contextID(hitSFTPUp))
 	if view.lfolder.path != dir {
 		t.Fatalf("after going up: %q", view.lfolder.path)
+	}
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: contextID(hitSFTPParentRow)})
+	if view.lfolder.path != filepath.Dir(dir) {
+		t.Fatalf("after opening the parent row: %q", view.lfolder.path)
 	}
 
 	state.Click(contextID(hitSFTPClose))

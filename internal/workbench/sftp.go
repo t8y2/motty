@@ -634,12 +634,27 @@ func (state *State) cancelSFTPOperation(view *sftpView) {
 }
 
 // sidebarParentDirectory is navigation, not a synthetic file entry. In the
-// sidebar it is only offered for a known remote folder below its root.
+// sidebar it is offered for the folder on show whenever a folder sits above
+// it: not inside search results, and not at the server's or a volume's root.
 func (view *sftpView) sidebarParentDirectory() string {
-	if view.local || view.searching() || !path.IsAbs(view.path) {
+	folder := view.active()
+	if folder.searching() || folder.path == "" {
 		return ""
 	}
-	current := path.Clean(view.path)
+	if view.local {
+		if !filepath.IsAbs(folder.path) {
+			return ""
+		}
+		current := filepath.Clean(folder.path)
+		if parent := filepath.Dir(current); parent != current {
+			return parent
+		}
+		return ""
+	}
+	if !path.IsAbs(folder.path) {
+		return ""
+	}
+	current := path.Clean(folder.path)
 	if current == "/" {
 		return ""
 	}
@@ -659,7 +674,11 @@ func (state *State) activateSFTPParentRow() bool {
 	if parent == "" {
 		return false
 	}
-	state.navigateSFTPDirectory(view, parent)
+	if view.local {
+		_ = state.navigateLocalDirectory(view, parent)
+	} else {
+		state.navigateSFTPDirectory(view, parent)
+	}
 	return true
 }
 
@@ -4177,7 +4196,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	view := session.files
 	if event.Target == hitSFTPParentRow {
 		if event.Button != gfx.PointerButtonPrimary || !state.filesPanelShown() || state.transfers.open ||
-			view.busy || view.dialogOpen() || view.bookmarksOpen || view.sidebarParentDirectory() == "" {
+			view.busy && !view.local || view.dialogOpen() || view.bookmarksOpen || view.sidebarParentDirectory() == "" {
 			return gfx.EventResult{}, false
 		}
 		if event.DoubleClick() {
@@ -4185,7 +4204,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		if event.Modifiers == 0 {
-			view.clearSelection()
+			view.active().clearSelection()
 			view.setItemCountStatus(state.messages.SFTPItemsFmt, 0)
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPParentRow}, true
 		}
