@@ -19,16 +19,18 @@ import (
 // must not take away copying a selection or pasting into the shell.
 func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		pasteCtrlV bool
+		name        string
+		pasteCtrlV  bool
+		passThrough bool
 	}{
 		{name: "ctrl-v-goes-to-program"},
 		{name: "ctrl-v-pastes", pasteCtrlV: true},
+		{name: "setting-sends-ctrl-v-to-program", pasteCtrlV: true, passThrough: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			saved := terminalPastesOnCtrlV
-			terminalPastesOnCtrlV = func() bool { return tc.pasteCtrlV }
-			t.Cleanup(func() { terminalPastesOnCtrlV = saved })
+			saved := platformPastesOnCtrlV
+			platformPastesOnCtrlV = func() bool { return tc.pasteCtrlV }
+			t.Cleanup(func() { platformPastesOnCtrlV = saved })
 
 			state, _, _, shell := liveSession(t)
 			// Run the same contract on macOS, where Copy and Paste use Command:
@@ -37,6 +39,7 @@ func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing
 			state.shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'v'})
 			state.shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 't'})
 			state.terminalShortcutPriority = true
+			state.terminalCtrlVPasteOff = tc.passThrough
 			window, err := headless.Open(state.WindowConfig(app.Config{
 				Title: "Terminal clipboard shortcuts", Width: 1100, Height: 740,
 				Paint: state.Paint, TextInput: state.TerminalInput,
@@ -106,7 +109,7 @@ func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing
 				t.Fatal(err)
 			}
 			want := "\x16"
-			if tc.pasteCtrlV {
+			if tc.pasteCtrlV && !tc.passThrough {
 				want = "CLIP"
 			}
 			if got := string(shell.input); got != want {

@@ -63,7 +63,7 @@ var (
 		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
-		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
+		"terminal_right_click_paste", "terminal_ctrl_v_paste_off", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
 		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
 		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",

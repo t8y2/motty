@@ -2471,6 +2471,8 @@ var chineseTools = ToolsMessages{
 	WordSeparatorsPlaceholder:  "默认",
 	RightClickPasteRow:         "右键粘贴",
 	RightClickPasteDescription: "选中文本时右键复制，未选中时右键粘贴；开启「选中即复制」后选中时右键直接粘贴。按住 Shift 右键打开菜单。",
+	CtrlVPasteRow:              "Ctrl+V 粘贴",
+	CtrlVPasteDescription:      "关闭后将 Ctrl+V 发送给终端程序（如 vim 的块选择），粘贴改用 Ctrl+Shift+V。",
 	InputClickRow:              "单击移动输入光标",
 	InputClickDescription:      "在终端的命令行上单击，光标会移到点击处。需要 Motty 的 Shell 集成；全屏程序和命令运行期间不生效。拖动仍然是选择。",
 	LinkPlainClickRow:          "单击直接打开链接",
