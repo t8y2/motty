@@ -10,6 +10,30 @@ import (
 	"motty/internal/ai/tools"
 )
 
+func TestDesktopMCPNestedPromptReadiness(t *testing.T) {
+	w := newNestedExecWorld(t)
+	before := w.shell.typed()
+	check := func(want string) {
+		t.Helper()
+		got := desktopReconnectStatus(&w.state.sessions[0])
+		if got.Status != "ready" || got.TerminalReady != want {
+			t.Fatalf("nested shell: got %+v, want a live connection with terminal %s", got, want)
+		}
+	}
+	// The child has no prompt markers. A prompt-shaped line is only
+	// evidence that it can accept a command once output has settled.
+	check(gate.TerminalBusy)
+	w.tick(aiPromptQuiet)
+	check(gate.TerminalReady)
+	w.shell.say("echo next\r\nstreaming output\r\n")
+	w.state.Wake()
+	w.tick(aiPromptQuiet)
+	check(gate.TerminalBusy)
+	if w.shell.typed() != before {
+		t.Fatal("checking the child shell sent input")
+	}
+}
+
 func TestDesktopMCPBusySession(t *testing.T) {
 	w := newIntegratedExecWorld(t, "ops$ ")
 	state := w.state
