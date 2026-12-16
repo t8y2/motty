@@ -20,9 +20,12 @@ type deviceCLI struct {
 	channel ssh.Channel
 	view    deviceView
 	input   deviceInput
-	// comware makes the fixture speak Comware's V5 prompts and output, as the
-	// S7500/S7506 generation does. The default fixture remains Huawei VRP.
-	comware bool
+	// comware makes the fixture speak Comware's prompts and output; comwareV7
+	// selects the V7 output layout (name and state on separate lines, rate
+	// labels with "rate:"), as current S7506E software prints. The default
+	// fixture remains Huawei VRP.
+	comware   bool
+	comwareV7 bool
 	// readyAt is when the command line takes input again: what was typed
 	// while it attached to a second one is lost, as on a console attach.
 	readyAt time.Time
@@ -65,6 +68,23 @@ Slot 1 CPU 0 CPU usage:
 
 	comwareMemory = `System Total Memory(bytes): 1598029824
 Total Used Memory(bytes): 188593436`
+
+	comwareV7CPU = `Slot 0 CPU 0 CPU usage:
+    7% in last 1 minute
+    5% in last 5 minutes
+Slot 0 CPU 0 CPU usage:
+    23% in last 5 seconds
+    12% in last 1 minute
+    9% in last 5 minutes
+Slot 1 CPU 0 CPU usage:
+    4% in last 5 seconds`
+
+	comwareV7Memory = `Memory statistics are measured in KB:
+Slot 0:
+             Total      Used      Free    Shared   Buffers    Cached   FreeRatio
+Mem:       1560576    184173   1376403         0      1752    227956       11.8%
+LowMem:    1560576    184173   1376403         0      1752    227956       11.8%
+`
 )
 
 // deviceInterfaceText is the switch's port listing, each port with the last
@@ -105,6 +125,30 @@ func comwareInterfaceText() string {
 	fmt.Fprintf(&b, "Vlan-interface10 current state: UP\r\n")
 	fmt.Fprintf(&b, "Last 300 seconds input: 9000000 bytes/sec, 72000000 bits/sec, 0 packets/sec\r\n")
 	fmt.Fprintf(&b, "1 packets input, 2 bytes, 0 drops\r\n")
+	return b.String()
+}
+
+// comwareV7InterfaceText is the Comware V7 listing: the name and state are on
+// separate lines and the rates are labelled "input rate:" / "output rate:",
+// with logical interfaces left for the monitor to exclude.
+func comwareV7InterfaceText() string {
+	var b strings.Builder
+	for port := 1; port <= deviceInterfaceCount; port++ {
+		fmt.Fprintf(&b, "GigabitEthernet1/0/%d\r\n", port)
+		fmt.Fprintf(&b, "Current state: UP\r\n")
+		fmt.Fprintf(&b, "Line protocol state: UP\r\n")
+		fmt.Fprintf(&b, "Description: GigabitEthernet1/0/%d Interface\r\n", port)
+		fmt.Fprintf(&b, "Last 300 seconds input rate: %d bytes/sec, %d bits/sec, %d packets/sec\r\n",
+			port*125000, port*1000000, port*100)
+		fmt.Fprintf(&b, "Last 300 seconds output rate: %d bytes/sec, %d bits/sec, %d packets/sec\r\n",
+			port*62500, port*500000, port*50)
+		fmt.Fprintf(&b, "Input: %d packets, %d bytes, 0 drops\r\n", port*1000, port*1000000)
+		fmt.Fprintf(&b, "Output: %d packets, %d bytes, 0 drops\r\n", port*500, port*2000000)
+	}
+	fmt.Fprintf(&b, "Vlan-interface10\r\n")
+	fmt.Fprintf(&b, "Current state: UP\r\n")
+	fmt.Fprintf(&b, "Last 300 seconds input rate: 9000000 bytes/sec, 72000000 bits/sec, 0 packets/sec\r\n")
+	fmt.Fprintf(&b, "Input: 1 packets, 2 bytes, 0 drops\r\n")
 	return b.String()
 }
 
@@ -186,11 +230,13 @@ func (view deviceView) prompt() string {
 
 func serveDeviceCLI(channel ssh.Channel) {
 	vendor := strings.ToLower(strings.TrimSpace(os.Getenv("E2E_DEVICE_CLI_VENDOR")))
+	comwareV7 := vendor == "comware7" || vendor == "h3c7"
 	device := &deviceCLI{
-		channel: channel,
-		comware: vendor == "comware" || vendor == "h3c",
-		logs:    os.Getenv("E2E_DEVICE_CLI_LOGS") == "1",
-		paging:  true,
+		channel:   channel,
+		comware:   comwareV7 || vendor == "comware" || vendor == "h3c",
+		comwareV7: comwareV7,
+		logs:      os.Getenv("E2E_DEVICE_CLI_LOGS") == "1",
+		paging:    true,
 	}
 	device.input.start(channel)
 	fmt.Fprint(channel, "\r\nInfo: The max number of VTY users is 5.\r\n")
@@ -269,7 +315,9 @@ func (device *deviceCLI) run(command string) bool {
 	case command == "display interface brief":
 		device.paginate(24)
 	case command == "display cpu-usage":
-		if device.comware {
+		if device.comwareV7 {
+			fmt.Fprint(device.channel, comwareV7CPU+"\r\n")
+		} else if device.comware {
 			fmt.Fprint(device.channel, comwareCPU+"\r\n")
 		} else {
 			fmt.Fprint(device.channel, deviceCPU+"\r\n")
@@ -279,13 +327,17 @@ func (device *deviceCLI) run(command string) bool {
 			fmt.Fprint(device.channel, deviceMemory+"\r\n")
 		}
 	case command == "display memory":
-		if device.comware {
+		if device.comwareV7 {
+			fmt.Fprint(device.channel, comwareV7Memory+"\r\n")
+		} else if device.comware {
 			fmt.Fprint(device.channel, comwareMemory+"\r\n")
 		} else {
 			fmt.Fprint(device.channel, deviceMemory+"\r\n")
 		}
 	case command == "display interface":
-		if device.comware {
+		if device.comwareV7 {
+			device.printPaged(comwareV7InterfaceText())
+		} else if device.comware {
 			device.printPaged(comwareInterfaceText())
 		} else {
 			device.printPaged(deviceInterfaceText())
