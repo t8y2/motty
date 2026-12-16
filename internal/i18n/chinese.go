@@ -1468,6 +1468,7 @@ var ChineseMessages = Messages{
 	SFTPUploadCanceled:          "已在传输前取消上传",
 	SFTPUploadedFmt:             "已上传 %s 到 %s",
 	SFTPCopiedFmt:               "已复制 %s 到 %s",
+	SFTPCopiedUnknownSizeFmt:    "已复制到 %s",
 	SFTPCopiedCountFmt:          "已复制 %d 项到 %s",
 	SFTPUploadDirectoryTitle:    "选择要上传的文件夹",
 	SFTPDownloadDirectoryTitle:  "选择下载目录",
