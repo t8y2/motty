@@ -259,3 +259,107 @@ func (state *State) clickConnectPick(id gfx.ID) bool {
 	}
 	return true
 }
+
+// appendConnectPickerQuickEntries 在连接选择器列表末尾追加临时连接候选项，
+// 并复用 palette.fallback 标记，确保下次搜索刷新时自动清理。
+func (state *State) appendConnectPickerQuickEntries(rawQuery string) {
+	palette := &state.commandPalette
+	entries := state.connectPickerQuickEntries(rawQuery)
+	if len(entries) == 0 {
+		return
+	}
+	palette.fallback = len(palette.entries)
+	palette.fallbackShown = true
+	for _, entry := range entries {
+		palette.entries = append(palette.entries, entry)
+		palette.visible = append(palette.visible, len(palette.entries)-1)
+	}
+}
+
+// connectPickerQuickEntries 根据用户输入生成新标签页连接选择器的临时连接候选项：
+//   - 若列表已有匹配项且输入不像网络地址（不含 . / : / @ 且未指定协议），返回空切片保持列表清爽；
+//   - 若输入包含显式协议前缀，仅返回对应协议的 1 条候选项；
+//   - 若输入为裸地址，返回 SSH / TELNET / RDP / VNC 4 条候选项；若显式指定了某协议的默认端口，
+//     自动将该协议排在首位。
+func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteEntry {
+	typed := strings.TrimSpace(rawQuery)
+	if typed == "" {
+		return nil
+	}
+	parsed, err := parseConnection(typed)
+	if err != nil {
+		return nil
+	}
+	if len(state.commandPalette.visible) > 0 && !looksLikeConnectionTarget(typed, parsed) {
+		return nil
+	}
+	label := fmt.Sprintf(state.messages.NewTabQuickConnectFmt, typed)
+	if parsed.explicitProtocol {
+		conn := parsed
+		return []commandPaletteEntry{{
+			label:        label,
+			detail:       connectPickerQuickProtocolLabel(conn),
+			quickConnect: &conn,
+		}}
+	}
+	protocols := connectPickerQuickProtocols(parsed)
+	entries := make([]commandPaletteEntry, 0, len(protocols))
+	for _, proto := range protocols {
+		conn := parsed
+		conn.protocol = proto
+		conn.explicitProtocol = true
+		if !parsed.explicitPort {
+			conn.port = Host{Protocol: proto}.defaultPort()
+		}
+		entries = append(entries, commandPaletteEntry{
+			label:        label,
+			detail:       connectPickerQuickProtocolLabel(conn),
+			quickConnect: &conn,
+		})
+	}
+	return entries
+}
+
+// connectPickerQuickProtocols 返回裸地址临时连接的协议顺序。
+// 若用户显式输入了某个协议的默认端口，则将该协议置顶。
+func connectPickerQuickProtocols(parsed connection) []hostProtocol {
+	if parsed.explicitPort {
+		switch parsed.port {
+		case defaultTelnetPort:
+			return []hostProtocol{protocolTelnet, protocolSSH, protocolRDP, protocolVNC}
+		case defaultRDPPort:
+			return []hostProtocol{protocolRDP, protocolSSH, protocolTelnet, protocolVNC}
+		case defaultVNCPort:
+			return []hostProtocol{protocolVNC, protocolSSH, protocolTelnet, protocolRDP}
+		}
+	}
+	return []hostProtocol{protocolSSH, protocolTelnet, protocolRDP, protocolVNC}
+}
+
+// connectPickerQuickProtocolLabel 返回临时连接候选项右侧显示的协议标签。
+func connectPickerQuickProtocolLabel(conn connection) string {
+	switch conn.protocol {
+	case protocolTelnet:
+		return "TELNET"
+	case protocolRDP:
+		if conn.viaSSH {
+			return "RDP + SSH"
+		}
+		return "RDP"
+	case protocolVNC:
+		if conn.viaSSH {
+			return "VNC + SSH"
+		}
+		return "VNC"
+	case protocolSPICE:
+		if conn.viaSSH {
+			return "SPICE + SSH"
+		}
+		return "SPICE"
+	default:
+		if conn.files {
+			return "SFTP"
+		}
+		return "SSH"
+	}
+}

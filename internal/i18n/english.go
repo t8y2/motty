@@ -933,6 +933,7 @@ var EnglishMessages = Messages{
 	LabelThemeToDark:               "Switch to dark theme",
 	LabelNewTab:                    "New tab",
 	NewTabConnectTo:                "Connect to",
+	NewTabQuickConnectFmt:          "Connect to %q",
 	MenuCloseOtherTabs:             "Close Other Tabs",
 	MenuCloseTabsToRight:           "Close Tabs to the Right",
 	MenuCloseTabsBelow:             "Close Tabs Below",

@@ -318,6 +318,9 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
 		}
+		if entry.quickConnect != nil {
+			ui.Icon(lucideIcons[iconArrowRight]).Size(14, 14).Color(color).Shrink(0)
+		}
 		if entry.hostGroup != "" && palette.query != "" {
 			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)

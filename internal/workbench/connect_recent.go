@@ -135,6 +135,9 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 	for index := range palette.entries {
 		palette.visible = append(palette.visible, index)
 	}
+	if rawQuery != "" {
+		state.appendConnectPickerQuickEntries(rawQuery)
+	}
 	palette.rawQuery, palette.query, palette.filtered = rawQuery, query, true
 	palette.selected, palette.scroll = max(palette.choiceAt(0, 1), 0), 0
 }

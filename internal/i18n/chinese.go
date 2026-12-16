@@ -933,6 +933,7 @@ var ChineseMessages = Messages{
 	LabelThemeToDark:               "切换到深色主题",
 	LabelNewTab:                    "新标签页",
 	NewTabConnectTo:                "连接到",
+	NewTabQuickConnectFmt:          "连接到 %q",
 	MenuCloseOtherTabs:             "关闭其他标签页",
 	MenuCloseTabsToRight:           "关闭右侧标签页",
 	MenuCloseTabsBelow:             "关闭下方标签页",
