@@ -238,6 +238,12 @@ func TestSettingsManageButtonsSayWhatTheyManage(t *testing.T) {
 			t.Fatalf("%v is named %q", id, hit.Label)
 		}
 		names[hit.Label] = true
+		// The button itself still reads Manage.
+		for _, text := range canvas.Texts() {
+			if text.Value == hit.Label {
+				t.Fatalf("the button shows its accessible name %q", hit.Label)
+			}
+		}
 	}
 }
 

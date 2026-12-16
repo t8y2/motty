@@ -183,7 +183,10 @@ func (page *settingsPage) manageRow(label, description string, id gfx.ID) {
 	manage := page.state.messages.SettingsManage
 	page.line(label, description, page.actionWidth()).Children(func() {
 		ui.Row().Items(ui.Center).Children(func() {
-			ui.Button(manage).Small().Hit(id, manage+" "+label).Variant(components.ButtonDefault)
+			// Hit renames the button, so its visible word is given as its content.
+			ui.Button(manage).Small().Hit(id, manage+" "+label).Variant(components.ButtonDefault).Children(func() {
+				ui.Text(manage)
+			})
 		})
 	})
 }

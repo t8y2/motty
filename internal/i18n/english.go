@@ -479,7 +479,7 @@ var EnglishMessages = Messages{
 	SettingsManage:                            "Manage",
 	SettingsManageDone:                        "Done",
 	SettingsManageNone:                        "None yet",
-	SettingsManageCountFmt:                    "%d",
+	SettingsManageCountFmt:                    "%d saved",
 	SettingsRestoreDefaultsTitle:              "Restore defaults?",
 	SettingsRestoreDefaultsBody:               "The options on this page go back to their defaults. Hosts, credentials, rules and other saved data are kept.",
 	SettingsInterfaceFull:                     "Full",
