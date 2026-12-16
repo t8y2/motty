@@ -159,13 +159,23 @@ func (state *State) queuePickedSFTPUpload(view *sftpView, file app.FileRef) uint
 // browser has no folder destination, so a folder in the selection is refused
 // before anything is asked.
 func (state *State) downloadSFTPToPage(view *sftpView, selected []sftpRow) {
+	folders := 0
 	for index := range selected {
 		if selected[index].entry.IsDir() {
-			view.errorText = state.messages.SFTPDownloadDirectoryInBrowser
-			return
+			folders++
 		}
 	}
+	if folders > 0 && len(selected) > 1 {
+		// One browser save dialog saves one file; several selected items with a
+		// folder among them have no single archive name.
+		view.errorText = state.messages.SFTPDownloadDirectoryInBrowser
+		return
+	}
 	messages := state.messages
+	if folders == 1 {
+		state.downloadSFTPFolderToPage(view, selected[0])
+		return
+	}
 	for index := range selected {
 		entry := selected[index].entry
 		name := selected[index].filenameLabel()
@@ -190,6 +200,50 @@ func (state *State) downloadSFTPToPage(view *sftpView, selected []sftpRow) {
 			return
 		}
 	}
+}
+
+// downloadSFTPFolderToPage saves a remote folder as one zip archive through
+// the page's save dialog.
+func (state *State) downloadSFTPFolderToPage(view *sftpView, row sftpRow) {
+	messages := state.messages
+	name := row.filenameLabel() + ".zip"
+	err := state.options.SaveTo(app.SaveFileOptions{
+		Title: messages.SFTPSaveTitle, SuggestedName: name, DefaultExtension: "zip",
+	}, func(sink *app.FileSink, err error) {
+		if sink == nil || err != nil {
+			state.aiPost(func(state *State) {
+				state.handleSFTPPickerError(view, err, messages.SFTPSaveCanceled)
+			})
+			return
+		}
+		state.aiPost(func(state *State) {
+			state.queuePickedSFTPFolderDownload(view, row.entry, sink)
+		})
+	})
+	if state.handleSFTPPickerError(view, err, messages.SFTPSaveCanceled) {
+		return
+	}
+}
+
+// queuePickedSFTPFolderDownload streams a remote folder as an archive into the
+// sink the user chose.
+func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
+	writer := &pickedSinkWriter{sink: sink}
+	_, queued := view.worker.QueueZipDownload(path.Join(view.path, entry.Name), writer, func(err error) {
+		state.aiPost(func(state *State) {
+			state.finishPickedSFTPDownload(view, sink, err)
+		})
+	})
+	if !queued {
+		_ = sink.Abort(func(error) {})
+		view.errorText = state.messages.SFTPUnavailable
+		return
+	}
+	view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, view.displayFilename(entry.Name))
+	view.errorText = ""
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+	state.refreshSFTPTransfers(view)
 }
 
 // queuePickedSFTPDownload streams one remote file into the sink the user chose.

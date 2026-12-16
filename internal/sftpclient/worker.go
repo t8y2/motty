@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -368,6 +369,8 @@ type request struct {
 	// can commit or abandon what it wrote.
 	sink     io.Writer
 	sinkDone func(error)
+	// zip packs a folder selected for a page's download into one archive.
+	zip bool
 	// removalEpoch is the worker's removal epoch when a removal was asked
 	// for; CancelRemovals moves the epoch on and so stops it.
 	removalEpoch uint64
@@ -693,6 +696,18 @@ func (worker *Worker) QueueDownloadTo(remotePath string, sink io.Writer, sinkDon
 	}
 	return worker.enqueueTransfer(request{
 		operation: OperationDownload, remote: remotePath, sink: sink, sinkDone: sinkDone,
+	})
+}
+
+// QueueZipDownload packs one remote folder, with its own name as the archive's
+// top directory, into sink. A browser cannot save a folder tree; the save
+// dialog writes one zip file instead.
+func (worker *Worker) QueueZipDownload(remotePath string, sink io.Writer, sinkDone func(error)) (uint64, bool) {
+	if remotePath == "" || sink == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, sink: sink, sinkDone: sinkDone, zip: true, recursive: true,
 	})
 }
 
@@ -4560,6 +4575,9 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		if next.remote == "" {
 			return 0, 0, 0, fmt.Errorf("sftp: download requires a remote path")
 		}
+		if next.zip {
+			return worker.downloadZip(client, next, generation)
+		}
 		if next.recursive {
 			return 0, 0, 0, fmt.Errorf("sftp: a folder has no save destination in the page")
 		}
@@ -6886,3 +6904,139 @@ var (
 	_ remoteLinker = remote{}
 	_ remoteLinker = (*scpRemote)(nil)
 )
+
+// zipEntry is one folder or file packed by downloadZip.
+type zipEntry struct {
+	path string
+	name string
+	info os.FileInfo
+}
+
+// downloadZip writes a remote folder into next.sink as a zip archive. The
+// archive keeps the folder's own name at its root, mirrors its subfolders and
+// stores empty folders too. The archive is committed only after every entry
+// copied; a stopped or failed copy returns an error and the page discards the
+// partial sink.
+func (worker *Worker) downloadZip(client Remote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
+	rootInfo, err := statRemote(client, next.remote)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if !rootInfo.IsDir() {
+		return 0, 0, 0, fmt.Errorf("sftp: %s is not a folder", next.remote)
+	}
+	rootName := path.Base(strings.TrimSuffix(next.remote, "/"))
+	if rootName == "" || rootName == "." || rootName == "/" {
+		rootName = "download"
+	}
+	var entries []zipEntry
+	root := zipEntry{path: next.remote, name: rootName + "/", info: rootInfo}
+	entries = append(entries, root)
+	var walk func(directory, relative string, depth int) error
+	walk = func(directory, relative string, depth int) error {
+		if depth > maxTransferDepth {
+			return fmt.Errorf("sftp: folder is nested deeper than %d levels", maxTransferDepth)
+		}
+		list, readErr := client.ReadDir(directory)
+		if readErr != nil {
+			return readErr
+		}
+		for _, info := range list {
+			name := info.Name()
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+				continue
+			}
+			childPath := path.Join(directory, name)
+			childName := relative + "/" + name
+			if info.IsDir() {
+				entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})
+				if err := walk(childPath, childName, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			entries = append(entries, zipEntry{path: childPath, name: childName, info: info})
+		}
+		return nil
+	}
+	if err := walk(next.remote, rootName, 1); err != nil {
+		return 0, 0, 0, err
+	}
+	var totalSize int64
+	fileCount := 0
+	for _, entry := range entries {
+		if !entry.info.IsDir() {
+			totalSize += entry.info.Size()
+			fileCount++
+		}
+	}
+	worker.setTotals(next.id, fileCount, totalSize)
+	archive := zip.NewWriter(next.sink)
+	for _, entry := range entries {
+		if worker.stopped(generation, next.id) {
+			return files, bytes, 0, ErrCanceled
+		}
+		header, headerErr := zip.FileInfoHeader(entry.info)
+		if headerErr != nil {
+			return files, bytes, 0, headerErr
+		}
+		header.Name = entry.name
+		if entry.info.IsDir() {
+			header.Method = zip.Store
+			if _, err := archive.CreateHeader(header); err != nil {
+				return files, bytes, 0, err
+			}
+			continue
+		}
+		header.Method = zip.Deflate
+		writer, createErr := archive.CreateHeader(header)
+		if createErr != nil {
+			return files, bytes, 0, createErr
+		}
+		source, openErr := client.Open(entry.path)
+		if openErr != nil {
+			return files, bytes, 0, openErr
+		}
+		written, copyErr := copyStoppable(worker, generation, next.id, writer, source)
+		source.Close()
+		bytes += written
+		if copyErr != nil {
+			return files, bytes, 0, copyErr
+		}
+		files++
+		worker.setProgress(next.id, files, bytes, 0)
+	}
+	if err := archive.Close(); err != nil {
+		return files, bytes, 0, err
+	}
+	return files, bytes, 0, nil
+}
+
+// copyStoppable copies a remote file into the archive until EOF, a read or
+// write error, or a canceled transfer.
+func copyStoppable(worker *Worker, generation, id uint64, destination io.Writer, source io.Reader) (int64, error) {
+	buffer := make([]byte, 32*1024)
+	var total int64
+	for {
+		if worker.stopped(generation, id) {
+			return total, ErrCanceled
+		}
+		n, readErr := source.Read(buffer)
+		if n > 0 {
+			written, writeErr := destination.Write(buffer[:n])
+			total += int64(written)
+			if writeErr != nil {
+				return total, writeErr
+			}
+			if written != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if readErr == io.EOF {
+			return total, nil
+		}
+		if readErr != nil {
+			return total, readErr
+		}
+	}
+}

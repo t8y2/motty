@@ -114,17 +114,14 @@ saved passwords and the shell are only as private as the transport.
   server's files as it does on the desktop. Upload, folder upload and download
   use the browser's own file, directory and save dialogs, through the transfer
   engine (staged partials, conflicts, progress, pause and cancel); uploading a
-  folder recreates its relative tree on the server. A page has no local file
-  list, so the local pane is absent; downloading a folder has no browser
-  save dialog that preserves a tree, and the pane says so.
+  folder recreates its relative tree on the server, and downloading one folder
+  saves it as a zip archive (a browser save dialog writes one file, so several
+  selected items with a folder among them are refused). A page has no local
+  file list, so the local pane is absent.
 - Local shells.
 
 ## What is missing
 
-- **Folder downloads in the browser**: a page's save dialog writes one file,
-  so saving a whole remote folder needs a different design (a directory handle
-  or a server-side archive); uploading a folder works through the directory
-  dialog.
 - **Desktop-only local-file features** are hidden in the page: linked Markdown
   notes, OpenSSH config sync, the terminal output log, terminal packet-transfer
   tools (ZMODEM, XMODEM/YMODEM, trzsz), background pictures, the custom external

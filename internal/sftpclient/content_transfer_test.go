@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"io"
@@ -111,6 +112,73 @@ func TestUploadContentTreeCreatesTheFolders(t *testing.T) {
 		written, err := os.ReadFile(filepath.Join(root, relative))
 		if err != nil || !bytes.Equal(written, content) {
 			t.Fatalf("remote file %s = %q, %v", relative, written, err)
+		}
+	}
+}
+
+// TestZipDownloadPacksAFolderTree keeps a browser folder download in one
+// archive: the folder's own name is the top directory, subfolders and empty
+// folders survive, and file bytes match the remote files.
+func TestZipDownloadPacksAFolderTree(t *testing.T) {
+	worker, root := newProtocolWorker(t)
+	dir := filepath.Join(root, "docs")
+	if err := os.MkdirAll(filepath.Join(dir, "sub", "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(dir, "top.txt"):          "top",
+		filepath.Join(dir, "sub", "inner.txt"): "inner",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var archive bytes.Buffer
+	done := make(chan error, 1)
+	id, queued := worker.QueueZipDownload("docs", &archive, func(err error) { done <- err })
+	result := queueResult(t, id, queued, worker)
+	if result.Err != nil || result.Files != 2 || result.Bytes != int64(len("top")+len("inner")) {
+		t.Fatalf("zip download: %+v", result)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("sink done: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sink was not told the transfer ended")
+	}
+	reader, err := zip.NewReader(bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+	if err != nil {
+		t.Fatalf("zip archive: %v", err)
+	}
+	entries := map[string]bool{}
+	for _, file := range reader.File {
+		entries[file.Name] = true
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		want := map[string]string{
+			"docs/top.txt":       "top",
+			"docs/sub/inner.txt": "inner",
+		}[file.Name]
+		opened, err := file.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", file.Name, err)
+		}
+		var content bytes.Buffer
+		if _, err := io.Copy(&content, opened); err != nil {
+			t.Fatalf("read %s: %v", file.Name, err)
+		}
+		opened.Close()
+		if content.String() != want {
+			t.Fatalf("%s = %q, want %q", file.Name, content.String(), want)
+		}
+	}
+	for _, want := range []string{"docs/", "docs/sub/", "docs/sub/empty/", "docs/top.txt", "docs/sub/inner.txt"} {
+		if !entries[want] {
+			t.Fatalf("archive missing %s; entries=%v", want, entries)
 		}
 	}
 }
