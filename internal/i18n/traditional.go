@@ -1471,6 +1471,7 @@ var TraditionalMessages = Messages{
 	DashboardSudoHint:           "僅為儀表盤中此主機的監控採集啟用 sudo 權限。",
 	SFTPOpen:                    "開啟",
 	SFTPExecute:                 "執行",
+	SFTPExecuteTerminalBusy:     "終端機正忙，請回到閒置的 Shell 提示符後再執行。",
 	SFTPRename:                  "重新命名",
 	SFTPMove:                    "移動到",
 	SFTPDelete:                  "刪除",

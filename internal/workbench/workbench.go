@@ -3116,6 +3116,7 @@ func (state *State) reconnect(session *Session) {
 	if !session.redialable() {
 		return
 	}
+	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
 		state.reattachMux(session)
 		return

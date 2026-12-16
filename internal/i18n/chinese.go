@@ -1471,6 +1471,7 @@ var ChineseMessages = Messages{
 	DashboardSudoHint:           "仅为仪表盘中此主机的监控采集启用 sudo 权限。",
 	SFTPOpen:                    "打开",
 	SFTPExecute:                 "执行",
+	SFTPExecuteTerminalBusy:     "终端正忙，请回到空闲的 Shell 提示符后再执行。",
 	SFTPRename:                  "重命名",
 	SFTPMove:                    "移动到",
 	SFTPDelete:                  "删除",
