@@ -565,9 +565,6 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 			filterDepth = int(state.hostGroups[index].Depth) + 1
 		}
 	}
-	// A narrowed view keeps the tree's own order: the filter already hides the
-	// siblings the user would sort past, and its rows are tested against it.
-	mix := mixed && !filterOn
 	inFilter := func(name string) bool {
 		return !filterOn || hostGroupWithin(name, filter)
 	}
@@ -607,7 +604,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 			}
 		}
 		switch {
-		case mix && state.hostOrder == hostOrderManual:
+		case mixed && state.hostOrder == hostOrderManual:
 			rank := make(map[int]int, len(items))
 			r := 0
 			for _, it := range items {
@@ -619,7 +616,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 			sort.SliceStable(items, func(a, b int) bool {
 				return state.hostLevelLess(items[a].gi, items[a].hi, items[b].gi, items[b].hi, rank)
 			})
-		case mix && state.hostOrder == hostOrderName:
+		case mixed && state.hostOrder == hostOrderName:
 			collator := state.hostNameCollator()
 			label := func(it item) string {
 				if it.gi >= 0 {
@@ -692,9 +689,9 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		}
 		appendLevel(group.Name, int(group.Depth))
 	}
-	if mix {
-		// The root level itself: the top-level groups and the ungrouped hosts share
-		// one order, so a group can sit between two ungrouped hosts.
+	// The full hosts list mixes top-level groups with ungrouped hosts. A filtered
+	// list starts at the selected group and uses the same ordering within it.
+	if mixed && !filterOn {
 		appendLevel("", -1)
 		return rows
 	}
