@@ -19,6 +19,7 @@ import (
 	"motty/internal/desktop/vnc"
 	"motty/internal/desktopremote"
 	"motty/internal/sshconn"
+	"motty/internal/websession"
 )
 
 // desktopService serves one remote-desktop connection per WebSocket. The relay
@@ -27,6 +28,9 @@ import (
 // asks its desktop dialogs.
 type desktopService struct {
 	Upgrader *websocket.Upgrader
+	// Tunnels supplies the authenticated SSH connections of live /session
+	// sockets, so a desktop reached through an SSH gateway can dial through it.
+	Tunnels *websession.Service
 	// Open opens a desktop session on the relay. Nil uses the real VNC/RDP/SPICE
 	// backends; tests replace it with a fake session.
 	Open func(context.Context, desktopremote.Request, desktopremote.AskFuncs, func()) (desktop.Session, error)
@@ -48,12 +52,15 @@ func (service *desktopService) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	defer conn.Close()
 	open := service.Open
 	if open == nil {
-		open = openRelayDesktop
+		tunnels := service.Tunnels
+		open = func(ctx context.Context, request desktopremote.Request, ask desktopremote.AskFuncs, notify func()) (desktop.Session, error) {
+			return openRelayDesktop(ctx, request, ask, notify, tunnels)
+		}
 	}
 	serveDesktop(conn, open)
 }
 
-func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask desktopremote.AskFuncs, notify func()) (desktop.Session, error) {
+func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask desktopremote.AskFuncs, notify func(), tunnels *websession.Service) (desktop.Session, error) {
 	options := desktop.Options{
 		AskPassword: ask.AskPassword, AskCredentials: ask.AskCredentials,
 		Notify: notify, Encrypted: request.Encrypted, Clipboard: request.Clipboard,
@@ -83,6 +90,12 @@ func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask de
 		timeout = 20 * time.Second
 	}
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if request.TunnelID != "" {
+			if tunnels == nil {
+				return nil, errors.New("relay: desktop tunnel is not available")
+			}
+			return tunnels.DialTunnel(ctx, request.TunnelID, request.TunnelRelay, network, address)
+		}
 		dialer := net.Dialer{Timeout: timeout, KeepAlive: -1}
 		socket, err := dialer.DialContext(ctx, network, address)
 		if err == nil && request.KeepAlive > 0 {

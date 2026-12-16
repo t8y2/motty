@@ -21,6 +21,8 @@ type Request struct {
 	Username              string           `json:"username,omitempty"`
 	Domain                string           `json:"domain,omitempty"`
 	ViaSSH                bool             `json:"via_ssh,omitempty"`
+	TunnelID              string           `json:"tunnel_id,omitempty"`
+	TunnelRelay           string           `json:"tunnel_relay,omitempty"`
 	Encrypted             bool             `json:"encrypted,omitempty"`
 	Clipboard             bool             `json:"clipboard,omitempty"`
 	ColorDepth            int              `json:"color_depth,omitempty"`

@@ -1,6 +1,7 @@
 package websession
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -305,9 +306,10 @@ func (server *fakeSSH) handleSession(channel ssh.Channel, requests <-chan *ssh.R
 
 // testClient is a synchronous protocol peer for the server tests.
 type testClient struct {
-	t      *testing.T
-	ws     *websocket.Conn
-	framer *Framer
+	t        *testing.T
+	ws       *websocket.Conn
+	framer   *Framer
+	tunnelID string
 
 	mu          sync.Mutex
 	nextID      uint64
@@ -492,9 +494,15 @@ func (client *testClient) connect(t *testing.T, port uint16) {
 			Authentication: sshconn.Authentication{Methods: sshconn.AuthPassword},
 		}},
 	}
-	if _, err := client.call("connect", ConnectArgs{Config: config}); err != nil {
+	raw, err := client.call("connect", ConnectArgs{Config: config})
+	if err != nil {
 		t.Fatal(err)
 	}
+	var connected ConnectResult
+	if err := json.Unmarshal(raw, &connected); err != nil || connected.ID == "" {
+		t.Fatalf("connect result = %s, %v", raw, err)
+	}
+	client.tunnelID = connected.ID
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
@@ -828,5 +836,46 @@ func TestSessionShareKeepsTransportAfterOwnerLeaves(t *testing.T) {
 	}
 	if _, err := extra.call("debug_trace", nil); err != nil {
 		t.Fatalf("debug_trace: %v", err)
+	}
+}
+
+func TestServiceDialTunnelUsesLiveSession(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+	client.connect(t, sshServer.port)
+
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		conn, err := echo.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(conn, conn)
+	}()
+	tunnel, err := service.DialTunnel(context.Background(), client.tunnelID, "", "tcp", echo.Addr().String())
+	if err != nil {
+		t.Fatalf("DialTunnel: %v", err)
+	}
+	defer tunnel.Close()
+	if _, err := tunnel.Write([]byte("via")); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 3)
+	if _, err := io.ReadFull(tunnel, buffer); err != nil || string(buffer) != "via" {
+		t.Fatalf("tunnel echo = %q, %v", buffer, err)
+	}
+	if _, err := service.DialTunnel(context.Background(), "missing", "", "tcp", echo.Addr().String()); err == nil {
+		t.Fatal("DialTunnel accepted an unknown session")
 	}
 }

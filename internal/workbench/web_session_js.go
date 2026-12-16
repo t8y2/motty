@@ -43,6 +43,7 @@ type webConn struct {
 
 	mu               sync.Mutex
 	status           sshconn.Status
+	tunnelID         string
 	client           *websession.Client
 	closed           bool
 	shells           map[uint32]*webShell
@@ -66,10 +67,17 @@ func (conn *webConn) open(config sshconn.Config, url string) {
 	}
 	conn.client = client
 	conn.mu.Unlock()
-	if _, err := client.Call(context.Background(), "connect", websession.ConnectArgs{Config: websession.ConfigFromSSH(config)}); err != nil {
+	raw, err := client.Call(context.Background(), "connect", websession.ConnectArgs{Config: websession.ConfigFromSSH(config)})
+	if err != nil {
 		_ = client.Close()
 		conn.fail(err)
 		return
+	}
+	var connected websession.ConnectResult
+	if websession.DecodeResult(raw, &connected) == nil {
+		conn.mu.Lock()
+		conn.tunnelID = connected.ID
+		conn.mu.Unlock()
 	}
 	go func() {
 		<-client.Done()
@@ -100,10 +108,17 @@ func (conn *webConn) openShared(token string) {
 	}
 	conn.client = client
 	conn.mu.Unlock()
-	if _, err := client.Call(context.Background(), "attach_share", websession.AttachShareArgs{Token: token}); err != nil {
+	raw, err := client.Call(context.Background(), "attach_share", websession.AttachShareArgs{Token: token})
+	if err != nil {
 		_ = client.Close()
 		conn.fail(err)
 		return
+	}
+	var attached websession.ConnectResult
+	if websession.DecodeResult(raw, &attached) == nil {
+		conn.mu.Lock()
+		conn.tunnelID = attached.ID
+		conn.mu.Unlock()
 	}
 	go func() {
 		<-client.Done()
@@ -327,6 +342,12 @@ func (conn *webConn) Cancel() {
 }
 
 func (conn *webConn) opensShellSlowly() bool { return true }
+
+func (conn *webConn) TunnelID() string {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return conn.tunnelID
+}
 
 func (conn *webConn) handleEvent(event string, raw json.RawMessage) {
 	switch event {

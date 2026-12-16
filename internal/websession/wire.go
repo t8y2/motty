@@ -417,6 +417,10 @@ type ConnectArgs struct {
 	Config Config `json:"config"`
 }
 
+type ConnectResult struct {
+	ID string `json:"id"`
+}
+
 // ActionArgs carries one connection prompt response.
 type ActionArgs struct {
 	Action     string   `json:"action"`

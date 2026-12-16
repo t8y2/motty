@@ -21,9 +21,6 @@ import (
 // service: the relay runs the VNC, RDP or SPICE client and sends framebuffer
 // rectangles, while the page only presents them and sends input back.
 func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Session, error) {
-	if request.Tunnel != nil || request.TunnelRelay != "" {
-		return nil, errors.New("web: a remote desktop tunnelled through an active SSH session is not available on the relay path")
-	}
 	host := request.Host
 	protocol := "vnc"
 	switch host.Protocol {
@@ -39,10 +36,22 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		username = host.User
 	}
 	effects := host.desktopEffects()
+	address := host.Address
+	var tunnelID string
+	if request.Tunnel != nil {
+		if !request.TunnelTarget {
+			address = "127.0.0.1"
+		}
+		if provider, ok := request.Tunnel.(interface{ TunnelID() string }); ok {
+			tunnelID = provider.TunnelID()
+		}
+	}
 	wire := desktopremote.Request{
 		Protocol:              protocol,
-		Address:               host.Address,
+		Address:               address,
 		Port:                  int(host.Port),
+		TunnelID:              tunnelID,
+		TunnelRelay:           request.TunnelRelay,
 		Timeout:               request.Timeout,
 		KeepAlive:             request.KeepAlive,
 		Username:              username,

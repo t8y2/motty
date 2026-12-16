@@ -133,7 +133,7 @@ func main() {
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	desktopService := &desktopService{Upgrader: &upgrader}
+	desktopService := &desktopService{Upgrader: &upgrader, Tunnels: sessionService}
 	http.HandleFunc("/desktop", func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, tokenValue) {
 			return

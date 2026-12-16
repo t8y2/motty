@@ -44,6 +44,48 @@ type Service struct {
 
 	shareMu     sync.Mutex
 	shareOwners map[string]*serverSession
+
+	tunnelMu sync.Mutex
+	tunnels  map[string]*serverSession
+}
+
+// registerTunnel makes one live session available to the relay's remote
+// desktop service, which opens its desktop TCP stream through that SSH
+// connection.
+func (service *Service) registerTunnel(id string, session *serverSession) {
+	service.tunnelMu.Lock()
+	if service.tunnels == nil {
+		service.tunnels = map[string]*serverSession{}
+	}
+	service.tunnels[id] = session
+	service.tunnelMu.Unlock()
+}
+
+func (service *Service) unregisterTunnel(id string) {
+	service.tunnelMu.Lock()
+	delete(service.tunnels, id)
+	service.tunnelMu.Unlock()
+}
+
+// DialTunnel opens a TCP stream through the authenticated SSH connection of a
+// live session, for a remote desktop opened on the relay through that gateway.
+func (service *Service) DialTunnel(ctx context.Context, id, shellRelay, network, address string) (net.Conn, error) {
+	service.tunnelMu.Lock()
+	session := service.tunnels[id]
+	service.tunnelMu.Unlock()
+	if session == nil {
+		return nil, errors.New("websession: tunnel session is not available")
+	}
+	session.mu.Lock()
+	conn := session.conn
+	session.mu.Unlock()
+	if conn == nil {
+		return nil, errors.New("websession: tunnel session is not connected")
+	}
+	if shellRelay != "" {
+		return conn.DialShellContext(ctx, shellRelay, address)
+	}
+	return conn.DialContext(ctx, network, address)
 }
 
 // addShare records a one-time token that lets another session attach to owner.
@@ -135,6 +177,7 @@ type serverSession struct {
 	framer  *Framer
 	ctx     context.Context
 	cancel  context.CancelFunc
+	id      string
 
 	conn *sshconn.Conn
 
@@ -153,11 +196,15 @@ type serverSession struct {
 
 func (service *Service) serve(stream *wsStream) {
 	ctx, cancel := context.WithCancel(context.Background())
+	idBytes := make([]byte, 18)
+	_, _ = rand.Read(idBytes)
+	id := base64.RawURLEncoding.EncodeToString(idBytes)
 	session := &serverSession{
 		service:   service,
 		framer:    NewFramer(stream),
 		ctx:       ctx,
 		cancel:    cancel,
+		id:        id,
 		wake:      make(chan struct{}, 1),
 		shells:    map[uint32]*serverShell{},
 		streams:   map[uint32]*serverStream{},
@@ -166,6 +213,8 @@ func (service *Service) serve(stream *wsStream) {
 		files:     map[uint32]*serverFile{},
 		cancels:   map[uint32]context.CancelFunc{},
 	}
+	service.registerTunnel(id, session)
+	defer service.unregisterTunnel(id)
 	defer session.shutdown()
 	for {
 		envelope, err := session.framer.ReadFrame(session.onData)
@@ -537,7 +586,7 @@ func (session *serverSession) connect(raw json.RawMessage) (any, func(), error) 
 	config.Notify = session.notify
 	session.conn = sshconn.Dial(config)
 	go session.pumpStatus()
-	return struct{}{}, nil, nil
+	return ConnectResult{ID: session.id}, nil, nil
 }
 
 func (session *serverSession) createShare() (any, func(), error) {
@@ -582,7 +631,7 @@ func (session *serverSession) attachShare(raw json.RawMessage) (any, func(), err
 		go session.pumpStatus()
 		session.notify()
 	}
-	return struct{}{}, after, nil
+	return ConnectResult{ID: session.id}, after, nil
 }
 
 func (session *serverSession) openShell(raw json.RawMessage) (any, func(), error) {
