@@ -19,22 +19,36 @@ const TimeZoneInfoSize = 172
 func EncodeTimeZone(loc *time.Location, now time.Time) [TimeZoneInfoSize]byte {
 	var buf [TimeZoneInfoSize]byte
 	year := now.In(loc).Year()
-	// The year's changes of offset, walked from its start: Jan 1 and Jul 1
-	// alone miss daylight time that covers neither (Morocco's, in Ramadan).
 	type change struct {
 		at   time.Time
 		name string
 		off  int
 	}
+	// The year's changes of offset (Jan 1 and Jul 1 alone miss daylight time
+	// that covers neither, Morocco's in Ramadan). The offset is read hour by
+	// hour and each change found to the second, not walked by ZoneBounds: for slim TZif (Go's own zoneinfo.zip and
+	// time/tzdata, which Windows uses) Go splits a year read from the TZ rule
+	// at bounds that are no changes, and in the year after a leap year east
+	// of UTC the first bound falls before the year begins.
 	var changes []change
-	for t, n := time.Date(year, time.January, 1, 0, 0, 0, 0, loc), 0; n < 8; n++ {
-		_, end := t.ZoneBounds()
-		if end.IsZero() || end.Year() != year {
-			break
+	start := time.Date(year, time.January, 1, 0, 0, 0, 0, loc)
+	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, loc)
+	_, prev := start.Zone()
+	for t := start.Add(time.Hour); t.Before(end) && len(changes) <= 8; t = t.Add(time.Hour) {
+		if _, off := t.Zone(); off != prev {
+			lo, hi := t.Add(-time.Hour), t
+			for hi.Sub(lo) > time.Second {
+				mid := lo.Add(hi.Sub(lo) / 2).Truncate(time.Second)
+				if _, o := mid.Zone(); o == prev {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			name, _ := hi.Zone()
+			changes = append(changes, change{hi, name, off})
+			prev = off
 		}
-		name, off := end.Zone()
-		changes = append(changes, change{end, name, off})
-		t = end
 	}
 	// Two changes between two offsets are daylight time, the larger offset.
 	// Otherwise (none, a zone that moved for good this year, a year of more

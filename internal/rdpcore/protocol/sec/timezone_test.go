@@ -2,11 +2,29 @@ package sec
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
-	_ "time/tzdata"
 	"unicode/utf16"
 )
+
+// loadZone loads a zone from testdata/zoneinfo, copied from Go's own
+// lib/time/zoneinfo.zip: slim TZif, as Windows gets from Go, whatever the
+// host's zoneinfo is.
+func loadZone(t *testing.T, name string) *time.Location {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "zoneinfo", strings.ReplaceAll(name, "/", "_")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, err := time.LoadLocationFromTZData(name, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}
 
 type systemTime struct{ year, month, weekday, week, hour, minute int }
 
@@ -48,25 +66,28 @@ func TestTheTimeZoneIsDescribedAsWindowsDoes(t *testing.T) {
 		// October at 2:00.
 		{"Australia/Sydney", -600, -60, systemTime{0, 4, 0, 1, 3, 0}, systemTime{0, 10, 0, 1, 2, 0}},
 	}
-	now := time.Date(2026, time.December, 16, 12, 0, 0, 0, time.UTC)
 	for _, c := range cases {
-		loc, err := time.LoadLocation(c.zone)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bias, stdName, std, dstName, dst, dstBias := readZone(EncodeTimeZone(loc, now))
-		if bias != c.bias || dstBias != c.dstBias || std != c.std || dst != c.dst {
-			t.Errorf("%s: bias %d, daylight bias %d, standard from %+v, daylight from %+v; want %d, %d, %+v, %+v",
-				c.zone, bias, dstBias, std, dst, c.bias, c.dstBias, c.std, c.dst)
-		}
-		if stdName == "" || dstName == "" {
-			t.Errorf("%s: names %q and %q", c.zone, stdName, dstName)
+		loc := loadZone(t, c.zone)
+		// Leap years and the years after them too: Go splits those of a slim
+		// TZif's rule differently.
+		for _, year := range []int{2025, 2026, 2028, 2029} {
+			for _, month := range []time.Month{time.January, time.June, time.December} {
+				now := time.Date(year, month, 16, 12, 0, 0, 0, time.UTC)
+				bias, stdName, std, dstName, dst, dstBias := readZone(EncodeTimeZone(loc, now))
+				if bias != c.bias || dstBias != c.dstBias || std != c.std || dst != c.dst {
+					t.Errorf("%s on %s: bias %d, daylight bias %d, standard from %+v, daylight from %+v; want %d, %d, %+v, %+v",
+						c.zone, now.Format("2006-01-02"), bias, dstBias, std, dst, c.bias, c.dstBias, c.std, c.dst)
+				}
+				if stdName == "" || dstName == "" {
+					t.Errorf("%s on %s: names %q and %q", c.zone, now.Format("2006-01-02"), stdName, dstName)
+				}
+			}
 		}
 	}
 }
 
 func TestTheClientInfoCarriesTheTimeZone(t *testing.T) {
-	loc, _ := time.LoadLocation("America/New_York")
+	loc := loadZone(t, "America/New_York")
 	zone := EncodeTimeZone(loc, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 	pdu := EncodeClientInfo(&ClientInfo{Username: "u", TimeZone: zone[:]})
 	// The time zone sits after the fixed header, the five strings, the
