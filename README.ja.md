@@ -159,14 +159,14 @@ cask は公証済みのディスクイメージをインストールし、自己
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_RELAY_PASSWORD='change-me' \
-  -v motty-web-data:/data \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
   t8y2/motty-web:latest
 ```
 
 `http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
 使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
-外部に公開する前に TLS を前段に置き、`MOTTY_RELAY_SECURE_COOKIES=1` を設定
+外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
 してください。オプションと制限は
 [Docker](https://motty.page/en/docs/guides/docker) を参照してください。
 

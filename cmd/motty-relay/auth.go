@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// The relay's browser login. A deployment with MOTTY_RELAY_PASSWORD serves the
+// The relay's browser login. A deployment with MOTTY_PASSWORD serves the
 // page only after the password is entered; the session cookie then authorizes
 // the page's API calls and its WebSockets. Without a password the relay keeps
 // the development mode: a loopback listener, or a shared token in the query.
@@ -53,7 +53,7 @@ type captchaEntry struct {
 func newAuth(password string) *auth {
 	return &auth{
 		password: password,
-		secure:   os.Getenv("MOTTY_RELAY_SECURE_COOKIES") == "1",
+		secure:   os.Getenv("MOTTY_SECURE_COOKIES") == "1",
 		sessions: map[string]time.Time{},
 		attempts: map[string]*loginAttempt{},
 		captchas: map[string]captchaEntry{},
