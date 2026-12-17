@@ -182,6 +182,31 @@ func (state *State) activateWindowTab(tab windowTab) bool {
 	return false
 }
 
+// activateTabAfterClose brings forward the tab that fills the place closed held
+// in the window bar. Like closing a browser tab, the tab to its right takes
+// over, or the one to its left when it was last. place is the closed tab's
+// index in windowTab order before it left, and the tab must already be gone.
+// The pinned File transfer tab stands before the regular tabs and takes over
+// when no regular tab is left. It reports whether a tab took over.
+func (state *State) activateTabAfterClose(place int) bool {
+	if count := state.windowTabCount(); count > 0 {
+		if place < 0 {
+			place = 0
+		}
+		if place >= count {
+			place = count - 1
+		}
+		if tab, ok := state.windowTabAt(place); ok {
+			return state.activateWindowTab(tab)
+		}
+	}
+	if state.pinnedSFTPTabVisible() {
+		state.openPinnedSFTPTab()
+		return state.activeSection == sectionSFTP
+	}
+	return false
+}
+
 // workspaceInsertIndex is the deck index a drop at slot would take: how many
 // workspace tabs stand before the gap, without counting the tab being dragged.
 func (state *State) workspaceInsertIndex(slot int, source layoutcore.WorkspaceID) int {
