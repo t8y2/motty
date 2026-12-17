@@ -219,6 +219,7 @@ var ChineseMessages = Messages{
 		SendFailed: "终端暂时无法接收本次输入，内容尚未发送。可以重试选择或取消。", LocaleDismiss: "本会话不再显示此提示", LocaleCanceled: "已取消会话修复，shell 环境未修改。",
 	},
 
+	SettingsDemos: chineseSettingsDemos,
 	PasteReview: PasteReviewMessages{
 		Title: "多行粘贴", SummaryFmt: "%d 行 · %d 个字符", EditorLabel: "粘贴内容预览",
 		HintFmt:             "“粘贴”按程序当前的方式整段发送；“逐行发送”为每行补一个回车，间隔 %d 毫秒。",

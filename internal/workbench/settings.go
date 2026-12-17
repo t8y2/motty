@@ -510,6 +510,7 @@ func (state *State) openSettings() {
 		state.settings.navScroll = 0
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
+		state.closeSettingsDemo()
 		state.revealSettingsCategory()
 	}
 	state.aiSettingsOpened()

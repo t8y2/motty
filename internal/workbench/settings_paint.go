@@ -115,6 +115,9 @@ type settingsPage struct {
 	anchorShift float32
 	locateBox   ui.Box
 	located     bool
+	// demoRow is the row of the demo a press just closed, to tell whether the
+	// press went on to the row's own control.
+	demoRow ui.Box
 
 	// area is where the controls being declared lie. navArea is the whole
 	// category column, title and search field included; headerRow is the fixed
@@ -284,6 +287,7 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	state.adoptSettingsBarDrag(canvas, page.scroll, &state.settingsScroll, &view.pageMotion)
 	state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 	state.paintSettingsControls(canvas)
+	state.keepSettingsDemo(canvas, page)
 
 	if page.anchored {
 		// Asked to scroll to a setting: it is known where it is now that the page
@@ -1099,9 +1103,29 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	stacked := inner-gap-estimate < settingsWordsMin
 	var control ui.Box
 	var row ui.Box
+	// A setting with a demo has a ▶ beside its name instead of words under
+	// it: the demo says it.
+	demo := page.state.settingsDemoFor(label)
+	var demoButton ui.Box
 	words := func() {
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-		ui.Paragraph(description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+		if demo == settingsDemoNone {
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+			ui.Paragraph(description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+			return
+		}
+		ui.Row().Items(ui.Center).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21).Shrink(1)
+			demoButton = page.settingsDemoButton(demo)
+		})
+	}
+	withDemo := func() {
+		if demo != settingsDemoNone {
+			page.settingsDemoHit(demo, label, demoButton)
+			page.settingsDemoPanel(demo, row)
+			if page.state.settings.demo.closing == demo {
+				page.demoRow = row
+			}
+		}
 	}
 	slot := func(limit float32) {
 		control = ui.Row().Shrink(0).Justify(ui.End).Items(ui.Center)
@@ -1129,6 +1153,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 				control.Children(inside)
 			}
 		})
+		withDemo()
 		return control
 	}
 	controlWidth = min(controlWidth, max(page.width-60, 0))
@@ -1146,6 +1171,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 			control.Children(inside)
 		}
 	})
+	withDemo()
 	return control
 }
 

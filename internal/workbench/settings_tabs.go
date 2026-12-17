@@ -198,6 +198,7 @@ func (state *State) selectSettingsTab(tab settingsTab) bool {
 	state.settingsSubTabsSaved[category] = tab
 	state.settings.tabChoice = tab
 	state.settingsScroll = 0
+	state.closeSettingsDemo()
 	state.settings.pageMotion = gfx.Motion{}
 	state.schemeBrowserOpen = false
 	state.save()

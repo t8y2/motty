@@ -96,6 +96,8 @@ type Messages struct {
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
+	// SettingsDemos holds the settings rows' demos; see settings_demos.go.
+	SettingsDemos SettingsDemoMessages
 	// Autofill holds the autofill rules' texts; see autofill.go.
 	Autofill       AutofillMessages
 	RuleManagement RuleManagementMessages
