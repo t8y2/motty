@@ -115,9 +115,13 @@ type fileDocument struct {
 	origin                  *sftpWindow
 	originTab               *sftpPaneTab
 	view                    *sftpView
-	ui                      fileDocumentUI
-	markdown                fileMarkdownState
-	comparison              fileComparison
+	// hostEncoding is the remote charset of the host this document was opened
+	// from, mapped to an encoding the file window can decode; empty is local
+	// or unknown. It seeds the first decode until the user picks one.
+	hostEncoding string
+	ui           fileDocumentUI
+	markdown     fileMarkdownState
+	comparison   fileComparison
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -184,6 +188,9 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		source = state.messages.FileWindow.Local
 	}
 	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: state.messages.FileWindow.Loading}
+	if !local {
+		d.hostEncoding = fileEncodingForHost(session.host.Encoding)
+	}
 	d.origin = view.detached
 	d.originTab = view.paneTab
 	state.fileWindows.documents[key] = d
@@ -256,7 +263,34 @@ func decodeFileEvent(document *fileDocument, data []byte, err error) fileDocumen
 		return event
 	}
 	event.decoded, event.err = filecontent.Decode(data, "", document.previewLimitBytes())
+	if errors.Is(event.err, filecontent.ErrChooseEncoding) && document.hostEncoding != "" {
+		// The host's remote charset is a better guess than asking the user:
+		// a GBK host's files are in GBK. A decode that still fails keeps the
+		// original error, so the manual choice is offered as before.
+		if decoded, err := filecontent.Decode(data, document.hostEncoding, document.previewLimitBytes()); err == nil {
+			event.decoded, event.err = decoded, nil
+		}
+	}
 	return event
+}
+
+// fileEncodingForHost maps a host's remote charset to an encoding the file
+// window can decode. GB2312 shares GBK's codec; UTF-8 is automatic already.
+// A charset the file window cannot decode returns "", leaving its files to the
+// automatic detection and the manual choice.
+func fileEncodingForHost(name string) string {
+	if name == "" || name == "UTF-8" {
+		return ""
+	}
+	if name == "GB2312" {
+		return "GBK"
+	}
+	for _, candidate := range filecontent.Encodings {
+		if candidate == name {
+			return name
+		}
+	}
+	return ""
 }
 
 func (state *State) pumpFileWindows() {

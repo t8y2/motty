@@ -157,6 +157,25 @@ Scoop installs the portable copy but manages its version directories: its
 `motty-data` folder is persisted across versions and `scoop update motty` is how
 it updates.
 
+### Docker
+
+The browser build runs in a container and serves the page itself on port 8090.
+Images are published for `linux/amd64` and `linux/arm64` as `t8y2/motty-web`
+on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+Open `http://localhost:8090`, sign in, and use the workbench in the browser.
+Everything the container saves lives in the `/data` volume. Put TLS in front of
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
+[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+
 ## Quick start
 
 1. Open **Hosts** and choose **New host**.
@@ -199,7 +218,9 @@ folder. If a regular Motty instance is already running, it opens the terminal
 in a new window. Add `--reuse-window` to open a tab in the most recently
 opened Motty window and bring it forward, for example
 `motty --reuse-window --dir "my project"`. With no running copy, this opens
-the first window as usual.
+the first window as usual. Add `--command "adb devices"` to type that line into
+the new shell once it is ready; the shell stays open afterwards, and the command
+replaces the shell's saved startup command for that terminal only.
 
 ## Features
 

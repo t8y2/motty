@@ -1174,9 +1174,6 @@ func (state *State) aiMessageRowLabels(index int, item *aiItem) (string, bool) {
 	switch item.kind {
 	case aiReasoning:
 		title = m.Thinking
-		if state.aiThinking(index) {
-			title = m.ThinkingNow
-		}
 	case aiTool:
 		title = aiToolTitle(m, item.call.Name)
 	}

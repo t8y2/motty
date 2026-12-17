@@ -151,6 +151,7 @@ type savedState struct {
 	TerminalToolbarSize       string       `json:"terminal_toolbar_size,omitempty"`
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
+	TerminalCommandBlocks     bool         `json:"terminal_command_blocks,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
@@ -186,6 +187,7 @@ type savedState struct {
 	TerminalPasswordHint      string       `json:"terminal_password_hint,omitempty"`
 	TerminalCloseConfirm      string       `json:"terminal_close_confirm,omitempty"`
 	CloseWindowConfirm        string       `json:"close_window_confirm,omitempty"`
+	CopyCredentialConfirm     string       `json:"copy_credential_confirm,omitempty"`
 	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
@@ -304,27 +306,29 @@ type savedState struct {
 	// SyncExcluded is this computer's selection of what cloud sync exchanges,
 	// stored as the closed categories. It is device-local: it never becomes a
 	// shared record, and a computer without it syncs everything.
-	SyncExcluded           []syncCategory   `json:"sync_excluded,omitempty"`
-	HostView               string           `json:"host_view,omitempty"`
-	HostOrder              string           `json:"host_order,omitempty"`
-	HiddenHostFields       []string         `json:"hidden_host_fields,omitempty"`
-	HostColumnWidths       hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits         hostColumnWidths `json:"host_column_fits,omitzero"`
-	HostSideWidth          float32          `json:"host_side_width,omitempty"`
-	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
-	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
-	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
-	HostsPanelDetailed     bool             `json:"hosts_panel_detailed,omitempty"`
-	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
-	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
-	MuxKind                uint8            `json:"mux_kind,omitempty"`
-	HiddenHostTags         []string         `json:"hidden_host_tags,omitempty"`
-	CustomHostTags         []string         `json:"custom_host_tags,omitempty"`
-	HostPrivacy            bool             `json:"host_privacy,omitempty"`
-	HostPrivacyShowName    bool             `json:"host_privacy_show_name,omitempty"`
-	HostPrivacyShowAddress bool             `json:"host_privacy_show_address,omitempty"`
-	HostPrivacyShowUser    bool             `json:"host_privacy_show_user,omitempty"`
-	Background             *savedBackground `json:"background,omitempty"`
+	SyncExcluded       []syncCategory   `json:"sync_excluded,omitempty"`
+	HostView           string           `json:"host_view,omitempty"`
+	HostOrder          string           `json:"host_order,omitempty"`
+	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
+	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
+	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostSideWidth      float32          `json:"host_side_width,omitempty"`
+	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
+	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
+	HostsPanelWidth    float32          `json:"hosts_panel_width,omitempty"`
+	HostsPanelDetailed bool             `json:"hosts_panel_detailed,omitempty"`
+	MuxPanelOpen       bool             `json:"mux_panel_open,omitempty"`
+	MuxPanelWidth      float32          `json:"mux_panel_width,omitempty"`
+	MuxKind            uint8            `json:"mux_kind,omitempty"`
+	HiddenHostTags     []string         `json:"hidden_host_tags,omitempty"`
+	// SettingsTabs is the sub-page last chosen in each settings category that has them.
+	SettingsTabs           map[string]string `json:"settings_tabs,omitempty"`
+	CustomHostTags         []string          `json:"custom_host_tags,omitempty"`
+	HostPrivacy            bool              `json:"host_privacy,omitempty"`
+	HostPrivacyShowName    bool              `json:"host_privacy_show_name,omitempty"`
+	HostPrivacyShowAddress bool              `json:"host_privacy_show_address,omitempty"`
+	HostPrivacyShowUser    bool              `json:"host_privacy_show_user,omitempty"`
+	Background             *savedBackground  `json:"background,omitempty"`
 	// Provider collections are nil while the assistant's database is unread.
 	AIProviders    *[]savedAIProvider `json:"ai_providers,omitempty"`
 	AICLIProviders *[]savedAIProvider `json:"ai_cli_providers,omitempty"`
@@ -766,6 +770,7 @@ func (state *State) snapshot() savedState {
 		ToastPlacement:             state.toastPlacement.String(),
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
+		TerminalCommandBlocks:      state.terminalCommandBlocks,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
@@ -793,6 +798,7 @@ func (state *State) snapshot() savedState {
 		TerminalPasswordHint:       notifyString(state.passwordHintOff),
 		TerminalCloseConfirm:       notifyString(state.closeConfirmOff),
 		CloseWindowConfirm:         notifyString(state.closeWindowConfirmOff),
+		CopyCredentialConfirm:      notifyString(state.copyCredentialConfirmOff),
 		CommandHistory:             state.history.on,
 		CommandSuggestOff:          state.history.suggestOff,
 		CommandCompletionMode:      state.completionMode().persistName(),
@@ -1011,6 +1017,7 @@ func (state *State) snapshot() savedState {
 	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
+	saved.SettingsTabs = state.savedSettingsTabs()
 	saved.CustomHostTags = state.customHostTags
 	saved.HostPrivacy = state.hostPrivacy.enabled
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
@@ -1235,6 +1242,9 @@ func (state *State) restore(saved savedState) {
 	state.restoring = true
 	defer func() { state.restoring = false }()
 	state.restoreSettings(saved)
+	// The sub-pages last chosen are where this window opens its categories; a
+	// reload for another window's change leaves the ones this window shows.
+	state.restoreSettingsTabs(saved.SettingsTabs)
 	// A build that changed a default chord migrates the bindings still holding
 	// the old one, once. It runs here rather than in restoreSettings because only
 	// a start writes back: another window's change, and a reload, must leave the
@@ -1499,6 +1509,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostList.columns.chosen = saved.HostColumnWidths
 	state.hostList.columns.fitted = saved.HostColumnFits
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
+	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
 	if state.hostOrder != hostOrderManual {
 		state.hostSort.enabled = false
@@ -1558,6 +1569,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
+	state.terminalCommandBlocks = saved.TerminalCommandBlocks
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
 	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
@@ -1623,6 +1635,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.passwordHintOff = saved.TerminalPasswordHint == "off"
 	state.closeConfirmOff = saved.TerminalCloseConfirm == "off"
 	state.closeWindowConfirmOff = saved.CloseWindowConfirm == "off"
+	state.copyCredentialConfirmOff = saved.CopyCredentialConfirm == "off"
 	state.history.on = saved.CommandHistory
 	state.history.acceptHintOff = saved.CommandAcceptHintOff
 	state.history.tabCycle = saved.CommandTabCycle

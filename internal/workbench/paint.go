@@ -128,6 +128,7 @@ const (
 	iconListTree
 	iconWrapText
 	iconFollowFolder
+	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
 	iconLocalProxy
@@ -2164,10 +2165,10 @@ type hostsHeaderPlan struct {
 // painter: the toolbar, its buttons, the checked-row actions and the view
 // controls.
 type hostsHeaderBoxes struct {
-	search, connect, importButton, newHost ui.Box
-	toggle, selectAll, orderButton         ui.Box
-	buttons                                [7]ui.Box
-	groupControls                          [2]ui.Box
+	search, connect, importButton, newGroup, newHost ui.Box
+	toggle, selectAll, orderButton                   ui.Box
+	buttons                                          [7]ui.Box
+	groupControls                                    [2]ui.Box
 }
 
 // hostToggleBoxes are the slots of the hosts header's view and sort controls.
@@ -2351,19 +2352,18 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// rather than the other way round: a label that is wider than expected (a
 	// heavier or wider font) must not slide a button under its neighbour.
 	const (
-		toolbarMargin      = float32(18)  // the toolbar row's own margin inside the section card
-		buttonGap          = float32(10)  // the air between the search box and the buttons
-		searchLeast        = float32(140) // the narrowest the search box stays a search box at
-		rowPad             = float32(18)
-		actionGap          = float32(4)
-		groupControlsWidth = float32(56)
+		toolbarMargin = float32(18)  // the toolbar row's own margin inside the section card
+		buttonGap     = float32(10)  // the air between the search box and the buttons
+		searchLeast   = float32(140) // the narrowest the search box stays a search box at
+		rowPad        = float32(18)
+		actionGap     = float32(4)
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
@@ -2450,9 +2450,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			if state.hostView != hostViewGrid {
 				room -= 40 + hostHeaderRowGap
 			}
+			groupControlsWidth := float32(26)
 			if plan.showGroupControls {
-				room -= groupControlsWidth + hostHeaderRowGap
+				groupControlsWidth = 82
 			}
+			room -= groupControlsWidth + hostHeaderRowGap
 		}
 		state.fitHostChips(canvas, room)
 	}
@@ -2492,8 +2494,8 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 				}
 			}
 		})
-		if width >= hostTypeSeparateRowWidth {
-			state.declareHostsTypeFilter()
+		if !state.hostFiltersBelow(width) {
+			state.declareHostsFilters()
 		}
 		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
@@ -2503,9 +2505,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		state.declareImportMenu(b.importButton)
 		b.newHost = state.declareButtonSized(hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
-			Children(func() { state.declareHostsTypeFilter() })
+			Children(func() { state.declareHostsFilters() })
 	}
 }
 
@@ -2647,14 +2649,18 @@ func (state *State) declareHostChips() {
 	})
 }
 
-// declareHostGroupControls declares the one-click expand and collapse buttons
-// where the page offers them.
+// declareHostGroupControls declares the new-group button and, where the page
+// offers them, the one-click expand and collapse buttons.
 func (state *State) declareHostGroupControls(plan hostsHeaderPlan) {
-	if !plan.showGroupControls {
+	if plan.anySelected {
 		return
 	}
 	m := state.messages
 	ui.Row().Gap(2).Children(func() {
+		state.chrome.headerBoxes.newGroup = state.declareIconButton(hitAddHostGroup, iconFolderPlus, m.NewGroup, false, iconButtonQuiet).Size(26, 26)
+		if !plan.showGroupControls {
+			return
+		}
 		expand, collapse := state.hostGroupsExpansionActions()
 		state.chrome.headerBoxes.groupControls[0] = state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(26, 26)
 		state.chrome.headerBoxes.groupControls[1] = state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(26, 26)
@@ -3787,6 +3793,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconFileClock:           icons.FileClock,
 	iconClock:               icons.Clock3,
 	iconFollowFolder:        icons.LocateFixed,
+	iconLocateFromTerminal:  icons.FolderInput,
 	iconSFTPUp:              icons.SftpUp,
 	iconSFTPUpload:          icons.SftpUpload,
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,

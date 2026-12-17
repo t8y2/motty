@@ -4,6 +4,8 @@ package i18n
 // the tags added there, the built-in suggestions and every tag the hosts use,
 // each added, renamed or deleted across all hosts at once.
 type HostTagMessages struct {
+	All              string
+	Filter           string
 	Group            string
 	Empty            string
 	UsedByFmt        string
@@ -27,6 +29,8 @@ type HostTagMessages struct {
 }
 
 var englishHostTags = HostTagMessages{
+	All:              "All tags",
+	Filter:           "Filter by tag",
 	Group:            "Host tags",
 	Empty:            "No tags",
 	UsedByFmt:        "Used by %d hosts",
@@ -50,6 +54,8 @@ var englishHostTags = HostTagMessages{
 }
 
 var chineseHostTags = HostTagMessages{
+	All:              "全部标签",
+	Filter:           "按标签筛选",
 	Group:            "主机标签",
 	Empty:            "暂无标签",
 	UsedByFmt:        "%d 台主机在用",
@@ -73,6 +79,8 @@ var chineseHostTags = HostTagMessages{
 }
 
 var traditionalHostTags = HostTagMessages{
+	All:              "所有標籤",
+	Filter:           "依標籤篩選",
 	Group:            "主機標籤",
 	Empty:            "暫無標籤",
 	UsedByFmt:        "%d 台主機使用中",

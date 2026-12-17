@@ -26,6 +26,7 @@ import (
 // client configuration that starts it, and what they did.
 
 var (
+	hitAISetAgentCopyEntry = tree.ID(aiSettingsHits, "ai-set-agent-copy-entry")
 	hitAISetAgentCopy      = tree.ID(aiSettingsHits, "ai-set-agent-copy")
 	hitAISetAgentClear     = tree.ID(aiSettingsHits, "ai-set-agent-clear")
 	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
@@ -75,6 +76,10 @@ func (state *State) aiAgentClick(id gfx.ID) bool {
 	switch id {
 	case hitAISetAgentCopy:
 		state.aiCopyText(hitAISetAgentCopy, state.aiAgentPreview())
+	case hitAISetAgentCopyEntry:
+		if state.ai.cfg.agentClient.serverPath() != "" {
+			state.aiCopyText(id, state.aiAgentExport(true))
+		}
 	case hitAISetAgentClear:
 		if db, err := state.aiStore(); err == nil && db.ClearAudit() == nil {
 			state.aiWrote()
@@ -219,36 +224,16 @@ func (state *State) agentAuditLines() []string {
 	return cache.lines
 }
 
-func (state *State) paintAIAgents(page *settingsPage) {
+// paintAIAgentActivity is the agents' calls, kept for a while without their
+// output, and the way to clear them.
+func (state *State) paintAIAgentActivity(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	entries := state.ai.agentAudit
 	activity := m.AgentActivityNone
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
-	page.group(m.AgentsTitle, func() {
-		ui.Column().Pad(18).Children(func() {
-			ui.Wrap(m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
-		})
-		mode := state.ai.settings.agentMode
-		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &mode, aiAgentModeChoices[:], state.aiAgentModeLabel,
-			func() { state.applyAIAgentMode(mode) }, nil)
-		if state.ai.settings.agentMode == gate.ModeAllowAll {
-			page.mcpAccessWarning(m.AgentAllowAllWarning)
-		}
-		choices := agentHostModeChoices[:]
-		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
-		controlWidth = min(controlWidth, max(page.width-60, 0))
-		page.mcpAgentHostsFrame(controlWidth)
-		state.paintAgentTransferRoots(page)
-		page.separator()
-		state.paintMCPConfigBlock(page, aiMCPConfigView{
-			title: m.AgentConfig, description: m.AgentConfigDesc,
-			client: &state.ai.cfg.agentClient, agent: true,
-			copyID: hitAISetAgentCopy, ready: true,
-			preview: state.aiAgentPreview(),
-			lines:   &state.ai.cfg.agentPreviewLines,
-		})
+	page.group(m.MCPSecActivity, func() {
 		page.mcpFrame(m.AgentActivity, activity, pal.muted, func() {
 			page.button(hitAISetAgentClear, m.AgentActivityClear, aiButtonOutline, len(entries) == 0)
 		})
@@ -269,14 +254,19 @@ func (state *State) paintAIAgents(page *settingsPage) {
 func (state *State) aiAgentPreview() string {
 	cfg := &state.ai.cfg
 	if cfg.agentPreviewConfig == "" || cfg.agentPreviewClient != cfg.agentClient {
-		program := cfg.agentProgram
-		if program == "" {
-			program = "motty"
-		}
 		cfg.agentPreviewClient = cfg.agentClient
-		cfg.agentPreviewConfig = aiAgentConfigForDataDir(cfg.agentClient, program, cfg.agentDataDir)
+		cfg.agentPreviewConfig = state.aiAgentExport(false)
 	}
 	return cfg.agentPreviewConfig
+}
+
+func (state *State) aiAgentExport(entryOnly bool) string {
+	cfg := &state.ai.cfg
+	program := cfg.agentProgram
+	if program == "" {
+		program = "motty"
+	}
+	return aiAgentConfigForDataDir(cfg.agentClient, program, cfg.agentDataDir, entryOnly)
 }
 
 // agentAuditLine is one call of the activity list: when, which host, which tool,
@@ -317,10 +307,10 @@ func (state *State) aiCopyText(target gfx.ID, value string) {
 // follow each client's own way of naming a program to start; clients whose
 // stdio form is not documented get the common mcpServers entry.
 func aiAgentConfig(client aiMCPClient, executable string) string {
-	return aiAgentConfigForDataDir(client, executable, "")
+	return aiAgentConfigForDataDir(client, executable, "", false)
 }
 
-func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string) string {
+func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string, entryOnly bool) string {
 	const name = "motty-hosts"
 	args := []string{"mcp-serve"}
 	if dataDir != "" {
@@ -346,25 +336,15 @@ func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string) str
 		return fmt.Sprintf("- insert:\n    - id: mcp-%s\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: %s\n        transport: stdio\n        command: %s\n        args: %s", name, name, command, arguments)
 	}
 	server := map[string]any{"command": executable, "args": args}
-	root := "mcpServers"
 	switch client {
-	case aiMCPZCode, aiMCPTrae, aiMCPQoder, aiMCPWorkBuddy:
-		server["type"] = "stdio"
-	case aiMCPVSCode:
-		root = "servers"
+	case aiMCPZCode, aiMCPTrae, aiMCPQoder, aiMCPWorkBuddy, aiMCPVSCode:
 		server["type"] = "stdio"
 	case aiMCPOpenCode:
-		root = "mcp"
 		server = map[string]any{"type": "local", "command": append([]string{executable}, args...), "enabled": true}
 	case aiMCPCherry:
 		server["type"], server["name"] = "stdio", name
 	}
-	var config any = map[string]any{root: map[string]any{name: server}}
-	if client == aiMCPZCode {
-		config = map[string]any{"mcp": map[string]any{"servers": map[string]any{name: server}}}
-	}
-	value, _ := json.MarshalIndent(config, "", "  ")
-	return string(value)
+	return client.serverJSON(name, server, entryOnly)
 }
 
 var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,\\-]+$`)

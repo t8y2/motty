@@ -367,13 +367,14 @@ func (state *State) aiImportCandidateRow(index int, candidate aiproviderimport.C
 	if checked {
 		background = state.pal.surfaceSoft
 	}
+	id := hitAISetImportRow.At(index)
 	ui.Row().Height(aiImportRowHeight).MarginSides(0, aiImportRowReserve, 0, 0).
 		PadSides(0, 10, 0, 10).Gap(10).Items(ui.Center).Background(background).
-		Radius(radius.control).Children(func() {
+		Radius(radius.control).LabelFor(id).Children(func() {
 		// The checkbox keeps the identity the central click dispatcher toggles:
 		// the page owns the box and its hit, and the choice stays in the import
 		// state.
-		ui.Checkbox(state.pageFlag(checked), "").Hit(hitAISetImportRow.At(index), candidate.Name).Shrink(0)
+		ui.Checkbox(state.pageFlag(checked), "").Hit(id, candidate.Name).Shrink(0)
 		ui.Icon(aiImportKindIcon(candidate.Kind)).Size(18, 18).Color(state.pal.muted).Shrink(0)
 		ui.Column().Grow(1).Shrink(1).Children(func() {
 			ui.Text(candidate.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).

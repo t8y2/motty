@@ -68,6 +68,11 @@ func (state *State) clickRemoteStats(id gfx.ID) bool {
 	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || !state.monitorOffered(session) {
 		return true
 	}
+	if w := state.detachedSessionPanel(sidePanelMonitor, session.ID); w != nil && w.window != nil && !w.window.Closed() {
+		w.window.Show()
+		w.window.Invalidate()
+		return true
+	}
 	if session.stats == nil || session.stats.worker == nil && session.stats.state >= remoteStatsUnsupported {
 		state.stopRemoteStats(session)
 		state.showMonitor()

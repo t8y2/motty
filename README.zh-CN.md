@@ -140,6 +140,25 @@ Windows 便携版在有签名更新时也可原地升级，并保留 `motty-data
 替换一次 ZIP 中的 `motty.exe` 才能使用应用内更新。Scoop 安装的也是便携版，但其版本
 目录由 Scoop 管理：`motty-data` 会在版本间保留，升级走 `scoop update motty`。
 
+### Docker
+
+浏览器版可以运行在容器里，由容器在 8090 端口提供页面。镜像同时发布
+`linux/amd64` 和 `linux/arm64`：Docker Hub 上是 `t8y2/motty-web`，GitHub
+Container Registry 上是 `ghcr.io/t8y2/motty`。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
+所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
+`MOTTY_SECURE_COOKIES=1`。参数和限制见
+[Docker](https://motty.page/zh/docs/guides/docker)。
+
 ## 快速开始
 
 1. 打开 **Hosts**，选择 **New host**。
@@ -165,6 +184,8 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
 添加 `--reuse-window` 可在最近打开的 Motty 窗口中新建标签页，并将窗口带到前台，
 例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
+添加 `--command "adb devices"` 会在 Shell 就绪后像用户输入一样执行这一行命令，
+执行完仍保留交互 Shell；该命令只对本终端生效，并替代 Shell 已保存的启动命令。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |

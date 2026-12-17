@@ -11,16 +11,23 @@ import (
 // Keep explanations and actions readable when the settings navigation leaves
 // too little room for a two-column row.
 func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, control func()) {
+	page.mcpFrameFor(gfx.ID{}, label, description, color, control)
+}
+
+// mcpFrameFor is mcpFrame whose words are the label of the control with that
+// identity: pressing them clicks it, which for a switch flips it.
+func (page *settingsPage) mcpFrameFor(labelFor gfx.ID, label, description string, color gfx.Color, control func()) {
 	page.separator()
 
 	if page.width >= 500 {
 		row := ui.Row().FillWidth().MinHeight(settingsRowHeight).Pad(18).Gap(24).Items(ui.Center)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
-			ui.Column().Grow(1).Gap(2).Children(func() {
+			words := ui.Column().Grow(1).Gap(2).Children(func() {
 				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 			})
+			page.labels(labelFor, words, label, false)
 			ui.Row().Shrink(0).Children(control)
 		})
 		return
@@ -28,10 +35,11 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 	column := ui.Column().Pad(18).Gap(10)
 	page.matchAnchor(label, column, 0)
 	column.Children(func() {
-		ui.Column().Gap(2).Children(func() {
+		words := ui.Column().Gap(2).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 			ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 		})
+		page.labels(labelFor, words, label, false)
 		ui.Row().Children(control)
 	})
 }
@@ -124,7 +132,7 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	}
 	preview := endpoint // The off / not-running state, not a runnable example.
 	if ready {
-		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********")
+		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
 	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
@@ -158,13 +166,23 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 			ui.Wrap(view.hint).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		}
 		ui.Column().Background(pal.surfaceSoft).Border(1, pal.line).Radius(radius.control).Children(func() {
-			// The header names what the block holds, so the room the copy
-			// button takes says something instead of staying blank.
+			path := view.client.serverPath()
 			ui.Row().PadSides(10, 14, 10, 14).Items(ui.Center).Children(func() {
 				ui.Text(aiMCPPreviewFormat(*view.client, m)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-				ui.Spacer()
-				page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+				ui.Flow().Grow(1).MinWidth(0).Gap(8).LineGap(8).Justify(ui.End).Children(func() {
+					page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+					if path != "" {
+						entryID := hitAISetMCPCopyEntry
+						if view.agent {
+							entryID = hitAISetAgentCopyEntry
+						}
+						page.mcpCopyButton(entryID, m.MCPCopyEntry, !view.ready)
+					}
+				})
 			})
+			if path != "" && view.ready {
+				ui.Wrap(fmt.Sprintf(m.MCPEntryHintFmt, path)).MarginSides(0, 14, 10, 14).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			}
 			ui.Column().MarginSides(0, 14, 14, 14).Children(func() {
 				if !view.ready {
 					ui.Wrap(view.preview).FontSize(aiSizes.mono).LineHeight(aiSizes.monoLine).Color(pal.muted)

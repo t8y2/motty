@@ -282,7 +282,7 @@ func idleSeesSecretPrompt(t *terminal) bool {
 	if t == nil || t.screen == nil || t.screen.Modes().AltScreen {
 		return false
 	}
-	if t.screen.ViewOffset() != 0 {
+	if t.scrolledBack() {
 		return true
 	}
 	cursor := t.screen.Cursor()

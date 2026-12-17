@@ -55,7 +55,7 @@ func endsWithPromptColon(cells []term.Cell) bool {
 }
 
 func (t *terminal) passwordPromptAtCursor() terminalPasswordPrompt {
-	if t.screen == nil || t.screen.Modes().AltScreen || t.screen.ViewOffset() != 0 ||
+	if t.screen == nil || t.screen.Modes().AltScreen || t.scrolledBack() ||
 		!endsWithPromptColon(t.screen.Row(t.screen.Cursor().Y).Cells) {
 		return terminalPasswordPrompt{}
 	}
