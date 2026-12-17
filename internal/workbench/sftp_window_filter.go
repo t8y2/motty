@@ -131,6 +131,21 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 			continue
 		}
 		folder, local := tab.folder(), tab.isLocal()
+		ids := sftpWindowFilterPanelIDsFor(side)
+		if id == ids.options {
+			w.setActiveSide(side)
+			if !folder.filterOpen {
+				folder.filterOpen = true
+			}
+			w.owner.clickSFTPFilterPanel(tab.view, folder, id, ids)
+			return true
+		}
+		if folder.filterPanelOpen && w.owner.clickSFTPFilterPanel(tab.view, folder, id, ids) {
+			w.setActiveSide(side)
+			tab.offset = float32(folder.first) * sftpRowHeight
+			w.ui.offset[side] = tab.offset
+			return true
+		}
 		if w.owner.clickSFTPHistory(tab.view, local, id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
 			return true
 		}

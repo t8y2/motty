@@ -4,6 +4,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 )
 
 // sftpFilterSizePreset is one quick size choice. The panel writes the same
@@ -37,6 +40,7 @@ var sftpFilterTypePresets = []sftpFileCategory{
 var sftpFilterKindPresets = []sftpFilterKindMask{sftpKindFile, sftpKindFolder, sftpKindLink}
 
 func (q sftpFilterQuery) toggleKind(kind sftpFilterKindMask) sftpFilterQuery {
+	q.legacy = false
 	if kind&^q.kinds == 0 {
 		q.kinds &^= kind
 	} else {
@@ -49,6 +53,7 @@ func (q sftpFilterQuery) toggleType(category sftpFileCategory) sftpFilterQuery {
 	if category >= sftpCategoryCount {
 		return q
 	}
+	q.legacy = false
 	bit := category.bit()
 	if q.types&bit != 0 {
 		q.types &^= bit
@@ -79,6 +84,9 @@ func (q sftpFilterQuery) setExtensions(values []string) (sftpFilterQuery, *sftpF
 			normalized = append(normalized, ext)
 		}
 	}
+	if len(normalized) > 0 {
+		q.legacy = false
+	}
 	q.exts = normalized
 	return q, nil
 }
@@ -90,6 +98,7 @@ func (q sftpFilterQuery) sizePresetActive(op sftpSizeOp, bytes int64) bool {
 // toggleSizePreset edits only the size group. A custom size expression is
 // replaced by the first preset pressed; pressing the active preset clears it.
 func (q sftpFilterQuery) toggleSizePreset(op sftpSizeOp, bytes int64) sftpFilterQuery {
+	q.legacy = false
 	if q.sizePresetActive(op, bytes) {
 		q.sizes = nil
 		return q
@@ -105,6 +114,7 @@ func (q sftpFilterQuery) agePresetActive(age time.Duration) bool {
 // toggleAgePreset edits the whole modified-time group: rolling age and
 // calendar date choices are mutually exclusive in the quick panel.
 func (q sftpFilterQuery) toggleAgePreset(age time.Duration) sftpFilterQuery {
+	q.legacy = false
 	if q.agePresetActive(age) {
 		q.ages, q.dates = nil, nil
 		return q
@@ -119,6 +129,7 @@ func (q sftpFilterQuery) todayPresetActive(date string) bool {
 }
 
 func (q sftpFilterQuery) toggleTodayPreset(date string) sftpFilterQuery {
+	q.legacy = false
 	if q.todayPresetActive(date) {
 		q.ages, q.dates = nil, nil
 		return q
@@ -174,4 +185,189 @@ func parseSFTPFilterExtDraft(text string) ([]string, *sftpFilterError) {
 func fitSFTPFilterQuery(q sftpFilterQuery) (string, bool) {
 	text := q.render()
 	return text, utf8.RuneCountInString(text) <= sftpFilterMaxRunes
+}
+
+func (q sftpFilterQuery) advancedGroupCount() int {
+	count := 0
+	if q.kinds != 0 {
+		count++
+	}
+	if q.types != 0 {
+		count++
+	}
+	if len(q.exts) > 0 {
+		count++
+	}
+	if len(q.sizes) > 0 {
+		count++
+	}
+	if len(q.ages) > 0 || len(q.dates) > 0 {
+		count++
+	}
+	return count
+}
+
+func filterCommittedExtDisplay(folder *sftpFolder) string {
+	return strings.Join(folder.filterQuery.exts, ", ")
+}
+
+func (state *State) resetSFTPFilterExtDraft(folder *sftpFolder) {
+	folder.filterExtEditor = *text.NewEditor(filterCommittedExtDisplay(folder))
+	folder.filterExtEditor.Restrict(sftpFilterRune, sftpFilterMaxRunes)
+}
+
+func (state *State) discardSFTPFilterExtDraft(folder *sftpFolder) {
+	state.resetSFTPFilterExtDraft(folder)
+	folder.filterNotice = ""
+}
+
+func (state *State) toggleSFTPFilterPanel(view *sftpView, folder *sftpFolder) {
+	if folder.filterPanelOpen {
+		state.dismissSFTPFilterPanel(view, folder, true)
+		return
+	}
+	folder.filterPanelOpen = true
+	folder.filterNotice = ""
+	folder.filterExtCancel = false
+	state.resetSFTPFilterExtDraft(folder)
+}
+
+// dismissSFTPFilterPanel closes the quick panel. cancel is Escape: any draft is
+// discarded. Otherwise a valid draft commits as on blur and an invalid one is
+// dropped, leaving the effective query untouched.
+func (state *State) dismissSFTPFilterPanel(view *sftpView, folder *sftpFolder, cancel bool) {
+	if !folder.filterPanelOpen {
+		return
+	}
+	if cancel {
+		state.discardSFTPFilterExtDraft(folder)
+	} else if folder.filterErr == nil && folder.filterExtEditor.String() != filterCommittedExtDisplay(folder) {
+		draft := folder.filterExtEditor.String()
+		if _, err := parseSFTPFilterExtDraft(draft); err == nil {
+			state.commitSFTPFilterExtDraft(view, folder)
+		} else {
+			state.discardSFTPFilterExtDraft(folder)
+		}
+	}
+	folder.filterPanelOpen = false
+	folder.filterExtCancel = false
+}
+
+func (state *State) applySFTPFilterQuery(view *sftpView, folder *sftpFolder, query sftpFilterQuery) bool {
+	text, ok := fitSFTPFilterQuery(query)
+	if !ok {
+		folder.filterNotice = state.messages.Tools.FilesFilterTooLong
+		return false
+	}
+	folder.rememberSelection()
+	folder.setFilter(text)
+	state.applySFTPFilter(view, folder, false)
+	folder.filterNotice = ""
+	return true
+}
+
+func (state *State) commitSFTPFilterExtDraft(view *sftpView, folder *sftpFolder) bool {
+	if folder.filterErr != nil {
+		return false
+	}
+	exts, err := parseSFTPFilterExtDraft(folder.filterExtEditor.String())
+	if err != nil {
+		folder.filterNotice = state.sftpFilterErrorMessage(err)
+		return false
+	}
+	updated, err := folder.filterQuery.setExtensions(exts)
+	if err != nil {
+		folder.filterNotice = state.sftpFilterErrorMessage(err)
+		return false
+	}
+	if !state.applySFTPFilterQuery(view, folder, updated) {
+		return false
+	}
+	state.resetSFTPFilterExtDraft(folder)
+	folder.filterNotice = ""
+	return true
+}
+
+// settleSFTPFilterExtDraft applies a changed valid draft before another quick
+// control acts, and drops an invalid one. An unchanged draft is left alone.
+func (state *State) settleSFTPFilterExtDraft(view *sftpView, folder *sftpFolder) {
+	if folder.filterErr != nil || folder.filterExtEditor.String() == filterCommittedExtDisplay(folder) {
+		return
+	}
+	draft := folder.filterExtEditor.String()
+	if _, err := parseSFTPFilterExtDraft(draft); err == nil {
+		state.commitSFTPFilterExtDraft(view, folder)
+	} else {
+		state.discardSFTPFilterExtDraft(folder)
+	}
+}
+
+func resetSFTPFilterQuery(raw string) sftpFilterQuery {
+	var parts []string
+	for _, token := range strings.Fields(raw) {
+		key, _, found := strings.Cut(token, ":")
+		if found && isSFTPFilterKey(strings.ToLower(key)) {
+			continue
+		}
+		parts = append(parts, token)
+	}
+	name := strings.Join(parts, " ")
+	if name == "" {
+		return sftpFilterQuery{legacy: true}
+	}
+	query, err := parseSFTPFilterQuery(name)
+	if err != nil {
+		return sftpFilterQuery{legacy: true, name: name, foldedName: strings.ToLower(name)}
+	}
+	return query
+}
+
+func (state *State) clickSFTPFilterPanel(view *sftpView, folder *sftpFolder, id gfx.ID, ids sftpFilterPanelIDs) bool {
+	if id == ids.options {
+		state.toggleSFTPFilterPanel(view, folder)
+		return true
+	}
+	if !folder.filterPanelOpen || id == ids.ext {
+		return false
+	}
+	if id == ids.reset {
+		var query sftpFilterQuery
+		if folder.filterErr != nil {
+			query = resetSFTPFilterQuery(folder.filterInputEditor().String())
+		} else {
+			query = folder.filterQuery.clearAdvanced()
+		}
+		if state.applySFTPFilterQuery(view, folder, query) {
+			state.resetSFTPFilterExtDraft(folder)
+		}
+		return true
+	}
+	if folder.filterErr != nil {
+		return true
+	}
+	state.settleSFTPFilterExtDraft(view, folder)
+	for index, kind := range sftpFilterKindPresets {
+		if id == ids.kinds.At(index) {
+			return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleKind(kind))
+		}
+	}
+	for index, category := range sftpFilterTypePresets {
+		if id == ids.types.At(index) {
+			return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleType(category))
+		}
+	}
+	for index, preset := range sftpFilterSizePresets {
+		if id == ids.sizes.At(index) {
+			return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleSizePreset(preset.op, preset.bytes))
+		}
+	}
+	for index, age := range sftpFilterAgePresets {
+		if id == ids.ages.At(index) {
+			return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleAgePreset(age))
+		}
+	}
+	if id == ids.today {
+		return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleTodayPreset(time.Now().Format("2006-01-02")))
+	}
+	return false
 }

@@ -1,0 +1,414 @@
+package workbench
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/sftpclient"
+)
+
+func panelTestEntries() []sftpclient.Entry {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	return []sftpclient.Entry{
+		{Name: "报告.docx", Size: 2 << 20, Mode: 0o644, ModTime: now},
+		{Name: "报告-small.docx", Size: 10, Mode: 0o644, ModTime: now},
+		{Name: "报告.log", Size: 10, Mode: 0o644, ModTime: now},
+		{Name: "报告.png", Size: 10, Mode: 0o644, ModTime: now},
+		{Name: "报告.tar.gz", Size: 10, Mode: 0o644, ModTime: now},
+		{Name: "报告.txt", Size: 10, Mode: 0o644, ModTime: now},
+		{Name: "其他.pdf", Size: 2 << 20, Mode: 0o644, ModTime: now},
+	}
+}
+
+func setPanelTestFilter(state *State, view *sftpView, folder *sftpFolder, query string) {
+	folder.setFilter(query)
+	state.applySFTPFilter(view, folder, false)
+}
+
+func sizePresetIndex(op sftpSizeOp, bytes int64) int {
+	for index, preset := range sftpFilterSizePresets {
+		if preset.op == op && preset.bytes == bytes {
+			return index
+		}
+	}
+	return -1
+}
+
+func setExtDraft(folder *sftpFolder, draft string) {
+	editor := text.NewEditor(draft)
+	editor.Restrict(sftpFilterRune, sftpFilterMaxRunes)
+	folder.filterExtEditor = *editor
+}
+
+func TestSFTPFilterPanelActionsRewriteQueryAndRows(t *testing.T) {
+	state, view, folder := newFilterTestState(t, panelTestEntries(), true)
+	setPanelTestFilter(state, view, folder, "报告 type:document")
+	if len(folder.rows) != 4 {
+		t.Fatalf("initial rows = %v", sftpRowLabels(folder.rows))
+	}
+	state.toggleSFTPFilterPanel(view, folder)
+	if !folder.filterPanelOpen || folder.filterQuery.types&sftpCategoryDocument.bit() == 0 || folder.filterErr != nil {
+		t.Fatalf("panel did not open on parsed query: open=%v q=%+v err=%v", folder.filterPanelOpen, folder.filterQuery, folder.filterErr)
+	}
+	ge1MB := hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20))
+	if !state.clickSFTPFilter(view, ge1MB) {
+		toggled := folder.filterQuery.toggleSizePreset(sftpSizeGE, 1<<20)
+		rendered, fits := fitSFTPFilterQuery(toggled)
+		t.Fatalf("size preset click not handled: toggled=%q fits=%v notice=%q", rendered, fits, folder.filterNotice)
+	}
+	if got := folder.filterInputEditor().String(); got != "报告 type:document size:>=1MB" || folder.filterNotice != "" {
+		t.Fatalf("after size preset editor=%q notice=%q", got, folder.filterNotice)
+	}
+	if got := sftpRowLabels(folder.rows); len(got) != 1 || got[0] != "报告.docx" {
+		t.Fatalf("rows after size preset = %v", got)
+	}
+	if !folder.filterQuery.sizePresetActive(sftpSizeGE, 1<<20) || !folder.filterPanelOpen {
+		t.Fatal("size preset not active or panel closed")
+	}
+	state.clickSFTPFilter(view, ge1MB)
+	if got := folder.filterInputEditor().String(); got != "报告 type:document" || len(folder.rows) != 4 {
+		t.Fatalf("second click did not clear preset: editor=%q rows=%v", got, sftpRowLabels(folder.rows))
+	}
+
+	kindIndex := 0
+	for i, bit := range sftpFilterKindPresets {
+		if bit == sftpKindFile {
+			kindIndex = i
+		}
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterKind.At(kindIndex))
+	if got := folder.filterInputEditor().String(); !strings.Contains(got, "kind:file") || folder.filterQuery.kinds&sftpKindFile == 0 {
+		t.Fatalf("kind toggle editor=%q", got)
+	}
+	typeIndex := 0
+	for i, category := range sftpFilterTypePresets {
+		if category == sftpCategoryDocument {
+			typeIndex = i
+		}
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterType.At(typeIndex))
+	if folder.filterQuery.types&sftpCategoryDocument.bit() != 0 {
+		t.Fatalf("second type click did not clear: %q", folder.filterInputEditor().String())
+	}
+}
+
+func TestSFTPFilterPanelTooLongAndReset(t *testing.T) {
+	state, view, folder := newFilterTestState(t, panelTestEntries(), true)
+	longName := strings.Repeat("报", 250)
+	setPanelTestFilter(state, view, folder, longName)
+	originalRows := len(folder.rows)
+	state.toggleSFTPFilterPanel(view, folder)
+	state.clickSFTPFilter(view, hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20)))
+	if got := folder.filterInputEditor().String(); got != longName {
+		t.Fatalf("overlong preset changed editor: %q", got)
+	}
+	if folder.filterNotice != state.messages.Tools.FilesFilterTooLong || len(folder.rows) != originalRows {
+		t.Fatalf("overlong notice=%q rows=%d want notice len=%d original rows %d", folder.filterNotice, len(folder.rows), len(state.messages.Tools.FilesFilterTooLong), originalRows)
+	}
+	setPanelTestFilter(state, view, folder, "报告")
+	if folder.filterNotice != "" {
+		t.Fatalf("manual valid edit left notice %q", folder.filterNotice)
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20)))
+	if got := folder.filterInputEditor().String(); got != "报告 size:>=1MB" || folder.filterNotice != "" {
+		t.Fatalf("after shortening editor=%q notice=%q", got, folder.filterNotice)
+	}
+
+	setPanelTestFilter(state, view, folder, "报告 size:>")
+	if len(folder.rows) != 0 || folder.filterErr == nil {
+		t.Fatal("invalid query did not produce error state")
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterKind.At(0))
+	if got := folder.filterInputEditor().String(); got != "报告 size:>" {
+		t.Fatalf("preset edited an invalid query: %q", got)
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterReset)
+	if got := folder.filterInputEditor().String(); got != "报告" || folder.filterErr != nil || folder.filterNotice != "" {
+		t.Fatalf("reset after error editor=%q err=%v notice=%q", got, folder.filterErr, folder.filterNotice)
+	}
+	if got := sftpRowLabels(folder.rows); len(got) != 6 {
+		t.Fatalf("reset rows = %v, want all 报告 entries", got)
+	}
+
+	setPanelTestFilter(state, view, folder, "报告 type:document")
+	state.clickSFTPFilter(view, hitSFTPFilterReset)
+	if got := folder.filterInputEditor().String(); got != "报告" || len(folder.rows) != 6 {
+		t.Fatalf("reset valid editor=%q rows=%v", got, sftpRowLabels(folder.rows))
+	}
+	if !folder.filterPanelOpen {
+		t.Fatal("reset should leave panel open")
+	}
+	state.clickSFTPFilter(view, hitSFTPFilterClear)
+	if folder.filterInputEditor().String() != "" || folder.filterPanelOpen || folder.filterNotice != "" || folder.filterErr != nil || len(folder.rows) != len(panelTestEntries()) {
+		t.Fatalf("clear did not reset filter/panel: open=%v notice=%q err=%v rows=%d", folder.filterPanelOpen, folder.filterNotice, folder.filterErr, len(folder.rows))
+	}
+	state.toggleSFTPFilterPanel(view, folder)
+	folder.filterPanelOpen = true
+	folder.leaveFilter()
+	if folder.filterPanelOpen || folder.filterNotice != "" {
+		t.Fatal("leaveFilter did not close the panel")
+	}
+}
+
+func TestSFTPFilterPanelExtensionDraft(t *testing.T) {
+	state, view, folder := newFilterTestState(t, panelTestEntries(), true)
+	setPanelTestFilter(state, view, folder, "报告 ext:log,png")
+	state.toggleSFTPFilterPanel(view, folder)
+	if got := folder.filterExtEditor.String(); got != "log, png" {
+		t.Fatalf("seeded extension draft = %q", got)
+	}
+	if len(folder.rows) != 2 {
+		t.Fatalf("initial ext rows = %v", sftpRowLabels(folder.rows))
+	}
+	editor := &folder.filterExtEditor
+	caret := editor.RuneCount()
+	editor.SetSelection(text.Range{Start: caret, End: caret})
+	editor.Insert(", tar.gz")
+	if got := folder.filterInputEditor().String(); got != "报告 ext:log,png" || len(folder.rows) != 2 {
+		t.Fatalf("uncommitted draft changed query=%q rows=%v", got, sftpRowLabels(folder.rows))
+	}
+	if !state.commitSFTPFilterExtDraft(view, folder) {
+		t.Fatalf("valid draft did not commit: notice=%q", folder.filterNotice)
+	}
+	if got := folder.filterInputEditor().String(); got != "报告 ext:log,png,tar.gz" {
+		t.Fatalf("committed query = %q", got)
+	}
+	if got := sftpRowLabels(folder.rows); len(got) != 3 {
+		t.Fatalf("rows after ext commit = %v", got)
+	}
+	if got := folder.filterExtEditor.String(); got != "log, png, tar.gz" || folder.filterNotice != "" {
+		t.Fatalf("normalized draft=%q notice=%q", got, folder.filterNotice)
+	}
+
+	setExtDraft(folder, "log, tar.")
+	before := folder.filterInputEditor().String()
+	if state.commitSFTPFilterExtDraft(view, folder) {
+		t.Fatal("invalid draft committed")
+	}
+	if got := folder.filterInputEditor().String(); got != before || folder.filterNotice == "" || !strings.Contains(folder.filterNotice, "tar.") {
+		t.Fatalf("invalid draft changed query=%q notice=%q", got, folder.filterNotice)
+	}
+	state.discardSFTPFilterExtDraft(folder)
+	if got := folder.filterExtEditor.String(); got != "log, png, tar.gz" || folder.filterNotice != "" {
+		t.Fatalf("discard did not restore draft=%q notice=%q", got, folder.filterNotice)
+	}
+
+	setExtDraft(folder, "log, png, tar.gz, txt")
+	state.dismissSFTPFilterPanel(view, folder, false)
+	if got := folder.filterInputEditor().String(); got != "报告 ext:log,png,tar.gz,txt" || folder.filterErr != nil {
+		t.Fatalf("valid blur did not commit: %q err=%v", got, folder.filterErr)
+	}
+	state.toggleSFTPFilterPanel(view, folder)
+	setExtDraft(folder, "log, png, tar.gz, txt, pdf")
+	state.dismissSFTPFilterPanel(view, folder, true)
+	if got := folder.filterInputEditor().String(); got != "报告 ext:log,png,tar.gz,txt" || folder.filterPanelOpen {
+		t.Fatalf("Esc did not discard uncommitted valid draft: query=%q open=%v", got, folder.filterPanelOpen)
+	}
+	state.toggleSFTPFilterPanel(view, folder)
+	setExtDraft(folder, "bad.")
+	state.dismissSFTPFilterPanel(view, folder, false)
+	if got := folder.filterExtEditor.String(); got != "log, png, tar.gz, txt" || folder.filterNotice != "" || folder.filterPanelOpen {
+		t.Fatalf("invalid blur did not discard: draft=%q notice=%q open=%v", got, folder.filterNotice, folder.filterPanelOpen)
+	}
+
+	longName := strings.Repeat("a", 250)
+	setPanelTestFilter(state, view, folder, longName)
+	state.toggleSFTPFilterPanel(view, folder)
+	setExtDraft(folder, "log")
+	originalRows := len(folder.rows)
+	if state.commitSFTPFilterExtDraft(view, folder) {
+		t.Fatal("overlong extension query committed")
+	}
+	if folder.filterNotice != state.messages.Tools.FilesFilterTooLong || folder.filterExtEditor.String() != "log" || folder.filterInputEditor().String() != longName || len(folder.rows) != originalRows {
+		t.Fatalf("overlong ext commit notice=%q draft=%q query=%q rows=%d", folder.filterNotice, folder.filterExtEditor.String(), folder.filterInputEditor().String(), len(folder.rows))
+	}
+}
+
+func paintFilterTestCanvas(state *State, width, height float32) *gfx.Canvas {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: width, Height: height})
+	return &canvas
+}
+
+func TestSFTPFilterOptionsUI(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	folder := &view.sftpFolder
+	state.Click(hitSFTPFilterToggle)
+	if !folder.filterOpen {
+		t.Fatal("filter row did not open")
+	}
+	canvas := paintFilterTestCanvas(state, 1400, 900)
+	options, ok := hitByID(canvas, hitSFTPFilterOptions)
+	if !ok || !strings.HasPrefix(options.Label, state.messages.Tools.FilesFilterOptions) || options.Disabled {
+		t.Fatalf("sliders button missing: hit=%+v ok=%v", options, ok)
+	}
+	state.Click(hitSFTPFilterOptions)
+	if !folder.filterPanelOpen {
+		t.Fatal("sliders button did not open quick panel")
+	}
+	canvas = paintFilterTestCanvas(state, 1400, 900)
+	m := state.messages.Tools
+	checks := []struct {
+		id    gfx.ID
+		label string
+	}{
+		{hitSFTPFilterReset, m.FilesFilterReset},
+		{hitSFTPFilterKind.At(0), m.FilesFilterKindFile},
+		{hitSFTPFilterKind.At(1), m.FilesFilterKindFolder},
+		{hitSFTPFilterKind.At(2), m.FilesFilterKindLink},
+		{hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20)), m.FilesFilterSizeAtLeast1MB},
+		{hitSFTPFilterAgePreset.At(1), m.FilesFilterAge7Days},
+		{hitSFTPFilterTodayPreset, m.FilesFilterToday},
+	}
+	typeLabels := []string{m.FilesFilterTypeImage, m.FilesFilterTypeDocument, m.FilesFilterTypeSpreadsheet, m.FilesFilterTypePresentation, m.FilesFilterTypeArchive, m.FilesFilterTypeAudio, m.FilesFilterTypeVideo, m.FilesFilterTypeCode, m.FilesFilterTypeOther}
+	for index, label := range typeLabels {
+		checks = append(checks, struct {
+			id    gfx.ID
+			label string
+		}{hitSFTPFilterType.At(index), label})
+	}
+	for _, check := range checks {
+		hit, found := hitByID(canvas, check.id)
+		if !found || hit.Label != check.label || hit.Disabled {
+			t.Errorf("panel control %q: hit=%+v found=%v", check.label, hit, found)
+			continue
+		}
+		if hit.Bounds.X < 0 || hit.Bounds.Y < 0 || hit.Bounds.X+hit.Bounds.Width > 1400 || hit.Bounds.Y+hit.Bounds.Height > 900 {
+			t.Errorf("panel control %q outside window: %+v", check.label, hit.Bounds)
+		}
+	}
+	extHit, ok := hitByID(canvas, hitSFTPFilterExt)
+	if !ok || extHit.Disabled {
+		t.Fatalf("extension field missing: hit=%+v ok=%v", extHit, ok)
+	}
+
+	// The extension field receives real text input while the panel is open.
+	input := state.SFTPInput(app.TextInputContext{ID: hitSFTPFilterExt})
+	if input == nil || input.Editor != &folder.filterExtEditor {
+		t.Fatalf("docked extension input = %+v, want editor bound to folder draft", input)
+	}
+
+	state.Click(hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeLT, 100<<10)))
+	if got := folder.filterInputEditor().String(); got != "size:<100KB" {
+		t.Fatalf("quick size click query = %q", got)
+	}
+	if got := sftpRowLabels(folder.rows); len(got) != 1 || got[0] != "notes.txt" {
+		t.Fatalf("quick size rows = %v", got)
+	}
+	canvas = paintFilterTestCanvas(state, 1400, 900)
+	activeOptions, _ := hitByID(canvas, hitSFTPFilterOptions)
+	if !strings.HasPrefix(activeOptions.Label, m.FilesFilterOptions+" (1)") {
+		t.Fatalf("active options hint = %q, want group count", activeOptions.Label)
+	}
+
+	setPanelTestFilter(state, view, folder, "size:>1.5GB")
+	state.Click(hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20)))
+	if got := folder.filterInputEditor().String(); got != "size:>=1MB" {
+		t.Fatalf("preset did not replace custom size: %q", got)
+	}
+
+	setPanelTestFilter(state, view, folder, "size:>")
+	canvas = paintFilterTestCanvas(state, 1400, 900)
+	kindHit, ok := hitByID(canvas, hitSFTPFilterKind.At(0))
+	if !ok || !kindHit.Disabled {
+		t.Fatalf("invalid query did not disable preset: %+v ok=%v", kindHit, ok)
+	}
+	if resetHit, ok := hitByID(canvas, hitSFTPFilterReset); !ok || resetHit.Disabled {
+		t.Fatalf("reset unavailable on invalid query: %+v ok=%v", resetHit, ok)
+	}
+	if containsCanvasText(canvas, state.sftpFilterErrorMessage(folder.filterErr)) == false {
+		var texts []string
+		for _, text := range canvas.Texts() {
+			texts = append(texts, text.Value)
+		}
+		t.Fatalf("error message %q not painted; texts=%q", state.sftpFilterErrorMessage(folder.filterErr), texts)
+	}
+}
+
+func TestSFTPFilterDetachedWindowPanel(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	w := newTestSFTPWindowStub(state, *session, view)
+	state.sftpWorkspace = w
+	state.sftpWorkspaceInitialized = true
+	localView := w.testLocalView()
+	if localView == nil {
+		t.Fatal("stub has no local view")
+	}
+	local := &localView.lfolder
+	local.allRows = prepareSFTPRows(nil, []sftpclient.Entry{
+		{Name: "local.txt", Size: 10, Mode: 0o644, ModTime: time.Now()},
+		{Name: "local.zip", Size: 2 << 20, Mode: 0o644, ModTime: time.Now()},
+	})
+	local.rows = append([]sftpRow(nil), local.allRows...)
+	local.deep = false
+	(&view.sftpFolder).allRows = prepareSFTPRows(nil, []sftpclient.Entry{
+		{Name: "remote.txt", Size: 10, Mode: 0o644, ModTime: time.Now()},
+		{Name: "remote.zip", Size: 2 << 20, Mode: 0o644, ModTime: time.Now()},
+	})
+	view.sftpFolder.rows = append([]sftpRow(nil), view.sftpFolder.allRows...)
+	view.local = false
+	localView.local = true
+	local.filterOpen = true
+	view.sftpFolder.filterOpen = true
+
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		w.paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		return &canvas
+	}
+	canvas := paint()
+	for side := 0; side < 2; side++ {
+		hit, ok := hitByID(canvas, sftpWindowFilterOptions[side])
+		if !ok || !strings.HasPrefix(hit.Label, state.messages.Tools.FilesFilterOptions) {
+			t.Fatalf("side %d options button missing: %+v ok=%v", side, hit, ok)
+		}
+		w.click(sftpWindowFilterOptions[side])
+	}
+	if !local.filterPanelOpen || !view.sftpFolder.filterPanelOpen {
+		t.Fatalf("detached panels not open: local=%v remote=%v", local.filterPanelOpen, view.sftpFolder.filterPanelOpen)
+	}
+	canvas = paint()
+	// The active side's popover is painted; switch sides to verify each owner.
+	w.activeSide = 0
+	w.setActiveSide(0)
+	canvas = paint()
+	if _, ok := hitByID(canvas, sftpWindowFilterKind[0].At(0)); !ok {
+		t.Fatal("local quick panel controls missing")
+	}
+	w.click(sftpWindowFilterKind[0].At(0))
+	if got := local.filterInputEditor().String(); got != "kind:file" || len(local.rows) != 2 {
+		t.Fatalf("local kind filter query=%q rows=%v", got, sftpRowLabels(local.rows))
+	}
+	if got := view.sftpFolder.filterInputEditor().String(); got != "" {
+		t.Fatalf("local quick panel changed remote query: %q", got)
+	}
+	w.setActiveSide(1)
+	canvas = paint()
+	for index := range sftpFilterSizePresets {
+		if hit, ok := hitByID(canvas, sftpWindowFilterSize[1].At(index)); !ok || hit.Label != state.messages.Tools.FilesFilterSizeAtLeast1MB && index == 2 {
+			t.Fatalf("remote size preset %d missing: %+v ok=%v", index, hit, ok)
+		}
+	}
+	w.click(sftpWindowFilterSize[1].At(sizePresetIndex(sftpSizeGE, 1<<20)))
+	if got := view.sftpFolder.filterInputEditor().String(); got != "size:>=1MB" {
+		t.Fatalf("remote size preset query = %q", got)
+	}
+	if got := sftpRowLabels(view.sftpFolder.rows); len(got) != 1 || got[0] != "remote.zip" {
+		t.Fatalf("remote rows = %v", got)
+	}
+	if got := local.filterInputEditor().String(); got != "kind:file" {
+		t.Fatalf("remote quick panel changed local query: %q", got)
+	}
+	if input := w.textInput(app.TextInputContext{ID: sftpWindowFilterExt[1]}); input == nil || input.Editor != &view.sftpFolder.filterExtEditor {
+		t.Fatalf("remote extension input = %+v", input)
+	}
+	if input := w.textInput(app.TextInputContext{ID: sftpWindowFilterExt[0]}); input == nil || input.Editor != &local.filterExtEditor {
+		t.Fatalf("local extension input = %+v", input)
+	}
+}

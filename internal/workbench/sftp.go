@@ -129,6 +129,14 @@ type sftpFolder struct {
 	filterReady      bool
 	filterOpen       bool
 	filterErr        *sftpFilterError
+	filterQuery      sftpFilterQuery
+	filterNotice     string
+	filterPanelOpen  bool
+	filterExtCancel  bool
+	filterExtEditor  text.Editor
+	filterExtInput   app.TextInput
+	filterExtUI      ui.Field
+	filterExtUIBound bool
 	showHidden       bool
 	pathEditing      bool
 	headerMenuOpen   bool
@@ -4126,6 +4134,11 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			}
 		}
 		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyEscape && event.Target == hitSFTPFilterExt {
+		if active := view.active(); active.filterPanelOpen {
+			active.filterExtCancel = true
+		}
 	}
 	// A terminal keeps its own keys: an open editor or panel is no reason to take
 	// Escape away from the shell the user is typing into.

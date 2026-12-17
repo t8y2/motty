@@ -12,7 +12,7 @@ import (
 func newFilterTestState(t *testing.T, entries []sftpclient.Entry, local bool) (*State, *sftpView, *sftpFolder) {
 	t.Helper()
 	state := &State{messages: i18n.EnglishMessages}
-	view := &sftpView{}
+	view := &sftpView{local: local}
 	folder := &view.sftpFolder
 	if local {
 		folder = &view.lfolder

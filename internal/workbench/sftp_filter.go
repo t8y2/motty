@@ -23,7 +23,29 @@ var (
 	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
 	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")
 	hitSFTPErrorCopy    = tree.ID(sftpHits, "sftp-error-copy")
+
+	hitSFTPFilterOptions      = tree.ID(sftpHits, "sftp-filter-options")
+	hitSFTPFilterReset        = tree.ID(sftpHits, "sftp-filter-reset")
+	hitSFTPFilterExt          = tree.ID(sftpHits, "sftp-filter-ext")
+	hitSFTPFilterTodayPreset  = tree.ID(sftpHits, "sftp-filter-today")
+	hitSFTPFilterPanelDismiss = tree.ID(sftpHits, "sftp-filter-panel-dismiss")
+	hitSFTPFilterKind         = tree.Sub(sftpHits, tree.Name("sftp-filter-kind"))
+	hitSFTPFilterType         = tree.Sub(sftpHits, tree.Name("sftp-filter-type"))
+	hitSFTPFilterSizePreset   = tree.Sub(sftpHits, tree.Name("sftp-filter-size"))
+	hitSFTPFilterAgePreset    = tree.Sub(sftpHits, tree.Name("sftp-filter-age"))
 )
+
+// sftpFilterPanelIDs names the controls inside one quick-filter popover.
+type sftpFilterPanelIDs struct {
+	options, reset, ext, today, dismiss gfx.ID
+	kinds, types, sizes, ages           gfx.Scope
+}
+
+var dockedSFTPFilterPanelIDs = sftpFilterPanelIDs{
+	options: hitSFTPFilterOptions, reset: hitSFTPFilterReset, ext: hitSFTPFilterExt,
+	today: hitSFTPFilterTodayPreset, dismiss: hitSFTPFilterPanelDismiss,
+	kinds: hitSFTPFilterKind, types: hitSFTPFilterType, sizes: hitSFTPFilterSizePreset, ages: hitSFTPFilterAgePreset,
+}
 
 const sftpFilterMaxRunes = 256
 
@@ -37,7 +59,12 @@ func (folder *sftpFolder) filterInputEditor() *text.Editor {
 	return &folder.filterEditor
 }
 
-func (folder *sftpFolder) clearFilter() { folder.setFilter("") }
+func (folder *sftpFolder) clearFilter() {
+	folder.setFilter("")
+	folder.filterPanelOpen = false
+	folder.filterExtCancel = false
+	folder.filterNotice = ""
+}
 
 // setFilter puts a query in the folder's filter.
 func (folder *sftpFolder) setFilter(query string) {
@@ -52,6 +79,9 @@ func (folder *sftpFolder) setFilter(query string) {
 // along) it starts with all of its entries; a reread of the same folder keeps
 // the query (#1827). The field stays where it was, empty.
 func (folder *sftpFolder) leaveFilter() {
+	folder.filterPanelOpen = false
+	folder.filterExtCancel = false
+	folder.filterNotice = ""
 	if folder.filterInputEditor().String() != "" {
 		folder.clearFilter()
 	}
@@ -79,6 +109,14 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	view := session.files
 	if context.ID == hitSFTPInlineRename && view.rename != nil {
 		return &view.rename.input
+	}
+	if context.ID == hitSFTPFilterExt {
+		folder := view.active()
+		if !folder.filterOpen || !folder.filterPanelOpen || folder.filterErr != nil || view.dialogOpen() || view.editPath != "" {
+			return nil
+		}
+		folder.filterExtInput = app.TextInput{Editor: &folder.filterExtEditor}
+		return &folder.filterExtInput
 	}
 	if context.ID != hitSFTPFilter {
 		return nil
@@ -148,6 +186,10 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	switch id {
 	case hitSFTPFilterToggle:
 		folder.filterOpen = !folder.filterOpen
+		if !folder.filterOpen {
+			folder.filterPanelOpen = false
+			folder.filterNotice = ""
+		}
 		return true
 	case hitSFTPFilterClear:
 		folder.rememberSelection()
@@ -164,7 +206,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		state.toggleSFTPSearch(view)
 		return true
 	}
-	return false
+	return state.clickSFTPFilterPanel(view, folder, id, dockedSFTPFilterPanelIDs)
 }
 
 // sftpHeaderMenuRequest is the More menu a file panel asked for, waiting for the
@@ -273,6 +315,8 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	now := time.Now()
 	parsed, filterErr := parseSFTPFilterQuery(query)
 	folder.filterErr = filterErr
+	folder.filterQuery = parsed
+	folder.filterNotice = ""
 	highlight := parsed.nameHighlight()
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.

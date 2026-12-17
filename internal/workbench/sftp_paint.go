@@ -224,9 +224,11 @@ func (state *State) declareSFTPPanel() {
 	headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesShowHidden, style: hiddenStyle})
 
 	// icon declares an icon button where it goes; it is painted after Draw.
-	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side), id: id}
+	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
@@ -303,7 +305,8 @@ func (state *State) declareSFTPPanel() {
 			})
 		})
 		if folder.filterOpen {
-			// The filter, and the switch that takes it into the subfolders.
+			// The filter, its quick conditions, and the switch into subfolders.
+			var optionsAnchor ui.Box
 			ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
 				filter := state.declareSFTPFilterField(folder, hitSFTPFilter, func() {
 					state.clickSFTPFilter(view, hitSFTPFilterClear)
@@ -313,6 +316,13 @@ func (state *State) declareSFTPPanel() {
 					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
+				optionsHint := messages.Tools.FilesFilterOptions
+				optionsStyle := iconButtonQuiet
+				if count := folder.filterQuery.advancedGroupCount(); count > 0 && folder.filterErr == nil {
+					optionsHint = fmt.Sprintf("%s (%d)", optionsHint, count)
+					optionsStyle = iconButtonActive
+				}
+				optionsAnchor = icon(sftpButton, hitSFTPFilterOptions, iconSliders, optionsHint, false, optionsStyle)
 				if sftpSearchAvailable(view, local) {
 					style := iconButtonQuiet
 					if folder.deep {
@@ -321,6 +331,8 @@ func (state *State) declareSFTPPanel() {
 					icon(sftpButton, hitSFTPSearchToggle, iconFolderOpen, messages.Tools.FilesSearchSubfolders, false, style)
 				}
 			})
+			width := min(float32(360), max(float32(260), s.bounds.Width))
+			state.declareSFTPFilterPanel(view, folder, optionsAnchor, dockedSFTPFilterPanelIDs, width)
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 
