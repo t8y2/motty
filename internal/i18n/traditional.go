@@ -4155,6 +4155,7 @@ var traditionalHostsPanel = HostsPanelMessages{
 	OpenSelectedTabs: "在分頁開啟選取的主機", SelectDescendants: "選取此群組下的所有主機",
 	EditSelected: "編輯選取的主機", BatchResultFmt: "成功 %d 台，失敗 %d 台", UnsupportedField: "此協定不支援這個設定",
 	ChooseKey: "請選擇金鑰", ChooseOneAuthentication: "請選取已儲存的密碼或金鑰之一", ChooseFields: "至少選取一個要更新的欄位",
+	On: "開啟", Off: "關閉", IdleInputProtocolDefault: "協定預設",
 }
 
 var traditionalLocalProxy = LocalProxyMessages{
