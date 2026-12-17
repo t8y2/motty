@@ -149,7 +149,10 @@ func (kind Kind) ListCommand() string {
 	case Herdr:
 		return script(guard + listed("herdr session list --json") + trailer)
 	}
-	return script(guard + listed(`tmux list-sessions -F '#{session_name}	#{session_windows}	#{session_attached}	#{session_created}	#{window_name}'`) + trailer)
+	// -u keeps tmux in UTF-8 mode whatever the remote locale: in a non-UTF-8
+	// locale tmux replaces the tab separators and every non-ASCII character in
+	// the format output with '_', which would hide sessions or garble names.
+	return script(guard + listed(`tmux -u list-sessions -F '#{session_name}	#{session_windows}	#{session_attached}	#{session_created}	#{window_name}'`) + trailer)
 }
 
 // Listing is what one run of ListCommand says about a host's sessions.
