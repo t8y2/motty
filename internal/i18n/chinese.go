@@ -2778,6 +2778,14 @@ var chineseTools = ToolsMessages{
 	TabbyVaultPreviewFmt:   "将导入 %d 台新主机，可保存 %d 个 SSH 密码。已有密码会保留。",
 	TabbyVaultSave:         "导入并保存凭据",
 
+	UnitermVaultTitle:        "解锁 UniTerm 导出",
+	UnitermVaultDescription:  "这份导出已加密。输入导出密码可以导入已保存的登录密码，也可以跳过这一步。",
+	UnitermVaultSkip:         "跳过解锁",
+	UnitermVaultPassword:     "导出密码",
+	UnitermVaultUnlock:       "解锁",
+	UnitermVaultReadFailed:   "无法读取 UniTerm 导出文件。",
+	UnitermVaultUnlockFailed: "无法解锁导出。请检查导出密码后重试。",
+
 	BroadcastStart:            "开启广播输入：同时输入到当前标签页的所有已连接终端",
 	BroadcastStop:             "停止广播输入",
 	BroadcastScopeAll:         "所有标签页",
