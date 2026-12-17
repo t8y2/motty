@@ -114,11 +114,33 @@ func TestAssistantTypePacesLongText(t *testing.T) {
 	if err := run.step(context.Background(), &input, tools.DesktopAction{Kind: tools.DesktopType, Text: text}, func(int, int) {}); err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
-		t.Errorf("type of %d characters took %v, want a 300ms pause between chunks", len(text), elapsed)
+	if elapsed := time.Since(started); elapsed < desktopTypePause {
+		t.Errorf("type of %d characters took %v, want a %v pause between chunks", len(text), elapsed, desktopTypePause)
 	}
 	if len(remote.keys) != 2*len(text) {
 		t.Errorf("sent %d key events, want %d", len(remote.keys), 2*len(text))
+	}
+	if len(remote.texts) != 0 {
+		t.Errorf("type action sent character-style text %q, want key events", remote.texts)
+	}
+}
+
+// The chunk budget spans the whole action, not each line: two short lines
+// whose total crosses a chunk boundary still pause between chunks.
+func TestAssistantTypePacesAcrossLines(t *testing.T) {
+	remote := &typingDesktop{}
+	run := &desktopAIRun{remote: remote, width: 100, height: 100, stop: make(chan struct{})}
+	input := desktopAIInput{remote: remote}
+	text := strings.Repeat("a", 20) + "\n" + strings.Repeat("b", 20)
+	started := time.Now()
+	if err := run.step(context.Background(), &input, tools.DesktopAction{Kind: tools.DesktopType, Text: text}, func(int, int) {}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < desktopTypePause {
+		t.Errorf("type of two 20-character lines took %v, want a %v pause between chunks", elapsed, desktopTypePause)
+	}
+	if want := 2 * len(text); len(remote.keys) != want {
+		t.Errorf("sent %d key events, want %d", len(remote.keys), want)
 	}
 	if len(remote.texts) != 0 {
 		t.Errorf("type action sent character-style text %q, want key events", remote.texts)

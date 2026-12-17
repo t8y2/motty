@@ -337,25 +337,35 @@ func (run *desktopAIRun) step(ctx context.Context, input *desktopAIInput, action
 		// A line break is Enter, which the remote's own keyboard handling
 		// turns into a new line or a submitted field.
 		lines := strings.Split(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\n")
+		typed := 0
+		pace := func() error {
+			if typed < desktopTypeChunk {
+				return nil
+			}
+			typed = 0
+			return wait(desktopTypePause)
+		}
 		for index, line := range lines {
 			if index > 0 {
+				if err := pace(); err != nil {
+					return err
+				}
 				if err := input.tap(tools.DesktopKey{Name: "Enter"}); err != nil {
 					return err
 				}
+				typed++
 			}
-			if line != "" {
-				runes := []rune(line)
-				for start := 0; start < len(runes); start += desktopTypeChunk {
-					if start > 0 {
-						if err := wait(desktopTypePause); err != nil {
-							return err
-						}
-					}
-					end := min(start+desktopTypeChunk, len(runes))
-					if err := input.typeText(string(runes[start:end])); err != nil {
-						return err
-					}
+			runes := []rune(line)
+			for start := 0; start < len(runes); {
+				if err := pace(); err != nil {
+					return err
 				}
+				end := min(start+desktopTypeChunk-typed, len(runes))
+				if err := input.typeText(string(runes[start:end])); err != nil {
+					return err
+				}
+				typed += end - start
+				start = end
 			}
 		}
 	case tools.DesktopKeyPress:
