@@ -421,7 +421,8 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 			state.ensureMonitor(s)
 		}
 	case hitMonitorInterval:
-		state.monitorMenu = !state.monitorMenu
+		own := state.monitorMenu && state.monitorMenuSession == s.ID
+		state.monitorMenu = !own
 		state.monitorMenuSession = s.ID
 	case hitMonitorEvery1, hitMonitorEvery2, hitMonitorEvery5, hitMonitorEvery10:
 		if state.monitorMenuSession != s.ID {

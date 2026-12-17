@@ -1481,6 +1481,18 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 		if _, leaked := c2.HitBounds(hitMonitorEvery1); leaked {
 			t.Fatal("s1's monitor interval menu leaked into s2's detached monitor window")
 		}
+		// 4b. Regression: each detached monitor owns its own interval menu;
+		// clicking the interval on s2 opens s2's menu instead of closing s1's,
+		// and a key in s2 neither closes s1's menu nor gets swallowed by it.
+		mon2.click(hitMonitorInterval)
+		if !state.monitorMenu || state.monitorMenuSession != s2.ID {
+			t.Fatalf("clicking interval on s2 while s1 menu open = %v/%d, want true/%d", state.monitorMenu, state.monitorMenuSession, s2.ID)
+		}
+		state.monitorMenu = true
+		state.monitorMenuSession = s1.ID
+		if res := mon2.bodyKey(gfx.KeyEvent{Key: gfx.KeyEscape}); res.Handled || !state.monitorMenu || state.monitorMenuSession != s1.ID {
+			t.Fatalf("key in s2 closed or swallowed s1's monitor menu: handled=%v menu=%v session=%d", res.Handled, state.monitorMenu, state.monitorMenuSession)
+		}
 		state.monitorMenu = false
 
 		// 5. Clicking hitRemoteStats / hitSFTPOpen on ws2 raises s2's detached window instead of closing it!
@@ -1651,6 +1663,16 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 		}
 		state.monitorMenu = false
 		state.closeRemoteProcessDetails()
+
+		// 12b. Regression: a Files context menu of a docked panel closes when
+		// the main window switches to another session; only a detached Files
+		// window keeps its menu open across the switch.
+		state.sftpMenu = sftpMenu{open: true, session: s2.ID, at: gfx.Point{X: 80, Y: 90}}
+		var switchedCanvas gfx.Canvas
+		state.Paint(&switchedCanvas, state.viewport)
+		if state.sftpMenu.open {
+			t.Fatal("SFTP menu of a docked Files panel stayed open after the main window switched sessions")
+		}
 
 		// 13. Closing s2's session closes s2's detached Monitor & Files windows, leaving s1's detached Files window alive!
 		state.detachSidePanelForSessionAt(sidePanelFiles, s2.ID, nil)

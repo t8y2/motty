@@ -112,11 +112,8 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 	if !state.monitorShown(state.activePanelWorkspace()) {
 		return gfx.EventResult{}, false
 	}
-	if state.monitorMenu && state.monitorMenuSession != state.activeSessionID {
-		state.monitorMenu = false
-		return gfx.EventResult{Handled: true, Repaint: true}, true
-	}
-	if !state.monitorMenu && e.Target == hitMonitorInterval && e.Key == gfx.KeyDown {
+	mine := state.monitorMenu && state.monitorMenuSession == state.activeSessionID
+	if !mine && e.Target == hitMonitorInterval && e.Key == gfx.KeyDown {
 		state.monitorMenu = true
 		state.monitorMenuSession = state.activeSessionID
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitMonitorEvery1, FocusVisible: true}, true
@@ -128,7 +125,7 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true}, true
 		}
 	}
-	if state.monitorMenu && e.Key == gfx.KeyEscape {
+	if mine && e.Key == gfx.KeyEscape {
 		state.monitorMenu = false
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitMonitorInterval}, true
 	}

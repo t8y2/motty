@@ -174,7 +174,7 @@ func (state *State) declareSFTPMenu() {
 		return
 	}
 	if state.sftpMenu.session != state.activeSessionID {
-		if _, ok := state.sessionByIDPointer(state.sftpMenu.session); !ok {
+		if _, ok := state.sessionByIDPointer(state.sftpMenu.session); !ok || !state.sidePanelDetachedForSession(sidePanelFiles, state.sftpMenu.session) {
 			state.sftpMenu.open = false
 		}
 		return
