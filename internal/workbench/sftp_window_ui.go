@@ -594,7 +594,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	}
 	if w.ui.columnFitPending[side] {
 		fit := w.owner.sftpColumnFitWidth(folder, ui.Canvas(), w.ui.columnFitDivider[side])
-		columns = w.owner.applySFTPColumnFit(columns, w.ui.columnFitDivider[side], fit)
+		columns = w.owner.applySFTPColumnResize(columns, w.ui.columnFitDivider[side], fit, columnAreaWidth, sftpColumnNameGap)
 		w.ui.columnFitPending[side] = false
 	}
 	w.ui.columnWidths[side] = columns

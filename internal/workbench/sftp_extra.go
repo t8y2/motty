@@ -792,6 +792,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpPanelWidth = saved.SFTPPanelWidth
 	}
 	state.sftpColumns = restoreSFTPColumnPreferences(saved.SFTPColumns)
+	state.sftpColumnNameMinWidth = 0
 	state.sftpDownloadDirectory = restoreSFTPDownloadDirectory(saved.SFTPDownloadDirectory)
 	// The switch only exists next to a folder, so a setting whose folder was
 	// cleared (or never set) cannot leave terminal receives unasked.

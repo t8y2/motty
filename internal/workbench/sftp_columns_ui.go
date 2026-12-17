@@ -75,6 +75,7 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 	default:
 		return
 	}
+	state.sftpColumnNameMinWidth = 0
 	state.save()
 }
 
@@ -87,6 +88,7 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if !state.sftpColumns.moveOptional(from, to) {
 		return
 	}
+	state.sftpColumnNameMinWidth = 0
 	state.save()
 }
 

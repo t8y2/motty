@@ -495,7 +495,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		}
 	}
 	w.paintPaneSubtabParts(canvas)
-	w.paintPaneHeaderOverlays(canvas, false)
+	w.paintPaneHeaderOverlays(canvas, true)
 	if w.drag.active {
 		w.paintDrag(canvas)
 	} else if w.foreign.active {
