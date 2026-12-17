@@ -630,7 +630,8 @@ func hasProxyJumpDynamicValue(value string) bool {
 			continue
 		}
 		if at := strings.LastIndexByte(rest, '@'); at > 0 {
-			if hasDynamicValue(maskPercentEscapes(rest[:at])) || hasDynamicValue(rest[at+1:]) {
+			decoded, err := url.QueryUnescape(rest[:at])
+			if err != nil || hasDynamicValue(decoded) || hasDynamicValue(rest[at+1:]) {
 				return true
 			}
 			continue
@@ -640,27 +641,6 @@ func hasProxyJumpDynamicValue(value string) bool {
 		}
 	}
 	return false
-}
-
-func maskPercentEscapes(value string) string {
-	if !strings.Contains(value, "%") {
-		return value
-	}
-	var out strings.Builder
-	out.Grow(len(value))
-	for i := 0; i < len(value); i++ {
-		if value[i] == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]) {
-			out.WriteByte('_')
-			i += 2
-			continue
-		}
-		out.WriteByte(value[i])
-	}
-	return out.String()
-}
-
-func isHexDigit(b byte) bool {
-	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 func isSupportedDirective(name string) bool {

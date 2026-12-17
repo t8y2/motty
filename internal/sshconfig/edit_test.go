@@ -453,7 +453,13 @@ func TestApplyProxyJumpSSHURIPercentEncodedUser(t *testing.T) {
 	if len(hosts) != 1 || !reflect.DeepEqual(hosts[0].ProxyJump, want) {
 		t.Fatalf("reloaded ProxyJump = %+v, want %+v", hosts, want)
 	}
-	for _, rejected := range []string{"ssh://%r@bastion", "ssh://first.last%40corp@bastion-%h"} {
+	for _, rejected := range []string{
+		"ssh://%r@bastion",
+		"ssh://first.last%40corp@bastion-%h",
+		"ssh://foo%25h@bastion",
+		"ssh://%24%28id%29@bastion",
+		"ssh://%60id%60@bastion",
+	} {
 		if err := config.Apply(Edit{Alias: "corp", ProxyJump: str(rejected)}); err == nil {
 			t.Errorf("Apply(%q) unexpectedly succeeded", rejected)
 		}
