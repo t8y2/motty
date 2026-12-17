@@ -599,6 +599,9 @@ type State struct {
 	pumpOpen      bool
 	tabOptions    []components.TabOption
 	workspaceTabs []layoutcore.WorkspaceInfo
+	// tabHostTitles holds the connection list each split tab last showed; see
+	// multiHostTabLabel.
+	tabHostTitles []tabHostTitle
 	// Each entry is the index of the first pane of a tab in panes.
 	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
@@ -4635,6 +4638,7 @@ func (state *State) rebuildTabOptions() {
 	for index, workspace := range state.workspaceTabs {
 		state.tabOptions[index] = components.TabOption{ID: hitTabList.At(int(workspace.ID)), Label: workspace.Title}
 	}
+	state.pruneTabHostTitles()
 }
 
 func (state *State) selectedHost() (Host, bool) {
