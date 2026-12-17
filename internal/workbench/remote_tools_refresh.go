@@ -88,6 +88,12 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	canvas := d.Canvas
 	m, theme, auto := state.messages.Tools, *d.Theme, &state.remote.auto
 	auto.now = canvas.Now()
+	if auto.enabled && (auto.now < auto.started || auto.next > auto.now+auto.period()) {
+		// Moving between the main window and a standalone window switches to a
+		// canvas with a different monotonic clock epoch; re-anchor cleanly.
+		auto.started = auto.now
+		auto.next = auto.now + auto.period()
+	}
 	format, seconds := m.RemoteAutoRefresh, 0
 	if auto.enabled {
 		format, seconds = m.RemoteRefreshIntervalFmt, int(auto.period()/time.Second)

@@ -18,6 +18,8 @@ const (
 	moduleNotesPanel
 	moduleAssistantPanel
 	moduleDocuments
+	moduleProcesses
+	moduleContainers
 	detachableModuleCount
 )
 
@@ -48,6 +50,8 @@ type savedModuleWindows struct {
 	NotesPanel     string                      `json:"notes_panel,omitempty"`
 	AssistantPanel string                      `json:"assistant_panel,omitempty"`
 	Documents      string                      `json:"documents,omitempty"`
+	Processes      string                      `json:"processes,omitempty"`
+	Containers     string                      `json:"containers,omitempty"`
 	Frames         map[string]savedModuleFrame `json:"frames,omitempty"`
 }
 
@@ -106,14 +110,20 @@ func (m detachableModule) key() string {
 		return "assistant_panel"
 	case moduleDocuments:
 		return "documents"
+	case moduleProcesses:
+		return "processes"
+	case moduleContainers:
+		return "containers"
 	}
 	return ""
 }
 
-// defaultMode preserves the standalone file and note editor behavior from
-// before module window preferences were introduced.
+// defaultMode returns the built-in default opening host for m. Documents,
+// Processes, and Containers default to standalone system windows to preserve
+// existing UX; all other workbench modules default to the main window.
 func (m detachableModule) defaultMode() moduleWindowMode {
-	if m == moduleDocuments {
+	switch m {
+	case moduleDocuments, moduleProcesses, moduleContainers:
 		return moduleModeWindow
 	}
 	return moduleModeMain
@@ -129,6 +139,10 @@ func (m detachableModule) sidePanel() (sidePanel, bool) {
 		return sidePanelNotes, true
 	case moduleAssistantPanel:
 		return sidePanelAssistant, true
+	case moduleProcesses:
+		return sidePanelProcesses, true
+	case moduleContainers:
+		return sidePanelContainers, true
 	}
 	return 0, false
 }
@@ -143,6 +157,10 @@ func sidePanelDetachable(panel sidePanel) (detachableModule, bool) {
 		return moduleNotesPanel, true
 	case sidePanelAssistant:
 		return moduleAssistantPanel, true
+	case sidePanelProcesses:
+		return moduleProcesses, true
+	case sidePanelContainers:
+		return moduleContainers, true
 	}
 	return 0, false
 }
@@ -159,6 +177,10 @@ func (m detachableModule) icon() uint8 {
 		return iconBot
 	case moduleDocuments:
 		return iconFilePen
+	case moduleProcesses:
+		return iconProcess
+	case moduleContainers:
+		return iconDocker
 	}
 	return iconFolderOpen
 }
@@ -177,6 +199,8 @@ func (m detachableModule) defaultSize() (width, height int) {
 		return 480, 760
 	case moduleDocuments:
 		return 980, 720
+	case moduleProcesses, moduleContainers:
+		return 1240, 800
 	}
 	return 640, 640
 }
@@ -195,6 +219,8 @@ func (m detachableModule) minSize() (width, height int) {
 		return 340, 420
 	case moduleDocuments:
 		return 560, 420
+	case moduleProcesses, moduleContainers:
+		return remoteToolsMinWidth, remoteToolsMinHeight
 	}
 	return 320, 320
 }
@@ -234,6 +260,10 @@ func (state *State) moduleLabel(m detachableModule) string {
 		return mw.AssistantPanel
 	case moduleDocuments:
 		return mw.Documents
+	case moduleProcesses:
+		return mw.Processes
+	case moduleContainers:
+		return mw.Containers
 	}
 	return ""
 }
@@ -253,6 +283,10 @@ func (state *State) moduleDescription(m detachableModule) string {
 		return mw.AssistantPanelDesc
 	case moduleDocuments:
 		return mw.DocumentsDesc
+	case moduleProcesses:
+		return mw.ProcessesDesc
+	case moduleContainers:
+		return mw.ContainersDesc
 	}
 	return ""
 }
@@ -303,6 +337,10 @@ func (saved *savedModuleWindows) field(m detachableModule) *string {
 		return &saved.AssistantPanel
 	case moduleDocuments:
 		return &saved.Documents
+	case moduleProcesses:
+		return &saved.Processes
+	case moduleContainers:
+		return &saved.Containers
 	}
 	return nil
 }

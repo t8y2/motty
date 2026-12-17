@@ -622,7 +622,7 @@ func (state *State) clickRemoteRowAction(id gfx.ID) {
 func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	view := &state.remote
 	m := state.messages.Tools
-	if id == hitRemoteSudo {
+	if id == hitRemoteSudo || id == hitRemoteContainersSudo {
 		if session, ok := state.remoteSession(); ok {
 			state.toggleSudoCommands(session, true)
 		}
@@ -632,7 +632,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemotePeerWindow()
 		return
 	}
-	if id == hitRemoteSelectAll {
+	if id == hitRemoteSelectAll || id == hitRemoteContainersSelectAll {
 		state.toggleRemoteSelectAll()
 		return
 	}
@@ -656,7 +656,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.setAllResourceGroupsExpanded(false)
 		return
 	}
-	if id.Scope() == hitRemoteRowCheck {
+	if id.Scope() == hitRemoteRowCheck || id.Scope() == hitRemoteContainersRowCheck {
 		if idx := item(id); idx >= 0 && idx < len(view.rows) {
 			row := view.rows[idx]
 			state.toggleRemoteRowCheck(row.key, row.kind)

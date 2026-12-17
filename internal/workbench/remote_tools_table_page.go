@@ -136,12 +136,13 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Background(rp.shell).Items(ui.Center).Children(func() {
 					ui.Row().Width(remoteTableCheckWidth).Height(headerHeight).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 						allChecked, partial, total := state.selectAllState()
-						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(hitRemoteSelectAll, state.messages.Tools.RemoteSelectAll).
+						selectAllID := state.remoteSelectAllID()
+						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(selectAllID, state.messages.Tools.RemoteSelectAll).
 							Mixed(partial).Shrink(0)
 						if total == 0 || view.loading {
 							box.Disabled(true)
 						}
-						if ui.Canvas().Clicked(hitRemoteSelectAll) {
+						if ui.Canvas().Clicked(selectAllID) {
 							ui.After(state.toggleRemoteSelectAll)
 						}
 					})
@@ -367,7 +368,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	element.Children(func() {
 		ui.Row().Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
-				checkID := hitRemoteRowCheck.At(row.Index)
+				checkID := state.remoteRowCheckScope().At(row.Index)
 				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
 				if view.loading {
 					box.Disabled(true)
