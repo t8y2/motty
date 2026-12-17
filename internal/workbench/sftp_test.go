@@ -1712,6 +1712,82 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	}
 }
 
+func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	entries := make([]sftpclient.Entry, 100)
+	for i := range entries {
+		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
+	}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func() {
+		state.Paint(&canvas, size)
+		state.Paint(&canvas, size)
+	}
+	scroll := func(view *sftpView, offset float32) {
+		t.Helper()
+		panel := state.contextRect
+		state.Scroll(gfx.ScrollEvent{X: panel.X + 40, Y: panel.Y + 100, DeltaY: offset, Precise: true, Viewport: size})
+		paint()
+		if view.scrollOffset != offset {
+			t.Fatalf("scrolled to %v, want %v", view.scrollOffset, offset)
+		}
+	}
+
+	first, a := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	firstView := &sftpView{}
+	a.files = firstView
+	state.showFilesPanel(a)
+	state.showSFTPListing(firstView, "/srv", entries)
+	paint()
+	const firstOffset = 42*sftpRowHeight + 7
+	scroll(firstView, firstOffset)
+
+	// A document tab removes the files panel from the page altogether.
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(first)
+	paint()
+	if firstView.scrollOffset != firstOffset {
+		t.Errorf("returning from the editor: offset = %v, want %v", firstView.scrollOffset, firstOffset)
+	}
+
+	// Two terminals can have the same folder open at different positions.
+	second, b := addConnectedTestSession(t, state, 202, "two", "two.example.com")
+	secondView := &sftpView{}
+	b.files = secondView
+	state.showFilesPanel(b)
+	state.showSFTPListing(secondView, "/srv", entries)
+	paint()
+	if secondView.scrollOffset != 0 {
+		t.Fatalf("new terminal inherited offset %v", secondView.scrollOffset)
+	}
+	secondOffset := secondView.listScroll.Max()
+	scroll(secondView, secondOffset)
+
+	// A background reread updates metadata without navigating to a new folder.
+	entries[0].Size++
+	state.updateSFTPRows(firstView, entries)
+	state.activateWorkspace(first)
+	paint()
+	if firstView.scrollOffset != firstOffset {
+		t.Errorf("first terminal: offset = %v, want %v", firstView.scrollOffset, firstOffset)
+	}
+	state.activateWorkspace(second)
+	paint()
+	if secondView.scrollOffset != secondOffset {
+		t.Errorf("second terminal: offset = %v, want %v", secondView.scrollOffset, secondOffset)
+	}
+	state.activateWorkspace(first)
+	paint()
+	state.showSFTPListing(secondView, "/another", entries)
+	state.activateWorkspace(second)
+	paint()
+	if secondView.scrollOffset != 0 {
+		t.Errorf("a new directory inherited offset %v", secondView.scrollOffset)
+	}
+}
+
 // A drag released inside a row keeps the offset it left, and scrolling up from
 // there returns the list to its top instead of stalling on whole rows.
 func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T) {

@@ -389,6 +389,11 @@ func (state *State) declareSFTPPanel() {
 		}
 		folder.prepareSFTPList()
 		folder.seedSFTPListChoice()
+		// A document tab drops the List's scroll area. Another terminal
+		// can reuse it for its own files. A pending navigation takes
+		// precedence over the pixels saved when the list was last shown.
+		_, last := folder.list.Visible()
+		restore := last < 0 && folder.listPendingFirst < 0 && len(rows) > 0
 		if folder.listPendingFirst >= 0 {
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
@@ -403,6 +408,15 @@ func (state *State) declareSFTPPanel() {
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
+		if restore {
+			scroll := s.listSlot.ScrollState()
+			if scroll.Offset != folder.scrollOffset || scroll.OffsetX != folder.scrollX {
+				scroll.ScrollTo(folder.scrollOffset)
+				scroll.ScrollToX(folder.scrollX)
+				// The virtual List chose its rows before we moved the viewport.
+				ui.Canvas().RequestFrame()
+			}
+		}
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {
 			folder.takeSFTPListChoice()
