@@ -1087,6 +1087,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if settings.agentMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.AgentAllowAllWarning)
 		}
+		page.mcpHostTerminals(ready)
 	})
 
 	page.group(m.MCPSecScope, func() {

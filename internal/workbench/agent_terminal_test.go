@@ -62,6 +62,64 @@ func TestAgentClientLimits(t *testing.T) {
 	}
 }
 
+func TestMCPStandardStdioTools(t *testing.T) {
+	world := newAgentWorld(t)
+	b, _ := testAgentDispatch(t, world)
+	for _, mode := range []string{AgentModeReadOnly, AgentModeCommands, AgentModeAllowAll} {
+		if err := b.auditLog.SetSetting(agentModeSetting, mode); err != nil {
+			t.Fatal(err)
+		}
+		catalog := serveAgent(t, world.options, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)[2]
+		for _, name := range []string{"terminal_sudo_exec", "terminal_shell_open", "terminal_shell_send", "host_query", "forward_list", "note_edit"} {
+			if strings.Contains(catalog, `"name":"`+name+`"`) != (mode == AgentModeAllowAll) {
+				t.Fatalf("unexpected availability of %s under %s", name, mode)
+			}
+		}
+	}
+}
+
+func TestStandardTerminalToolsRespectAllowList(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.AllowedTools = []string{tools.NameListHosts}
+	b, call := testAgentDispatch(t, world)
+	ctx := context.Background()
+	if result := call(ctx, tools.NameListHosts, []byte("{}")); result.IsError {
+		t.Fatal(result.Text)
+	}
+	for _, name := range []string{tools.NameTerminalSudoExec, tools.NameTerminalShellOpen, tools.NameTerminalShellSend} {
+		if !call(ctx, name, []byte("{}")).Denied {
+			t.Fatalf("full access bypassed the tool list for %s", name)
+		}
+	}
+	if _, err := b.ExecSudoCommand(ctx, tools.HostExecArgs{}); err != errAgentNotOffered {
+		t.Fatalf("sudo reached a filtered backend: %v", err)
+	}
+	if _, err := b.ShellOpen(ctx, "host_web"); err != errAgentNotOffered {
+		t.Fatalf("shell open reached a filtered backend: %v", err)
+	}
+	if err := b.ShellSend(ctx, "", nil); err != errAgentNotOffered {
+		t.Fatalf("shell input reached a filtered backend: %v", err)
+	}
+}
+
+func TestScopedTerminalToolsStayOptIn(t *testing.T) {
+	for _, options := range []AgentOptions{
+		{HostSelectors: []string{"host_web"}},
+		{HostSelectors: []string{"host_web"}, httpClient: "ops"},
+	} {
+		world := newAgentWorld(t)
+		world.options.HostSelectors = options.HostSelectors
+		world.options.httpClient = options.httpClient
+		b := world.backend()
+		b.grantForTest(gate.ModeAllowAll)
+		for _, name := range []string{tools.NameTerminalSudoExec, tools.NameTerminalShellOpen, tools.NameTerminalShellSend} {
+			if b.currentAccess().allows(name) {
+				t.Fatalf("client %q unexpectedly offered %s", options.httpClient, name)
+			}
+		}
+	}
+}
+
 func TestAgentStartupPolicy(t *testing.T) {
 	world := newAgentWorld(t)
 	b, _ := testAgentDispatch(t, world)
@@ -109,8 +167,6 @@ func TestAgentStartupPolicy(t *testing.T) {
 
 func TestAgentSudo(t *testing.T) {
 	world := newAgentWorld(t)
-	world.options.HostSelectors = []string{"host_web"}
-	world.options.AllowSudo = true
 	world.server.commandHandler = func(ch ssh.Channel, command string, closed <-chan struct{}) {
 		defer ch.Close()
 		if !strings.HasPrefix(command, "sudo -S ") || strings.Contains(command, world.server.password) {
@@ -288,7 +344,6 @@ func TestAgentShellOpenFailure(t *testing.T) {
 
 func TestAgentPersistentShell(t *testing.T) {
 	world := newAgentWorld(t)
-	world.options.AllowShell = true
 	world.server.shellHandler = func(ch ssh.Channel) {
 		reader := bufio.NewReader(ch)
 		for i := 1; ; i++ {
