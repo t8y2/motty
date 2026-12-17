@@ -2623,6 +2623,7 @@ var chineseTools = ToolsMessages{
 	GutterNumbers:              "行号",
 	GutterTime:                 "时间",
 	GutterBoth:                 "行号+时间",
+	AIGutterHint:               "AI 执行的命令及其输出",
 	IntenseRow:                 "粗体文字",
 	IntenseDescription:         "粗体文字变亮、变粗，或两者兼用。“亮色”与 Windows Terminal 一致。",
 	IntenseBoth:                "亮色+加粗",

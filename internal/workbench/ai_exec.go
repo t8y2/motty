@@ -1003,6 +1003,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		t.aiRows[line] = struct{}{}
 	}
 	t.aiFront = t.cursorLine()
+	t.aiAfterClear = false
 	t.aiGeneration = t.screen.BufferGeneration()
 	// When execPromptReady authorized this command via settled screen proof
 	// rather than promptIdle, leftover input debt is stale; clear it before
@@ -1135,14 +1136,7 @@ func (t *terminal) markAIBlock(final bool) {
 		// thing typed there is the user's, not the command's output.
 		end--
 	}
-	for line := t.aiFront; line <= end; line++ {
-		if id, ok := t.screen.LineID(line); ok {
-			t.aiRows[id] = struct{}{}
-		}
-	}
-	if end >= t.aiFront {
-		t.aiFront = end + 1
-	}
+	t.markAIThrough(end)
 	if final {
 		// Take the prompt line's mark even when an earlier write had given it
 		// one: the line was already on screen when the marker was removed.
@@ -1150,14 +1144,31 @@ func (t *terminal) markAIBlock(final bool) {
 	}
 }
 
-// feedExec passes shell output through the running command's tap and returns
-// what the terminal should show. When the command ended, it is finished.
-func (t *terminal) feedExec(output []byte) []byte {
-	display, done := t.exec.tap.Feed(output)
+// markAIThrough marks retained output up to end. An erase can precede a
+// cursor move in a later write, so an empty screen must not advance the block.
+func (t *terminal) markAIThrough(end uint64) {
+	first, _ := t.screen.RetainedFrom()
+	for line := max(first, t.aiFront); line <= end; line++ {
+		if t.aiAfterClear {
+			if !t.screen.LineHasContent(line) {
+				continue
+			}
+			t.aiAfterClear = false
+		}
+		if id, ok := t.screen.LineID(line); ok {
+			t.aiRows[id] = struct{}{}
+		}
+		t.aiFront = line + 1
+	}
+}
+
+// feedExec keeps output following the marker separate from the command's display.
+func (t *terminal) feedExec(output []byte) (display, after []byte) {
+	display, after, done := t.exec.tap.FeedCommand(output)
 	if done {
 		t.finishExec(endMarker)
 	}
-	return display
+	return display, after
 }
 
 // consolePrompt returns the prompt a device console is waiting at, or "" when
