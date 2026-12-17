@@ -223,29 +223,34 @@ var (
 
 // Local forwarding: its page and dialog.
 var (
-	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
-	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
-	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
-	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
-	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
-	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
-	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
-	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
-	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
-	hitForwardDialogLabel           = tree.ID(forwardsHits, "forward-dialog-label")
-	hitForwardDialogBindAddress     = tree.ID(forwardsHits, "forward-dialog-bind-address")
-	hitForwardDialogLocalPort       = tree.ID(forwardsHits, "forward-dialog-local-port")
-	hitForwardDialogDestination     = tree.ID(forwardsHits, "forward-dialog-destination")
-	hitForwardDialogDestinationPort = tree.ID(forwardsHits, "forward-dialog-destination-port")
-	hitForwardDialogAutoStart       = tree.ID(forwardsHits, "forward-dialog-auto-start")
-	hitForwardDialogAutoStartHelp   = tree.ID(forwardsHits, "forward-dialog-auto-start-help")
-	hitForwardDialogResume          = tree.ID(forwardsHits, "forward-dialog-resume")
-	hitForwardDialogResumeHelp      = tree.ID(forwardsHits, "forward-dialog-resume-help")
-	hitForwardDialogViaShell        = tree.ID(forwardsHits, "forward-dialog-via-shell")
-	hitForwardDialogViaShellHelp    = tree.ID(forwardsHits, "forward-dialog-via-shell-help")
-	hitForwardDialogRelay           = tree.ID(forwardsHits, "forward-dialog-relay")
-	hitForwardScrollThumb           = tree.ID(forwardsHits, "forward-scroll-thumb")
-	hitForwardRowList               = tree.Sub(forwardsHits, tree.Name("forward-row"))
+	hitForwardAdd                 = tree.ID(forwardsHits, "forward-add")
+	hitForwardRowEditList         = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks       = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
+	hitForwardRowToggleList       = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
+	hitForwardPortToggle          = tree.Sub(forwardsHits, tree.Name("forward-port-start-stop"))
+	hitForwardRowRemoveList       = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList     = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
+	hitForwardDialogClose         = tree.ID(forwardsHits, "forward-dialog-close")
+	hitForwardDialogCancel        = tree.ID(forwardsHits, "forward-dialog-cancel")
+	hitForwardDialogSubmit        = tree.ID(forwardsHits, "forward-dialog-submit")
+	hitForwardDialogLabel         = tree.ID(forwardsHits, "forward-dialog-label")
+	hitForwardDialogBindAddress   = tree.ID(forwardsHits, "forward-dialog-bind-address")
+	hitForwardPortLocal           = tree.Sub(forwardsHits, tree.Name("forward-port-local"))
+	hitForwardPortDestination     = tree.Sub(forwardsHits, tree.Name("forward-port-destination"))
+	hitForwardPortDestinationPort = tree.Sub(forwardsHits, tree.Name("forward-port-destination-port"))
+	hitForwardPortDuplicate       = tree.Sub(forwardsHits, tree.Name("forward-port-duplicate"))
+	hitForwardPortRemove          = tree.Sub(forwardsHits, tree.Name("forward-port-remove"))
+	hitForwardPortAdd             = tree.ID(forwardsHits, "forward-port-add")
+	hitForwardDialogAutoStart     = tree.ID(forwardsHits, "forward-dialog-auto-start")
+	hitForwardDialogAutoStartHelp = tree.ID(forwardsHits, "forward-dialog-auto-start-help")
+	hitForwardDialogResume        = tree.ID(forwardsHits, "forward-dialog-resume")
+	hitForwardDialogResumeHelp    = tree.ID(forwardsHits, "forward-dialog-resume-help")
+	hitForwardDialogViaShell      = tree.ID(forwardsHits, "forward-dialog-via-shell")
+	hitForwardDialogViaShellHelp  = tree.ID(forwardsHits, "forward-dialog-via-shell-help")
+	hitForwardDialogModeHelp      = tree.ID(forwardsHits, "forward-dialog-mode-help")
+	hitForwardDialogModeHelpCard  = tree.ID(forwardsHits, "forward-dialog-mode-help-card")
+	hitForwardDialogRelay         = tree.ID(forwardsHits, "forward-dialog-relay")
+	hitForwardScrollThumb         = tree.ID(forwardsHits, "forward-scroll-thumb")
 )
 
 // Settings: its explicit choices.
@@ -701,13 +706,26 @@ type State struct {
 	selectedIdentityID uint32
 	selectedForwardID  uint32
 	selectedProxyID    uint32
-	forwardList        ui.ListState
-	forwardRowDecl     func(ui.ListRow)
-	forwardBrowsers    []forwardBrowserRow
-	keysTable          ui.TableState
-	credentialsTable   ui.TableState
-	credentialRows     credentialTableSource
-	credentialColumns  [3]components.TableColumn
+	forwardTree        ui.TreeState
+	// forwardRows is the page's view of the saved forwards: a row per rule, and
+	// a row per port of the rules that are open. It is made again wherever the
+	// page is declared.
+	forwardRows []forwardRowView
+	// forwardClosed holds the rules whose ports the page folds away; a rule of
+	// several ports shows them unless it is in here.
+	forwardClosed      map[string]bool
+	forwardTreeLabel   func(int) string
+	forwardTreeContent func(int)
+	// forwardBrowsers are the running SSH browsers the page lists after the
+	// rules, made again wherever the page is declared.
+	forwardBrowsers []forwardBrowserRow
+	// forwardSubColumns are the columns of the table an open rule's ports form:
+	// their listener, their destination, their status and their button.
+	forwardSubColumns [4]float32
+	keysTable         ui.TableState
+	credentialsTable  ui.TableState
+	credentialRows    credentialTableSource
+	credentialColumns [3]components.TableColumn
 	// keychainTab is the Keychain page's tab; selectedCredentialID is the
 	// identity its table has selected.
 	keychainTab, keychainChoice uint8
@@ -2210,12 +2228,25 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.proxyBatch.query
 		}
 	case modalNewForward:
-		if hit == hitForwardDialogLabel || hit == hitForwardDialogBindAddress || hit == hitForwardDialogLocalPort ||
-			hit == hitForwardDialogDestination || hit == hitForwardDialogDestinationPort {
-			return state.forwardEditor.field(forwardDialogField(hit))
+		editor := &state.forwardEditor
+		switch hit {
+		case hitForwardDialogLabel:
+			return &editor.label
+		case hitForwardDialogBindAddress:
+			return &editor.bindAddress
+		case hitForwardDialogRelay:
+			if editor.viaShell {
+				return &editor.relay
+			}
 		}
-		if hit == hitForwardDialogRelay && state.forwardEditor.viaShell {
-			return state.forwardEditor.field(forwardDialogField(hit))
+		if index, ok := hit.In(hitForwardPortLocal); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldLocal)
+		}
+		if index, ok := hit.In(hitForwardPortDestination); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldDestination)
+		}
+		if index, ok := hit.In(hitForwardPortDestinationPort); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldDestinationPort)
 		}
 	case modalPassword:
 		if index, ok := hit.In(hitPasswordFields); ok && index >= 1 && index-1 < len(state.passwordFields) {
@@ -4398,9 +4429,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.hostGroupPickerKey(event); handled {
-		return result
-	}
-	if result, handled := state.forwardListKey(event); handled {
 		return result
 	}
 	if result, handled := state.proxyListKey(event); handled {

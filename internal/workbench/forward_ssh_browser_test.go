@@ -50,6 +50,23 @@ func openFakeSSHBrowser(t *testing.T, state *State, listen string) *fakeSSHBrows
 	return browser
 }
 
+// clickForwardTreeRow presses a row of the forwards tree the way the page reads
+// it: the paint's event pass reports the row chosen.
+func clickForwardTreeRow(t *testing.T, state *State, row int) {
+	t.Helper()
+	paintedTexts(state)
+	id := state.forwardTree.RowID(row)
+	if id.IsZero() {
+		t.Fatalf("tree row %d has no identity: %+v", row, state.forwardRows)
+	}
+	var click gfx.Canvas
+	click.BeginEventPass(id, gfx.ClickInfo{Clicks: 1})
+	state.Paint(&click, gfx.Size{Width: 1400, Height: 900})
+	click.EndEventPass()
+	click.RunAfterPaint()
+	paintedTexts(state)
+}
+
 func forwardsPage(state *State) (*gfx.Canvas, []string) {
 	state.Click(hitPortForwarding)
 	return paintedTexts(state)
@@ -76,7 +93,7 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 	if contains(texts, m.ForwardEmpty) {
 		t.Fatalf("the empty page hides the SSH browser: %q", texts)
 	}
-	if count := fmt.Sprintf(m.ForwardCountFmt, 1); !contains(texts, count) {
+	if count := fmt.Sprintf(m.ForwardRuleCountFmt, 1, 1); !contains(texts, count) {
 		t.Fatalf("the footer does not count the SSH browser as %q: %q", count, texts)
 	}
 	if !hasHit(canvas, stop) {
@@ -140,25 +157,28 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	if len(state.forwardBrowsers) != 1 || state.forwardListRows() != 2 {
 		t.Fatalf("browser rows = %d, list rows = %d", len(state.forwardBrowsers), state.forwardListRows())
 	}
-	if count := fmt.Sprintf(state.messages.ForwardCountFmt, 2); !contains(texts, count) {
+	if count := fmt.Sprintf(state.messages.ForwardRuleCountFmt, 2, 2); !contains(texts, count) {
 		t.Fatalf("the footer does not count the forward and the browser as %q: %q", count, texts)
 	}
 
-	// The browser's row is not a forward: a click or the keys on it select
-	// no forward but the saved one, and nothing panics.
-	state.Click(hitForwardRowList.At(1))
+	// The browser's row is not a forward: a click on it selects no forward
+	// but the saved one, the tree never marks it selected, and nothing panics.
+	row := -1
+	for index, view := range state.forwardRows {
+		if view.Kind == forwardRowBrowser {
+			row = index
+		}
+	}
+	if row < 0 {
+		t.Fatalf("the tree has no browser row: %+v", state.forwardRows)
+	}
+	clickForwardTreeRow(t, state, row)
 	if state.selectedForwardID != forwardID {
 		t.Fatalf("selected forward after clicking the browser row = %d, want %d", state.selectedForwardID, forwardID)
 	}
-	for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyEnd, gfx.KeyUp} {
-		if result, handled := state.forwardListKey(gfx.KeyEvent{Key: key, Target: hitForwardRowList.At(1)}); handled && result.Focus != hitForwardRowList.At(0) {
-			t.Fatalf("key %v from the browser row focused %v", key, result.Focus)
-		}
-		if state.selectedForwardID != forwardID {
-			t.Fatalf("key %v selected forward %d, want %d", key, state.selectedForwardID, forwardID)
-		}
+	if state.forwardRowNode(row).Selected {
+		t.Fatal("the browser row reads as the selected row")
 	}
-
 	// The user closes the browser's window.
 	browser.Close()
 	select {
@@ -173,7 +193,7 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	if !contains(texts, "Database") || len(state.forwardBrowsers) != 0 {
 		t.Fatalf("the forward is not listed alone: %q", texts)
 	}
-	if count := fmt.Sprintf(state.messages.ForwardCountFmt, 1); !contains(texts, count) {
+	if count := fmt.Sprintf(state.messages.ForwardRuleCountFmt, 1, 1); !contains(texts, count) {
 		t.Fatalf("the footer still counts the closed browser: want %q in %q", count, texts)
 	}
 	state.Click(hitForwardBrowserStopList.At(int(state.sessions[0].ID)))

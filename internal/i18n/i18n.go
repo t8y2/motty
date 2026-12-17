@@ -1408,6 +1408,9 @@ type Messages struct {
 	ForwardEmpty                  string
 	ForwardEmptySub               string
 	ForwardCountFmt               string
+	ForwardRuleCountFmt           string
+	ForwardRuleProgressFmt        string
+	ForwardPortsFmt               string
 	ForwardListScroll             string
 	ForwardStopped                string
 	ForwardStoppedError           string
@@ -1431,6 +1434,23 @@ type Messages struct {
 	ForwardFieldName              string
 	ForwardFieldHost              string
 	ForwardFieldType              string
+	ForwardModeSummaryLocal       string
+	ForwardModeSummaryRemote      string
+	ForwardModeSummarySOCKS5      string
+	ForwardModeSummaryHTTPConnect string
+	ForwardClientChoice           string
+	ForwardModeHelpTitle          string
+	ForwardModeHelpLocal          string
+	ForwardModeHelpRemote         string
+	ForwardModeHelpSOCKS5         string
+	ForwardModeHelpHTTPConnect    string
+	ForwardHelpThisComputer       string
+	ForwardHelpServer             string
+	ForwardHelpListen             string
+	ForwardHelpTarget             string
+	ForwardHelpClientChoice       string
+	ForwardFieldServerPort        string
+	ForwardFieldServerBind        string
 	ForwardFieldBindAddress       string
 	ForwardBindPlaceholder        string
 	ForwardBindWarning            string
@@ -1438,12 +1458,15 @@ type Messages struct {
 	ForwardModeRemote             string
 	ForwardModeSOCKS5             string
 	ForwardModeHTTPConnect        string
-	ForwardSOCKS5Hint             string
-	ForwardHTTPConnectHint        string
 	ForwardFieldLocalPort         string
+	ForwardPortListPlaceholder    string
 	ForwardFieldRemotePort        string
 	ForwardFieldDestination       string
 	ForwardFieldDestinationPort   string
+	ForwardAddPort                string
+	ForwardDuplicatePort          string
+	ForwardRemovePort             string
+	ForwardPortsScroll            string
 	ForwardFieldAutoStart         string
 	ForwardAutoStartHelp          string
 	ForwardFieldResume            string
@@ -1468,6 +1491,10 @@ type Messages struct {
 	ErrForwardHostRequired        string
 	ErrForwardBindInvalid         string
 	ErrForwardPortInvalid         string
+	ErrForwardPortsRequired       string
+	ErrForwardPortDuplicateFmt    string
+	ErrForwardPortPairFmt         string
+	ErrForwardPortTooManyFmt      string
 	ErrForwardDestinationRequired string
 	ErrForwardNameTaken           string
 	ErrForwardLocalTaken          string
