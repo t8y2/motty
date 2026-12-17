@@ -21,6 +21,10 @@ func (s *State) importNotes() {
 	if !s.flushNoteDraft() {
 		return
 	}
+	if s.options.PickFiles != nil {
+		s.importNotesPicked()
+		return
+	}
 	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Import Markdown", "导入 Markdown"), AllowMultiple: true})
 	if errors.Is(err, app.ErrCanceled) {
 		return
@@ -42,18 +46,80 @@ func (s *State) importNotes() {
 			s.notes.error = err.Error()
 			return
 		}
-		if !utf8.Valid(body) {
-			s.notes.error = s.noteText("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。")
+		var ok bool
+		if imported, ok = s.addImportedNote(imported, filepath.Base(path), body); !ok {
 			return
 		}
-		now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
-		note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Body: strings.TrimPrefix(string(body), "\ufeff"), Folder: s.notes.folder, Created: now, Updated: now, Order: len(s.notes.list) + len(imported)}
-		if len(mustNoteJSON(recordPayload{Data: mustNoteJSON(note)})) > configstore.MaxPayload {
-			s.notes.error = s.noteText("Imported note exceeds 1 MiB; no files imported.", "导入笔记超过 1 MiB，未导入任何文件。")
-			return
-		}
-		imported = append(imported, note)
 	}
+	s.notes.list = append(s.notes.list, imported...)
+	s.save()
+	if len(imported) > 0 {
+		s.selectNote(imported[0].ID)
+	}
+}
+
+// importNotesPicked reads the Markdown files a page picked. A page grants the
+// chosen contents, so the note is built from those bytes; its title comes from
+// the file name as on the desktop.
+func (s *State) importNotesPicked() {
+	err := s.options.PickFiles(app.OpenFileOptions{Title: s.noteText("Import Markdown", "导入 Markdown"), AllowMultiple: true}, func(files []app.FileRef, err error) {
+		s.aiPost(func(state *State) {
+			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
+				return
+			}
+			if err != nil {
+				state.notes.error = err.Error()
+				return
+			}
+			var imported []savedNote
+			var read func(index int)
+			read = func(index int) {
+				if index >= len(files) {
+					state.applyImportedNotes(imported)
+					return
+				}
+				file := files[index]
+				if file.IsDir() {
+					state.notes.error = state.noteText("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。")
+					return
+				}
+				file.ReadAll(func(body []byte, readErr error) {
+					if readErr != nil {
+						state.notes.error = readErr.Error()
+						return
+					}
+					var ok bool
+					if imported, ok = state.addImportedNote(imported, file.Name(), body); !ok {
+						return
+					}
+					read(index + 1)
+				})
+			}
+			read(0)
+		})
+	})
+	if err != nil {
+		s.notes.error = err.Error()
+	}
+}
+
+// addImportedNote validates one Markdown file and appends its note. ok is false
+// when the file cannot be imported; the note list's error says why.
+func (s *State) addImportedNote(imported []savedNote, name string, body []byte) ([]savedNote, bool) {
+	if !utf8.Valid(body) {
+		s.notes.error = s.noteText("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。")
+		return imported, false
+	}
+	now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
+	note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(strings.TrimSuffix(name, ".md"), filepath.Ext(name)), Body: strings.TrimPrefix(string(body), "\ufeff"), Folder: s.notes.folder, Created: now, Updated: now, Order: len(s.notes.list) + len(imported)}
+	if len(mustNoteJSON(recordPayload{Data: mustNoteJSON(note)})) > configstore.MaxPayload {
+		s.notes.error = s.noteText("Imported note exceeds 1 MiB; no files imported.", "导入笔记超过 1 MiB，未导入任何文件。")
+		return imported, false
+	}
+	return append(imported, note), true
+}
+
+func (s *State) applyImportedNotes(imported []savedNote) {
 	s.notes.list = append(s.notes.list, imported...)
 	s.save()
 	if len(imported) > 0 {
@@ -138,14 +204,9 @@ func (s *State) exportNotes(all bool) {
 		s.notes.error = err.Error()
 		return
 	}
-	path, err := s.options.SaveFile(app.SaveFileOptions{Title: s.noteText("Export notes", "导出笔记"), SuggestedName: name})
-	if errors.Is(err, app.ErrCanceled) {
-		return
-	}
-	if err == nil && path != "" {
-		err = os.WriteFile(path, data, 0600)
-	}
-	if err != nil {
-		s.notes.error = err.Error()
-	}
+	s.saveFileContent(app.SaveFileOptions{Title: s.noteText("Export notes", "导出笔记"), SuggestedName: name}, data, func(_ string, err error) {
+		if err != nil {
+			s.notes.error = err.Error()
+		}
+	})
 }

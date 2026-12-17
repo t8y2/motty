@@ -6,6 +6,10 @@ import "github.com/vivaui/viva/components"
 // OpenSSH config. With several windows open they show and change the one the
 // first window keeps.
 func (state *State) paintSSHSyncSettings(page *settingsPage) {
+	if browserPlatform() {
+		// A page has no local OpenSSH config file to sync with.
+		return
+	}
 	m := state.messages.SSHSync
 	owner := state.syncLeader()
 	owner.sshSyncLoad()

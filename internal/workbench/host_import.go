@@ -67,24 +67,26 @@ type hostImportBuilder struct {
 }
 
 func (state *State) importSSHConfig() {
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	options := app.OpenFileOptions{
 		Title: state.messages.SSHConfigPickerTitle, ShowHiddenFiles: true,
+	}
+	state.pickFileContent(options, func(name string, data []byte, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			state.status = state.messages.SSHConfigImportCanceled
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
+		case err != nil:
+			state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+		default:
+			parsed, parseErr := sshconfig.ParseContent(name, data)
+			if parseErr != nil {
+				state.showFileReadFailure(state.messages.SSHConfigPickerTitle, parseErr, state.messages.ActionFeedback.ImportSSHConfigFailed)
+				return
+			}
+			state.applyHostImport(newHostImportBuilder(state, parsed).build(parsed.Hosts))
+		}
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		state.status = state.messages.SSHConfigImportCanceled
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	parsed, err := sshconfig.ParseFile(paths[0])
-	if err != nil {
-		state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
-		return
-	}
-	plan := newHostImportBuilder(state, parsed).build(parsed.Hosts)
-	state.applyHostImport(plan)
 }
 
 func newHostImportBuilder(state *State, parsed sshconfig.Result) *hostImportBuilder {

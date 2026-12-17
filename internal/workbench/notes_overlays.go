@@ -34,8 +34,11 @@ func (s *State) declareNoteMenu(n *notesUI) {
 		add(hitNoteAdd, s.noteText("New note", "新建笔记"))
 		add(hitNoteFolderAdd, s.noteText("New folder", "新建文件夹"))
 		add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown"))
-		add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
-		add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+		if !browserPlatform() {
+			// A page has no local file to keep a note linked to.
+			add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
+			add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+		}
 		add(hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP"))
 		rows.add(components.ContextMenuItem{ID: hitNoteExpandAll, Label: s.noteExpandLabel(), Disabled: len(n.folders) == 0})
 	case "folder":
@@ -43,8 +46,10 @@ func (s *State) declareNoteMenu(n *notesUI) {
 		add(hitNoteFolderAdd, s.noteText("New folder", "新建文件夹"))
 		add(hitNoteRename, s.noteText("Rename", "重命名"))
 		add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown"))
-		add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
-		add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+		if !browserPlatform() {
+			add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
+			add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+		}
 		if s.noteFolderRoot2(v.menuID) != "" {
 			add(hitNoteFolderUnlink, s.noteText("Unlink folder (keep as notes)", "取消文件夹链接（保留为笔记）"))
 		}

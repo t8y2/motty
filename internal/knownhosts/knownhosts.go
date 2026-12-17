@@ -112,7 +112,7 @@ func (file *File) read() ([]byte, error) {
 	if file.path == "" {
 		return nil, errors.New("knownhosts: empty path")
 	}
-	data, err := os.ReadFile(file.path)
+	data, err := readKnownHostsFile(file.path)
 	if err != nil {
 		return nil, fmt.Errorf("knownhosts: read %q: %w", file.path, err)
 	}

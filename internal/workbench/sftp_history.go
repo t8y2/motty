@@ -367,6 +367,12 @@ func (state *State) cancelSFTPLocalNavigation(view *sftpView) {
 	state.retireLocalListingStatus(view)
 }
 
+// Up follows the directory hierarchy. Back and Forward follow visit history.
+func sftpParentChord(event gfx.KeyEvent) bool {
+	return !event.Release && (event.Key == gfx.KeyBackspace && event.Modifiers == 0 ||
+		event.Key == gfx.KeyUp && event.Modifiers == gfx.ModifierAlt)
+}
+
 func sftpHistoryChord(event gfx.KeyEvent) (int, bool) {
 	if event.Release || event.Repeat || event.Modifiers != gfx.ModifierAlt {
 		return 0, false

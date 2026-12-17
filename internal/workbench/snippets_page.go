@@ -1109,6 +1109,9 @@ func (state *State) setActiveSection(section uint8) {
 		// A sheet is part of the page it covers: leaving settings leaves it.
 		state.closeSettingsSheet()
 	}
+	if state.activeSection == sectionSettings && section != sectionSettings {
+		state.closeSettingsDemo()
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
 	state.activeSectionEpoch++

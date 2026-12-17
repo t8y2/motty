@@ -541,12 +541,25 @@ func (state *State) runExportBackup(form *formDialog) string {
 	if err != nil {
 		return state.backupErrorText(err)
 	}
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	options := app.SaveFileOptions{
 		Title:            m.BackupSaveTitle,
 		SuggestedName:    "motty-" + state.options.WallNow().Format("20060102") + ".mottybak",
 		DefaultExtension: "mottybak",
 		Filters:          []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
+	}
+	if state.options.SaveTo != nil {
+		// A page's save dialog answers through a Promise, so the form closes
+		// now and the sealed copy is written when the browser names the file.
+		if err := state.options.SaveTo(options, func(sink *app.FileSink, err error) {
+			state.aiPost(func(state *State) {
+				state.finishBackupExport(sink, sealed, err)
+			})
+		}); err != nil {
+			return fmt.Sprintf(m.BackupFailedFmt, err)
+		}
+		return ""
+	}
+	path, err := state.options.SaveFile(options)
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return ""
 	}
@@ -560,59 +573,88 @@ func (state *State) runExportBackup(form *formDialog) string {
 	return ""
 }
 
+// finishBackupExport writes the sealed copy into the file the page chose, or
+// reports why it could not.
+func (state *State) finishBackupExport(sink *app.FileSink, sealed []byte, err error) {
+	m := state.messages.Tools
+	if errors.Is(err, app.ErrCanceled) {
+		return
+	}
+	if err != nil || sink == nil {
+		if err == nil {
+			err = errors.New("the save dialog gave no file")
+		}
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+		return
+	}
+	if err := sink.Write(sealed, func(writeErr error) {
+		state.aiPost(func(state *State) {
+			if writeErr != nil {
+				_ = sink.Abort(func(error) {})
+				state.showActionFailure(m.BackupSaveTitle, writeErr, fmt.Sprintf(m.BackupFailedFmt, writeErr))
+				return
+			}
+			_ = sink.Close(func(closeErr error) {
+				if closeErr != nil {
+					state.aiPost(func(state *State) {
+						state.showActionFailure(m.BackupSaveTitle, closeErr, fmt.Sprintf(m.BackupFailedFmt, closeErr))
+					})
+					return
+				}
+				state.aiPost(func(state *State) {
+					state.status = fmt.Sprintf(m.BackupSavedFmt, sink.Name())
+				})
+			})
+		})
+	}); err != nil {
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+	}
+}
+
 func (state *State) openRestoreBackup() {
 	m := state.messages.Tools
 	if len(state.sessions) > 0 {
 		state.showActionWarning(m.BackupRestoreTitle, m.BackupErrSessions)
 		return
 	}
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.BackupPickerTitle,
 		Filters: []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	info, err := os.Stat(paths[0])
-	if err == nil && info.Size() > backup.MaxSize {
-		err = backup.ErrTooLarge
-	}
-	var data []byte
-	if err == nil {
-		data, err = os.ReadFile(paths[0])
-	}
-	if err != nil {
-		detail := state.messages.ActionFeedback.ReadFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = state.messages.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(m.BackupRestoreTitle, backup.ErrTooLarge, state.messages.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(m.BackupRestoreTitle, err, detail)
-		return
-	}
-	state.openForm(formDialog{
-		title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
-		run: func(state *State, form *formDialog) string {
-			document, err := backup.Open(data, form.value(0))
-			if err != nil {
-				return state.backupErrorText(err)
-			}
-			hosts, err := state.applyBackup(document)
-			var partial *partialRestoreError
-			switch {
-			case errors.As(err, &partial):
-				state.status = partial.message
-			case err != nil:
-				return state.backupErrorText(err)
-			default:
-				state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
-			}
-			return ""
-		},
-	}, formField{label: m.BackupPassword, secure: true})
+		state.openForm(formDialog{
+			title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
+			run: func(state *State, form *formDialog) string {
+				document, err := backup.Open(data, form.value(0))
+				if err != nil {
+					return state.backupErrorText(err)
+				}
+				hosts, err := state.applyBackup(document)
+				var partial *partialRestoreError
+				switch {
+				case errors.As(err, &partial):
+					state.status = partial.message
+				case err != nil:
+					return state.backupErrorText(err)
+				default:
+					state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
+				}
+				return ""
+			},
+		}, formField{label: m.BackupPassword, secure: true})
+	})
 }
 
 // --- WebDAV --------------------------------------------------------------
@@ -1058,12 +1100,25 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
-			)
-		})
+		switch state.settingsSubTab() {
+		case settingsTabBackupScope:
+			page.group(m.SyncScopeGroup, func() {
+				page.hintRow(m.SyncScopeDescription)
+				for index, category := range syncCategories {
+					label, description := state.syncCategoryText(category)
+					page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+				}
+			})
+			return
+		case settingsTabBackupFile:
+			page.group(m.BackupGroupFile, func() {
+				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
+				)
+			})
+			return
+		}
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
@@ -1076,18 +1131,13 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
+		})
+		page.group(state.messages.SettingsSecSyncStatus, func() {
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
-		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
 		})
 	})
 }

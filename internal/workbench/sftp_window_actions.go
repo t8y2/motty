@@ -75,7 +75,7 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 			add(hitSFTPSend, iconCopy, w.transferButtonLabel(side))
 		}
 	}
-	if count > 0 && !selection.hasDirectory {
+	if !browserPlatform() && count > 0 && !selection.hasDirectory {
 		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 	}
 	if count == 1 {
