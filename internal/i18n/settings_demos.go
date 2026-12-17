@@ -5,6 +5,9 @@ package i18n
 // scene, and the words the scenes themselves show.
 type SettingsDemoMessages struct {
 	Show string
+	// NoKey stands for a shortcut that has no key bound, in the captions
+	// that name one.
+	NoKey string
 
 	OutputAlertsOn, OutputAlertsOff            string
 	LigaturesOn, LigaturesOff                  string
@@ -49,6 +52,7 @@ type SettingsDemoMessages struct {
 
 var englishSettingsDemos = SettingsDemoMessages{
 	Show:            "Show a demo",
+	NoKey:           "its shortcut (none set)",
 	OutputAlertsOn:  "Background tabs show a dot for their output",
 	OutputAlertsOff: "Output in a background tab shows nothing",
 	LigaturesOn:     "!= is drawn as ≠",
@@ -65,7 +69,7 @@ var englishSettingsDemos = SettingsDemoMessages{
 	ClipboardAsk:    "The server asks before writing your clipboard",
 	ClipboardBlock:  "The server cannot write your clipboard",
 	PasteConfirmOn:  "A multi-line paste is shown before it runs",
-	PasteConfirmOff: "A multi-line paste runs at once",
+	PasteConfirmOff: "A multi-line paste goes in without a preview",
 	PasteImageOn:    "Pasting a screenshot uploads it and types its path",
 	PasteImageOff:   "Pasting a screenshot does nothing",
 
@@ -85,7 +89,7 @@ var englishSettingsDemos = SettingsDemoMessages{
 	CloseAlways:           "A tab closes when its session ends",
 	CloseClean:            "A tab whose session failed stays open",
 	CloseKeep:             "Every tab stays open",
-	RestoreOff:            "Tabs come back unconnected; open one to connect it",
+	RestoreOff:            "Tabs come back unconnected; press Enter in one to connect",
 	RestoreActive:         "Only the tab you were on connects",
 	RestoreAll:            "Every tab connects",
 	ReconnectOff:          "After a drop, press Enter to reconnect",
@@ -94,7 +98,7 @@ var englishSettingsDemos = SettingsDemoMessages{
 
 	OutputWatching: "Watching logs…", OutputDeployed: "✓ Deployed",
 	OutputRunning: "Blue: prod is printing", OutputDone: "Green: prod finished",
-	OutputFailed: "Yellow: a build command failed", OutputNot: "prod finished, build failed: the tabs don't say",
+	OutputFailed: "Yellow: a build command failed", OutputNot: "prod done, build failed: no sign of it",
 	LigaturesNoteOn: "↑ the != you typed is drawn as one ≠", LigaturesNoteOff: "↑ what you type is what you see",
 	LinkDocs: "Docs:", LinkOpened: "Opened in the browser", Copied: "Copied",
 	ClipboardVim: "vim on the server copies with \"+y", ClipboardRequest: "vim asks to write your clipboard…",
@@ -104,16 +108,17 @@ var englishSettingsDemos = SettingsDemoMessages{
 	ImageClipboard: "Clipboard: a screenshot", ImageNothingFmt: "Pressed %s; nothing was pasted",
 	CompletionQuiet: "Out of the way while you type", CompletionAccept: "take the suggestion",
 	PasswordNone: "No hint: type it from memory", PasswordPrompt: "Password:",
-	ShareSplitFmt: "Split %d", ShareReuse: "Split 2 reuses the connection at once", ShareLogin: "Split 2 logs in again…",
+	ShareSplitFmt: "Split %d", ShareReuse: "Split 2 opens at once", ShareLogin: "Split 2 logs in again…",
 	CloseEnded: "Two sessions just ended:", CloseExit: "exit", CloseFailed: "Dropped",
 	CloseAllGone: "Both tabs closed", CloseAllKept: "Both tabs stay, with their last output", CloseCleanGone: "The exited tab closed; the dropped one stays",
-	RestoreReopen: "You open Motty again; last time's 3 tabs are back",
+	RestoreReopen: "Motty reopens with last time's 3 tabs",
 	ReconnectLost: "Connection lost (network down)", ReconnectRetryFmt: "Retrying %d/3…",
 	ReconnectForeverFmt: "Retrying, attempt %d…", Reconnected: "Reconnected",
 }
 
 var chineseSettingsDemos = SettingsDemoMessages{
 	Show:            "看演示",
+	NoKey:           "快捷键（未设置）",
 	OutputAlertsOn:  "后台标签用圆点提示输出状态",
 	OutputAlertsOff: "后台有输出也不提示",
 	LigaturesOn:     "!= 显示为 ≠",
@@ -130,7 +135,7 @@ var chineseSettingsDemos = SettingsDemoMessages{
 	ClipboardAsk:    "服务器写剪贴板前先问你",
 	ClipboardBlock:  "服务器不能写本机剪贴板",
 	PasteConfirmOn:  "多行粘贴先预览",
-	PasteConfirmOff: "多行粘贴立即执行",
+	PasteConfirmOff: "多行粘贴直接送入，不先预览",
 	PasteImageOn:    "粘贴截图：上传并填入路径",
 	PasteImageOff:   "粘贴截图没有反应",
 
@@ -150,7 +155,7 @@ var chineseSettingsDemos = SettingsDemoMessages{
 	CloseAlways:           "结束就关闭标签",
 	CloseClean:            "出错的标签保留",
 	CloseKeep:             "结束后都保留",
-	RestoreOff:            "标签还原，但都没连上，点进去才连接",
+	RestoreOff:            "标签还原但都没连上，在标签里按 Enter 才连接",
 	RestoreActive:         "只自动连上你上次停留的标签",
 	RestoreAll:            "所有标签都自动连上",
 	ReconnectOff:          "断开后按 Enter 重连",

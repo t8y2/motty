@@ -9,10 +9,17 @@ import (
 // The demos' scenes. Each plays one moment with the setting's value now:
 // what is typed, pressed or received first, then what Motty does about it.
 
-// settingsDemoKey is how a shortcut reads in a demo: its keys as bound now,
-// an arrow as the arrow printed on its key.
-func (state *State) settingsDemoKey(action shortcutAction) string {
+// settingsDemoChord is how a shortcut reads in a demo: its keys as bound
+// now, an arrow as the arrow printed on its key, and the words for "no key"
+// when it has none.
+func (state *State) settingsDemoChord(action shortcutAction) string {
 	chord := state.shortcuts.chords.Chord(action)
+	if action == shortcutPaste {
+		chord = state.terminalPasteChord()
+	}
+	if !chord.Valid() {
+		return state.messages.SettingsDemos.NoKey
+	}
 	if chord.Modifiers == 0 && chord.Char == 0 {
 		switch chord.Key {
 		case gfx.KeyRight:
@@ -29,7 +36,7 @@ func settingsDemoModifier() string { return modifierKeycap(primaryModifier) }
 
 // settingsDemoCaption is the line under a demo's scene, for the value now.
 func (state *State) settingsDemoCaption(demo settingsDemo) string {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pick := func(on bool, yes, no string) string {
 		if on {
 			return yes
@@ -48,7 +55,7 @@ func (state *State) settingsDemoCaption(demo settingsDemo) string {
 	case settingsDemoLinkClick:
 		return pick(state.terminalLinkPlainClick, m.LinkOn, fmt.Sprintf(m.LinkOffFmt, settingsDemoModifier()))
 	case settingsDemoCopyOnSelect:
-		return pick(state.terminalCopyOnSelect, m.CopyOn, fmt.Sprintf(m.CopyOffFmt, state.settingsDemoKey(shortcutCopy)))
+		return pick(state.terminalCopyOnSelect, m.CopyOn, fmt.Sprintf(m.CopyOffFmt, state.settingsDemoChord(shortcutCopy)))
 	case settingsDemoClipboard:
 		switch state.terminalClipboard {
 		case terminalClipboardAllow:
@@ -64,11 +71,11 @@ func (state *State) settingsDemoCaption(demo settingsDemo) string {
 	case settingsDemoCompletion:
 		switch state.completionMode() {
 		case completionInline:
-			return fmt.Sprintf(m.CompletionInlineFmt, state.settingsDemoKey(shortcutAcceptSuggestion))
+			return fmt.Sprintf(m.CompletionInlineFmt, state.settingsDemoChord(shortcutAcceptSuggestion))
 		case completionList:
 			return m.CompletionList
 		}
-		return fmt.Sprintf(m.CompletionShortcutFmt, state.settingsDemoKey(shortcutCompletion))
+		return fmt.Sprintf(m.CompletionShortcutFmt, state.settingsDemoChord(shortcutCompletion))
 	case settingsDemoTabCycle:
 		return pick(state.history.tabCycle, m.TabCycleOn, m.TabCycleOff)
 	case settingsDemoPasswordHint:
@@ -168,7 +175,7 @@ func (s *demoScene) demoTab(x, y float32, name string, dot gfx.Color, dotAlpha, 
 }
 
 func (state *State) demoOutputAlerts(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.panel()
 	on := state.backgroundOutputAlerts
@@ -221,7 +228,7 @@ func (state *State) demoOutputAlerts(s *demoScene) {
 }
 
 func (state *State) demoLigatures(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	s.terminal()
 	on := !state.terminalLigaturesOff
 	col := s.prompt(0)
@@ -230,7 +237,12 @@ func (state *State) demoLigatures(s *demoScene) {
 	// one sign once the line is shown.
 	pairs := [][2]string{{"!=", "≠"}, {"=>", "⇒"}, {"->", "→"}, {"<=", "≤"}}
 	shown := s.fx()
+	// The pair as typed is drawn one character a cell, whatever the font can
+	// join, so the change to the joined sign is what the setting does.
+	ligatures := s.ligatures
 	draw := func(n int, col float32, pair [2]string) float32 {
+		s.ligatures = false
+		defer func() { s.ligatures = ligatures }()
 		if on {
 			s.text(n, col, pair[0], s.yellow, shown*(1-s.ramp(0.55, 0.62)))
 			s.text(n, col+0.5, pair[1], s.yellow, shown*s.ramp(0.55, 0.62))
@@ -238,6 +250,8 @@ func (state *State) demoLigatures(s *demoScene) {
 		}
 		return s.text(n, col, pair[0], s.yellow, shown)
 	}
+	s.ligatures = false
+	defer func() { s.ligatures = ligatures }()
 	col = s.text(1, 0, "a ", s.fg, shown)
 	col = draw(1, col, pairs[0])
 	col = s.text(1, col, " b  ", s.fg, shown)
@@ -270,7 +284,7 @@ func (state *State) demoClickMove(s *demoScene) {
 }
 
 func (state *State) demoRightPaste(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	s.terminal()
 	col := s.prompt(0)
 	at := col
@@ -286,7 +300,7 @@ func (state *State) demoRightPaste(s *demoScene) {
 }
 
 func (state *State) demoLinkClick(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.terminal()
 	col := s.text(0, 0, m.LinkDocs+" ", s.fg, 1)
@@ -308,7 +322,7 @@ func (state *State) demoLinkClick(s *demoScene) {
 }
 
 func (state *State) demoCopyOnSelect(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.terminal()
 	s.selection(0, 0, 21)
@@ -321,11 +335,11 @@ func (state *State) demoCopyOnSelect(s *demoScene) {
 		s.pill(m.Copied, pal.success, s.fx2(), true)
 		return
 	}
-	s.pill(fmt.Sprintf(m.CopyOffFmt, state.settingsDemoKey(shortcutCopy)), pal.text, s.fx2(), true)
+	s.pill(fmt.Sprintf(m.CopyOffFmt, state.settingsDemoChord(shortcutCopy)), pal.text, s.fx2(), true)
 }
 
 func (state *State) demoClipboard(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	d := m.SettingsDemos
 	pal := state.pal
 	s.terminal()
@@ -345,7 +359,7 @@ func (state *State) demoClipboard(s *demoScene) {
 }
 
 func (state *State) demoPasteConfirm(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	s.terminal()
 	lines := []string{"rm -rf build/", "make", "make install"}
 	if state.pasteConfirmOff {
@@ -369,13 +383,13 @@ func (state *State) demoPasteConfirm(s *demoScene) {
 }
 
 func (state *State) demoPasteImage(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.terminal()
 	width := s.canvas.TextWidth(m.ImageClipboard, metrics.FontSizeS) + 16
 	s.chip(gfx.Rect{X: s.rect.X + 10, Y: s.rect.Y + 8, Width: width, Height: 22}, m.ImageClipboard, pal.text, 1, pal.surface)
 	col := s.prompt(2)
-	key := state.settingsDemoKey(shortcutPaste)
+	key := state.settingsDemoChord(shortcutPaste)
 	if !state.pasteImageOff {
 		col = s.text(2, col, s.typed("~/.cache/motty/paste/0912.png", true), s.fg, 1)
 		s.cursor(2, col, 1)
@@ -388,7 +402,7 @@ func (state *State) demoPasteImage(s *demoScene) {
 }
 
 func (state *State) demoCompletion(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.terminal()
 	col := s.text(0, s.prompt(0), "git ch", s.fg, 1)
@@ -397,14 +411,14 @@ func (state *State) demoCompletion(s *demoScene) {
 	switch state.completionMode() {
 	case completionInline:
 		s.text(0, col+1, "eckout main", s.dim, s.fx())
-		key := state.settingsDemoKey(shortcutAcceptSuggestion)
+		key := state.settingsDemoChord(shortcutAcceptSuggestion)
 		after := s.text(3, 0, key+" ", s.fg, s.fx2())
 		s.text(3, after, m.CompletionAccept, s.dim, s.fx2())
 	case completionList:
 		s.menu(x-s.rect.X, y-s.rect.Y, 120, demoMenu{rows: []string{"checkout", "cherry-pick", "checkout -b"}}, s.fx())
 	default:
 		s.text(2, 0, m.CompletionQuiet, s.dim, 1-s.fx())
-		s.pill(state.settingsDemoKey(shortcutCompletion), pal.text, s.fx(), false)
+		s.pill(state.settingsDemoChord(shortcutCompletion), pal.text, s.fx(), false)
 		s.menu(x-s.rect.X, y-s.rect.Y, 120, demoMenu{rows: []string{"checkout", "cherry-pick"}}, s.fx2())
 	}
 }
@@ -428,7 +442,7 @@ func (state *State) demoTabCycle(s *demoScene) {
 }
 
 func (state *State) demoPasswordHint(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	s.terminal()
 	s.text(0, s.prompt(0), "sudo systemctl restart nginx", s.fg, 1)
 	col := s.text(1, 0, m.SettingsDemos.PasswordPrompt+" ", s.fg, 1)
@@ -443,7 +457,7 @@ func (state *State) demoPasswordHint(s *demoScene) {
 }
 
 func (state *State) demoShare(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.panel()
 	split := func(y float32, n int, alpha float32) {
@@ -533,7 +547,7 @@ func (state *State) demoFollow(s *demoScene, fromPanel bool) {
 }
 
 func (state *State) demoCloseOnEnd(s *demoScene) {
-	m := state.messages.SettingsDemos
+	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.panel()
 	s.words(10, 8, m.CloseEnded, pal.muted, 1, gfx.WeightRegular)
@@ -559,7 +573,7 @@ func (state *State) demoCloseOnEnd(s *demoScene) {
 }
 
 func (state *State) demoRestore(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	pal := state.pal
 	s.panel()
 	before, after := 1-s.ramp(0.40, 0.46), s.ramp(0.42, 0.48)
@@ -591,7 +605,7 @@ func (state *State) demoRestore(s *demoScene) {
 }
 
 func (state *State) demoReconnect(s *demoScene) {
-	m := state.messages
+	m := &state.messages
 	d := m.SettingsDemos
 	s.terminal()
 	s.text(0, s.prompt(0), "tail -f app.log", s.fg, 1)

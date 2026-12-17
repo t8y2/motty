@@ -614,7 +614,8 @@ func (state *State) openSettingsResult() {
 	state.selectSettingsCategory(entry.category)
 	state.showSettingsTab(entry.tab)
 	// A setting with a demo opens with it playing: what the search found is
-	// shown, not only named.
+	// shown, not only named. Any other result closes the demo that was open.
+	state.closeSettingsDemo()
 	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
 		state.openSettingsDemo(demo)
 	}

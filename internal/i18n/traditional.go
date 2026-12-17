@@ -4526,6 +4526,7 @@ var traditionalMux = MuxMessages{
 
 var traditionalSettingsDemos = SettingsDemoMessages{
 	Show:            "看演示",
+	NoKey:           "快速鍵（未設定）",
 	OutputAlertsOn:  "背景標籤用圓點提示輸出狀態",
 	OutputAlertsOff: "背景有輸出也不提示",
 	LigaturesOn:     "!= 顯示為 ≠",
@@ -4542,7 +4543,7 @@ var traditionalSettingsDemos = SettingsDemoMessages{
 	ClipboardAsk:    "伺服器寫剪貼簿前先問你",
 	ClipboardBlock:  "伺服器不能寫本機剪貼簿",
 	PasteConfirmOn:  "多行貼上先預覽",
-	PasteConfirmOff: "多行貼上立即執行",
+	PasteConfirmOff: "多行貼上直接送入，不先預覽",
 	PasteImageOn:    "貼上截圖：上傳並填入路徑",
 	PasteImageOff:   "貼上截圖沒有反應",
 
@@ -4562,7 +4563,7 @@ var traditionalSettingsDemos = SettingsDemoMessages{
 	CloseAlways:           "結束就關閉標籤",
 	CloseClean:            "出錯的標籤保留",
 	CloseKeep:             "結束後都保留",
-	RestoreOff:            "標籤還原，但都沒連上，點進去才連線",
+	RestoreOff:            "標籤還原但都沒連上，在標籤裡按 Enter 才連線",
 	RestoreActive:         "只自動連上你上次停留的標籤",
 	RestoreAll:            "所有標籤都自動連上",
 	ReconnectOff:          "中斷後按 Enter 重新連線",

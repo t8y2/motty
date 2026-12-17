@@ -18,6 +18,9 @@ type demoScene struct {
 	t      float32
 	cell   float32 // the width of one character
 	font   gfx.MonoFace
+	// ligatures is whether the terminal draws its font's ligatures.
+	ligatures bool
+	runs      [1]gfx.TextRun
 	// fg, bg, dim, green, red, yellow and blue are the terminal's colors.
 	fg, bg, dim, green, red, yellow, blue gfx.Color
 }
@@ -38,7 +41,8 @@ func newDemoScene(state *State, canvas *gfx.Canvas, rect gfx.Rect, t float32) de
 	}
 	return demoScene{
 		state: state, canvas: canvas, rect: rect, t: t, cell: cell, font: state.terminalFontFace,
-		fg: pal.termFG, bg: pal.terminal, dim: withAlpha(pal.termFG, 0.5),
+		ligatures: !state.terminalLigaturesOff,
+		fg:        pal.termFG, bg: pal.terminal, dim: withAlpha(pal.termFG, 0.5),
 		green: ansi(2), red: ansi(1), yellow: ansi(3), blue: ansi(4),
 	}
 }
@@ -100,14 +104,18 @@ func (s *demoScene) text(n int, col float32, value string, color gfx.Color, alph
 	style := gfx.TextStyle{Size: demoFontSize, Color: color, Mono: true, MonoFace: s.font}
 	// Words in the reader's language are set as words, not one character a
 	// cell: the grid would spread Chinese apart.
+	bounds := gfx.Rect{X: x, Y: y, Width: s.rect.X + s.rect.Width - x, Height: demoLine}
 	if demoProse(value) {
 		style = gfx.TextStyle{Size: demoFontSize, Color: color}
+		s.canvas.Label(value, bounds, style)
+		return col + float32(math.Ceil(float64(s.canvas.TextWidthStyle(value, style)/s.cell)))
 	}
-	s.canvas.Label(value, gfx.Rect{X: x, Y: y, Width: s.rect.X + s.rect.Width - x, Height: demoLine}, style)
-	if style.Mono {
-		return col + float32(len([]rune(value)))
-	}
-	return col + float32(math.Ceil(float64(s.canvas.TextWidthStyle(value, style)/s.cell)))
+	// One run on the cell grid, shaped as a terminal line is: a font's
+	// programming ligatures only where the terminal would draw them.
+	cells := int32(len([]rune(value)))
+	s.runs[0] = gfx.TextRun{Bytes: int32(len(value)), Cells: cells, Color: color, Ligatures: s.ligatures && cells > 1}
+	s.canvas.LabelRuns(value, gfx.Rect{X: x, Y: y, Width: float32(cells) * s.cell, Height: demoLine}, style, s.cell, s.runs[:1])
+	return col + float32(cells)
 }
 
 // demoProse reports whether value has a character beyond ASCII and the
@@ -208,7 +216,22 @@ func (s *demoScene) words(x, y float32, value string, color gfx.Color, alpha flo
 	}
 	color.Alpha *= alpha
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Weight: weight, Color: color}
-	s.canvas.Label(value, gfx.Rect{X: s.rect.X + x, Y: s.rect.Y + y, Width: s.rect.Width - x - 8, Height: 16}, style)
+	width := s.rect.Width - x - 8
+	// A longer line in a larger interface font ends in an ellipsis inside
+	// the scene rather than running past it.
+	if s.canvas.TextWidthStyle(value, style) > width {
+		value = demoFit(s.canvas, value, style, width)
+	}
+	s.canvas.Label(value, gfx.Rect{X: s.rect.X + x, Y: s.rect.Y + y, Width: width, Height: 16}, style)
+}
+
+// demoFit cuts value to width with an ellipsis.
+func demoFit(canvas *gfx.Canvas, value string, style gfx.TextStyle, width float32) string {
+	runes := []rune(value)
+	for len(runes) > 0 && canvas.TextWidthStyle(string(runes)+"…", style) > width {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
 }
 
 // demoMenu is a menu or a question drawn over the terminal: an optional

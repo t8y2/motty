@@ -20,9 +20,8 @@ import (
 var settingsDemoHits = tree.Feature("settings-demo")
 
 var (
-	hitSettingsDemos       = tree.Sub(settingsDemoHits, tree.Name("open")) // + settingsDemo
-	hitSettingsDemoScene   = tree.ID(settingsDemoHits, "scene")
-	hitSettingsDemoDismiss = tree.ID(settingsDemoHits, "dismiss")
+	hitSettingsDemos     = tree.Sub(settingsDemoHits, tree.Name("open")) // + settingsDemo
+	hitSettingsDemoScene = tree.ID(settingsDemoHits, "scene")
 )
 
 // settingsDemo names a row's demo.
@@ -57,122 +56,142 @@ const (
 	// settingsDemoStill is the moment shown with animations off: every step
 	// of the scene has happened and nothing has begun to fade out.
 	settingsDemoStill = float32(0.9)
-	// settingsDemoKeep is how soon after the press that closed a panel the
-	// press must reach the panel's row to keep it: Escape has no press of its
-	// own, and the reader's next one is not the same press.
-	settingsDemoKeep = 500 * time.Millisecond
 )
+
+// The ▶'s mark, made once.
+var settingsDemoMark = gfx.NewPath(8, 9, gfx.MoveTo(0, 0), gfx.LineTo(8, 4.5), gfx.LineTo(0, 9), gfx.ClosePath())
 
 // settingsDemoUI is the demo panel that is open and where its loop is: the
 // time it has played, and the paint it last played at, which the pointer
-// over the scene holds it still from.
+// over the scene holds it still from. row and panel are where the open
+// demo's row and panel were laid out, for the press that closes it.
 type settingsDemoUI struct {
 	open    settingsDemo
 	started bool
+	paused  bool
 	elapsed time.Duration
 	last    time.Duration
-	// closing is the demo a press outside its panel just closed. The press
-	// goes on to what lies under it, and when that is the demo's own row, its
-	// switch say, the panel comes back to play the new value.
-	closing   settingsDemo
-	closingAt time.Duration
+	row     gfx.Rect
+	panel   gfx.Rect
 }
 
-// settingsDemoButton declares the ▶ beside a row's name. Its hit is
-// settingsDemoHit's.
-func (page *settingsPage) settingsDemoButton(demo settingsDemo) ui.Box {
+// settingsDemoButton declares the ▶ beside a row's name, a button of its
+// own in the row's place in the Tab order.
+func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 	state := page.state
 	pal := state.pal
 	view := &state.settings.demo
-	id := hitSettingsDemos.At(int(demo))
-	canvas := page.canvas()
-	if canvas != nil && canvas.Clicked(id) {
-		switch {
-		case view.open == demo:
-			state.closeSettingsDemo()
-		case view.closing == demo:
-			// The press closed the panel on its way here: the ▶ toggles it
-			// shut, and its own row does not bring it back.
-			view.closing = settingsDemoNone
-		default:
-			state.openSettingsDemo(demo)
-		}
-	}
 	open := view.open == demo
-	hovered := canvas != nil && canvas.Hovered() == id
-	ringed := canvas != nil && canvas.FocusVisible() == id
-	button := ui.Slot().Size(18, 18).Shrink(0).MarginSides(0, 0, 0, 6)
+	id := hitSettingsDemos.At(int(demo))
+	options := gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: open, Cursor: gfx.PointerCursorHand}
+	if open {
+		options.Description = state.settingsDemoCaption(demo)
+	}
+	button := ui.Slot().Size(18, 18).Shrink(0).MarginSides(0, 0, 0, 6).
+		HitWith(id, label+" · "+state.messages.SettingsDemos.Show, options)
 	button.Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		border, ink, fill := pal.line, pal.muted, pal.surface
-		if open || hovered {
+		if open || d.State.Hovered {
 			border, ink, fill = pal.accent, pal.accent, pal.accentSoft
 		}
 		d.Canvas.RoundedBorder(r, 9, 1, border, fill)
-		if ringed {
+		if d.State.FocusVisible {
 			d.Canvas.RoundedOutline(gfx.Rect{X: r.X - 2, Y: r.Y - 2, Width: r.Width + 4, Height: r.Height + 4}, 11, 2, pal.focus)
 		}
-		mark := gfx.NewPath(8, 9, gfx.MoveTo(0, 0), gfx.LineTo(8, 4.5), gfx.LineTo(0, 9), gfx.ClosePath())
-		d.Canvas.DrawPath(mark, gfx.Rect{X: r.X + 6, Y: r.Y + 4.5, Width: 8, Height: 9}, gfx.PathStyle{Fill: ink})
+		d.Canvas.DrawPath(settingsDemoMark, gfx.Rect{X: r.X + 6, Y: r.Y + 4.5, Width: 8, Height: 9}, gfx.PathStyle{Fill: ink})
 	})
-	return button
+	button.Tooltip(state.messages.SettingsDemos.Show)
+	if button.Clicked() {
+		if open {
+			state.closeSettingsDemo()
+		} else {
+			state.openSettingsDemo(demo)
+		}
+	}
 }
 
-// settingsDemoHit makes the ▶ a button. The hit is the page's, painted once
-// the page is laid out, and after the words that label the row's control, so
-// it lies over them.
-func (page *settingsPage) settingsDemoHit(demo settingsDemo, label string, button ui.Box) {
-	page.hitOn(button, hitSettingsDemos.At(int(demo)), label+" · "+page.state.messages.SettingsDemos.Show, gfx.HitOptions{
-		Role: gfx.RoleButton, Expandable: true, Expanded: page.state.settings.demo.open == demo, Cursor: gfx.PointerCursorHand,
-	})
-}
-
-// settingsDemoPanel declares the open demo's panel under its row. The row is
-// the panel's anchor and a press on it goes through to it.
+// settingsDemoPanel declares the open demo's panel under its row. It is a
+// panel without a dismiss target of its own: a press outside it and its row
+// closes it (settingsDemoPointer), so a press on the row's control reaches
+// that control and the panel plays the new value; Escape closes it
+// (settingsDemoKey).
 func (page *settingsPage) settingsDemoPanel(demo settingsDemo, row ui.Box) {
 	state := page.state
 	if state.settings.demo.open != demo {
 		return
 	}
+	page.demoRow = row
 	shown := true
 	spec := ui.PopoverSpec{
 		Align: ui.Start, AlignOffset: 12, Offset: 2, Width: settingsDemoWidth + 16, Padding: 8,
-		DismissID: hitSettingsDemoDismiss, KeepOpenOnAnchor: true, Instant: state.animationsOff,
+		NoDismiss: true, KeepOpenOnAnchor: true, Instant: state.animationsOff,
 	}
-	if ui.Popover(row, &shown, spec, func() { state.declareSettingsDemo(demo) }) {
-		// A press goes on to what lies under it, in the next pass; Escape
-		// has none, and the next press is then the reader's own.
+	ui.Popover(row, &shown, spec, func() { state.declareSettingsDemo(demo) })
+}
+
+// settingsDemoPlaced notes where the open demo's row and panel were laid
+// out, and closes the panel once its row has left the page's view (a wheel
+// or the page keys moved it away) or the keyboard has moved to a control
+// outside the row, which the panel may lie over.
+func (state *State) settingsDemoPlaced(canvas *gfx.Canvas, page *settingsPage) {
+	view := &state.settings.demo
+	if view.open == settingsDemoNone {
+		return
+	}
+	if !page.demoRow.Valid() {
 		state.closeSettingsDemo()
-		state.settings.demo.closing = demo
-		if canvas := page.canvas(); canvas != nil {
-			state.settings.demo.closingAt = canvas.Now()
+		return
+	}
+	view.row = page.demoRow.Rect()
+	if bounds, ok := canvas.HitBounds(hitSettingsDemoScene); ok {
+		view.panel = gfx.Rect{X: bounds.X - 8, Y: bounds.Y - 8, Width: bounds.Width + 16, Height: bounds.Height + 60}
+	}
+	// A search result's row is measured in this paint and shown in the next.
+	if page.anchored || state.settings.jump != "" {
+		return
+	}
+	if area := page.scroll.Rect(); view.row.Y+view.row.Height <= area.Y || view.row.Y >= area.Y+area.Height {
+		state.closeSettingsDemo()
+		canvas.RequestFrame()
+		return
+	}
+	if focused := canvas.FocusVisible(); !focused.IsZero() {
+		if bounds, ok := canvas.HitBounds(focused); ok && !demoInside(bounds, view.row) {
+			state.closeSettingsDemo()
+			canvas.RequestFrame()
 		}
 	}
 }
 
-// keepSettingsDemo opens the panel again when the press that closed it went
-// on to a control of the demo's own row. It runs once the page is laid out
-// and painted, when that control's place is known.
-func (state *State) keepSettingsDemo(canvas *gfx.Canvas, page *settingsPage) {
+// settingsDemoPointer closes the open demo on a press outside its panel and
+// its row. The press goes on to what it was aimed at, as a press outside a
+// web popover does.
+func (state *State) settingsDemoPointer(event gfx.PointerEvent) {
 	view := &state.settings.demo
-	if view.closing == settingsDemoNone {
+	if view.open == settingsDemoNone || event.Kind != gfx.PointerDown {
 		return
 	}
-	id, ok := canvas.ClickTarget()
-	if !ok || id == hitSettingsDemoDismiss {
-		return // the paint of the press that closed it, or one with no press
-	}
-	demo := view.closing
-	view.closing = settingsDemoNone
-	if canvas.Now()-view.closingAt > settingsDemoKeep || !page.demoRow.Valid() {
+	at := gfx.Rect{X: event.X, Y: event.Y}
+	if demoInside(at, view.row) || demoInside(at, view.panel) {
 		return
 	}
-	hit, found := canvas.HitBounds(id)
-	row := page.demoRow.Rect()
-	if found && hit.X >= row.X && hit.X+hit.Width <= row.X+row.Width+0.5 && hit.Y >= row.Y && hit.Y+hit.Height <= row.Y+row.Height+0.5 {
-		state.openSettingsDemo(demo)
-		canvas.RequestFrame()
+	state.closeSettingsDemo()
+}
+
+// settingsDemoKey closes the open demo on Escape.
+func (state *State) settingsDemoKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.settings.demo.open == settingsDemoNone || event.Release || event.Key != gfx.KeyEscape {
+		return gfx.EventResult{}, false
 	}
+	state.closeSettingsDemo()
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
+// demoInside reports whether rect lies within area.
+func demoInside(rect, area gfx.Rect) bool {
+	return area.Width > 0 && rect.X >= area.X && rect.Y >= area.Y &&
+		rect.X+rect.Width <= area.X+area.Width+0.5 && rect.Y+rect.Height <= area.Y+area.Height+0.5
 }
 
 func (state *State) openSettingsDemo(demo settingsDemo) {
@@ -184,11 +203,12 @@ func (state *State) closeSettingsDemo() {
 }
 
 // declareSettingsDemo declares the panel's body: the scene and its caption.
+// The scene is a status that says the caption again when the value changes.
 func (state *State) declareSettingsDemo(demo settingsDemo) {
 	caption := state.settingsDemoCaption(demo)
 	ui.Column().Width(settingsDemoWidth).Gap(7).Children(func() {
 		ui.Slot().Size(settingsDemoWidth, settingsDemoHeight).Shrink(0).Draw(func(d *ui.DrawContext) {
-			d.Canvas.HitWithOptions(hitSettingsDemoScene, d.Rect, caption, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+			d.Canvas.HitWithOptions(hitSettingsDemoScene, d.Rect, caption, gfx.HitOptions{Role: gfx.RoleStatus, Live: gfx.LivePolite, SkipFocus: true})
 			scene := newDemoScene(state, d.Canvas, d.Rect, state.settingsDemoTime(d.Canvas))
 			d.Canvas.ClipRounded(d.Rect, 8)
 			state.paintSettingsDemo(demo, &scene)
@@ -199,25 +219,32 @@ func (state *State) declareSettingsDemo(demo settingsDemo) {
 }
 
 // settingsDemoTime is how far into its loop the demo is, from 0 to 1. The
-// pointer over the scene holds it where it is; with animations off it is the
-// still moment.
+// pointer over the scene holds it where it is and asks for no frames until
+// it leaves; with animations off it is the still moment.
 func (state *State) settingsDemoTime(canvas *gfx.Canvas) float32 {
 	if state.animationsOff || canvas.ReduceMotion() {
 		return settingsDemoStill
 	}
 	view := &state.settings.demo
 	now := canvas.Now()
-	if view.started && canvas.Hovered() != hitSettingsDemoScene {
+	switch {
+	case canvas.Hovered() == hitSettingsDemoScene:
+		view.paused = true
+	case view.started && !view.paused:
 		view.elapsed += now - view.last
+		fallthrough
+	default:
+		view.paused = false
+		canvas.RequestFrameIn(time.Second / 30)
 	}
 	view.started, view.last = true, now
-	canvas.RequestFrameIn(time.Second / 30)
 	return float32(view.elapsed%settingsDemoLoop) / float32(settingsDemoLoop)
 }
 
-// settingsDemoFor is the demo of a row, by the row's name.
+// settingsDemoFor is the demo of a search result, by its row's name: the
+// search's entries are the application's own rows.
 func (state *State) settingsDemoFor(label string) settingsDemo {
-	m := state.messages
+	m := &state.messages
 	switch label {
 	case "":
 		return settingsDemoNone
