@@ -60,6 +60,9 @@ func (scroll monitorScroll) ScrollForKey(offset float32, key gfx.Key, step float
 
 // scrollMonitor moves the docked panel's body by the wheel.
 func (state *State) scrollMonitor(e gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) || !pointInRect(e.X, e.Y, state.monitorRect) {
 		return gfx.EventResult{}, false
 	}
@@ -80,7 +83,10 @@ func (state *State) scrollMonitor(e gfx.ScrollEvent) (gfx.EventResult, bool) {
 }
 
 func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal != modalNone || state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
 		return gfx.EventResult{}, false
 	}
 	// A secondary press on a process row opens that process's actions, as the
@@ -93,7 +99,10 @@ func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
 }
 
 func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.modal != modalNone || state.activeSection != sectionTerminal || e.Release {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || e.Release {
 		return gfx.EventResult{}, false
 	}
 	if !state.monitorShown(state.deck.ActiveWorkspace()) {

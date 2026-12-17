@@ -21,7 +21,7 @@ type noteWindow struct {
 }
 
 func (s *State) openNoteWindow(id string) {
-	if s.options.OpenContentWindow == nil || s.noteIndex(id) < 0 {
+	if (s.options.OpenContentWindow == nil && s.terminalOnly) || s.noteIndex(id) < 0 {
 		return
 	}
 	m := &s.fileWindows
@@ -44,6 +44,10 @@ func (s *State) openNoteWindow(id string) {
 	d := &fileDocument{owner: s, cacheKey: key, ready: true, local: true, note: &noteWindow{id: id}}
 	d.syncNoteWindow()
 	m.documents[key], m.pending = d, key
+	if !s.moduleDefaultDetached(moduleDocuments) && !s.terminalOnly {
+		s.openDocumentInMainTab(d)
+		return
+	}
 	if err := m.present(d); err != nil {
 		m.forgetDocument(d)
 		s.fileOpenNotice(nil, s.messages.FileWindow.CannotOpen, err.Error(), components.ToastError)
@@ -136,7 +140,17 @@ func (d *fileDocument) declareNoteWindow() {
 	s := d.owner
 	theme := s.Theme()
 	ui.Column().Fill().Children(func() {
-		declareWindowTitlebar(s.pal, d.name, d.source)
+		declareDetachedTitlebar(s.pal, detachedTitlebarSpec{
+			icon:         lucideIcons[iconNotebook],
+			title:        d.name,
+			subtitle:     d.source,
+			chipID:       hitDocumentDetachedChip,
+			chipHint:     s.messages.ModuleWindows.DragChipHint,
+			dockID:       hitDocumentTitlebarDock,
+			dockHint:     s.messages.ModuleWindows.DockBack,
+			dockDisabled: d.closePending() || s.fileWindows.closingAll,
+			onDock:       func() { s.moveDocumentToTab(d) },
+		})
 		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
 			s.fileWindows.declareTabsSection(ui.PageBounds().Width)
 			ui.Divider().Background(theme.Border)

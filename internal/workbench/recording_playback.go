@@ -124,7 +124,13 @@ func (state *State) chooseRecording() {
 // are dragged when they are dropped, so the hover accepts on the place alone;
 // the file's content then decides, and a file that is not a recording says so.
 func (state *State) recordingDropArea(x, y float32) bool {
-	return state.modal == modalNone && !state.pointInContext(x, y)
+	if state.modal != modalNone || state.pointInContext(x, y) {
+		return false
+	}
+	if _, onPane := state.paneBoundsAt(x, y); onPane {
+		return false
+	}
+	return true
 }
 
 func readRecordingFile(path string) (*recordingFile, error) {

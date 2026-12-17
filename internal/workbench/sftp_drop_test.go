@@ -164,3 +164,98 @@ func TestLocalTerminalFileDropCopiesRefreshesAndReportsConflicts(t *testing.T) {
 		t.Fatalf("existing destination = %q, %v", got, err)
 	}
 }
+
+// A file dropped on a remote terminal whose upload cannot start must not fall
+// into recording playback: the page's recording drop area stops at terminal
+// panes.
+func TestDroppingAFileOnATerminalWithoutAFolderIsNotPlayedAsARecording(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("plain file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Paint(&gfx.Canvas{}, size)
+	pane, ok := state.paneForSession(session.ID)
+	if !ok {
+		t.Fatalf("session %d has no pane", session.ID)
+	}
+	bounds := pixelBounds(state.workspacePixelBounds(size), pane.Bounds)
+	x, y := bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
+	if over := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: x, Y: y}); over.Handled {
+		t.Fatal("a terminal that cannot upload accepted the hover as a recording drop")
+	}
+	if drop := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: x, Y: y, Paths: []string{file}}); drop.Handled {
+		t.Fatal("a terminal that cannot upload accepted the drop as a recording")
+	}
+	if state.playback != nil || state.modal == modalRecordingPlayback {
+		t.Fatal("a plain file dropped on a terminal opened recording playback")
+	}
+	for _, item := range state.fileNotices.items {
+		if item.title == state.messages.RecordingOpen {
+			t.Fatalf("dropping on a terminal reported a recording failure: %+v", item)
+		}
+	}
+}
+
+// A host confined to its interactive session cannot receive dropped files over
+// SFTP; the terminal says so instead of treating the file as a recording.
+func TestDroppingAFileOnAnInteractiveOnlyTerminalExplainsWhyItCannotUpload(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.host.InteractiveOnly = true
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("plain file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Paint(&gfx.Canvas{}, size)
+	pane, ok := state.paneForSession(session.ID)
+	if !ok {
+		t.Fatalf("session %d has no pane", session.ID)
+	}
+	bounds := pixelBounds(state.workspacePixelBounds(size), pane.Bounds)
+	x, y := bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
+	if over := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: x, Y: y}); !over.Handled {
+		t.Fatal("an interactive-only terminal did not accept the hover")
+	}
+	if state.terminalDrop != (terminalDrop{}) {
+		t.Fatalf("an interactive-only terminal showed an upload target: %+v", state.terminalDrop)
+	}
+	if drop := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: x, Y: y, Paths: []string{file}}); !drop.Handled {
+		t.Fatal("an interactive-only terminal did not take the drop")
+	}
+	if len(state.fileNotices.items) == 0 {
+		t.Fatal("an interactive-only terminal gave no reason for refusing the drop")
+	}
+	notice := state.fileNotices.items[len(state.fileNotices.items)-1]
+	if notice.title != session.Title || notice.detail != state.messages.SFTPErrInteractiveOnly {
+		t.Fatalf("drop notice = %+v, want title %q detail %q", notice, session.Title, state.messages.SFTPErrInteractiveOnly)
+	}
+	if state.playback != nil || state.modal == modalRecordingPlayback {
+		t.Fatal("an interactive-only terminal opened recording playback")
+	}
+}
+
+// Playback keeps taking a recording dropped on a page that is neither a
+// terminal nor a file panel.
+func TestDroppingARecordingOutsideTerminalsStillPlaysIt(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.activeSection = sectionHosts
+	recording := terminalRecording{
+		cols: 80, rows: 24,
+		events: []terminalRecordingEvent{{direction: terminalRecordingOutput, data: []byte("hello\r\n")}},
+	}
+	path := filepath.Join(t.TempDir(), "demo.cast")
+	if err := os.WriteFile(path, encodeAsciicast(&recording, "demo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	if drop := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: 700, Y: 450, Paths: []string{path}}); !drop.Handled {
+		t.Fatal("a recording dropped on the hosts page was not accepted")
+	}
+	if state.modal != modalRecordingPlayback || state.playback == nil || state.playback.title != "demo" {
+		t.Fatalf("playback modal=%v play=%+v", state.modal, state.playback)
+	}
+}

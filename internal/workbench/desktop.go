@@ -1691,6 +1691,13 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
 				if withTools {
 					state.declareDesktopTools(session, view, bounds)
+					if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
+						notesStyle := iconButtonQuiet
+						if state.notesPanelOpen() {
+							notesStyle = iconButtonActive
+						}
+						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+					}
 					captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
 					if view.released {
 						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
@@ -1705,6 +1712,32 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 		})
 		ui.Row().FillWidth().Height(1).Self(ui.End).Background(pal.line)
 	})
+}
+
+// desktopInfoBarSession is the active desktop pane when its normal info bar
+// with tools is on screen: not chromeless, not a fullscreen desktop.
+func (state *State) desktopInfoBarSession() *Session {
+	if state.activeSection != sectionTerminal || state.fullscreenDesktop() != nil {
+		return nil
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.desk == nil || session.desk.chromeless || session.desk.fullscreen {
+		return nil
+	}
+	return session
+}
+
+// desktopOwnsNotesToggle reports whether this desktop pane is where the notes
+// toggle lives: its info bar is drawn and no shared terminal rail carries the
+// workspace's terminal tools. A desktop sharing its workspace with a live
+// terminal gets the toggle from that rail instead, so the action has one place.
+func (state *State) desktopOwnsNotesToggle(session *Session) bool {
+	active := state.desktopInfoBarSession()
+	if session == nil || active == nil || active.ID != session.ID {
+		return false
+	}
+	rail, _ := state.toolbarRailSession()
+	return rail == nil
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2071,7 +2104,7 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 	}
 	state.desktopFocus = gfx.ID{}
 	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
-		if state.hostsPanelOwnsTreeFocus(focused) {
+		if state.hostsPanelOwnsTreeFocus(focused) || state.noteSidebarOwnsFocus(focused) {
 			return
 		}
 		for _, hit := range canvas.Hits() {

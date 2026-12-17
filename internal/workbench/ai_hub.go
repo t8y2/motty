@@ -57,6 +57,7 @@ type AIHub struct {
 	windows  []*hubWindow
 	nextID   int
 	server   *mcp.Server
+	clients  *httpAgentClients
 	done     chan struct{}
 	addr     string
 	token    string
@@ -108,6 +109,7 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.mu.Lock()
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
+	state.ai.desktopMCPHub = hub
 	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
 	state.setMCPEndpoint(addr, token, startErr)
@@ -117,12 +119,19 @@ func (hub *AIHub) Add(state *State, show func()) {
 // Remove stops listing a window.
 func (hub *AIHub) Remove(state *State) {
 	hub.mu.Lock()
-	defer hub.mu.Unlock()
 	for index, window := range hub.windows {
 		if window.state == state {
+			if state.ai.desktopMCPHub == hub {
+				state.ai.desktopMCPHub = nil
+			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
-			return
+			break
 		}
+	}
+	last := len(hub.windows) == 0
+	hub.mu.Unlock()
+	if last {
+		hub.disconnectHTTPClients()
 	}
 }
 
@@ -255,8 +264,9 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 }
 
 func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
+	clients := &httpAgentClients{hub: hub, master: token, active: make(map[string]*httpAgent)}
 	server, err := mcp.New(mcp.Config{
-		Token: token, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
+		Token: token, ClientServer: clients.resolve, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
 		CallTimeout: mcpCallTimeout, Tools: hub.catalog(mode),
 	})
 	if err != nil {
@@ -266,6 +276,13 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	if err != nil {
 		return err
 	}
+	clients.db, err = store.Open(hub.path)
+	if err != nil {
+		_ = listener.Close()
+		_ = server.Shutdown(context.Background())
+		return err
+	}
+	_ = clients.db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	address := "http://" + listener.Addr().String() + mcp.Path
 	done := make(chan struct{})
 	calls, endCalls := context.WithCancel(hub.lifetime)
@@ -273,11 +290,8 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr, hub.mode =
 		server, done, address, token, listener.Addr().(*net.TCPAddr).Port, "", mode
 	hub.calls, hub.endCalls = calls, endCalls
+	hub.clients = clients
 	hub.mu.Unlock()
-	if db, openErr := store.Open(hub.path); openErr == nil {
-		_ = db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
-		_ = db.Close()
-	}
 	go func() {
 		defer close(done)
 		_ = server.Serve(listener)
@@ -319,7 +333,8 @@ func mcpHTTPPorts(remembered int) []int {
 
 func (hub *AIHub) stop() {
 	hub.mu.Lock()
-	server, done := hub.server, hub.done
+	server, done, clients := hub.server, hub.done, hub.clients
+	hub.clients = nil
 	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr = nil, nil, "", "", 0, ""
 	windows := hub.endCallsLocked()
 	hub.mu.Unlock()
@@ -332,6 +347,7 @@ func (hub *AIHub) stop() {
 	defer cancel()
 	_ = server.Shutdown(ctx)
 	<-done
+	clients.close()
 	hub.outputs.Clear()
 }
 
@@ -495,9 +511,10 @@ func (hub *AIHub) setLevel(mode gate.Mode) error {
 	if agentModeRank(mode) < agentModeRank(previous) {
 		windows = hub.endCallsLocked()
 	}
-	server := hub.server
+	server, clients := hub.server, hub.clients
 	hub.mu.Unlock()
 	hub.stopEndedJobs(windows)
+	clients.refresh()
 	_, err := server.SetTools(hub.catalog(mode))
 	return err
 }
@@ -536,38 +553,43 @@ func callEnded(ctx context.Context) bool {
 	return calls != nil && calls.Err() != nil
 }
 
-// dispatch checks the profile before serving even cached tool outputs.
-func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Result {
+// Both window and saved-host calls obey the application lock and HTTP level.
+func (hub *AIHub) clientContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	hub.mu.Lock()
 	locked := len(hub.windows) == 0 || hub.windows[0].state.appAccessBlocked()
 	calls := hub.calls
 	hub.mu.Unlock()
-	if locked {
+	if locked || calls == nil || calls.Err() != nil {
+		return ctx, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(calls, cancel)
+	return context.WithValue(ctx, hubCallsKey{}, calls), func() {
+		stop()
+		cancel()
+	}
+}
+
+// dispatch checks the profile before serving even cached tool outputs.
+func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Result {
+	ctx, cancel := hub.clientContext(ctx)
+	if cancel == nil {
 		return gate.Result{Text: errAppLocked.Error(), IsError: true, Denied: true}
 	}
-	// A level lowered while the call runs ends it here, where the command it
-	// is typing is interrupted with it.
-	ctx, cancel := context.WithCancel(ctx)
-	defer context.AfterFunc(calls, cancel)()
-	ctx = context.WithValue(ctx, hubCallsKey{}, calls)
+	defer cancel()
 	if name == mcpHostUpdate || name == mcpTerminalOpen {
-		defer cancel()
 		return hub.runDesktopHostTool(ctx, name, raw)
 	}
 	if isDesktopForwardTool(name) {
-		defer cancel()
 		return hub.runDesktopForwardTool(ctx, name, raw)
 	}
 	if isDesktopLocalProxyTool(name) {
-		defer cancel()
 		return hub.runDesktopLocalProxyTool(ctx, name, raw)
 	}
 	if name == mcpSessionReconnect || name == mcpSessionClose {
-		defer cancel()
 		return hub.runDesktopSessionTool(ctx, name, raw)
 	}
 	if isDesktopSFTPTool(name) {
-		defer cancel()
 		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
 	return hub.gate().Run(ctx, name, raw)

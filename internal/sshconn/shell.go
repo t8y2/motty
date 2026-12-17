@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +66,9 @@ type ShellConfig struct {
 	// called from any goroutine and must not block; the owner then calls Drain
 	// on its own thread.
 	Notify func()
+	// X11Builtin, when set, is the in-app X11 display server that receives
+	// forwarded X11 connections when no local DISPLAY was chosen explicitly.
+	X11Builtin x11fwd.Builtin
 	// X11, when set, asks the server to forward X11 connections of this
 	// session to the display it describes. Forwarding that cannot be set up
 	// never stops the shell; see Shell.X11Note.
@@ -122,6 +126,12 @@ type Shell struct {
 // on the first session of the connection. Shell integration is installed
 // afterwards, into the running shell; see UploadIntegration.
 func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
+	return conn.OpenShellContext(context.Background(), config)
+}
+
+// OpenShellContext bounds the SSH channel and PTY handshake. Once open the
+// caller owns the shell and closes it independently of the request context.
+func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Shell, error) {
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
@@ -149,7 +159,17 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
 		kind = shellkind.Console
 	}
-	session, err := client.NewSession()
+	var session *ssh.Session
+	var err error
+	if ctx.Done() == nil {
+		session, err = client.NewSession()
+	} else {
+		session, err = openCommandSession(ctx, client)
+		if err == nil {
+			stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+			defer stop()
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
 	}
@@ -199,7 +219,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	}
 	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{}), kind: kind}
 	if config.X11 != nil {
-		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11)
+		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11, config.X11Builtin)
 	}
 	if config.AgentForward {
 		// The session request names this shell only; the channel handler on

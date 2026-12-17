@@ -77,6 +77,7 @@ type Messages struct {
 	Dashboard      DashboardMessages
 	FileWindow     FileWindowMessages
 	SFTPWindow     SFTPWindowMessages
+	ModuleWindows  ModuleWindowsMessages
 	Transfers      TransferCenterMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
@@ -1407,6 +1408,8 @@ type Messages struct {
 	DashboardSudoDisable    string
 	DashboardSudoHint       string
 	SFTPOpen                string
+	SFTPExecute             string
+	SFTPExecuteTerminalBusy string
 	SFTPRename              string
 	SFTPMove                string
 	SFTPDelete              string

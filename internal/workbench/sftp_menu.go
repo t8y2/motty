@@ -17,6 +17,7 @@ var sftpMenuHits = tree.Feature("sftp-menu")
 var (
 	hitSFTPMenuDismiss      = tree.ID(sftpMenuHits, "sftp-menu-dismiss")
 	hitSFTPMenuOpen         = tree.ID(sftpMenuHits, "sftp-menu-open")
+	hitSFTPMenuExecute      = tree.ID(sftpMenuHits, "sftp-menu-execute")
 	hitSFTPMenuDownload     = tree.ID(sftpMenuHits, "sftp-menu-download")
 	hitSFTPMenuDownloadHere = tree.ID(sftpMenuHits, "sftp-menu-download-here")
 	hitSFTPMenuSend         = tree.ID(sftpMenuHits, "sftp-menu-send")
@@ -44,6 +45,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 	switch id {
 	case hitSFTPMenuOpen:
 		return hitSFTPOpenEntry, true
+	case hitSFTPMenuExecute:
+		return hitSFTPExecute, true
 	case hitSFTPMenuDownload:
 		return hitSFTPDownload, true
 	case hitSFTPMenuDownloadHere:
@@ -116,7 +119,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || session.files == nil || session.files.editPath != "" {
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil || session.files.editPath != "" {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -153,7 +156,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 
 // sftpMenuView is the panel an open menu acts on, if it is still there to act on.
 func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
-	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modal != modalNone || state.sftpMenu.session != state.activeSessionID {
+	if !state.sftpMenu.open || state.activeSection != sectionTerminal || state.modalBlocksPanel() || state.sftpMenu.session != state.activeSessionID {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)
@@ -185,6 +188,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	var rows menuRows
 	if one {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuOpen, Label: messages.SFTPOpen, Icon: icon(iconFolderOpen), Disabled: busy})
+		if !local && sftpEntryExecutable(session, selected) {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuExecute, Label: messages.SFTPExecute, Icon: icon(iconPlay), Disabled: busy || !state.canExecuteRemoteSFTP(session, view)})
+		}
 		if local && selected.Mode.IsRegular() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy})
 		}

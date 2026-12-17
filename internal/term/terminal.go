@@ -1,6 +1,10 @@
 package term
 
-import "unicode/utf8"
+import (
+	"slices"
+	"time"
+	"unicode/utf8"
+)
 
 // Limits that keep the memory a hostile or buggy stream can claim bounded.
 const (
@@ -1430,9 +1434,24 @@ func (t *Terminal) Text() string {
 // breaks are preserved; trailing empty rows are omitted. Concealed cells are
 // exported as spaces rather than leaking their contents.
 func (t *Terminal) AppendRetainedText(dst []byte) []byte {
+	return t.appendRetainedText(dst, nil)
+}
+
+// AppendRetainedTextWithTimestamps appends the visible text retained by the
+// active terminal buffer, prefixing each timestamped logical line with the
+// local date and time it was written. Soft-wrapped rows stay joined.
+func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte) []byte {
+	return t.appendRetainedText(dst, time.Local)
+}
+
+func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) []byte {
 	start := len(dst)
+	var written int64
 	for index := 0; index < t.bufferLineCount(); index++ {
 		line := t.bufferLine(index)
+		if timestampZone != nil && !t.onAlt && t.lineHead(index) {
+			written = line.at
+		}
 		lineStart := len(dst)
 		mark := 0
 		for column, cell := range line.cells {
@@ -1459,6 +1478,15 @@ func (t *Terminal) AppendRetainedText(dst []byte) []byte {
 		}
 		for len(dst) > lineStart && dst[len(dst)-1] == ' ' {
 			dst = dst[:len(dst)-1]
+		}
+		// Wait for the first visible text of the logical line. A blank or
+		// entirely concealed line must not produce a timestamp on its own.
+		if written != 0 && len(dst) > lineStart {
+			const layout = time.DateTime + " "
+			var scratch [len(layout)]byte
+			prefix := time.Unix(written, 0).In(timestampZone).AppendFormat(scratch[:0], layout)
+			dst = slices.Insert(dst, lineStart, prefix...)
+			written = 0
 		}
 		if !line.wrapped {
 			dst = append(dst, '\n')

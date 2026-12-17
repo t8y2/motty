@@ -543,7 +543,7 @@ func (w sftpPlaceBrowser) declareBookmarkScopeMenu(trigger ui.Box) {
 	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeSite, Label: m.FavoriteSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: rs == nil || rs.host.CatalogID == ""})
 	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeShared, Label: m.FavoriteShared, Kind: components.ContextMenuRadio, Selected: b.shared})
 	ui.Menu(trigger, &b.scopeOpen, func(menu *ui.MenuItems) {
-		rows.declare(menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
+		rows.declare(w.owner.after, menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
 	})
 }
 

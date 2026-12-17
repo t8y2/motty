@@ -842,6 +842,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1321,6 +1322,7 @@ func (state *State) Wake() {
 	defer state.syncDesktopSleep()
 	defer state.flushTerminalDirectories()
 	defer state.syncLocalProxySessions()
+	defer state.syncDetachedModules()
 	state.adoptHistoryClear()
 	state.adoptCompletion()
 	state.pumpNoteLinks()
@@ -1368,6 +1370,7 @@ func (state *State) Wake() {
 		state.advanceInjection(session, findNow)
 		state.advancePasteQueue(session, findNow)
 		state.runLoginCommand(session)
+		state.runPendingSFTPExecute(session)
 		state.runIdleKeepAlive(session, findNow)
 		// A session-local charset notice or auto-sized line-number gutter can
 		// change the available character grid. Resize after parsing output,
@@ -2073,6 +2076,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalModuleWindows {
+		state.closeModuleWindowsDialog()
 	}
 	if state.modal == modalSFTPColumns {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}

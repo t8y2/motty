@@ -19,13 +19,33 @@ const sudoPrompt = "motty-sudo-password:"
 const sudoReady = "motty-sudo-ready:"
 
 type SudoSession struct {
-	Session *ssh.Session
-	Stdin   io.WriteCloser
-	Stdout  io.Reader
-	Stderr  io.Reader
+	Session      *ssh.Session
+	Stdin        io.WriteCloser
+	Stdout       io.Reader
+	Stderr       io.Reader
+	sentPassword bool
 }
 
 func (channel *SudoSession) Close() error { return channel.Session.Close() }
+
+// Match complete echoed lines before adding local error text, so a short
+// password cannot change an unrelated diagnostic.
+func redactSudoEcho(data []byte, password string) []byte {
+	if password == "" || !bytes.Contains(data, []byte(password)) {
+		return data
+	}
+	var out bytes.Buffer
+	for line := range bytes.Lines(data) {
+		content := bytes.TrimRight(line, "\r\n")
+		if string(content) == password {
+			out.WriteString("[redacted]")
+			out.Write(line[len(content):])
+		} else {
+			out.Write(line)
+		}
+	}
+	return out.Bytes()
+}
 
 func sudoCommand(command string) string {
 	startup := "printf '%s' " + shellQuote(sudoReady) + " >&2; exec sh -c " + shellQuote(command)
@@ -91,6 +111,9 @@ func OpenSudo(ctx context.Context, client *ssh.Client, command, password string)
 			if readyCtx.Err() != nil {
 				return nil, readyCtx.Err()
 			}
+			if sentPassword {
+				output = redactSudoEcho(output, password)
+			}
 			return nil, fmt.Errorf("sshconn: sudo could not start: %s: %w", output, readErr)
 		}
 		output = append(output, character)
@@ -99,7 +122,7 @@ func OpenSudo(ctx context.Context, client *ssh.Client, command, password string)
 				return nil, readyCtx.Err()
 			}
 			handedOff = true
-			return &SudoSession{Session: session, Stdin: stdin, Stdout: stdout, Stderr: reader}, nil
+			return &SudoSession{Session: session, Stdin: stdin, Stdout: stdout, Stderr: reader, sentPassword: sentPassword}, nil
 		}
 		if bytes.HasSuffix(output, []byte(sudoPrompt)) {
 			if sentPassword {

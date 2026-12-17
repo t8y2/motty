@@ -172,6 +172,7 @@ type savedState struct {
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
+	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
 	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
@@ -207,6 +208,7 @@ type savedState struct {
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
+	ModuleWindows         *savedModuleWindows `json:"module_windows,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
@@ -779,6 +781,7 @@ func (state *State) snapshot() savedState {
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
+		OutputSaveTime:             state.outputSaveTime,
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
 		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
@@ -1005,6 +1008,7 @@ func (state *State) snapshot() savedState {
 	saved.HostsPanelWidth = state.hostsPanel.width
 	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
+	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.CustomHostTags = state.customHostTags
@@ -1426,6 +1430,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
 	state.restorePanelDocks(saved.PanelDocks)
+	state.restoreModuleWindows(saved.ModuleWindows)
 	state.mux.open = saved.MuxPanelOpen
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
@@ -1581,6 +1586,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
+	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
 	if state.outputLogTimestamp.layout() == "" {
 		state.outputLogTimestamp = outputLogTimeOff

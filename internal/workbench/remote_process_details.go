@@ -220,7 +220,8 @@ func (state *State) remoteProcessMenuRows(process remotetools.Process) menuRows 
 
 func (state *State) remoteProcessActionsBlocked(process remotetools.Process) bool {
 	view := &state.remote
-	return view.loading || view.stale || view.collectedAt.IsZero() ||
+	return view.actionPending(remoteProcessPendingKey(remotetools.ProcessKey(process))) ||
+		view.stale || view.collectedAt.IsZero() ||
 		process.PID <= 1 || process.StartIdentity == ""
 }
 
