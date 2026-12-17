@@ -286,6 +286,8 @@ type AISettingsMessages struct {
 	MCPOff             string
 	MCPCommand         string
 	MCPCopy            string
+	MCPCopyEntry       string
+	MCPEntryHintFmt    string
 	MCPCopied          string
 	MCPCopyFailed      string
 	MCPToken           string
