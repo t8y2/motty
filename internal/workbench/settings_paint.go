@@ -821,6 +821,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 		})
 		state.paintHighlightSettings(page)
 		state.paintAutofillSettings(page)
+		state.paintTriggerSettings(page)
 		state.paintBackgroundSettings(page)
 		state.paintTerminalFindSettingsGroup(page)
 	})

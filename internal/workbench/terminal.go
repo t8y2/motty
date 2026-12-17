@@ -27,6 +27,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
+	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
 	"motty/internal/x11fwd"
 )
@@ -292,7 +293,9 @@ type terminal struct {
 	// inputLine cannot (it only changes for control keys and drives prediction).
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
-	autofill autofill.Watcher
+	autofill     autofill.Watcher
+	triggers     trigger.Watcher
+	triggerTitle string
 	// loginPassword is the window in which a login command line may be answered
 	// with the host's login command password (see login_password.go).
 	loginPassword loginPasswordWatch
@@ -1744,6 +1747,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.answerQuery(reply)
 	})
 	t.screen.SetCellPixels(state.cellPixelWidth, state.cellPixelHeight)
+	t.triggers = trigger.Watcher{}
+	t.triggerTitle = ""
 	t.armInitialization(state, session)
 	if session.tabShare != nil && !session.shared {
 		state.resumeRestoredTabs(session)
@@ -1817,6 +1822,9 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// A running transfer reads the shell itself. Draining here would take the
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
+		if session.term != nil {
+			session.term.triggers.ClearPending()
+		}
 		return
 	}
 	hidden := state.appAccessBlocked()
@@ -1884,6 +1892,11 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// loop, so a slow drive, network share or FUSE mount costs this pass one
 	// write instead of stalling frames.
 	state.flushTerminalOutputLog(t)
+	if finished {
+		t.triggers.ClearPending()
+	} else {
+		state.runTriggers(session)
+	}
 	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
@@ -1988,7 +2001,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	wasAlt := t.screen.Modes().AltScreen
 	beforeID, beforeVer := t.screen.LiveCursorStamp()
 	t.execPromptReadyChunk = false
-	t.writeRemote(data, state.now())
+	state.writeTriggerOutput(session, data, hidden)
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
 		if wasAlt && !t.screen.Modes().AltScreen {
@@ -2091,6 +2104,7 @@ func (state *State) shellEnded(session *Session) {
 		shellExit = exit.ExitStatus()
 	}
 	t.shell.Close()
+	t.triggers.ClearPending()
 	t.shell = nil
 	// A program that asked for mouse reports (tmux, a full-screen interface)
 	// never turns them off when the connection drops under it. Nothing reads
@@ -3282,7 +3296,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalForm || state.modal == modalThemeEditor {
+	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
 		result := state.windowPage().RouteWheel(event)

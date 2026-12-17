@@ -29,6 +29,7 @@ SIDE_CATALOGS = [
     "remote_logs.go",
     "session_logs.go",
     "ssh_sync.go",
+    "triggers.go",
 ]
 
 # Applied in order after OpenCC, so a longer phrase must come before its parts.

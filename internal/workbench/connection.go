@@ -744,6 +744,8 @@ const (
 	modalQuitKeepWindows
 	modalSessionLink
 	modalAutofillRule
+	modalTriggerRule
+	modalTriggerAlert
 	modalAutofillConfirm
 	modalHistory
 	modalUpdate
@@ -1213,6 +1215,8 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.drainTriggerCommands()
+	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The
 		// regular pump bounds its backlog and suppresses interactive effects
@@ -1957,7 +1961,7 @@ func (state *State) closeModal() {
 	}
 	returnToPicker := state.commandPalette.returnToPicker &&
 		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
-	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
+	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalTriggerRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
@@ -2076,6 +2080,7 @@ func (state *State) closeModal() {
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
 	state.closeAsked = false
+	state.showNextTriggerAlert()
 }
 
 // promptSession returns the session the open prompt belongs to.

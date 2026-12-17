@@ -1460,6 +1460,7 @@ type State struct {
 	keyPassphraseInput          dialogField
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
 	// proxyProfileReturn is the modal the profile dialog returns to when the
@@ -1498,6 +1499,7 @@ func (state *State) Close() {
 	if state.cancelLockAction != nil {
 		state.cancelLockAction()
 	}
+	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
 	state.keepAwakeForDesktop(false)
@@ -2135,6 +2137,19 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		case hitProxyProfileTarget:
 			return &state.proxyProfileForm.testTarget
 		}
+	case modalTriggerRule:
+		switch hit {
+		case hitTriggerName:
+			return &state.triggers.name
+		case hitTriggerPattern:
+			return &state.triggers.pattern
+		case hitTriggerText:
+			return &state.triggers.send
+		case hitTriggerScope:
+			return &state.triggers.scope
+		case hitTriggerDelay:
+			return &state.triggers.delay
+		}
 	case modalAutofillRule:
 		switch hit {
 		case hitAutofillName:
@@ -2421,6 +2436,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalRuleManager:
 		state.clickRuleManager(id)
+		return
+	case modalTriggerAlert:
+		if id == hitTriggerAlertClose {
+			state.closeModal()
+		}
+		return
+	case modalTriggerRule:
+		state.clickTriggerDialog(id)
 		return
 	case modalAutofillRule:
 		state.clickAutofillDialog(id)
@@ -4306,6 +4329,11 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if state.modal == modalForm && event.Key == gfx.KeyEnter && !event.Repeat && state.formEditor(event.Target) != nil && state.multilineField(event.Target) == nil {
 		state.submitForm()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalTriggerRule && event.Key == gfx.KeyEnter && !event.Repeat &&
+		(event.Target == hitTriggerName || event.Target == hitTriggerPattern || event.Target == hitTriggerScope || event.Target == hitTriggerDelay) {
+		state.submitTriggerRule()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalAutofillRule && event.Key == gfx.KeyEnter && !event.Repeat &&
