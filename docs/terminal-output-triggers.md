@@ -1,6 +1,6 @@
 # Output triggers
 
-Open **Settings → Terminal → Output triggers → Manage** to add, edit, enable,
+Open **Settings → Terminal → Completion & automation → Output triggers → Manage** to add, edit, enable,
 disable or delete rules. Each rule matches a regular expression against received
 terminal output and performs the selected **Action**. Enabled rules run
 automatically. Rules start disabled. New Send Text rules start with **Only once

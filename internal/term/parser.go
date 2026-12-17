@@ -640,6 +640,9 @@ func (t *Terminal) endOSC() {
 			if t.promptStartFn != nil {
 				t.promptStartFn()
 			}
+			if own {
+				t.commandMarker(commandMarkerPrompt)
+			}
 		}
 		if value == "B"+suffix {
 			t.markInputStart(own)
@@ -648,6 +651,12 @@ func (t *Terminal) endOSC() {
 			}
 		}
 		if value == "C"+suffix {
+			if own {
+				// Observe C while promptActive still identifies the input row.
+				// The recorder uses it to recover after a resize redraw that did
+				// not emit another A marker.
+				t.commandMarker(commandMarkerStart)
+			}
 			t.inputStartSet, t.inputSawText = false, false
 			t.mainScreenCleared = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
@@ -667,6 +676,9 @@ func (t *Terminal) endOSC() {
 				}
 				if t.commandFinishedFn != nil {
 					t.commandFinishedFn(code)
+				}
+				if own {
+					t.commandMarker(commandMarkerDone)
 				}
 			}
 		}

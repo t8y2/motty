@@ -53,10 +53,20 @@ func TestHandoffResolvesBareDirectoryRelativeToCaller(t *testing.T) {
 	}
 }
 
+func TestHandoffKeepsLocalLaunchCommandAsOneArgument(t *testing.T) {
+	command := `echo "hello world" && printf '%s' "$HOME"`
+	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A", "--command", command}, false)
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Command != command || !request.ReuseWindow {
+		t.Fatalf("forwarded command launch = %+v, %v; want command %q", request, ok, command)
+	}
+}
+
 func TestBackgroundLocalLaunchIsIgnoredOnStartupAndHandoff(t *testing.T) {
 	for _, args := range [][]string{
 		{"--background", "--dir", "project"},
 		{"--local-shell=pwsh", "--reuse-window", "--background", "--dir", "project"},
+		{"--background", "--command", "echo hello"},
 	} {
 		initial, background := launchArguments(args)
 		if !background || len(initial) != 0 {
@@ -423,6 +433,7 @@ func TestOnlyInteractiveHandoffsMayBringAWindowForward(t *testing.T) {
 
 func TestAnElevatedCopyRefusesLocalShellsFromLowerRights(t *testing.T) {
 	local := []string{"--local-shell", "--dir=" + t.TempDir()}
+	command := []string{"--command", "echo hello"}
 	bareDir := []string{t.TempDir()}
 	for _, test := range []struct {
 		name                          string
@@ -433,6 +444,7 @@ func TestAnElevatedCopyRefusesLocalShellsFromLowerRights(t *testing.T) {
 		{"ordinary copy accepts", local, false, false, true},
 		{"elevated copy accepts elevated peer", local, true, true, true},
 		{"elevated copy refuses lower peer", local, true, false, false},
+		{"elevated copy refuses lower peer command", command, true, false, false},
 		{"elevated copy refuses lower peer directory", bareDir, true, false, false},
 		{"elevated copy opens links from lower peer", []string{"ssh://host"}, true, false, true},
 		{"elevated copy forwards login start", []string{"--background"}, true, false, true},

@@ -124,7 +124,7 @@ func (state *State) clickHostGroupActions(id gfx.ID) bool {
 	if index < len(a.rows) {
 		row = a.rows[index]
 	}
-	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + hostsToolbarHeight(state.hostsBounds.Width)}
+	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + state.hostsToolbarHeight(state.hostsBounds.Width)}
 	if row.Width > 0 {
 		at = gfx.Point{X: row.X + row.Width - 32, Y: row.Y + row.Height}
 	}
