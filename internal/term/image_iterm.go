@@ -67,6 +67,17 @@ func (t *Terminal) itermImage(payload []byte) bool {
 		placement, placed = t.reserveImagePlacement(lineID, column, 0, 0, 0, 0, rawCells, rawRows, rawPixels, rawPixelsH, 0, 0)
 		if placed {
 			t.markCellPlacement()
+			// Stop on the last image row. imgcat supplies the final newline.
+			placements := t.images.placements
+			p := placements[len(placements)-1]
+			if height.value == 0 && t.cellPixelsH > 0 {
+				// Read only the header here. The full decode stays asynchronous.
+				header, _ := decodeBase64Image(encoded[:min(len(encoded), 64<<10)])
+				p.SourceWidth, p.SourceHeight = encodedImageSize(header)
+			}
+			for range min(t.imageSpanRows(p), maxRows) - 1 {
+				t.control('\n')
+			}
 		}
 	}
 	job := &imageJob{wake: t.imageWake, size: len(encoded), decode: func() imageResult {
