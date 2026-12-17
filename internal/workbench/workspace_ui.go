@@ -94,7 +94,10 @@ func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, 
 	if view := state.workspaceRemoteLogs(workspaceID); view != nil {
 		bounds.Height -= view.extent(bounds.Height)
 	}
-	if state.deck.PaneMaximized(workspaceID) {
+	if state.showFocusTabs(workspaceID) {
+		if state.terminalFocusTabsTop {
+			bounds.Y += workspacePaneTabsHeight
+		}
 		bounds.Height = max(0, bounds.Height-workspacePaneTabsHeight)
 	}
 	return bounds
@@ -254,6 +257,11 @@ func (state *State) declareEmptyPane(frame, bounds gfx.Rect, index int, active b
 				Width(ui.Canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)+8).
 				MaxWidth(max(bounds.Width-24, 0)).Self(ui.Start).MarginSides(42, 12, 0, 12)
 		})
+		return
+	}
+	if state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
+		state.chrome.newTabShown = false
+		pane.Children(func() { state.declareEmptyTerminal(bounds.Width) })
 		return
 	}
 	pane.Children(func() { state.declareNewTabPage(gfx.Rect{Width: bounds.Width, Height: bounds.Height}) })
@@ -986,6 +994,7 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 	if _, err := split(workspaceID, activePane, axis); err != nil {
 		return false
 	}
+	delete(state.focusTabs.emptyHosts, workspaceID)
 	state.deck.SetPaneMaximized(workspaceID, false)
 	if wasSingle {
 		_ = state.deck.SetNamed(workspaceID, false)
@@ -1073,6 +1082,16 @@ func (state *State) splitToOtherHost(axis layoutcore.Axis) {
 	if state.splitActivePane(axis) {
 		state.save()
 	}
+}
+
+// A maximized terminal keeps its status and controls in the tab strip.
+func (state *State) paneHeaderVisible(sessionID uint32) bool {
+	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
+	if !ok || state.deck.PaneMaximized(workspace) {
+		return false
+	}
+	layout, ok := state.deck.Layout(workspace)
+	return ok && layout.Len() >= 2
 }
 
 // paneInSplit reports whether the session's pane shares its tab with another.

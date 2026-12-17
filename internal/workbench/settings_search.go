@@ -349,6 +349,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
+	rowSearch(settingsTerminal, m.SettingsPaneTabsPosition, m.SettingsPaneTabsPositionDesc, "split pane tabs 分屏 窗格 标签栏")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)

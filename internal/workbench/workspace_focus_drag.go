@@ -76,6 +76,10 @@ func (state *State) workspaceFocusTabsPointer(event gfx.PointerEvent) (gfx.Event
 
 func (state *State) workspaceFocusDropBoundary(at gfx.Point) int {
 	frame := state.workspaceFocusTabsBounds(state.deck.ActiveWorkspace(), state.viewport)
+	if scroll := state.focusTabs.scroll; scroll != nil && scroll.ViewportWidth > 0 {
+		frame.X += focusTabsInset
+		frame.Width = scroll.ViewportWidth
+	}
 	if !pointInRect(at.X, at.Y, frame) {
 		return -1
 	}

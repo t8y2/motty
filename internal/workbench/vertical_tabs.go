@@ -720,10 +720,7 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			})
 			canvas.Label(label, bounds, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: tab.foreground})
 		}
-		var session *Session
-		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
-			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
-		}
+		session := state.tabSession(tab.workspace)
 		if tab.output != outputAlertNone && !tab.compact && !editing {
 			state.paintOutputAlertTitle(canvas, tab, strip)
 		}
@@ -740,6 +737,8 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.DrawIcon(icon, box, tab.foreground)
 		} else if session != nil {
 			state.paintTabBadge(canvas, session, badge, tab.background)
+		} else if empty := state.focusTabs.emptyHosts[tab.workspace.ID]; empty != nil {
+			state.paintHostCatalogIcon(canvas, empty.badge, badge, tab.background)
 		} else if state.tabOrientation == tabsVertical {
 			canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
 		}

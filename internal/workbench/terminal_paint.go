@@ -449,21 +449,25 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 		}
 		ui.Text(readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
 			MaxWidth(width * 0.42).Ellipsis().Shrink(0)
-		if state.broadcastParticipates(session.ID) {
-			// Typing goes to this pane too: the one mark an inactive bar carries.
-			// Pressing it pauses or resumes this connection without stopping the
-			// rest of the broadcast.
-			glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
-			if state.broadcastPausedSession(session.ID) {
-				glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
-			}
-			state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
-				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
-		}
+		state.declarePaneBroadcastPause(session)
 		state.declareSessionMaximizeButton(session)
 		state.declarePaneBarClose(session)
 	})
 	return spinner, light
+}
+
+func (state *State) declarePaneBroadcastPause(session *Session) {
+	if state.broadcastParticipates(session.ID) {
+		// Typing goes to this pane too: the one mark an inactive bar carries.
+		// Pressing it pauses or resumes this connection without stopping the
+		// rest of the broadcast.
+		glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
+		if state.broadcastPausedSession(session.ID) {
+			glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
+		}
+		state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
+			Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
+	}
 }
 
 // declarePaneBarClose is the close control at a split pane's bar: every pane

@@ -816,6 +816,8 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(state.messages.Tools.CursorProgramRow, state.messages.Tools.CursorProgramDescription, !state.terminalCursorProgram, hitSettingsCursorProgram)
 	})
 	page.group(messages.SettingsSecLayout, func() {
+		settingsChoiceRow(page, messages.SettingsPaneTabsPosition, messages.SettingsPaneTabsPositionDesc, &state.terminalFocusTabsTop,
+			settingsPaneTabsTopChoices[:], state.settingsPaneTabsPositionLabel, state.save, nil)
 		settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
 		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,

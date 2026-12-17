@@ -897,6 +897,7 @@ var (
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
 	settingsInterfaceChoices              = [...]bool{false, true}
+	settingsPaneTabsTopChoices            = [...]bool{true, false}
 	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
@@ -946,6 +947,13 @@ func (state *State) settingsToolbarPositionLabel(position terminalToolbarPositio
 		return state.messages.SettingsToolbarPositionLeft
 	}
 	return state.messages.SettingsToolbarPositionRight
+}
+
+func (state *State) settingsPaneTabsPositionLabel(top bool) string {
+	if top {
+		return state.messages.Desktop.FullscreenBarDockTop
+	}
+	return state.messages.Desktop.FullscreenBarDockBottom
 }
 
 func (state *State) settingsInterfaceLabel(terminalOnly bool) string {

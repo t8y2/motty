@@ -282,6 +282,238 @@ func TestWorkspacePaintsEverySessionPageInsideItsPane(t *testing.T) {
 	}
 }
 
+func TestMaximizedPaneTabsPosition(t *testing.T) {
+	state, first, second := twoLivePanes(t)
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.Resize(size)
+	id := state.deck.ActiveWorkspace()
+	tiled := state.workspacePixelBounds(size)
+	state.togglePaneMaximized(0)
+	bottom := state.workspaceFocusTabsBounds(id, size)
+	if bottom.Y+bottom.Height != tiled.Y+tiled.Height || state.terminalFocusTabsTop {
+		t.Fatal("the tab strip should default to the bottom")
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	clickSettingsChoiceInRow(t, state, state.messages.SettingsPaneTabsPosition, state.messages.Desktop.FullscreenBarDockTop)
+	state.closeSettingsTab()
+	saved, _, err := loadState(state.options.StatePath)
+	if err != nil || !saved.TerminalFocusTabsTop {
+		t.Fatalf("top position did not persist: %v", err)
+	}
+	driver := paneDriver(t, state, size)
+	frame := state.workspacePixelBounds(size)
+	top := state.workspaceFocusTabsBounds(id, size)
+	if top.Y != tiled.Y || top.Y+top.Height != frame.Y || frame.Height+top.Height != tiled.Height {
+		t.Fatalf("tiled=%v strip=%v content=%v", tiled, top, frame)
+	}
+	pane := state.Panes(nil)[0]
+	tab := hitOf(t, driver, hitWorkspaceFocusTab.At(int(pane.ID)))
+	x, y := tab.Bounds.X+10, tab.Bounds.Y+10
+	if !pointInRect(x, y, top) || state.workspaceFocusDropBoundary(gfx.Point{X: x, Y: y}) != 0 {
+		t.Fatal("click or drag target is outside the top strip")
+	}
+	if err := driver.Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("test"); err != nil {
+		t.Fatal(err)
+	}
+	if state.activeSessionID != pane.SessionID || first.typed() != "test" || second.typed() != "" {
+		t.Fatal("keyboard input missed the selected pane")
+	}
+	state.togglePaneMaximized(0)
+	if state.workspacePixelBounds(size) != tiled {
+		t.Fatal("restoring the split left a gap")
+	}
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalDisplay)
+	if state.terminalFocusTabsTop {
+		t.Fatal("reset should restore the bottom position")
+	}
+}
+
+func TestTerminalSubtabCloseKeepsActiveShell(t *testing.T) {
+	state, world, _, first := liveSession(t)
+	state.terminalFocusTabsTop = true
+	size := gfx.Size{Width: 1050, Height: 690}
+	state.Resize(size)
+	workspace := state.deck.ActiveWorkspace()
+	original := state.deck.ActivePane(workspace)
+	hostTitle := state.workspaceTabs[0].Title
+	driver := paneDriver(t, state, size)
+	click := func(id gfx.ID) {
+		t.Helper()
+		hit := hitOf(t, driver, id)
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		click(hitFocusTabAdd)
+		if len(world.conns) != i+1 || state.deck.ActiveWorkspace() != workspace || len(state.workspaceTabs) != 1 {
+			t.Fatalf("new terminal %d did not stay under its host", i)
+		}
+		if state.workspaceTabs[0].Title != hostTitle {
+			t.Fatal("adding a subtab replaced the host name")
+		}
+		conn := world.conns[i]
+		conn.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+		state.Wake()
+		conn.shell(t).say("ready")
+		state.Wake()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	panes := state.Panes(nil)
+	if len(panes) != 3 || !state.deck.PaneMaximized(workspace) {
+		t.Fatal("expected three terminal tabs")
+	}
+	for _, pane := range panes {
+		tab := hitOf(t, driver, hitWorkspaceFocusTab.At(int(pane.ID))).Bounds
+		close := hitOf(t, driver, hitFocusTabClose.At(int(pane.ID))).Bounds
+		if close.X < tab.X+tab.Width/2 || close.X+close.Width > tab.X+tab.Width {
+			t.Fatal("close control must be inside its tab on the right")
+		}
+	}
+	click(hitWorkspaceFocusTab.At(int(original)))
+	click(hitFocusTabClose.At(int(panes[1].ID)))
+	if state.modal != modalCloseTabs || state.tabsClose.session != panes[1].SessionID {
+		t.Fatal("close confirmation targeted the wrong terminal")
+	}
+	state.Click(hitTabsCloseConfirm)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := state.sessionByIDPointer(panes[1].SessionID); exists || len(state.sessions) != 2 || state.deck.ActivePane(workspace) != original {
+		t.Fatal("closing a background tab disturbed the active pane")
+	}
+	if err := driver.Type("hello"); err != nil || first.typed() != "hello" {
+		t.Fatalf("active terminal lost keyboard input: %v", err)
+	}
+}
+
+func TestTerminalSubtabNumberKeys(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.terminalFocusTabsTop = true
+	state.Resize(gfx.Size{Width: 1100, Height: 690})
+	workspace := state.deck.ActiveWorkspace()
+	for i := 1; i < 9; i++ {
+		state.Click(hitFocusTabAdd)
+	}
+	panes := state.Panes(nil)
+	if len(panes) != 9 {
+		t.Fatalf("expected nine terminals, got %d", len(panes))
+	}
+	for _, digit := range "1234567891" {
+		event := gfx.KeyEvent{Target: state.activePaneContentFocus(), Modifiers: gfx.ModifierControl, Text: string(digit)}
+		result := state.Shortcut(event)
+		if !result.Handled || state.activeSessionID != panes[digit-'1'].SessionID || state.deck.ActiveWorkspace() != workspace {
+			t.Fatalf("Ctrl+%c selected session %d", digit, state.activeSessionID)
+		}
+		event.Target, event.Release = result.Focus, true
+		if !state.Shortcut(event).Handled {
+			t.Fatalf("Ctrl+%c release reached the terminal", digit)
+		}
+	}
+	if shell.typed() != "" {
+		t.Fatal("tab numbers leaked to the shell")
+	}
+	state.closeConfirmOff = true
+	state.Click(hitFocusTabClose.At(int(panes[1].ID)))
+	key := gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "9"}
+	state.Shortcut(key)
+	if state.activeSessionID != panes[0].SessionID {
+		t.Fatal("a missing tab changed focus")
+	}
+	key.Text = "2"
+	state.Shortcut(key)
+	if state.activeSessionID != panes[2].SessionID {
+		t.Fatal("shortcut did not follow visible order after close")
+	}
+}
+
+func TestTerminalSubtabEmptyAndReopen(t *testing.T) {
+	state, world, _, _ := liveSession(t)
+	state.terminalFocusTabsTop = true
+	size := gfx.Size{Width: 960, Height: 600}
+	state.Resize(size)
+	workspace := state.deck.ActiveWorkspace()
+	pane := state.deck.ActivePane(workspace)
+	original := state.sessions[0].ID
+	host := state.sessions[0].HostID
+	hostTitle := state.workspaceTabs[0].Title
+	state.sessions[0].host.Icon = hostIconKey
+	closeHit := hitFocusTabClose.At(int(pane))
+	state.Click(closeHit)
+	state.Click(hitTabsCloseCancel)
+	if state.activeSessionID != original || state.focusTabs.emptyHosts[workspace] != nil {
+		t.Fatal("cancel must keep the terminal")
+	}
+	state.Click(closeHit)
+	state.Click(hitTabsCloseConfirm)
+	if !state.terminalPage() || state.deck.ActiveWorkspace() != workspace || state.activeSessionID != 0 || len(state.sessions) != 0 || state.showFocusTabs(workspace) {
+		t.Fatal("last close must leave just the host tab")
+	}
+	if state.workspaceTabs[0].Title != hostTitle {
+		t.Fatal("empty tab lost its host name")
+	}
+	if empty := state.focusTabs.emptyHosts[workspace]; empty == nil || empty.badge.Icon != hostIconKey {
+		t.Fatal("empty host tab lost its custom icon")
+	}
+	driver := paneDriver(t, state, size)
+	create := hitOf(t, driver, hitFocusTabCreate).Bounds
+	if err := driver.Click(create.X+create.Width/2, create.Y+create.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if len(world.conns) != 2 || len(state.sessions) != 1 || state.sessions[0].HostID != host || state.activeSessionID == original ||
+		state.deck.ActiveWorkspace() != workspace || state.deck.ActivePane(workspace) != pane || state.focusTabs.emptyHosts[workspace] != nil {
+		t.Fatal("new terminal must dial the same host in place")
+	}
+	state.closeConfirmOff = true
+	state.closeActivePaneOrTab()
+	if state.focusTabs.emptyHosts[workspace] == nil {
+		t.Fatal("closing the last subtab with the keyboard should leave the host")
+	}
+	state.Click(hitTabCloseList.At(int(workspace)))
+	if state.deck.ActiveWorkspace() != 0 || len(state.focusTabs.emptyHosts) != 0 {
+		t.Fatal("the outer close must remove the empty host tab")
+	}
+}
+
+func TestEmptyTerminalStaysWithItsHostTab(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.terminalFocusTabsTop = true
+	first := state.deck.ActiveWorkspace()
+	host := state.sessions[0].host
+	if err := state.deck.SetLocked(first, true); err != nil {
+		t.Fatal(err)
+	}
+	state.closeActivePaneOrTab()
+	if state.modal != modalCloseTabs || state.tabsClose.locked != 1 {
+		t.Fatal("locked tab must still ask")
+	}
+	state.Click(hitTabsCloseConfirm)
+	if state.deck.ActiveWorkspace() != first || state.activeSessionID != 0 || !state.deck.Locked(first) {
+		t.Fatal("last close dropped the locked parent")
+	}
+	secondSession := state.newHostSession(host).ID
+	second := state.deck.ActiveWorkspace()
+	state.Click(hitTabList.At(int(first)))
+	if state.activeSessionID != 0 || state.activePaneContentFocus() != hitFocusTabCreate {
+		t.Fatal("returning to empty tab stole the other shell")
+	}
+	state.Click(hitFocusTabCreate)
+	if state.deck.ActiveWorkspace() != first || state.activeSessionID == secondSession || len(state.workspaceTabs) != 2 {
+		t.Fatal("reopen did not reuse the empty host tab")
+	}
+	state.Click(hitTabList.At(int(second)))
+	if state.activeSessionID != secondSession {
+		t.Fatal("reopening changed the other host tab")
+	}
+}
+
 func TestWorkspacePaneActionsSplitActivateAndClose(t *testing.T) {
 	state := threeVisiblePaneState(t)
 	first := state.sessions[0].ID

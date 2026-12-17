@@ -1197,6 +1197,7 @@ type State struct {
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
 	terminalWordWrapOff   bool
+	terminalFocusTabsTop  bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.
@@ -2834,6 +2835,28 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.splitWithCurrentHost(layoutcore.Horizontal)
 	case id == hitPaneSplitVertical:
 		state.splitWithCurrentHost(layoutcore.Vertical)
+	case id == hitFocusTabCreate:
+		state.createTerminalInEmptyTab()
+	case id == hitFocusTabAdd:
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.terminalPage() {
+			state.duplicateTerminalPane(session, true)
+			state.requestActiveWorkspaceFocus()
+		}
+	case id == hitFocusTabMux:
+		if muxOffered(state.muxSession()) || state.muxPanelVisible() {
+			state.toggleMuxPanel()
+		}
+	case id == hitFocusTabSplit:
+		state.splitWithCurrentHost(layoutcore.Horizontal)
+	case id.Scope() == hitFocusTabClose:
+		workspace := state.deck.ActiveWorkspace()
+		if pane, ok := state.deck.Pane(workspace, layoutcore.PaneID(item(id))); ok && state.terminalPage() {
+			if pane.SessionID == 0 {
+				state.closeEmptyPane(pane.ID)
+			} else {
+				state.requestCloseSession(uint32(pane.SessionID))
+			}
+		}
 	case id.Scope() == hitWorkspaceFocusTab:
 		state.selectWorkspaceFocusTab(layoutcore.PaneID(item(id)), true)
 	case id == hitPaneMaximize:
@@ -2951,11 +2974,16 @@ func (state *State) openNewWindow() {
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
+	state.endSession(id, false)
+}
+
+func (state *State) endSession(id uint32, keepHost bool) {
 	// The tab may be the last live one: after it is gone the watcher has
 	// nothing left to report on.
 	defer state.syncLinkWatch()
-	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok &&
-		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
+	workspace, _, bound := state.deck.PaneForSession(layoutcore.SessionID(id))
+	keepHost = keepHost && bound && state.terminalFocusTabsTop && state.showFocusTabs(workspace) && len(state.deck.Panes(workspace, nil)) == 1
+	if !keepHost && bound && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.askCloseLockedTab(workspace)
 		return
 	}
@@ -3013,8 +3041,18 @@ func (state *State) closeSession(id uint32) {
 	removedPlace := -1
 	wasActiveWorkspace := false
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
-		_, _ = state.deck.ClosePane(workspaceID, paneID)
-		// The last pane of a tab takes the tab with it.
+		if keepHost {
+			_, _ = state.deck.Unbind(workspaceID, paneID)
+			state.rememberEmptyHost(workspaceID, &emptyTerminalHost{
+				target: session.savedSession(),
+				badge:  session.tabBadgeHost(),
+			})
+			if state.terminalPage() && state.deck.ActiveWorkspace() == workspaceID {
+				state.workspaceHeaderFocusPending = hitFocusTabCreate
+			}
+		} else {
+			_, _ = state.deck.ClosePane(workspaceID, paneID)
+		}
 		remaining := len(state.deck.Panes(workspaceID, nil))
 		if remaining == 0 {
 			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
@@ -3046,6 +3084,9 @@ func (state *State) closeSession(id uint32) {
 	} else if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
 		state.setActiveSection(sectionHosts)
 	}
+	if state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
+		return
+	}
 	if state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
@@ -3072,7 +3113,7 @@ func (state *State) closeActivePane() {
 		return
 	}
 	workspaceID := state.deck.ActiveWorkspace()
-	if state.deck.Locked(workspaceID) && len(state.deck.Panes(workspaceID, nil)) == 1 {
+	if state.deck.Locked(workspaceID) && len(state.deck.Panes(workspaceID, nil)) == 1 && !state.showFocusTabs(workspaceID) {
 		state.closeWorkspace(workspaceID)
 		return
 	}
@@ -3122,7 +3163,7 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 }
 
 // closeActivePaneOrTab is what Command+W does: in a split workspace it closes
-// the active pane, and a workspace of one pane closes its tab. A page with no
+// the active pane, including the last visible subtab. A page with no
 // terminal on show (the host list, with or without tabs open behind it) has
 // nothing of that kind to close, so the window closes instead.
 func (state *State) closeActivePaneOrTab() {
@@ -3158,7 +3199,7 @@ func (state *State) closeActivePaneOrTab() {
 		}
 		return
 	}
-	if len(state.deck.Panes(workspaceID, nil)) > 1 {
+	if len(state.deck.Panes(workspaceID, nil)) > 1 || state.showFocusTabs(workspaceID) {
 		state.closeActivePane()
 		return
 	}
@@ -3184,6 +3225,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		return
 	}
 	state.closeNoteSidebar(id)
+	delete(state.focusTabs.emptyHosts, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
@@ -4763,6 +4805,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 		state.sessions = state.sessions[:len(state.sessions)-1]
 		return nil
 	}
+	delete(state.focusTabs.emptyHosts, workspaceID)
 	state.nextSessionID++
 	state.syncWorkspaceAutoTitle(workspaceID)
 	state.initializeSFTPPanel(workspaceID, false)

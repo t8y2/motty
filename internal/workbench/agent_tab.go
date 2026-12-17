@@ -288,12 +288,20 @@ func (state *State) paintTabBadge(canvas *gfx.Canvas, session *Session, bounds g
 			return
 		}
 	}
-	host := session.host
+	state.paintHostCatalogIcon(canvas, session.tabBadgeHost(), bounds, fill)
+}
+
+// An empty tab keeps only the fields needed to draw its host icon.
+func (session *Session) tabBadgeHost() Host {
+	host := Host{
+		ID: session.host.ID, Icon: session.host.Icon, System: session.host.System,
+		Protocol: session.host.Protocol, Address: session.host.Address, localShell: session.host.localShell,
+	}
 	if session.dialedProtocol == protocolWSL {
 		host.Protocol = protocolWSL
 		if conn, ok := session.conn.(*localConn); ok {
 			host.localShell = conn.shell
 		}
 	}
-	state.paintHostCatalogIcon(canvas, host, bounds, fill)
+	return host
 }

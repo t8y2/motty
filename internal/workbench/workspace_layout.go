@@ -277,6 +277,10 @@ func (state *State) requestActiveWorkspaceFocus() {
 	if state.tabInlineActive() {
 		return
 	}
+	if state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
+		state.pendingFocus = hitFocusTabCreate
+		return
+	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.restored || state.showsProgress(session) {
 		return

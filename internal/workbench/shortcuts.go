@@ -658,6 +658,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if chord.Modifiers == gfx.ModifierControl && tabNumberChord(chord) &&
+		(action == shortcutNone || action == shortcutTabNumber) && state.snippetFor(chord, -1) < 0 {
+		if result := state.focusTabNumberShortcut(event, int(chord.Char-'1')); result.Handled {
+			return result
+		}
+	}
 	if event.Release {
 		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
 			return gfx.EventResult{}
@@ -884,6 +890,23 @@ func (state *State) shortcutTextInput(target gfx.ID) bool {
 		state.DocumentTabInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
+}
+
+// Ctrl+digits follow the visible pane order, including after a drag.
+func (state *State) focusTabNumberShortcut(event gfx.KeyEvent, index int) gfx.EventResult {
+	if !state.terminalPage() || state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.focusTabs.drag.pane != 0 || !state.showFocusTabs(state.deck.ActiveWorkspace()) {
+		return gfx.EventResult{}
+	}
+	if !event.Target.IsZero() && event.Target.Scope() != hitWorkspaceFocusTab && event.Target != state.activePaneContentFocus() {
+		return gfx.EventResult{}
+	}
+	state.refreshWorkspaceViews()
+	if event.Repeat || event.Release || index >= len(state.panes) {
+		return gfx.EventResult{Handled: true}
+	}
+	state.selectWorkspaceFocusTab(state.panes[index].ID, true)
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activePaneContentFocus()}
 }
 
 // tabNumberShortcut jumps to the tab the pressed digit names. A digit with no

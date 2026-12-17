@@ -90,9 +90,15 @@ func (state *State) requestCloseSession(id uint32) {
 		return
 	}
 	workspace, _, found := state.deck.PaneForSession(layoutcore.SessionID(id))
-	if state.closeConfirmOff || !found || !sessionRunning(session) ||
-		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
-		state.closeSession(id)
+	if found && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
+		state.askCloseLockedTab(workspace)
+		if state.showFocusTabs(workspace) {
+			state.tabsClose.session = id
+		}
+		return
+	}
+	if state.closeConfirmOff || !found || !sessionRunning(session) {
+		state.endSession(id, true)
 		state.leaveClosedTerminalOnly()
 		return
 	}
@@ -166,7 +172,7 @@ func (state *State) clickCloseTabsDialog(id gfx.ID) {
 			state.save()
 		}
 		if pending.session != 0 {
-			state.closeSession(pending.session)
+			state.endSession(pending.session, true)
 			state.leaveClosedTerminalOnly()
 			return
 		}

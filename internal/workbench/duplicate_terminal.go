@@ -14,6 +14,10 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 // The new pane borrows the source transport when connection sharing is enabled,
 // so a bastion keeps the asset already chosen for that terminal.
 func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
+	return state.duplicateTerminalPane(session, false)
+}
+
+func (state *State) duplicateTerminalPane(session *Session, asTab bool) gfx.EventResult {
 	if session == nil || session.term == nil || session.host.Address == "" {
 		return gfx.EventResult{}
 	}
@@ -63,8 +67,12 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; temporary {
 		state.temporaryWorkspaceLayouts[workspaceID] = spec
 	}
+	if asTab {
+		state.deck.SetPaneMaximized(workspaceID, true)
+	}
 	if wasSingle {
-		_ = state.deck.SetNamed(workspaceID, false)
+		// A subtab keeps its host as the parent label while a split gets a combined title.
+		_ = state.deck.SetNamed(workspaceID, asTab)
 	}
 	state.syncWorkspaceAutoTitle(workspaceID)
 	state.syncActiveSession()
@@ -73,7 +81,11 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	state.pendingWorkspace, state.pendingPane = workspaceID, created
 	state.pendingDirectory = directory
 	state.pendingSplitFrom = sourceID
-	if copied := state.newHostSession(host); copied != nil && custom {
+	if copied := state.newHostSession(host); copied == nil {
+		state.deck.ClosePane(workspaceID, created)
+		state.deck.ActivatePane(workspaceID, previousPane)
+		state.deck.SetPaneMaximized(workspaceID, maximized)
+	} else if custom && !asTab {
 		state.renameSession(copied, title)
 		copied.customTitle = true
 	}

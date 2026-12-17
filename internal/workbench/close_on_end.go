@@ -111,7 +111,7 @@ func (state *State) closeEndedSession(id uint32) {
 	// not bring the window, or the application, up.
 	shown := !state.windowInactive && state.activeSessionID == id && state.activeSection == sectionTerminal
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonNone)
-	state.closeSession(id)
+	state.endSession(id, true)
 	state.leaveClosedTerminalOnly()
 	// A container shell opened from a tools window came from that window: an
 	// exit from the shell goes back to it, not to the terminal behind.
