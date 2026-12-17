@@ -250,7 +250,7 @@ func (state *State) paintAIAgents(page *settingsPage) {
 		state.paintMCPConfigBlock(page, aiMCPConfigView{
 			title: m.AgentConfig, description: m.AgentConfigDesc,
 			client: &state.ai.cfg.agentClient, agent: true,
-			copyID: hitAISetAgentCopy, entryID: hitAISetAgentCopyEntry, ready: true,
+			copyID: hitAISetAgentCopy, ready: true,
 			preview: state.aiAgentPreview(),
 			lines:   &state.ai.cfg.agentPreviewLines,
 		})

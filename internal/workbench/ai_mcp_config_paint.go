@@ -129,7 +129,7 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
 		title: m.MCPConfig, description: m.MCPConfigDesc, hint: hint, footer: m.MCPPreviewHint,
-		client: &cfg.mcpClient, copyID: hitAISetMCPCopy, entryID: hitAISetMCPCopyEntry,
+		client: &cfg.mcpClient, copyID: hitAISetMCPCopy,
 		ready: ready, preview: preview, lines: &cfg.mcpPreviewLines,
 	})
 }
@@ -138,7 +138,7 @@ type aiMCPConfigView struct {
 	title, description, hint, footer, preview string
 	client                                    *aiMCPClient
 	agent                                     bool
-	copyID, entryID                           gfx.ID
+	copyID                                    gfx.ID
 	ready                                     bool
 	lines                                     *[]string
 }
@@ -164,7 +164,11 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 				ui.Flow().Grow(1).MinWidth(0).Gap(8).LineGap(8).Justify(ui.End).Children(func() {
 					page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
 					if path != "" {
-						page.mcpCopyButton(view.entryID, m.MCPCopyEntry, !view.ready)
+						entryID := hitAISetMCPCopyEntry
+						if view.agent {
+							entryID = hitAISetAgentCopyEntry
+						}
+						page.mcpCopyButton(entryID, m.MCPCopyEntry, !view.ready)
 					}
 				})
 			})
