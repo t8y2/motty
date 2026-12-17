@@ -170,6 +170,9 @@ func TestX11PresenterShowsRoutesInputAndCloses(t *testing.T) {
 		if w.config.Title != "X11" {
 			t.Fatalf("title = %q", w.config.Title)
 		}
+		if w.config.WindowMode != app.WindowTitled {
+			t.Fatalf("decorated X window opened in mode %d", w.config.WindowMode)
+		}
 		var canvas gfx.Canvas
 		size := gfx.Size{Width: float32(w.config.Width), Height: float32(w.config.Height)}
 		w.config.Paint(&canvas, size)
@@ -277,6 +280,68 @@ func (c *x11TestClient) readEvent(t *testing.T, want byte) []byte {
 			return ev
 		}
 	}
+}
+
+func TestX11PresenterOpensUndecoratedWindowFramelessAndForwardsDrags(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+		// The client asks for no window manager decorations, as a toolkit with
+		// client-side decorations does.
+		motif := c.internAtom("_MOTIF_WM_HINTS")
+		var p []byte
+		x11u32(&p, win)
+		x11u32(&p, motif)
+		x11u32(&p, motif)
+		p = append(p, 32, 0, 0, 0)
+		x11u32(&p, 5)
+		x11u32(&p, 2) // MWM_HINTS_DECORATIONS
+		x11u32(&p, 0)
+		x11u32(&p, 0) // no decorations
+		x11u32(&p, 0)
+		x11u32(&p, 0)
+		c.send(opChangePropTest, 0, p)
+		c.mapWindow(win)
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		w := host.windows[0]
+		if w.config.WindowMode != app.WindowFrameless {
+			t.Fatalf("undecorated X window opened in mode %d", w.config.WindowMode)
+		}
+		if w.config.WindowBorderColor != nil {
+			if color := w.config.WindowBorderColor(); color.Alpha != 0 {
+				t.Fatalf("frameless window border color = %+v, want transparent", color)
+			}
+		}
+
+		moveResize := c.internAtom("_NET_WM_MOVERESIZE")
+		sendMoveResize := func(direction uint32) {
+			var p []byte
+			x11u32(&p, 0x100) // root
+			x11u32(&p, 0)
+			ev := make([]byte, 32)
+			ev[0] = 33 // ClientMessage
+			ev[1] = 32
+			binary.LittleEndian.PutUint32(ev[4:], win)
+			binary.LittleEndian.PutUint32(ev[8:], moveResize)
+			binary.LittleEndian.PutUint32(ev[12:], 100)
+			binary.LittleEndian.PutUint32(ev[16:], 200)
+			binary.LittleEndian.PutUint32(ev[20:], direction)
+			binary.LittleEndian.PutUint32(ev[24:], 1)
+			binary.LittleEndian.PutUint32(ev[28:], 1)
+			p = append(p, ev...)
+			c.send(25, 0, p) // SendEvent
+		}
+		sendMoveResize(8)
+		host.until(t, func() bool { return w.moves == 1 })
+		sendMoveResize(0)
+		host.until(t, func() bool { return len(w.edges) == 1 })
+		if w.edges[0] != app.EdgeTopLeft {
+			t.Fatalf("resize edge = %d, want %d", w.edges[0], app.EdgeTopLeft)
+		}
+	})
 }
 
 func TestX11PresenterOpensInitialMaximizedWindow(t *testing.T) {
