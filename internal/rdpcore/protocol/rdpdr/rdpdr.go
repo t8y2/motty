@@ -200,18 +200,24 @@ type Handler struct {
 	sendFn       func([]byte) error
 	log          *slog.Logger
 	clientID     uint32
-	versionMajor uint16
-	versionMinor uint16
 	computerName string
-	userLoggedOn bool // true after Server User Logged On received
-	gotServerCap bool // true after Server Core Capability Request received
-	gotIDConfirm bool // true after Server Client ID Confirm received
+	// Motty: the version the client announces, negotiated as FreeRDP does
+	// (min(1, serverMajor), min(0x000D, serverMinor)) instead of a fixed
+	// 1.12, and the version Server Client ID Confirm asks for.
+	clientVersionMajor uint16
+	clientVersionMinor uint16
+	userLoggedOn       bool // true after Server User Logged On received
+	gotServerCap       bool // true after Server Core Capability Request received
+	gotIDConfirm       bool // true after Server Client ID Confirm received
 	// drivesAnnounced: the drives went out in this handshake. Motty.
 	drivesAnnounced bool
 	serverCapGenVer uint32 // server's general capability version (1 or 2)
 	serverIOCode1   uint32 // server's ioCode1 from general capability
-	mu              sync.Mutex
-	devices         map[uint32]Device
+	// serverHasDriveCap: the server announced the Drive capability. Motty:
+	// a client answers only the capabilities the server announced.
+	serverHasDriveCap bool
+	mu                sync.Mutex
+	devices           map[uint32]Device
 
 	// Motty: I/O requests run on one goroutine of their own, in the order
 	// they arrive, so a slow disk never holds up the connection's receive
@@ -368,25 +374,33 @@ func (h *Handler) handleServerAnnounce(body []byte) {
 		return
 	}
 
-	h.versionMajor = binary.LittleEndian.Uint16(body[0:2])
-	h.versionMinor = binary.LittleEndian.Uint16(body[2:4])
+	serverVersionMajor := binary.LittleEndian.Uint16(body[0:2])
+	serverVersionMinor := binary.LittleEndian.Uint16(body[2:4])
 	h.clientID = binary.LittleEndian.Uint32(body[4:8])
+	// Motty: the client version is the lower of the client's maximum and the
+	// server's version, as FreeRDP does; MS-RDPEFS 2.2.1.1 says the server
+	// may refuse a reply that announces a version it does not speak.
+	h.clientVersionMajor = min(uint16(1), serverVersionMajor)
+	h.clientVersionMinor = min(uint16(0x000D), serverVersionMinor)
 	// Motty: a Server Announce starts a handshake, also when the server
 	// runs it again in a session: its capability response and device list
 	// go out once more, and only once. Whether the user is logged on stays.
 	h.gotServerCap, h.gotIDConfirm, h.drivesAnnounced = false, false, false
+	h.serverCapGenVer, h.serverIOCode1, h.serverHasDriveCap = 0, 0, false
 
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "Server Announce",
-		slog.Int("versionMajor", int(h.versionMajor)),
-		slog.Int("versionMinor", int(h.versionMinor)),
+		slog.Int("versionMajor", int(serverVersionMajor)),
+		slog.Int("versionMinor", int(serverVersionMinor)),
+		slog.Int("clientVersionMajor", int(h.clientVersionMajor)),
+		slog.Int("clientVersionMinor", int(h.clientVersionMinor)),
 		slog.Int("clientID", int(h.clientID)))
 
-	// Send Client Announce Reply (version 1.13)
+	// Send Client Announce Reply
 	reply := make([]byte, 12)
 	binary.LittleEndian.PutUint16(reply[0:2], ComponentRDPDR)
 	binary.LittleEndian.PutUint16(reply[2:4], PakIDClientIDConfirm)
-	binary.LittleEndian.PutUint16(reply[4:6], 1)      // versionMajor
-	binary.LittleEndian.PutUint16(reply[6:8], 0x000C) // versionMinor = RDP6X (max supported)
+	binary.LittleEndian.PutUint16(reply[4:6], h.clientVersionMajor)
+	binary.LittleEndian.PutUint16(reply[6:8], h.clientVersionMinor)
 	binary.LittleEndian.PutUint32(reply[8:12], h.clientID)
 
 	if err := h.send(reply); err != nil {
@@ -420,8 +434,11 @@ func (h *Handler) sendClientName() {
 	}
 }
 
-// handleServerCoreCap processes Server Core Capability Request.
-// Waits for both Server Caps and Server ID Confirm before sending the client response.
+// handleServerCoreCap processes Server Core Capability Request. The client
+// answers it at once, without waiting for Server Client ID Confirm: Windows
+// waits for that answer before it sends Client ID Confirm, so waiting for
+// both would leave the handshake stuck. Motty: upstream sent the capability
+// response only after both requests had arrived.
 func (h *Handler) handleServerCoreCap(body []byte) {
 	if len(body) < 4 {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "Server Core Caps too short")
@@ -433,6 +450,7 @@ func (h *Handler) handleServerCoreCap(body []byte) {
 
 	// Parse individual capability sets to extract versions
 	off := 4
+	h.serverHasDriveCap = false
 	for i := 0; i < int(numCaps) && off+4 <= len(body); i++ {
 		capType := binary.LittleEndian.Uint16(body[off : off+2])
 		capLen := binary.LittleEndian.Uint16(body[off+2 : off+4])
@@ -443,12 +461,15 @@ func (h *Handler) handleServerCoreCap(body []byte) {
 		if capLen >= 8 {
 			capVer = binary.LittleEndian.Uint32(body[off+4 : off+8])
 		}
-		if capType == CapGeneralType {
+		switch capType {
+		case CapGeneralType:
 			h.serverCapGenVer = capVer
 			// ioCode1 is at offset 20 within the general capability set
 			if capLen >= 24 {
 				h.serverIOCode1 = binary.LittleEndian.Uint32(body[off+20 : off+24])
 			}
+		case CapDriveType:
+			h.serverHasDriveCap = true
 		}
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "server cap",
 			slog.Int("type", int(capType)),
@@ -459,14 +480,17 @@ func (h *Handler) handleServerCoreCap(body []byte) {
 
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "Server Core Caps",
 		slog.Int("numCaps", int(numCaps)),
-		slog.Int("generalVersion", int(h.serverCapGenVer)))
+		slog.Int("generalVersion", int(h.serverCapGenVer)),
+		slog.Bool("driveCap", h.serverHasDriveCap))
 
 	h.gotServerCap = true
-	h.trySendCapAndDeviceList()
+	h.sendCoreCapResponse()
+	h.announceDrivesIfReady()
 }
 
-// sendCoreCapResponse sends DR_CORE_CAPABILITY_RSP with General, Drive, and
-// optionally Port capability sets.
+// sendCoreCapResponse sends DR_CORE_CAPABILITY_RSP with the General
+// capability set and, when the server announced it and a drive is
+// registered, the Drive capability set.
 func (h *Handler) sendCoreCapResponse() {
 	// General capability set: header(4) + version(4) + osType(4) + osVersion(4) +
 	// protocolMajor(2) + protocolMinor(2) + ioCode1(4) + ioCode2(4) +
@@ -474,8 +498,17 @@ func (h *Handler) sendCoreCapResponse() {
 	const generalCapLen = 44
 	const capSetLen = 8 // type(2) + length(2) + version(4)
 
-	numCaps := uint16(2) // General + Drive
-	capsSize := generalCapLen + capSetLen
+	h.mu.Lock()
+	hasDrives := len(h.devices) > 0
+	h.mu.Unlock()
+	driveCap := h.serverHasDriveCap && hasDrives
+
+	numCaps := uint16(1) // General
+	capsSize := generalCapLen
+	if driveCap {
+		numCaps++
+		capsSize += capSetLen
+	}
 	pduLen := 4 + 4 + capsSize // header(4) + numCaps(2)+pad(2) + caps
 	pdu := make([]byte, pduLen)
 
@@ -491,12 +524,9 @@ func (h *Handler) sendCoreCapResponse() {
 	binary.LittleEndian.PutUint16(pdu[off+2:off+4], generalCapLen)
 	binary.LittleEndian.PutUint32(pdu[off+4:off+8], GeneralCapVersion2)
 	// osType = 0, osVersion = 0 (off+8..off+16)
-	binary.LittleEndian.PutUint16(pdu[off+16:off+18], 1)      // protocolMajor = 1
-	binary.LittleEndian.PutUint16(pdu[off+18:off+20], 0x000C) // protocolMinor = RDP6X
-	ioCode1 := h.serverIOCode1 & 0x0000FFFF                   // negotiate: AND of client and server ioCode1
-	if ioCode1 == 0 {
-		ioCode1 = 0x0000FFFF // fallback if server didn't advertise
-	}
+	binary.LittleEndian.PutUint16(pdu[off+16:off+18], h.clientVersionMajor)
+	binary.LittleEndian.PutUint16(pdu[off+18:off+20], h.clientVersionMinor)
+	ioCode1 := h.serverIOCode1 & 0x0000FFFF // negotiate: AND of client and server ioCode1
 	binary.LittleEndian.PutUint32(pdu[off+20:off+24], ioCode1)
 	// ioCode2 = 0 (off+24..off+28)
 	binary.LittleEndian.PutUint32(pdu[off+28:off+32], 0x00000007) // extendedPDU: DEVICE_REMOVE | DISPLAY_NAME | USER_LOGGEDON
@@ -505,10 +535,12 @@ func (h *Handler) sendCoreCapResponse() {
 	// specialTypeDeviceCap = 0: no smartcards (MS-RDPEFS 2.2.2.7.1)
 	off += generalCapLen
 
-	// Drive capability set
-	binary.LittleEndian.PutUint16(pdu[off:off+2], CapDriveType)
-	binary.LittleEndian.PutUint16(pdu[off+2:off+4], capSetLen)
-	binary.LittleEndian.PutUint32(pdu[off+4:off+8], GeneralCapVersion2)
+	if driveCap {
+		// Drive capability set
+		binary.LittleEndian.PutUint16(pdu[off:off+2], CapDriveType)
+		binary.LittleEndian.PutUint16(pdu[off+2:off+4], capSetLen)
+		binary.LittleEndian.PutUint32(pdu[off+4:off+8], GeneralCapVersion2)
+	}
 	if err := h.send(pdu); err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "send core cap response failed",
 			slog.Any("err", err))
@@ -516,62 +548,63 @@ func (h *Handler) sendCoreCapResponse() {
 }
 
 // handleClientIDConfirm processes Server Client ID Confirm.
-// Waits for both Server Caps and Server ID Confirm before sending the client response.
 func (h *Handler) handleClientIDConfirm(body []byte) {
 	if len(body) < 8 {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "Client ID Confirm too short")
 		return
 	}
 
-	h.versionMajor = binary.LittleEndian.Uint16(body[0:2])
-	h.versionMinor = binary.LittleEndian.Uint16(body[2:4])
+	versionMajor := binary.LittleEndian.Uint16(body[0:2])
+	versionMinor := binary.LittleEndian.Uint16(body[2:4])
 	h.clientID = binary.LittleEndian.Uint32(body[4:8])
+	if versionMajor != h.clientVersionMajor || versionMinor != h.clientVersionMinor {
+		// Motty: as FreeRDP, follow the version the server confirmed.
+		h.clientVersionMajor, h.clientVersionMinor = versionMajor, versionMinor
+	}
 
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "Client ID Confirm",
-		slog.Int("clientID", int(h.clientID)))
+		slog.Int("clientID", int(h.clientID)),
+		slog.Int("versionMajor", int(versionMajor)),
+		slog.Int("versionMinor", int(versionMinor)))
 
 	h.gotIDConfirm = true
-	h.trySendCapAndDeviceList()
+	h.announceDrivesIfReady()
 }
 
-// trySendCapAndDeviceList sends the capability response and device list once
-// both Server Core Capability Request and Server Client ID Confirm have arrived.
-// Disk drives are NOT announced until User Logged On (MS-RDPEFS 3.2.5.1.4).
-func (h *Handler) trySendCapAndDeviceList() {
-	if !h.gotServerCap || !h.gotIDConfirm {
+// announceDrivesIfReady sends the device list when Server Core Capability
+// Request and Server Client ID Confirm have both arrived and either Server
+// User Logged On has been seen (or the handshake runs again in a logged-on
+// session) or the server speaks RDP 5.1 (minor 0x0005), which sends no User
+// Logged On. An empty list is never sent (MS-RDPEFS 2.2.1.3, as FreeRDP).
+func (h *Handler) announceDrivesIfReady() {
+	if h.drivesAnnounced || !h.gotServerCap || !h.gotIDConfirm {
 		return
 	}
-	h.sendCoreCapResponse()
-	// Send empty device list pre-logon. All devices (disk, serial, parallel)
-	// are announced after Server User Logged On (MS-RDPEFS 3.2.5.1.4).
-	// Motty: unless the user is logged on already (the handshake run again
-	// in a session) or the server speaks RDP 5.1 (minor 0x0005), which sends
-	// no User Logged On; both get the drives now, as FreeRDP does.
-	announce := (h.userLoggedOn || h.versionMinor == 0x0005) && !h.drivesAnnounced
-	if announce {
-		h.drivesAnnounced = true
-	}
-	h.sendDeviceListFiltered(announce)
-}
-
-// handleUserLoggedOn processes Server User Logged On and announces disk devices.
-func (h *Handler) handleUserLoggedOn() {
-	h.log.LogAttrs(context.Background(), slog.LevelDebug, "user logged on, announcing drives")
-	h.userLoggedOn = true
-	// Before this handshake's capability response the drives wait for it;
-	// trySendCapAndDeviceList announces them then. Motty.
-	if !h.gotServerCap || !h.gotIDConfirm || h.drivesAnnounced {
+	if !h.userLoggedOn && h.clientVersionMinor != 0x0005 {
 		return
 	}
 	h.drivesAnnounced = true
-	h.sendDeviceListFiltered(true)
+	h.sendDeviceList()
 }
 
-// sendDeviceListFiltered sends DR_CORE_DEVICELIST_ANNOUNCE_REQ.
-// When includeDevices is false, sends an empty list (pre-logon).
-// When true, sends all registered drives (post User Logged On, MS-RDPEFS
-// 3.2.5.1.4).
-func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
+// handleUserLoggedOn processes Server User Logged On and announces disk
+// devices. Windows may send it before Server Core Capability Request when it
+// runs the handshake again after logon; the drives are then announced once
+// the capability request arrives.
+func (h *Handler) handleUserLoggedOn() {
+	h.log.LogAttrs(context.Background(), slog.LevelDebug, "user logged on, announcing drives")
+	h.userLoggedOn = true
+	if !h.gotServerCap || h.drivesAnnounced {
+		return
+	}
+	h.drivesAnnounced = true
+	h.sendDeviceList()
+}
+
+// sendDeviceList sends DR_CORE_DEVICELIST_ANNOUNCE_REQ for every registered
+// drive (post User Logged On, MS-RDPEFS 3.2.5.1.4). With no devices there is
+// nothing to announce and no PDU goes out, as FreeRDP does.
+func (h *Handler) sendDeviceList() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -586,11 +619,11 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 	// Motty: in order of device ID, not of map iteration.
 	for _, id := range slices.Sorted(maps.Keys(h.devices)) {
 		dev := h.devices[id]
-		if !includeDevices {
-			continue
-		}
 		name := dev.Name()
 		entries = append(entries, devEntry{devType: dev.Type(), id: dev.ID(), dosName: preferredDosName(name), devData: driveDeviceData(name)})
+	}
+	if len(entries) == 0 {
+		return
 	}
 
 	// header(4) + deviceCount(4) + per-device(20 + devDataLen)
@@ -614,10 +647,8 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 		off += 20 + len(e.devData)
 	}
 
-	if numDevices > 0 {
-		h.log.LogAttrs(context.Background(), slog.LevelDebug, "device list PDU",
-			slog.String("hex", fmt.Sprintf("%x", pdu)))
-	}
+	h.log.LogAttrs(context.Background(), slog.LevelDebug, "device list PDU",
+		slog.String("hex", fmt.Sprintf("%x", pdu)))
 
 	if err := h.send(pdu); err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "send device list failed",

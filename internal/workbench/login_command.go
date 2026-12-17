@@ -1156,6 +1156,7 @@ func (state *State) sendInitializationCommand(session *Session) {
 		return
 	}
 	if !login.local && !login.isWorkspaceStep && asksLoginPassword(login.line) {
+		t.autofill.Forget(loginPasswordRule.ID)
 		t.loginPassword.arm(state.now())
 	}
 	if !login.local && !login.isWorkspaceStep {

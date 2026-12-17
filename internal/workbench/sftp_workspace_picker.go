@@ -88,8 +88,9 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 		})
 		ui.Divider().Height(1).FillWidth().Background(divider)
 
-		// Group filter chips
-		ui.Row().Shrink(0).PadSides(6, 8, 6, 8).Gap(6).Clip().Background(controlBg).Children(func() {
+		// Group filter chips wrap onto more lines when the pane is narrow so every
+		// chip keeps its whole label and stays reachable.
+		ui.Flow().Shrink(0).PadSides(6, 8, 6, 8).Gap(6).LineGap(6).Items(ui.Center).Background(controlBg).Children(func() {
 			for index, group := range picker.groups {
 				label := group
 				if group == sftpPickerGroupAll {
@@ -104,7 +105,7 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 				}
 				ui.ButtonBase(label).Height(22).PadX(9).Radius(cornerPx(11)).Background(bg).Border(1, border).
 					HitWith(sftpPanePickerGroupHits[side].At(index), label, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected}).Children(func() {
-					ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(fg)
+					ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(fg).Ellipsis()
 				})
 			}
 		})

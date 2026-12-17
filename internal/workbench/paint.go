@@ -2165,10 +2165,10 @@ type hostsHeaderPlan struct {
 // painter: the toolbar, its buttons, the checked-row actions and the view
 // controls.
 type hostsHeaderBoxes struct {
-	search, connect, importButton, newHost ui.Box
-	toggle, selectAll, orderButton         ui.Box
-	buttons                                [7]ui.Box
-	groupControls                          [2]ui.Box
+	search, connect, importButton, newGroup, newHost ui.Box
+	toggle, selectAll, orderButton                   ui.Box
+	buttons                                          [7]ui.Box
+	groupControls                                    [2]ui.Box
 }
 
 // hostToggleBoxes are the slots of the hosts header's view and sort controls.
@@ -2352,12 +2352,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// rather than the other way round: a label that is wider than expected (a
 	// heavier or wider font) must not slide a button under its neighbour.
 	const (
-		toolbarMargin      = float32(18)  // the toolbar row's own margin inside the section card
-		buttonGap          = float32(10)  // the air between the search box and the buttons
-		searchLeast        = float32(140) // the narrowest the search box stays a search box at
-		rowPad             = float32(18)
-		actionGap          = float32(4)
-		groupControlsWidth = float32(56)
+		toolbarMargin = float32(18)  // the toolbar row's own margin inside the section card
+		buttonGap     = float32(10)  // the air between the search box and the buttons
+		searchLeast   = float32(140) // the narrowest the search box stays a search box at
+		rowPad        = float32(18)
+		actionGap     = float32(4)
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
@@ -2451,9 +2450,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			if state.hostView != hostViewGrid {
 				room -= 40 + hostHeaderRowGap
 			}
+			groupControlsWidth := float32(26)
 			if plan.showGroupControls {
-				room -= groupControlsWidth + hostHeaderRowGap
+				groupControlsWidth = 82
 			}
+			room -= groupControlsWidth + hostHeaderRowGap
 		}
 		state.fitHostChips(canvas, room)
 	}
@@ -2648,14 +2649,18 @@ func (state *State) declareHostChips() {
 	})
 }
 
-// declareHostGroupControls declares the one-click expand and collapse buttons
-// where the page offers them.
+// declareHostGroupControls declares the new-group button and, where the page
+// offers them, the one-click expand and collapse buttons.
 func (state *State) declareHostGroupControls(plan hostsHeaderPlan) {
-	if !plan.showGroupControls {
+	if plan.anySelected {
 		return
 	}
 	m := state.messages
 	ui.Row().Gap(2).Children(func() {
+		state.chrome.headerBoxes.newGroup = state.declareIconButton(hitAddHostGroup, iconFolderPlus, m.NewGroup, false, iconButtonQuiet).Size(26, 26)
+		if !plan.showGroupControls {
+			return
+		}
 		expand, collapse := state.hostGroupsExpansionActions()
 		state.chrome.headerBoxes.groupControls[0] = state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(26, 26)
 		state.chrome.headerBoxes.groupControls[1] = state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(26, 26)
@@ -3962,8 +3967,6 @@ func (state *State) declareDialogs() {
 		state.declareFontPicker()
 	case modalThemeEditor:
 		state.declareThemeEditor()
-	case modalIconColorPicker:
-		state.declareIconColorPicker()
 	case modalOutboundProxy:
 		state.declareOutboundProxyDialog()
 	case modalAutofillRule:

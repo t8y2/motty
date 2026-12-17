@@ -513,8 +513,8 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
 		})
 		page.group(sec.SettingsSecFileList, func() {
-			settingsChoiceRow(page, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
-				func() { state.save() }, nil)
+			settingsPictureRow(page, hitSettingsPicturePath, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
+				settingsPictureCard, state.picturePath, func() { state.save() })
 			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
 				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}

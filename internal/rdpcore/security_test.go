@@ -345,3 +345,16 @@ func TestNoCertificateOnServerIsStandardSecurityOnly(t *testing.T) {
 		t.Fatalf("negotiation error = %v, standard = %v; want the fallback", err, client.StandardSecurity())
 	}
 }
+
+// FIPS is offered where TLS encrypts, as mstsc does, and not where Standard
+// RDP Security would have to use it: there is no 3DES here.
+func TestFIPSIsOfferedOnlyWhereTLSEncrypts(t *testing.T) {
+	for _, protocol := range []uint32{x224.ProtocolSSL, x224.ProtocolHybrid} {
+		if clientEncryptionMethods(protocol)&sec.MethodFIPS == 0 {
+			t.Errorf("%s: FIPS not offered", x224.ProtocolName(protocol))
+		}
+	}
+	if clientEncryptionMethods(x224.ProtocolRDP)&sec.MethodFIPS != 0 {
+		t.Error("FIPS offered under Standard RDP Security")
+	}
+}

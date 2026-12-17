@@ -47,6 +47,7 @@ var (
 	hitSearch                  = tree.ID(shellHits, "search")
 	hitConnect                 = tree.ID(shellHits, "connect")
 	hitAddHost                 = tree.ID(shellHits, "add-host")
+	hitAddHostGroup            = tree.ID(shellHits, "add-host-group")
 	hitNewHostGroup            = tree.ID(shellHits, "new-host-group")
 	hitHostsLocalTerminal      = tree.ID(shellHits, "hosts-local-terminal")
 	hitAddHostEmpty            = tree.ID(shellHits, "add-host-empty")
@@ -175,6 +176,7 @@ var (
 
 var (
 	hitShortcutRowList = tree.Sub(settingsHits, tree.Name("shortcut-row"))
+	hitShortcutFilter  = tree.ID(settingsHits, "shortcut-filter")
 )
 
 var hitCommandSessionList = tree.Sub(shellHits, tree.Name("command-session"))
@@ -919,7 +921,6 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
-	iconColorChoice  iconColor // the unconfirmed selection in the icon picker
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
 	// Automatic takes the first one installed.
@@ -1286,10 +1287,21 @@ type State struct {
 	containerShellMode    containerShellMode
 	containerShellCommand string
 	containerShellField   ui.Field
+	// shortcutFilter narrows the Keyboard shortcuts page to the actions whose
+	// name or keys hold it; the field shows and edits it, and filterKey is its
+	// key handler, made once.
+	shortcutFilter      text.Editor
+	shortcutFilterField ui.Field
+	shortcutFilterBound bool
+	shortcutFilterKey   func(gfx.KeyEvent) gfx.EventResult
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.
 	closeConfirmOff bool
+
+	// copyCredentialConfirmOff skips the warning before a saved password is copied
+	// to the system clipboard.
+	copyCredentialConfirmOff bool
 
 	// closeWindowConfirmOff skips the question before closing a window that
 	// still has sessions open.
@@ -1984,6 +1996,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitSettingsSearch && state.activeSection == sectionSettings {
 			return &state.settings.search
 		}
+		if hit == hitShortcutFilter && state.activeSection == sectionSettings && state.settingsCategory == settingsShortcuts {
+			return &state.shortcutFilter
+		}
 		if hit == hitSettingsWordSeparators && state.activeSection == sectionSettings && state.settingsCategory == settingsTerminal {
 			return &state.terminalWordEditor
 		}
@@ -2488,9 +2503,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalThemeEditor:
 		state.clickThemeEditor(id)
 		return
-	case modalIconColorPicker:
-		state.clickIconColorPicker(id)
-		return
 	case modalOutboundProxy:
 		state.clickOutboundProxy(id)
 		return
@@ -2738,7 +2750,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.connectTyped()
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openHostDialog()
-	case id == hitNewHostGroup || id == hitHostsPanelNewGroup:
+	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
 		state.openNewHostGroup()
 	case id == hitImportSSHConfig:
 		state.importSSHConfig()
@@ -2833,8 +2845,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case state.clickCredentialPage(id):
 	case id == hitInterfaceFontChoose:
 		state.openInterfaceFontPicker()
-	case id == hitSettingsIconColorChoose:
-		state.openIconColorPicker()
 	case tree.Within(id.Scope(), settingsHits) || tree.Within(id.Scope(), toolbarSettingsHits):
 		state.clickSettings(id)
 	case tree.Within(id.Scope(), forwardsHits):
@@ -2912,6 +2922,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	state.closeDetachedPanelsForSession(id)
 	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {
@@ -2961,11 +2972,16 @@ func (state *State) closeSession(id uint32) {
 	if state.modalSession == id {
 		state.closeModal()
 	}
+	removedPlace := -1
+	wasActiveWorkspace := false
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
 		remaining := len(state.deck.Panes(workspaceID, nil))
 		if remaining == 0 {
+			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+			removedPlace = state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspaceID)})
+			wasActiveWorkspace = state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspaceID
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
@@ -2973,24 +2989,33 @@ func (state *State) closeSession(id uint32) {
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
 		}
+		if remaining > 0 {
+			state.syncWorkspaceAutoTitle(workspaceID)
+		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
 	state.sessions = slices.Delete(state.sessions, index, index+1)
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
-	if state.deck.ActiveWorkspace() == 0 {
-		state.setActiveSection(sectionHosts)
-	}
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	state.rebuildTabOptions()
+	if removedPlace >= 0 && wasActiveWorkspace {
+		if !state.activateTabAfterClose(removedPlace) {
+			state.setActiveSection(sectionHosts)
+		}
+	} else if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
+		state.setActiveSection(sectionHosts)
+	}
 	if state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
 	if len(state.sessions) == 0 {
 		state.activeSessionID = 0
-		state.setActiveSection(sectionHosts)
+		if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
+			state.setActiveSection(sectionHosts)
+		}
 		return
 	}
 	state.activeSessionID = state.sessions[min(index, len(state.sessions)-1)].ID
@@ -3043,6 +3068,9 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
+	}
+	if remaining > 0 {
+		state.syncWorkspaceAutoTitle(workspaceID)
 	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
@@ -3109,6 +3137,10 @@ func (state *State) closeWorkspace(id layoutcore.WorkspaceID) {
 
 // closeWorkspaceNow releases a tab after the caller has handled confirmation.
 func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	place := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(id)})
+	previousSection := state.activeSection
+	wasActive := previousSection == sectionTerminal && state.deck.ActiveWorkspace() == id
 	sessions, err := state.deck.RemoveWorkspace(id, nil)
 	if err != nil {
 		return
@@ -3122,10 +3154,14 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	}
 	state.syncActiveSession()
 	state.rebuildTabOptions()
-	if state.deck.ActiveWorkspace() == 0 {
-		state.setActiveSection(sectionHosts)
-	} else {
-		state.setActiveSection(sectionTerminal)
+	if wasActive {
+		if !state.activateTabAfterClose(place) {
+			state.setActiveSection(sectionHosts)
+		}
+	} else if state.activeSection != previousSection {
+		// Closing a background tab leaves the page in front where it was, even
+		// when its last session was also the last one in the window.
+		state.setActiveSection(previousSection)
 	}
 	state.save()
 	state.leaveClosedTerminalOnly()
@@ -4303,9 +4339,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.fontPickerKey(event); handled {
 		return result
 	}
-	if result, handled := state.iconColorKey(event); handled {
-		return result
-	}
 	if result, handled := state.settingsKey(event); handled {
 		return result
 	}
@@ -4655,6 +4688,16 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 	if !ok || pane.SessionID != 0 {
 		return nil
 	}
+	customTitle := false
+	if state.deck.Named(workspaceID) && len(state.deck.Panes(workspaceID, nil)) == 1 {
+		for _, workspace := range state.deck.Workspaces(nil) {
+			if workspace.ID == workspaceID {
+				title = workspace.Title
+				customTitle = true
+				break
+			}
+		}
+	}
 	state.sessions = append(state.sessions, Session{
 		ID:               state.nextSessionID,
 		HostID:           host.ID,
@@ -4667,6 +4710,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 		host:             host,
 		relay:            relay,
 		containerCommand: command,
+		customTitle:      customTitle,
 	})
 	session := &state.sessions[len(state.sessions)-1]
 	if err := state.deck.Bind(workspaceID, paneID, layoutcore.SessionID(session.ID)); err != nil {
@@ -4674,6 +4718,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 		return nil
 	}
 	state.nextSessionID++
+	state.syncWorkspaceAutoTitle(workspaceID)
 	state.initializeSFTPPanel(workspaceID, false)
 	return session
 }

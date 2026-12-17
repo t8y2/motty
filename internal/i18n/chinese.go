@@ -740,6 +740,14 @@ var ChineseMessages = Messages{
 	ShortcutsAcceptInvalid:                    "请使用命名键，或带 Control、Command、Alt 的字母；普通字符会输入到终端，而不是接受建议。",
 	ShortcutsTabNumberInvalid:                 "请按 1 到 9 的数字，可搭配任意修饰键。",
 	ShortcutsGlobalGroup:                      "全局快捷键",
+	ShortcutsGroupCommon:                      "常用",
+	ShortcutsGroupEdit:                        "编辑",
+	ShortcutsGroupTabs:                        "标签页",
+	ShortcutsGroupPanes:                       "分屏",
+	ShortcutsGroupTerminal:                    "终端",
+	ShortcutsGroupFiles:                       "文件",
+	ShortcutsFilter:                           "筛选动作或按键",
+	ShortcutsFilterNone:                       "没有匹配的快捷键。",
 	ShortcutGlobalToggle:                      "呼出或隐藏窗口",
 	ShortcutGlobalToggleDescription:           "在任意应用下按一次立即唤出窗口并聚焦，窗口聚焦时再按一次隐藏。",
 	ShortcutsGlobalCaptureDescription:         "请搭配 Control、Command 或 Alt（可附加 Shift）按下字母、数字、空格、回车、Tab、Esc 或 F1–F12。按 Esc 取消，点击「删除快捷键」移除绑定。",
@@ -1012,6 +1020,7 @@ var ChineseMessages = Messages{
 	LabelThemeToLight:              "切换到浅色主题",
 	LabelThemeToDark:               "切换到深色主题",
 	LabelNewTab:                    "新标签页",
+	LabelCombinedTab:               "组合标签",
 	NewTabConnectTo:                "连接到",
 	NewTabQuickConnectFmt:          "连接到 %q",
 	MenuCloseOtherTabs:             "关闭其他标签页",
@@ -2652,6 +2661,8 @@ var chineseTools = ToolsMessages{
 
 	CloseWindowConfirmRow: "关闭应用窗口前确认",
 
+	CopyCredentialConfirmRow: "复制密码前确认",
+
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "终端里的程序请求通知时（OSC 9、777、99），显示系统通知。",
 
@@ -3179,6 +3190,7 @@ var chineseTools = ToolsMessages{
 	UpdateFailedTitle:               "更新没有完成",
 	UpdateFailedBodyFmt:             "%s\n\nMotty 仍是原来的版本。可以到发布页下载新版本。",
 	UpdateBlockedBySystem:           "系统拒绝运行新版本：它没有附带公证票据，而且现在查不到 Apple 的票据。请检查网络或代理设置后重试，或到发布页下载 DMG 安装。",
+	UpdateDownloadInterrupted:       "下载中断了。重新更新会从已下载的部分继续。",
 	UpdateOpenPage:                  "打开发布页",
 	UpdateNoReleaseText:             "还没有找到已发布的版本。",
 	ActionSSHFmt:                    "SSH 连接 %s",

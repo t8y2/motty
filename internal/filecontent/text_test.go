@@ -14,10 +14,16 @@ const testTextLimit = 1 << 20
 func TestEncodingRoundTripPreservesBOMAndMixedLineEndings(t *testing.T) {
 	for _, name := range Encodings {
 		value := "中文測試\nsecond\nthird\n"
-		if name == "Shift_JIS" {
+		if name == "Shift_JIS" || name == "EUC-JP" {
 			value = "日本語\nsecond\nthird\n"
 		}
-		if name == "Windows-1252" || name == "ISO-8859-1" {
+		if name == "EUC-KR" {
+			value = "한국어\nsecond\nthird\n"
+		}
+		if name == "KOI8-R" {
+			value = "Русский\nsecond\nthird\n"
+		}
+		if name == "Windows-1252" || name == "ISO-8859-1" || name == "ISO-8859-15" {
 			value = "café\nsecond\nthird\n"
 		}
 		for _, withBOM := range []bool{false, true} {
