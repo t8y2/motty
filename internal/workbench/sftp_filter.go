@@ -261,7 +261,11 @@ func (state *State) sftpFilterErrorMessage(err *sftpFilterError) string {
 	if err == nil {
 		return ""
 	}
-	return fmt.Sprintf("Invalid filter: %s", err.Token)
+	token := []rune(err.Token)
+	if len(token) > 40 {
+		token = append(token[:39], '…')
+	}
+	return fmt.Sprintf(state.messages.Tools.FilesFilterErrorFmt, string(token))
 }
 
 func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSelection bool) {
