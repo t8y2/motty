@@ -119,6 +119,8 @@ type settingsPage struct {
 	// open demo's row.
 	demo    settingsDemo
 	demoRow ui.Box
+	// demoBody is the open demo panel's body, for where the panel lies.
+	demoBody ui.Box
 
 	// area is where the controls being declared lie. navArea is the whole
 	// category column, title and search field included; headerRow is the fixed
@@ -1106,7 +1108,12 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	if estimate <= 0 {
 		estimate = page.width * 0.6
 	}
-	stacked := inner-gap-estimate < settingsWordsMin
+	// A ▶ beside the name takes from the words' room.
+	room := inner - gap - estimate
+	if page.demo != settingsDemoNone {
+		room -= 24
+	}
+	stacked := room < settingsWordsMin
 	var control ui.Box
 	var row ui.Box
 	// A setting with a demo has a ▶ beside its name instead of words under

@@ -15,9 +15,8 @@ click "Right-click to paste · Show a demo"
 settle 400
 expect text "A right click opens the menu"
 shot /tmp/demo-shot-rpaste-off.png
-# The panel marks the page under it as covered; the switch is pressed
-# where it is, which the panel leaves in reach.
-click 1233 413
+# The switch, not the words that label it, is what the panel leaves in reach.
+click "switch:Right-click to paste"
 settle 400
 expect text "A right click pastes"
 shot /tmp/demo-shot-rpaste-on.png
