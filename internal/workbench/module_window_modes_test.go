@@ -1586,8 +1586,12 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 		if !state.filesPanelShown() {
 			t.Fatal("Escape in s1 detached Files window must not close ws2's docked Files panel")
 		}
-		// Re-detach s1 Files for step 10 cleanup check.
+		// Re-detach s1 Files for step 10+ checks and refresh handle.
 		state.detachSidePanelForSessionAt(sidePanelFiles, s1.ID, nil)
+		files1 = state.detachedPanelFor(sidePanelFiles, s1.ID)
+		if files1 == nil {
+			t.Fatal("failed to re-detach s1 Files window")
+		}
 
 		// 10. Regression: file drop over s1 detached Files titlebar must not leak to main-window terminalDrop.
 		state.terminalDrop = terminalDrop{}
@@ -1596,7 +1600,59 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 			t.Fatalf("detached Files drag over titlebar leaked to main terminalDrop: %+v", state.terminalDrop)
 		}
 
-		// 11. Closing s2's session closes s2's detached Monitor & Files windows, leaving s1's detached Files window alive!
+		// 11. Regression (P1): Painting detached Monitor & Files windows for s1 while ws2 is active
+		// with docked Monitor/Files must execute draw callbacks inside s1's detached context without
+		// clobbering main-window monitorRect / contextPanelMode / chrome.sftpPanel.
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		s2.files.path = "/srv/s2"
+		s1.files.path = "/srv/s1"
+		var mainPaint gfx.Canvas
+		state.Paint(&mainPaint, state.viewport)
+		savedMainMonitorRect := state.monitorRect
+		savedMainContextMode := state.contextPanelMode
+		savedMainSFTPView := state.chrome.sftpPanel.view
+
+		var files1Paint gfx.Canvas
+		files1.paint(&files1Paint, gfx.Size{Width: 460, Height: 740})
+		if state.contextPanelMode != savedMainContextMode {
+			t.Fatalf("detached Files paint clobbered main contextPanelMode: got %v, want %v", state.contextPanelMode, savedMainContextMode)
+		}
+		if state.chrome.sftpPanel.view != savedMainSFTPView {
+			t.Fatal("detached Files paint clobbered main chrome.sftpPanel.view")
+		}
+		if files1.sftpPanel.view != s1.files {
+			t.Fatal("detached Files paint did not record s1's view into files1.sftpPanel scratch")
+		}
+
+		var mon2Paint gfx.Canvas
+		mon2.paint(&mon2Paint, gfx.Size{Width: 460, Height: 740})
+		if state.monitorRect != savedMainMonitorRect {
+			t.Fatalf("detached Monitor paint clobbered main monitorRect: got %+v, want %+v", state.monitorRect, savedMainMonitorRect)
+		}
+		if mon2.bodyRect.Height <= 0 {
+			t.Fatalf("detached Monitor paint did not record bodyRect: %+v", mon2.bodyRect)
+		}
+
+		// 12. Regression: closeMonitor on ws1 must not clear s2's open monitorMenu or process details.
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.monitorMenu = true
+		state.monitorMenuSession = s2.ID
+		state.remote.session = s2.ID
+		state.remote.processDetails.open = true
+		state.remote.processDetails.fromMonitor = true
+		state.closeMonitor()
+		if !state.monitorMenu || state.monitorMenuSession != s2.ID {
+			t.Fatal("closeMonitor on s1 must not dismiss s2's monitorMenu")
+		}
+		if !state.remote.processDetails.open {
+			t.Fatal("closeMonitor on s1 must not dismiss s2's monitor process details")
+		}
+		state.monitorMenu = false
+		state.closeRemoteProcessDetails()
+
+		// 13. Closing s2's session closes s2's detached Monitor & Files windows, leaving s1's detached Files window alive!
 		state.detachSidePanelForSessionAt(sidePanelFiles, s2.ID, nil)
 		state.closeSession(s2.ID)
 		if state.sidePanelDetachedForSession(sidePanelMonitor, s2.ID) || state.sidePanelDetachedForSession(sidePanelFiles, s2.ID) {
@@ -1604,6 +1660,20 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 		}
 		if !state.sidePanelDetachedForSession(sidePanelFiles, s1.ID) {
 			t.Fatal("closing s2 must keep s1's detached Files window open")
+		}
+
+		// 14. Regression: closeTerminalOnlyPanels closes detached windows and clears background MonitorOpen/stats.
+		state.openMonitor(ws1)
+		state.detachSidePanelForSessionAt(sidePanelMonitor, s1.ID, nil)
+		state.closeTerminalOnlyPanels()
+		if state.sidePanelDetachedForSession(sidePanelMonitor, s1.ID) || state.sidePanelDetachedForSession(sidePanelFiles, s1.ID) {
+			t.Fatal("closeTerminalOnlyPanels must close all per-session detached windows")
+		}
+		if ctx, ok := state.deck.Context(ws1); ok && (ctx.MonitorOpen || ctx.Open) {
+			t.Fatalf("closeTerminalOnlyPanels left ws1 context flags open: MonitorOpen=%v Open=%v", ctx.MonitorOpen, ctx.Open)
+		}
+		if s1.stats != nil {
+			t.Fatal("closeTerminalOnlyPanels must stop remote stats for closed detached Monitor")
 		}
 	})
 }

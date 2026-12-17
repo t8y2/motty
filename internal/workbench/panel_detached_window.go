@@ -342,9 +342,34 @@ func (state *State) closeDetachedPanelsForSession(sessionID uint32) {
 	if state == nil || !state.moduleWindows.hasSessionPanels || sessionID == 0 {
 		return
 	}
+	var closedMonitor, closedFiles bool
 	for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
 		if w := state.moduleWindows.sessionPanels[i]; w != nil && w.sessionID == sessionID {
+			if w.panel == sidePanelMonitor {
+				closedMonitor = true
+			} else if w.panel == sidePanelFiles {
+				closedFiles = true
+			}
 			state.closeDetachedPanelWindow(w)
+		}
+	}
+	if closedMonitor || closedFiles {
+		if ws, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID)); ok &&
+			len(state.deck.Panes(ws, nil)) > 1 && state.deck.ActivePane(ws) == pane {
+			if ctx, has := state.deck.Context(ws); has {
+				changed := false
+				if closedMonitor && ctx.MonitorOpen {
+					ctx.MonitorOpen = false
+					changed = true
+				}
+				if closedFiles && ctx.Open {
+					ctx.Open = false
+					changed = true
+				}
+				if changed {
+					_ = state.deck.SetContext(ws, ctx)
+				}
+			}
 		}
 	}
 }
@@ -522,6 +547,10 @@ func (w *detachedPanelWindow) ensurePage() *ui.Page {
 
 func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	state := w.owner
+	if state.moduleWindows.detachedOwner == w && (!terminal || state.activeSection == sectionTerminal) {
+		fn()
+		return
+	}
 	prevDetachedInput := state.moduleWindows.detachedInput
 	state.moduleWindows.detachedInput = true
 	prevOwner := state.moduleWindows.detachedOwner
@@ -768,26 +797,21 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.Fill(full, state.pal.workspace)
-	if w.panel == sidePanelAssistant {
-		state.ai.panel.targetBounds = gfx.Rect{}
-		state.aiPanelBeginPaint()
-	}
-	w.ensurePage().Draw(canvas, full, w.declareView)
-	if w.panel == sidePanelAssistant && state.ai.panel.declared {
-		state.paintAIPanel(canvas, size)
-		state.ai.panel.declared = false
-	}
+	w.withDetachedContext(w.panel != sidePanelAssistant, func() {
+		if w.panel == sidePanelAssistant {
+			state.ai.panel.targetBounds = gfx.Rect{}
+			state.aiPanelBeginPaint()
+		}
+		w.ensurePage().Draw(canvas, full, w.declareView)
+		if w.panel == sidePanelAssistant && state.ai.panel.declared {
+			state.paintAIPanel(canvas, size)
+			state.ai.panel.declared = false
+		}
+	})
 }
 
 func (state *State) declareDetachedFilesBody(root string, body gfx.Rect) {
 	session := state.contextSession()
-	prevDocked, prevDrawer := state.contextPanelDocked, state.contextDrawerOpen
-	state.contextPanelDocked = true
-	state.contextDrawerOpen = false
-	defer func() {
-		state.contextPanelDocked = prevDocked
-		state.contextDrawerOpen = prevDrawer
-	}()
 	state.declareContextPanelBody(body, gfx.Point{}, session)
 	state.contextPanelScope = tree.Sub(tree.Feature(root), tree.Name(contextPanelPart))
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
@@ -1049,7 +1073,9 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var res gfx.EventResult
 		var handled bool
 		w.withDetachedContext(true, func() {
-			res, handled = state.remoteDetailShortcut(event)
+			if state.monitorProcessDetailsOpen() {
+				res, handled = state.remoteDetailShortcut(event)
+			}
 		})
 		if handled {
 			return res

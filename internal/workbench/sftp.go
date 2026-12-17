@@ -699,7 +699,7 @@ func (view *sftpView) sidebarParentDirectory() string {
 }
 
 func (state *State) activateSFTPParentRow() bool {
-	if state.activeSection != sectionTerminal || state.modal != modalNone || state.transfers.open || !state.filesPanelShown() {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || (!state.moduleWindows.detachedInput && state.transfers.open) || !state.filesPanelShown() {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -4213,7 +4213,7 @@ func (state *State) sftpPathPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 // A middle click types just the pointed row's path, keeping the selection.
 func (state *State) insertSFTPRowPath(session *Session, folder *sftpFolder, row *sftpRow) bool {
 	view := session.files
-	if !state.filesPanelShown() || state.transfers.open || view.bookmark.open || view.rename != nil ||
+	if !state.filesPanelShown() || (!state.moduleWindows.detachedInput && state.transfers.open) || view.bookmark.open || view.rename != nil ||
 		!view.panelRowsReady(folder) || !sftpPathDropAllowed(view.local, session) || session.term.ended {
 		return false
 	}
@@ -4264,7 +4264,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	}
 	view := session.files
 	if event.Target == hitSFTPParentRow {
-		if event.Button != gfx.PointerButtonPrimary || !state.filesPanelShown() || state.transfers.open ||
+		if event.Button != gfx.PointerButtonPrimary || !state.filesPanelShown() || (!state.moduleWindows.detachedInput && state.transfers.open) ||
 			view.busy && !view.local || view.dialogOpen() || view.bookmarksOpen || view.sidebarParentDirectory() == "" {
 			return gfx.EventResult{}, false
 		}

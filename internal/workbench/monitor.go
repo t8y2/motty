@@ -362,7 +362,9 @@ func (state *State) autoOpenMonitor(session *Session) {
 }
 
 func (state *State) closeMonitor() {
+	targetSessionID := state.activeSessionID
 	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor {
+		targetSessionID = w.sessionID
 		state.closeDetachedPanelWindow(w)
 	} else {
 		state.closeDetachedSidePanel(sidePanelMonitor)
@@ -372,8 +374,10 @@ func (state *State) closeMonitor() {
 	c.MonitorOpen = false
 	_ = state.deck.SetContext(id, c)
 	state.stopRemoteStats(state.contextSession())
-	state.monitorMenu = false
-	if state.remote.processDetails.fromMonitor {
+	if state.monitorMenuSession == targetSessionID {
+		state.monitorMenu = false
+	}
+	if state.remote.processDetails.fromMonitor && state.remote.session == targetSessionID {
 		state.closeRemoteProcessDetails()
 	}
 	state.monitorRect = gfx.Rect{}
