@@ -353,6 +353,13 @@ type terminal struct {
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
+	// execUnsettled is set when an assistant command stopped being watched
+	// while it was interrupted (timeout, stop, or the user's Ctrl-C) and the
+	// shell has not since been proven back at a prompt. Until then the next
+	// assistant command waits for a proven prompt even on a shell without
+	// prompt markers, so it is never typed into a command that is still
+	// stopping or restoring its terminal.
+	execUnsettled bool
 	// promptWait is closed when the shell next shows a prompt, for a stop that
 	// reports whether the terminal came back.
 	promptWait chan struct{}
@@ -871,6 +878,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
+	t.execUnsettled = false
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
