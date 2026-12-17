@@ -187,6 +187,12 @@ func (deck *Deck) SetLocked(id WorkspaceID, locked bool) error {
 	return nil
 }
 
+// Named reports whether the user explicitly chose this workspace's title.
+func (deck *Deck) Named(id WorkspaceID) bool {
+	workspace, ok := deck.workspace(id)
+	return ok && workspace.named
+}
+
 // SetNamed records whether the user chose this workspace's title.
 func (deck *Deck) SetNamed(id WorkspaceID, named bool) error {
 	workspace, ok := deck.workspace(id)

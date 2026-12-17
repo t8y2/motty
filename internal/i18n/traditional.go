@@ -997,6 +997,7 @@ var TraditionalMessages = Messages{
 	LabelThemeToLight:              "切換到淺色主題",
 	LabelThemeToDark:               "切換到深色主題",
 	LabelNewTab:                    "新分頁",
+	LabelCombinedTab:               "組合分頁",
 	NewTabConnectTo:                "連線到",
 	NewTabQuickConnectFmt:          "連線到 %q",
 	MenuCloseOtherTabs:             "關閉其他分頁",
