@@ -31,7 +31,8 @@ click "设置"
 settle 600
 click "终端"
 settle 700
-scroll 800 500 0 600
+# The gutter cards sit below the fold of the Display sub-page.
+scroll 800 500 0 1300
 settle 400
 click "时间"
 settle 400

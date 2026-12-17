@@ -116,15 +116,16 @@ func main() {
 		}
 		return out, (base64.StdEncoding.EncodedLen(len(data)) + 63) / 64
 	}
+	privBlob := sshString(private[:32])
 	pubBlock, pubLines := chunked(pubBlob)
-	privBlock, privLines := chunked(private[:32])
+	privBlock, privLines := chunked(privBlob)
 	body := "PuTTY-User-Key-File-2: ssh-ed25519\nEncryption: none\nComment: e2e-ppk\n" +
 		fmt.Sprintf("Public-Lines: %d\n", pubLines) + pubBlock +
 		fmt.Sprintf("Private-Lines: %d\n", privLines) + privBlock
 	macInput := append(sshString([]byte("ssh-ed25519")), sshString([]byte("none"))...)
 	macInput = append(macInput, sshString([]byte("e2e-ppk"))...)
 	macInput = append(macInput, sshString(pubBlob)...)
-	macInput = append(macInput, sshString(private[:32])...)
+	macInput = append(macInput, sshString(privBlob)...)
 	key := sha1.Sum([]byte("putty-private-key-file-mac-key"))
 	mac := hmac.New(sha1.New, key[:])
 	mac.Write(macInput)

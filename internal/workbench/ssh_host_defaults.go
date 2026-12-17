@@ -116,7 +116,8 @@ func (editor *hostEditor) chooseIdleKeepAlive(preset idleKeepAlivePreset) {
 	}
 }
 
-// paintSSHHostDefaultsSettings declares the group that sets newSSHHostDefaults.
+// paintSSHHostDefaultsSettings declares the group that sets newSSHHostDefaults,
+// last on the Connection page so it pushes none of the existing groups down.
 func (state *State) paintSSHHostDefaultsSettings(page *settingsPage) {
 	m, tools := state.messages, state.messages.Tools
 	defaults := &state.sshHostDefaults

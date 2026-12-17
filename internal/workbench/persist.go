@@ -123,10 +123,19 @@ type savedState struct {
 	// MonitorPanelAutoOpen shows the resource monitor beside a workspace when
 	// its session connects. It is off by default, so no state written before
 	// the choice existed starts sampling on its own.
-	MonitorPanelAutoOpen bool   `json:"monitor_panel_auto_open,omitempty"`
-	CloseOnEnd           string `json:"close_on_end,omitempty"`
-	RestoreConnect       string `json:"restore_connect,omitempty"`
-	ShareConnections     string `json:"share_connections,omitempty"`
+	MonitorPanelAutoOpen bool `json:"monitor_panel_auto_open,omitempty"`
+	// X11RemoteAccess is how far the built-in X11 server's TCP port reaches:
+	// "off" (the default, no port), "local" (this computer only) or "lan"
+	// (every interface). X11Display is the display number of that port: TCP
+	// 6000+X11Display. Both belong to this computer and are not synced.
+	X11RemoteAccess string `json:"x11_remote_access,omitempty"`
+	X11Display      int    `json:"x11_display,omitempty"`
+	// X11AllowedHosts are the addresses of other computers the user allowed to
+	// connect to the built-in X server.
+	X11AllowedHosts  []string `json:"x11_allowed_hosts,omitempty"`
+	CloseOnEnd       string   `json:"close_on_end,omitempty"`
+	RestoreConnect   string   `json:"restore_connect,omitempty"`
+	ShareConnections string   `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -193,6 +202,7 @@ type savedState struct {
 	TerminalPasswordHint      string       `json:"terminal_password_hint,omitempty"`
 	TerminalCloseConfirm      string       `json:"terminal_close_confirm,omitempty"`
 	CloseWindowConfirm        string       `json:"close_window_confirm,omitempty"`
+	CopyCredentialConfirm     string       `json:"copy_credential_confirm,omitempty"`
 	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
@@ -757,6 +767,9 @@ func (state *State) snapshot() savedState {
 		ConnectionReconnect:        state.connectionReconnect.String(),
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
 		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
+		X11RemoteAccess:            state.x11RemoteMode.String(),
+		X11Display:                 state.x11Display,
+		X11AllowedHosts:            slices.Clone(state.x11AllowedHosts),
 		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
@@ -809,6 +822,7 @@ func (state *State) snapshot() savedState {
 		TerminalPasswordHint:       notifyString(state.passwordHintOff),
 		TerminalCloseConfirm:       notifyString(state.closeConfirmOff),
 		CloseWindowConfirm:         notifyString(state.closeWindowConfirmOff),
+		CopyCredentialConfirm:      notifyString(state.copyCredentialConfirmOff),
 		CommandHistory:             state.history.on,
 		CommandSuggestOff:          state.history.suggestOff,
 		CommandCompletionMode:      state.completionMode().persistName(),
@@ -1273,6 +1287,7 @@ func (state *State) restore(saved savedState) {
 	sourceSessions := state.restoreSessions(saved.Sessions, saved.ActiveSession)
 	state.restoreWorkspaceDeck(saved.Deck, sourceSessions)
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
+	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreSFTPWorkspace(saved.SFTPWorkspace)
@@ -1305,6 +1320,7 @@ func (state *State) restoreSettings(saved savedState) {
 	if previousBottomRows != state.terminalBottomRows {
 		state.fitTerminals()
 	}
+	state.applyX11RemoteAccess()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
@@ -1550,6 +1566,9 @@ func (state *State) restoreShared(saved savedState) {
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
+	state.x11RemoteMode = x11RemoteAccessFromString(saved.X11RemoteAccess)
+	state.x11Display = normalizeX11Display(saved.X11Display)
+	state.x11AllowedHosts = cleanX11AllowedHosts(saved.X11AllowedHosts)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
@@ -1649,6 +1668,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.passwordHintOff = saved.TerminalPasswordHint == "off"
 	state.closeConfirmOff = saved.TerminalCloseConfirm == "off"
 	state.closeWindowConfirmOff = saved.CloseWindowConfirm == "off"
+	state.copyCredentialConfirmOff = saved.CopyCredentialConfirm == "off"
 	state.history.on = saved.CommandHistory
 	state.history.acceptHintOff = saved.CommandAcceptHintOff
 	state.history.tabCycle = saved.CommandTabCycle

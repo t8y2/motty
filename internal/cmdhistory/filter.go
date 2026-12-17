@@ -55,8 +55,8 @@ func ProgramPrompt(text string) bool { return programPrompt.MatchString(strings.
 // shapes that are unambiguous are listed: a filter that guessed at every "-p"
 // would drop half of all commands and still miss real secrets.
 var secretText = regexp.MustCompile(`(?i)` + strings.Join([]string{
-	`(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth)\w*\s*=`, // KEY=value, ?token=...
-	`--(?:password|passwd|pass|token|secret|api[_-]?key)(?:[= ]|$)`,                           // --password hunter2
+	`(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|authorization|auth(?:(?:[_-]|\d)\w*|(?-i:[A-Z])\w*)?)\s*=`, // KEY=value, ?token=...
+	`--(?:password|passwd|pass|token|secret|api[_-]?key)(?:[= ]|$)`,                                                                        // --password hunter2
 	`\bauthorization\s*:`, // curl -H 'Authorization: ...'
 	`\bbearer\s+\S`,
 	`aws_secret`,

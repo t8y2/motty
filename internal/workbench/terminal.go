@@ -3269,12 +3269,6 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.groupPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
-	if state.modal == modalToolbarSettings {
-		return state.toolbarSettingsScroll(event)
-	}
-	if state.modal == modalSidebarSettings {
-		return state.sidebarSettingsScroll(event)
-	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
 	}
@@ -3342,6 +3336,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalSnippetGroups {
 		return state.scrollSnippetGroups(event)
+	}
+	if state.modal == modalSettingsManage {
+		return state.scrollSettingsManage(event)
 	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
@@ -3443,6 +3440,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 
 func (state *State) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.activeSection == sectionSettings && state.modal == modalNone {
+		if state.settingsSheetShown() {
+			return state.scrollSettingsSheet(event)
+		}
 		return state.scrollSettings(event)
 	}
 	if state.activeSection == sectionHosts && state.modal == modalNone && (state.hostsContent > 0 || state.hostSide.visible) {

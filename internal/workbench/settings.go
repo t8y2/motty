@@ -489,6 +489,10 @@ func (state *State) openSettings() {
 	if state.elevated {
 		return // its changes would be kept nowhere: the user's window is where they are made
 	}
+	if state.activeSection != sectionSettings {
+		// A fresh visit shows every shortcut.
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && state.settingsCategory == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -582,7 +586,8 @@ const settingsKeyStep = float32(32)
 // a wheel notch glides. A text field keeps the page keys, as it does on the
 // dashboard.
 func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen {
+	// A sheet covers the page, which keeps its place for Back.
+	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen || state.settingsSheetShown() {
 		return gfx.EventResult{}, false
 	}
 	view := &state.settings
@@ -596,7 +601,9 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
-		if state.EditorFor(event.Target) != nil {
+		// A text field keeps the page keys, except the shortcut filter: one
+		// line, with the page it narrows under it.
+		if state.EditorFor(event.Target) != nil && event.Target != hitShortcutFilter {
 			return gfx.EventResult{}, false
 		}
 		if event.Key == gfx.KeyPageDown {
@@ -715,6 +722,8 @@ func (state *State) applyLanguage() {
 		w.invalidate()
 	}
 	state.describeTerminalFinds()
+	state.syncAllWorkspaceAutoTitles()
+	state.rebuildTabOptions()
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
@@ -816,6 +825,12 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsX11Display:
+		state.beginX11DisplayEdit()
+	case hitSettingsX11ForgetAccess:
+		state.x11AllowedHosts = nil
+		state.applyX11RemoteAccess()
+		changed = true
 	case hitSettingsShareToggle:
 		if state.shareConnections == shareConnectionsOff {
 			changed = state.setShareConnections(shareConnectionsOn)
@@ -1169,6 +1184,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if result, handled := state.settingsDemoKey(event); handled {
 		return result, true
 	}
+	if result, handled := state.settingsPictureKey(event); handled {
+		return result, true
+	}
 	if state.settingsCategory == settingsFiles {
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true
@@ -1189,6 +1207,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.settingsCategory == settingsConnection {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
 			return result, true
 		}
 	}

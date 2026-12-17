@@ -437,6 +437,40 @@ func TestHostPasswordIsKeptUnderTheHostForEveryProtocol(t *testing.T) {
 	}
 }
 
+func TestNewSSHHostDefaultsToRootWhenUsernameSettingIsBlank(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.defaultSSHUsername = ""
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), fmt.Sprintf(state.messages.FieldUserDefaultFmt, defaultSSHHostUser); got != want {
+		t.Fatalf("hint with blank default = %q, want %q", got, want)
+	}
+	state.editor.label.Insert("Rooted")
+	state.editor.address.Insert("rooted.example.com")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	if host := state.hosts[len(state.hosts)-1]; host.User != defaultSSHHostUser {
+		t.Fatalf("new SSH host user = %q, want %q", host.User, defaultSSHHostUser)
+	}
+
+	configured := newTestState(t, testOptions(t))
+	configured.defaultSSHUsername = "ops"
+	configured.openHostDialog()
+	if got, want := configured.hostSSHUserHint(), fmt.Sprintf(configured.messages.FieldUserDefaultFmt, "ops"); got != want {
+		t.Fatalf("hint with configured default = %q, want %q", got, want)
+	}
+	configured.editor.label.Insert("Configured")
+	configured.editor.address.Insert("configured.example.com")
+	configured.Click(hitDialogSubmit)
+	if configured.modal != modalNone {
+		t.Fatalf("submit error = %q", configured.dialogError)
+	}
+	if host := configured.hosts[len(configured.hosts)-1]; host.User != "ops" {
+		t.Fatalf("new SSH host user with configured default = %q, want \"ops\"", host.User)
+	}
+}
+
 func TestTelnetAndSerialHostsDoNotOfferAPassword(t *testing.T) {
 	for _, protocol := range []hostProtocol{protocolTelnet, protocolSerial} {
 		state := newTestState(t, testOptions(t))
