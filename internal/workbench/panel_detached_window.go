@@ -2,12 +2,14 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/sshconn"
@@ -32,33 +34,155 @@ var detachedPanelDockIDs = [sidePanelCount]gfx.ID{
 
 var detachedPanelPageSeq atomic.Uint64
 
-// detachedPanelWindow hosts one of the four detachable side panels (files,
-// monitor, notes, assistant) in an independent system ContentWindow while
-// reading and mutating the owning workbench State's live model directly.
+// detachedPanelWindow hosts one of the detachable side panels in an independent
+// system ContentWindow while reading and mutating the owning workbench State's
+// live model directly. Session-bound panels (files, monitor) bind to one
+// specific sessionID so each session owns its own independent window, matching
+// Processes and Containers; global panels (notes, assistant) remain singletons.
 type detachedPanelWindow struct {
-	owner     *State
-	panel     sidePanel
-	module    detachableModule
-	window    *app.ContentWindow
-	page      *ui.Page
-	root      string
-	chipDrag  detachedChipDrag
-	closed    bool
-	docking   bool
-	onDockFn  func()
-	actionsFn func()
+	owner          *State
+	panel          sidePanel
+	module         detachableModule
+	sessionID      uint32 // non-zero for per-session panels (files, monitor)
+	window         *app.ContentWindow
+	page           *ui.Page
+	root           string
+	chipDrag       detachedChipDrag
+	bodyRect       gfx.Rect
+	bodyScope      gfx.Scope
+	contextMode    contextPanelMode
+	sftpPanel      sftpPanelScratch
+	sftpEditor     sftpEditorScratch
+	sftpEmpty      sftpEmptyScratch
+	sftpColumnDrag sftpColumnHeaderDrag
+	closed         bool
+	docking        bool
+	onDockFn       func()
+	actionsFn      func()
+}
+
+func panelIsPerSession(panel sidePanel) bool {
+	return panel == sidePanelFiles || panel == sidePanelMonitor
+}
+
+func (state *State) workspaceActiveSessionID(workspace layoutcore.WorkspaceID) uint32 {
+	if state == nil || workspace == 0 {
+		return 0
+	}
+	if workspace == state.deck.ActiveWorkspace() {
+		return state.activeSessionID
+	}
+	paneID := state.deck.ActivePane(workspace)
+	if paneID == 0 {
+		return 0
+	}
+	pane, ok := state.deck.Pane(workspace, paneID)
+	if !ok {
+		return 0
+	}
+	return uint32(pane.SessionID)
+}
+
+// activePanelWorkspace returns the workspace of the detached panel window
+// currently being painted or handling an event (for per-session panels), or
+// the main window's active workspace otherwise.
+func (state *State) activePanelWorkspace() layoutcore.WorkspaceID {
+	if state == nil {
+		return 0
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil && w.sessionID != 0 {
+		if ws, _, ok := state.deck.PaneForSession(layoutcore.SessionID(w.sessionID)); ok {
+			return ws
+		}
+		return 0
+	}
+	return state.deck.ActiveWorkspace()
+}
+
+func (state *State) detachedSessionPanel(panel sidePanel, sessionID uint32) *detachedPanelWindow {
+	if state == nil || !state.moduleWindows.hasSessionPanels || sessionID == 0 {
+		return nil
+	}
+	for _, w := range state.moduleWindows.sessionPanels {
+		if w != nil && !w.closed && w.panel == panel && w.sessionID == sessionID {
+			return w
+		}
+	}
+	return nil
+}
+
+func (state *State) detachedPanelFor(panel sidePanel, sessionID uint32) *detachedPanelWindow {
+	if state == nil || panel >= sidePanelCount {
+		return nil
+	}
+	if panelIsPerSession(panel) {
+		return state.detachedSessionPanel(panel, sessionID)
+	}
+	if w := state.moduleWindows.panels[panel]; w != nil && !w.closed {
+		return w
+	}
+	return nil
+}
+
+// sidePanelDetachedForSession reports whether panel has a live standalone
+// ContentWindow open for sessionID (or globally for non-session panels).
+func (state *State) sidePanelDetachedForSession(panel sidePanel, sessionID uint32) bool {
+	if state == nil || panel >= sidePanelCount {
+		return false
+	}
+	if !panelIsPerSession(panel) {
+		return state.moduleWindows.detached[panel]
+	}
+	if !state.moduleWindows.hasSessionPanels || sessionID == 0 {
+		return false
+	}
+	return state.detachedSessionPanel(panel, sessionID) != nil
+}
+
+// sidePanelDetachedForWorkspace reports whether panel is detached for the
+// session currently active in workspace.
+func (state *State) sidePanelDetachedForWorkspace(panel sidePanel, workspace layoutcore.WorkspaceID) bool {
+	if state == nil || panel >= sidePanelCount {
+		return false
+	}
+	if !panelIsPerSession(panel) {
+		return state.moduleWindows.detached[panel]
+	}
+	if !state.moduleWindows.hasSessionPanels {
+		return false
+	}
+	return state.sidePanelDetachedForSession(panel, state.workspaceActiveSessionID(workspace))
 }
 
 // sidePanelDetached reports whether panel currently has a live standalone
-// ContentWindow open. Kept as a pure field check so hot paint/layout callers
-// inline it without altering escape analysis.
+// ContentWindow open for the active session (or globally for Notes/Assistant).
+// Hot paint/layout paths stay fast and allocation-free via hasSessionPanels.
 func (state *State) sidePanelDetached(panel sidePanel) bool {
-	return state != nil && panel < sidePanelCount && state.moduleWindows.detached[panel]
+	if state == nil || panel >= sidePanelCount {
+		return false
+	}
+	if !panelIsPerSession(panel) {
+		return state.moduleWindows.detached[panel]
+	}
+	if !state.moduleWindows.hasSessionPanels {
+		return false
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == panel && !w.closed {
+		return true
+	}
+	return state.detachedSessionPanel(panel, state.activeSessionID) != nil
 }
 
 // detachSidePanelAt opens (or raises) a standalone ContentWindow for panel and
 // removes it from the main window's docked layout, freeing room for terminals.
 func (state *State) detachSidePanelAt(panel sidePanel, drop *gfx.Point) bool {
+	if panelIsPerSession(panel) {
+		return state.detachSidePanelForSessionAt(panel, state.activeSessionID, drop)
+	}
+	return state.detachSidePanelForSessionAt(panel, 0, drop)
+}
+
+func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint32, drop *gfx.Point) bool {
 	if state == nil || state.closed || state.terminalOnly || state.options.OpenContentWindow == nil {
 		return false
 	}
@@ -66,18 +190,33 @@ func (state *State) detachSidePanelAt(panel sidePanel, drop *gfx.Point) bool {
 	if !ok {
 		return false
 	}
-	state.ensureSidePanelOpenState(panel)
-	if existing := state.moduleWindows.panels[panel]; existing != nil && !existing.closed && existing.window != nil && !existing.window.Closed() {
+	perSession := panelIsPerSession(panel)
+	if perSession {
+		if sessionID == 0 {
+			sessionID = state.activeSessionID
+		}
+		if sessionID == 0 {
+			return false
+		}
+		if _, exists := state.sessionByIDPointer(sessionID); !exists {
+			return false
+		}
+	} else {
+		sessionID = 0
+	}
+	state.ensureSidePanelOpenStateForSession(panel, sessionID)
+	if existing := state.detachedPanelFor(panel, sessionID); existing != nil && existing.window != nil && !existing.window.Closed() {
 		existing.window.Show()
 		existing.window.Invalidate()
 		return true
 	}
 	w := &detachedPanelWindow{
-		owner:  state,
-		panel:  panel,
-		module: mod,
+		owner:     state,
+		panel:     panel,
+		module:    mod,
+		sessionID: sessionID,
 	}
-	w.onDockFn = func() { state.dockSidePanelToMain(panel, nil) }
+	w.onDockFn = func() { state.dockDetachedPanelWindow(w, nil) }
 	w.actionsFn = w.titlebarActions()
 	width, height, origin := state.detachedWindowBounds(mod, drop)
 	win, err := state.options.OpenContentWindow(w.config(width, height, origin), nil)
@@ -86,8 +225,13 @@ func (state *State) detachSidePanelAt(panel sidePanel, drop *gfx.Point) bool {
 		return false
 	}
 	w.window = win
-	state.moduleWindows.panels[panel] = w
-	state.moduleWindows.detached[panel] = true
+	if perSession {
+		state.moduleWindows.sessionPanels = append(state.moduleWindows.sessionPanels, w)
+		state.moduleWindows.hasSessionPanels = true
+	} else {
+		state.moduleWindows.panels[panel] = w
+		state.moduleWindows.detached[panel] = true
+	}
 	state.panelDockChanged()
 	win.Show()
 	win.Invalidate()
@@ -95,22 +239,67 @@ func (state *State) detachSidePanelAt(panel sidePanel, drop *gfx.Point) bool {
 	return true
 }
 
-// dockSidePanelToMain closes the detached window for panel and restores it into
-// the main window (optionally moving it to edge if dropped on a dock zone).
+func (state *State) removeDetachedPanelRecord(w *detachedPanelWindow) {
+	if state == nil || w == nil {
+		return
+	}
+	if panelIsPerSession(w.panel) {
+		state.moduleWindows.sessionPanels = slices.DeleteFunc(state.moduleWindows.sessionPanels, func(other *detachedPanelWindow) bool {
+			return other == nil || other == w || other.closed
+		})
+		state.moduleWindows.hasSessionPanels = len(state.moduleWindows.sessionPanels) > 0
+		return
+	}
+	if state.moduleWindows.panels[w.panel] == w {
+		state.moduleWindows.panels[w.panel] = nil
+		state.moduleWindows.detached[w.panel] = false
+	}
+}
+
+// dockDetachedPanelWindow closes one specific detached panel window and
+// restores it into the main window (activating its bound session for
+// per-session panels and moving it to edge if dropped on a dock zone).
+func (state *State) dockDetachedPanelWindow(w *detachedPanelWindow, edge *components.DockEdge) {
+	if state == nil || state.closed || w == nil || w.owner != state {
+		return
+	}
+	panel, sessionID := w.panel, w.sessionID
+	w.chipDrag.cancel()
+	w.docking = true
+	w.closed = true
+	state.removeDetachedPanelRecord(w)
+	if w.window != nil {
+		w.window.Close()
+	}
+	if sessionID != 0 {
+		if ws, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID)); ok {
+			state.deck.ActivateWorkspace(ws)
+			state.deck.ActivatePane(ws, pane)
+			state.activeSessionID = sessionID
+			state.setActiveSection(sectionTerminal)
+			state.syncActiveSession()
+		}
+	}
+	if edge != nil {
+		state.setPanelEdge(panel, *edge)
+	}
+	state.ensureSidePanelOpenStateForSession(panel, sessionID)
+	state.panelDockChanged()
+	if state.options.Raise != nil {
+		state.options.Raise()
+	}
+	state.invalidateWindow()
+}
+
+// dockSidePanelToMain closes the detached window for panel (for the active
+// session if per-session) and restores it into the main window.
 func (state *State) dockSidePanelToMain(panel sidePanel, edge *components.DockEdge) {
 	if state == nil || state.closed || panel >= sidePanelCount {
 		return
 	}
-	w := state.moduleWindows.panels[panel]
-	if w != nil {
-		w.chipDrag.cancel()
-		w.docking = true
-		w.closed = true
-		state.moduleWindows.panels[panel] = nil
-		state.moduleWindows.detached[panel] = false
-		if w.window != nil {
-			w.window.Close()
-		}
+	if w := state.detachedPanelFor(panel, state.activeSessionID); w != nil {
+		state.dockDetachedPanelWindow(w, edge)
+		return
 	}
 	if edge != nil {
 		state.setPanelEdge(panel, *edge)
@@ -123,27 +312,64 @@ func (state *State) dockSidePanelToMain(panel sidePanel, edge *components.DockEd
 	state.invalidateWindow()
 }
 
-func (state *State) closeDetachedSidePanel(panel sidePanel) {
-	if state == nil || panel >= sidePanelCount {
-		return
-	}
-	w := state.moduleWindows.panels[panel]
-	if w == nil {
+func (state *State) closeDetachedPanelWindow(w *detachedPanelWindow) {
+	if state == nil || w == nil {
 		return
 	}
 	w.chipDrag.cancel()
 	w.docking = true
 	w.closed = true
-	state.moduleWindows.panels[panel] = nil
-	state.moduleWindows.detached[panel] = false
+	state.removeDetachedPanelRecord(w)
 	if w.window != nil {
 		w.window.Close()
 	}
 }
 
+func (state *State) closeDetachedSidePanelForSession(panel sidePanel, sessionID uint32) {
+	if state == nil || panel >= sidePanelCount {
+		return
+	}
+	if !panelIsPerSession(panel) {
+		state.closeDetachedSidePanel(panel)
+		return
+	}
+	if w := state.detachedSessionPanel(panel, sessionID); w != nil {
+		state.closeDetachedPanelWindow(w)
+	}
+}
+
+func (state *State) closeDetachedPanelsForSession(sessionID uint32) {
+	if state == nil || !state.moduleWindows.hasSessionPanels || sessionID == 0 {
+		return
+	}
+	for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
+		if w := state.moduleWindows.sessionPanels[i]; w != nil && w.sessionID == sessionID {
+			state.closeDetachedPanelWindow(w)
+		}
+	}
+}
+
+func (state *State) closeDetachedSidePanel(panel sidePanel) {
+	if state == nil || panel >= sidePanelCount {
+		return
+	}
+	if panelIsPerSession(panel) {
+		state.closeDetachedSidePanelForSession(panel, state.activeSessionID)
+		return
+	}
+	if w := state.moduleWindows.panels[panel]; w != nil {
+		state.closeDetachedPanelWindow(w)
+	}
+}
+
 func (state *State) closeAllDetachedPanels() {
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
-		state.closeDetachedSidePanel(panel)
+		if !panelIsPerSession(panel) {
+			state.closeDetachedSidePanel(panel)
+		}
+	}
+	for len(state.moduleWindows.sessionPanels) > 0 {
+		state.closeDetachedPanelWindow(state.moduleWindows.sessionPanels[len(state.moduleWindows.sessionPanels)-1])
 	}
 }
 
@@ -153,35 +379,82 @@ func (state *State) invalidateDetachedPanels() {
 			w.window.Invalidate()
 		}
 	}
+	if state.moduleWindows.hasSessionPanels {
+		for _, w := range state.moduleWindows.sessionPanels {
+			if w != nil && !w.closed && w.window != nil && !w.window.Closed() {
+				w.window.Invalidate()
+			}
+		}
+	}
 }
 
-// syncDetachedPanels keeps live detached side panels aligned with the main
-// window's currently active terminal session and background data updates.
+// syncDetachedPanels keeps global detached panels (notes, assistant) aligned
+// with the main window and keeps per-session detached windows (monitor, files)
+// bound to their own sessions, closing any whose session ended.
 func (state *State) syncDetachedPanels() {
 	if state == nil || state.closed {
 		return
 	}
-	if state.sidePanelDetached(sidePanelFiles) {
-		state.ensureContextSFTP()
-		state.moduleWindows.panels[sidePanelFiles].window.Invalidate()
-	}
-	if state.sidePanelDetached(sidePanelMonitor) {
-		state.ensureMonitor(state.contextSession())
-		state.moduleWindows.panels[sidePanelMonitor].window.Invalidate()
+	if state.moduleWindows.hasSessionPanels {
+		for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
+			w := state.moduleWindows.sessionPanels[i]
+			if w == nil || w.closed {
+				state.removeDetachedPanelRecord(w)
+				continue
+			}
+			session, ok := state.sessionByIDPointer(w.sessionID)
+			if !ok {
+				state.closeDetachedPanelWindow(w)
+				continue
+			}
+			switch w.panel {
+			case sidePanelMonitor:
+				state.ensureMonitor(session)
+			case sidePanelFiles:
+				if session.files == nil || (!session.files.local && session.files.worker == nil) {
+					state.openSFTP(session)
+				}
+			}
+			if w.window != nil && !w.window.Closed() {
+				w.window.Invalidate()
+			}
+		}
 	}
 	if state.sidePanelDetached(sidePanelNotes) {
 		state.syncNoteSidebar()
-		state.moduleWindows.panels[sidePanelNotes].window.Invalidate()
+		if w := state.moduleWindows.panels[sidePanelNotes]; w != nil && w.window != nil {
+			w.window.Invalidate()
+		}
 	}
 	if state.sidePanelDetached(sidePanelAssistant) {
-		state.moduleWindows.panels[sidePanelAssistant].window.Invalidate()
+		if w := state.moduleWindows.panels[sidePanelAssistant]; w != nil && w.window != nil {
+			w.window.Invalidate()
+		}
 	}
 }
 
 func (state *State) ensureSidePanelOpenState(panel sidePanel) {
+	state.ensureSidePanelOpenStateForSession(panel, state.activeSessionID)
+}
+
+func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionID uint32) {
 	switch panel {
 	case sidePanelFiles:
-		ws := state.deck.ActiveWorkspace()
+		var session *Session
+		var ws layoutcore.WorkspaceID
+		if sessionID != 0 {
+			var ok bool
+			session, ok = state.sessionByIDPointer(sessionID)
+			if !ok {
+				return
+			}
+			if foundWS, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
+				ws = foundWS
+			}
+		} else {
+			session = state.contextSession()
+			ws = state.deck.ActiveWorkspace()
+		}
 		if ws != 0 {
 			ctx, _ := state.deck.Context(ws)
 			ctx.Kind = layoutcore.ContextSFTP
@@ -191,9 +464,25 @@ func (state *State) ensureSidePanelOpenState(panel sidePanel) {
 			}
 			_ = state.deck.SetContext(ws, ctx)
 		}
-		state.openSFTP(state.contextSession())
+		if session != nil {
+			state.openSFTP(session)
+		}
 	case sidePanelMonitor:
-		ws := state.deck.ActiveWorkspace()
+		var session *Session
+		var ws layoutcore.WorkspaceID
+		if sessionID != 0 {
+			var ok bool
+			session, ok = state.sessionByIDPointer(sessionID)
+			if !ok {
+				return
+			}
+			if foundWS, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
+				ws = foundWS
+			}
+		} else {
+			session = state.contextSession()
+			ws = state.deck.ActiveWorkspace()
+		}
 		if ws != 0 {
 			ctx, _ := state.deck.Context(ws)
 			ctx.MonitorOpen = true
@@ -202,7 +491,9 @@ func (state *State) ensureSidePanelOpenState(panel sidePanel) {
 			}
 			_ = state.deck.SetContext(ws, ctx)
 		}
-		state.ensureMonitor(state.contextSession())
+		if session != nil {
+			state.ensureMonitor(session)
+		}
 	case sidePanelNotes:
 		v := state.noteSidebarState()
 		v.open = true
@@ -240,7 +531,62 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	if terminal && prevSection != sectionTerminal {
 		state.activeSection = sectionTerminal
 	}
+	prevSessionID := state.activeSessionID
+	prevMonitorRect := state.monitorRect
+	prevContextRect := state.contextRect
+	prevContextScope := state.contextPanelScope
+	prevContextDocked := state.contextPanelDocked
+	prevContextDrawer := state.contextDrawerOpen
+	prevContextMode := state.contextPanelMode
+	var prevSFTPPanel sftpPanelScratch
+	var prevSFTPEditor sftpEditorScratch
+	var prevSFTPEmpty sftpEmptyScratch
+	var prevColumnDrag sftpColumnHeaderDrag
+	if w.sessionID != 0 {
+		state.activeSessionID = w.sessionID
+		if w.panel == sidePanelMonitor {
+			state.monitorRect = w.bodyRect
+		} else if w.panel == sidePanelFiles {
+			prevSFTPPanel = state.chrome.sftpPanel
+			prevSFTPEditor = state.chrome.sftpEditor
+			prevSFTPEmpty = state.chrome.sftpEmpty
+			prevColumnDrag = state.sftpColumnDrag
+			state.contextRect = w.bodyRect
+			state.contextPanelScope = w.bodyScope
+			state.contextPanelDocked = true
+			state.contextDrawerOpen = false
+			state.contextPanelMode = w.contextMode
+			state.chrome.sftpPanel = w.sftpPanel
+			state.chrome.sftpEditor = w.sftpEditor
+			state.chrome.sftpEmpty = w.sftpEmpty
+			state.sftpColumnDrag = w.sftpColumnDrag
+		}
+	}
 	defer func() {
+		if w.sessionID != 0 {
+			if w.panel == sidePanelMonitor {
+				w.bodyRect = state.monitorRect
+			} else if w.panel == sidePanelFiles {
+				w.bodyRect = state.contextRect
+				w.bodyScope = state.contextPanelScope
+				w.contextMode = state.contextPanelMode
+				w.sftpPanel = state.chrome.sftpPanel
+				w.sftpEditor = state.chrome.sftpEditor
+				w.sftpEmpty = state.chrome.sftpEmpty
+				w.sftpColumnDrag = state.sftpColumnDrag
+				state.chrome.sftpPanel = prevSFTPPanel
+				state.chrome.sftpEditor = prevSFTPEditor
+				state.chrome.sftpEmpty = prevSFTPEmpty
+				state.sftpColumnDrag = prevColumnDrag
+				state.contextPanelDocked = prevContextDocked
+				state.contextDrawerOpen = prevContextDrawer
+				state.contextPanelMode = prevContextMode
+			}
+			state.activeSessionID = prevSessionID
+			state.monitorRect = prevMonitorRect
+			state.contextRect = prevContextRect
+			state.contextPanelScope = prevContextScope
+		}
 		state.moduleWindows.detachedInput = prevDetachedInput
 		state.moduleWindows.detachedOwner = prevOwner
 		if terminal && state.activeSectionEpoch == prevEpoch {
@@ -268,8 +614,7 @@ func (w *detachedPanelWindow) declareViewBody() {
 	}
 	onDock := w.onDockFn
 	if onDock == nil {
-		panel := w.panel
-		onDock = func() { state.dockSidePanelToMain(panel, nil) }
+		onDock = func() { state.dockDetachedPanelWindow(w, nil) }
 		w.onDockFn = onDock
 	}
 	ui.Column().Fill().Children(func() {
@@ -301,11 +646,25 @@ func (w *detachedPanelWindow) declareViewBody() {
 	}
 }
 
+func (w *detachedPanelWindow) boundSession() *Session {
+	if w == nil || w.owner == nil {
+		return nil
+	}
+	if w.sessionID != 0 {
+		session, ok := w.owner.sessionByIDPointer(w.sessionID)
+		if !ok {
+			return nil
+		}
+		return session
+	}
+	return w.owner.contextSession()
+}
+
 func (w *detachedPanelWindow) subtitle() string {
 	state := w.owner
 	switch w.panel {
 	case sidePanelFiles, sidePanelMonitor:
-		if session := state.contextSession(); session != nil {
+		if session := w.boundSession(); session != nil {
 			title := strings.TrimSpace(session.Title)
 			if title != "" {
 				return title
@@ -333,8 +692,12 @@ func (w *detachedPanelWindow) subtitle() string {
 func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.Config {
 	state := w.owner
 	minW, minH := w.module.minSize()
+	title := state.moduleLabel(w.module)
+	if sub := w.subtitle(); sub != "" && panelIsPerSession(w.panel) {
+		title += " · " + sub
+	}
 	base := app.Config{
-		Title:          state.moduleLabel(w.module),
+		Title:          title,
 		Icon:           state.WindowIcon(),
 		Width:          width,
 		Height:         height,
@@ -371,7 +734,7 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 		if res, handled := w.chipDrag.handlePointer(w.owner, event, detachedPanelChipIDs[w.panel], w.module,
 			w.owner.moduleLabel(w.module), w.subtitle(),
 			func(target *State, edge *components.DockEdge) {
-				w.owner.dockSidePanelToMain(w.panel, edge)
+				w.owner.dockDetachedPanelWindow(w, edge)
 			}); handled {
 			return res
 		}
@@ -609,14 +972,26 @@ func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelFiles:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(true, func() { res, handled = state.sftpKey(event) })
+		w.withDetachedContext(true, func() {
+			if res, handled = state.sftpBookmarkKey(event); handled {
+				return
+			}
+			res, handled = state.sftpKey(event)
+		})
 		if handled {
 			return res
 		}
 	case sidePanelMonitor:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(true, func() { res, handled = state.monitorKey(event) })
+		w.withDetachedContext(true, func() {
+			if state.monitorProcessDetailsOpen() {
+				if res, handled = state.remoteProcessDetailsKey(event); handled {
+					return
+				}
+			}
+			res, handled = state.monitorKey(event)
+		})
 		if handled {
 			return res
 		}
@@ -643,6 +1018,42 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	}
 	state := w.owner
 	switch w.panel {
+	case sidePanelFiles:
+		var res gfx.EventResult
+		var handled bool
+		w.withDetachedContext(true, func() {
+			if chord, ok := keymap.FromEvent(event); ok {
+				action := state.workspaceShortcut(chord)
+				if res, handled = state.sftpClipboardShortcut(event, action); handled {
+					return
+				}
+				if res, handled = state.sftpEditorClipboardShortcut(event, action); handled {
+					return
+				}
+				if action == shortcutFind {
+					if res, handled = state.sftpFilterShortcut(event.Target); handled {
+						return
+					}
+				}
+				if action == shortcutFilesPath {
+					if res, handled = state.sftpPathShortcut(event.Target); handled {
+						return
+					}
+				}
+			}
+		})
+		if handled {
+			return res
+		}
+	case sidePanelMonitor:
+		var res gfx.EventResult
+		var handled bool
+		w.withDetachedContext(true, func() {
+			res, handled = state.remoteDetailShortcut(event)
+		})
+		if handled {
+			return res
+		}
 	case sidePanelNotes:
 		var res gfx.EventResult
 		w.withDetachedContext(true, func() { res = state.notesKey(event) })
@@ -708,7 +1119,7 @@ func (w *detachedPanelWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult 
 	switch w.panel {
 	case sidePanelFiles:
 		var res gfx.EventResult
-		w.withDetachedContext(true, func() { res = state.fileDropOnPage(event) })
+		w.withDetachedContext(true, func() { res = state.fileDropOnDetachedFilesPanel(event) })
 		return res
 	case sidePanelAssistant:
 		if event.Phase == gfx.FileDropLeave {
@@ -753,20 +1164,50 @@ func (w *detachedPanelWindow) onClosed() {
 	state := w.owner
 	w.chipDrag.cancel()
 	w.closed = true
-	if state.moduleWindows.panels[w.panel] == w {
-		state.moduleWindows.panels[w.panel] = nil
-		state.moduleWindows.detached[w.panel] = false
-	}
+	state.removeDetachedPanelRecord(w)
 	if w.docking || state.closed {
 		return
 	}
-	// Closing the detached window via OS chrome closes the logical panel so it
-	// does not unexpectedly claim space inside the main window.
+	// Closing the detached window via OS chrome closes the logical panel for its
+	// bound session (or global panel) so it does not unexpectedly claim space
+	// inside the main window.
 	switch w.panel {
 	case sidePanelFiles:
-		state.hideFilesPanel(state.contextSession())
+		session, _ := state.sessionByIDPointer(w.sessionID)
+		state.releaseIdleSFTP(session)
+		if state.sftpMenu.session == w.sessionID {
+			state.sftpMenu.open = false
+		}
+		if ws, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(w.sessionID)); ok && state.deck.ActivePane(ws) == pane {
+			if ctx, has := state.deck.Context(ws); has && ctx.Open {
+				ctx.Open = false
+				_ = state.deck.SetContext(ws, ctx)
+				if ws == state.deck.ActiveWorkspace() {
+					state.fitWorkspaceTerminals(ws)
+				}
+				state.save()
+			}
+		}
 	case sidePanelMonitor:
-		state.closeMonitor()
+		session, _ := state.sessionByIDPointer(w.sessionID)
+		state.stopRemoteStats(session)
+		if state.monitorMenuSession == w.sessionID {
+			state.monitorMenu = false
+		}
+		if state.remote.processDetails.fromMonitor && state.remote.session == w.sessionID {
+			state.closeRemoteProcessDetails()
+		}
+		if ws, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(w.sessionID)); ok && state.deck.ActivePane(ws) == pane {
+			if ctx, has := state.deck.Context(ws); has && ctx.MonitorOpen {
+				ctx.MonitorOpen = false
+				_ = state.deck.SetContext(ws, ctx)
+				if ws == state.deck.ActiveWorkspace() {
+					state.fitWorkspaceTerminals(ws)
+					state.fitSFTP(state.viewport)
+				}
+				state.save()
+			}
+		}
 	case sidePanelNotes:
 		v := state.noteSidebarState()
 		if v != nil && v.open {

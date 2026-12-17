@@ -89,6 +89,12 @@ func (state *State) closeTerminalOnlyPanels() {
 			sidebar.stopCapture()
 		}
 	}
+	state.closeDetachedSidePanel(sidePanelNotes)
+	for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
+		if w := state.moduleWindows.sessionPanels[i]; w != nil && (w.panel == sidePanelMonitor || w.panel == sidePanelFiles) {
+			state.closeDetachedPanelWindow(w)
+		}
+	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.closeMonitor()
 	}

@@ -576,9 +576,12 @@ func (view *sftpView) resetSharedFiles() {
 }
 
 // filesPanelShown reports whether the file panel is open in the active
-// workspace.
+// workspace (or the currently active detached Files window).
 func (state *State) filesPanelShown() bool {
-	context, _ := state.deck.Context(state.deck.ActiveWorkspace())
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelFiles && !w.closed {
+		return true
+	}
+	context, _ := state.deck.Context(state.activePanelWorkspace())
 	return context.Open && context.Kind == layoutcore.ContextSFTP
 }
 
@@ -598,8 +601,12 @@ func (state *State) showFilesPanel(session *Session) {
 	}
 	_ = state.deck.SetContext(workspace, context)
 	state.openSFTP(session)
-	if state.sidePanelDetached(sidePanelFiles) || state.moduleDefaultDetached(moduleFilesPanel) {
-		state.detachSidePanelAt(sidePanelFiles, nil)
+	sid := state.activeSessionID
+	if session != nil {
+		sid = session.ID
+	}
+	if state.sidePanelDetachedForSession(sidePanelFiles, sid) || state.moduleDefaultDetached(moduleFilesPanel) {
+		state.detachSidePanelForSessionAt(sidePanelFiles, sid, nil)
 	} else {
 		// The files panel takes room from the same dock as the assistant and the
 		// monitor; when the three no longer fit side by side, the assistant yields.
@@ -611,14 +618,22 @@ func (state *State) showFilesPanel(session *Session) {
 
 // hideFilesPanel closes the file panel and lets an idle connection go.
 func (state *State) hideFilesPanel(session *Session) {
-	state.closeDetachedSidePanel(sidePanelFiles)
+	sid := state.activeSessionID
+	if session != nil {
+		sid = session.ID
+	}
+	state.closeDetachedSidePanelForSession(sidePanelFiles, sid)
 	state.releaseIdleSFTP(session)
 	state.collapseFilesPanel()
 }
 
 func (state *State) collapseFilesPanel() {
-	state.closeDetachedSidePanel(sidePanelFiles)
-	workspace := state.deck.ActiveWorkspace()
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelFiles {
+		state.closeDetachedPanelWindow(w)
+	} else {
+		state.closeDetachedSidePanel(sidePanelFiles)
+	}
+	workspace := state.activePanelWorkspace()
 	context, _ := state.deck.Context(workspace)
 	context.Open = false
 	_ = state.deck.SetContext(workspace, context)
@@ -710,6 +725,13 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPOpen {
+		if session != nil {
+			if w := state.detachedSessionPanel(sidePanelFiles, session.ID); w != nil && w.window != nil && !w.window.Closed() {
+				w.window.Show()
+				w.window.Invalidate()
+				return
+			}
+		}
 		if state.filesPanelShown() {
 			state.hideFilesPanel(session)
 			return
@@ -4037,7 +4059,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && state.activateSFTPParentRow() {
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && state.modal == modalNone {
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && !state.modalBlocksPanel() {
 		view := session.files
 		if result := state.sftpRenameKey(view, event); result.Handled {
 			return result, true
@@ -4060,7 +4082,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return result, true
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if ok && session.files != nil && state.modal == modalNone && event.Target == hitSFTPEditor && session.files.editPath != "" && session.files.dialog == sftpDialogNone {
+	if ok && session.files != nil && !state.modalBlocksPanel() && event.Target == hitSFTPEditor && session.files.editPath != "" && session.files.dialog == sftpDialogNone {
 		// Up, Down, Home, End and the page keys move by the rows the editor wrapped
 		// to; the page field owns that arithmetic now.
 		view := session.files
@@ -4068,12 +4090,12 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 	}
-	if !ok || session.files == nil || state.modal != modalNone || event.Repeat {
+	if !ok || session.files == nil || state.modalBlocksPanel() || event.Repeat {
 		return gfx.EventResult{}, false
 	}
 	// The transfer center is an overlay above the file panel: while it is open
 	// the keys, Escape included, are the center's.
-	if state.transfers.open {
+	if !state.moduleWindows.detachedInput && state.transfers.open {
 		return gfx.EventResult{}, false
 	}
 	view := session.files

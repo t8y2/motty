@@ -58,12 +58,13 @@ const monitorWidth = layoutcore.DefaultMonitorWidth
 // Activating a quiet pane must not depend on its terminal producing another
 // wake-up before the visible monitor starts following it.
 func (state *State) syncMonitorTarget() {
-	if state.monitorMenuSession != state.activeSessionID {
+	if state.monitorMenuSession != state.activeSessionID && !state.sidePanelDetachedForSession(sidePanelMonitor, state.monitorMenuSession) {
 		state.monitorMenu = false
 	}
 	// Details the monitor opened belong to the session whose rows they came
 	// from; another session's panel must not show them.
-	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
+	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID &&
+		!state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session) {
 		state.closeRemoteProcessDetails()
 	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
@@ -210,6 +211,9 @@ type monitorView struct {
 // Panel width is workspace state. Narrow windows use a drawer without
 // overwriting the preferred desktop width.
 func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor && !w.closed {
+		return true
+	}
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
@@ -234,10 +238,10 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 // monitorDrawer reports whether the monitor is open but has no room beside the
 // panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	if state.sidePanelDetached(sidePanelMonitor) {
+	workspace := state.deck.ActiveWorkspace()
+	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
 		return false
 	}
-	workspace := state.deck.ActiveWorkspace()
 	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
 
@@ -309,7 +313,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		return
 	}
 	active := workspaceID == state.deck.ActiveWorkspace()
-	willDetach := active && (state.sidePanelDetached(sidePanelMonitor) || state.moduleDefaultDetached(moduleMonitorPanel))
+	wsSessionID := state.workspaceActiveSessionID(workspaceID)
+	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
 	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
@@ -323,7 +328,7 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.monitorMenu = false
 		state.contextRect = gfx.Rect{}
 		if willDetach {
-			state.detachSidePanelAt(sidePanelMonitor, nil)
+			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
 		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
@@ -357,8 +362,12 @@ func (state *State) autoOpenMonitor(session *Session) {
 }
 
 func (state *State) closeMonitor() {
-	state.closeDetachedSidePanel(sidePanelMonitor)
-	id := state.deck.ActiveWorkspace()
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor {
+		state.closeDetachedPanelWindow(w)
+	} else {
+		state.closeDetachedSidePanel(sidePanelMonitor)
+	}
+	id := state.activePanelWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
 	_ = state.deck.SetContext(id, c)

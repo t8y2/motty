@@ -55,12 +55,18 @@ type moduleWindowsState struct {
 	frames   [detachableModuleCount]gfx.Rect
 	hasFrame [detachableModuleCount]bool
 
-	// panels holds live detached ContentWindow hosts for the four detachable
-	// side panels (files, monitor, notes, assistant). detached mirrors whether
-	// each slot has an open window so hot paint checks stay inlineable and
-	// allocation-free.
+	// panels holds live detached ContentWindow hosts for global detachable
+	// side panels (notes, assistant). detached mirrors whether each global slot
+	// has an open window so hot paint checks stay inlineable and allocation-free.
 	panels   [sidePanelCount]*detachedPanelWindow
 	detached [sidePanelCount]bool
+
+	// sessionPanels holds live per-session detached ContentWindow hosts for
+	// session-bound side panels (monitor, files), so each SSH/local session can
+	// keep its own independent window without switching when tabs change.
+	// hasSessionPanels provides a single-branch fast path for hot paint/layout checks.
+	sessionPanels    []*detachedPanelWindow
+	hasSessionPanels bool
 
 	// detachedInput is true while a detached panel window is declaring or
 	// dispatching an event against its owning State, so main-window modals do

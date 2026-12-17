@@ -24,8 +24,12 @@ type monitorScrollGeometry struct {
 
 func (state *State) monitorScrollArea(p *monitorView) monitorScroll {
 	b := state.monitorRect
-	b.Y += infoBarHeight + monitorControlsHeight
-	b.Height = max(0, b.Height-infoBarHeight-monitorControlsHeight-24)
+	topChrome := monitorControlsHeight
+	if w := state.moduleWindows.detachedOwner; w == nil || w.panel != sidePanelMonitor {
+		topChrome += infoBarHeight
+	}
+	b.Y += topChrome
+	b.Height = max(0, b.Height-topChrome-24)
 	return monitorScroll{body: b, content: p.contentHeight}
 }
 
@@ -63,7 +67,7 @@ func (state *State) scrollMonitor(e gfx.ScrollEvent) (gfx.EventResult, bool) {
 	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
 		return gfx.EventResult{}, false
 	}
-	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) || !pointInRect(e.X, e.Y, state.monitorRect) {
+	if state.activeSection != sectionTerminal || !state.monitorShown(state.activePanelWorkspace()) || !pointInRect(e.X, e.Y, state.monitorRect) {
 		return gfx.EventResult{}, false
 	}
 	s := state.contextSession()
@@ -86,7 +90,7 @@ func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
 	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
 		return gfx.EventResult{}, false
 	}
-	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || !state.monitorShown(state.activePanelWorkspace()) {
 		return gfx.EventResult{}, false
 	}
 	// A secondary press on a process row opens that process's actions, as the
@@ -105,7 +109,7 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || e.Release {
 		return gfx.EventResult{}, false
 	}
-	if !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if !state.monitorShown(state.activePanelWorkspace()) {
 		return gfx.EventResult{}, false
 	}
 	if state.monitorMenu && state.monitorMenuSession != state.activeSessionID {

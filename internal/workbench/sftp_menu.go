@@ -173,6 +173,15 @@ func (state *State) declareSFTPMenu() {
 	if !state.sftpMenu.open {
 		return
 	}
+	if state.sftpMenu.session != state.activeSessionID {
+		if _, ok := state.sessionByIDPointer(state.sftpMenu.session); !ok {
+			state.sftpMenu.open = false
+		}
+		return
+	}
+	if !state.moduleWindows.detachedInput && state.sidePanelDetachedForSession(sidePanelFiles, state.sftpMenu.session) {
+		return
+	}
 	session, view, ok := state.sftpMenuView()
 	if !ok {
 		state.sftpMenu.open = false
