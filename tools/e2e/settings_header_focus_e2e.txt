@@ -37,10 +37,10 @@ scroll 900 500 0 320
 settle 600
 key Tab
 settle 1200
-expect state "显示标签编号" focused reachable
+expect state "点击其他位置确认文件改名" focused reachable
 access focus id:settings/viewport
 settle 1200
-expect state "显示标签编号" reachable
+expect state "点击其他位置确认文件改名" reachable
 click "连接"
 settle 600
 access focus "恢复默认"

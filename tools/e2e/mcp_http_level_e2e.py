@@ -57,6 +57,8 @@ def step(c):
 # The server, its address and its token, as a person reads them off the page.
 for c in ['click "Settings"', 'settle 500', 'click "MCP"', 'settle 500',
           'click id:ai-settings/ai-set-mcp-enabled', 'settle 800',
+          # The address and the token are the HTTP service's details, below the fold.
+          'scroll 900 500 0 1400', 'settle 600',
           'expect state id:ai-settings/ai-set-mcp-copy-url enabled',
           'click id:ai-settings/ai-set-mcp-copy-url', 'settle 300']:
     step(c)
@@ -126,12 +128,15 @@ status, text, failed = pump(1500)
 check("a call is answered on the session", status == 200 and not failed, f"{status} {text[:100]}")
 check("read only offers no note editing", "note_edit" not in tools(), sorted(tools()))
 
-set_level('click "Allow all"', 'settle 500', 'click "Allow all operations"', 'settle 800')
+# The page keeps the offset the token left it at: from the top, the access
+# levels are one screen down. The HTTP level's "Allow all" is the one named
+# exactly so; the stdio one says "on hosts" and the hosts choice "All hosts".
+set_level('scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', 'click "Allow all"', 'settle 500', 'click "Allow all operations"', 'settle 800')
 status, text, failed = pump(1500)  # the issue's own step: list_sessions after the change
 check("the session survives raising the level to full access", status == 200 and not failed, f"{status} {text[:100]}")
 check("the tool list follows the raised level", "note_edit" in tools(), sorted(tools()))
 
-set_level('click "Observe"', 'settle 800')
+set_level('scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', 'click "Observe"', 'settle 800')
 pending[:] = ["list_sessions"]
 status, text, failed = pump(1500)
 check("the session survives lowering the level", status == 200 and not failed, f"{status} {text[:100]}")

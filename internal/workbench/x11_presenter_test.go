@@ -278,3 +278,38 @@ func (c *x11TestClient) readEvent(t *testing.T, want byte) []byte {
 		}
 	}
 }
+
+func TestX11PresenterOpensInitialMaximizedWindow(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+		stateAtom := c.internAtom("_NET_WM_STATE")
+		horzAtom := c.internAtom("_NET_WM_STATE_MAXIMIZED_HORZ")
+		vertAtom := c.internAtom("_NET_WM_STATE_MAXIMIZED_VERT")
+		var p []byte
+		x11u32(&p, win)
+		x11u32(&p, stateAtom)
+		x11u32(&p, 4) // XA_ATOM
+		p = append(p, 32, 0, 0, 0)
+		x11u32(&p, 2)
+		x11u32(&p, horzAtom)
+		x11u32(&p, vertAtom)
+		c.send(opChangePropTest, 0, p)
+		c.mapWindow(win)
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		w := host.windows[0]
+		info, ok := display.server.WindowInfo(win)
+		if !ok || !info.Maximized || info.Width <= 120 || info.Height <= 80 {
+			t.Fatalf("window info = %+v ok=%v", info, ok)
+		}
+		if !w.config.Maximized {
+			t.Fatal("presenter did not open the maximized X window maximized")
+		}
+		if w.config.Width != info.Width || w.config.Height != info.Height {
+			t.Fatalf("presenter size = %dx%d, X window = %dx%d", w.config.Width, w.config.Height, info.Width, info.Height)
+		}
+	})
+}

@@ -3,14 +3,13 @@ package workbench
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"motty/internal/keyidentity"
 	"motty/internal/sshconn"
+	"motty/internal/storedkeys"
 	"motty/internal/vault"
 )
 
@@ -23,16 +22,8 @@ import (
 // do the keys in it, and the list of keys is read from the vault, not from the
 // saved state.
 
-// storedKey is what the vault holds under a reference: the name the user gave
-// the key, the text of the key file, and the user certificate that goes with it,
-// when it has one. The certificate is the authorized_keys line of the -cert.pub
-// file OpenSSH pairs with a key; keeping it beside the key is what lets the key
-// still sign in with its certificate after the files it came from are gone.
-type storedKey struct {
-	Name        string `json:"name"`
-	Key         string `json:"key"`
-	Certificate string `json:"certificate,omitempty"`
-}
+// storedKey is the vault's record of one stored private key.
+type storedKey = storedkeys.Key
 
 // storedKeySource is the part of the vault that lists and reads stored keys.
 type storedKeySource interface {
@@ -48,60 +39,29 @@ func newStoredKeyRef() (string, error) {
 	return sshconn.StoredKeyPrefix + hex.EncodeToString(random[:]), nil
 }
 
-func marshalStoredKey(key storedKey) string {
-	encoded, _ := json.Marshal(key) // strings cannot fail to encode
-	return string(encoded)
-}
+func marshalStoredKey(key storedKey) string { return storedkeys.Marshal(key) }
 
-func unmarshalStoredKey(value string) (storedKey, error) {
-	var key storedKey
-	if err := json.Unmarshal([]byte(value), &key); err != nil || key.Key == "" {
-		return storedKey{}, errors.New("the saved key is damaged")
-	}
-	return key, nil
-}
+func unmarshalStoredKey(value string) (storedKey, error) { return storedkeys.Unmarshal(value) }
 
 // readStoredKey reads the private key a reference names from the vault.
 func readStoredKey(source passwordReader, ref string) ([]byte, error) {
-	key, err := readStoredKeyRecord(source, ref)
-	if err != nil {
-		return nil, err
-	}
-	return []byte(key.Key), nil
+	return storedkeys.KeyReader(source)(ref)
 }
 
 // readStoredKeyRecord reads what the vault holds under a stored key reference.
 func readStoredKeyRecord(source passwordReader, ref string) (storedKey, error) {
-	value, found, err := source.Get(ref)
-	switch {
-	case err != nil:
-		return storedKey{}, err
-	case !found:
-		return storedKey{}, errors.New("it is no longer saved in Motty")
-	}
-	return unmarshalStoredKey(value)
+	return storedkeys.Read(source, ref)
 }
 
 // storedKeyReader is how a connection reads the private key a reference names.
 func storedKeyReader(source passwordReader) func(string) ([]byte, error) {
-	return func(ref string) ([]byte, error) {
-		return readStoredKey(source, ref)
-	}
+	return storedkeys.KeyReader(source)
 }
 
 // storedCertificateReader is how a connection reads the certificate a stored key
 // carries, if any.
 func storedCertificateReader(source passwordReader) func(string) ([]byte, error) {
-	return func(ref string) ([]byte, error) {
-		key, err := readStoredKeyRecord(source, ref)
-		if err != nil {
-			return nil, err
-		}
-		if key.Certificate == "" {
-			return nil, nil
-		}
-		return []byte(key.Certificate), nil
-	}
+	return storedkeys.CertificateReader(source)
 }
 
 // storeCertificate replaces the certificate kept with the stored key ref. The

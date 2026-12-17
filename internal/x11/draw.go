@@ -504,7 +504,15 @@ func (s *Server) paintRectLocked(t *drawTarget, g *gc, r rect) {
 					if opaque {
 						pixelSrc |= 0xff000000
 					}
-				case 2: // OpaqueStippled
+				case 2: // FillStippled
+					on := false
+					if stipple != nil && stipple.w > 0 && stipple.h > 0 {
+						on = stipple.pix[mod(y-g.tileY, stipple.h)*stipple.w+mod(x-g.tileX, stipple.w)]&0xffffff != 0
+					}
+					if !on {
+						continue
+					}
+				case 3: // FillOpaqueStippled
 					on := false
 					if stipple != nil && stipple.w > 0 && stipple.h > 0 {
 						on = stipple.pix[mod(y-g.tileY, stipple.h)*stipple.w+mod(x-g.tileX, stipple.w)]&0xffffff != 0
@@ -513,14 +521,6 @@ func (s *Server) paintRectLocked(t *drawTarget, g *gc, r rect) {
 						pixelSrc = src
 					} else {
 						pixelSrc = gcColor(g.background, t.depth)
-					}
-				case 3: // Stippled
-					on := false
-					if stipple != nil && stipple.w > 0 && stipple.h > 0 {
-						on = stipple.pix[mod(y-g.tileY, stipple.h)*stipple.w+mod(x-g.tileX, stipple.w)]&0xffffff != 0
-					}
-					if !on {
-						continue
 					}
 				}
 				row[x] = applyPixel(g, pixelSrc, row[x], opaque, g.planeMask)
@@ -990,7 +990,6 @@ func (s *Server) putImage(c *client, seq uint16, r *requestReader) {
 	leftPad := int(r.u8())
 	depth := r.u8()
 	r.u16()
-	_ = leftPad
 	_ = depth
 	if !surfaceSizeOK(width, height) {
 		s.sendErrorLocked(c, seq, errBadValue, 0, 0, 0)
@@ -1051,13 +1050,17 @@ func (s *Server) putImage(c *client, seq uint16, r *requestReader) {
 		}
 		t.markRect(rect{dstX, dstY, width, height})
 	case 0, 1: // Bitmap / XYPixmap (one bit per pixel per plane)
-		rowBytes := (width + 7) / 8
+		// The connection setup advertises a 32-bit bitmap scanline pad, so
+		// each scanline is padded to a 4-byte boundary after leftPad bits.
+		rowBytes := pad4((leftPad + width + 7) / 8)
 		for y := 0; y < height; y++ {
 			if (y+1)*rowBytes > len(data) {
 				break
 			}
+			row := data[y*rowBytes : (y+1)*rowBytes]
 			for x := 0; x < width; x++ {
-				bit := (data[y*rowBytes+x/8] >> uint(x%8)) & 1
+				bitIndex := leftPad + x
+				bit := (row[bitIndex/8] >> uint(bitIndex%8)) & 1
 				src := gcColor(g.background, t.depth)
 				if bit != 0 {
 					src = gcColor(g.foreground, t.depth)

@@ -28,17 +28,18 @@ import (
 
 // The panel's ids live in the file panel's range, which clickSFTP serves.
 var (
-	hitSFTPNewLink           = tree.ID(sftpHits, "sftp-new-link")
-	hitSFTPSaveLinkAs        = tree.ID(sftpHits, "sftp-save-link-as")
-	hitSFTPBookmarkToggle    = tree.ID(sftpHits, "sftp-bookmark-toggle")
-	hitSFTPBookmarkList      = tree.ID(sftpHits, "sftp-bookmark-list")
-	hitSFTPBookmarkDismiss   = tree.ID(sftpHits, "sftp-bookmark-dismiss")
-	hitSFTPExtract           = tree.ID(sftpHits, "sftp-extract")
-	hitSFTPCompressionCancel = tree.ID(sftpHits, "compression-cancel")
-	hitSFTPExtractDirect     = tree.ID(sftpHits, "sftp-extract-direct")
-	hitSFTPCompress          = tree.ID(sftpHits, "sftp-compress")
-	hitSFTPLocateTerminal    = tree.ID(sftpHits, "sftp-locate-terminal")
-	hitSFTPDialogField2      = tree.ID(sftpHits, "sftp-dialog-field2")
+	hitSFTPNewLink            = tree.ID(sftpHits, "sftp-new-link")
+	hitSFTPSaveLinkAs         = tree.ID(sftpHits, "sftp-save-link-as")
+	hitSFTPBookmarkToggle     = tree.ID(sftpHits, "sftp-bookmark-toggle")
+	hitSFTPBookmarkList       = tree.ID(sftpHits, "sftp-bookmark-list")
+	hitSFTPBookmarkDismiss    = tree.ID(sftpHits, "sftp-bookmark-dismiss")
+	hitSFTPExtract            = tree.ID(sftpHits, "sftp-extract")
+	hitSFTPCompressionCancel  = tree.ID(sftpHits, "compression-cancel")
+	hitSFTPExtractDirect      = tree.ID(sftpHits, "sftp-extract-direct")
+	hitSFTPCompress           = tree.ID(sftpHits, "sftp-compress")
+	hitSFTPLocateFromTerminal = tree.ID(sftpHits, "sftp-locate-from-terminal")
+	hitSFTPLocateTerminal     = tree.ID(sftpHits, "sftp-locate-terminal")
+	hitSFTPDialogField2       = tree.ID(sftpHits, "sftp-dialog-field2")
 )
 
 var (
@@ -110,6 +111,8 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 	switch {
 	case id == hitSFTPFollowToggle:
 		state.toggleSFTPFollow(session)
+	case id == hitSFTPLocateFromTerminal:
+		state.locateSFTPFromTerminal(view)
 	case id == hitSFTPLocateTerminal:
 		state.locateSFTPTerminal(view)
 	case id == hitSFTPPaneToggle:
@@ -500,8 +503,8 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	page.groups(func() {
 		page.group(sec.SettingsSecSFTPPanel, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
-			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
-			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
+			page.demoToggleRow(settingsDemoFollow, m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
+			page.demoToggleRow(settingsDemoTerminalFollow, m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})

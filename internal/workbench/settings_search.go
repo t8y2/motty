@@ -54,11 +54,16 @@ type settingsEntry struct {
 	// anchor is the text the page paints where the entry lives (a row's name or
 	// a group's title), which is what a result scrolls to.
 	anchor string
+	// tab is the sub-page of the category the entry lives on, for a category
+	// that has them.
+	tab settingsTab
 }
 
 // settingsUI is the state of searching, and of scrolling to a result.
 type settingsUI struct {
 	search text.Editor
+	// tabChoice is what the strip of the shown category's sub-pages binds to.
+	tabChoice settingsTab
 	// searchField is the page text field over search, bound when first declared.
 	// searchKey is its key handler, kept so the field gets the same function on
 	// every paint.
@@ -127,6 +132,8 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// demo is the row demo that is open, if one is.
+	demo settingsDemoUI
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 
@@ -195,6 +202,16 @@ func (state *State) settingsSearching() bool {
 func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	m, tools, ai := state.messages, state.messages.Tools, state.messages.AISettings
 	m2 := state.messages.Autofill
+	// tab is the sub-page the entries added next live on; it is set before
+	// the entries of a category that has sub-pages, and put back after.
+	tab := settingsTabNone
+	inner := add
+	add = func(entry settingsEntry) {
+		if entry.tab == settingsTabNone {
+			entry.tab = tab
+		}
+		inner(entry)
+	}
 	row := func(category settingsCategory, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: label})
 	}
@@ -206,11 +223,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabHover, "")
-	row(settingsGeneral, m.SettingsTabNumbers, "")
-	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
-	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
@@ -291,70 +304,94 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	for _, help := range state.completionKeys() {
 		row(settingsShortcuts, help.label, help.keys+" "+help.description)
 	}
-
+	// Terminal, in the order and on the sub-pages its page shows them.
+	tab = settingsTabTerminalDisplay
 	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
-	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
+	group(settingsTerminal, m.SettingsSecFont, m.SettingsSecFont, "")
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
+	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
-	row(settingsTerminal, tools.PaddingRow, "")
-	row(settingsTerminal, tools.TerminalBottomRows, "")
-	row(settingsTerminal, tools.LineHeightRow, "")
-	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
-	row(settingsTerminal, tools.GutterRow, "")
-	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
-	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
+	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
+	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
+	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
-	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
+	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
+	row(settingsTerminal, tools.PaddingRow, "")
+	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
-	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
-	row(settingsTerminal, tools.CopyOnSelectRow, "")
-	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
-	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
+	row(settingsTerminal, tools.TerminalBottomRows, "")
+	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
+	row(settingsTerminal, tools.BgEnabled, "")
+	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
+	row(settingsTerminal, tools.BgVisibility, "")
+
+	tab = settingsTabTerminalInput
+	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
+	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	if platformPastesOnCtrlV() {
 		row(settingsTerminal, tools.CtrlVPasteRow, tools.CtrlVPasteDescription)
 	}
+	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
+	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
-	row(settingsTerminal, tools.BellRow, tools.BellDescription)
-	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
-	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+	row(settingsTerminal, tools.CopyOnSelectRow, "")
+	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
+	group(settingsTerminal, m.SettingsSecClipboard, m.SettingsSecClipboard, "")
+	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
+	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+
+	tab = settingsTabTerminalBehavior
+	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
+	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
+	row(settingsTerminal, m.SettingsTabDoubleClick, "")
+	row(settingsTerminal, m.SettingsTabNumbers, "")
+	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
+	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
+	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
+	row(settingsTerminal, tools.BellRow, tools.BellDescription)
+	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
-	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
-	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
+	if localShellSettingVisible() {
+		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
+		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
+	}
+	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
 	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
 	if state.containerShellMode == containerShellCustom {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
+	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
+	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
+
+	tab = settingsTabTerminalAssist
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
 	row(settingsTerminal, state.messages.History.SuggestRow, state.messages.History.SuggestDescription)
 	row(settingsTerminal, m.Completion.TabCycleRow, m.Completion.TabCycleDescription)
 	row(settingsTerminal, m.Completion.AcceptHintRow, "")
 	row(settingsTerminal, state.messages.History.SettingsRow, state.messages.History.SettingsDescription)
 	row(settingsTerminal, state.messages.History.ClearRow, state.messages.History.ClearDescription)
-	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
-	if localShellSettingVisible() {
-		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
-		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
-	}
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
 	row(settingsTerminal, m2.Row, m2.RowDescription)
-	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
-	row(settingsTerminal, tools.BgEnabled, "")
-	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
-	row(settingsTerminal, tools.BgVisibility, "")
+	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
+	tab = settingsTabNone
 
 	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH} {
 		group(settingsConnection, title, title, "")
@@ -408,9 +445,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// list; the list's buttons are found by the row.
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
-	row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
-	row(settingsConnection, state.messages.SSHSync.FileRow, "")
-	row(settingsConnection, state.messages.SSHSync.NowRow, "")
+	if !browserPlatform() {
+		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
+		row(settingsConnection, state.messages.SSHSync.FileRow, "")
+		row(settingsConnection, state.messages.SSHSync.NowRow, "")
+	}
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 
@@ -444,28 +483,42 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 
+	tab = settingsTabAIProviders
 	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
 	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
 	row(settingsAssistant, ai.ModelsTitle, "")
+	tab = settingsTabAIBehavior
+	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
+	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
+	row(settingsAssistant, ai.SendKey, "")
+	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
+	group(settingsAssistant, m.SettingsSecHistory, m.SettingsSecHistory, "")
+	row(settingsAssistant, ai.History, ai.HistoryDesc)
+	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	tab = settingsTabAISafety
+	group(settingsAssistant, m.SettingsSecRun, m.SettingsSecRun, "")
 	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
 	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
 	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
-	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
-	row(settingsAssistant, ai.SendKey, "")
+	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
-	row(settingsAssistant, ai.History, ai.HistoryDesc)
-	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
-	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
+	tab = settingsTabNone
 
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
+	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
+	// The two ways a client connects are the choice's options, and what they
+	// were called as sections still finds it.
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentConfig, "")
+	// The section and its one row share a name: one result, the row.
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
@@ -477,10 +530,17 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsSecurity, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
 	row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 
-	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
+	tab = settingsTabBackupSync
+	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
 	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
+	tab = settingsTabBackupFile
+	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
+	tab = settingsTabBackupScope
+	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
 	for _, entry := range [...]struct{ label, description string }{
 		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
 		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
@@ -497,6 +557,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	} {
 		row(settingsBackup, entry.label, entry.description)
 	}
+	tab = settingsTabNone
 
 	about := m.About
 	facts := aboutFacts()
@@ -531,8 +592,9 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
-	if state.settingsCategory != entry.category {
+	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
+		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -557,6 +619,13 @@ func (state *State) openSettingsResult() {
 	entry := view.results[index]
 	state.clearSettingsSearch()
 	state.selectSettingsCategory(entry.category)
+	state.selectSettingsTab(entry.tab)
+	// A setting with a demo opens with it playing: what the search found is
+	// shown, not only named. Any other result closes the demo that was open.
+	state.closeSettingsDemo()
+	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
+		state.openSettingsDemo(demo)
+	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
 	view.locateSticky = false
@@ -711,6 +780,9 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	row := ui.Row().Height(settingsNavResultHeight).Shrink(0).MarginX(12).
 		PadSides(0, 10, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	category := page.state.settingsCategoryName(entry.category)
+	if entry.tab != settingsTabNone {
+		category += " › " + page.state.settingsTabLabel(entry.tab)
+	}
 	page.hitOn(row, id, entry.label, gfx.HitOptions{
 		Role: gfx.RoleMenuItem, Selected: selected, SkipTab: true, SkipFocus: true,
 		Description: category, PosInSet: int32(index + 1), SetSize: int32(page.state.settings.count),

@@ -8,6 +8,10 @@ import "github.com/vivaui/viva/components"
 // paintSSHSyncSettings paints the SSH config sync's rows in the section they
 // are declared in, SSH integration.
 func (state *State) paintSSHSyncSettings(page *settingsPage) {
+	if browserPlatform() {
+		// A page has no local OpenSSH config file to sync with.
+		return
+	}
 	m := state.messages.SSHSync
 	owner := state.syncLeader()
 	owner.sshSyncLoad()

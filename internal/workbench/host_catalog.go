@@ -650,7 +650,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 				matched++
 			}
 		}
-		if matched == 0 && search != nil && search.kind != connectionAll {
+		if matched == 0 && search != nil && search.filtered() {
 			return
 		}
 		explicit := group.Explicit && (len(words) == 0 || matchesSearchWords(strings.ToLower(group.Name), words))
@@ -751,19 +751,21 @@ type hostSearchGroups struct {
 	query  string
 	words  []string
 	kind   hostConnectionType
+	tag    string
 	folded map[string]bool
 }
 
-func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType) {
+func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, tag string) {
 	query = strings.TrimSpace(strings.ToLower(query))
-	if search.query != query || search.kind != kind {
-		search.query, search.kind, search.folded = query, kind, nil
+	if search.query != query || search.kind != kind || !strings.EqualFold(search.tag, tag) {
+		search.query, search.kind, search.tag, search.folded = query, kind, tag, nil
 		search.words = strings.Fields(query)
 	}
 }
 
 func (search *hostSearchGroups) matches(host Host) bool {
-	return search.kind.matches(host) && (len(search.words) == 0 || matchesHost(host, search.words))
+	return search.kind.matches(host) && matchesHostTag(host.Tags, search.tag) &&
+		(len(search.words) == 0 || matchesHost(host, search.words))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {
@@ -774,14 +776,16 @@ func (search *hostSearchGroups) expanded(group hostGroup) bool {
 }
 
 func (search *hostSearchGroups) active() bool {
-	return search.query != "" || search.kind != connectionAll
+	return search.query != "" || search.filtered()
 }
 
-// byProtocolFilter says whether the tree lists only one protocol's hosts, whose
-// groups are then folded by this view rather than by the catalog. A text search
-// keeps its matches visible, so it never counts here.
-func (search *hostSearchGroups) byProtocolFilter() bool {
-	return search.kind != connectionAll && search.query == ""
+func (search *hostSearchGroups) filtered() bool {
+	return search.kind != connectionAll || search.tag != ""
+}
+
+// A text search keeps its matches visible. Other filters keep their own folds.
+func (search *hostSearchGroups) filteredFolds() bool {
+	return search.filtered() && search.query == ""
 }
 
 func (state *State) toggleHostGroup(index int) {

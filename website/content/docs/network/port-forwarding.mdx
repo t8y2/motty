@@ -59,13 +59,16 @@ If forwarding cannot start, the terminal opens anyway and prints why, for
 example that the server refused the request. Fix that and open a new tab; the
 setting is read when a tab connects.
 
-The built-in server targets common X11 clients and implements the core protocol
-plus the SHAPE and RENDER extensions. Programs that depend on other extensions
-or on full window-manager behavior may not display completely.
+The built-in server targets common X11 clients and implements the core protocol,
+the SHAPE and RENDER extensions, and the EWMH state needed for maximize. Programs
+that depend on other extensions such as XKB, XInput2, or GLX may not display
+completely.
 
-To use an X server on this computer or another machine instead, start Motty
-with `DISPLAY` set to it (`host:0`). An explicit `DISPLAY` takes priority over
-the built-in server.
+Without an explicit `DISPLAY`, Motty uses the usual X server on this computer
+(VcXsrv on Windows, XQuartz on macOS, Xorg on Linux) when it is reachable, and
+falls back to the built-in server otherwise. Setting `DISPLAY` (for example
+`host:0`) when starting Motty selects that server instead and reports an error
+when it is unreachable.
 
 The remote program never sees your real X authorization. Motty gives each
 session a random cookie and checks it on every connection before replacing it

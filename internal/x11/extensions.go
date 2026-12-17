@@ -425,6 +425,14 @@ type gradient struct {
 	stops              []gradientStop
 }
 
+// Picture repeat modes from the RENDER protocol.
+const (
+	pictRepeatNone byte = iota
+	pictRepeatNormal
+	pictRepeatPad
+	pictRepeatReflect
+)
+
 type picture struct {
 	id             uint32
 	client         *client
@@ -433,7 +441,7 @@ type picture struct {
 	solid          bool
 	solidColor     uint32
 	gradient       *gradient
-	repeat         bool
+	repeat         byte
 	alphaMap       uint32
 	componentAlpha bool
 	clipX, clipY   int
@@ -509,7 +517,11 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			rr := rect{int(r.i16()) + xOrigin, int(r.i16()) + yOrigin, int(r.u16()), int(r.u16())}
 			pic.clipRects = append(pic.clipRects, rr)
 		}
-		pic.useClipRects = true
+		pic.clipMask = 0
+		// Xorg treats an empty rectangle list as clearing the client clip
+		// (the same as clip-mask None); Java's X11 pipeline relies on this
+		// before compositing into a window picture.
+		pic.useClipRects = len(pic.clipRects) > 0
 	case 7: // FreePicture
 		pid := r.u32()
 		delete(s.pictures, pid)
@@ -552,9 +564,27 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			delete(gs.glyphs, r.u32())
 		}
 	case 23, 24, 25: // CompositeGlyphs8/16/32
-		s.renderCompositeGlyphs(c, seq, r, int(minor-22))
+		idSize := int(minor - 22)
+		if idSize == 3 {
+			idSize = 4
+		}
+		s.renderCompositeGlyphs(c, seq, r, idSize)
 	case 26: // FillRectangles
 		s.renderFillRectangles(c, seq, r)
+	case 27: // CreateCursor
+		cid := r.u32()
+		source := r.u32()
+		r.i16() // hotspot x
+		r.i16() // hotspot y
+		if cid == 0 || !c.owns(cid) {
+			s.sendErrorLocked(c, seq, errBadIDChoice, cid, 0, 0)
+			return
+		}
+		if _, ok := s.pictures[source]; !ok {
+			s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
+			return
+		}
+		s.cursors[cid] = &cursor{id: cid, client: c}
 	case 28: // SetPictureTransform
 		pid := r.u32()
 		pic, ok := s.pictures[pid]
@@ -594,26 +624,35 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		}
 		g := &gradient{kind: byte(minor - 33)}
 		switch minor {
-		case 34:
+		case 34: // p1, p2
 			g.p1x = float64(int32(r.u32())) / 65536
 			g.p1y = float64(int32(r.u32())) / 65536
 			g.p2x = float64(int32(r.u32())) / 65536
 			g.p2y = float64(int32(r.u32())) / 65536
-		case 35:
+		case 35: // inner center, outer center, inner radius, outer radius
+			r.u32() // inner center x
+			r.u32() // inner center y
 			g.cx = float64(int32(r.u32())) / 65536
 			g.cy = float64(int32(r.u32())) / 65536
 			g.innerR = float64(int32(r.u32())) / 65536
 			g.outerR = float64(int32(r.u32())) / 65536
-		case 36:
+		case 36: // center, angle
 			g.cx = float64(int32(r.u32())) / 65536
 			g.cy = float64(int32(r.u32())) / 65536
 			g.angle = float64(int32(r.u32())) / 65536
 		}
 		nStops := int(r.u32())
-		for i := 0; i < nStops && r.remaining() >= 12; i++ {
-			pos := float64(int32(r.u32())) / 65536
+		if nStops < 0 || nStops > r.remaining()/12 {
+			s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+			return
+		}
+		positions := make([]float64, nStops)
+		for i := range positions {
+			positions[i] = float64(int32(r.u32())) / 65536
+		}
+		for i := 0; i < nStops; i++ {
 			red, green, blue, alpha := r.u16(), r.u16(), r.u16(), r.u16()
-			g.stops = append(g.stops, gradientStop{pos: pos, color: preColor(red, green, blue, alpha)})
+			g.stops = append(g.stops, gradientStop{pos: positions[i], color: preColor(red, green, blue, alpha)})
 		}
 		sort.SliceStable(g.stops, func(i, j int) bool { return g.stops[i].pos < g.stops[j].pos })
 		s.pictures[pid] = &picture{id: pid, client: c, format: formatARGB32, gradient: g}
@@ -634,7 +673,7 @@ func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, 
 		value := r.u32()
 		switch bit {
 		case 1 << 0: // Repeat
-			pic.repeat = value == 1
+			pic.repeat = byte(value)
 		case 1 << 1:
 			pic.alphaMap = value
 		case 1 << 2, 1 << 3:
@@ -645,6 +684,8 @@ func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, 
 			pic.clipY = int(int16(value))
 		case 1 << 6:
 			pic.clipMask = value
+			pic.useClipRects = false
+			pic.clipRects = pic.clipRects[:0]
 		case 1 << 7, 1 << 8, 1 << 9, 1 << 10, 1 << 11:
 		case 1 << 12:
 			pic.componentAlpha = value != 0
@@ -739,7 +780,7 @@ func (s *Server) picturePixelLocked(pic *picture, surf *surface, x, y int) uint3
 		return pic.solidColor
 	}
 	if pic.gradient != nil {
-		return gradientColorAt(pic.gradient, x, y)
+		return gradientColorAt(pic.gradient, pic.repeat, x, y)
 	}
 	if surf == nil {
 		return 0
@@ -758,14 +799,12 @@ func (s *Server) picturePixelLocked(pic *picture, surf *surface, x, y int) uint3
 			}
 		}
 	}
-	if x < 0 || y < 0 || x >= surf.w || y >= surf.h {
-		if !pic.repeat || surf.w <= 0 || surf.h <= 0 {
-			return 0
-		}
-		x = mod(x, surf.w)
-		y = mod(y, surf.h)
+	sx, okX := sampleCoord(pic.repeat, x, surf.w)
+	sy, okY := sampleCoord(pic.repeat, y, surf.h)
+	if !okX || !okY {
+		return 0
 	}
-	raw := surf.pix[y*surf.w+x]
+	raw := surf.pix[sy*surf.w+sx]
 	switch pic.format {
 	case formatRGB24, formatRGB16, formatRGB15:
 		return raw | 0xff000000
@@ -784,7 +823,40 @@ func (s *Server) picturePixelLocked(pic *picture, surf *surface, x, y int) uint3
 	return raw
 }
 
-func gradientColorAt(g *gradient, x, y int) uint32 {
+// sampleCoord maps a picture coordinate into [0, n) according to a RENDER
+// repeat mode. It reports false when the coordinate falls outside a
+// non-repeating picture.
+func sampleCoord(mode byte, v, n int) (int, bool) {
+	if n <= 0 {
+		return 0, false
+	}
+	if v >= 0 && v < n {
+		return v, true
+	}
+	switch mode {
+	case pictRepeatNormal:
+		return mod(v, n), true
+	case pictRepeatPad:
+		if v < 0 {
+			return 0, true
+		}
+		return n - 1, true
+	case pictRepeatReflect:
+		if n == 1 {
+			return 0, true
+		}
+		period := 2 * n
+		v = mod(v, period)
+		if v >= n {
+			v = period - 1 - v
+		}
+		return v, true
+	default:
+		return 0, false
+	}
+}
+
+func gradientColorAt(g *gradient, repeat byte, x, y int) uint32 {
 	var t float64
 	switch g.kind {
 	case 1:
@@ -807,10 +879,29 @@ func gradientColorAt(g *gradient, x, y int) uint32 {
 		t = angle / (2 * math.Pi)
 		t -= math.Floor(t)
 	}
-	if t < 0 {
-		t = 0
-	} else if t > 1 {
-		t = 1
+	switch repeat {
+	case pictRepeatNormal:
+		t -= math.Floor(t)
+	case pictRepeatReflect:
+		t = math.Mod(t, 2)
+		if t < 0 {
+			t += 2
+		}
+		if t > 1 {
+			t = 2 - t
+		}
+	case pictRepeatPad, pictRepeatNone:
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
+	default:
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
 	}
 	stops := g.stops
 	if len(stops) == 0 {
@@ -1326,7 +1417,7 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 	if !ok {
 		return
 	}
-	penX, penY := xSrc, ySrc
+	penX, penY := 0, 0
 	drawGlyph := func(id uint32) {
 		g := gs.glyphs[id]
 		if g == nil {
@@ -1344,7 +1435,7 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 			if coverage == 0 {
 				return dst
 			}
-			src := s.picturePixelLocked(srcPic, srcSurf, x, y)
+			src := s.picturePixelLocked(srcPic, srcSurf, xSrc+gx, ySrc+gy)
 			masked := uint32(uint64(src&0x00ffffff) * uint64(coverage) / 255)
 			masked |= uint32(uint64((src>>24)&0xff)*uint64(coverage)/255) << 24
 			return renderOp(op, masked, dst)
@@ -1353,10 +1444,18 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 		penY += int(g.yOff)
 	}
 	for r.remaining() >= 8 {
-		count := int(r.u8())
-		r.u8()
-		r.u16()
+		var count int
+		if idSize == 4 {
+			count = int(r.u32())
+		} else {
+			count = int(r.u8())
+			r.u8()
+			r.u16()
+		}
 		dx, dy := int(r.i16()), int(r.i16())
+		if count < 0 || count > r.remaining()/idSize {
+			return
+		}
 		penX += dx
 		penY += dy
 		for i := 0; i < count; i++ {

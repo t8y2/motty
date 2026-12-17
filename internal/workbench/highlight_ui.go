@@ -3,8 +3,6 @@ package workbench
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"regexp/syntax"
 	"slices"
@@ -437,97 +435,78 @@ func (state *State) moveHighlightRules(rows []int, to int) {
 func (state *State) importHighlightRules() {
 	m := state.messages.Tools
 	title := m.HighlightImportPickerTitle
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title: title,
 		Filters: []app.FileFilter{
 			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
 			{Name: "Highlight rules (text)", Pattern: "*.txt"},
 		},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, tooLarge, err := readHighlightRules(paths[0])
-	if err != nil {
-		state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
-		return
-	}
-	if tooLarge {
-		state.showActionWarning(title, m.HighlightImportTooLarge)
-		return
-	}
-	parsed, skipped, err := parseHighlightRulesFile(data, strings.EqualFold(filepath.Ext(paths[0]), ".json"))
-	if err != nil {
-		state.showActionWarning(title, m.HighlightImportInvalidJSON+" "+m.HighlightImportFormat)
-		return
-	}
-	if len(parsed) == 0 {
-		if skipped == 0 {
-			state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+	}, maxHighlightImportBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		case tooLarge:
+			state.showActionWarning(title, m.HighlightImportTooLarge)
+			return
+		}
+		parsed, skipped, err := parseHighlightRulesFile(data, strings.EqualFold(filepath.Ext(name), ".json"))
+		if err != nil {
+			state.showActionWarning(title, m.HighlightImportInvalidJSON+" "+m.HighlightImportFormat)
+			return
+		}
+		if len(parsed) == 0 {
+			if skipped == 0 {
+				state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+			} else {
+				state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			}
+			return
+		}
+		imported, full := 0, false
+		for _, candidate := range parsed {
+			if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
+				return existing.Preset == "" && existing.sameMatch(candidate)
+			}) {
+				skipped++
+				continue
+			}
+			if state.customHighlightCount() >= maxCustomHighlightRules {
+				skipped++
+				full = true
+				continue
+			}
+			state.addCustomHighlight(candidate)
+			imported++
+		}
+		if imported == 0 {
+			message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
+			if full {
+				message = m.HighlightErrorTooMany
+			}
+			state.showActionWarning(title, message)
+			return
+		}
+		state.recompileHighlights()
+		state.save()
+		result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
+		if skipped > 0 {
+			state.showActionWarning(title, result)
 		} else {
-			state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			state.showActionInfo(title, result)
 		}
-		return
-	}
-	imported, full := 0, false
-	for _, candidate := range parsed {
-		if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
-			return existing.Preset == "" && existing.sameMatch(candidate)
-		}) {
-			skipped++
-			continue
-		}
-		if state.customHighlightCount() >= maxCustomHighlightRules {
-			skipped++
-			full = true
-			continue
-		}
-		state.addCustomHighlight(candidate)
-		imported++
-	}
-	if imported == 0 {
-		message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
-		if full {
-			message = m.HighlightErrorTooMany
-		}
-		state.showActionWarning(title, message)
-		return
-	}
-	state.recompileHighlights()
-	state.save()
-	result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
-	if skipped > 0 {
-		state.showActionWarning(title, result)
-	} else {
-		state.showActionInfo(title, result)
-	}
+	})
 }
 
 // maxHighlightImportBytes bounds what an import reads. Two MiB fits every
 // custom rule at its maximum pattern length even when JSON escapes each byte
 // as six bytes, so a valid export can always be read back.
 const maxHighlightImportBytes = 2 << 20
-
-// readHighlightRules reads at most the bound and says when the file is larger.
-func readHighlightRules(path string) (data []byte, tooLarge bool, err error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer file.Close()
-	data, err = io.ReadAll(io.LimitReader(file, maxHighlightImportBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if len(data) > maxHighlightImportBytes {
-		return nil, true, nil
-	}
-	return data, false, nil
-}
 
 // colorName is a color's word in the current language: a named color's, or an
 // explicit color's #rrggbb form.
