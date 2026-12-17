@@ -395,6 +395,9 @@ type ToolsMessages struct {
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string
 
+	// Copying a saved password from a host or tab menu.
+	CopyCredentialConfirmRow string
+
 	// The outbound proxy.
 	ProxyRow                    string
 	ProxyConfigure              string
@@ -890,6 +893,7 @@ type ToolsMessages struct {
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
 	UpdateBlockedBySystem           string
+	UpdateDownloadInterrupted       string
 	UpdateOpenPage                  string
 	UpdateNoReleaseText             string
 	ActionSSHFmt                    string

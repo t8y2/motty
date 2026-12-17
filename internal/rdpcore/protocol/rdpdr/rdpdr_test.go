@@ -181,40 +181,88 @@ func TestSharedHeaderEncoding(t *testing.T) {
 	}
 }
 
-func TestInitSequence(t *testing.T) {
+// coreCapabilityRequest builds a Server Core Capability Request with the
+// General capability and, when withDrive is set, the Drive capability, as
+// Windows sends it.
+func coreCapabilityRequest(withDrive bool) []byte {
+	pdu := make([]byte, 52)
+	binary.LittleEndian.PutUint16(pdu[0:2], ComponentRDPDR)
+	binary.LittleEndian.PutUint16(pdu[2:4], PakIDServerCoreCap)
+	numCaps := uint16(1)
+	binary.LittleEndian.PutUint16(pdu[8:10], CapGeneralType)
+	binary.LittleEndian.PutUint16(pdu[10:12], 44)
+	binary.LittleEndian.PutUint32(pdu[12:16], GeneralCapVersion2)
+	binary.LittleEndian.PutUint32(pdu[28:32], 0x0000FFFF) // ioCode1
+	if withDrive {
+		numCaps++
+		pdu = append(pdu, make([]byte, 8)...)
+		binary.LittleEndian.PutUint16(pdu[52:54], CapDriveType)
+		binary.LittleEndian.PutUint16(pdu[54:56], 8)
+		binary.LittleEndian.PutUint32(pdu[56:60], GeneralCapVersion2)
+	}
+	binary.LittleEndian.PutUint16(pdu[4:6], numCaps)
+	return pdu
+}
+
+func serverAnnounce(versionMajor, versionMinor uint16) []byte {
+	pdu := make([]byte, 12)
+	binary.LittleEndian.PutUint16(pdu[0:2], ComponentRDPDR)
+	binary.LittleEndian.PutUint16(pdu[2:4], PakIDServerAnnounce)
+	binary.LittleEndian.PutUint16(pdu[4:6], versionMajor)
+	binary.LittleEndian.PutUint16(pdu[6:8], versionMinor)
+	binary.LittleEndian.PutUint32(pdu[8:12], 0x1234)
+	return pdu
+}
+
+func clientIDConfirm(versionMajor, versionMinor uint16) []byte {
+	pdu := make([]byte, 12)
+	binary.LittleEndian.PutUint16(pdu[0:2], ComponentRDPDR)
+	binary.LittleEndian.PutUint16(pdu[2:4], PakIDClientIDConfirm)
+	binary.LittleEndian.PutUint16(pdu[4:6], versionMajor)
+	binary.LittleEndian.PutUint16(pdu[6:8], versionMinor)
+	binary.LittleEndian.PutUint32(pdu[8:12], 0x1234)
+	return pdu
+}
+
+func userLoggedOnPDU() []byte {
+	pdu := make([]byte, 4)
+	binary.LittleEndian.PutUint16(pdu[0:2], ComponentRDPDR)
+	binary.LittleEndian.PutUint16(pdu[2:4], PakIDUserLoggedOn)
+	return pdu
+}
+
+// recordingHandler returns a Handler that records every PDU it sends.
+func recordingHandler(t *testing.T) (*Handler, *[][]byte) {
+	t.Helper()
 	var sent [][]byte
 	sendFn := func(data []byte) error {
-		cp := make([]byte, len(data))
-		copy(cp, data)
-		sent = append(sent, cp)
+		sent = append(sent, append([]byte(nil), data...))
 		return nil
 	}
-
 	h := NewHandler(sendFn, slog.New(slog.DiscardHandler), "TESTPC")
+	t.Cleanup(h.Close)
+	return h, &sent
+}
+
+func TestInitSequence(t *testing.T) {
+	h, sent := recordingHandler(t)
 	h.AddDrive(1, "share", t.TempDir(), false)
 
 	// Step 1: Server Announce Request → Client Announce Reply + Client Name
-	announce := make([]byte, 12)
-	binary.LittleEndian.PutUint16(announce[0:2], ComponentRDPDR)
-	binary.LittleEndian.PutUint16(announce[2:4], PakIDServerAnnounce)
-	binary.LittleEndian.PutUint16(announce[4:6], 1)       // versionMajor
-	binary.LittleEndian.PutUint16(announce[6:8], 13)      // versionMinor
-	binary.LittleEndian.PutUint32(announce[8:12], 0x1234) // clientID
-	h.ProcessPDU(announce)
-
-	if len(sent) < 2 {
-		t.Fatalf("expected at least 2 sent PDUs after Server Announce, got %d", len(sent))
+	h.ProcessPDU(serverAnnounce(1, 13))
+	if len(*sent) != 2 {
+		t.Fatalf("expected 2 sent PDUs after Server Announce, got %d", len(*sent))
 	}
 
 	// Verify Client Announce Reply (uses PakIDClientIDConfirm = 0x4343)
-	reply := sent[0]
+	reply := (*sent)[0]
 	if binary.LittleEndian.Uint16(reply[0:2]) != ComponentRDPDR {
 		t.Error("reply component mismatch")
 	}
 	if binary.LittleEndian.Uint16(reply[2:4]) != PakIDClientIDConfirm {
 		t.Errorf("reply packetID = 0x%04X, want 0x%04X", binary.LittleEndian.Uint16(reply[2:4]), PakIDClientIDConfirm)
 	}
-	if binary.LittleEndian.Uint16(reply[4:6]) != 1 || binary.LittleEndian.Uint16(reply[6:8]) != 0x000C {
+	if binary.LittleEndian.Uint16(reply[4:6]) != 1 || binary.LittleEndian.Uint16(reply[6:8]) != 0x000D {
 		t.Error("reply version mismatch")
 	}
 	if binary.LittleEndian.Uint32(reply[8:12]) != 0x1234 {
@@ -222,7 +270,7 @@ func TestInitSequence(t *testing.T) {
 	}
 
 	// Verify Client Name PDU (16 bytes header + name)
-	namePDU := sent[1]
+	namePDU := (*sent)[1]
 	if binary.LittleEndian.Uint16(namePDU[2:4]) != PakIDClientNameReq {
 		t.Error("name PDU packetID mismatch")
 	}
@@ -235,66 +283,154 @@ func TestInitSequence(t *testing.T) {
 		t.Errorf("name PDU length mismatch: nameLen=%d, pduLen=%d", nameLen, len(namePDU))
 	}
 
-	sent = sent[:0]
+	*sent = (*sent)[:0]
 
-	// Step 2: Server Core Capability Request with General cap VERSION_02
-	// SharedHeader(4) + numCaps(2) + pad(2) + GeneralCap(44) = 52
-	coreCap := make([]byte, 52)
-	binary.LittleEndian.PutUint16(coreCap[0:2], ComponentRDPDR)
-	binary.LittleEndian.PutUint16(coreCap[2:4], PakIDServerCoreCap)
-	binary.LittleEndian.PutUint16(coreCap[4:6], 1) // numCaps = 1
-	// General capability at offset 8
-	binary.LittleEndian.PutUint16(coreCap[8:10], CapGeneralType)
-	binary.LittleEndian.PutUint16(coreCap[10:12], 44) // length
-	binary.LittleEndian.PutUint32(coreCap[12:16], GeneralCapVersion2)
-	h.ProcessPDU(coreCap)
-
-	if len(sent) != 0 {
-		t.Fatalf("expected 0 sent PDUs after Core Cap alone, got %d", len(sent))
+	// Step 2: Server Core Capability Request must be answered at once. Windows
+	// does not send Server Client ID Confirm until it has the response, so
+	// waiting for both would deadlock the handshake.
+	h.ProcessPDU(coreCapabilityRequest(true))
+	if len(*sent) != 1 {
+		t.Fatalf("expected the capability response right after Core Cap itself, got %d PDUs", len(*sent))
+	}
+	capResp := (*sent)[0]
+	if binary.LittleEndian.Uint16(capResp[2:4]) != PakIDClientCoreCap {
+		t.Errorf("cap response packetID = 0x%04X, want 0x%04X", binary.LittleEndian.Uint16(capResp[2:4]), PakIDClientCoreCap)
+	}
+	if got := binary.LittleEndian.Uint16(capResp[4:6]); got != 2 {
+		t.Errorf("cap response has %d capability sets, want General + Drive", got)
+	}
+	if got := binary.LittleEndian.Uint16(capResp[26:28]); got != 0x000D {
+		t.Errorf("cap response protocolMinor = %d, want 13", got)
+	}
+	if got := binary.LittleEndian.Uint32(capResp[28:32]); got != 0x0000FFFF {
+		t.Errorf("cap response ioCode1 = 0x%08X, want the server's 0x0000FFFF", got)
 	}
 
-	// Step 3: Server Client ID Confirm → triggers Client Cap Response + empty Device List
-	confirm := make([]byte, 12)
-	binary.LittleEndian.PutUint16(confirm[0:2], ComponentRDPDR)
-	binary.LittleEndian.PutUint16(confirm[2:4], PakIDClientIDConfirm)
-	binary.LittleEndian.PutUint16(confirm[4:6], 1)
-	binary.LittleEndian.PutUint16(confirm[6:8], 13)
-	binary.LittleEndian.PutUint32(confirm[8:12], 0x1234)
-	h.ProcessPDU(confirm)
+	*sent = (*sent)[:0]
 
-	if len(sent) != 2 {
-		t.Fatalf("expected 2 sent PDUs (cap response + empty device list) after ID Confirm, got %d", len(sent))
+	// Step 3: Server Client ID Confirm must not repeat the capability response
+	// and must not send an empty device list; the drives wait for User Logged On.
+	h.ProcessPDU(clientIDConfirm(1, 13))
+	if len(*sent) != 0 {
+		t.Fatalf("expected 0 PDUs after Client ID Confirm, got %d", len(*sent))
 	}
-	if binary.LittleEndian.Uint16(sent[0][2:4]) != PakIDClientCoreCap {
-		t.Errorf("cap response packetID = 0x%04X, want 0x%04X", binary.LittleEndian.Uint16(sent[0][2:4]), PakIDClientCoreCap)
-	}
-	// Empty device list (drives withheld until User Logged On)
-	emptyList := sent[1]
-	if binary.LittleEndian.Uint16(emptyList[2:4]) != PakIDDeviceListAnnounce {
-		t.Error("device list packetID mismatch")
-	}
-	if binary.LittleEndian.Uint32(emptyList[4:8]) != 0 {
-		t.Errorf("expected 0 devices pre-logon, got %d", binary.LittleEndian.Uint32(emptyList[4:8]))
-	}
-
-	sent = sent[:0]
 
 	// Step 4: Server User Logged On → announces drives
-	loggedOn := make([]byte, 4)
-	binary.LittleEndian.PutUint16(loggedOn[0:2], ComponentRDPDR)
-	binary.LittleEndian.PutUint16(loggedOn[2:4], PakIDUserLoggedOn)
-	h.ProcessPDU(loggedOn)
-
-	if len(sent) != 1 {
-		t.Fatalf("expected 1 sent PDU (device list) after User Logged On, got %d", len(sent))
+	h.ProcessPDU(userLoggedOnPDU())
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 sent PDU (device list) after User Logged On, got %d", len(*sent))
 	}
-	devList := sent[0]
+	devList := (*sent)[0]
 	if binary.LittleEndian.Uint16(devList[2:4]) != PakIDDeviceListAnnounce {
 		t.Error("device list packetID mismatch")
 	}
 	numDevices := binary.LittleEndian.Uint32(devList[4:8])
 	if numDevices != 1 {
 		t.Errorf("expected 1 device after logon, got %d", numDevices)
+	}
+}
+
+func TestCapabilityResponseIncludesDriveOnlyWhenServerAnnouncedIt(t *testing.T) {
+	h, sent := recordingHandler(t)
+	h.AddDrive(1, "share", t.TempDir(), false)
+	h.ProcessPDU(serverAnnounce(1, 13))
+	*sent = (*sent)[:0]
+
+	// Server announces only General: the response must not add Drive.
+	h.ProcessPDU(coreCapabilityRequest(false))
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 PDU, got %d", len(*sent))
+	}
+	if got := binary.LittleEndian.Uint16((*sent)[0][4:6]); got != 1 {
+		t.Errorf("response has %d capability sets, want only General", got)
+	}
+
+	// A new Announce starts the handshake over; with Drive announced the
+	// response carries both sets.
+	h.ProcessPDU(serverAnnounce(1, 13))
+	*sent = (*sent)[:0]
+	h.ProcessPDU(coreCapabilityRequest(true))
+	if len(*sent) != 1 {
+		t.Fatalf("expected 1 PDU, got %d", len(*sent))
+	}
+	if got := binary.LittleEndian.Uint16((*sent)[0][4:6]); got != 2 {
+		t.Errorf("response has %d capability sets, want General + Drive", got)
+	}
+}
+
+func TestUserLoggedOnBeforeClientIDConfirm(t *testing.T) {
+	// Windows may send User Logged On right after the capability exchange,
+	// without waiting for Client ID Confirm to be followed by anything else.
+	h, sent := recordingHandler(t)
+	h.AddDrive(1, "share", t.TempDir(), false)
+	h.ProcessPDU(serverAnnounce(1, 13))
+	h.ProcessPDU(coreCapabilityRequest(true))
+	*sent = (*sent)[:0]
+
+	h.ProcessPDU(userLoggedOnPDU())
+	if len(*sent) != 1 || binary.LittleEndian.Uint16((*sent)[0][2:4]) != PakIDDeviceListAnnounce {
+		t.Fatalf("expected the device list right after User Logged On, got %d PDUs", len(*sent))
+	}
+	*sent = (*sent)[:0]
+	h.ProcessPDU(clientIDConfirm(1, 13))
+	if len(*sent) != 0 {
+		t.Fatalf("drives were announced twice: %d PDUs", len(*sent))
+	}
+}
+
+func TestUserLoggedOnBeforeCoreCapability(t *testing.T) {
+	// On a session re-handshake Windows can send User Logged On before the
+	// new Server Core Capability Request. The drives wait for the capability
+	// response and then go out once Client ID Confirm has also arrived.
+	h, sent := recordingHandler(t)
+	h.AddDrive(1, "share", t.TempDir(), false)
+	h.ProcessPDU(serverAnnounce(1, 13))
+	*sent = (*sent)[:0]
+
+	h.ProcessPDU(userLoggedOnPDU())
+	if len(*sent) != 0 {
+		t.Fatalf("announced before capabilities: %d PDUs", len(*sent))
+	}
+	h.ProcessPDU(coreCapabilityRequest(true))
+	if len(*sent) != 1 || binary.LittleEndian.Uint16((*sent)[0][2:4]) != PakIDClientCoreCap {
+		t.Fatalf("expected the capability response, got %d PDUs", len(*sent))
+	}
+	*sent = (*sent)[:0]
+	h.ProcessPDU(clientIDConfirm(1, 13))
+	if len(*sent) != 1 || binary.LittleEndian.Uint16((*sent)[0][2:4]) != PakIDDeviceListAnnounce {
+		t.Fatalf("expected the device list after Client ID Confirm, got %d PDUs", len(*sent))
+	}
+}
+
+func TestRDP51AnnouncesDrivesWithoutUserLoggedOn(t *testing.T) {
+	// RDP 5.1 servers never send Server User Logged On; drives go out once
+	// capabilities and Client ID Confirm are done.
+	h, sent := recordingHandler(t)
+	h.AddDrive(1, "share", t.TempDir(), false)
+	h.ProcessPDU(serverAnnounce(1, 0x0005))
+	*sent = (*sent)[:0]
+	h.ProcessPDU(coreCapabilityRequest(true))
+	if len(*sent) != 1 {
+		t.Fatalf("expected the capability response, got %d PDUs", len(*sent))
+	}
+	*sent = (*sent)[:0]
+	h.ProcessPDU(clientIDConfirm(1, 0x0005))
+	if len(*sent) != 1 || binary.LittleEndian.Uint16((*sent)[0][2:4]) != PakIDDeviceListAnnounce {
+		t.Fatalf("expected the device list for RDP 5.1, got %d PDUs", len(*sent))
+	}
+}
+
+func TestNoEmptyDeviceListIsSent(t *testing.T) {
+	h, sent := recordingHandler(t)
+	h.ProcessPDU(serverAnnounce(1, 13))
+	*sent = (*sent)[:0]
+	h.ProcessPDU(coreCapabilityRequest(true))
+	h.ProcessPDU(clientIDConfirm(1, 13))
+	h.ProcessPDU(userLoggedOnPDU())
+	for _, pdu := range *sent {
+		if binary.LittleEndian.Uint16(pdu[2:4]) == PakIDDeviceListAnnounce {
+			t.Fatal("an empty device list was sent")
+		}
 	}
 }
 
@@ -312,7 +448,7 @@ func TestDeviceListWireFormat(t *testing.T) {
 	h.AddDrive(42, "MYSHARE", t.TempDir(), false)
 
 	// Trigger device list with drives included
-	h.sendDeviceListFiltered(true)
+	h.sendDeviceList()
 
 	if len(sent) != 1 {
 		t.Fatalf("expected 1 PDU, got %d", len(sent))
@@ -366,7 +502,7 @@ func driveAnnounce(t *testing.T, name string) (dosName, deviceData string) {
 		return nil
 	}, slog.New(slog.DiscardHandler), "PC")
 	h.AddDrive(1, name, t.TempDir(), false)
-	h.sendDeviceListFiltered(true)
+	h.sendDeviceList()
 	if len(sent) != 1 {
 		t.Fatalf("expected 1 PDU, got %d", len(sent))
 	}

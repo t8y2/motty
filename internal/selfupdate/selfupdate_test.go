@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,13 +19,28 @@ import (
 	"time"
 
 	"aead.dev/minisign"
+	vivaupdate "github.com/vivaui/viva/update"
 	"motty/internal/update"
 	"motty/internal/updatesign"
 )
 
+// runtimePackageFormat is a package format the Viva downloader accepts for the
+// host the test runs on. Tests that download a synthetic archive use it; the
+// archive's contents are unpacked by selfupdate, not by the format check.
+func runtimePackageFormat() string {
+	if runtime.GOOS == "linux" {
+		return vivaupdate.FormatTarGz
+	}
+	return vivaupdate.FormatZIP
+}
+
 func assetFor(server *httptest.Server, body []byte) update.Asset {
 	sum := sha256.Sum256(body)
-	return update.Asset{Name: "motty-1.0.0-test.zip", URL: server.URL + "/pkg", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body))}
+	return update.Asset{
+		Name: "motty-1.0.0-test.zip", URL: server.URL + "/pkg",
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)),
+		Format: runtimePackageFormat(),
+	}
 }
 
 func serve(t *testing.T, body []byte) *httptest.Server {
@@ -58,17 +72,6 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	if err := verifyReleasePackage(path, good); err != nil {
 		t.Fatalf("a signed package was refused: %v", err)
 	}
-	sum := sha256.Sum256(body)
-	good.Asset.SHA256 = hex.EncodeToString(sum[:])
-	good.Asset.Size = int64(len(body))
-	if err := verifyCachedPackage(path, good); err != nil {
-		t.Fatalf("a verified package was not reusable: %v", err)
-	}
-	wrongChecksum := good
-	wrongChecksum.Asset.SHA256 = strings.Repeat("0", 64)
-	if err := verifyCachedPackage(path, wrongChecksum); err == nil {
-		t.Error("a package with a different feed checksum was reused")
-	}
 
 	for name, release := range map[string]update.Release{
 		"no signature":  {Version: "1.0.0", Asset: update.Asset{Name: "motty-1.0.0-test.zip"}},
@@ -87,49 +90,30 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	if err := verifyReleasePackage(path, good); err == nil {
 		t.Error("a changed package was accepted")
 	}
-	if err := verifyCachedPackage(path, good); err == nil {
-		t.Error("an altered cached package was reused")
-	}
 }
 
-func TestADownloadMustBeExactlyWhatTheReleaseNames(t *testing.T) {
-	body := bytes.Repeat([]byte("motty"), 1000)
-	server := serve(t, body)
-	good := assetFor(server, body)
-
+func TestCleaningUpdatesKeepsTheDownloadOfTheReleaseBeingPrepared(t *testing.T) {
 	dir := t.TempDir()
-	var last Progress
-	path, err := Download(context.Background(), server.Client(), good, dir, func(p Progress) { last = p })
-	if err != nil {
+	for _, name := range []string{failureFile, "1.2.3", "1.1.0", "helper"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	partial := filepath.Join(dir, "1.2.3", ".viva-update-"+strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(partial, []byte("downloaded so far"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(path); !bytes.Equal(data, body) || last.Done != good.Size {
-		t.Fatalf("file differs or progress %+v", last)
-	}
-
-	for name, mutate := range map[string]func(update.Asset) update.Asset{
-		"altered":  func(a update.Asset) update.Asset { a.SHA256 = strings.Repeat("0", 64); return a },
-		"too long": func(a update.Asset) update.Asset { a.Size--; return a },
-		"too short": func(a update.Asset) update.Asset {
-			a.Size++
-			return a
-		},
+	(&Updater{Dir: dir}).clean("1.2.3")
+	for name, want := range map[string]bool{
+		failureFile: true, "1.2.3": true, "1.1.0": false, "helper": false,
 	} {
-		dir := t.TempDir()
-		if _, err := Download(context.Background(), server.Client(), mutate(good), dir, nil); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-			t.Errorf("%s: left %d files behind", name, len(entries))
+		_, err := os.Stat(filepath.Join(dir, name))
+		if exists := err == nil; exists != want {
+			t.Errorf("%s exists = %v, want %v", name, exists, want)
 		}
 	}
-	if !errors.Is(func() error {
-		bad := good
-		bad.SHA256 = strings.Repeat("0", 64)
-		_, err := Download(context.Background(), server.Client(), bad, t.TempDir(), nil)
-		return err
-	}(), ErrChecksum) {
-		t.Error("an altered download is not reported as a checksum failure")
+	if data, err := os.ReadFile(partial); err != nil || string(data) != "downloaded so far" {
+		t.Fatalf("the partial download was disturbed: %q, %v", data, err)
 	}
 }
 
@@ -449,7 +433,7 @@ func TestAFailedUpdateIsRememberedOnceAndTheOldProgramIsStarted(t *testing.T) {
 	if reason := TakeFailure(dir); reason != "" {
 		t.Fatalf("the failure came back: %q", reason)
 	}
-	(&Updater{Dir: dir}).clean()
+	(&Updater{Dir: dir}).clean("")
 }
 
 func TestFailedDebInstallationKeepsTheDownloadAndRestartsAsTheUser(t *testing.T) {

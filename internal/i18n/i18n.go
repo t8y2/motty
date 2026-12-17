@@ -357,6 +357,23 @@ type Messages struct {
 	SettingsSecText      string
 	SettingsSecWindow    string
 	SettingsSecToolbars  string
+	// Section titles of the Connection and Files pages.
+	SettingsSecHostDefaults string
+	SettingsSecReliability  string
+	SettingsSecLifecycle    string
+	SettingsSecProxy        string
+	SettingsSecSSH          string
+	SettingsSecSFTPPanel    string
+	SettingsSecDualPane     string
+	SettingsSecFileList     string
+	SettingsSecEditor       string
+	SettingsSecTransfer     string
+	SettingsSecDownload     string
+	// The page row of a list of the user's records, and its dialog.
+	SettingsManage         string
+	SettingsManageDone     string
+	SettingsManageNone     string
+	SettingsManageCountFmt string
 	// The sub-pages of the settings categories that have them.
 	SettingsTabTerminalDisplay     string
 	SettingsTabTerminalInput       string
@@ -398,6 +415,7 @@ type Messages struct {
 	SettingsInterfaceTerminalOnlyOn          string
 	SettingsInterfaceTerminalOnlyOff         string
 	SettingsSidebarHint                      string
+	SettingsSheetBack                        string
 	SettingsSidebarShownFmt                  string
 	SettingsSidebarShowAll                   string
 	VerticalTabGroupCountFmt                 string
@@ -619,6 +637,14 @@ type Messages struct {
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
 	ShortcutsGlobalGroup                 string
+	ShortcutsGroupCommon                 string
+	ShortcutsGroupEdit                   string
+	ShortcutsGroupTabs                   string
+	ShortcutsGroupPanes                  string
+	ShortcutsGroupTerminal               string
+	ShortcutsGroupFiles                  string
+	ShortcutsFilter                      string
+	ShortcutsFilterNone                  string
 	ShortcutGlobalToggle                 string
 	ShortcutGlobalToggleDescription      string
 	ShortcutsGlobalCaptureDescription    string
@@ -903,6 +929,7 @@ type Messages struct {
 	LabelThemeToLight     string
 	LabelThemeToDark      string
 	LabelNewTab           string
+	LabelCombinedTab      string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string

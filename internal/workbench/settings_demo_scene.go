@@ -219,19 +219,8 @@ func (s *demoScene) words(x, y float32, value string, color gfx.Color, alpha flo
 	width := s.rect.Width - x - 8
 	// A longer line in a larger interface font ends in an ellipsis inside
 	// the scene rather than running past it.
-	if s.canvas.TextWidthStyle(value, style) > width {
-		value = demoFit(s.canvas, value, style, width)
-	}
+	value = s.canvas.FitLine(value, style.Size, style.Weight, width)
 	s.canvas.Label(value, gfx.Rect{X: s.rect.X + x, Y: s.rect.Y + y, Width: width, Height: 16}, style)
-}
-
-// demoFit cuts value to width with an ellipsis.
-func demoFit(canvas *gfx.Canvas, value string, style gfx.TextStyle, width float32) string {
-	runes := []rune(value)
-	for len(runes) > 0 && canvas.TextWidthStyle(string(runes)+"…", style) > width {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes) + "…"
 }
 
 // demoMenu is a menu or a question drawn over the terminal: an optional

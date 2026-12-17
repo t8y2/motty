@@ -389,14 +389,37 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 		}
 
 		pubKey := pub.Marshal()
-		data := buildDataSignedForAuth(session, userAuthRequestMsg{
-			User:    user,
-			Service: serviceSSH,
-			Method:  cb.method(),
-		}, algo, pubKey)
-		sign, err := as.SignWithAlgorithm(rand, data, underlyingAlgo(algo))
-		if err != nil {
-			return authFailure, nil, err
+		// Some agents ignore the requested signature flags and return a
+		// signature in another algorithm the key supports, such as
+		// rsa-sha2-512 for an rsa-sha2-256 request. The server checks the
+		// algorithm named in the request against the signature format, and
+		// the signed data names the algorithm too, so the request must be
+		// signed again for the format the signer actually produces. Retry
+		// once under that algorithm; a signer that still returns another
+		// format is skipped.
+		var sign *Signature
+		for attempt := 0; ; attempt++ {
+			data := buildDataSignedForAuth(session, userAuthRequestMsg{
+				User:    user,
+				Service: serviceSSH,
+				Method:  cb.method(),
+			}, algo, pubKey)
+			sign, err = as.SignWithAlgorithm(rand, data, underlyingAlgo(algo))
+			if err != nil {
+				return authFailure, nil, err
+			}
+			if sign.Format == underlyingAlgo(algo) {
+				break
+			}
+			actual, ok := declaredAlgorithmForSignature(pub, sign.Format)
+			if !ok || attempt > 0 || !slices.Contains(as.Algorithms(), underlyingAlgo(actual)) {
+				sign = nil
+				break
+			}
+			algo = actual
+		}
+		if sign == nil {
+			continue
 		}
 
 		// manually wrap the serialized signature in a string
@@ -432,6 +455,25 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 	}
 
 	return authFailure, methods, errSigAlgo
+}
+
+// declaredAlgorithmForSignature names the public key algorithm to declare in
+// the signed authentication request for a signature whose format is format:
+// the matching certificate algorithm for a certificate key, or the signature
+// format itself otherwise. It reports false when format is not an algorithm
+// the key can declare.
+func declaredAlgorithmForSignature(pub PublicKey, format string) (string, bool) {
+	if _, isCert := pub.(*Certificate); isCert {
+		certAlgo, ok := certificateAlgo(format)
+		if !ok || !slices.Contains(algorithmsForKeyFormat(pub.Type()), certAlgo) {
+			return "", false
+		}
+		return certAlgo, true
+	}
+	if !slices.Contains(algorithmsForKeyFormat(pub.Type()), format) {
+		return "", false
+	}
+	return format, true
 }
 
 // keyQuery is the server's answer to an unsigned public key query.

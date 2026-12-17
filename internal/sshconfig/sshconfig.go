@@ -496,7 +496,7 @@ func (p *parser) singleValue(d directive) (string, bool) {
 }
 
 func (p *parser) rejectDynamic(d directive, value string) bool {
-	if !hasDynamicValue(value) {
+	if !hasDynamicDirectiveValue(d.name, value) {
 		return false
 	}
 	p.warn(WarningDynamicValue, d.path, d.line, d.name, "token or command expansion cannot be evaluated offline")
@@ -634,6 +634,36 @@ func canonicalPath(path string) string {
 
 func hasDynamicValue(value string) bool {
 	return strings.Contains(value, "%") || strings.Contains(value, "${") || strings.Contains(value, "$(") || strings.Contains(value, "`")
+}
+
+func hasDynamicDirectiveValue(name, value string) bool {
+	if strings.EqualFold(name, "proxyjump") {
+		return hasProxyJumpDynamicValue(value)
+	}
+	return hasDynamicValue(value)
+}
+
+func hasProxyJumpDynamicValue(value string) bool {
+	for _, hop := range strings.Split(value, ",") {
+		rest, ok := strings.CutPrefix(hop, "ssh://")
+		if !ok {
+			if hasDynamicValue(hop) {
+				return true
+			}
+			continue
+		}
+		if at := strings.LastIndexByte(rest, '@'); at > 0 {
+			decoded, err := url.QueryUnescape(rest[:at])
+			if err != nil || hasDynamicValue(decoded) || hasDynamicValue(rest[at+1:]) {
+				return true
+			}
+			continue
+		}
+		if hasDynamicValue(rest) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSupportedDirective(name string) bool {

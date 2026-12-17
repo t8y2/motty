@@ -561,6 +561,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		injection.lateEcho = false
 		injection.rejectedShell = shellkind.Unknown
 		if injection.subshellActive {
+			t.screen.ForgetRunningCommand()
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
 			// is about to draw a fresh prompt, so clear stale submission debt

@@ -140,6 +140,16 @@ type settingsUI struct {
 	// controls are the page's controls, recorded while it is declared and
 	// painted once it is laid out.
 	controls []settingsControl
+	// sheet is the editor that covers the page, if any, and sheetWidth the
+	// width its column was laid out at.
+	sheet      settingsSheet
+	sheetWidth float32
+	// sheetOpener is the control that had the focus as the sheet opened, and
+	// sheetFocus the focus the next paint gives: Back on the way in, the
+	// opener on the way out.
+	sheetOpener, sheetFocus gfx.ID
+	// pictures are the picture rows the page declared, for the arrow keys.
+	pictures []settingsPictureGroup
 	actions  []components.ButtonAction
 	colors   []gfx.Color
 
@@ -336,6 +346,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
+	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
@@ -379,6 +390,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
@@ -412,6 +424,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	tab = settingsTabNone
 
+	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH} {
+		group(settingsConnection, title, title, "")
+	}
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
@@ -457,26 +472,30 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
-	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
+	// The profiles and the tags are each a row of their own that opens their
+	// list; the list's buttons are found by the row.
+	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	if !browserPlatform() {
 		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
-	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
+	// The section and its one row share the name; the row's entry finds both.
+	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 
-	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
+	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
+		group(settingsFiles, title, title, "")
+	}
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
-	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
 	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesDirectoryTree, "")
-	group(settingsFiles, tools.FilesCommonGroup, tools.FilesCommonGroup, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
@@ -604,6 +623,10 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
+	// A result is a row of the page, which a sheet would cover, and the
+	// page's own filter would hide the row the result names.
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
 		state.previewSettingsTab(entry.tab)
@@ -630,6 +653,8 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
 	// A setting with a demo opens with it playing: what the search found is
@@ -637,6 +662,9 @@ func (state *State) openSettingsResult() {
 	state.closeSettingsDemo()
 	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
 		state.openSettingsDemo(demo)
+		// The keyboard stays in the search box, which is not the row; only
+		// moving it from there closes the demo.
+		state.settings.demo.focus = hitSettingsSearch
 	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
@@ -707,9 +735,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
-		// Choosing a category leaves the search.
+		// Choosing a category leaves the search. The category a sheet covers
+		// shows its page again, where it was.
+		category := settingsCategory(uint32(item(id)))
+		if category == state.settingsCategory && state.settingsSheetShown() {
+			state.closeSettingsSheet()
+			return true
+		}
 		state.clearSettingsSearch()
-		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
+		state.selectSettingsCategory(category)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true

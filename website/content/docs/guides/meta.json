@@ -2,6 +2,7 @@
   "title": "Guides",
   "pages": [
     "getting-started",
-    "install"
+    "install",
+    "docker"
   ]
 }

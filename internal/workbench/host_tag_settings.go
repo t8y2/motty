@@ -286,11 +286,18 @@ func (state *State) clickHostTagSettings(id gfx.ID) bool {
 	return true
 }
 
-// paintHostTagSettings is the Host tags group of Settings.
+// paintHostTagSettings is the page's row for the tags: how many there are, and
+// Manage, which lists them in a dialog to rename, delete or add.
 func (state *State) paintHostTagSettings(page *settingsPage) {
 	m := state.messages.HostTags
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.hostTagInventory())), hitSettingsHostTagsManage)
+}
+
+// declareHostTagRows is the list the Manage dialog shows.
+func (state *State) declareHostTagRows(page *settingsPage) {
+	m := state.messages.HostTags
 	entries := state.hostTagInventory()
-	page.group(m.Group, func() {
+	page.group("", func() {
 		for index, entry := range entries {
 			uses := m.UsedByNone
 			if entry.hosts > 0 {

@@ -150,17 +150,8 @@ func (state *State) leaveHiddenPinnedSFTPTab() {
 	if state.activeSection != sectionSFTP || state.pinnedSFTPTabVisible() {
 		return
 	}
-	switch {
-	case state.deck.ActiveWorkspace() != 0:
-		state.setActiveSection(sectionTerminal)
-	case len(state.documentTabs) > 0:
-		if state.documentTabByID(state.activeDocumentTab) == nil {
-			state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
-		}
-		state.setActiveSection(sectionDocument)
-	case state.settingsTabShown():
-		state.setActiveSection(sectionSettings)
-	default:
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	if !state.activateTabAfterClose(0) {
 		state.setActiveSection(sectionHosts)
 	}
 	if state.options.Invalidate != nil {
@@ -181,6 +172,9 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 func (state *State) sftpFileDialogOpen() bool {
 	if w := state.activeSFTPWindow(); w != nil && !w.closed {
 		return w.openDialogTab() != nil
+	}
+	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
+		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && session.files != nil && session.files.dialog != sftpDialogNone
