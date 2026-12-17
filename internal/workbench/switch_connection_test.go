@@ -485,3 +485,21 @@ func TestSwitchConnectionPickerHasNoEditPencil(t *testing.T) {
 		t.Fatalf("the switch picker shows %d edit pencils", n)
 	}
 }
+
+func TestSwitchConnectionButtonOnASplitDesktopPane(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Protocol = protocolRDP
+	openHost(state)
+	desk := &state.sessions[0]
+	desk.term.live = true
+	desk.desk = newDesktopView(&desktopNotesRecorder{followingDesktop: newFollowingDesktop(800, 600, false)}, false)
+	deskID := desk.ID
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	state.ActivatePane(deskID)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	panelHit(t, canvas, hitPaneBarCloseList.At(int(deskID)))
+	pressPainted(t, state, canvas, hitPaneSwitchConnectionList.At(int(deskID)))
+	if state.modal != modalCommandPalette || state.commandPalette.switchSession != deskID {
+		t.Fatalf("the desktop pane's button opened modal %v for session %d, want the picker for %d", state.modal, state.commandPalette.switchSession, deskID)
+	}
+}
