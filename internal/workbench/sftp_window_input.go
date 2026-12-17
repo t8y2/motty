@@ -1001,6 +1001,11 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 			}
 			return input
 		}
+		if context.ID == sftpWindowFilterExt[side] && folder.filterOpen && folder.filterPanelOpen && folder.filterErr == nil && !w.headerMenuOpen() && !w.ui.menuOpen && !w.anyPlacesMenuOpen() {
+			w.setActiveSide(side)
+			folder.filterExtInput = app.TextInput{Editor: &folder.filterExtEditor}
+			return &folder.filterExtInput
+		}
 	}
 	for side, id := range sftpWindowPath {
 		if context.ID == id {
@@ -1183,6 +1188,20 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if event.Key == gfx.KeyEscape {
+		for _, side := range []int{w.activeSide, 1 - w.activeSide} {
+			tab := w.visibleTabOn(side)
+			if tab == nil || tab.view == nil {
+				continue
+			}
+			folder := tab.folder()
+			if folder.filterPanelOpen {
+				if _, composing := folder.filterExtEditor.Composition(); composing {
+					return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowFilterExt[side], FocusVisible: true}
+				}
+				w.owner.dismissSFTPFilterPanel(tab.view, folder, true)
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowFilterOptions[side], FocusVisible: true}
+			}
+		}
 		if w.headerMenuOpen() {
 			w.closeHeaderMenu()
 		} else if result, ok := w.filterEscape(event); ok {
@@ -1231,7 +1250,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if delta, ok := sftpHistoryChord(event); ok {
 		isText := false
 		for side := range 2 {
-			isText = isText || event.Target == sftpWindowPath[side] || event.Target == sftpWindowFilter[side] || event.Target == sftpPanePickerSearch[side]
+			isText = isText || event.Target == sftpWindowPath[side] || event.Target == sftpWindowFilter[side] || event.Target == sftpWindowFilterExt[side] || event.Target == sftpPanePickerSearch[side]
 		}
 		if side, fileControl := w.targetSide(event.Target); fileControl && !isText {
 			if tab := w.visibleTabOn(side); tab != nil && tab.ready() {
@@ -1241,7 +1260,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	for side := range 2 {
-		if event.Target == sftpWindowFilter[side] || event.Target == sftpPanePickerSearch[side] {
+		if event.Target == sftpWindowFilter[side] || event.Target == sftpWindowFilterExt[side] || event.Target == sftpPanePickerSearch[side] {
 			return gfx.EventResult{}
 		}
 	}
@@ -1383,6 +1402,11 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	}
 	for _, id := range sftpWindowFilter {
 		if event.Target == id && strings.ToLower(event.Text) != "f" && strings.ToLower(event.Text) != "l" && strings.ToLower(event.Text) != "w" {
+			return gfx.EventResult{}
+		}
+	}
+	for _, id := range sftpWindowFilterExt {
+		if event.Target == id {
 			return gfx.EventResult{}
 		}
 	}

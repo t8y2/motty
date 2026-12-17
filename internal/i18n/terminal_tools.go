@@ -663,6 +663,39 @@ type ToolsMessages struct {
 	FilesFilterPlaceholder                         string
 	FilesFilterClear                               string
 	FilesFilterCountFmt                            string
+	FilesFilterOptions                             string
+	FilesFilterTitle                               string
+	FilesFilterReset                               string
+	FilesFilterKind                                string
+	FilesFilterType                                string
+	FilesFilterExtension                           string
+	FilesFilterSize                                string
+	FilesFilterModified                            string
+	FilesFilterKindFile                            string
+	FilesFilterKindFolder                          string
+	FilesFilterKindLink                            string
+	FilesFilterTypeImage                           string
+	FilesFilterTypeDocument                        string
+	FilesFilterTypeSpreadsheet                     string
+	FilesFilterTypePresentation                    string
+	FilesFilterTypeArchive                         string
+	FilesFilterTypeAudio                           string
+	FilesFilterTypeVideo                           string
+	FilesFilterTypeCode                            string
+	FilesFilterTypeOther                           string
+	FilesFilterSizeUnder100KB                      string
+	FilesFilterSizeUnder1MB                        string
+	FilesFilterSizeAtLeast1MB                      string
+	FilesFilterSizeAtLeast100MB                    string
+	FilesFilterSizeAtLeast1GB                      string
+	FilesFilterAge24Hours                          string
+	FilesFilterAge7Days                            string
+	FilesFilterAge30Days                           string
+	FilesFilterToday                               string
+	FilesFilterExtPlaceholder                      string
+	FilesFilterCustomHint                          string
+	FilesFilterTooLong                             string
+	FilesFilterErrorFmt                            string
 	FilesBack                                      string
 	FilesForward                                   string
 	FilesRecent                                    string

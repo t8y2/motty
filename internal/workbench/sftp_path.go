@@ -70,7 +70,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 	if !ok || session.files == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPPath && local != hitSFTPPathEdit && local != hitSFTPFilter &&
+	if local != hitSFTPPath && local != hitSFTPPathEdit && !isSFTPFilterTextTarget(local) &&
 		local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}

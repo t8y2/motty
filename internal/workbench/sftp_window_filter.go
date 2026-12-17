@@ -28,6 +28,9 @@ func (w *sftpWindow) closeHeaderMenu() {
 
 func (w *sftpWindow) targetSide(id gfx.ID) (int, bool) {
 	for side := range 2 {
+		if w.targetsFilterPanelControl(id, side) {
+			return side, true
+		}
 		if _, ok := id.In(sftpWindowBreadcrumbs[side]); ok {
 			return side, true
 		}
@@ -110,8 +113,46 @@ func (w *sftpWindow) applyFolderFilter(side int) {
 	folder := tab.folder()
 	folder.rememberSelection()
 	w.owner.applySFTPFilter(tab.view, folder, false)
-	tab.offset = float32(folder.first) * sftpRowHeight
+	w.syncFilterOffset(side)
+}
+
+// syncFilterOffset brings the pane's pixel scroll position in line with the
+// model's first visible row after a filter changed the row set.
+func (w *sftpWindow) syncFilterOffset(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil || tab.view == nil {
+		return
+	}
+	tab.offset = float32(tab.folder().first) * sftpRowHeight
 	w.ui.offset[side] = tab.offset
+}
+
+// commitFilterExtDraft commits the extension draft from inside the quick
+// popover and keeps a detached pane's scroll offset in step with the rows.
+func (w *sftpWindow) commitFilterExtDraft(view *sftpView, folder *sftpFolder, side int) bool {
+	if !w.owner.commitSFTPFilterExtDraft(view, folder) {
+		return false
+	}
+	w.syncFilterOffset(side)
+	return true
+}
+
+func (w *sftpWindow) targetsFilterPanelControl(id gfx.ID, side int) bool {
+	for _, candidate := range []gfx.ID{
+		sftpWindowFilterOptions[side], sftpWindowFilterReset[side], sftpWindowFilterExt[side], sftpWindowFilterToday[side],
+	} {
+		if id == candidate {
+			return true
+		}
+	}
+	for _, scope := range []gfx.Scope{
+		sftpWindowFilterKind[side], sftpWindowFilterType[side], sftpWindowFilterSize[side], sftpWindowFilterAge[side],
+	} {
+		if _, ok := id.In(scope); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
@@ -131,6 +172,21 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 			continue
 		}
 		folder, local := tab.folder(), tab.isLocal()
+		ids := sftpWindowFilterPanelIDsFor(side)
+		if id == ids.options {
+			w.setActiveSide(side)
+			if !folder.filterOpen {
+				folder.filterOpen = true
+			}
+			w.owner.clickSFTPFilterPanel(tab.view, folder, id, ids)
+			return true
+		}
+		if folder.filterPanelOpen && w.owner.clickSFTPFilterPanel(tab.view, folder, id, ids) {
+			w.setActiveSide(side)
+			tab.offset = float32(folder.first) * sftpRowHeight
+			w.ui.offset[side] = tab.offset
+			return true
+		}
 		if w.owner.clickSFTPHistory(tab.view, local, id, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side]) {
 			return true
 		}

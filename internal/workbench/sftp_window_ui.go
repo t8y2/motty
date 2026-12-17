@@ -21,6 +21,15 @@ var (
 	sftpWindowListRows           = [2]gfx.Scope{}
 	sftpWindowFilter             = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter"), tree.ID(sftpWindowRemote, "filter")}
 	sftpWindowFilterClear        = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-clear"), tree.ID(sftpWindowRemote, "filter-clear")}
+	sftpWindowFilterOptions      = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-options"), tree.ID(sftpWindowRemote, "filter-options")}
+	sftpWindowFilterReset        = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-reset"), tree.ID(sftpWindowRemote, "filter-reset")}
+	sftpWindowFilterExt          = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-ext"), tree.ID(sftpWindowRemote, "filter-ext")}
+	sftpWindowFilterToday        = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-today"), tree.ID(sftpWindowRemote, "filter-today")}
+	sftpWindowFilterDismiss      = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-dismiss"), tree.ID(sftpWindowRemote, "filter-dismiss")}
+	sftpWindowFilterKind         = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("filter-kind")), tree.Sub(sftpWindowRemote, tree.Name("filter-kind"))}
+	sftpWindowFilterType         = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("filter-type")), tree.Sub(sftpWindowRemote, tree.Name("filter-type"))}
+	sftpWindowFilterSize         = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("filter-size")), tree.Sub(sftpWindowRemote, tree.Name("filter-size"))}
+	sftpWindowFilterAge          = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("filter-age")), tree.Sub(sftpWindowRemote, tree.Name("filter-age"))}
 	sftpWindowTreeToggle         = [2]gfx.ID{tree.ID(sftpWindowLocal, "tree-toggle"), tree.ID(sftpWindowRemote, "tree-toggle")}
 	sftpWindowTreeRows           = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("tree-rows")), tree.Sub(sftpWindowRemote, tree.Name("tree-rows"))}
 	sftpWindowTreeDisclosures    = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("tree-disclosures")), tree.Sub(sftpWindowRemote, tree.Name("tree-disclosures"))}
@@ -605,9 +614,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		maxScrollX = contentRowWidth - viewportRowWidth
 	}
 	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
-	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id: id}
+	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	controlBg := w.owner.sftpPaneControlBg()
 	listBg := w.owner.sftpPaneListBg()
@@ -692,13 +703,27 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				icon(sftpPanePlacesStar[side], star, hint, starDisabled, iconButtonQuiet)
 			})
 			if folder.filterOpen {
-				filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
-					w.clickFilterControl(sftpWindowFilterClear[side])
+				var filterRow ui.Box
+				filterRow = ui.Row().Height(32).Gap(2).Items(ui.Center).Children(func() {
+					filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
+						w.clickFilterControl(sftpWindowFilterClear[side])
+					})
+					s.filter = filter.Height(32).Shrink(0)
+					if filter.Changed() {
+						w.applyFolderFilter(side)
+					}
+					optionsHint := m.Tools.FilesFilterOptions
+					optionsStyle := iconButtonQuiet
+					if count := folder.filterQuery.advancedGroupCount(); count > 0 && folder.filterErr == nil {
+						optionsHint = fmt.Sprintf("%s (%d)", optionsHint, count)
+						optionsStyle = iconButtonActive
+					}
+					icon(sftpWindowFilterOptions[side], iconSliders, optionsHint, false, optionsStyle)
 				})
-				s.filter = filter.Height(32).Shrink(0)
-				if filter.Changed() {
-					w.applyFolderFilter(side)
-				}
+				width := sftpFilterPanelWidth(bounds.Width)
+				w.owner.declareSFTPFilterPanel(tab.view, folder, filterRow, sftpWindowFilterPanelIDsFor(side), width,
+					func() bool { return w.commitFilterExtDraft(tab.view, folder, side) },
+					func() { w.syncFilterOffset(side) })
 			}
 			if local {
 				w.owner.declareLocalCoverage(folder, sftpWindowCoverage[side])

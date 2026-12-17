@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -22,7 +23,44 @@ var (
 	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
 	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")
 	hitSFTPErrorCopy    = tree.ID(sftpHits, "sftp-error-copy")
+
+	hitSFTPFilterOptions      = tree.ID(sftpHits, "sftp-filter-options")
+	hitSFTPFilterReset        = tree.ID(sftpHits, "sftp-filter-reset")
+	hitSFTPFilterExt          = tree.ID(sftpHits, "sftp-filter-ext")
+	hitSFTPFilterTodayPreset  = tree.ID(sftpHits, "sftp-filter-today")
+	hitSFTPFilterPanelDismiss = tree.ID(sftpHits, "sftp-filter-panel-dismiss")
+	hitSFTPFilterKind         = tree.Sub(sftpHits, tree.Name("sftp-filter-kind"))
+	hitSFTPFilterType         = tree.Sub(sftpHits, tree.Name("sftp-filter-type"))
+	hitSFTPFilterSizePreset   = tree.Sub(sftpHits, tree.Name("sftp-filter-size"))
+	hitSFTPFilterAgePreset    = tree.Sub(sftpHits, tree.Name("sftp-filter-age"))
 )
+
+// sftpFilterPanelIDs names the controls inside one quick-filter popover.
+type sftpFilterPanelIDs struct {
+	options, reset, ext, today, dismiss gfx.ID
+	kinds, types, sizes, ages           gfx.Scope
+}
+
+var dockedSFTPFilterPanelIDs = sftpFilterPanelIDs{
+	options: hitSFTPFilterOptions, reset: hitSFTPFilterReset, ext: hitSFTPFilterExt,
+	today: hitSFTPFilterTodayPreset, dismiss: hitSFTPFilterPanelDismiss,
+	kinds: hitSFTPFilterKind, types: hitSFTPFilterType, sizes: hitSFTPFilterSizePreset, ages: hitSFTPFilterAgePreset,
+}
+
+// isSFTPFilterTextTarget reports whether a focus target is the main filter or
+// its extension draft in either file presentation. Shortcut and history
+// routing must leave these targets to text editing.
+func isSFTPFilterTextTarget(target gfx.ID) bool {
+	if target == hitSFTPFilter || target == hitSFTPFilterExt {
+		return true
+	}
+	for side := range 2 {
+		if target == sftpWindowFilter[side] || target == sftpWindowFilterExt[side] {
+			return true
+		}
+	}
+	return false
+}
 
 const sftpFilterMaxRunes = 256
 
@@ -36,7 +74,11 @@ func (folder *sftpFolder) filterInputEditor() *text.Editor {
 	return &folder.filterEditor
 }
 
-func (folder *sftpFolder) clearFilter() { folder.setFilter("") }
+func (folder *sftpFolder) clearFilter() {
+	folder.setFilter("")
+	folder.filterPanelOpen = false
+	folder.filterNotice = ""
+}
 
 // setFilter puts a query in the folder's filter.
 func (folder *sftpFolder) setFilter(query string) {
@@ -51,6 +93,8 @@ func (folder *sftpFolder) setFilter(query string) {
 // along) it starts with all of its entries; a reread of the same folder keeps
 // the query (#1827). The field stays where it was, empty.
 func (folder *sftpFolder) leaveFilter() {
+	folder.filterPanelOpen = false
+	folder.filterNotice = ""
 	if folder.filterInputEditor().String() != "" {
 		folder.clearFilter()
 	}
@@ -78,6 +122,14 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	view := session.files
 	if context.ID == hitSFTPInlineRename && view.rename != nil {
 		return &view.rename.input
+	}
+	if context.ID == hitSFTPFilterExt {
+		folder := view.active()
+		if !folder.filterOpen || !folder.filterPanelOpen || folder.filterErr != nil || view.dialogOpen() || view.editPath != "" {
+			return nil
+		}
+		folder.filterExtInput = app.TextInput{Editor: &folder.filterExtEditor}
+		return &folder.filterExtInput
 	}
 	if context.ID != hitSFTPFilter {
 		return nil
@@ -147,6 +199,10 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	switch id {
 	case hitSFTPFilterToggle:
 		folder.filterOpen = !folder.filterOpen
+		if !folder.filterOpen {
+			folder.filterPanelOpen = false
+			folder.filterNotice = ""
+		}
 		return true
 	case hitSFTPFilterClear:
 		folder.rememberSelection()
@@ -163,7 +219,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		state.toggleSFTPSearch(view)
 		return true
 	}
-	return false
+	return state.clickSFTPFilterPanel(view, folder, id, dockedSFTPFilterPanelIDs)
 }
 
 // sftpHeaderMenuRequest is the More menu a file panel asked for, waiting for the
@@ -222,7 +278,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
+	if !isSFTPFilterTextTarget(local) && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	active := session.files.active()
@@ -255,8 +311,26 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	return field
 }
 
+// sftpFilterErrorMessage is the user-facing explanation of a rejected query.
+func (state *State) sftpFilterErrorMessage(err *sftpFilterError) string {
+	if err == nil {
+		return ""
+	}
+	token := []rune(err.Token)
+	if len(token) > 40 {
+		token = append(token[:39], '…')
+	}
+	return fmt.Sprintf(state.messages.Tools.FilesFilterErrorFmt, string(token))
+}
+
 func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSelection bool) {
 	query := folder.filterInputEditor().String()
+	now := time.Now()
+	parsed, filterErr := parseSFTPFilterQuery(query)
+	folder.filterErr = filterErr
+	folder.filterQuery = parsed
+	folder.filterNotice = ""
+	highlight := parsed.nameHighlight()
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.
 	shownFirst, shownOffset := folder.first, folder.scrollOffset
@@ -291,12 +365,16 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	for index := range folder.allRows {
 		row := folder.allRows[index]
 		row.matchStart, row.matchEnd = 0, 0
+		if filterErr != nil {
+			continue
+		}
 		if query == "" {
 			if row.hidden && !folder.showHidden {
 				continue
 			}
 		} else {
-			start, end, ok := sftpFilterMatch(row.filenameLabel(), query)
+			label := row.filenameLabel()
+			ok := parsed.match(row.entry, label, now)
 			if row.hidden && !folder.showHidden {
 				folder.hiddenMatch = folder.hiddenMatch || ok
 				continue
@@ -304,7 +382,11 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 			if !ok {
 				continue
 			}
-			row.matchStart, row.matchEnd = start, end
+			if highlight != "" {
+				if start, end, found := sftpFilterMatch(label, highlight); found {
+					row.matchStart, row.matchEnd = start, end
+				}
+			}
 		}
 		shown[index] = true
 		rows = append(rows, row)
@@ -347,7 +429,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
-	state.syncSFTPSearch(view, folder)
+	state.syncSFTPSearch(view, folder, now)
 }
 
 func (state *State) refreshLocalCoverage(folder *sftpFolder) {
@@ -403,6 +485,10 @@ func sftpRowNameIndex(rows []sftpRow, name string) int {
 }
 
 func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) {
+	if folder.filterErr != nil {
+		view.status = state.sftpFilterErrorMessage(folder.filterErr)
+		return
+	}
 	if view.detached != nil {
 		if folder == &view.sftpFolder && view.approximate {
 			view.setItemCountStatus(state.messages.SCPItemsFmt, len(folder.rows))
