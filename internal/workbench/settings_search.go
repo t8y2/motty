@@ -221,11 +221,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabHover, "")
-	row(settingsGeneral, m.SettingsTabNumbers, "")
-	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
-	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
@@ -351,6 +347,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	tab = settingsTabTerminalBehavior
 	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
+	row(settingsTerminal, m.SettingsTabDoubleClick, "")
+	row(settingsTerminal, m.SettingsTabNumbers, "")
+	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
+	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
 	row(settingsTerminal, tools.BellRow, tools.BellDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)

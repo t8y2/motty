@@ -705,6 +705,8 @@ func (state *State) paintAutofillSettings(page *settingsPage) {
 		page.actionRow(m.Row, m.RowDescription, full,
 			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault})
+		// Saved passwords offered at a prompt are filling in too, by choice.
+		page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 	})
 }
 
