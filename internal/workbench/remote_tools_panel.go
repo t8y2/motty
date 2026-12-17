@@ -448,8 +448,11 @@ func (state *State) dockedRemoteToolWithModal() *remoteToolsWindow {
 }
 
 func (state *State) dockedRemoteToolWithOverlay() *remoteToolsWindow {
+	if w := state.dockedRemoteToolWithModal(); w != nil {
+		return w
+	}
 	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
-		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelOverlayOpen(w) {
+		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelPopupOpen(w) {
 			return w
 		}
 	}
@@ -644,6 +647,11 @@ func (state *State) remoteToolPanelShortcut(event gfx.KeyEvent) (gfx.EventResult
 		return gfx.EventResult{Handled: true}, true
 	}
 	switch action {
+	case shortcutCloseTab:
+		if !event.Release && !event.Repeat {
+			w.dispose()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
 	case shortcutClearScreen, shortcutHistory, shortcutCompletion, shortcutAcceptSuggestion:
 		return gfx.EventResult{Handled: true}, true
 	}
