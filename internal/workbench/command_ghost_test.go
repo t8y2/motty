@@ -103,3 +103,36 @@ func TestSnippetNamePinyinDoesNotRepeatPrefixMatch(t *testing.T) {
 		t.Fatalf("addSnippetCandidates(\"gj\") listed %d rows, want one: %+v", len(got), got)
 	}
 }
+
+// A multi-line shell script that parses a URL assigns "authority"; that is not
+// a secret key, so the quick command naming it must still be offered by its
+// Chinese name and by pinyin (#3396).
+func TestSnippetNameOfferedWhenCommandMentionsAuthority(t *testing.T) {
+	script := "url=https://example.com\nauthority=\"${url#*://}\"\ncurl -sS \"$url\"\n"
+	state := &State{snippets: snippetsUI{list: []snippet{
+		{Name: "网站健康检查", Command: script},
+		{Name: "指定域名健康检查", Command: script},
+		{Name: "密钥命令", Command: "passwd=hunter2"},
+	}}}
+	for _, tc := range []struct {
+		line  string
+		index int
+	}{
+		{"网站健康检查", 0},
+		{"网站", 0},
+		{"wzjkjc", 0},
+		{"指定域名", 1},
+		{"zdymjkjc", 1},
+	} {
+		var got []completion.Candidate
+		state.addSnippetCandidates(tc.line, func(candidate completion.Candidate) { got = append(got, candidate) })
+		if len(got) != 1 || !got[0].SnippetSend || got[0].SnippetIndex != tc.index {
+			t.Errorf("addSnippetCandidates(%q) = %+v, want one send row for snippet %d", tc.line, got, tc.index)
+		}
+	}
+	var secret []completion.Candidate
+	state.addSnippetCandidates("密钥", func(candidate completion.Candidate) { secret = append(secret, candidate) })
+	if len(secret) != 0 {
+		t.Errorf("a secret-looking command was offered by name: %+v", secret)
+	}
+}
