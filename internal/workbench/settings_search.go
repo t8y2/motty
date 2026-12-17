@@ -153,6 +153,8 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// demo is the row demo that is open, if one is.
+	demo settingsDemoUI
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 
@@ -488,6 +490,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
+	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorShapeRow, "")
@@ -737,18 +740,25 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
 	tab = settingsTabNone
 
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
+	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
+	// The two ways a client connects are the choice's options, and what they
+	// were called as sections still finds it.
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
 	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
 	row(settingsMCP, ai.AgentConfig, "")
+	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 	// The folder serves the HTTP server's transfers; its name alone heads the
 	// page's row, and the server's name finds it too.
@@ -835,7 +845,7 @@ func (state *State) previewSettingsResult(index int) {
 	previous := state.settingsScroll
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
-		state.showSettingsTab(entry.tab)
+		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -860,7 +870,16 @@ func (state *State) openSettingsResult() {
 	entry := view.results[index]
 	state.clearSettingsSearch()
 	state.selectSettingsCategory(entry.category)
-	state.showSettingsTab(entry.tab)
+	state.selectSettingsTab(entry.tab)
+	// A setting with a demo opens with it playing: what the search found is
+	// shown, not only named. Any other result closes the demo that was open.
+	state.closeSettingsDemo()
+	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
+		state.openSettingsDemo(demo)
+		// The keyboard stays in the search box, which is not the row; only
+		// moving it from there closes the demo.
+		state.settings.demo.focus = hitSettingsSearch
+	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
 	view.locateSticky = false

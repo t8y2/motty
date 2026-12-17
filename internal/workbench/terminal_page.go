@@ -134,6 +134,30 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 	if session.term == nil {
 		return gfx.EventResult{}
 	}
+	// The command rail sits beside the text grid but is painted by the terminal
+	// control. Resolve its coordinates before considering the target's part:
+	// native pointer routing may name the enclosing control or body rather than
+	// the child hit region, and either way this press belongs to the rail.
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		if block := state.commandFoldAt(session, event.X, event.Y); block != 0 {
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+	}
+	if block := session.term.commandFoldTarget(event.Target); block != 0 {
+		switch {
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary:
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		case event.Kind == gfx.PointerUp:
+			return gfx.EventResult{Handled: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if part, ok := event.Target.In(session.term.parts); ok {
 		if part == terminalPartScrollbar || part == terminalPartHorizontalScrollbar {
 			// The bar's press belongs to viva's scrollbar gesture, which runs while
@@ -188,7 +212,7 @@ func (state *State) terminalPageSession(target gfx.ID) *Session {
 		if target == session.term.controlID {
 			return session
 		}
-		if _, ok := target.In(session.term.parts); ok {
+		if tree.Within(target.Scope(), session.term.parts) {
 			return session
 		}
 	}
@@ -211,7 +235,7 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 		if target == terminalControlHit(session.ID) {
 			return session
 		}
-		if _, ok := target.In(terminalControlParts(session.ID)); ok {
+		if tree.Within(target.Scope(), terminalControlParts(session.ID)) {
 			return session
 		}
 	}

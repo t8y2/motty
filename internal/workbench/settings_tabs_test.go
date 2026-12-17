@@ -86,6 +86,25 @@ func TestSettingsCategoriesWithSubPagesShowOneAtATime(t *testing.T) {
 	}
 }
 
+// Each sub-page tab is only as wide as its own label needs, so short names
+// keep the same padding as long ones instead of sharing the page width.
+func TestSettingsSubPageStripFitsEachTabToItsLabel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+	short := settingsSubTabHit(t, state, &canvas, settingsTabTerminalDisplay)
+	long := settingsSubTabHit(t, state, &canvas, settingsTabTerminalAssist)
+	if long.Bounds.Width <= short.Bounds.Width {
+		t.Fatalf("tab widths: Display %v, Assist %v; want the short label narrower", short.Bounds.Width, long.Bounds.Width)
+	}
+	if long.Bounds.X+long.Bounds.Width-short.Bounds.X > 600 {
+		t.Fatalf("Tab strip spans %v, want it to hug its labels", long.Bounds.X+long.Bounds.Width-short.Bounds.X)
+	}
+}
+
 // TestSettingsSubPageIsChosenByItsTabAndRemembered presses a tab of the strip,
 // leaves the category and comes back, then restarts: the sub-page chosen is
 // shown each time, at its top.
@@ -128,6 +147,47 @@ func TestSettingsSubPageIsChosenByItsTabAndRemembered(t *testing.T) {
 	}
 	if got := restarted.settingsTabFor(settingsAssistant); got != settingsTabAIProviders {
 		t.Fatalf("after a restart the assistant shows %v, want its first sub-page", got)
+	}
+}
+
+// Walking search results across sub-pages previews them without saving the
+// previewed sub-page as the last choice; choosing a result saves it.
+func TestSettingsSearchPreviewKeepsTheSavedSubPage(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.TabTitleRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	index := -1
+	for i := 0; i < state.settings.count; i++ {
+		if state.settings.results[i].tab == settingsTabTerminalBehavior {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatalf("search found no Terminal Behavior row among %d results", state.settings.count)
+	}
+	state.previewSettingsResult(index)
+	if got := state.settingsSubTab(); got != settingsTabTerminalBehavior {
+		t.Fatalf("preview shows sub-page %v, want Behavior", got)
+	}
+	if got := state.savedSettingsTabs()["terminal"]; got != "" {
+		t.Fatalf("preview saved Terminal sub-page %q, want the default", got)
+	}
+	if _, ok := state.settingsSubTabsSaved[settingsTerminal]; ok {
+		t.Fatal("preview wrote the saved sub-page map")
+	}
+	state.openSettingsResult()
+	if got := state.savedSettingsTabs()["terminal"]; got != "behavior" {
+		t.Fatalf("opening the result saved Terminal sub-page %q, want behavior", got)
 	}
 }
 
@@ -282,7 +342,7 @@ func TestSettingsSubPagesShortenOnANarrowPage(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 960, Height: 620})
+	state.Paint(&canvas, gfx.Size{Width: 760, Height: 620})
 	page := state.settings.declared
 	texts := settingsTexts(&canvas)
 	if texts[state.settingsTabLabel(settingsTabTerminalAssist)] || !texts[state.settingsTabShortLabel(settingsTabTerminalAssist)] {

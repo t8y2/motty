@@ -49,7 +49,7 @@ func (t *terminal) programOwnsGrid() bool {
 }
 
 func (t *terminal) unwrapActive() bool {
-	return t.unwrapped.enabled && !t.programOwnsGrid()
+	return t.unwrapped.enabled && !t.programOwnsGrid() && !t.commandBlocksActive()
 }
 
 func (t *terminal) wrapBounds() (int, int) {
@@ -183,6 +183,10 @@ func (t *terminal) caretGeometry(g terminalGeometry, row int, cw, ch float32) te
 }
 
 func (t *terminal) scrollLines(lines int) bool {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandScrollBy(lines, rows)
+	}
 	if !t.unwrapActive() || t.sync != nil {
 		return t.screen.Scroll(lines)
 	}

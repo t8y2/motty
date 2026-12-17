@@ -132,6 +132,15 @@ func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, 
 		return
 	}
 	rows := int(math.Round(float64(t.scrollDrag.Offset / state.cellHeight)))
+	if t.commandBlocksActive() {
+		want := t.presentedScrollback() - rows
+		current := t.presentedViewOffset()
+		if delta := want - current; delta != 0 {
+			_, visible := t.presentedSize()
+			t.commandScrollBy(delta, visible)
+		}
+		return
+	}
 	if want := screen.Scrollback() - rows; want != screen.ViewOffset() {
 		screen.Scroll(want - screen.ViewOffset())
 	}

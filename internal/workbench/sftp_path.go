@@ -74,7 +74,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 		local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
+	context, ok := state.deck.Context(state.activePanelWorkspace())
 	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}

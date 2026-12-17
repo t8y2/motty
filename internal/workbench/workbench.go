@@ -273,6 +273,7 @@ var (
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
@@ -1178,7 +1179,11 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
-	terminalWordWrapOff  bool
+	// terminalCommandBlocks enables the optional command-block presentation.
+	// It is off in existing and new profiles so shells without Motty's marker
+	// integration retain the ordinary terminal appearance.
+	terminalCommandBlocks bool
+	terminalWordWrapOff   bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.
@@ -1194,11 +1199,14 @@ type State struct {
 	// windows' choices read back, and what a save writes.
 	settingsSubTabs      map[settingsCategory]settingsTab
 	settingsSubTabsSaved map[settingsCategory]settingsTab
-	settings             settingsUI
-	toolbars             toolbarPreferences
-	toolbarEditor        toolbarSettingsUI
-	toolbarDock          toolbarDockUI
-	sftpColumnEditor     sftpColumnSettingsUI
+	// mcpViaShort says the MCP page is narrow, so the ways a client connects
+	// are named only HTTP and stdio.
+	mcpViaShort      bool
+	settings         settingsUI
+	toolbars         toolbarPreferences
+	toolbarEditor    toolbarSettingsUI
+	toolbarDock      toolbarDockUI
+	sftpColumnEditor sftpColumnSettingsUI
 
 	// contextRect is where the last paint put the side panel (empty when there
 	// was none), so wheel events can tell which view they are over. The panel is
@@ -2898,6 +2906,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	state.closeDetachedPanelsForSession(id)
 	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {
@@ -3513,6 +3522,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
+	if state.activeSection == sectionSettings {
+		state.settingsDemoPointer(event)
+	}
 	// A middle click that dismissed the files drawer must not also paste
 	// into the terminal underneath on the next press of the same sequence.
 	if state.sftpDrawerMiddleClick && event.Kind == gfx.PointerDown {
