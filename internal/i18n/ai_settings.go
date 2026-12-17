@@ -272,6 +272,13 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+
+	MCPHostTerminals     string
+	MCPHostTerminalsDesc string
+	MCPHostToolsOn       string
+	MCPHostToolsNoHosts  string
+	MCPHostToolsNeedFull string
+
 	// The page's sections, in the order a reader sets external access up.
 	MCPSecConnect      string
 	MCPSecConnectVia   string
