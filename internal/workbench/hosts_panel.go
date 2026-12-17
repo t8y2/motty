@@ -237,7 +237,7 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
 		if panel.groups.matches(host) {
@@ -906,7 +906,7 @@ func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
 		kind := panel.kind
 		ui.After(func() {
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) })
+			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
 		})
 		return
 	}

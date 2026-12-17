@@ -1315,7 +1315,7 @@ func (state *State) hostDataChanged() {
 func (state *State) pruneHostSelections() {
 	kept := state.hostSelections[:0]
 	for _, id := range state.hostSelections {
-		if host, ok := state.hostByID(id); ok && state.inHostFilter(host) {
+		if host, ok := state.hostByID(id); ok && state.matchesSearchScope(host) {
 			kept = append(kept, id)
 		}
 	}
