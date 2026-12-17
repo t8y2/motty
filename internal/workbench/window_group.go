@@ -550,7 +550,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	if docking {
 		destinationIdentity := state.workspaceIdentity(dockInto)
-		wasSingle := len(state.deck.Panes(dockInto, nil)) == 1 && !state.workspaceManaged(dockInto)
+		wasSingle := len(state.deck.Panes(dockInto, nil)) == 1 && !state.workspacePreservesTitle(dockInto)
 		sourceIdentity := workspaceIdentity{
 			managed:         payload.managed,
 			managedLayout:   payload.managedLayout,
@@ -569,7 +569,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			return false
 		}
 		state.restoreWorkspaceIdentity(dockInto, mergeWorkspaceIdentities(destinationIdentity, sourceIdentity))
-		if wasSingle && !state.workspaceManaged(dockInto) {
+		if wasSingle && !state.workspacePreservesTitle(dockInto) {
 			_ = state.deck.SetNamed(dockInto, false)
 		}
 		state.syncWorkspaceAutoTitle(dockInto)

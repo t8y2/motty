@@ -295,3 +295,115 @@ func TestCombinedTabTitleLanguageSwitchAndDynamicModes(t *testing.T) {
 		t.Fatalf("terminal mode tabLabel = %q, want \"deploy@prod\"", got)
 	}
 }
+
+func TestCombinedTabTitlePreservesLaunchedTemplateAndTemporaryWorkspace(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.language = i18n.Chinese
+	state.applyLanguage()
+
+	hostA := Host{Label: "web-1", Address: "web-1.example.com", User: "root", Port: 22}
+	hostB := Host{Label: "web-2", Address: "web-2.example.com", User: "root", Port: 22}
+
+	// Single-pane managed workspace template must keep its template title during launch.
+	singleLayout := layoutcore.LayoutSpec{Kind: layoutcore.LayoutGrid, Columns: 1}
+	singleID, _, err := state.launchWorkspaceWithIdentity(
+		WorkspaceLaunchPlan{
+			Hosts:  []Host{hostA},
+			Layout: singleLayout,
+		},
+		"单机模板",
+		workspaceLaunchIdentity{managedLayout: singleLayout},
+	)
+	if err != nil {
+		t.Fatalf("launch single-pane template failed: %v", err)
+	}
+
+	// Multi-pane managed workspace template must keep its template title during launch.
+	multiLayout := layoutcore.LayoutSpec{Kind: layoutcore.LayoutGrid, Columns: 2}
+	multiID, _, err := state.launchWorkspaceWithIdentity(
+		WorkspaceLaunchPlan{
+			Hosts:  []Host{hostA, hostB},
+			Layout: multiLayout,
+		},
+		"生产集群",
+		workspaceLaunchIdentity{managedLayout: multiLayout},
+	)
+	if err != nil {
+		t.Fatalf("launch multi-pane template failed: %v", err)
+	}
+
+	// Temporary workspace must keep its title even when managedLayout is zero.
+	tempID, _, err := state.launchWorkspaceWithIdentity(
+		WorkspaceLaunchPlan{
+			Hosts:  []Host{hostA, hostB},
+			Layout: multiLayout,
+		},
+		"临时巡检",
+		workspaceLaunchIdentity{temporary: true, temporaryLayout: multiLayout},
+	)
+	if err != nil {
+		t.Fatalf("launch temporary workspace failed: %v", err)
+	}
+
+	titlesByID := make(map[layoutcore.WorkspaceID]string)
+	for _, ws := range state.deck.Workspaces(nil) {
+		titlesByID[ws.ID] = ws.Title
+	}
+	if titlesByID[singleID] != "单机模板" {
+		t.Fatalf("single-pane template title = %q, want \"单机模板\"", titlesByID[singleID])
+	}
+	if titlesByID[multiID] != "生产集群" {
+		t.Fatalf("multi-pane template title = %q, want \"生产集群\"", titlesByID[multiID])
+	}
+	if titlesByID[tempID] != "临时巡检" {
+		t.Fatalf("temporary workspace title = %q, want \"临时巡检\"", titlesByID[tempID])
+	}
+}
+
+func TestCombinedTabTitleRestoreLegacyMultiPaneWorkspace(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.language = i18n.Chinese
+	state.applyLanguage()
+
+	// Build a state containing an unmanaged multi-pane tab, a named multi-pane tab,
+	// and a managed template tab, then simulate a legacy saved title on the unmanaged one.
+	wsLegacy, _ := openNamedTestTab(t, state, "A")
+	wsB, _ := openNamedTestTab(t, state, "B")
+	state.activateWorkspace(wsLegacy)
+	if !state.dockWorkspace(wsB, state.deck.Panes(wsLegacy, nil)[0].ID, dockRight) {
+		t.Fatal("docking B into A failed")
+	}
+	// Simulate an older version that persisted "A" with Named=false for a multi-pane tab.
+	if err := state.deck.Rename(wsLegacy, "A"); err != nil {
+		t.Fatalf("rename legacy workspace failed: %v", err)
+	}
+
+	wsNamed, _ := openNamedTestTab(t, state, "C")
+	wsD, _ := openNamedTestTab(t, state, "D")
+	state.activateWorkspace(wsNamed)
+	if !state.dockWorkspace(wsD, state.deck.Panes(wsNamed, nil)[0].ID, dockRight) {
+		t.Fatal("docking D into C failed")
+	}
+	state.applyTabRename(wsNamed, "排查组")
+
+	hostA := Host{Label: "web-1", Address: "web-1.example.com", User: "root", Port: 22}
+	hostB := Host{Label: "web-2", Address: "web-2.example.com", User: "root", Port: 22}
+	multiLayout := layoutcore.LayoutSpec{Kind: layoutcore.LayoutGrid, Columns: 2}
+	if _, _, err := state.launchWorkspaceWithIdentity(
+		WorkspaceLaunchPlan{
+			Hosts:  []Host{hostA, hostB},
+			Layout: multiLayout,
+		},
+		"生产集群",
+		workspaceLaunchIdentity{managedLayout: multiLayout},
+	); err != nil {
+		t.Fatalf("launch managed template failed: %v", err)
+	}
+	state.save()
+
+	restored := newTestState(t, options)
+	if got := workspaceTitles(restored); !slices.Equal(got, []string{restored.messages.LabelCombinedTab, "排查组", "生产集群"}) {
+		t.Fatalf("restored workspace titles = %v, want [%q, \"排查组\", \"生产集群\"]", got, restored.messages.LabelCombinedTab)
+	}
+}

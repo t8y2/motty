@@ -760,14 +760,14 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 		return false
 	}
 	sourceIdentity := state.workspaceIdentity(src)
-	wasSingle := len(state.deck.Panes(dst, nil)) == 1 && !state.workspaceManaged(dst)
+	wasSingle := len(state.deck.Panes(dst, nil)) == 1 && !state.workspacePreservesTitle(dst)
 	if _, err := state.deck.Dock(dst, src, target, edge.axis(), edge.placement()); err != nil {
 		state.status = err.Error()
 		return false
 	}
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
-	if wasSingle && !state.workspaceManaged(dst) {
+	if wasSingle && !state.workspacePreservesTitle(dst) {
 		_ = state.deck.SetNamed(dst, false)
 	}
 	state.syncWorkspaceAutoTitle(dst)

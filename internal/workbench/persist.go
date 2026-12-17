@@ -1253,6 +1253,7 @@ func (state *State) restore(saved savedState) {
 	sourceSessions := state.restoreSessions(saved.Sessions, saved.ActiveSession)
 	state.restoreWorkspaceDeck(saved.Deck, sourceSessions)
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
+	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreSFTPWorkspace(saved.SFTPWorkspace)

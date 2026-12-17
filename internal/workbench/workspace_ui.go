@@ -978,7 +978,7 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 	}
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
-	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspaceManaged(workspaceID)
+	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
 	split := state.deck.Split
 	if state.workspaceTabbed(workspaceID) {
 		split = state.deck.SplitInTab

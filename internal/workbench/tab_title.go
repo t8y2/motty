@@ -164,14 +164,24 @@ func (state *State) tabSession(workspace layoutcore.WorkspaceInfo) *Session {
 	return session
 }
 
+// workspacePreservesTitle reports whether a workspace owns a template or
+// temporary workspace title that automatic pane-count rules must not overwrite.
+func (state *State) workspacePreservesTitle(workspaceID layoutcore.WorkspaceID) bool {
+	if state.workspaceManaged(workspaceID) {
+		return true
+	}
+	_, temporary := state.temporaryWorkspaceLayouts[workspaceID]
+	return temporary
+}
+
 // syncWorkspaceAutoTitle keeps an unmanaged tab's title and Named flag in sync
 // with its pane count:
-//   - managed workspace templates keep their template name;
+//   - managed and temporary workspaces keep their own title;
 //   - multi-pane tabs without an explicit container name default to LabelCombinedTab;
 //   - single-pane tabs follow their remaining session's title and customTitle flag
 //     (or LabelNewTab when the pane is empty).
 func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
-	if workspaceID == 0 || state.workspaceManaged(workspaceID) {
+	if workspaceID == 0 || state.workspacePreservesTitle(workspaceID) {
 		return
 	}
 	panes := state.deck.Panes(workspaceID, nil)

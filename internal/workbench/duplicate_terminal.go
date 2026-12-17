@@ -31,7 +31,7 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	balanced := state.duplicateTerminalUsesGrid(workspaceID)
 	previousPane := state.deck.ActivePane(workspaceID)
 	maximized := state.deck.PaneMaximized(workspaceID)
-	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspaceManaged(workspaceID)
+	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
 	created, err := state.deck.Split(workspaceID, paneID, layoutcore.Vertical)
 	if err != nil {
 		return gfx.EventResult{Handled: true}
