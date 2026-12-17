@@ -191,7 +191,7 @@ jobs:
         run: |
           version="${{ inputs.tag }}"
           version="${version#v}"
-          digests=$(cd "$RUNNER_TEMP/digests/ghcr" && printf 'ghcr.io/%s@sha256:%s ' "$GITHUB_REPOSITORY" *)
+          digests=$(for f in "$RUNNER_TEMP/digests/ghcr"/*; do printf 'ghcr.io/%s@sha256:%s\n' "$GITHUB_REPOSITORY" "$(basename "$f")"; done)
           docker buildx imagetools create \
             -t "ghcr.io/${GITHUB_REPOSITORY}:${version}" \
             -t "ghcr.io/${GITHUB_REPOSITORY}:latest" \
@@ -203,7 +203,7 @@ jobs:
         run: |
           version="${{ inputs.tag }}"
           version="${version#v}"
-          digests=$(cd "$RUNNER_TEMP/digests/dockerhub" && printf '%s/motty-web@sha256:%s ' "$DOCKERHUB_USERNAME" *)
+          digests=$(for f in "$RUNNER_TEMP/digests/dockerhub"/*; do printf '%s/motty-web@sha256:%s\n' "$DOCKERHUB_USERNAME" "$(basename "$f")"; done)
           docker buildx imagetools create \
             -t "${DOCKERHUB_USERNAME}/motty-web:${version}" \
             -t "${DOCKERHUB_USERNAME}/motty-web:latest" \
