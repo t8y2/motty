@@ -1197,11 +1197,14 @@ type State struct {
 	// windows' choices read back, and what a save writes.
 	settingsSubTabs      map[settingsCategory]settingsTab
 	settingsSubTabsSaved map[settingsCategory]settingsTab
-	settings             settingsUI
-	toolbars             toolbarPreferences
-	toolbarEditor        toolbarSettingsUI
-	toolbarDock          toolbarDockUI
-	sftpColumnEditor     sftpColumnSettingsUI
+	// mcpViaShort says the MCP page is narrow, so the ways a client connects
+	// are named only HTTP and stdio.
+	mcpViaShort      bool
+	settings         settingsUI
+	toolbars         toolbarPreferences
+	toolbarEditor    toolbarSettingsUI
+	toolbarDock      toolbarDockUI
+	sftpColumnEditor sftpColumnSettingsUI
 
 	// contextRect is where the last paint put the side panel (empty when there
 	// was none), so wheel events can tell which view they are over. The panel is

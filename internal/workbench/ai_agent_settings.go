@@ -224,36 +224,16 @@ func (state *State) agentAuditLines() []string {
 	return cache.lines
 }
 
-func (state *State) paintAIAgents(page *settingsPage) {
+// paintAIAgentActivity is the agents' calls, kept for a while without their
+// output, and the way to clear them.
+func (state *State) paintAIAgentActivity(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	entries := state.ai.agentAudit
 	activity := m.AgentActivityNone
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
-	page.group(m.AgentsTitle, func() {
-		ui.Column().Pad(18).Children(func() {
-			ui.Wrap(m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
-		})
-		mode := state.ai.settings.agentMode
-		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &mode, aiAgentModeChoices[:], state.aiAgentModeLabel,
-			func() { state.applyAIAgentMode(mode) }, nil)
-		if state.ai.settings.agentMode == gate.ModeAllowAll {
-			page.mcpAccessWarning(m.AgentAllowAllWarning)
-		}
-		choices := agentHostModeChoices[:]
-		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
-		controlWidth = min(controlWidth, max(page.width-60, 0))
-		page.mcpAgentHostsFrame(controlWidth)
-		state.paintAgentTransferRoots(page)
-		page.separator()
-		state.paintMCPConfigBlock(page, aiMCPConfigView{
-			title: m.AgentConfig, description: m.AgentConfigDesc,
-			client: &state.ai.cfg.agentClient, agent: true,
-			copyID: hitAISetAgentCopy, ready: true,
-			preview: state.aiAgentPreview(),
-			lines:   &state.ai.cfg.agentPreviewLines,
-		})
+	page.group(m.MCPSecActivity, func() {
 		page.mcpFrame(m.AgentActivity, activity, pal.muted, func() {
 			page.button(hitAISetAgentClear, m.AgentActivityClear, aiButtonOutline, len(entries) == 0)
 		})
