@@ -3967,8 +3967,6 @@ func (state *State) declareDialogs() {
 		state.declareFontPicker()
 	case modalThemeEditor:
 		state.declareThemeEditor()
-	case modalIconColorPicker:
-		state.declareIconColorPicker()
 	case modalOutboundProxy:
 		state.declareOutboundProxyDialog()
 	case modalAutofillRule:

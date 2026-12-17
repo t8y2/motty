@@ -1177,6 +1177,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if result, handled := state.settingsDemoKey(event); handled {
 		return result, true
 	}
+	if result, handled := state.settingsPictureKey(event); handled {
+		return result, true
+	}
 	if state.settingsCategory == settingsFiles {
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true

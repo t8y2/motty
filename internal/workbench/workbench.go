@@ -922,7 +922,6 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
-	iconColorChoice  iconColor // the unconfirmed selection in the icon picker
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
 	// Automatic takes the first one installed.
@@ -2501,9 +2500,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalThemeEditor:
 		state.clickThemeEditor(id)
 		return
-	case modalIconColorPicker:
-		state.clickIconColorPicker(id)
-		return
 	case modalOutboundProxy:
 		state.clickOutboundProxy(id)
 		return
@@ -2846,8 +2842,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case state.clickCredentialPage(id):
 	case id == hitInterfaceFontChoose:
 		state.openInterfaceFontPicker()
-	case id == hitSettingsIconColorChoose:
-		state.openIconColorPicker()
 	case tree.Within(id.Scope(), settingsHits) || tree.Within(id.Scope(), toolbarSettingsHits):
 		state.clickSettings(id)
 	case tree.Within(id.Scope(), forwardsHits):
@@ -4337,9 +4331,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.fontPickerKey(event); handled {
-		return result
-	}
-	if result, handled := state.iconColorKey(event); handled {
 		return result
 	}
 	if result, handled := state.settingsKey(event); handled {
