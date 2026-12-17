@@ -727,6 +727,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case state.clickHostTagSettings(id):
 	case id == hitSettingsHighlightManage:
 		state.openRuleManager(ruleDeleteHighlight)
+	case id == hitSettingsTriggerManage:
+		state.openRuleManager(ruleDeleteTrigger)
 	case id == hitSettingsAutofillManage:
 		state.openRuleManager(ruleDeleteAutofill)
 	case id == hitSettingsAutofillAdd:
