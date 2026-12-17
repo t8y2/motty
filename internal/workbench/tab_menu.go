@@ -233,7 +233,7 @@ func (state *State) declareTabMenu() {
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
-	if _, temporary := state.temporaryWorkspaceLayouts[state.tabMenu.workspace]; temporary {
+	if state.canSaveWorkspace(state.tabMenu.workspace) {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitTabMenuSaveWorkspace, Label: messages.WorkspaceSaveMenu, Icon: icon(iconArchive)})
 	}
