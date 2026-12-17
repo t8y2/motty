@@ -1424,6 +1424,9 @@ type State struct {
 	// split from the directory of the pane it came from, taken by the session
 	// that opens in the new pane.
 	pendingDirectory string
+	// pendingLocalCommand is the command the next local terminal types once its
+	// shell is ready: set by a launch request, taken by the session that opens.
+	pendingLocalCommand string
 	// pendingContainerSudo is the sudo authorization the next command tab starts
 	// with: set by a container shell while the tools' switch holds one, taken by
 	// the session that opens. A tab clears it once its shell starts or fails.
@@ -4531,6 +4534,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	directory := state.pendingDirectory
 	state.pendingDirectory = ""
+	localCommand := state.pendingLocalCommand
+	state.pendingLocalCommand = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
@@ -4558,6 +4563,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
+	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}

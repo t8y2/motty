@@ -352,6 +352,29 @@ func TestLocalTerminalIsSavedAndRestoredAsLocalNotAsAHost(t *testing.T) {
 	}
 }
 
+func TestLocalTerminalLaunchRunsCommandInItsShell(t *testing.T) {
+	skipWithoutUnixShell(t)
+	state := newTestState(t, testOptions(t))
+	state.options.Invalidate = func() {}
+	closeShells(t, state)
+	shell := state.resolveLocalShell(Host{})
+	state.localStartupCommands = map[string]string{localStartupKey(shell): "echo saved-$((1+1))"}
+	state.openInitialLocalTerminal(LocalTerminalLaunch{Command: "echo launch-$((40+2))"})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.isLocal() || session.term == nil {
+		t.Fatal("the launch request did not open a local terminal")
+	}
+	localShellOutput(t, state, session, "launch-42")
+	session.term.send([]byte("echo still-$((1+1))\n"))
+	localShellOutput(t, state, session, "still-2")
+	if got := screenText(state, 0); strings.Contains(got, "saved-2") {
+		t.Fatalf("the saved startup command also ran: %q", got)
+	}
+	if session.localLaunchCommand != "" {
+		t.Fatal("the launch command was not consumed")
+	}
+}
+
 func TestLocalTerminalReconnectsWithANewShellAfterItEnds(t *testing.T) {
 	state, session := openLocal(t)
 	state.closeOnEnd = closeOnEndKeep // a clean exit would close the tab this test reconnects
