@@ -42,12 +42,12 @@ type tabHostTitle struct {
 }
 
 // tabHostKey says which connection a pane shows: a saved host, a local shell,
-// or an unsaved connection by its address and name.
+// or an unsaved connection by the address and protocol it dialed.
 type tabHostKey struct {
 	hostID     uint32
 	localShell string
 	address    string
-	title      string
+	protocol   hostProtocol
 }
 
 // multiHostTabLabel names a split tab after its connections in pane order, one
@@ -55,12 +55,10 @@ type tabHostKey struct {
 // tab's stored title is Motty's own. Motty never renames a split tab, so that
 // title soon names one connection of several, or none. A name the user gave
 // the tab and a template's name stay; a temporary workspace's default name
-// does not. It returns "" for a tab with a single pane.
+// does not. Each connection shows its host's name, not a pane's numbered or
+// renamed title. It returns "" for a tab with a single pane.
 func (state *State) multiHostTabLabel(workspace layoutcore.WorkspaceInfo) string {
-	if workspace.PaneCount <= 1 || workspace.Named || (state.tabTitleMode != tabTitleConnection && state.tabTitleMode != "") {
-		return ""
-	}
-	if _, temporary := state.temporaryWorkspaceLayouts[workspace.ID]; state.workspaceManaged(workspace.ID) && !temporary {
+	if workspace.PaneCount <= 1 || !state.workspaceTitleAutomatic(workspace) || (state.tabTitleMode != tabTitleConnection && state.tabTitleMode != "") {
 		return ""
 	}
 	var paneBuffer [layoutcore.MaxPanes]layoutcore.Pane
@@ -80,9 +78,12 @@ func (state *State) multiHostTabLabel(workspace layoutcore.WorkspaceInfo) string
 		if session.HostID == localHostID {
 			key.localShell = session.host.localShell
 		} else if session.HostID == 0 {
-			key.address, key.title = session.Address, session.Title
+			key.address, key.protocol = session.Address, session.dialedProtocol
 		}
-		name := session.Title
+		name := session.host.Label
+		if name == "" {
+			name = session.Title
+		}
 		if name == "" {
 			name = session.Address
 		}
@@ -95,6 +96,14 @@ func (state *State) multiHostTabLabel(workspace layoutcore.WorkspaceInfo) string
 		return ""
 	}
 	return state.joinTabHostTitles(workspace.ID, names)
+}
+
+// workspaceTitleAutomatic reports whether a tab's stored title is Motty's own:
+// the user did not name the tab and it was not launched from a template (a
+// managed workspace that is not temporary).
+func (state *State) workspaceTitleAutomatic(workspace layoutcore.WorkspaceInfo) bool {
+	_, temporary := state.temporaryWorkspaceLayouts[workspace.ID]
+	return !workspace.Named && (temporary || !state.workspaceManaged(workspace.ID))
 }
 
 // joinTabHostTitles returns names joined with "|", reusing the label the tab

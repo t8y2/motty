@@ -2951,6 +2951,7 @@ func (state *State) closeSession(id uint32) {
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
+			state.nameCollapsedWorkspace(workspaceID)
 		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
@@ -3022,6 +3023,7 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
+		state.nameCollapsedWorkspace(workspaceID)
 	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()

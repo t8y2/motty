@@ -214,3 +214,119 @@ func TestSplitTabLabelDoesNotAllocate(t *testing.T) {
 		t.Fatal("split tab has no label")
 	}
 }
+
+// A split tab closed down to one terminal takes that terminal's name, as a
+// one-terminal tab has: on the tab, in the stored title renaming starts from,
+// and in the window title.
+func TestCollapsedSplitTabTakesTheRemainingConnectionsName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	first, remaining := state.sessions[0].ID, state.sessions[1].Title
+	state.closeConfirmOff = true
+	state.closeSession(first)
+	tab := activeTab(state)
+	if tab.PaneCount != 1 || tab.Title != remaining || state.tabLabel(tab) != remaining {
+		t.Fatalf("collapsed tab = %+v, label %q, want %q", tab, state.tabLabel(tab), remaining)
+	}
+	if got, want := state.WindowTitle("Motty"), remaining+" - Motty"; got != want {
+		t.Fatalf("window title = %q, want %q", got, want)
+	}
+}
+
+// Closing an empty pane collapses a split tab too.
+func TestSplitTabCollapsedByClosingAnEmptyPaneTakesTheRemainingName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	remaining := state.sessions[1].Title
+	if !state.splitActivePane(layoutcore.Vertical) {
+		t.Fatal("could not create an empty split pane")
+	}
+	empty := state.deck.ActivePane(state.deck.ActiveWorkspace())
+	state.closeConfirmOff = true
+	state.closeSession(state.sessions[0].ID)
+	state.activeSection = sectionTerminal
+	state.closeEmptyPane(empty)
+	if tab := activeTab(state); tab.PaneCount != 1 || tab.Title != remaining {
+		t.Fatalf("tab after closing the empty pane = %+v, want %q", tab, remaining)
+	}
+}
+
+// A temporary workspace closed down to one terminal takes that terminal's name
+// in place of its default one, as a temporary workspace of one host has.
+func TestCollapsedTemporaryWorkspaceTakesTheRemainingConnectionsName(t *testing.T) {
+	temporary := newTestState(t, testOptions(t))
+	id := launchTemporaryWorkspace(t, temporary, 0, 1)
+	panes := temporary.deck.Panes(id, nil)
+	kept, _ := temporary.sessionByIDPointer(uint32(panes[1].SessionID))
+	name := kept.Title
+	temporary.closeConfirmOff = true
+	temporary.closeSession(uint32(panes[0].SessionID))
+	if got := activeTab(temporary).Title; got != name {
+		t.Fatalf("collapsed temporary workspace = %q, want %q", got, name)
+	}
+}
+
+// Collapsing keeps a name the user or a template gave the tab.
+func TestCollapsedSplitTabKeepsUserAndTemplateNames(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	state.applyTabRename(state.deck.ActiveWorkspace(), "工作台")
+	state.closeConfirmOff = true
+	state.closeSession(state.sessions[0].ID)
+	if tab := activeTab(state); tab.PaneCount != 1 || tab.Title != "工作台" {
+		t.Fatalf("collapsed renamed tab = %+v, want 工作台", tab)
+	}
+
+	library := newTestState(t, testOptions(t))
+	template, err := NewWorkspaceTemplate("DB cluster", workspaceCatalogIDs(library, 0, 1), layoutcore.GridSpec(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	library.templates = append(library.templates, template)
+	library.selectedWorkspaceTemplateID = template.ID
+	library.applySelectedWorkspaceTemplate()
+	library.closeConfirmOff = true
+	library.closeSession(library.sessions[0].ID)
+	if tab := activeTab(library); tab.PaneCount != 1 || tab.Title != "DB cluster" {
+		t.Fatalf("collapsed template tab = %+v, want DB cluster", tab)
+	}
+}
+
+// Two panes on the same unsaved address are one connection, however their
+// terminals are numbered or renamed.
+func TestSplitTabShowsAnUnsavedConnectionOnce(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.numberDuplicateTabs = true
+	state.hosts = nil
+	quickConnect := func() {
+		state.clearSearch()
+		typeSearch(state, "192.168.3.222")
+		state.Click(hitConnect)
+	}
+	quickConnect()
+	if !state.splitActivePane(layoutcore.Horizontal) {
+		t.Fatal("could not create an empty split pane")
+	}
+	state.chooseHostSection()
+	if state.pendingPane == 0 {
+		t.Fatal("the split left no pane to connect into")
+	}
+	quickConnect()
+	tab := activeTab(state)
+	if len(state.sessions) != 2 || tab.PaneCount != 2 || state.sessions[1].Address != state.sessions[0].Address ||
+		state.sessions[1].Title == state.sessions[0].Title {
+		t.Fatalf("want two numbered panes in one tab, got %d sessions %q/%q in %d panes",
+			len(state.sessions), state.sessions[0].Title, state.sessions[1].Title, tab.PaneCount)
+	}
+	want := state.sessions[0].host.Label
+	if got := state.tabLabel(tab); got != want {
+		t.Fatalf("tab = %q, want %q once", got, want)
+	}
+	state.renameSession(&state.sessions[1], "staging shell")
+	if got := state.tabLabel(activeTab(state)); got != want {
+		t.Fatalf("after renaming a pane, tab = %q, want %q once", got, want)
+	}
+}

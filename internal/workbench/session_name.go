@@ -79,6 +79,27 @@ func (state *State) renameSession(session *Session, title string) {
 	}
 }
 
+// nameCollapsedWorkspace gives a split tab that is down to one terminal that
+// terminal's name, as a one-terminal tab has. Closing panes does not rename a
+// tab otherwise, and the stored title is what renaming and saving start from.
+// A name the user or a template gave the tab stays, and so does the title of a
+// tab whose remaining pane is empty.
+func (state *State) nameCollapsedWorkspace(workspaceID layoutcore.WorkspaceID) {
+	panes := state.deck.Panes(workspaceID, nil)
+	if len(panes) != 1 || panes[0].SessionID == 0 {
+		return
+	}
+	for _, workspace := range state.deck.Workspaces(nil) {
+		if workspace.ID != workspaceID {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok && state.workspaceTitleAutomatic(workspace) {
+			_ = state.deck.Rename(workspaceID, session.Title)
+		}
+		return
+	}
+}
+
 // legacyCustomSessionTitle 兼容未保存名称来源的旧记录。
 // 默认标题仅为主机名或主机名加自动编号，其余名称按自定义保留。
 func legacyCustomSessionTitle(title, base string) bool {
