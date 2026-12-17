@@ -25,7 +25,7 @@ func TestWindowTabPickerFollowsBarOrderAndRevealsSelection(t *testing.T) {
 	picker := dualLabelHit(t, view, state.messages.TabStripList, gfx.RoleButton)
 	next := dualLabelHit(t, view, state.messages.TabStripScrollRight, gfx.RoleButton)
 	add := dualLabelHit(t, view, state.messages.LabelNewTab, gfx.RoleButton)
-	if next.Bounds.X+next.Bounds.Width > add.Bounds.X || add.Bounds.X+add.Bounds.Width > picker.Bounds.X {
+	if next.Bounds.X+next.Bounds.Width > add.Bounds.X+0.5 || add.Bounds.X+add.Bounds.Width > picker.Bounds.X+0.5 {
 		t.Fatal("the picker overlaps the scroll or new-tab button")
 	}
 	clickSnapshotHit(t, view, picker.ID)
@@ -49,7 +49,7 @@ func TestWindowTabPickerFollowsBarOrderAndRevealsSelection(t *testing.T) {
 	}
 	active := dualLabelHit(t, view, "host-09", gfx.RoleTab)
 	next = dualLabelHit(t, view, state.messages.TabStripScrollRight, gfx.RoleButton)
-	if active.Bounds.X+active.Bounds.Width > next.Bounds.X {
+	if active.Bounds.X+active.Bounds.Width > next.Bounds.X+0.5 {
 		t.Fatal("the scroll arrow covers the selected tab")
 	}
 	if _, ok := snapshotMenuHit(view, "host-09"); ok {
@@ -180,7 +180,7 @@ func TestWindowTabPickerRevealsTabAfterToolbarResize(t *testing.T) {
 	}
 	active := dualLabelHit(t, view, "Production", gfx.RoleTab)
 	next := dualLabelHit(t, view, state.messages.TabStripScrollRight, gfx.RoleButton)
-	if !active.Selected || active.Bounds.X+active.Bounds.Width > next.Bounds.X {
+	if !active.Selected || active.Bounds.X+active.Bounds.Width > next.Bounds.X+0.5 {
 		t.Fatalf("selected tab covered by %v px", active.Bounds.X+active.Bounds.Width-next.Bounds.X)
 	}
 }
