@@ -536,6 +536,58 @@ func TestEmptyTerminalRestoresWithoutConnecting(t *testing.T) {
 	}
 }
 
+func TestEmptyTerminalHostMergeSurvivesTwoRestarts(t *testing.T) {
+	for _, when := range []string{"on startup", "while open"} {
+		t.Run(when, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.terminalFocusTabsTop = true
+			state.closeConfirmOff = true
+			openHost(state)
+			id := state.deck.ActiveWorkspace()
+			title := state.workspaceTabs[0].Title
+			state.closeActivePaneOrTab()
+
+			// A synced duplicate with a smaller catalog ID replaces the original.
+			saved := state.snapshot()
+			duplicate := saved.Hosts[0]
+			duplicate.ID = "a-" + duplicate.ID
+			duplicate.Icon = "key"
+			saved.Hosts = append(saved.Hosts, duplicate)
+			if when == "while open" {
+				state.restoreShared(saved)
+				state.Close()
+			} else {
+				state.Close()
+				if err := saveState(options.StatePath, saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for restart := 1; restart <= 2; restart++ {
+				state = newTestState(t, options)
+				state.Wake()
+				empty := state.focusTabs.emptyHosts[id]
+				if empty == nil || !state.terminalPage() || state.deck.ActiveWorkspace() != id ||
+					state.workspaceTabs[0].Title != title || empty.badge.Icon != hostIconKey {
+					t.Fatalf("restart %d lost the empty host tab or its badge", restart)
+				}
+				if len(world.conns) != 1 || len(state.sessions) != 0 {
+					t.Fatalf("restart %d connected before New terminal", restart)
+				}
+				if restart == 1 {
+					state.Close()
+				}
+			}
+			state.Click(hitFocusTabCreate)
+			if len(world.conns) != 2 || len(state.sessions) != 1 || state.sessions[0].host.CatalogID != duplicate.ID ||
+				state.deck.ActiveWorkspace() != id {
+				t.Fatal("New terminal did not reopen the surviving host in place")
+			}
+		})
+	}
+}
+
 func TestTerminalSubtabEmptyAndReopen(t *testing.T) {
 	state, world, _, _ := liveSession(t)
 	state.terminalFocusTabsTop = true

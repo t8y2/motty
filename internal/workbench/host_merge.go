@@ -100,6 +100,12 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		if !ok {
 			continue
 		}
+		for _, empty := range state.focusTabs.emptyHosts {
+			if empty.target.SavedHost && empty.target.CatalogID == merge.dropped.CatalogID {
+				empty.target.CatalogID = kept.CatalogID
+				empty.badge = kept
+			}
+		}
 		for index := range state.sessions {
 			if session := &state.sessions[index]; session.HostID == merge.dropped.ID && merge.dropped.ID != 0 {
 				session.HostID, session.host = kept.ID, kept

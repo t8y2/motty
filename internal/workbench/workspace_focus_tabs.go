@@ -83,6 +83,10 @@ func (state *State) restoreEmptyTerminals(targets map[layoutcore.WorkspaceID]sav
 			continue
 		}
 		if host, ok := state.emptyTerminalHost(target); ok {
+			// Merge aliases are available only during the reload that folded the hosts.
+			if target.SavedHost {
+				target.CatalogID = host.CatalogID
+			}
 			state.rememberEmptyHost(id, &emptyTerminalHost{target: target, badge: host})
 		}
 	}
