@@ -18,12 +18,13 @@ func (state *State) sftpManagersAvailable() bool {
 }
 
 // pinnedSFTPTabVisible reports whether the top-bar File transfer tab is shown.
-// With "Show file transfer tab by default" on it is shown until the user closes
-// it; with it off the tab stays out of the bar until the user enters the
-// workspace from a session, host or the command palette, and hides again once
-// all sub-tabs close.
+// While the workspace is hosted in a detached window, the top-bar tab is hidden
+// so it does not occupy space in the main window. Otherwise, with "Show file
+// transfer tab by default" on it is shown until closed in this window; with it
+// off the tab stays out of the bar until entered in the main window and hides
+// again once all sub-tabs close.
 func (state *State) pinnedSFTPTabVisible() bool {
-	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed {
+	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed || state.sftpWorkspaceDetached() {
 		return false
 	}
 	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0
@@ -89,6 +90,38 @@ func (state *State) confirmCloseAllSFTPTabs() {
 	})
 }
 
+// closeAllPaneTabs closes workspace-level dialogs/popovers and removes every
+// open sub-tab across both panes, removing inactive tabs first so intermediate
+// removals do not wake a pendingConnect tab that is also being closed.
+func (w *sftpWindow) closeAllPaneTabs() {
+	if w == nil || w.closed {
+		return
+	}
+	w.clearCloseConfirm()
+	w.fileProperties.close()
+	w.clearPendingSudoSFTP()
+	w.clearTransientUI()
+	var activeTabs []*sftpPaneTab
+	for side := range 2 {
+		activeID := w.panes[side].activeTabID
+		for _, tab := range slices.Clone(w.panes[side].tabs) {
+			if tab == nil || tab.closed {
+				continue
+			}
+			if tab.id == activeID {
+				activeTabs = append(activeTabs, tab)
+				continue
+			}
+			w.removePaneTab(tab, false)
+		}
+	}
+	for _, tab := range activeTabs {
+		if tab != nil && !tab.closed {
+			w.removePaneTab(tab, false)
+		}
+	}
+}
+
 // closeAllSFTPTabs closes every open sub-tab across both SFTP panes, hides the
 // top-bar File transfer tab for this window, and persists once.
 func (state *State) closeAllSFTPTabs() {
@@ -96,15 +129,9 @@ func (state *State) closeAllSFTPTabs() {
 	if w == nil || w.closed {
 		return
 	}
-	w.clearCloseConfirm()
 	state.sftpPinnedTabRevealed = false
 	state.sftpPinnedTabDismissed = true
-	w.fileProperties.close()
-	w.clearPendingSudoSFTP()
-	w.clearTransientUI()
-	for _, tab := range w.allTabs() {
-		w.removePaneTab(tab, false)
-	}
+	w.closeAllPaneTabs()
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()
 	state.save()

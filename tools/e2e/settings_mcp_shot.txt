@@ -1,0 +1,23 @@
+# lang: zh-CN
+# The MCP page in the order external access is set up: the switch and its
+# status, connecting a client (one way in at a time), what it may do, what it
+# may reach without Motty open, the HTTP service and the agents' activity. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_mcp_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "MCP"
+settle 800
+expect text "接入客户端"
+shot /tmp/settings-mcp-top.png
+scroll 900 500 0 500
+settle 600
+expect text "能做什么"
+shot /tmp/settings-mcp-middle.png
+scroll 900 500 0 900
+settle 600
+expect text "HTTP 服务"
+shot /tmp/settings-mcp-end.png
+layout

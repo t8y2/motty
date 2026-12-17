@@ -551,6 +551,11 @@ func (state *State) paintTrayIconSetting(page *settingsPage) {
 // paintUpdateRows declares the update controls as rows of a settings card. They
 // are the About page's, beside the version facts they act on.
 func (state *State) paintUpdateRows(page *settingsPage) {
+	if updatesManagedByServer() {
+		// The deployment that serves this page carries its version; the desktop
+		// application's release feed is not something it can install from.
+		return
+	}
 	m := state.messages.Tools
 	settingsChoiceRow(page, m.GeneralUpdateSource, m.GeneralUpdateSourceDescription, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
 	page.toggleRow(m.GeneralUpdateStartup, m.GeneralUpdateStartupDescription, state.updateAtStart, hitSettingsUpdateStartToggle)

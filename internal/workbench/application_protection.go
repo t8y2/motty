@@ -71,7 +71,7 @@ func newApplicationProtection(config string) *applicationProtection {
 	}
 	p.verifierPath = filepath.Join(filepath.Dir(config), "app-lock.json")
 	p.record, p.openErr = readLockVerifier(p.verifierPath)
-	p.locked.Store(p.openErr != nil || p.record.Version != 0)
+	p.locked.Store(p.openErr != nil && lockWithoutVerifier || p.record.Version != 0)
 	return p
 }
 

@@ -1,0 +1,39 @@
+# lang: zh-CN
+# Terminal, the assistant and Backup & sync show their sub-pages one at a
+# time, under the page's title. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_subtabs_shot.txt
+# Writes each sub-page of Terminal, one of the assistant and one of Backup.
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "终端"
+settle 600
+expect text "显示"
+expect text "字体"
+expect no-text "单词分隔符"
+shot /tmp/settings-subtabs-terminal-display.png
+click "输入与剪贴板"
+settle 600
+expect text "单词分隔符"
+expect no-text "终端字号"
+shot /tmp/settings-subtabs-terminal-input.png
+click "行为"
+settle 600
+expect text "标签名称"
+shot /tmp/settings-subtabs-terminal-behavior.png
+click "补全与自动化"
+settle 600
+expect text "命令补全"
+shot /tmp/settings-subtabs-terminal-assist.png
+click "备份与同步"
+settle 600
+click "同步内容"
+settle 600
+expect text "主机与分组"
+shot /tmp/settings-subtabs-backup-scope.png
+click "终端"
+settle 600
+expect text "命令补全"
+layout

@@ -960,7 +960,7 @@ func (d *DiskDevice) deletable(name string, rwErr error) bool {
 	if rwErr == nil {
 		return true
 	}
-	if !errors.Is(rwErr, fs.ErrPermission) && !errors.Is(rwErr, syscall.ETXTBSY) {
+	if !errors.Is(rwErr, fs.ErrPermission) && !isExecutableBusy(rwErr) {
 		return false
 	}
 	// Only a check: the delete itself goes through the root.

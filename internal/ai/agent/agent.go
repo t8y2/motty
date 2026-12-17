@@ -109,6 +109,12 @@ type Config struct {
 	// round of tool results, and when the model is about to finish. It must not
 	// block. Providers that run their own loop ignore it (see Steerable).
 	Steer func() []string
+
+	// RunTool, when set, replaces cfg.Gate.Run as the executor of each tool
+	// call. The relay-hosted agent uses it to ask the browser page, where the
+	// sessions and the approval dialogs live, to run the gate and return its
+	// result. The tool name is still checked against the offered tools first.
+	RunTool func(ctx context.Context, name string, raw []byte) gate.Result
 }
 
 // Steerable reports whether Run takes interjections from Config.Steer for this
@@ -549,7 +555,12 @@ func runTool(ctx context.Context, cfg Config, offered map[string]bool, call llm.
 	}
 	tctx, cancel := context.WithTimeout(ctx, cfg.StepTimeout)
 	defer cancel()
-	res := cfg.Gate.Run(tctx, call.Name, []byte(call.Arguments))
+	var res gate.Result
+	if cfg.RunTool != nil {
+		res = cfg.RunTool(tctx, call.Name, []byte(call.Arguments))
+	} else {
+		res = cfg.Gate.Run(tctx, call.Name, []byte(call.Arguments))
+	}
 	if res.Denied {
 		res.IsError = true
 	}

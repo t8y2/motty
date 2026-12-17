@@ -375,7 +375,9 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	clickSettingsChoice(t, state, state.settingsReconnectLabel(reconnectForever))
 	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, state, state.settingsOptionLabel(terminalOptionMeta))
+	state.selectSettingsTab(settingsTabTerminalDisplay)
 	for range 4 {
 		state.Click(hitSettingsFontSizeUp)
 	}
@@ -383,6 +385,7 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	for range 4 {
 		state.Click(hitSettingsScrollbackMinus)
 	}
+	state.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, state, state.settingsClipboardLabel(terminalClipboardAllow))
 
 	if state.language != i18n.Chinese || state.messages.SettingsTitle != "设置" {
@@ -448,12 +451,15 @@ func TestSettingsChoicesAndWorkspaceSurviveRestart(t *testing.T) {
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionKeepAlive, first.settingsKeepAliveLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionReconnect, first.settingsReconnectLabel(reconnectThree))
 	first.selectSettingsCategory(settingsTerminal)
+	first.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, first, first.settingsOptionLabel(terminalOptionMeta))
+	first.selectSettingsTab(settingsTabTerminalDisplay)
 	first.Click(hitSettingsFontSizeUp)
 	first.Click(hitSettingsFontSizeUp)
 	first.useTerminalFont(fontEntry{face: gfx.MonoClassic})
 	first.save()
 	typeScrollback(t, first, "10000")
+	first.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, first, first.settingsClipboardLabel(terminalClipboardBlock))
 
 	saved, report, err := loadState(first.options.StatePath)
@@ -533,6 +539,13 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	rove := func(category settingsCategory, rowLabel, fromLabel, toLabel string, applied func() bool) {
 		t.Helper()
 		state.selectSettingsCategory(category)
+		// A category of sub-pages shows the row on the one that holds it.
+		for _, tab := range settingsTabsOf(category) {
+			if settingsRowOnTab(state, category, tab, rowLabel) {
+				state.selectSettingsTab(tab)
+				break
+			}
+		}
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 		from, ok := settingsChoiceInRow(&canvas, rowLabel, fromLabel)
@@ -566,6 +579,7 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	rove(settingsTerminal, m.SettingsTerminalClipboard, state.settingsClipboardLabel(terminalClipboardBlock), state.settingsClipboardLabel(terminalClipboardAsk),
 		func() bool { return state.terminalClipboard == terminalClipboardAsk })
 	// Completion starts on its last choice, so move it off before roving on.
+	state.selectSettingsTab(settingsTabTerminalAssist)
 	clickSettingsChoiceInRow(t, state, m.History.SuggestRow, state.settingsCompletionLabel(completionOff))
 	rove(settingsTerminal, m.History.SuggestRow, state.settingsCompletionLabel(completionOff), state.settingsCompletionLabel(completionList),
 		func() bool { return state.completionMode() == completionList })
@@ -629,6 +643,7 @@ func TestSettingsPageScrollsWhenTheWindowIsShort(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsAssistant)
+	state.selectSettingsTab(settingsTabAIBehavior)
 	size := gfx.Size{Width: 1000, Height: 520}
 	paint := func() *gfx.Canvas {
 		var canvas gfx.Canvas
@@ -720,7 +735,7 @@ func TestSettingsScrollDoesNotOverlapWorkspaceBorder(t *testing.T) {
 func TestSettingsWheelPageMovesOneScreenOfThePage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	state.selectSettingsCategory(settingsAssistant)
+	state.selectSettingsCategory(settingsGeneral)
 	size := gfx.Size{Width: 1000, Height: 380}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
@@ -807,6 +822,9 @@ func TestSettingsRowsScrolledUnderTheHeaderTakeNoPress(t *testing.T) {
 			switch hit.ID {
 			case hitSettingsRestoreDefaults, hitSettingsViewport, hitSettingsPageBar:
 				continue
+			}
+			if settingsTabStripHit(state, hit) {
+				continue // the strip of sub-pages is the header's own
 			}
 			if inside(hit.Bounds) {
 				t.Fatalf("at offset %v the hit %v %q (%+v) lies over the header %+v", offset, hit.ID, hit.Label, hit.Bounds, header)
@@ -900,6 +918,33 @@ func TestSettingsSearchResultsScrolledUpLeaveTheFieldItsPress(t *testing.T) {
 			}
 		}
 	}
+}
+
+// settingsRowOnTab reports whether a category's sub-page paints a row of that
+// name.
+func settingsRowOnTab(state *State, category settingsCategory, tab settingsTab, label string) bool {
+	previous := state.settingsSubTab()
+	state.selectSettingsTab(tab)
+	defer state.selectSettingsTab(previous)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 6000})
+	for _, text := range canvas.Texts() {
+		if text.Value == label {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsTabStripHit reports whether a hit is a tab of the shown category's
+// strip of sub-pages.
+func settingsTabStripHit(state *State, hit gfx.Hit) bool {
+	for _, tab := range settingsTabsOf(state.settingsCategory) {
+		if hit.Label == state.settingsTabLabel(tab) && hit.Role == gfx.RoleTab {
+			return true
+		}
+	}
+	return false
 }
 
 func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {

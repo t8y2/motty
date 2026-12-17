@@ -237,7 +237,7 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
 		if panel.groups.matches(host) {
@@ -604,8 +604,8 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Changed() {
 				panel.stale = true
 			}
-			if input.Submitted() && len(panel.rows) > 0 {
-				ui.Canvas().RequestFocus(panel.tree.RowID(0))
+			if input.Submitted() {
+				state.submitHostsPanelSearch(ui.Canvas())
 			}
 		})
 		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
@@ -876,6 +876,43 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	state.openHostSession(host)
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
+}
+
+// hostsPanelQueryConnects reports whether the text in the session manager's
+// search box asks to connect rather than to filter: a saved host spelled out by
+// its exact label or address, or a network target the text spells out, such as
+// "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
+// search word stays a filter.
+func (state *State) hostsPanelQueryConnects(query string) bool {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return true
+		}
+	}
+	parsed, err := parseConnection(query)
+	return err == nil && looksLikeConnectionTarget(query, parsed)
+}
+
+// submitHostsPanelSearch acts on Enter in the session manager's search box. A
+// typed connection target opens a session the way the hosts page's search box
+// opens it; any other text, and an empty box, leaves the keyboard on the first
+// host row so Enter again connects the row. The panel's connection-type filter
+// bounds what a target may open; its search text narrows the tree, not the
+// scope, as the hosts page's protocol filter leaves its text search out.
+func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
+	panel := &state.hostsPanel
+	query := strings.TrimSpace(panel.search.Text())
+	if query != "" && state.hostsPanelQueryConnects(query) {
+		kind := panel.kind
+		ui.After(func() {
+			state.pendingWorkspace, state.pendingPane = 0, 0
+			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+		})
+		return
+	}
+	if len(panel.rows) > 0 {
+		canvas.RequestFocus(panel.tree.RowID(0))
+	}
 }
 
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double
