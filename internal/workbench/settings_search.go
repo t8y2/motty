@@ -405,7 +405,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	tab = settingsTabNone
 
-	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH} {
+	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH, m.SettingsSecX11} {
 		group(settingsConnection, title, title, "")
 	}
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
@@ -464,6 +464,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
+	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
+	if state.x11RemoteMode != x11RemoteOff {
+		row(settingsConnection, m.X11RemoteDisplay, "")
+	}
+	if len(state.x11AllowedHosts) > 0 {
+		row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
+	}
 
 	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
 		group(settingsFiles, title, title, "")

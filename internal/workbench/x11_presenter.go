@@ -47,6 +47,8 @@ var x11WindowHits = tree.Feature("x11-window")
 // x11Builtin returns the workbench's built-in X11 display server, creating it
 // lazily. It satisfies x11fwd.Builtin.
 func (state *State) x11Builtin() x11fwd.Builtin {
+	state.x11Mu.Lock()
+	defer state.x11Mu.Unlock()
 	if state.x11 == nil {
 		display := &x11Windows{owner: state, open: make(map[uint32]*x11WindowView)}
 		display.server = x11.NewServer(x11.Options{Notify: display.notify})
@@ -55,7 +57,21 @@ func (state *State) x11Builtin() x11fwd.Builtin {
 	return state.x11
 }
 
+// currentX11 returns the built-in server once it exists, without creating it.
+// A client connecting over TCP may have created it on another goroutine, so
+// every read takes the same lock x11Builtin does.
+func (state *State) currentX11() *x11Windows {
+	state.x11Mu.Lock()
+	defer state.x11Mu.Unlock()
+	return state.x11
+}
+
 func (d *x11Windows) Display() x11fwd.Display { return x11fwd.Display{Number: 0, Screen: 0} }
+
+// Owns reports whether display names this server's own TCP listener.
+func (d *x11Windows) Owns(display x11fwd.Display) bool {
+	return d.owner.x11RemoteOwnsDisplay(display)
+}
 
 // closeAll closes every X11 window and stops the display server. It runs on
 // the window thread when the workbench closes.
