@@ -2956,11 +2956,16 @@ func (state *State) closeSession(id uint32) {
 	if state.modalSession == id {
 		state.closeModal()
 	}
+	removedPlace := -1
+	wasActiveWorkspace := false
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
 		remaining := len(state.deck.Panes(workspaceID, nil))
 		if remaining == 0 {
+			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+			removedPlace = state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspaceID)})
+			wasActiveWorkspace = state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspaceID
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
@@ -2974,18 +2979,24 @@ func (state *State) closeSession(id uint32) {
 	state.sessions = slices.Delete(state.sessions, index, index+1)
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
-	if state.deck.ActiveWorkspace() == 0 {
-		state.setActiveSection(sectionHosts)
-	}
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	state.rebuildTabOptions()
+	if removedPlace >= 0 && wasActiveWorkspace {
+		if !state.activateTabAfterClose(removedPlace) {
+			state.setActiveSection(sectionHosts)
+		}
+	} else if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
+		state.setActiveSection(sectionHosts)
+	}
 	if state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
 	if len(state.sessions) == 0 {
 		state.activeSessionID = 0
-		state.setActiveSection(sectionHosts)
+		if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
+			state.setActiveSection(sectionHosts)
+		}
 		return
 	}
 	state.activeSessionID = state.sessions[min(index, len(state.sessions)-1)].ID
@@ -3104,6 +3115,10 @@ func (state *State) closeWorkspace(id layoutcore.WorkspaceID) {
 
 // closeWorkspaceNow releases a tab after the caller has handled confirmation.
 func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	place := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(id)})
+	previousSection := state.activeSection
+	wasActive := previousSection == sectionTerminal && state.deck.ActiveWorkspace() == id
 	sessions, err := state.deck.RemoveWorkspace(id, nil)
 	if err != nil {
 		return
@@ -3117,10 +3132,14 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	}
 	state.syncActiveSession()
 	state.rebuildTabOptions()
-	if state.deck.ActiveWorkspace() == 0 {
-		state.setActiveSection(sectionHosts)
-	} else {
-		state.setActiveSection(sectionTerminal)
+	if wasActive {
+		if !state.activateTabAfterClose(place) {
+			state.setActiveSection(sectionHosts)
+		}
+	} else if state.activeSection != previousSection {
+		// Closing a background tab leaves the page in front where it was, even
+		// when its last session was also the last one in the window.
+		state.setActiveSection(previousSection)
 	}
 	state.save()
 	state.leaveClosedTerminalOnly()
