@@ -1198,3 +1198,171 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		_ = host
 	})
 }
+
+func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		viewport := gfx.Size{Width: 1280, Height: 800}
+		paintMain := func() *gfx.Canvas {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, viewport)
+			return &canvas
+		}
+
+		// 1. Default-shown top tab + Window mode: top tab stays visible as an entry
+		// while detached window is closed; clicking it opens the detached window with
+		// Local on the left and immediately hides the main-window top tab in both
+		// horizontal and vertical tab orientations.
+		state.sftpPinnedTab = true
+		state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
+		state.chrome.geometry.valid = false
+		if !state.pinnedSFTPTabVisible() {
+			t.Fatal("default-shown pinned SFTP tab should be visible before detaching")
+		}
+		if _, ok := paintMain().HitBounds(hitPinnedSFTP); !ok {
+			t.Fatal("hitPinnedSFTP should be painted before detached window opens")
+		}
+
+		state.Click(hitPinnedSFTP)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("clicking pinned SFTP tab in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() {
+			t.Fatal("pinnedSFTPTabVisible() must be false while detached window is open")
+		}
+		for _, orient := range []tabOrientation{tabsHorizontal, tabsVertical} {
+			state.setTabOrientation(orient)
+			if _, ok := paintMain().HitBounds(hitPinnedSFTP); ok {
+				t.Fatalf("orientation %v: hitPinnedSFTP still painted while detached window is open", orient)
+			}
+		}
+		state.setTabOrientation(tabsHorizontal)
+		w := state.sftpWorkspace
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() || len(w.panes[1].tabs) != 0 {
+			t.Fatalf("first detached open should have Local on left + empty right; got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Ctrl+Tab skips the hidden top-bar SFTP tab while detached.
+		ws1, s1 := addConnectedTestSession(t, state, 501, "prod-a", "10.0.1.1")
+		s1.conn = &fakeConn{}
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.setActiveSection(sectionTerminal)
+		if state.cycleWindowTabs(1) && state.activeSection == sectionSFTP {
+			t.Fatal("cycleWindowTabs entered sectionSFTP while detached window was open")
+		}
+
+		// Docking back restores the top-bar tab and switches main window to sectionSFTP.
+		state.dockSFTPWorkspaceToMain(true)
+		if state.sftpWorkspaceDetached() || !state.pinnedSFTPTabVisible() || state.activeSection != sectionSFTP {
+			t.Fatalf("after docking back: detached=%v visible=%v section=%v",
+				state.sftpWorkspaceDetached(), state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if _, ok := paintMain().HitBounds(hitPinnedSFTP); !ok {
+			t.Fatal("hitPinnedSFTP missing after docking SFTP workspace back to main")
+		}
+
+		// Closing all sub-tabs in main window leaves workspace empty, and re-entering
+		// from either terminal or host card in window mode opens Local on the left +
+		// target host on the right inside a detached window without occupying top bar.
+		state.sftpPinnedTab = false
+		state.closeAllSFTPTabs()
+		if state.pinnedSFTPCount() != 0 || state.pinnedSFTPTabVisible() {
+			t.Fatalf("after closeAllSFTPTabs: count=%d visible=%v", state.pinnedSFTPCount(), state.pinnedSFTPTabVisible())
+		}
+
+		state.openSFTPWindow(s1)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("openSFTPWindow in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() || state.activeSection == sectionSFTP {
+			t.Fatalf("openSFTPWindow in window mode occupied main top bar: visible=%v section=%v",
+				state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() ||
+			len(w.panes[1].tabs) != 1 || w.panes[1].tabs[0].sourceSessionID != s1.ID {
+			t.Fatalf("re-entering empty workspace via terminal should open Local(L)+Session(R); got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Closing the detached window directly keeps top bar hidden when default-shown is off
+		// and workspace was never revealed in main window.
+		win := host.windows[len(host.windows)-1]
+		win.Close()
+		if state.sftpWorkspaceDetached() || state.pinnedSFTPTabVisible() {
+			t.Fatalf("after closing detached window: detached=%v visible=%v", state.sftpWorkspaceDetached(), state.pinnedSFTPTabVisible())
+		}
+
+		// Remove left Local tab while keeping right remote tab (user chose remote-only layout).
+		// Opening a second host via host card must respect window mode AND must NOT force Local back.
+		w.removePaneTab(w.panes[0].tabs[0], false)
+		hostB := Host{ID: 502, CatalogID: "h-502", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.1.2", Port: 22, User: "root"}
+		state.hosts = append(state.hosts, hostB)
+		state.options.Dial = func(sshconn.Config) Connection { return &fakeConn{} }
+		state.openHostSFTPWindow(hostB)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("openHostSFTPWindow in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() || state.activeSection == sectionSFTP {
+			t.Fatalf("openHostSFTPWindow in window mode occupied main top bar: visible=%v section=%v",
+				state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if len(w.panes[0].tabs) != 1 || w.panes[0].tabs[0].hostID != hostB.ID || w.panes[0].tabs[0].isLocal() {
+			t.Fatalf("non-empty remote layout should not force Local back; left tabs=%d hostID=%d",
+				len(w.panes[0].tabs), w.panes[0].tabs[0].hostID)
+		}
+
+		// Active transfer confirmation during app close keeps detached window active
+		// instead of switching the main window to a blank sectionSFTP.
+		w.panes[0].tabs[0].view.extracting = true
+		state.setActiveSection(sectionTerminal)
+		if !state.confirmSFTPWindows(func() {}) {
+			t.Fatal("confirmSFTPWindows should block close while detached tab has active work")
+		}
+		if state.activeSection != sectionTerminal || !w.closeConfirm {
+			t.Fatalf("confirmSFTPWindows while detached changed main section=%v closeConfirm=%v", state.activeSection, w.closeConfirm)
+		}
+		w.clearCloseConfirm()
+		w.panes[0].tabs[0].view.extracting = false
+
+		// Closing every sub-tab and re-entering via host card opens Local on left + host on right.
+		for _, tab := range w.allTabs() {
+			w.removePaneTab(tab, false)
+		}
+		// Closing an empty detached window does not prompt for confirmation.
+		emptyAllowCalled := false
+		w.requestDetachedClose(func() { emptyAllowCalled = true })
+		if !emptyAllowCalled || w.closeConfirm {
+			t.Fatalf("empty detached window should close without confirmation: allow=%v confirm=%v", emptyAllowCalled, w.closeConfirm)
+		}
+
+		state.openHostSFTPWindow(hostB)
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() ||
+			len(w.panes[1].tabs) != 1 || w.panes[1].tabs[0].hostID != hostB.ID {
+			t.Fatalf("empty re-entry via host card should open Local(L)+Host(R); got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Closing a non-empty detached window via its close button prompts for
+		// confirmation; canceling preserves tabs, confirming closes all tabs and allows close.
+		nonEmptyAllow := false
+		w.requestDetachedClose(func() { nonEmptyAllow = true })
+		if !w.closeConfirm || nonEmptyAllow {
+			t.Fatalf("non-empty detached close must ask for confirmation: confirm=%v allow=%v", w.closeConfirm, nonEmptyAllow)
+		}
+		if w.closeConfirmTitle != state.messages.SFTPWindow.CloseWindowTitle {
+			t.Fatalf("detached close confirm title = %q, want %q", w.closeConfirmTitle, state.messages.SFTPWindow.CloseWindowTitle)
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		if w.closeConfirm || w.totalTabCount() != 2 {
+			t.Fatalf("canceling detached close should preserve tabs: confirm=%v count=%d", w.closeConfirm, w.totalTabCount())
+		}
+		w.requestDetachedClose(func() { nonEmptyAllow = true })
+		w.click(hitSFTPWindowCloseConfirm)
+		if w.closeConfirm || !nonEmptyAllow || w.totalTabCount() != 0 {
+			t.Fatalf("confirming detached close should close all tabs and allow close: confirm=%v allow=%v count=%d",
+				w.closeConfirm, nonEmptyAllow, w.totalTabCount())
+		}
+	})
+}

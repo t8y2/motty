@@ -18,12 +18,13 @@ func (state *State) sftpManagersAvailable() bool {
 }
 
 // pinnedSFTPTabVisible reports whether the top-bar File transfer tab is shown.
-// With "Show file transfer tab by default" on it is shown until the user closes
-// it; with it off the tab stays out of the bar until the user enters the
-// workspace from a session, host or the command palette, and hides again once
-// all sub-tabs close.
+// While the workspace is hosted in a detached window, the top-bar tab is hidden
+// so it does not occupy space in the main window. Otherwise, with "Show file
+// transfer tab by default" on it is shown until closed in this window; with it
+// off the tab stays out of the bar until entered in the main window and hides
+// again once all sub-tabs close.
 func (state *State) pinnedSFTPTabVisible() bool {
-	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed {
+	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed || state.sftpWorkspaceDetached() {
 		return false
 	}
 	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0

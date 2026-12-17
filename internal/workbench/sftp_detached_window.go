@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -42,7 +43,7 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 	if state == nil || state.closed || state.terminalOnly || state.options.OpenContentWindow == nil {
 		return false
 	}
-	w := state.ensureSFTPWorkspaceInitialized()
+	w := state.ensureSFTPWorkspaceOnEntry(true)
 	for side := range 2 {
 		if tab := w.visibleTabOn(side); tab != nil && tab.pendingConnect {
 			w.connectPendingTab(tab, false)
@@ -64,13 +65,9 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 	}
 	w.detached = true
 	w.detachedWindow = win
-	if state.activeSection == sectionSFTP {
-		if state.deck.ActiveWorkspace() != 0 {
-			state.setActiveSection(sectionTerminal)
-		} else {
-			state.setActiveSection(sectionHosts)
-		}
-	}
+	state.pinnedSFTPMenu.open = false
+	state.chrome.geometry.valid = false
+	state.leaveHiddenPinnedSFTPTab()
 	w.activate()
 	win.Show()
 	win.Invalidate()
@@ -97,6 +94,7 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	w.detached = false
 	win := w.detachedWindow
 	w.detachedWindow = nil
+	state.chrome.geometry.valid = false
 	if win != nil {
 		win.Close()
 	}
@@ -120,6 +118,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.detached = false
 	win := w.detachedWindow
 	w.detachedWindow = nil
+	state.chrome.geometry.valid = false
 	if win != nil {
 		win.Close()
 	}
@@ -302,36 +301,71 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.invalidate()
 		return
 	}
-	if w.hasWork() {
+	count := w.totalTabCount()
+	if count == 0 {
+		allow()
+		return
+	}
+	closeAllAndAllow := func() {
+		w.clearCloseConfirm()
+		// Close inactive tabs first so intermediate removals do not wake a
+		// pendingConnect tab that is also being closed.
+		var activeTabs []*sftpPaneTab
 		for side := range 2 {
-			for _, tab := range w.panes[side].tabs {
-				if tab == nil || tab.closed || !tab.hasWork() {
+			activeID := w.panes[side].activeTabID
+			for _, tab := range slices.Clone(w.panes[side].tabs) {
+				if tab == nil || tab.closed {
 					continue
 				}
-				w.clearTransientUI()
-				w.panes[side].activeTabID = tab.id
-				w.panes[side].mode = sftpPaneTabs
-				w.activeSide = side
-				w.closingTab = tab
-				w.closeConfirm = true
-				w.closeConfirmTitle = ""
-				w.closeConfirmDesc = ""
-				w.closeConfirmAction = ""
-				w.allowClose = func() {
-					w.clearCloseConfirm()
-					w.removePaneTab(tab, false)
-					if !w.hasWork() {
-						allow()
-					} else {
-						w.requestDetachedClose(allow)
-					}
+				if tab.id == activeID {
+					activeTabs = append(activeTabs, tab)
+					continue
 				}
-				w.invalidate()
-				return
+				w.removePaneTab(tab, false)
 			}
 		}
+		for _, tab := range activeTabs {
+			if tab != nil && !tab.closed {
+				w.removePaneTab(tab, false)
+			}
+		}
+		if w.owner != nil {
+			w.owner.sftpPinnedTabRevealed = false
+			w.owner.chrome.geometry.valid = false
+			w.owner.save()
+		}
+		allow()
 	}
-	allow()
+	w.clearTransientUI()
+	w.closeConfirm = true
+	if w.hasWork() {
+		w.closingTab = nil
+		for side := range 2 {
+			for _, tab := range w.panes[side].tabs {
+				if tab != nil && !tab.closed && tab.hasWork() {
+					w.panes[side].activeTabID = tab.id
+					w.panes[side].mode = sftpPaneTabs
+					w.activeSide = side
+					w.closingTab = tab
+					break
+				}
+			}
+			if w.closingTab != nil {
+				break
+			}
+		}
+		w.closeConfirmTitle = ""
+		w.closeConfirmDesc = ""
+		w.closeConfirmAction = ""
+	} else {
+		m := w.owner.messages.SFTPWindow
+		w.closingTab = nil
+		w.closeConfirmTitle = m.CloseWindowTitle
+		w.closeConfirmDesc = fmt.Sprintf(m.CloseWindowDescriptionFmt, count)
+		w.closeConfirmAction = m.CloseAllConfirm
+	}
+	w.allowClose = closeAllAndAllow
+	w.invalidate()
 }
 
 func (w *sftpWindow) onDetachedClosed() {
@@ -347,6 +381,7 @@ func (w *sftpWindow) onDetachedClosed() {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	if w.owner != nil {
+		w.owner.chrome.geometry.valid = false
 		w.owner.invalidateWindow()
 	}
 }
@@ -370,7 +405,7 @@ func (state *State) declarePinnedSFTPMenu() {
 	if !menu.open {
 		return
 	}
-	if state.modal != modalNone || state.terminalOnly || state.options.OpenContentWindow == nil {
+	if state.modal != modalNone || state.terminalOnly || state.options.OpenContentWindow == nil || !state.pinnedSFTPTabVisible() {
 		menu.open = false
 		return
 	}
