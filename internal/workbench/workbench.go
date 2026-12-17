@@ -274,6 +274,7 @@ var (
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
@@ -1181,7 +1182,11 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
-	terminalWordWrapOff  bool
+	// terminalCommandBlocks enables the optional command-block presentation.
+	// It is off in existing and new profiles so shells without Motty's marker
+	// integration retain the ordinary terminal appearance.
+	terminalCommandBlocks bool
+	terminalWordWrapOff   bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.

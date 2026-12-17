@@ -1186,6 +1186,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
 		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.terminalScrollback)
+		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {
 		// A reconnect invalidates any list built from the old prompt.
@@ -1202,7 +1203,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		t.write([]byte("\r\n"))
 	}
 	state.describe(session)
-	session.term.find.refreshIfChanged(session.term.screen, state.messages, 0)
+	session.term.find.refreshIfChanged(session.term, state.messages, 0)
 	// A dial was just started; if it is the first live connection, the network
 	// path it is bound to has to be watched from here, before any status wakes
 	// the window.
@@ -1303,7 +1304,7 @@ func (state *State) Wake() {
 			session.stats.panel.worker = nil
 		}
 		if session.term != nil {
-			session.term.find.refreshIfChanged(session.term.screen, state.messages, findNow)
+			session.term.find.refreshIfChanged(session.term, state.messages, findNow)
 			state.stepSelectionScroll(session.term, findNow)
 		}
 		// Collected rather than closed here: closing deletes the session this

@@ -306,7 +306,8 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 // prepareInput validates shared preconditions before appending one or more ops.
 // keepProven allows a previously proven line to stay proven across predicted
 // editing keys even after noteShellInput cleared terminal.inputLine.
-func (prediction *terminalPrediction) prepareInput(screen *term.Terminal, now time.Duration, proof, keepProven bool) (wasVisible, proceed bool) {
+func (prediction *terminalPrediction) prepareInput(t *terminal, now time.Duration, proof, keepProven bool) (wasVisible, proceed bool) {
+	screen := t.screen
 	wasVisible = prediction.visibleAt(now)
 	if prediction.sealed {
 		if prediction.stale(now) {
@@ -321,7 +322,7 @@ func (prediction *terminalPrediction) prepareInput(screen *term.Terminal, now ti
 	case prediction.proven && !proof && !keepProven:
 		prediction.reset() // the line was left
 	}
-	if !predictionContextSafe(screen) {
+	if !predictionContextSafe(t) {
 		prediction.reset()
 		return wasVisible, false
 	}
@@ -344,11 +345,12 @@ func (prediction *terminalPrediction) prepareInput(screen *term.Terminal, now ti
 // input records accepted printable input; proof says the shell's prompt proof
 // holds, and inputID is the transport's id for this input (zero when it does
 // not report one). It reports whether the overlay changed or may have.
-func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte, now time.Duration, proof bool, inputID uint64) bool {
+func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.Duration, proof bool, inputID uint64) bool {
 	if len(input) == 0 {
 		return false
 	}
-	wasVisible, proceed := prediction.prepareInput(screen, now, proof, prediction.opCount > 0)
+	screen := t.screen
+	wasVisible, proceed := prediction.prepareInput(t, now, proof, prediction.opCount > 0)
 	if !proceed {
 		return wasVisible != prediction.visibleAt(now) || (wasVisible && prediction.sealed && prediction.opCount == 0)
 	}
@@ -426,7 +428,7 @@ func (prediction *terminalPrediction) atInputStart(screen *term.Terminal) bool {
 // key records a predicted editing or cursor-movement key (Backspace, Delete,
 // Left, Right). It returns (handled, redraw): handled is false for any key the
 // prediction engine does not model (which the caller resets or seals).
-func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte, now time.Duration, proof bool, inputID uint64) (handled, redraw bool) {
+func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.Duration, proof bool, inputID uint64) (handled, redraw bool) {
 	kind, ok := predictionKeyOp(logical)
 	if !ok {
 		return false, false
@@ -434,7 +436,8 @@ func (prediction *terminalPrediction) key(screen *term.Terminal, logical []byte,
 	if prediction.sealed {
 		return true, prediction.reset()
 	}
-	wasVisible, proceed := prediction.prepareInput(screen, now, proof, true)
+	screen := t.screen
+	wasVisible, proceed := prediction.prepareInput(t, now, proof, true)
 	if !proceed {
 		return true, wasVisible != prediction.visibleAt(now)
 	}
@@ -847,9 +850,10 @@ func predictionKeyOp(logical []byte) (predictionOpKind, bool) {
 	return 0, false
 }
 
-func predictionContextSafe(screen *term.Terminal) bool {
+func predictionContextSafe(t *terminal) bool {
+	screen := t.screen
 	cursor := screen.Cursor()
-	return cursor.Visible && screen.ViewOffset() == 0 && !screen.Modes().AltScreen
+	return cursor.Visible && !t.scrolledBack() && !screen.Modes().AltScreen
 }
 
 func predictionMeasure(input []byte) (cells, runes int, ok bool) {
