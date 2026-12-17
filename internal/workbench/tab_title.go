@@ -179,7 +179,8 @@ func (state *State) workspacePreservesTitle(workspaceID layoutcore.WorkspaceID) 
 //   - managed and temporary workspaces keep their own title;
 //   - multi-pane tabs without an explicit container name default to LabelCombinedTab;
 //   - single-pane tabs follow their remaining session's title and customTitle flag
-//     (or LabelNewTab when the pane is empty).
+//     (or LabelNewTab when the pane is empty), except a user-named empty tab
+//     keeps its name until a session is bound to it.
 func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
 	if workspaceID == 0 || state.workspacePreservesTitle(workspaceID) {
 		return
@@ -189,6 +190,9 @@ func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
 	case 0:
 		return
 	case 1:
+		if state.deck.Named(workspaceID) && panes[0].SessionID == 0 {
+			return
+		}
 		title := state.messages.LabelNewTab
 		named := false
 		if panes[0].SessionID != 0 {

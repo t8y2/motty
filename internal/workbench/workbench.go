@@ -4608,6 +4608,16 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 	if !ok || pane.SessionID != 0 {
 		return nil
 	}
+	customTitle := false
+	if state.deck.Named(workspaceID) && len(state.deck.Panes(workspaceID, nil)) == 1 {
+		for _, workspace := range state.deck.Workspaces(nil) {
+			if workspace.ID == workspaceID {
+				title = workspace.Title
+				customTitle = true
+				break
+			}
+		}
+	}
 	state.sessions = append(state.sessions, Session{
 		ID:               state.nextSessionID,
 		HostID:           host.ID,
@@ -4620,6 +4630,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 		host:             host,
 		relay:            relay,
 		containerCommand: command,
+		customTitle:      customTitle,
 	})
 	session := &state.sessions[len(state.sessions)-1]
 	if err := state.deck.Bind(workspaceID, paneID, layoutcore.SessionID(session.ID)); err != nil {

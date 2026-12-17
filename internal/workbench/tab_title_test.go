@@ -407,3 +407,40 @@ func TestCombinedTabTitleRestoreLegacyMultiPaneWorkspace(t *testing.T) {
 		t.Fatalf("restored workspace titles = %v, want [%q, \"排查组\", \"生产集群\"]", got, restored.messages.LabelCombinedTab)
 	}
 }
+
+func TestCombinedTabTitleKeepsRenamedEmptyTab(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.language = i18n.Chinese
+	state.applyLanguage()
+
+	ws, pane, err := state.deck.Create(state.messages.LabelNewTab)
+	if err != nil {
+		t.Fatalf("create empty tab failed: %v", err)
+	}
+	state.applyTabRename(ws, "我的工作区")
+	check := func(t *testing.T, state *State, stage string) {
+		t.Helper()
+		titles := workspaceTitles(state)
+		if len(titles) != 1 || titles[0] != "我的工作区" || !state.deck.Named(ws) {
+			t.Fatalf("%s: title = %v named = %v, want [\"我的工作区\"] named", stage, titles, state.deck.Named(ws))
+		}
+	}
+
+	state.language = i18n.English
+	state.applyLanguage()
+	check(t, state, "after language switch")
+
+	state.pendingWorkspace, state.pendingPane = ws, pane
+	if session := state.newHostSession(Host{Label: "H", Address: "h.example.com", User: "root", Port: 22}); session == nil {
+		t.Fatal("failed to bind host session to renamed empty tab")
+	}
+	check(t, state, "after connecting a host")
+
+	state.save()
+	restored := newTestState(t, options)
+	titles := workspaceTitles(restored)
+	if len(titles) != 1 || titles[0] != "我的工作区" {
+		t.Fatalf("after restore: title = %v, want [\"我的工作区\"]", titles)
+	}
+}
