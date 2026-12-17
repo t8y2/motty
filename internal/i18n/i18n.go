@@ -1463,6 +1463,29 @@ type Messages struct {
 	ForwardFieldRemotePort        string
 	ForwardFieldDestination       string
 	ForwardFieldDestinationPort   string
+	ForwardSearchPlaceholder      string
+	ForwardNoMatches              string
+	ForwardNoMatchesSub           string
+	ForwardSelectAll              string
+	ForwardRowSelect              string
+	ForwardCopyRule               string
+	ForwardCopiedFmt              string
+	ForwardBatchClearSelection    string
+	ForwardBatchStartAll          string
+	ForwardBatchStopAll           string
+	ForwardBatchSettings          string
+	ForwardBatchSelectedFmt       string
+	ForwardBatchStartedFmt        string
+	ForwardBatchStoppedFmt        string
+	ForwardBatchStartedFailedFmt  string
+	ForwardBatchSettingsNote      string
+	ForwardBatchApply             string
+	ForwardBatchAppliedFmt        string
+	ForwardDeleteTitle            string
+	ForwardDeleteConfirm          string
+	ForwardDeleteDescriptionFmt   string
+	ForwardDeleteCheckedFmt       string
+	ForwardDeletedFmt             string
 	ForwardAddPort                string
 	ForwardDuplicatePort          string
 	ForwardRemovePort             string

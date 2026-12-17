@@ -251,6 +251,25 @@ var (
 	hitForwardDialogModeHelpCard  = tree.ID(forwardsHits, "forward-dialog-mode-help-card")
 	hitForwardDialogRelay         = tree.ID(forwardsHits, "forward-dialog-relay")
 	hitForwardScrollThumb         = tree.ID(forwardsHits, "forward-scroll-thumb")
+	hitForwardSearch              = tree.ID(forwardsHits, "forward-search")
+	hitForwardRowCheckList        = tree.Sub(forwardsHits, tree.Name("forward-row-check"))
+	hitForwardCopyList            = tree.Sub(forwardsHits, tree.Name("forward-row-copy"))
+	hitForwardSelectAll           = tree.ID(forwardsHits, "forward-select-all")
+	hitForwardBatchClearSelection = tree.ID(forwardsHits, "forward-batch-clear")
+	hitForwardBatchStartAll       = tree.ID(forwardsHits, "forward-batch-start")
+	hitForwardBatchStopAll        = tree.ID(forwardsHits, "forward-batch-stop")
+	hitForwardBatchSettings       = tree.ID(forwardsHits, "forward-batch-settings")
+	hitForwardBatchDelete         = tree.ID(forwardsHits, "forward-batch-delete")
+	hitForwardBatchResume         = tree.ID(forwardsHits, "forward-batch-resume")
+	hitForwardBatchAutoStart      = tree.ID(forwardsHits, "forward-batch-auto-start")
+	hitForwardBatchApply          = tree.ID(forwardsHits, "forward-batch-apply")
+	hitForwardBatchCancel         = tree.ID(forwardsHits, "forward-batch-cancel")
+	hitForwardBatchClose          = tree.ID(forwardsHits, "forward-batch-close")
+	hitForwardBatchDismiss        = tree.ID(forwardsHits, "forward-batch-dismiss")
+	hitForwardDeleteConfirm       = tree.ID(forwardsHits, "forward-delete-confirm")
+	hitForwardDeleteCancel        = tree.ID(forwardsHits, "forward-delete-cancel")
+	hitForwardDeleteClose         = tree.ID(forwardsHits, "forward-delete-close")
+	hitForwardDeleteDismiss       = tree.ID(forwardsHits, "forward-delete-dismiss")
 )
 
 // Settings: its explicit choices.
@@ -713,8 +732,22 @@ type State struct {
 	forwardRows []forwardRowView
 	// forwardClosed holds the rules whose ports the page folds away; a rule of
 	// several ports shows them unless it is in here.
-	forwardClosed      map[string]bool
-	forwardTreeLabel   func(int) string
+	forwardClosed    map[string]bool
+	forwardTreeLabel func(int) string
+	// forwardSearch, its field and whether the field is bound are the page's
+	// search box: it narrows the rules the tree shows to those naming what it
+	// holds, in their name, host, listener, destination or type.
+	forwardSearch      text.Editor
+	forwardSearchField ui.Field
+	forwardSearchBound bool
+	// forwardChecked holds the rules the page checked, by the record number that
+	// names a rule's row, so the batch buttons act on them whatever the list
+	// shows. It is cleared of rules that are gone wherever the page is declared.
+	forwardChecked map[uint32]bool
+	// forwardDelete is the question the open dialog asks, and forwardBatch the
+	// switches the batch settings dialog edits.
+	forwardDelete      forwardDelete
+	forwardBatch       forwardBatchSettings
 	forwardTreeContent func(int)
 	// forwardBrowsers are the running SSH browsers the page lists after the
 	// rules, made again wherever the page is declared.
@@ -4499,6 +4532,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.commandPaletteKey(event); handled {
+		return result
+	}
+	if result, handled := state.forwardKey(event); handled {
 		return result
 	}
 	if result, handled := state.knownHostsKey(event); handled {

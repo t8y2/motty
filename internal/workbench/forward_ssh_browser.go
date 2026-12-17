@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"github.com/vivaui/viva/ui"
+	"motty/internal/i18n"
 	"motty/internal/portforward"
 )
 
@@ -56,6 +57,13 @@ func (state *State) syncForwardBrowsers() {
 // forwards, then the running SSH browsers.
 func (state *State) forwardListRows() int {
 	return len(state.forwards) + len(state.forwardBrowsers)
+}
+
+// matchesSearch says whether a browser's row names what the search box holds:
+// what the row calls it, its host, its listener, or the SOCKS5 type it is.
+func (browser forwardBrowserRow) matchesSearch(messages i18n.Messages, query string) bool {
+	return query == "" || foldContains(messages.ForwardSSHBrowser, query) || foldContains(browser.host, query) ||
+		foldContains(browser.listener, query) || foldContains(forwardModeName(portforward.ModeSOCKS5), query)
 }
 
 // stopForwardBrowser closes the SSH browser of the tab the forwards page's

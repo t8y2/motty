@@ -795,6 +795,8 @@ const (
 	modalUpdate
 	modalUpdateProgress
 	modalFileProperties
+	modalForwardDelete
+	modalForwardBatchSettings
 	modalDashboard
 	modalDashboardAdd
 	modalModuleWindows
