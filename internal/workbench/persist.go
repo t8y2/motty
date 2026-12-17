@@ -311,10 +311,11 @@ type savedState struct {
 	// is not loopback, by forward identity. Opening a listener to a network is
 	// this computer's decision: a forward that arrives through sync keeps the
 	// loopback default until someone chooses an address here.
-	ForwardBindAddresses map[string]string   `json:"forward_bind_addresses,omitempty"`
-	Proxies              []savedProxy        `json:"proxies,omitempty"`
-	Sessions             []savedSession      `json:"sessions,omitempty"`
-	Deck                 *layoutcore.DeckDTO `json:"deck,omitempty"`
+	ForwardBindAddresses map[string]string                       `json:"forward_bind_addresses,omitempty"`
+	Proxies              []savedProxy                            `json:"proxies,omitempty"`
+	Sessions             []savedSession                          `json:"sessions,omitempty"`
+	Deck                 *layoutcore.DeckDTO                     `json:"deck,omitempty"`
+	EmptyTerminals       map[layoutcore.WorkspaceID]savedSession `json:"empty_terminals,omitempty"`
 	// An empty array distinguishes a new snapshot with no managed workspaces
 	// from an older snapshot that never recorded workspace identity.
 	WorkspaceLayouts []savedWorkspaceLayout `json:"workspace_layouts,omitzero"`
@@ -1036,6 +1037,12 @@ func (state *State) snapshot() savedState {
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()
 		saved.Deck = &deck
+		if len(state.focusTabs.emptyHosts) > 0 {
+			saved.EmptyTerminals = make(map[layoutcore.WorkspaceID]savedSession, len(state.focusTabs.emptyHosts))
+			for id, empty := range state.focusTabs.emptyHosts {
+				saved.EmptyTerminals[id] = empty.target
+			}
+		}
 	}
 	saved.WorkspaceLayouts = state.savedWorkspaceLayouts()
 	return saved
@@ -1271,6 +1278,7 @@ func (state *State) restore(saved savedState) {
 	}
 	sourceSessions := state.restoreSessions(saved.Sessions, saved.ActiveSession)
 	state.restoreWorkspaceDeck(saved.Deck, sourceSessions)
+	state.restoreEmptyTerminals(saved.EmptyTerminals)
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
 	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
@@ -1842,7 +1850,7 @@ func (state *State) restoreWorkspace(workspace string) {
 	case "session-logs":
 		state.activeSection = sectionSessionLogs
 	case "terminal":
-		if state.activeSessionID != 0 {
+		if state.activeSessionID != 0 || state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
 			state.activeSection = sectionTerminal
 		}
 	case "keys":

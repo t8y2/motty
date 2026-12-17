@@ -406,15 +406,16 @@ func TestTerminalSubtabNumberKeys(t *testing.T) {
 	if len(panes) != 9 {
 		t.Fatalf("expected nine terminals, got %d", len(panes))
 	}
+	modifier := state.focusTabChord(0).Modifiers
 	for _, digit := range "1234567891" {
-		event := gfx.KeyEvent{Target: state.activePaneContentFocus(), Modifiers: gfx.ModifierControl, Text: string(digit)}
+		event := gfx.KeyEvent{Target: state.activePaneContentFocus(), Modifiers: modifier, Text: string(digit)}
 		result := state.Shortcut(event)
 		if !result.Handled || state.activeSessionID != panes[digit-'1'].SessionID || state.deck.ActiveWorkspace() != workspace {
-			t.Fatalf("Ctrl+%c selected session %d", digit, state.activeSessionID)
+			t.Fatalf("subtab shortcut %c selected session %d", digit, state.activeSessionID)
 		}
 		event.Target, event.Release = result.Focus, true
 		if !state.Shortcut(event).Handled {
-			t.Fatalf("Ctrl+%c release reached the terminal", digit)
+			t.Fatalf("subtab shortcut %c release reached the terminal", digit)
 		}
 	}
 	if shell.typed() != "" {
@@ -422,15 +423,116 @@ func TestTerminalSubtabNumberKeys(t *testing.T) {
 	}
 	state.closeConfirmOff = true
 	state.Click(hitFocusTabClose.At(int(panes[1].ID)))
-	key := gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "9"}
-	state.Shortcut(key)
-	if state.activeSessionID != panes[0].SessionID {
-		t.Fatal("a missing tab changed focus")
+	key := gfx.KeyEvent{Modifiers: modifier, Text: "9"}
+	if state.Shortcut(key).Handled || state.activeSessionID != panes[0].SessionID {
+		t.Fatal("a missing subtab must leave the digit to the terminal")
 	}
 	key.Text = "2"
 	state.Shortcut(key)
 	if state.activeSessionID != panes[2].SessionID {
 		t.Fatal("shortcut did not follow visible order after close")
+	}
+}
+
+func TestTerminalSubtabShortcutRouting(t *testing.T) {
+	for _, platform := range []struct {
+		name            string
+		primary, subtab gfx.Modifiers
+		label           string
+	}{
+		{"macOS", gfx.ModifierMeta, gfx.ModifierControl, "Ctrl+1"},
+		{"Windows and Linux", gfx.ModifierControl, gfx.ModifierAlt, "Alt+1"},
+	} {
+		t.Run(platform.name, func(t *testing.T) {
+			old := primaryModifier
+			primaryModifier = platform.primary
+			defer func() { primaryModifier = old }()
+			state, _, _, _ := liveSession(t)
+			state.terminalFocusTabsTop = true
+			state.Resize(gfx.Size{Width: 1100, Height: 690})
+			first := state.deck.ActiveWorkspace()
+			state.newHostSession(state.sessions[0].host)
+			second := state.deck.ActiveWorkspace()
+			outer := gfx.KeyEvent{Modifiers: platform.primary, Text: "1"}
+			if !state.Shortcut(outer).Handled || state.deck.ActiveWorkspace() != first {
+				t.Fatal("a single subtab intercepted the outer shortcut")
+			}
+			for _, release := range []bool{false, true} {
+				if state.Shortcut(gfx.KeyEvent{Modifiers: platform.subtab, Text: "2", Release: release}).Handled {
+					t.Fatal("an out-of-range shortcut was swallowed")
+				}
+			}
+			state.Click(hitFocusTabAdd)
+			panes := state.Panes(nil)
+			if len(panes) != 2 {
+				t.Fatal("expected two subtabs")
+			}
+			key := gfx.KeyEvent{Modifiers: platform.subtab, Text: "1"}
+			if !state.Shortcut(key).Handled || state.activeSessionID != panes[0].SessionID {
+				t.Fatal("the platform shortcut did not select the first pane")
+			}
+			for i, pane := range panes {
+				session, _ := state.sessionByIDPointer(pane.SessionID)
+				state.renameSession(session, []string{"Logs", "Console"}[i])
+				session.customTitle = true
+				state.workspaceFocusTabLabel(i, pane, true)
+			}
+			state.reorderWorkspaceFocusTab(first, panes[1].ID, 0)
+			moved := state.Panes(nil)[0]
+			label := state.workspaceFocusTabLabel(0, moved, true)
+			if moved.ID != panes[1].ID || label.title != "Console" || !strings.HasSuffix(label.tooltip, platform.label) {
+				t.Fatalf("wrong shortcut after moving the second subtab: %q", label.tooltip)
+			}
+			if !state.Shortcut(key).Handled || state.activeSessionID != moved.SessionID {
+				t.Fatal("reordered tooltip and keyboard target disagree")
+			}
+			outer.Text = "2"
+			if !state.Shortcut(outer).Handled || state.deck.ActiveWorkspace() != second {
+				t.Fatal("subtabs intercepted the outer shortcut")
+			}
+			state.activateWorkspace(first)
+			chord := state.focusTabChord(0)
+			if _, ok := state.shortcuts.bind(shortcutTabNumber, chord); !ok {
+				t.Fatal("cannot assign a custom outer shortcut")
+			}
+			if strings.HasSuffix(state.workspaceFocusTabLabel(0, moved, true).tooltip, platform.label) {
+				t.Fatal("tooltip still advertises a shortcut assigned to the outer tabs")
+			}
+			key.Text = "2"
+			if !state.Shortcut(key).Handled || state.deck.ActiveWorkspace() != second {
+				t.Fatal("custom outer shortcut was ignored")
+			}
+		})
+	}
+}
+
+func TestEmptyTerminalRestoresWithoutConnecting(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.terminalFocusTabsTop = true
+	state.closeConfirmOff = true
+	openHost(state)
+	id := state.deck.ActiveWorkspace()
+	title := state.workspaceTabs[0].Title
+	target := state.sessions[0].host.CatalogID
+	state.closeActivePaneOrTab()
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	restored := newTestState(t, options)
+	restored.Wake()
+	if !restored.terminalPage() || restored.deck.ActiveWorkspace() != id || restored.activeSessionID != 0 ||
+		len(restored.sessions) != 0 || len(world.conns) != 1 || restored.workspaceTabs[0].Title != title {
+		t.Fatal("restart must retain the empty host tab without dialing")
+	}
+	empty := restored.focusTabs.emptyHosts[id]
+	if empty == nil || empty.target.CatalogID != target || empty.badge.ID == 0 {
+		t.Fatal("lost the saved host identity or icon")
+	}
+	restored.Click(hitFocusTabCreate)
+	if len(world.conns) != 2 || len(restored.sessions) != 1 || restored.sessions[0].host.CatalogID != target ||
+		restored.deck.ActiveWorkspace() != id || len(restored.focusTabs.emptyHosts) != 0 {
+		t.Fatal("restart did not open the original host in place")
 	}
 }
 

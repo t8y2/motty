@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -21,6 +22,7 @@ var (
 
 type workspaceFocusTabLabels struct {
 	title, status, label, tooltip string
+	chord                         keymap.Chord
 	width                         float32
 }
 
@@ -48,14 +50,52 @@ func (state *State) rememberEmptyHost(id layoutcore.WorkspaceID, empty *emptyTer
 	state.focusTabs.emptyHosts[id] = empty
 }
 
+// Remember the catalog identity, so an edited host follows its current settings
+// and a deleted host cannot silently resolve to a different one at the same address.
+func (session *Session) emptyTerminalTarget() savedSession {
+	if session.HostID == localHostID {
+		return savedSession{Local: true, LocalShell: session.host.localShell}
+	}
+	if id := session.savedCatalogID(); id != "" {
+		return savedSession{SavedHost: true, CatalogID: id}
+	}
+	target := session.savedSession()
+	target.WorkspaceCommand = WorkspaceCommand{}
+	return target
+}
+
+func (state *State) emptyTerminalHost(target savedSession) (Host, bool) {
+	var host Host
+	var ok bool
+	if target.SavedHost && target.CatalogID != "" {
+		host, ok = state.hostByCatalogID(state.resolveMerged(target.CatalogID))
+	} else {
+		host, ok = state.restoreSessionHost(target)
+	}
+	return host, ok && !host.isWeb() && !host.isDesktop()
+}
+
+func (state *State) restoreEmptyTerminals(targets map[layoutcore.WorkspaceID]savedSession) {
+	clear(state.focusTabs.emptyHosts)
+	for id, target := range targets {
+		panes := state.deck.Panes(id, nil)
+		if len(panes) != 1 || panes[0].SessionID != 0 {
+			continue
+		}
+		if host, ok := state.emptyTerminalHost(target); ok {
+			state.rememberEmptyHost(id, &emptyTerminalHost{target: target, badge: host})
+		}
+	}
+}
+
 func (state *State) createTerminalInEmptyTab() {
 	id := state.deck.ActiveWorkspace()
 	empty := state.focusTabs.emptyHosts[id]
 	if !state.terminalPage() || empty == nil {
 		return
 	}
-	host, ok := state.restoreSessionHost(empty.target)
-	if !ok || host.isWeb() || host.isDesktop() {
+	host, ok := state.emptyTerminalHost(empty.target)
+	if !ok {
 		// A deleted host leaves the ordinary connection picker in this pane.
 		delete(state.focusTabs.emptyHosts, id)
 		state.pendingFocus = hitNewTabLocal
@@ -221,12 +261,13 @@ func (state *State) workspaceFocusTabLabel(index int, pane Pane, sameHost bool) 
 		}
 		status, _ = state.sessionStatus(session)
 	}
+	chord := state.focusTabChord(index)
 	cached := &state.focusTabs.labels[index]
-	if cached.label == "" || cached.title != title || cached.status != status {
-		cached.title, cached.status = title, status
+	if cached.label == "" || cached.title != title || cached.status != status || cached.chord != chord {
+		cached.title, cached.status, cached.chord = title, status, chord
 		cached.label, cached.tooltip = title, title+"  "+status
-		if index < 9 {
-			cached.tooltip += "  Ctrl+" + strconv.Itoa(index+1)
+		if chord.Valid() {
+			cached.tooltip += "  " + chord.Label()
 		}
 	}
 	return cached

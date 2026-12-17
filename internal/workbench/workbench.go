@@ -1799,6 +1799,7 @@ func (state *State) loadApplicationProfile() {
 	if state.options.Blank {
 		// Settings and hosts, but none of the tabs the last session left.
 		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.EmptyTerminals = nil
 	}
 	// The user's schemes are part of the choices restore validates saved ids
 	// against, so they are read before the saved state.
@@ -3044,7 +3045,7 @@ func (state *State) endSession(id uint32, keepHost bool) {
 		if keepHost {
 			_, _ = state.deck.Unbind(workspaceID, paneID)
 			state.rememberEmptyHost(workspaceID, &emptyTerminalHost{
-				target: session.savedSession(),
+				target: session.emptyTerminalTarget(),
 				badge:  session.tabBadgeHost(),
 			})
 			if state.terminalPage() && state.deck.ActiveWorkspace() == workspaceID {

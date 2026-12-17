@@ -62,4 +62,11 @@ Command+Shift+Z as Ctrl+Shift+Z; see
 
 When a pane is maximized, its tab strip defaults to the bottom. Choose Top or Bottom under **Settings > Terminal > Display > Layout & scrolling > Split pane tab position**. Drag the tabs to reorder them. Dropping saves the order, which also applies to the restored tiled view without changing split proportions and survives restarting the app. Drag near either edge to scroll the tab strip, or press Esc to cancel.
 
-With the pane tab strip visible, press `Ctrl+1` through `Ctrl+9` to select the first nine tabs from left to right. With the strip at the top, closing the last terminal keeps the host tab open. Select **New terminal** to start a session on the same host.
+When the pane tab strip is visible, digits 1 through 9 select tabs from left to right. Shortcut hints follow the new positions after a drag.
+
+| Platform | Main tabs (default) | Terminal subtabs |
+| --- | --- | --- |
+| macOS | `Command+1` through `Command+9` | `Ctrl+1` through `Ctrl+9` |
+| Windows and Linux | `Ctrl+1` through `Ctrl+9` | `Alt+1` through `Alt+9` |
+
+Existing shortcut and snippet bindings take priority. A digit with no matching subtab passes through to the terminal. With the strip at the top, closing the last terminal keeps the host tab open across restarts. Select **New terminal** to reconnect to the same host.

@@ -120,12 +120,13 @@ const (
 // development builds. Workspace identity travels with its deck; all other
 // settings remain shared in local state.
 type savedWorkspace struct {
-	NoteSidebars     *savedNoteSidebars     `json:"note_sidebars,omitempty"`
-	Workspace        string                 `json:"workspace,omitempty"`
-	Sessions         []savedSession         `json:"sessions,omitempty"`
-	ActiveSession    int                    `json:"active_session,omitempty"`
-	Deck             *layoutcore.DeckDTO    `json:"deck,omitempty"`
-	WorkspaceLayouts []savedWorkspaceLayout `json:"workspace_layouts,omitzero"`
+	NoteSidebars     *savedNoteSidebars                      `json:"note_sidebars,omitempty"`
+	Workspace        string                                  `json:"workspace,omitempty"`
+	Sessions         []savedSession                          `json:"sessions,omitempty"`
+	ActiveSession    int                                     `json:"active_session,omitempty"`
+	Deck             *layoutcore.DeckDTO                     `json:"deck,omitempty"`
+	EmptyTerminals   map[layoutcore.WorkspaceID]savedSession `json:"empty_terminals,omitempty"`
+	WorkspaceLayouts []savedWorkspaceLayout                  `json:"workspace_layouts,omitzero"`
 }
 
 func clearSavedWorkspace(saved *savedState) {
@@ -133,6 +134,7 @@ func clearSavedWorkspace(saved *savedState) {
 	saved.Sessions = nil
 	saved.ActiveSession = 0
 	saved.Deck = nil
+	saved.EmptyTerminals = nil
 	saved.WorkspaceLayouts = nil
 	saved.NoteSidebars = nil
 }
@@ -162,6 +164,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 	saved.Sessions = workspace.Sessions
 	saved.ActiveSession = workspace.ActiveSession
 	saved.Deck = workspace.Deck
+	saved.EmptyTerminals = workspace.EmptyTerminals
 	saved.WorkspaceLayouts = workspace.WorkspaceLayouts
 	saved.NoteSidebars = workspace.NoteSidebars
 	return nil
@@ -389,7 +392,7 @@ var stateVersionFields = map[string]bool{"version": true, "host_catalog_version"
 // so two windows of one process never write each other's tabs.
 var windowStateFields = map[string]bool{
 	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true,
-	"workspace": true, "workspace_layouts": true,
+	"workspace": true, "workspace_layouts": true, "empty_terminals": true,
 	"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
 }
 
@@ -1227,7 +1230,7 @@ type localWrite struct {
 
 func isWorkspaceField(name string) bool {
 	switch name {
-	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars":
+	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars", "empty_terminals":
 		return true
 	default:
 		return false

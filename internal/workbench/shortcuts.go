@@ -658,10 +658,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if chord.Modifiers == gfx.ModifierControl && tabNumberChord(chord) &&
-		(action == shortcutNone || action == shortcutTabNumber) && state.snippetFor(chord, -1) < 0 {
-		if result := state.focusTabNumberShortcut(event, int(chord.Char-'1')); result.Handled {
-			return result
+	if action == shortcutNone && tabNumberChord(chord) {
+		index := int(chord.Char - '1')
+		if chord == state.focusTabChord(index) {
+			if result := state.focusTabNumberShortcut(event, index); result.Handled {
+				return result
+			}
 		}
 	}
 	if event.Release {
@@ -892,7 +894,23 @@ func (state *State) shortcutTextInput(target gfx.ID) bool {
 		state.AIPanelInput(context) != nil
 }
 
-// Ctrl+digits follow the visible pane order, including after a drag.
+// Leave the primary digit row to the outer tabs and respect user bindings.
+func (state *State) focusTabChord(index int) keymap.Chord {
+	if index < 0 || index >= 9 {
+		return keymap.Chord{}
+	}
+	modifier := gfx.ModifierAlt
+	if primaryModifier == gfx.ModifierMeta {
+		modifier = gfx.ModifierControl
+	}
+	chord := keymap.Chord{Modifiers: modifier, Char: '1' + byte(index)}
+	if state.shortcuts.actionFor(chord) != shortcutNone || state.snippetFor(chord, -1) >= 0 {
+		return keymap.Chord{}
+	}
+	return chord
+}
+
+// Pane numbers follow the visible order, including after a drag.
 func (state *State) focusTabNumberShortcut(event gfx.KeyEvent, index int) gfx.EventResult {
 	if !state.terminalPage() || state.modal != modalNone || state.monitorProcessDetailsOpen() ||
 		state.focusTabs.drag.pane != 0 || !state.showFocusTabs(state.deck.ActiveWorkspace()) {
@@ -902,7 +920,10 @@ func (state *State) focusTabNumberShortcut(event gfx.KeyEvent, index int) gfx.Ev
 		return gfx.EventResult{}
 	}
 	state.refreshWorkspaceViews()
-	if event.Repeat || event.Release || index >= len(state.panes) {
+	if index >= len(state.panes) {
+		return gfx.EventResult{}
+	}
+	if event.Repeat || event.Release {
 		return gfx.EventResult{Handled: true}
 	}
 	state.selectWorkspaceFocusTab(state.panes[index].ID, true)
