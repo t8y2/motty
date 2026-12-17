@@ -58,6 +58,9 @@ func NewRDPCrypto(clientRandom, serverRandom []byte, method uint32, log *slog.Lo
 	if len(clientRandom) < 32 || len(serverRandom) < 32 {
 		return nil, fmt.Errorf("security exchange randoms too short: client %d, server %d bytes", len(clientRandom), len(serverRandom))
 	}
+	if method == MethodFIPS {
+		return nil, fmt.Errorf("FIPS encryption (3DES) is not supported")
+	}
 	macKey, encKey, decKey := deriveSessionKeys(clientRandom, serverRandom, method)
 
 	encCipher, err := rc4.NewCipher(encKey)

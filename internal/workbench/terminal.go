@@ -1750,6 +1750,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
 	t.screen.ForgetRunningCommand()
+	t.autofill.Reset()
 	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive

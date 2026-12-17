@@ -8,6 +8,9 @@ func (t *Terminal) printASCII(run []byte) {
 		t.notePromptWrite()
 	}
 	t.clearStalePrompt()
+	if !t.pend {
+		t.noteEditedWrite()
+	}
 	l := t.scr.lines[t.cy]
 	t.stamp(l)
 	if t.fillASCII(l, run) {
@@ -20,6 +23,7 @@ func (t *Terminal) printASCII(run []byte) {
 			l = t.scr.lines[t.cy]
 			t.stamp(l)
 			wrapped = true
+			t.noteEditedWrite()
 		}
 		if !wrapped && t.cx == 0 {
 			t.startHardLine()
@@ -95,6 +99,7 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
 	t.clearStalePrompt()
+	t.noteEditedWrite()
 	for len(runes) > 0 {
 		n := t.fillRun(runes)
 		if n == 0 {
@@ -237,6 +242,7 @@ func (t *Terminal) print(r rune) {
 		t.startHardLine()
 	}
 	t.notePromptWrite()
+	t.noteEditedWrite()
 	t.stamp(l)
 	x := t.cx
 	if t.modes.Insert {

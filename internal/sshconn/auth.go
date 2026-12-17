@@ -925,8 +925,8 @@ func (identity *lockedIdentity) SignWithAlgorithm(rand io.Reader, data []byte, a
 
 // Algorithms names what the key will sign with once unlocked. It cannot ask the
 // key itself, so it reports what its format allows, in the order x/crypto uses
-// (see algorithmsForKeyFormat): RSA keys offer the SHA-2 variants, every other
-// format only its own name.
+// (see algorithmsForKeyFormat): RSA keys offer the SHA-2 variants, SHA-512
+// first like OpenSSH, and every other format only its own name.
 func (identity *lockedIdentity) Algorithms() []string {
 	identity.mu.Lock()
 	signer := identity.signer
@@ -940,7 +940,7 @@ func (identity *lockedIdentity) Algorithms() []string {
 	}
 	switch pub.Type() {
 	case ssh.KeyAlgoRSA, ssh.CertAlgoRSAv01:
-		return []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA}
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
 	default:
 		return []string{pub.Type()}
 	}

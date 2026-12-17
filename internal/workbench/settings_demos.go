@@ -73,6 +73,9 @@ type settingsDemoUI struct {
 	last    time.Duration
 	row     gfx.Rect
 	panel   gfx.Rect
+	// focus is the control the keyboard was on when the demo opened from
+	// somewhere other than its row, until the keyboard moves.
+	focus gfx.ID
 }
 
 // settingsDemoButton declares the ▶ beside a row's name, a button of its
@@ -101,7 +104,11 @@ func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 		}
 		d.Canvas.DrawPath(settingsDemoMark, gfx.Rect{X: r.X + 6, Y: r.Y + 4.5, Width: 8, Height: 9}, gfx.PathStyle{Fill: ink})
 	})
-	button.Tooltip(state.messages.SettingsDemos.Show)
+	// The open panel says what the ▶ does; its tooltip would also take the
+	// Escape meant for the panel.
+	if !open {
+		button.Tooltip(state.messages.SettingsDemos.Show)
+	}
 	if button.Clicked() {
 		if open {
 			state.closeSettingsDemo()
@@ -127,7 +134,7 @@ func (page *settingsPage) settingsDemoPanel(demo settingsDemo, row ui.Box) {
 		Align: ui.Start, AlignOffset: 12, Offset: 2, Width: settingsDemoWidth + 16, Padding: 8,
 		NoDismiss: true, KeepOpenOnAnchor: true, Instant: state.animationsOff,
 	}
-	ui.Popover(row, &shown, spec, func() { state.declareSettingsDemo(demo) })
+	ui.Popover(row, &shown, spec, func() { page.demoBody = state.declareSettingsDemo(demo) })
 }
 
 // settingsDemoPlaced notes where the open demo's row and panel were laid
@@ -143,9 +150,11 @@ func (state *State) settingsDemoPlaced(canvas *gfx.Canvas, page *settingsPage) {
 		state.closeSettingsDemo()
 		return
 	}
-	view.row = page.demoRow.Rect()
-	if bounds, ok := canvas.HitBounds(hitSettingsDemoScene); ok {
-		view.panel = gfx.Rect{X: bounds.X - 8, Y: bounds.Y - 8, Width: bounds.Width + 16, Height: bounds.Height + 60}
+	view.row = demoClip(page.demoRow.Rect(), page.scroll.Rect())
+	// The panel is its body and the padding around it, as laid out.
+	if page.demoBody.Valid() {
+		body := page.demoBody.Rect()
+		view.panel = gfx.Rect{X: body.X - 9, Y: body.Y - 9, Width: body.Width + 18, Height: body.Height + 18}
 	}
 	// A search result's row is measured in this paint and shown in the next.
 	if page.anchored || state.settings.jump != "" {
@@ -156,7 +165,10 @@ func (state *State) settingsDemoPlaced(canvas *gfx.Canvas, page *settingsPage) {
 		canvas.RequestFrame()
 		return
 	}
-	if focused := canvas.FocusVisible(); !focused.IsZero() {
+	// The keyboard leaving the row closes it; where it was when the demo
+	// opened, the search box say, is not a move.
+	if focused := canvas.FocusVisible(); !focused.IsZero() && focused != view.focus {
+		view.focus = gfx.ID{}
 		if bounds, ok := canvas.HitBounds(focused); ok && !demoInside(bounds, view.row) {
 			state.closeSettingsDemo()
 			canvas.RequestFrame()
@@ -188,6 +200,16 @@ func (state *State) settingsDemoKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+// demoClip is the part of rect inside area.
+func demoClip(rect, area gfx.Rect) gfx.Rect {
+	x, y := max(rect.X, area.X), max(rect.Y, area.Y)
+	right, bottom := min(rect.X+rect.Width, area.X+area.Width), min(rect.Y+rect.Height, area.Y+area.Height)
+	if right <= x || bottom <= y {
+		return gfx.Rect{}
+	}
+	return gfx.Rect{X: x, Y: y, Width: right - x, Height: bottom - y}
+}
+
 // demoInside reports whether rect lies within area.
 func demoInside(rect, area gfx.Rect) bool {
 	return area.Width > 0 && rect.X >= area.X && rect.Y >= area.Y &&
@@ -202,11 +224,12 @@ func (state *State) closeSettingsDemo() {
 	state.settings.demo = settingsDemoUI{}
 }
 
-// declareSettingsDemo declares the panel's body: the scene and its caption.
-// The scene is a status that says the caption again when the value changes.
-func (state *State) declareSettingsDemo(demo settingsDemo) {
+// declareSettingsDemo declares the panel's body, the scene and its caption,
+// and returns it. The scene is a status that says the caption again when the
+// value changes.
+func (state *State) declareSettingsDemo(demo settingsDemo) ui.Box {
 	caption := state.settingsDemoCaption(demo)
-	ui.Column().Width(settingsDemoWidth).Gap(7).Children(func() {
+	return ui.Column().Width(settingsDemoWidth).Gap(7).Children(func() {
 		ui.Slot().Size(settingsDemoWidth, settingsDemoHeight).Shrink(0).Draw(func(d *ui.DrawContext) {
 			d.Canvas.HitWithOptions(hitSettingsDemoScene, d.Rect, caption, gfx.HitOptions{Role: gfx.RoleStatus, Live: gfx.LivePolite, SkipFocus: true})
 			scene := newDemoScene(state, d.Canvas, d.Rect, state.settingsDemoTime(d.Canvas))
@@ -228,18 +251,17 @@ func (state *State) settingsDemoTime(canvas *gfx.Canvas) float32 {
 	}
 	view := &state.settings.demo
 	now := canvas.Now()
+	// The pointer over the scene, or the window going to the background,
+	// holds it; the time held does not count.
 	switch {
-	case canvas.Hovered() == hitSettingsDemoScene:
+	case canvas.Hovered() == hitSettingsDemoScene || !canvas.WindowActive():
 		view.paused = true
 	case view.started && !view.paused:
 		view.elapsed += now - view.last
 		fallthrough
 	default:
 		view.paused = false
-		// A window in the background holds the scene until it is in front.
-		if canvas.WindowActive() {
-			canvas.RequestFrameIn(time.Second / 30)
-		}
+		canvas.RequestFrameIn(time.Second / 30)
 	}
 	view.started, view.last = true, now
 	return float32(view.elapsed%settingsDemoLoop) / float32(settingsDemoLoop)
