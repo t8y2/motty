@@ -368,7 +368,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
-	state.syncSFTPSearch(view, folder)
+	state.syncSFTPSearch(view, folder, now)
 }
 
 func (state *State) refreshLocalCoverage(folder *sftpFolder) {

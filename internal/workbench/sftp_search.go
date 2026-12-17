@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"motty/internal/charset"
 	"motty/internal/sftpclient"
@@ -55,10 +56,12 @@ type sftpSearch struct {
 	summary sftpclient.WalkSummary
 	failure string // why the search could not start
 
-	query   string
-	folded  string
-	rows    []sftpRow // the matches, up to maxSearchResults, as rows of the list
-	matched int       // matches found, including those past maxSearchResults
+	query    string
+	parsed   sftpFilterQuery
+	parseErr *sftpFilterError
+	now      time.Time
+	rows     []sftpRow // the matches, up to maxSearchResults, as rows of the list
+	matched  int       // matches found, including those past maxSearchResults
 	// selected is the result pressed, or -1.
 	selected int
 
@@ -77,8 +80,10 @@ type sftpSearch struct {
 // a search keeps up to maxSearchEntries of them. dir is its folder relative to
 // the root with "/" between folders, "" for the root itself.
 type sftpSearchItem struct {
-	dir, name, label, folded string
-	mode                     os.FileMode
+	dir, name, label string
+	mode             os.FileMode
+	size             int64
+	modTime          time.Time
 }
 
 // searching reports whether the folder's list shows search results instead of
@@ -107,8 +112,9 @@ func sftpSearchAvailable(view *sftpView, local bool) bool {
 // goes on to the end of the tree whatever the query becomes, and is dropped
 // only when the switch goes off or the folder or the hidden-files setting
 // changes. A query that only changed is matched again against what was read.
-func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder) {
+func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder, now time.Time) {
 	query := folder.filterInputEditor().String()
+	_, queryErr := parseSFTPFilterQuery(query)
 	local := folder == &view.lfolder
 	// The detached window has lists of its own that do not show results, so a
 	// reading on its behalf would only use a channel to show nothing.
@@ -121,11 +127,11 @@ func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder) {
 		stopSFTPSearch(folder)
 	}
 	search := folder.search
-	if search == nil && query != "" && folder.filterErr == nil {
+	if search == nil && query != "" && queryErr == nil {
 		search = state.startSFTPSearch(view, folder)
 	}
 	if search != nil && search.query != query {
-		search.match(query)
+		search.matchAt(query, now)
 		state.loadTypeIcons(view, search.rows)
 		folder.first, folder.scrollOffset, folder.wheel = 0, 0, 0
 	}
@@ -221,7 +227,10 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 			for index, entry := range found {
 				name := entry.Entry.Name
 				label := charset.DecodeFilename(name, encoding)
-				items[index] = sftpSearchItem{dir: dir, name: name, label: label, folded: strings.ToLower(label), mode: entry.Entry.Mode}
+				items[index] = sftpSearchItem{
+					dir: dir, name: name, label: label, mode: entry.Entry.Mode,
+					size: entry.Entry.Size, modTime: entry.Entry.ModTime,
+				}
 			}
 			state.handSearch(view, folder, search, items, false, sftpclient.WalkSummary{}, "")
 		})
@@ -282,9 +291,17 @@ func (search *sftpSearch) add(items []sftpSearchItem) {
 
 // match matches every item read so far against a new query.
 func (search *sftpSearch) match(query string) {
-	search.query, search.folded = query, strings.ToLower(query)
+	search.matchAt(query, time.Now())
+}
+
+// matchAt fixes the query and the clock for this evaluation. Items handed over
+// later by the walk reuse both, so a relative age threshold does not drift as
+// the search streams in more folders.
+func (search *sftpSearch) matchAt(query string, now time.Time) {
+	search.query, search.now = query, now
+	search.parsed, search.parseErr = parseSFTPFilterQuery(query)
 	search.rows, search.matched, search.selected = search.rows[:0], 0, -1
-	if query == "" {
+	if query == "" || search.parseErr != nil {
 		return
 	}
 	for index := range search.items {
@@ -293,21 +310,30 @@ func (search *sftpSearch) match(query string) {
 }
 
 func (search *sftpSearch) matchItem(item *sftpSearchItem) {
-	if search.folded == "" || !strings.Contains(item.folded, search.folded) {
-		return
-	}
-	search.matched++
-	if len(search.rows) >= maxSearchResults {
+	if search.query == "" || search.parseErr != nil {
 		return
 	}
 	label := item.label
 	if label == "" {
 		label = item.name
 	}
-	start, end, _ := sftpFilterMatch(label, search.query)
-	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
+	entry := sftpclient.Entry{Name: item.name, Mode: item.mode, Size: item.size, ModTime: item.modTime}
+	if !search.parsed.match(entry, label, search.now) {
+		return
+	}
+	search.matched++
+	if len(search.rows) >= maxSearchResults {
+		return
+	}
+	start, end := 0, 0
+	if highlight := search.parsed.nameHighlight(); highlight != "" {
+		if foundStart, foundEnd, ok := sftpFilterMatch(label, highlight); ok {
+			start, end = foundStart, foundEnd
+		}
+	}
+	icon, mono := sftpFileIcon(entry)
 	search.rows = append(search.rows, sftpRow{
-		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
+		entry: entry, icon: icon, mono: mono,
 		matchStart: start, matchEnd: end, where: item.dir,
 		cells: [1 + sftpColumnCount]string{1: label},
 	})
@@ -333,6 +359,10 @@ func (state *State) refreshSFTPSearchStatus(view *sftpView, folder *sftpFolder) 
 		return
 	}
 	m := state.messages.Tools
+	if search.parseErr != nil {
+		view.status = state.sftpFilterErrorMessage(search.parseErr)
+		return
+	}
 	if search.failure != "" {
 		view.status = fmt.Sprintf(m.FilesSearchUnavailableFmt, search.failure)
 		return
