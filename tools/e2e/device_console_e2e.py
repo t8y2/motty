@@ -117,6 +117,8 @@ run("""
     settle 300
     click "允许外部代理（MCP）"
     settle 500
+    scroll 900 500 0 600
+    settle 300
     click "全部允许"
     settle 300
     click "确认全部允许"
@@ -305,6 +307,8 @@ run("""
     click "设置"
     settle 300
     click "MCP"
+    settle 300
+    scroll 900 500 0 600
     settle 300
     click "询问"
     settle 500

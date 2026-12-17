@@ -1047,10 +1047,16 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		// The long names fit a wide page; a narrow one says only HTTP and stdio.
 		state.mcpViaShort = page.width < 640
 		// Which configuration is shown is a view of this page, not a setting.
-		settingsChoiceRow(page, m.MCPSecConnectVia, state.mcpViaDescription(*via), via, mcpViaChoices[:], state.mcpViaLabel, func() {}, nil)
+		// What each way means takes as many lines as it needs, under the
+		// choice, rather than the two a row's description is cut to.
+		settingsChoiceRow(page, m.MCPSecConnectVia, "", via, mcpViaChoices[:], state.mcpViaLabel, func() {}, nil)
+		ui.Column().FillWidth().PadSides(0, 18, 12, 18).Children(func() {
+			ui.Wrap(state.mcpViaDescription(*via)).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
+		})
 		if *via == mcpViaStdio {
+			page.separator()
 			state.paintMCPConfigBlock(page, aiMCPConfigView{
-				title: m.AgentConfig, description: m.AgentConfigDesc,
+				title: m.MCPConfig, description: m.AgentConfigDesc,
 				client: &state.ai.cfg.agentClient, agent: true,
 				copyID: hitAISetAgentCopy, ready: true,
 				preview: state.aiAgentPreview(),
