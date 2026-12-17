@@ -1083,36 +1083,39 @@ type Messages struct {
 	KnownHostsVerifyWarning         string
 
 	// SSH identity management and private-key passphrase prompts.
-	KeyTitle                    string
-	KeyDescription              string
-	KeyImport                   string
-	KeyRemove                   string
-	KeyMore                     string
-	KeyColumnName               string
-	KeyColumnType               string
-	KeyColumnProtection         string
-	KeyColumnCertificate        string
-	KeyCertificate              string
-	KeyCertificateTitle         string
-	KeyCertificatePresent       string
-	KeyCertificateAttachedFmt   string
-	KeyCertificateInvalid       string
-	KeyCertificateIgnoredFmt    string
-	KeyColumnFingerprint        string
-	KeyEmpty                    string
-	KeyEmptySub                 string
-	KeyCountFmt                 string
-	KeyListScroll               string
-	KeyUnavailable              string
-	KeyUnencrypted              string
-	KeyPassphraseProtected      string
-	KeyEncryptedUnknown         string
-	KeyImportTitle              string
-	KeyImportCanceled           string
-	KeyImportFailedFmt          string
-	KeyInvalidFmt               string
-	KeyImportedFmt              string
-	KeyNothingImported          string
+	KeyTitle                  string
+	KeyDescription            string
+	KeyImport                 string
+	KeyRemove                 string
+	KeyMore                   string
+	KeyColumnName             string
+	KeyColumnType             string
+	KeyColumnProtection       string
+	KeyColumnCertificate      string
+	KeyCertificate            string
+	KeyCertificateTitle       string
+	KeyCertificatePresent     string
+	KeyCertificateAttachedFmt string
+	KeyCertificateInvalid     string
+	KeyCertificateIgnoredFmt  string
+	KeyColumnFingerprint      string
+	KeyEmpty                  string
+	KeyEmptySub               string
+	KeyCountFmt               string
+	KeyListScroll             string
+	KeyUnavailable            string
+	KeyUnencrypted            string
+	KeyPassphraseProtected    string
+	KeyEncryptedUnknown       string
+	KeyImportTitle            string
+	KeyImportCanceled         string
+	KeyImportFailedFmt        string
+	KeyInvalidFmt             string
+	KeyImportedFmt            string
+	KeyNothingImported        string
+	// KeySecurityKeyNeedsFile explains why a browser cannot import a hardware
+	// security key: the agent resolves it by path, which a page does not have.
+	KeySecurityKeyNeedsFile     string
 	KeySelected                 string
 	KeyRemoved                  string
 	KeyInUseFmt                 string
@@ -1381,49 +1384,52 @@ type Messages struct {
 	HostPickerNoMatches string
 
 	// SFTP remote-file page.
-	SFTPFiles               string
-	SFTPUp                  string
-	SFTPRefresh             string
-	SFTPDownload            string
-	SFTPUpload              string
-	SFTPUploadDirectory     string
-	SFTPNewFile             string
-	SFTPNewDirectory        string
-	SFTPSudoEnable          string
-	SFTPSudoTitle           string
-	SFTPSudoDisable         string
-	SFTPModeToggle          string
-	SFTPSudoHint            string
-	SFTPSudoPassword        string
-	SudoPasswordPlaceholder string
-	SudoSessionOnlyNote     string
-	SudoConfirmEnable       string
-	SFTPSudoBusy            string
-	SudoCommandsEnable      string
-	SudoCommandsTitle       string
-	SudoCommandsDisable     string
-	SudoCommandsHint        string
-	DashboardSudoEnable     string
-	DashboardSudoTitle      string
-	DashboardSudoDisable    string
-	DashboardSudoHint       string
-	SFTPOpen                string
-	SFTPExecute             string
-	SFTPExecuteTerminalBusy string
-	SFTPRename              string
-	SFTPMove                string
-	SFTPDelete              string
-	SFTPPermissions         string
-	SFTPCancelTransfer      string
-	SFTPLoading             string
-	SFTPUnavailable         string
-	SFTPCanceling           string
-	SFTPCanceled            string
-	SFTPSaveTitle           string
-	SFTPSaveCanceled        string
-	SFTPEmpty               string
-	SFTPErrorFmt            string
-	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
+	SFTPFiles           string
+	SFTPUp              string
+	SFTPRefresh         string
+	SFTPDownload        string
+	SFTPUpload          string
+	SFTPUploadDirectory string
+	// SFTPUploadDirectoryInBrowser and SFTPDownloadDirectoryInBrowser say why
+	// a browser cannot move a folder through the system's file dialogs.
+	SFTPUploadDirectoryInBrowser   string
+	SFTPDownloadDirectoryInBrowser string
+	SFTPNewFile                    string
+	SFTPNewDirectory               string
+	SFTPSudoEnable                 string
+	SFTPSudoTitle                  string
+	SFTPSudoDisable                string
+	SFTPModeToggle                 string
+	SFTPSudoHint                   string
+	SFTPSudoPassword               string
+	SudoPasswordPlaceholder        string
+	SudoSessionOnlyNote            string
+	SudoConfirmEnable              string
+	SFTPSudoBusy                   string
+	SudoCommandsEnable             string
+	SudoCommandsTitle              string
+	SudoCommandsDisable            string
+	SudoCommandsHint               string
+	DashboardSudoEnable            string
+	DashboardSudoTitle             string
+	DashboardSudoDisable           string
+	DashboardSudoHint              string
+	SFTPOpen                       string
+	SFTPExecute                    string
+	SFTPExecuteTerminalBusy        string
+	SFTPRename                     string
+	SFTPMove                       string
+	SFTPDelete                     string
+	SFTPPermissions                string
+	SFTPCancelTransfer             string
+	SFTPLoading                    string
+	SFTPUnavailable                string
+	SFTPCanceling                  string
+	SFTPCanceled                   string
+	SFTPSaveTitle                  string
+	SFTPSaveCanceled               string
+	SFTPEmpty                      string
+	SFTPErrorFmt                   string // SFTPErrorCopied confirms that clicking the panel's error line copied it;
 	// SFTPErrorCopyHint is what the line's tooltip says a click does.
 	SFTPErrorCopied   string
 	SFTPErrorCopyHint string

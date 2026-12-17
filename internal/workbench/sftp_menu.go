@@ -245,7 +245,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 	}
 	if !local && count > 0 {
-		if view.sftpFolder.selectedFilesOnly() {
+		if !browserPlatform() && view.sftpFolder.selectedFilesOnly() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
 		}
 		rows.separate()

@@ -54,6 +54,8 @@ type aiAttachment struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachmentRef is what a sent message remembers of an attachment.
@@ -79,6 +81,8 @@ type aiLoaded struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachPaths starts reading the files at paths so they can be attached. The
@@ -233,7 +237,7 @@ func (state *State) aiAttached(loaded []aiLoaded) {
 			if !item.upload {
 				text += aiAttachmentContextBytes(item.file)
 			}
-			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info})
+			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info, picked: item.picked})
 		}
 	}
 	if len(problems) > 0 {
@@ -276,6 +280,10 @@ func (state *State) aiAttachProblem(name string, err error) string {
 
 // aiPickAttachments asks for files with the system's dialog.
 func (state *State) aiPickAttachments() {
+	if state.options.PickFiles != nil {
+		state.aiPickAttachmentFiles()
+		return
+	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.AIPanel.AttachPickerTitle, AllowMultiple: true})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
@@ -285,6 +293,59 @@ func (state *State) aiPickAttachments() {
 		return
 	}
 	state.aiAttachPaths(paths)
+}
+
+// aiPickAttachmentFiles reads files the page picked. A page grants the chosen
+// contents, so the attachment is built from those bytes; there is no path to
+// reopen later, but an attachment never needed one.
+func (state *State) aiPickAttachmentFiles() {
+	m := state.messages.AIPanel
+	err := state.options.PickFiles(app.OpenFileOptions{Title: m.AttachPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
+		state.aiPost(func(state *State) {
+			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
+				return
+			}
+			if err != nil {
+				state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Attach, err)
+				return
+			}
+			room := state.aiAttachRoom(len(files))
+			if room == 0 {
+				return
+			}
+			files = files[:room]
+			maxTextBytes := state.ai.settings.maxTextBytes
+			state.ai.attaching += len(files)
+			loaded := make([]aiLoaded, 0, len(files))
+			var read func(index int)
+			read = func(index int) {
+				if index >= len(files) {
+					state.aiAttached(loaded)
+					return
+				}
+				file := files[index]
+				if file.IsDir() {
+					loaded = append(loaded, aiLoaded{path: file.Name(), err: attach.ErrFolder})
+					read(index + 1)
+					return
+				}
+				file.ReadAll(func(data []byte, readErr error) {
+					item := aiLoaded{path: file.Name(), size: int64(len(data))}
+					if readErr != nil {
+						item.err = readErr
+					} else {
+						item.file, item.err = attach.DecodeWithLimit(file.Name(), data, maxTextBytes)
+					}
+					loaded = append(loaded, item)
+					read(index + 1)
+				})
+			}
+			read(0)
+		})
+	})
+	if err != nil {
+		state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Attach, err)
+	}
 }
 
 // aiRemoveAttachment takes the attachment at index out of the message box.

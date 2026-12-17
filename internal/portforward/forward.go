@@ -45,8 +45,12 @@ type Config struct {
 	// configuration.
 	AllowNonLoopback bool
 	Listen           ListenFunc
-	Dial             DialFunc
-	Notify           func()
+	// ListenLocal opens the listener of every mode but ModeRemote on this
+	// client's side. Nil binds with this machine's network stack; a page, which
+	// has none, supplies the listener of the machine serving it.
+	ListenLocal ListenFunc
+	Dial        DialFunc
+	Notify      func()
 }
 
 // Status is a consistent snapshot of a running forward.
@@ -126,6 +130,8 @@ func Start(config Config) (*Forward, error) {
 	listen := net.Listen
 	if config.Mode == ModeRemote {
 		listen = config.Listen
+	} else if config.ListenLocal != nil {
+		listen = config.ListenLocal
 	}
 	listener, err := listen("tcp", config.ListenAddress)
 	if err != nil {

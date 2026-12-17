@@ -186,7 +186,9 @@ func (state *State) declareSFTPPanel() {
 		addHeader(hitSFTPNewDirectory, iconSFTPNewDirectory, messages.SFTPNewDirectory, view.busy)
 		addHeader(hitSFTPNewLink, iconLink, messages.Tools.TipNewLink, view.busy)
 	}
-	if !view.localOnly {
+	// A page has no local file list to show beside the server's; its files
+	// arrive through the system's file dialog instead.
+	if !view.localOnly && state.options.PickFiles == nil {
 		addHeader(hitSFTPPaneToggle, paneIcon, paneHint, false)
 	}
 	addHeader(hitSFTPRefresh, iconRefresh, messages.SFTPRefresh, view.busy && !local || local && view.localBusy)

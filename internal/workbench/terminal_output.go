@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -28,24 +27,21 @@ func (state *State) saveTerminalOutput(session *Session) {
 		return
 	}
 	data = append(data, '\n')
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            m.OutputSaveTitle,
 		SuggestedName:    terminalOutputName(session.Title, time.Now()),
 		DefaultExtension: "txt",
 		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(m.OutputSaveTitle, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(m.OutputSavedFmt, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.OutputSaveTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err = writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(m.OutputSaveTitle, err)
-		return
-	}
-	state.status = fmt.Sprintf(m.OutputSavedFmt, path)
 }
 
 func terminalOutputName(title string, at time.Time) string {

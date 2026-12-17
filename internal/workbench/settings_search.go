@@ -402,9 +402,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
 	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
-	row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
-	row(settingsConnection, state.messages.SSHSync.FileRow, "")
-	row(settingsConnection, state.messages.SSHSync.NowRow, "")
+	if !browserPlatform() {
+		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
+		row(settingsConnection, state.messages.SSHSync.FileRow, "")
+		row(settingsConnection, state.messages.SSHSync.NowRow, "")
+	}
 	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
 
 	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")

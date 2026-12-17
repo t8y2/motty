@@ -1780,6 +1780,10 @@ func (state *State) downloadSFTP(view *sftpView) {
 	if len(selected) == 0 {
 		return
 	}
+	if state.options.SaveTo != nil {
+		state.downloadSFTPToPage(view, selected)
+		return
+	}
 	configuredDirectory := state.sftpDownloadDirectory
 	directory, configured := state.ensureSFTPDownloadDirectory(view)
 	if !configured && len(selected) == 1 && !selected[0].entry.IsDir() {
@@ -2025,11 +2029,19 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 }
 
 func (state *State) uploadSFTP(view *sftpView) {
+	if state.options.PickFiles != nil {
+		state.pickSFTPUpload(view)
+		return
+	}
 	localPaths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
 	state.queuePickedSFTPUploads(view, localPaths, err, false)
 }
 
 func (state *State) uploadSFTPDirectory(view *sftpView) {
+	if state.options.PickDirectoryFiles != nil {
+		state.pickSFTPUploadDirectory(view)
+		return
+	}
 	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
 	state.queuePickedSFTPUploads(view, localPaths, err, true)
 }
