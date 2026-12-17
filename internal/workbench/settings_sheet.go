@@ -28,10 +28,8 @@ const (
 // openSettingsSheet shows an editor over the page, which stays where it is.
 func (state *State) openSettingsSheet(sheet settingsSheet, opener gfx.ID) {
 	view := &state.settings
-	if view.sheet == settingsSheetNone {
-		// The row's button that opened it takes the focus back on the way out.
-		view.sheetOpener = opener
-	}
+	// The row's button that opened it takes the focus back on the way out.
+	view.sheetOpener = opener
 	view.sheet = sheet
 	view.sheetFocus = hitSettingsSheetBack
 }
@@ -178,6 +176,10 @@ func (state *State) clickSettingsSheet(id gfx.ID) bool {
 // settingsSheetKey goes back to the page on Escape.
 func (state *State) settingsSheetKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if !state.settingsSheetShown() || state.modal != modalNone {
+		return gfx.EventResult{}, false
+	}
+	// The search field's Escape empties its query first.
+	if event.Target == hitSettingsSearch && state.settings.search.RuneCount() > 0 {
 		return gfx.EventResult{}, false
 	}
 	if event.Key != gfx.KeyEscape || event.Release || !state.settingsSheetOwns(event.Target) {
