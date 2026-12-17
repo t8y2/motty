@@ -776,6 +776,8 @@ type Messages struct {
 	HostTestFailedFmt                    string
 	HostTestTimeout                      string
 	DeleteHostTitle                      string
+	DeleteSingleHostDescriptionFmt       string
+	DeleteSingleHostRoutesFmt            string
 	DeleteHostDescriptionFmt             string
 	DeleteHostRoutesFmt                  string
 	DeleteHostEmptyGroupsFmt             string

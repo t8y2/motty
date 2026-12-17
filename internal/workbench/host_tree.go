@@ -477,8 +477,8 @@ func (state *State) declareHostsWorkspace() {
 	list.tree.RowHeight = hostRowHeight
 	state.declareHostColumns(room)
 	// Keep the last host selection, but let a keyboard-focused group have the highlight.
-	focused, ok := state.hostListRowFromHit(ui.Canvas().FocusVisible())
-	list.groupFocused = ok && focused.Kind == hostTreeGroup
+	focusedKey, ok := state.hostListHitKey(ui.Canvas().FocusVisible())
+	list.groupFocused = ok && focusedKey&1 == 1
 	// The rows are not draggable while they are being sorted by hand: the sort
 	// overlay owns the pointer then.
 	if state.hostSort.enabled {

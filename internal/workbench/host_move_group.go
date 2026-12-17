@@ -16,11 +16,24 @@ type hostMoveGroupMenu struct {
 }
 
 func (state *State) openMoveHostGroupMenu() {
-	state.hostsPanel.batchGroupAction = false
+	state.openCopyHostGroupMenu()
 	state.hostGroupCopy = false
+	for _, id := range state.hostActionIDs {
+		if host, ok := state.hostCatalog.hostByID(id); ok && host.Group != "" {
+			state.moveGroups.hasGroupedHosts = true
+			break
+		}
+	}
+}
+
+// openCopyHostGroupMenu asks the same picker for a destination the captured
+// hosts are copied into, instead of moved into.
+func (state *State) openCopyHostGroupMenu() {
+	state.hostsPanel.batchGroupAction = false
 	state.hostBlankMenu.open = false
 	state.hostFieldsMenu = false
 	state.hostGroupMenu = len(state.hostActionIDs) > 0
+	state.hostGroupCopy = state.hostGroupMenu
 	if !state.hostGroupMenu {
 		return
 	}
@@ -28,12 +41,6 @@ func (state *State) openMoveHostGroupMenu() {
 		state.moveGroups = &hostMoveGroupMenu{}
 	}
 	state.moveGroups.hasGroupedHosts = false
-	for _, id := range state.hostActionIDs {
-		if host, ok := state.hostByID(id); ok && host.Group != "" {
-			state.moveGroups.hasGroupedHosts = true
-			break
-		}
-	}
 	values := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
 		if group.Name != "" {
@@ -43,15 +50,6 @@ func (state *State) openMoveHostGroupMenu() {
 	state.moveGroups.tree.Build("/", "", nil, len(values), func(index int) components.HierarchyMenuItem {
 		return components.HierarchyMenuItem{Value: values[index]}
 	})
-}
-
-// openCopyHostGroupMenu asks the same picker for a destination the captured
-// hosts are copied into, instead of moved into.
-func (state *State) openCopyHostGroupMenu() {
-	state.openMoveHostGroupMenu()
-	if state.hostGroupMenu {
-		state.hostGroupCopy = true
-	}
 }
 
 func (state *State) moveGroupTree() *components.HierarchyMenuState {

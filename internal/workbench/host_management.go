@@ -94,7 +94,9 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		case hitHostRowEdit:
 			state.openEditHostID(host.ID)
 		case hitHostRowCopy:
-			state.copyHostsToGroup([]uint32{host.ID}, host.Group)
+			if state.copyHostsToGroup([]uint32{host.ID}, host.Group) {
+				state.hostRevealID = state.selectedHostID
+			}
 		case hitHostRowDelete:
 			// A row action always targets just that row, even in a multi-selection.
 			state.hostActionIDs = append(state.hostActionIDs[:0], host.ID)
@@ -898,11 +900,24 @@ func (state *State) openDeleteCapturedHosts() {
 		state.showActionWarning(state.messages.DeleteHostTitle, message)
 		return
 	}
-	state.dialogError = ""
-	state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, len(state.hostActionIDs))
-	if routes := state.hostProxyRouteCount(state.hostActionIDs); routes > 0 {
-		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, len(state.hostActionIDs), routes)
+	count, routes := len(state.hostActionIDs), state.hostProxyRouteCount(state.hostActionIDs)
+	if count == 1 {
+		host, ok := state.hostCatalog.hostByID(state.hostActionIDs[0])
+		if !ok {
+			return
+		}
+		label := state.hostPrivacySemanticLabel(host)
+		if routes > 0 {
+			state.hostDialogText = fmt.Sprintf(state.messages.DeleteSingleHostRoutesFmt, label, routes)
+		} else {
+			state.hostDialogText = fmt.Sprintf(state.messages.DeleteSingleHostDescriptionFmt, label)
+		}
+	} else if routes > 0 {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, count, routes)
+	} else {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, count)
 	}
+	state.dialogError = ""
 	state.modal = modalDeleteHost
 }
 

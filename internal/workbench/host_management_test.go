@@ -315,12 +315,38 @@ func TestHostListRowActionsTargetOnlyTheirHost(t *testing.T) {
 				if copied.Group != host.Group || copied.Address != host.Address || copied.Label == host.Label || copied.ID == host.ID {
 					t.Fatal("quick copy did not duplicate the target in its own group")
 				}
+				if state.selectedHostID != copied.ID || view.Snapshot().Focused != state.hostList.tree.RowID(state.hostListRowIndex(copied.ID)) {
+					t.Fatal("quick copy did not select and focus the new row")
+				}
 			case "delete":
 				if state.modal != modalDeleteHost || len(state.hostActionIDs) != 1 || state.hostActionIDs[0] != host.ID {
 					t.Fatalf("expected a single-host confirmation, got modal %v, targets %v", state.modal, state.hostActionIDs)
 				}
+				if want := fmt.Sprintf(state.messages.DeleteSingleHostDescriptionFmt, host.Label); state.hostDialogText != want {
+					t.Fatalf("confirmation = %q, want %q", state.hostDialogText, want)
+				}
 			}
 		})
+	}
+}
+
+// A disabled Connect button must not pass a double-click to the host row below it.
+func TestHostListBusyRDPConnectBlocksDoubleClick(t *testing.T) {
+	state, session, _, _, _ := followState(t, 1, false, gfx.Size{Width: 1400, Height: 900})
+	state.startupReuse = false
+	state.Click(hitHosts)
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	hit := hitOf(t, driver, hitHostRowConnect.At(int(session.HostID)))
+	if !hit.Disabled {
+		t.Fatal("Connect is enabled for an open RDP session")
+	}
+	b := hit.Bounds
+	before := len(state.sessions)
+	if err := driver.DoubleClick(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.sessions) != before || state.activeSection != sectionHosts {
+		t.Fatal("double-clicking disabled Connect opened a session")
 	}
 }
 
@@ -991,7 +1017,7 @@ func TestDeletingAHostRemovesTheJumpRoutesItJoins(t *testing.T) {
 			if state.modal != modalDeleteHost {
 				t.Fatalf("delete modal = %d", state.modal)
 			}
-			if want := fmt.Sprintf(state.messages.DeleteHostRoutesFmt, 1, 1); state.hostDialogText != want {
+			if want := fmt.Sprintf(state.messages.DeleteSingleHostRoutesFmt, doomed.Label, 1); state.hostDialogText != want {
 				t.Fatalf("confirmation = %q, want %q", state.hostDialogText, want)
 			}
 			result := state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})

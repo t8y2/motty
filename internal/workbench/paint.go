@@ -3292,28 +3292,35 @@ func (state *State) declareHostRowActions(host Host, width float32, hovered bool
 		fill, edge = pal.surface, mixColor(pal.line, pal.muted, 0.22)
 	}
 	_, busy := state.rdpHostMenuSessions(host)
+	connectLabel := m.Connect
+	if host.isWeb() {
+		connectLabel = m.OpenLink
+	}
 	id := int(host.ID)
 	buttonWidth := (width - 2*hostActionPadding - 3*hostActionGap) / 4
 	iconSize := min(max(buttonWidth/2, 16), 20)
-	ui.Row().Absolute().Right(0).Top((hostRowHeight-hostRowActionsHeight)/2).Size(width, hostRowActionsHeight).
-		PadX(hostActionPadding).Gap(hostActionGap).Items(ui.Center).Children(func() {
-		for i, action := range [...]struct {
+	actions := ui.Row().Absolute().Right(0).Top((hostRowHeight-hostRowActionsHeight)/2).Size(width, hostRowActionsHeight).
+		PadX(hostActionPadding).Gap(hostActionGap).Items(ui.Center)
+	actions.Children(func() {
+		for _, action := range [...]struct {
 			id           gfx.ID
 			label        string
 			icon         uint8
 			color, hover gfx.Color
 		}{
-			{hitHostRowConnect.At(id), m.Connect, iconPlug, pal.accent, pal.accent},
+			{hitHostRowConnect.At(id), connectLabel, iconPlug, pal.accent, pal.accent},
 			{hitHostRowEdit.At(id), m.EditHost, iconPencil, pal.muted, pal.text},
 			{hitHostRowCopy.At(id), m.QuickCopyHost, iconCopy, pal.muted, pal.text},
 			{hitHostRowDelete.At(id), m.DeleteHost, iconTrash, pal.muted, pal.danger},
 		} {
-			disabled := i == 0 && busy
+			disabled := busy && action.id.Scope() == hitHostRowConnect
 			opts := gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: action.label}
 			button := ui.ButtonBase(action.label).Size(buttonWidth, 28).Shrink(0).Radius(radius.control).
 				Background(fill).Border(1, edge).
 				HitWith(action.id, action.label, opts)
 			if disabled {
+				// Block the tree row underneath, before the disabled button registers its hint.
+				actions.Draw(func(d *ui.DrawContext) { d.Canvas.Block(button.Rect()) })
 				action.color = pal.faint
 			} else {
 				button.Hover(ui.Look{}.Background(mixColor(pal.surface, action.hover, 0.14)).Border(mixColor(edge, action.hover, 0.45))).
