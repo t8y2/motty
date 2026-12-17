@@ -182,6 +182,9 @@ func (state *State) sftpFileDialogOpen() bool {
 	if w := state.activeSFTPWindow(); w != nil && !w.closed {
 		return w.openDialogTab() != nil
 	}
+	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
+		return false
+	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && session.files != nil && session.files.dialog != sftpDialogNone
 }

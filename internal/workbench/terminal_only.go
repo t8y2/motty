@@ -89,12 +89,45 @@ func (state *State) closeTerminalOnlyPanels() {
 			sidebar.stopCapture()
 		}
 	}
+	state.closeDetachedSidePanel(sidePanelNotes)
+	for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
+		w := state.moduleWindows.sessionPanels[i]
+		if w == nil {
+			continue
+		}
+		if w.panel == sidePanelMonitor {
+			session, _ := state.sessionByIDPointer(w.sessionID)
+			state.closeDetachedPanelWindow(w)
+			state.stopRemoteStats(session)
+			if state.monitorMenuSession == w.sessionID {
+				state.monitorMenu = false
+			}
+			if state.remote.processDetails.fromMonitor && state.remote.session == w.sessionID {
+				state.closeRemoteProcessDetails()
+			}
+		} else if w.panel == sidePanelFiles {
+			session, _ := state.sessionByIDPointer(w.sessionID)
+			state.closeDetachedPanelWindow(w)
+			state.releaseIdleSFTP(session)
+			if state.sftpMenu.session == w.sessionID {
+				state.sftpMenu.open = false
+			}
+		}
+	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.closeMonitor()
 	}
 	for _, workspace := range state.deck.Workspaces(nil) {
-		if context, ok := state.deck.Context(workspace.ID); ok && context.Open {
+		if context, ok := state.deck.Context(workspace.ID); ok && (context.Open || context.MonitorOpen) {
+			if context.MonitorOpen {
+				if sid := state.workspaceActiveSessionID(workspace.ID); sid != 0 {
+					if session, found := state.sessionByIDPointer(sid); found {
+						state.stopRemoteStats(session)
+					}
+				}
+			}
 			context.Open = false
+			context.MonitorOpen = false
 			_ = state.deck.SetContext(workspace.ID, context)
 			state.fitWorkspaceTerminals(workspace.ID)
 		}
