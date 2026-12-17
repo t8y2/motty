@@ -324,6 +324,7 @@ func (state *State) aiSettingsVisible() bool {
 // painting never touches the disk.
 func (state *State) aiSettingsOpened() {
 	_, _ = state.aiStore()
+	state.ai.cfg.mcpPortError = false
 	if state.ai.cfg.agentProgram == "" {
 		state.ai.cfg.agentProgram = state.agentExecutable()
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
@@ -499,7 +500,7 @@ func (state *State) aiBeginMCPPortEdit() {
 	}
 	cfg.mcpPortInput = newMCPPortInput(value)
 	cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: cfg.mcpPortInput.RuneCount()})
-	cfg.mcpPortEditing = true
+	cfg.mcpPortEditing, cfg.mcpPortError = true, false
 }
 
 func (state *State) aiCommitMCPPort() {
@@ -534,6 +535,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	cfg := &state.ai.cfg
 	if tree.Within(id.Scope(), aiSettingsHits) {
 		cfg.clearedDone, cfg.copied, cfg.tokenReset, cfg.notice = false, aiCopyIdle, false, ""
+		// A refused port is said until the next press; a press that commits
+		// another refused one says it again just below.
+		cfg.mcpPortError = false
 	}
 	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
 		state.aiCommitMCPPort()
@@ -893,7 +897,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				state.aiCommitMCPPort()
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			case gfx.KeyEscape:
-				cfg.mcpPortEditing, cfg.mcpPortInput = false, newMCPPortInput("")
+				cfg.mcpPortEditing, cfg.mcpPortInput, cfg.mcpPortError = false, newMCPPortInput(""), false
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 		}

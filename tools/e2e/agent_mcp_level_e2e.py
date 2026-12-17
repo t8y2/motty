@@ -129,7 +129,7 @@ def tools():
 def set_level(label):
     for c in ['click "Settings"', 'settle 500', 'click "MCP"', 'settle 500',
               # The permissions are the third section, under connecting a client.
-              'scroll 700 600 0 600', 'settle 400', f'click "{label}"', 'settle 600']:
+              'scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', f'click "{label}"', 'settle 600']:
         step(c)
 
 

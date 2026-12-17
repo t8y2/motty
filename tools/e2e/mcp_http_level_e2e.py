@@ -128,13 +128,15 @@ status, text, failed = pump(1500)
 check("a call is answered on the session", status == 200 and not failed, f"{status} {text[:100]}")
 check("read only offers no note editing", "note_edit" not in tools(), sorted(tools()))
 
-# Both access levels offer an "Allow all": the HTTP one is named alone.
-set_level('click "Allow all"', 'settle 500', 'click "Allow all operations"', 'settle 800')
+# The page keeps the offset the token left it at: from the top, the access
+# levels are one screen down. The HTTP level's "Allow all" is the one named
+# exactly so; the stdio one says "on hosts" and the hosts choice "All hosts".
+set_level('scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', 'click "Allow all"', 'settle 500', 'click "Allow all operations"', 'settle 800')
 status, text, failed = pump(1500)  # the issue's own step: list_sessions after the change
 check("the session survives raising the level to full access", status == 200 and not failed, f"{status} {text[:100]}")
 check("the tool list follows the raised level", "note_edit" in tools(), sorted(tools()))
 
-set_level('click "Observe"', 'settle 800')
+set_level('scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', 'click "Observe"', 'settle 800')
 pending[:] = ["list_sessions"]
 status, text, failed = pump(1500)
 check("the session survives lowering the level", status == 200 and not failed, f"{status} {text[:100]}")

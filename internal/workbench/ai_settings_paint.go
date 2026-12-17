@@ -1035,7 +1035,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 				status = fmt.Sprintf(m.MCPRunningFmt, endpoint)
 			}
 		}
-		page.mcpFrame(m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
+		page.mcpFrameFor(hitAISetMCPEnabled, m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
 	})
